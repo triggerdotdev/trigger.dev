@@ -1,8 +1,10 @@
+import { build } from "esbuild";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadConfig } from "./config.js";
+import { configPlugin, loadConfig } from "./config.js";
 
 const projectDirs: string[] = [];
 
@@ -87,5 +89,55 @@ describe("loadConfig bun runtime warnings", () => {
 
   it("does not deprecate bun-1.4", async () => {
     expect(await outputWhileLoading("bun-1.4")).not.toMatch(/deprecated/i);
+  });
+});
+
+describe("configPlugin", () => {
+  it("strips build options only from the resolved config file", async () => {
+    const cwd = await createProject();
+    await writeFile(
+      join(cwd, "trigger.config.ts"),
+      `export default {
+  project: "proj_runtime_config_test",
+  maxDuration: 60,
+  dirs: ["./trigger"],
+  build: { external: ["build-only-marker"] },
+};
+`
+    );
+    await mkdir(join(cwd, "nested"));
+    await writeFile(join(cwd, "nested", "trigger.config.ts"), 'export const value = "nested";');
+    await writeFile(join(cwd, "other-trigger.config.ts"), 'export const value = "suffix";');
+    await writeFile(
+      join(cwd, "entry.ts"),
+      `export { default as config } from "./trigger.config";
+export { value as nested } from "./nested/trigger.config";
+export { value as suffix } from "./other-trigger.config";
+`
+    );
+
+    const resolvedConfig = await loadConfig({ cwd, warn: false });
+    const plugin = configPlugin(resolvedConfig);
+    expect(plugin).toBeDefined();
+
+    const result = await build({
+      absWorkingDir: cwd,
+      entryPoints: ["entry.ts"],
+      bundle: true,
+      write: false,
+      platform: "node",
+      format: "cjs",
+      plugins: [plugin!],
+    });
+
+    const module = { exports: {} };
+    runInNewContext(result.outputFiles[0].text, { module, exports: module.exports });
+
+    expect(module.exports).toMatchObject({
+      config: { project: "proj_runtime_config_test", build: {} },
+      nested: "nested",
+      suffix: "suffix",
+    });
+    expect(result.outputFiles[0].text).not.toContain("build-only-marker");
   });
 });

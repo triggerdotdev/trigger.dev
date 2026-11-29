@@ -18,8 +18,8 @@ import {
 import * as c12 from "c12";
 import { defu } from "defu";
 import type * as esbuild from "esbuild";
-import { readdir } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { readdir, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { findWorkspaceDir, resolveLockfile, resolvePackageJSON, resolveTSConfig } from "pkg-types";
 import { generateCode, loadFile } from "./imports/magicast.js";
 import { logger } from "./utilities/logger.js";
@@ -111,14 +111,21 @@ export function configPlugin(resolvedConfig: ResolvedConfig): esbuild.Plugin | u
   // We need to strip the "build" key from the config file, so build dependencies don't make it into the final bundle
   return {
     name: "trigger-config-strip",
-    setup(build) {
-      const filename = basename(configFile);
-      // Convert the filename to a regex to filter against
-      const filter = new RegExp(`${filename.replace(/\./g, "\\.")}$`);
+    async setup(build) {
+      const configPath = build.initialOptions.preserveSymlinks
+        ? resolve(configFile)
+        : await realpath(configFile);
+      const filename = basename(configPath);
+      // Narrow the callback to likely matches, then verify the full path.
+      const filter = new RegExp(`${filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 
       logger.debug("trigger-config-strip.filter", filter);
 
-      build.onLoad({ filter }, async (args) => {
+      build.onLoad({ filter, namespace: "file" }, async (args) => {
+        if (resolve(args.path) !== configPath) {
+          return;
+        }
+
         logger.debug("trigger-config-strip.onLoad", args);
 
         const $mod = await loadFile(args.path);
