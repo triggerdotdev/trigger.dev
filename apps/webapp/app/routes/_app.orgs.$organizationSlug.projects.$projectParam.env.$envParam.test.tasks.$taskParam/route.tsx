@@ -8,7 +8,14 @@ import {
   TrashIcon,
 } from "@heroicons/react/20/solid";
 import { DialogClose, DialogDescription } from "@radix-ui/react-dialog";
-import { Form, useActionData, useFetcher, useParams, useSubmit } from "@remix-run/react";
+import {
+  Form,
+  useActionData,
+  useFetcher,
+  useNavigation,
+  useParams,
+  useSubmit,
+} from "@remix-run/react";
 import {
   type ActionFunction,
   type LoaderFunctionArgs,
@@ -32,6 +39,8 @@ import { DateTime } from "~/components/primitives/DateTime";
 import { Dialog, DialogContent, DialogHeader, DialogTrigger } from "~/components/primitives/Dialog";
 import { DurationPicker } from "~/components/primitives/DurationPicker";
 import { Fieldset } from "~/components/primitives/Fieldset";
+import { CheckboxWithLabel } from "~/components/primitives/Checkbox";
+import { InlineCode } from "~/components/code/InlineCode";
 import { FormButtons } from "~/components/primitives/FormButtons";
 import { FormError } from "~/components/primitives/FormError";
 import { Hint } from "~/components/primitives/Hint";
@@ -39,6 +48,7 @@ import { Input } from "~/components/primitives/Input";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
+import { InfoIconTooltip } from "~/components/primitives/Tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/primitives/Popover";
 import {
   ResizableHandle,
@@ -70,6 +80,7 @@ import {
   type ScheduledTaskResult,
   type StandardRun,
   type StandardTaskResult,
+  type BufferedTaskResult,
   TestTaskPresenter,
 } from "~/presenters/v3/TestTaskPresenter.server";
 import { type loader as queuesLoader } from "~/routes/resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.queues";
@@ -78,7 +89,16 @@ import { logger } from "~/services/logger.server";
 import { requireUser } from "~/services/session.server";
 import { testPayloadPrefill } from "~/utils/testPayloadPrefill.server";
 import { cn } from "~/utils/cn";
-import { v3RunSpanPath, v3TaskParamsSchema, v3TestPath } from "~/utils/pathBuilder";
+import {
+  v3BufferedTaskPath,
+  v3RunSpanPath,
+  v3TaskParamsSchema,
+  v3TestPath,
+} from "~/utils/pathBuilder";
+import { bufferedTasksEnabled } from "~/v3/buffer/bufferedTasksFlag.server";
+import { BufferResponseError } from "~/v3/buffer/bufferStore.server";
+import { bufferTaskItems } from "~/v3/buffer/bufferTaskItems.server";
+import { z } from "zod";
 import { DeleteTaskRunTemplateService } from "~/v3/services/deleteTaskRunTemplate.server";
 import { TaskRunTemplateService } from "~/v3/services/taskRunTemplate.server";
 import { TestTaskService } from "~/v3/services/testTask.server";
@@ -98,7 +118,22 @@ import { pageMeta } from "~/utils/pageTitle";
 
 export const meta = pageMeta(({ params }) => [params.taskParam ?? "Task", "Test"]);
 
-type FormAction = "create-template" | "delete-template" | "run-scheduled" | "run-standard";
+type FormAction =
+  | "create-template"
+  | "delete-template"
+  | "run-scheduled"
+  | "run-standard"
+  | "run-buffered";
+
+/** The buffered test form: one item, or each element of a top-level array as an item. */
+const BufferedTestData = z.object({
+  payload: z.string(),
+  asArray: z.literal("on").optional(),
+  bufferKey: z.string().max(128).optional(),
+  idempotencyKey: z.string().optional(),
+  tags: z.string().optional(),
+  region: z.string().optional(),
+});
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
@@ -308,6 +343,88 @@ export const action: ActionFunction = async ({ request, params }) => {
         );
       }
     }
+    case "run-buffered": {
+      const { taskParam } = v3TaskParamsSchema.parse(params);
+      const submission = BufferedTestData.safeParse(Object.fromEntries(formData));
+      if (!submission.success) {
+        return redirectBackWithErrorMessage(request, "The test items are invalid");
+      }
+      if (environment.archivedAt) {
+        return redirectBackWithErrorMessage(request, "Can't run a test on an archived environment");
+      }
+      if (!bufferedTasksEnabled(environment.organization.featureFlags)) {
+        return redirectBackWithErrorMessage(
+          request,
+          "Buffered tasks aren't enabled for this organization yet."
+        );
+      }
+
+      const { payload, asArray, bufferKey, idempotencyKey, tags, region } = submission.data;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        return redirectBackWithErrorMessage(request, "The payload isn't valid JSON");
+      }
+      const payloads = asArray && Array.isArray(parsed) ? parsed : [parsed];
+      if (payloads.length === 0) {
+        return redirectBackWithErrorMessage(request, "The array has no items to send");
+      }
+      const tagList = tags
+        ? tags
+            .split(",")
+            .map((tag) => tag.trim())
+            .filter(Boolean)
+        : [];
+
+      try {
+        // The API's checks (buffered, entitled), so a test can't buffer what the SDK couldn't.
+        await bufferTaskItems({
+          taskId: taskParam,
+          environment,
+          items: payloads.map((item, index) => ({
+            payload: item,
+            options: {
+              bufferKey: bufferKey || undefined,
+              test: true,
+              // One key per item, so a batch isn't collapsed to its first item.
+              idempotencyKey: idempotencyKey
+                ? payloads.length > 1
+                  ? `${idempotencyKey}-${index}`
+                  : idempotencyKey
+                : undefined,
+              tags: tagList.length > 0 ? tagList : undefined,
+              region: region || undefined,
+            },
+          })),
+        });
+      } catch (e) {
+        // Both are written for the caller: an entitlement or rate limit refusal is a BufferResponseError.
+        if (e instanceof ServiceValidationError || e instanceof BufferResponseError) {
+          return redirectBackWithErrorMessage(
+            request,
+            `Couldn't buffer the test items: ${e.message}`
+          );
+        }
+        logger.error("Failed to buffer test items", {
+          error: e instanceof Error ? e.message : e,
+          organizationSlug,
+        });
+        return redirectBackWithErrorMessage(request, "Couldn't buffer the test items");
+      }
+
+      const count = payloads.length;
+      return redirectWithSuccessMessage(
+        v3BufferedTaskPath(
+          { slug: organizationSlug },
+          { slug: projectParam },
+          { slug: envParam },
+          taskParam
+        ),
+        request,
+        `${count} ${count === 1 ? "item" : "items"} buffered. The run appears when the window closes.`
+      );
+    }
     default: {
       formAction satisfies never;
       return redirectBackWithErrorMessage(request, "Failed to process request");
@@ -388,6 +505,11 @@ export default function Page() {
           allowArbitraryQueues={result.allowArbitraryQueues}
           regions={result.regions}
         />
+      );
+    }
+    case "BUFFERED": {
+      return (
+        <BufferedTaskForm task={result.task} limits={result.buffer} regions={result.regions} />
       );
     }
     default: {
@@ -998,6 +1120,240 @@ function StandardTaskForm({
             Run test
           </Button>
         </div>
+      </div>
+    </Form>
+  );
+}
+
+function BufferedTaskForm({
+  task,
+  limits,
+  regions,
+}: {
+  task: BufferedTaskResult["task"];
+  limits: BufferedTaskResult["buffer"];
+  regions: Region[];
+}) {
+  const environment = useEnvironment();
+  const submit = useSubmit();
+  const navigation = useNavigation();
+  const isSubmitting = navigation.state !== "idle" && navigation.formMethod === "POST";
+  const [payloadJson, setPayloadJson] = useState<string>(startingJson);
+  const currentPayloadJson = useRef<string>(payloadJson);
+  const [asArray, setAsArray] = useState(false);
+  const [tagsValue, setTagsValue] = useState<string[]>([]);
+  // Held here, not in the inputs: the Options tab unmounts while the AI or Schema tab is open.
+  const [bufferKey, setBufferKey] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState("");
+  const [region, setRegion] = useState(regions.find((r) => r.isDefault)?.name ?? "");
+  const [sidebarTab, setSidebarTab] = useState("options");
+  const isDev = environment.type === "DEVELOPMENT";
+  const showRegion = !isDev && regions.length > 1;
+
+  let itemCount = 1;
+  try {
+    const parsed = JSON.parse(payloadJson);
+    if (asArray && Array.isArray(parsed)) itemCount = parsed.length;
+  } catch {
+    // Counted again once the JSON parses.
+  }
+  const closesAt = limits
+    ? `at ${limits.maxItems.toLocaleString()} items or ${limits.maxDelay} after its first item`
+    : undefined;
+
+  return (
+    <Form
+      className="flex h-full max-h-full flex-col"
+      method="post"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const formData = new FormData();
+        formData.set("payload", currentPayloadJson.current);
+        if (asArray) formData.set("asArray", "on");
+        formData.set("bufferKey", bufferKey);
+        formData.set("idempotencyKey", idempotencyKey);
+        formData.set("tags", tagsValue.join(","));
+        if (showRegion) formData.set("region", region);
+        formData.set("formAction", "run-buffered" satisfies FormAction);
+        submit(formData, { method: "POST" });
+      }}
+    >
+      <div className="flex items-center gap-1.5 border-b border-grid-bright p-2">
+        <TaskTriggerSourceIcon source={"BUFFERED"} />
+        <Paragraph variant="extra-small" className="text-text-dimmed">
+          {task.taskIdentifier}
+        </Paragraph>
+      </div>
+      <ResizablePanelGroup orientation="horizontal" className="grow">
+        <ResizablePanel id="test-task-main" min="300px">
+          <div className="flex h-full flex-col overflow-hidden bg-background-deep">
+            <div className="flex-1 overflow-hidden">
+              <JSONEditor
+                defaultValue={payloadJson}
+                readOnly={false}
+                basicSetup
+                onChange={(v) => {
+                  currentPayloadJson.current = v;
+                  setPayloadJson(v);
+                }}
+                height="100%"
+                autoFocus={true}
+                className="h-full overflow-auto"
+                additionalActions={
+                  <TabContainer className="flex grow items-baseline justify-between self-end border-none">
+                    <div className="flex gap-5">
+                      <TabButton isActive layoutId="test-editor">
+                        {asArray ? "Items" : "Item"}
+                      </TabButton>
+                    </div>
+                  </TabContainer>
+                }
+              />
+            </div>
+          </div>
+        </ResizablePanel>
+        <ResizableHandle id="test-task-handle" />
+        <ResizablePanel id="test-task-options" min="300px" default="380px" max="600px">
+          <TestSidebarTabs
+            activeTab={sidebarTab}
+            onTabChange={setSidebarTab}
+            optionsContent={
+              <Fieldset className="px-3 py-3">
+                <Hint>
+                  Test items go through the buffer like <InlineCode>buffer.trigger()</InlineCode>.
+                </Hint>
+                <InputGroup>
+                  <CheckboxWithLabel
+                    name="asArray"
+                    value="on"
+                    variant="simple/small"
+                    label="Send each array element as an item"
+                    defaultChecked={asArray}
+                    onChange={setAsArray}
+                  />
+                  <Hint>
+                    Like <InlineCode>buffer.batchTrigger()</InlineCode>, up to 1,000 items.
+                  </Hint>
+                </InputGroup>
+                <InputGroup>
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor="bufferKey" variant="small">
+                      Buffer key
+                    </Label>
+                    <InfoIconTooltip
+                      content={
+                        <Paragraph variant="small" className="max-w-xs text-wrap! text-text-dimmed">
+                          Test items join the open window for this key, alongside live items.
+                        </Paragraph>
+                      }
+                    />
+                  </div>
+                  <Input
+                    id="bufferKey"
+                    name="bufferKey"
+                    variant="small"
+                    maxLength={128}
+                    value={bufferKey}
+                    onChange={(e) => setBufferKey(e.target.value)}
+                  />
+                  <Hint>Items with different keys never share a window.</Hint>
+                </InputGroup>
+                {showRegion ? (
+                  <InputGroup>
+                    <Label htmlFor="region" variant="small">
+                      Region
+                    </Label>
+                    <Select
+                      name="region"
+                      id="region"
+                      variant="tertiary/small"
+                      dropdownIcon
+                      items={regions.map((r) => r.name)}
+                      value={region}
+                      setValue={setRegion}
+                    >
+                      {regions.map((r) => (
+                        <SelectItem key={r.name} value={r.name}>
+                          {r.name}
+                          {r.isDefault ? " (default)" : ""}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                    <Hint>Items for different regions never share a window.</Hint>
+                  </InputGroup>
+                ) : null}
+                <InputGroup>
+                  <Label htmlFor="tags" variant="small">
+                    Tags
+                  </Label>
+                  <RunTagInput
+                    name="tagsInput"
+                    id="tags"
+                    variant="small"
+                    tags={tagsValue}
+                    onTagsChange={setTagsValue}
+                  />
+                  <Hint>Merged across the window's items, up to 10 on its run.</Hint>
+                </InputGroup>
+                <InputGroup>
+                  <Label htmlFor="idempotencyKey" variant="small">
+                    Idempotency key
+                  </Label>
+                  <Input
+                    id="idempotencyKey"
+                    name="idempotencyKey"
+                    variant="small"
+                    value={idempotencyKey}
+                    onChange={(e) => setIdempotencyKey(e.target.value)}
+                  />
+                  <Hint>A repeat within an hour, under the same buffer key, never runs twice.</Hint>
+                </InputGroup>
+              </Fieldset>
+            }
+            aiContent={
+              <AIPayloadTabContent
+                onPayloadGenerated={setPayloadJson}
+                payloadSchema={task.payloadSchema ?? task.inferredPayloadSchema}
+                taskIdentifier={task.taskIdentifier}
+                getCurrentPayload={() => currentPayloadJson.current}
+              />
+            }
+            schemaContent={
+              <SchemaTabContent
+                schema={task.payloadSchema}
+                inferredSchema={task.inferredPayloadSchema}
+              />
+            }
+          />
+        </ResizablePanel>
+      </ResizablePanelGroup>
+      <div className="flex items-center justify-end gap-3 border-t border-grid-bright bg-background-dimmed p-2">
+        <div className="flex items-center gap-1">
+          <InfoIconTooltip
+            content={
+              <Paragraph variant="small" className="max-w-xs text-wrap! text-text-dimmed">
+                {closesAt
+                  ? `The items join a window. Its run starts when the window closes, ${closesAt}.`
+                  : "The items join a window. Its run starts when the window closes."}
+              </Paragraph>
+            }
+          />
+          <Paragraph variant="small" className="whitespace-nowrap">
+            These items will buffer in
+          </Paragraph>
+          <EnvironmentCombo environment={environment} className="gap-0.5" />
+        </div>
+        <Button
+          type="submit"
+          variant="primary/medium"
+          LeadingIcon={BeakerIcon}
+          iconSpacing="gap-x-2.5"
+          leadingIconClassName="-mx-2"
+          shortcut={{ key: "enter", modifiers: ["mod"], enabledOnInputElements: true }}
+          disabled={isSubmitting}
+        >
+          {itemCount === 1 ? "Buffer 1 item" : `Buffer ${itemCount.toLocaleString()} items`}
+        </Button>
       </div>
     </Form>
   );

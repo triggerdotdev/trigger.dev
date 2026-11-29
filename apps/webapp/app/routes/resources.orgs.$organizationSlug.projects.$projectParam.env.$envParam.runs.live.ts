@@ -69,6 +69,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             projectId: project.id,
             environmentId: environment.id,
             ...newRunsFilters(filters, newRunsSince),
+            // The buffered task page's buffer key filter isn't a runs list filter, so it's read here.
+            bufferKey: url.searchParams.get("bufferKey") || undefined,
             page: { size: 100 },
           });
 

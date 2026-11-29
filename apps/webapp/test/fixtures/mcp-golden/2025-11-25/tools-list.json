@@ -119,7 +119,7 @@
           {
             "name": "list_tasks",
             "title": "List Tasks",
-            "description": "List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent or webhook), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns 100 tasks per page.",
+            "description": "List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent, webhook or buffered), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns 100 tasks per page.",
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",

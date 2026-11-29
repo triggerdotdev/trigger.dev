@@ -59,6 +59,8 @@ export const TaskRunV2 = z.object({
   external_deployment_id: z.string().default(""),
   worker_cell: z.string().default(""),
   worker_lane: z.string().default(""),
+  buffer_item_count: z.number().int().default(0),
+  buffer_key: z.string().default(""),
   _version: z.string(),
   _is_deleted: z.number().int().default(0),
 });
@@ -125,6 +127,8 @@ export const TASK_RUN_COLUMNS = [
   "external_deployment_id",
   "worker_cell",
   "worker_lane",
+  "buffer_item_count",
+  "buffer_key",
 ] as const;
 
 export type TaskRunColumnName = (typeof TASK_RUN_COLUMNS)[number];
@@ -198,6 +202,8 @@ export type TaskRunFieldTypes = {
   external_deployment_id: string;
   worker_cell: string;
   worker_lane: string;
+  buffer_item_count: number;
+  buffer_key: string;
 };
 
 /**
@@ -370,6 +376,8 @@ export type TaskRunInsertArray = [
   external_deployment_id: string,
   worker_cell: string,
   worker_lane: string,
+  buffer_item_count: number,
+  buffer_key: string,
 ];
 
 /**

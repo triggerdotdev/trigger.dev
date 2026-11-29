@@ -125,14 +125,11 @@ import { throwPermissionDenied } from "~/utils/permissionDenied";
 import { formatNumber } from "~/utils/numberFormatter";
 import { pageMeta } from "~/utils/pageTitle";
 import {
-  v3AgentTaskPath,
   v3DeploymentParams,
   v3DeploymentPath,
   v3DeploymentsPath,
   v3RunsPath,
-  v3ScheduledTaskPath,
-  v3StandardTaskPath,
-  v3WebhookTaskPath,
+  v3TaskPagePath,
 } from "~/utils/pathBuilder";
 import { capitalizeWord } from "~/utils/string";
 import { deploymentRunsWindow } from "~/v3/utils/deploymentRunsWindow";
@@ -914,14 +911,7 @@ function DeploymentTasks({
                 versions: [deployment.version],
                 from: runsFrom,
               });
-              const taskPath =
-                task.triggerSource === "AGENT"
-                  ? v3AgentTaskPath(organization, project, environment, task.slug)
-                  : task.triggerSource === "SCHEDULED"
-                    ? v3ScheduledTaskPath(organization, project, environment, task.slug)
-                    : task.triggerSource === "WEBHOOK"
-                      ? v3WebhookTaskPath(organization, project, environment, task.slug)
-                      : v3StandardTaskPath(organization, project, environment, task.slug);
+              const taskPath = v3TaskPagePath(organization, project, environment, task);
               return (
                 <TableRow key={task.slug} className="group">
                   <TableCell to={runsPath} isTabbableCell>

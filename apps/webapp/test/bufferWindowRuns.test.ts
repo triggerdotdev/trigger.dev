@@ -1,4 +1,5 @@
 import { BUFFER_ENVELOPE_PACKET_TYPE } from "@trigger.dev/core/v3";
+import { parse, stringify } from "superjson";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { triggerCall, failedCall, findRun, currentConfig } = vi.hoisted(() => ({
@@ -18,7 +19,12 @@ vi.mock("~/db.server", () => ({
 vi.mock("~/v3/runEngine.server", () => ({ engine: {} }));
 vi.mock("~/v3/runStore.server", () => ({ runStore: { findRun } }));
 vi.mock("~/models/runtimeEnvironment.server", () => ({
-  findEnvironmentById: async (id: string) => ({ id, organization: {} }),
+  findEnvironmentById: async (id: string) => ({
+    id,
+    slug: "prod",
+    project: { externalRef: "proj_1" },
+    organization: {},
+  }),
 }));
 vi.mock("~/v3/eventRepository/index.server", () => ({
   withoutRunDebugLogs: (fn: () => unknown) => fn(),
@@ -44,6 +50,8 @@ import { prisma } from "~/db.server";
 import { createHash } from "node:crypto";
 import { OutOfEntitlementError } from "~/v3/outOfEntitlementError.server";
 import { QueueSizeLimitExceededError, ServiceValidationError } from "~/v3/services/common.server";
+import { ReplayTaskRunService } from "~/v3/services/replayTaskRun.server";
+import { isBufferedWindowRun, windowReplay } from "~/v3/buffer/replayWindowPayload";
 
 const item = (n: number, extra: Partial<BufferItem> = {}): BufferItem => ({
   envId: "env",
@@ -287,6 +295,166 @@ describe("Window idempotency", () => {
   });
 });
 
+describe("Replaying a window run", () => {
+  const replayPacket = async (run: object, payload?: string) =>
+    (await windowReplay({ annotations: null, ...run } as any, { payload }))!.payload;
+
+  // Catches: an offloaded envelope's store path relabelled as an envelope, so the replay got the
+  // path as its payload and reading the run 500'd.
+  it("keeps an offloaded envelope as a store reference", async () => {
+    const packet = await replayPacket({
+      payload: "run_1/payload.json",
+      payloadType: "application/store",
+      annotations: { buffer: { itemCount: 2, closeReason: "count", firstItemAt: 1, closedAt: 2 } },
+    });
+    expect(packet).toEqual({ data: "run_1/payload.json", dataType: "application/store" });
+  });
+
+  it("keeps an inline envelope as is", async () => {
+    const envelope = JSON.stringify({ items: [] });
+    const packet = await replayPacket({
+      payload: envelope,
+      payloadType: BUFFER_ENVELOPE_PACKET_TYPE,
+    });
+    expect(packet).toEqual({ data: envelope, dataType: BUFFER_ENVELOPE_PACKET_TYPE });
+  });
+
+  // An edited payload is the items array; it becomes a fresh envelope (the trigger offloads it
+  // again if it's large), whatever the source run's payload was.
+  it("turns an edited array into a fresh envelope for an offloaded window", async () => {
+    const packet = await replayPacket(
+      {
+        payload: "run_1/payload.json",
+        payloadType: "application/store",
+        annotations: {
+          buffer: { itemCount: 2, closeReason: "count", firstItemAt: 1, closedAt: 2 },
+        },
+      },
+      JSON.stringify([{ a: 1 }])
+    );
+    expect(packet.dataType).toBe(BUFFER_ENVELOPE_PACKET_TYPE);
+    expect(JSON.parse(packet.data!)).toEqual({
+      items: [{ data: JSON.stringify({ a: 1 }), dataType: "application/json" }],
+    });
+  });
+
+  it("leaves a run of any other task alone", async () => {
+    expect(
+      await windowReplay(
+        { payload: "{}", payloadType: "application/json", annotations: null },
+        { payload: "[1]" }
+      )
+    ).toBeUndefined();
+  });
+});
+
+describe("A window run's replay annotation", () => {
+  const item = (n: number) => ({ data: JSON.stringify(n), dataType: "application/json" });
+  const replay = async (annotations: unknown, payload?: string) => {
+    triggerCall.mockResolvedValue({ run: { friendlyId: "run_replay" } });
+    const prisma = {
+      runtimeEnvironment: {
+        findFirstOrThrow: async () => ({
+          id: "env_1",
+          type: "PRODUCTION",
+          slug: "prod",
+          project: { externalRef: "proj_1" },
+        }),
+      },
+      taskQueue: { findFirst: async () => null },
+    };
+    await new ReplayTaskRunService(prisma as any, prisma as any).call(
+      {
+        id: "run_1",
+        friendlyId: "run_1",
+        runtimeEnvironmentId: "env_1",
+        taskIdentifier: "window-task",
+        payload: JSON.stringify({ items: [item(1), item(2)] }),
+        payloadType: BUFFER_ENVELOPE_PACKET_TYPE,
+        annotations,
+        runTags: [],
+        engine: "V2",
+        workerQueue: "main",
+      } as any,
+      { payload }
+    );
+    const options = triggerCall.mock.calls.at(-1)![3];
+    expect(options.customIcon).toBe("buffered");
+    expect(triggerCall.mock.calls.at(-1)![2].options.ttl).toBe(0);
+    return options.bufferAnnotation;
+  };
+
+  // Catches: an edited one-item replay of a two-item window reporting `itemCount` 2.
+  it("counts the items of an edited replay", async () => {
+    const source = { itemCount: 2, closeReason: "count", firstItemAt: 1, closedAt: 2 };
+    expect(await replay({ buffer: source }, JSON.stringify([1]))).toEqual({
+      ...source,
+      itemCount: 1,
+    });
+  });
+
+  // Catches: a window that failed before its run existed (no annotation) replaying with
+  // no annotation, so its replay had no annotation either, and once that replay's envelope
+  // was offloaded, nothing marked it as a window run.
+  it("gives a replay of a failed window an annotation", async () => {
+    expect(await replay(null)).toMatchObject({ itemCount: 2, closeReason: "direct" });
+  });
+});
+
+describe("Replaying a window run from the dashboard", () => {
+  const when = new Date("2026-01-02T03:04:05Z");
+  const source = {
+    payload: JSON.stringify({
+      items: [
+        { data: stringify({ when, n: 1 }), dataType: "application/super+json" },
+        { data: JSON.stringify({ n: 2 }), dataType: "application/json" },
+      ],
+    }),
+    payloadType: BUFFER_ENVELOPE_PACKET_TYPE,
+    annotations: null,
+  };
+
+  // The dialog sends no payload when the items weren't edited.
+  it("keeps every item's typed packet when the items weren't edited", async () => {
+    const packet = (await windowReplay(source, {}))!.payload;
+    expect(packet).toEqual({ data: source.payload, dataType: BUFFER_ENVELOPE_PACKET_TYPE });
+  });
+
+  it("sends edited items as plain JSON, so a Date arrives as its JSON string", async () => {
+    const packet = (await windowReplay(source, {
+      payload: JSON.stringify([{ when: when.toISOString(), n: 10 }, { n: 2 }]),
+    }))!.payload;
+    const items = JSON.parse(packet.data!).items as { data: string; dataType: string }[];
+    expect(items).toEqual([
+      { data: JSON.stringify({ when: when.toISOString(), n: 10 }), dataType: "application/json" },
+      { data: JSON.stringify({ n: 2 }), dataType: "application/json" },
+    ]);
+  });
+});
+
+describe("Replaying a window run from the SDK", () => {
+  // Catches: runs.replay sending the edited items as superjson (`{"json":[...]}`), refused as
+  // "not an array of items", so a window run could only be replayed from the dashboard.
+  it("turns a superjson array into an envelope of superjson items", async () => {
+    const when = new Date("2026-01-02T03:04:05Z");
+    const packet = (await windowReplay(
+      {
+        payload: JSON.stringify({ items: [] }),
+        payloadType: BUFFER_ENVELOPE_PACKET_TYPE,
+        annotations: null,
+      },
+      { payload: stringify([{ when }, "two"]), payloadType: "application/super+json" }
+    ))!.payload;
+    expect(packet.dataType).toBe(BUFFER_ENVELOPE_PACKET_TYPE);
+    const items = JSON.parse(packet.data!).items as { data: string; dataType: string }[];
+    expect(items.map((item) => item.dataType)).toEqual([
+      "application/super+json",
+      "application/super+json",
+    ]);
+    expect(items.map((item) => parse(item.data))).toEqual([{ when }, "two"]);
+  });
+});
+
 describe("buffer.key_hash", () => {
   // Catches: a guessable buffer key (a user id, an email) recovered from a span by hashing
   // candidates, which an unkeyed hash allows.
@@ -304,5 +472,24 @@ describe("buffer.key_hash", () => {
     } finally {
       env.ENCRYPTION_KEY = key;
     }
+  });
+});
+
+describe("Which runs show as buffered", () => {
+  const window = { itemCount: 3, closeReason: "count" as const, firstItemAt: 1, closedAt: 2 };
+
+  // Catches: a tasks.trigger() run of a buffered task (no buffer annotation, plain "task" trace
+  // icon) showing the buffered icon in its run header, because the header read the task's kind.
+  it("only window runs and their replays, the runs whose trace gets the buffered icon", () => {
+    expect(isBufferedWindowRun({ taskKind: "BUFFERED", buffer: window } as any)).toBe(true);
+    expect(
+      isBufferedWindowRun({
+        taskKind: "BUFFERED",
+        buffer: { ...window, closeReason: "direct" },
+      } as any)
+    ).toBe(true);
+    expect(isBufferedWindowRun({ taskKind: "BUFFERED" } as any)).toBe(false);
+    expect(isBufferedWindowRun({ taskKind: "STANDARD" } as any)).toBe(false);
+    expect(isBufferedWindowRun(undefined)).toBe(false);
   });
 });

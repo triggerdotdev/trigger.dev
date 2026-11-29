@@ -1,4 +1,5 @@
 import type { TaskTriggerSource } from "@trigger.dev/database";
+import { BufferedTaskIcon } from "~/assets/icons/BufferedTaskIcon";
 import { ClockIcon } from "~/assets/icons/ClockIcon";
 import { CubeSparkleIcon } from "~/assets/icons/CubeSparkleIcon";
 import { TaskIconSmall } from "~/assets/icons/TaskIcon";
@@ -13,6 +14,9 @@ export function TaskTriggerSourceIcon({
   className?: string;
 }) {
   switch (source) {
+    case "BUFFERED": {
+      return <BufferedTaskIcon className={cn("size-4.5 min-w-4.5 text-tasks", className)} />;
+    }
     case "STANDARD": {
       return <TaskIconSmall className={cn("size-4.5 min-w-4.5 text-tasks", className)} />;
     }
@@ -43,6 +47,9 @@ export function taskTriggerSourceDescription(source: TaskTriggerSource) {
     }
     case "WEBHOOK": {
       return "Webhook task";
+    }
+    case "BUFFERED": {
+      return "Buffered task";
     }
   }
 }

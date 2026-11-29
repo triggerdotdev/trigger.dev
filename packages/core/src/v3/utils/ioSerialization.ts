@@ -50,6 +50,32 @@ export async function parsePacket(value: IOPacket, options?: ParsePacketOptions)
   }
 }
 
+/** Same value as `BUFFER_ENVELOPE_PACKET_TYPE` in schemas, kept here to avoid a runtime import. */
+const BUFFER_ENVELOPE_TYPE = "application/x-trigger-buffer+json";
+
+/**
+ * A buffered task's window payload as the array of its items, for display and the API. Each item
+ * keeps its own serialization.
+ */
+async function bufferEnvelopeAsJson(data: string, options?: ParsePacketOptions): Promise<unknown> {
+  let envelope: { items?: IOPacket[] };
+  try {
+    envelope = JSON.parse(data);
+  } catch {
+    // Not an envelope (an object store path that was never imported): show it as is.
+    return data;
+  }
+  const items = Array.isArray(envelope?.items) ? envelope.items! : [];
+  return Promise.all(
+    items.map((item) =>
+      // An item offloaded on its own isn't imported here: show its reference.
+      item.dataType === "application/store"
+        ? `[stored item: ${item.data}]`
+        : parsePacketAsJson(item, options)
+    )
+  );
+}
+
 export async function parsePacketAsJson(
   value: IOPacket,
   options?: ParsePacketOptions
@@ -59,6 +85,8 @@ export async function parsePacketAsJson(
   }
 
   switch (value.dataType) {
+    case BUFFER_ENVELOPE_TYPE:
+      return bufferEnvelopeAsJson(value.data, options);
     case "application/json":
       return JSON.parse(value.data, makeSafeReviver(options));
     case "application/super+json":
@@ -271,6 +299,9 @@ export async function resolvePresignedPacketUrl(
       dataType,
     };
 
+    // A buffered window's offloaded payload: the array of its items, as when it's inline.
+    if (dataType === BUFFER_ENVELOPE_TYPE) return await bufferEnvelopeAsJson(data);
+
     return await parsePacket(packet);
   } catch (_error) {
     return;
@@ -412,6 +443,10 @@ export async function prettyPrintPacket(
 ): Promise<string> {
   if (rawData === undefined) {
     return "";
+  }
+
+  if (dataType === BUFFER_ENVELOPE_TYPE && typeof rawData === "string") {
+    return JSON.stringify(await bufferEnvelopeAsJson(rawData), makeSafeReplacer(options), 2);
   }
 
   if (dataType === "application/super+json") {

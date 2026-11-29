@@ -1659,8 +1659,26 @@ const RetrieveRunCommandFields = {
 
 export const RelatedRunDetails = z.object(RetrieveRunCommandFields);
 
+/** A buffered task's window run: how many items it holds, and when and why its window closed. */
+export const RunBufferDetails = z.object({
+  /** The `bufferKey` its items were triggered with, if any. */
+  bufferKey: z.string().optional(),
+  itemCount: z.number(),
+  /**
+   * "count" (reached maxItems), "time" (maxDelay after the first item), "size" (byte cap), or
+   * "direct" (triggered with `tasks.trigger`, not buffered: one item, closed at once).
+   */
+  closeReason: z.enum(["count", "time", "size", "direct"]),
+  firstItemAt: z.coerce.date(),
+  closedAt: z.coerce.date(),
+});
+
+export type RunBufferDetails = z.infer<typeof RunBufferDetails>;
+
 export const RetrieveRunResponse = z.object({
   ...RetrieveRunCommandFields,
+  /** Set when the run is a buffered task's window. Its payload is the array of items. */
+  buffer: RunBufferDetails.optional(),
   payload: z.any().optional(),
   payloadPresignedUrl: z.string().optional(),
   output: z.any().optional(),

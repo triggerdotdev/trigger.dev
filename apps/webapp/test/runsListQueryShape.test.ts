@@ -121,4 +121,42 @@ describe("runs list query shape (PREWHERE routing under FINAL)", () => {
       expect(otherRegion.runIds).toEqual([]);
     }
   );
+  containerTestWithClickhouse(
+    "buffer key filter returns only that key's runs",
+    async ({ clickhouseContainer, prisma }) => {
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "query-shape-test",
+      });
+
+      const ctx = await seedParents(prisma, "bufkey");
+      const acme = await createRun(prisma, ctx, { friendlyId: "run_acme" });
+      const globex = await createRun(prisma, ctx, { friendlyId: "run_globex" });
+      const direct = await createRun(prisma, ctx, { friendlyId: "run_direct" });
+
+      const base = { taskIdentifier: "embed", createdAt: new Date(Date.now() - DAY_MS) };
+      await insertTaskRunV2Rows(clickhouse, [
+        { ...acme, ...base, bufferKey: "customer-acme" },
+        // A key that only starts with the filter's value: exact match leaves it out.
+        { ...globex, ...base, bufferKey: "customer-acme-2" },
+        { ...direct, ...base },
+      ]);
+
+      const repository = new RunsRepository({ prisma, clickhouse });
+      const filters = {
+        page: { size: 10 },
+        period: "7d",
+        organizationId: ctx.organizationId,
+        projectId: ctx.projectId,
+        environmentId: ctx.environmentId,
+        tasks: ["embed"],
+      };
+
+      const { runIds } = await repository.listRunIds({ ...filters, bufferKey: "customer-acme" });
+      expect(runIds).toEqual([acme.id]);
+
+      const all = await repository.listRunIds(filters);
+      expect(all.runIds.sort()).toEqual([acme.id, globex.id, direct.id].sort());
+    }
+  );
 });

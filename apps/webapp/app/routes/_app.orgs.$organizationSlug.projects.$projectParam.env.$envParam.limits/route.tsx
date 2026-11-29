@@ -369,6 +369,14 @@ function RateLimitsSection({
             billingPath={billingPath}
             showSelfServe={showSelfServe}
           />
+          {rateLimits.buffer ? (
+            <RateLimitRow
+              info={rateLimits.buffer}
+              isOnTopPlan={isOnTopPlan}
+              billingPath={billingPath}
+              showSelfServe={showSelfServe}
+            />
+          ) : null}
         </TableBody>
       </Table>
     </div>

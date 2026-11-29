@@ -15,10 +15,10 @@ import { singleton } from "~/utils/singleton";
 export const BUFFER_INGEST_API_PATH = /^\/api\/v1\/tasks\/[^/]+\/buffer$/;
 
 /** The bucket's Redis key prefix (`ratelimit:` is added by the limiter). */
-const BUFFER_INGEST_RATE_LIMIT_KEY_PREFIX = "buffer-ingest";
+export const BUFFER_INGEST_RATE_LIMIT_KEY_PREFIX = "buffer-ingest";
 
 /** The limit for an org without an override: one token per item, per environment. */
-function defaultBufferRateLimitConfig(): RateLimiterConfig {
+export function defaultBufferRateLimitConfig(): RateLimiterConfig {
   return {
     type: "tokenBucket",
     refillRate: env.BUFFERED_TASKS_INGEST_RATE_LIMIT_PER_SECOND,

@@ -28,6 +28,7 @@ import {
 } from "~/v3/models/workerDeployment.server";
 import { queueTypeFromType } from "~/presenters/v3/QueueRetrievePresenter.server";
 import { ReplayRunData } from "~/v3/replayTask";
+import { replayWindowPayload } from "~/v3/buffer/replayWindowPayload";
 import { RegionsPresenter } from "~/presenters/v3/RegionsPresenter.server";
 import { runStore } from "~/v3/runStore.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
@@ -71,6 +72,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         runTags: true,
         queue: true,
         taskIdentifier: true,
+        annotations: true,
       },
     }
   );
@@ -130,6 +132,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       runTags: buffered.runTags,
       queue: buffered.queue ?? "task/",
       taskIdentifier: buffered.taskIdentifier ?? "",
+      annotations: buffered.annotations ?? null,
     } as unknown as typeof run;
     projectEnvironments = orgProject.environments;
     projectSlug = orgProject.slug;
@@ -211,6 +214,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     runTags: run.runTags,
     payload,
     payloadType: run.payloadType,
+    bufferWindow: replayWindowPayload(run),
     queue: run.queue,
     metadata: run.seedMetadata
       ? await prettyPrintPacket(run.seedMetadata, run.seedMetadataType)

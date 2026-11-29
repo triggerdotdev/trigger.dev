@@ -26,6 +26,7 @@ import { ListCheckedIcon } from "~/assets/icons/ListCheckedIcon";
 import { MachineDefaultIcon } from "~/assets/icons/MachineIcon";
 import { StatusIcon } from "~/assets/icons/StatusIcon";
 import { TasksIcon } from "~/assets/icons/TasksIcon";
+import { useFeatureFlags } from "~/hooks/useFeatureFlags";
 import {
   formatMachinePresetName,
   MachineLabelCombo,
@@ -2026,6 +2027,7 @@ const sourceOptions: { value: TaskTriggerSource; title: string }[] = [
   { value: "SCHEDULED", title: "Scheduled" },
   { value: "AGENT", title: "Agent" },
   { value: "WEBHOOK", title: "Webhook" },
+  { value: "BUFFERED", title: "Buffered" },
 ];
 
 function SourceDropdown({
@@ -2046,11 +2048,16 @@ function SourceDropdown({
     replace({ sources: values, cursor: undefined, direction: undefined });
   };
 
+  // A selected Buffered option stays listed, so it can still be cleared.
+  const showBuffered =
+    useFeatureFlags().bufferedTasksEnabled === true || values("sources").includes("BUFFERED");
   const filtered = useMemo(() => {
-    return sourceOptions.filter((item) =>
-      item.title.toLowerCase().includes(searchValue.toLowerCase())
+    return sourceOptions.filter(
+      (item) =>
+        (showBuffered || item.value !== "BUFFERED") &&
+        item.title.toLowerCase().includes(searchValue.toLowerCase())
     );
-  }, [searchValue]);
+  }, [searchValue, showBuffered]);
 
   return (
     <SelectProvider value={values("sources")} setValue={handleChange} virtualFocus={true}>

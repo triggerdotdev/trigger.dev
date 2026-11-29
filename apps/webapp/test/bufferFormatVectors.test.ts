@@ -13,6 +13,7 @@ vi.mock("~/services/signals.server", () => ({
 }));
 
 import { BUFFER_ENVELOPE_PACKET_TYPE, BufferEnvelope } from "@trigger.dev/core/v3";
+import { parsePacketAsJson } from "@trigger.dev/core/v3/utils/ioSerialization";
 import type { BufferItem, WalObject } from "~/v3/buffer/bufferItem.server";
 import type { BufferStore } from "~/v3/buffer/bufferStore.server";
 import { dedupeEntries } from "~/v3/buffer/bufferDedupe.server";
@@ -348,5 +349,11 @@ describe("buffer format vectors v1", () => {
       '{"data":"{\\"json\\":{\\"at\\":\\"2027-01-15T08:00:00.000Z\\"},\\"meta\\":{\\"values\\":{\\"at\\":[\\"Date\\"]}}}","dataType":"application/super+json"}]}';
     expect(BUFFER_ENVELOPE_PACKET_TYPE).toBe("application/x-trigger-buffer+json");
     expect(BufferEnvelope.parse(JSON.parse(envelope)).items).toHaveLength(2);
+    expect(
+      await parsePacketAsJson({
+        data: envelope,
+        dataType: BUFFER_ENVELOPE_PACKET_TYPE,
+      })
+    ).toEqual([{ id: "a", n: 1 }, { at: "2027-01-15T08:00:00.000Z" }]);
   });
 });

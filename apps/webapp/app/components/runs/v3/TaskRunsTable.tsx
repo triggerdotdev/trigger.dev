@@ -10,7 +10,7 @@ import {
 import { BookOpenIcon, CheckIcon } from "@heroicons/react/24/solid";
 import { useLocation } from "@remix-run/react";
 import { formatDuration, formatDurationMilliseconds } from "@trigger.dev/core/v3";
-import { useCallback, useMemo, useRef } from "react";
+import { Fragment, useCallback, useMemo, useRef } from "react";
 import { TasksIcon } from "~/assets/icons/TasksIcon";
 import { MachineLabelCombo } from "~/components/MachineLabelCombo";
 import { MachineTooltipInfo } from "~/components/MachineTooltipInfo";
@@ -116,6 +116,14 @@ type RunsTableProps = {
   canReplayRuns?: boolean;
   /** The empty state offers to rerun the filters over a wider period (the main runs list). */
   canWidenPeriod?: boolean;
+  /** Columns a page adds after Status, e.g. a buffered task's item count and buffer key. */
+  extraColumns?: RunsTableExtraColumn[];
+};
+
+export type RunsTableExtraColumn = {
+  id: string;
+  header: React.ReactNode;
+  cell: (run: NextRunListItem, path: string) => React.ReactNode;
 };
 
 type CellRenderContext = {
@@ -623,6 +631,7 @@ export function TaskRunsTable({
   canCancelRuns = true,
   canReplayRuns = true,
   canWidenPeriod = false,
+  extraColumns = [],
 }: RunsTableProps) {
   const disconnected = useLoaderDisconnected();
   const showLoading = isLoading && !disconnected;
@@ -679,7 +688,18 @@ export function TaskRunsTable({
     (sum, col) => sum + (col.kind === "standard" ? (STANDARD_RENDERERS[col.def.id]?.span ?? 1) : 1),
     0
   );
-  const totalColSpan = (allowSelection ? 1 : 0) + dataColSpan + (environmentColumnVerb ? 1 : 0) + 1;
+  const totalColSpan =
+    (allowSelection ? 1 : 0) +
+    dataColSpan +
+    extraColumns.length +
+    (environmentColumnVerb ? 1 : 0) +
+    1;
+  // Extra columns go right after Status, or last when Status is hidden.
+  const extrasAfter = visibleColumns.some((c) => c.kind === "standard" && c.def.id === "status")
+    ? "status"
+    : null;
+  const placeExtras = (col: ResolvedColumn | null) =>
+    col === null ? extrasAfter === null : col.kind === "standard" && col.def.id === extrasAfter;
 
   const navigateCheckboxes = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>, index: number) => {
@@ -740,8 +760,14 @@ export function TaskRunsTable({
           )}
           {environmentColumnVerb ? <TableHeaderCell>Env</TableHeaderCell> : null}
           {visibleColumns.map((col) => (
-            <ColumnHeader key={columnKey(col)} column={col} />
+            <Fragment key={columnKey(col)}>
+              <ColumnHeader column={col} />
+              {placeExtras(col) &&
+                extraColumns.map((extra) => <Fragment key={extra.id}>{extra.header}</Fragment>)}
+            </Fragment>
           ))}
+          {placeExtras(null) &&
+            extraColumns.map((extra) => <Fragment key={extra.id}>{extra.header}</Fragment>)}
           <TableHeaderCell>
             <span className="sr-only">Go to page</span>
           </TableHeaderCell>
@@ -807,18 +833,27 @@ export function TaskRunsTable({
                   </TableCell>
                 ) : null}
                 {visibleColumns.map((col) => (
-                  <ColumnCell
-                    key={columnKey(col)}
-                    column={col}
-                    ctx={{
-                      run,
-                      path,
-                      regionByMasterQueue,
-                      childrenStatusesBasePath,
-                      sources,
-                    }}
-                  />
+                  <Fragment key={columnKey(col)}>
+                    <ColumnCell
+                      column={col}
+                      ctx={{
+                        run,
+                        path,
+                        regionByMasterQueue,
+                        childrenStatusesBasePath,
+                        sources,
+                      }}
+                    />
+                    {placeExtras(col) &&
+                      extraColumns.map((extra) => (
+                        <Fragment key={extra.id}>{extra.cell(run, path)}</Fragment>
+                      ))}
+                  </Fragment>
                 ))}
+                {placeExtras(null) &&
+                  extraColumns.map((extra) => (
+                    <Fragment key={extra.id}>{extra.cell(run, path)}</Fragment>
+                  ))}
                 <RunActionsCell
                   run={run}
                   path={path}
