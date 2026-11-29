@@ -48,6 +48,9 @@ export type TriggerFailedTaskRequest = {
 
   /** Pre-minted friendlyId; when set it wins over the mint. Batch callers pass a batch-anchored id. */
   runFriendlyId?: string;
+
+  /** Tags for the failed run. */
+  tags?: string[];
 };
 
 /**
@@ -295,6 +298,7 @@ export class TriggerFailedTaskService {
             depth,
             resumeParentOnCompletion: request.resumeParentOnCompletion,
             batch: request.batch,
+            tags: request.tags,
             traceId: event.traceId,
             spanId: event.spanId,
             traceContext: traceContext as Record<string, unknown>,

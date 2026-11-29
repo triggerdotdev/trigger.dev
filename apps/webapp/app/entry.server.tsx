@@ -16,6 +16,8 @@ import { initAlertEngineWorker } from "~/v3/alertEngineWorker.server";
 import { initQueueMetricsConsumer, initQueueMetricsEmitter } from "~/v3/queueMetrics.server";
 import { initApiRateLimitMetrics } from "~/services/apiRateLimitMetrics.server";
 import { initWebhookMetrics } from "~/services/webhookMetrics.server";
+import { initBufferConsumer } from "~/v3/buffer/bufferConsumer.server";
+import { initBufferIngestShutdown } from "~/v3/buffer/bufferIngest.server";
 import { bootstrap } from "./bootstrap";
 import { LocaleContextProvider } from "./components/primitives/LocaleProvider";
 import type { OperatingSystemPlatform } from "./components/primitives/OperatingSystemProvider";
@@ -336,6 +338,8 @@ initQueueMetricsEmitter();
 initQueueMetricsConsumer();
 initApiRateLimitMetrics();
 initWebhookMetrics();
+initBufferConsumer();
+initBufferIngestShutdown();
 
 bootstrap().catch((error) => {
   logError(error);
@@ -413,6 +417,8 @@ singleton("SentryTenantContextProcessor", () => {
 
 export { apiRateLimiter } from "./services/apiRateLimit.server";
 export { flushAuditLogs } from "./services/auditLogs/auditLogs.server";
+export { shutdownManager } from "@trigger.dev/core/v3/serverOnly";
+export { bufferRefusalMiddleware } from "./v3/buffer/bufferRefusals.server";
 export { ignoreRefusedBodyErrors } from "./services/ingressBodyCap.server";
 export { createIngressBodyCapMiddleware } from "./services/ingressBodyCapMiddleware.server";
 export { deploymentRateLimiter } from "./services/deploymentRateLimit.server";

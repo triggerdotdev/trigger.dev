@@ -587,7 +587,13 @@ async function createWorkerTask(
 ): Promise<TaskMetadataEntry | null> {
   let queue: TaskQueue | undefined;
   let compiledGates: Array<{ queue: string; concurrencyKey?: string }> = [];
-  let resolvedTriggerSource: "SCHEDULED" | "AGENT" | "WEBHOOK" | "STANDARD" | undefined;
+  let resolvedTriggerSource:
+    | "SCHEDULED"
+    | "AGENT"
+    | "WEBHOOK"
+    | "BUFFERED"
+    | "STANDARD"
+    | undefined;
   let resolvedTtl: string | null | undefined;
 
   try {
@@ -673,7 +679,9 @@ async function createWorkerTask(
           ? ("AGENT" as const)
           : triggerSource === "webhook"
             ? ("WEBHOOK" as const)
-            : ("STANDARD" as const);
+            : task.triggerSource === "buffer"
+              ? ("BUFFERED" as const)
+              : ("STANDARD" as const);
 
     resolvedTtl =
       typeof task.ttl === "number" ? (stringifyDuration(task.ttl) ?? null) : (task.ttl ?? null);
@@ -698,7 +706,11 @@ async function createWorkerTask(
           gates: compiledGates.length > 0 ? compiledGates : task.gates,
           machineConfig: task.machine,
           triggerSource: resolvedTriggerSource,
-          config: task.agentConfig ? (task.agentConfig as any) : undefined,
+          config: task.agentConfig
+            ? (task.agentConfig as any)
+            : task.buffer
+              ? (task.buffer as any)
+              : undefined,
           ...(executionPolicy ? { executionMode: "SANDBOX" as const, executionPolicy } : {}),
           fileId: tasksToBackgroundFiles?.get(task.id) ?? null,
           maxDurationInSeconds: task.maxDuration ? clampMaxDuration(task.maxDuration) : null,
@@ -737,6 +749,7 @@ async function createWorkerTask(
       queueId: queue.id,
       queueName: queue.name,
       gates: compiledGates.length > 0 ? compiledGates : (task.gates ?? null),
+      buffer: resolvedTriggerSource === "BUFFERED" ? (task.buffer ?? null) : null,
     };
   } catch (error) {
     if (error instanceof ServiceValidationError) {

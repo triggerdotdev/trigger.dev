@@ -870,6 +870,7 @@ const TRIGGER_SOURCE_LABEL = {
   SCHEDULED: "Scheduled",
   WEBHOOK: "Webhook",
   AGENT: "Agent",
+  BUFFERED: "Buffered",
 } as const;
 
 const TASK_COLUMNS = ["ID", "Type", "File", "Running", "Activity (24h)"];

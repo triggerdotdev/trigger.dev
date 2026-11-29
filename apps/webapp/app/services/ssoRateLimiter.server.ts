@@ -31,6 +31,8 @@ function initializeEmailLimiter() {
     redisClient: getRedisClient(),
     keyPrefix: "auth:sso:email",
     limiter: Ratelimit.slidingWindow(5, "1 m"),
+    // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+    timeoutMs: 0,
     logSuccess: false,
     logFailure: true,
   });
@@ -41,6 +43,8 @@ function initializeIpLimiter() {
     redisClient: getRedisClient(),
     keyPrefix: "auth:sso:ip",
     limiter: Ratelimit.slidingWindow(20, "1 m"),
+    // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+    timeoutMs: 0,
     logSuccess: false,
     logFailure: true,
   });

@@ -13,6 +13,8 @@ type Options = {
   redisClient?: RateLimiterRedisClient;
   keyPrefix: string;
   limiter: Limiter;
+  /** Zero fails closed: a Redis error or a slow Redis refuses instead of allowing. */
+  timeoutMs?: number;
   logSuccess?: boolean;
   logFailure?: boolean;
 };

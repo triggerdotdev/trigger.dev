@@ -180,7 +180,7 @@ export function jsonPacketPresignFailure(failure: PacketPresignFailure) {
  * in that case the AWS credential chain (ECS task role, EC2 IMDS, etc.) is used,
  * and OBJECT_STORE_BUCKET must also be set.
  */
-function getObjectStoreConfig(protocol?: string): ObjectStoreClientConfig | undefined {
+export function getObjectStoreConfig(protocol?: string): ObjectStoreClientConfig | undefined {
   if (protocol) {
     // Named provider (e.g., OBJECT_STORE_S3_*)
     const prefix = `OBJECT_STORE_${protocol.toUpperCase()}_`;

@@ -647,6 +647,7 @@ export class RunEngineTriggerTaskService {
               ? { executionMode: "SANDBOX" as const, executionPolicy, sessionId: options.sessionId }
               : {}),
             ...(computeOnly && { computeOnly: true as const }),
+            ...(options.bufferAnnotation ? { buffer: options.bufferAnnotation } : {}),
           };
 
           const workerQueue =

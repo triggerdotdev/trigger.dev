@@ -362,6 +362,36 @@ describe("run-token API authorization", () => {
     ).toMatchObject({ ok: true });
   });
 
+  // Catches: code inside a run (which has only its run token) being refused by the buffer route,
+  // or a run token reaching it with scopes that don't let it trigger the task.
+  it("buffers with a run token in the run's environment, within the token's scopes", async () => {
+    const { environment } = await seedDeployedEnvironment();
+    const buffer = await import("~/routes/api.v1.tasks.$taskId.buffer");
+    const body = JSON.stringify({ items: [{ payload: 1, bufferKey: "user_1" }] });
+    const call = async (token: string) =>
+      buffer.action({
+        request: new Request("https://api.example.com/api/v1/tasks/report/buffer", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "Content-Length": String(body.length),
+          },
+          body,
+        }),
+        params: { taskId: "report" },
+        context: {},
+      });
+
+    // Authenticated as the run's environment, which has no task "report".
+    const allowed = await call(await tokenFor(environment));
+    expect(allowed.status).toBe(404);
+    expect((await allowed.json()).error).toBe('Task "report" not found');
+
+    const narrow = await call(await tokenFor(environment, ["read:runs"]));
+    expect(narrow.status).toBe(403);
+  });
+
   it("preserves legacy public-JWT packet GET in every environment", async () => {
     const { environment } = await seedDeployedEnvironment();
     const token = await generateJWT({

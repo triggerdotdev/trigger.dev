@@ -406,6 +406,10 @@ export class TestTaskPresenter {
       case "WEBHOOK": {
         return { foundTask: true, triggerSource: "WEBHOOK" };
       }
+      case "BUFFERED": {
+        // Buffered tasks have no test page yet.
+        return { foundTask: false };
+      }
       default: {
         return task.triggerSource satisfies never;
       }

@@ -1,3 +1,4 @@
+import { BufferedTaskIcon } from "~/assets/icons/BufferedTaskIcon";
 import { BellAlertIcon } from "@heroicons/react/20/solid";
 import { useLocation } from "@remix-run/react";
 import type { TaskTriggerSource } from "@trigger.dev/database";
@@ -89,6 +90,7 @@ const TRIGGER_SOURCE_ICON: Record<TaskTriggerSource, { icon: typeof ClockIcon; c
   SCHEDULED: { icon: ClockIcon, color: "text-schedules" },
   AGENT: { icon: CubeSparkleIcon, color: "text-agents" },
   WEBHOOK: { icon: WebhookIcon, color: "text-webhooks" },
+  BUFFERED: { icon: BufferedTaskIcon, color: "text-tasks" },
 };
 
 /** The runs table's default columns, for the Runs and Queue tab skeletons. */

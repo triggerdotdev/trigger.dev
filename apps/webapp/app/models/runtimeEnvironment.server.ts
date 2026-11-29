@@ -99,6 +99,7 @@ export function toAuthenticated(
       apiRateLimiterConfig: env.organization.apiRateLimiterConfig,
       batchRateLimitConfig: env.organization.batchRateLimitConfig,
       batchQueueConcurrencyConfig: env.organization.batchQueueConcurrencyConfig,
+      bufferRateLimitConfig: env.organization.bufferRateLimitConfig,
     },
     orgMember: env.orgMember,
     parentEnvironment: "parentEnvironment" in env ? env.parentEnvironment : null,

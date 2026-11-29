@@ -333,6 +333,8 @@ model Organization {
 
   batchRateLimitConfig        Json?
   batchQueueConcurrencyConfig Json?
+  /// Buffered tasks ingest rate limit (RateLimiterConfig), applied per environment. Null uses the env defaults.
+  bufferRateLimitConfig       Json?
   /// Webhook limits from the org's plan or the back office: { maxWaitersPerEnvironment, maxWaitersPerEndpoint, concurrency }. Null uses the env defaults.
   webhookLimitsConfig         Json?
 
@@ -1009,6 +1011,7 @@ enum TaskTriggerSource {
   SCHEDULED
   AGENT
   WEBHOOK
+  BUFFERED
 }
 
 enum TaskExecutionMode {

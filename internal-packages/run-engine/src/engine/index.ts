@@ -2048,6 +2048,7 @@ export class RunEngine {
     taskEventStore,
     queue: queueOverride,
     lockedQueueId: lockedQueueIdOverride,
+    tags,
     emitRunFailedEvent = true,
   }: {
     friendlyId: string;
@@ -2073,6 +2074,7 @@ export class RunEngine {
     /** Overrides `task/${taskIdentifier}`. */
     queue?: string;
     lockedQueueId?: string;
+    tags?: string[];
     /**
      * Set `false` when the caller already completes the span through `repository.traceEvent`:
      * the `runFailed` handler would write a second, racing completion row. That caller must
@@ -2166,6 +2168,7 @@ export class RunEngine {
             batchId: batch?.id,
             resumeParentOnCompletion,
             taskEventStore,
+            runTags: tags && tags.length > 0 ? tags : undefined,
           },
           associatedWaitpoint:
             runWaitpointPlan?.plan.residency === "store" ? undefined : waitpointData,

@@ -493,6 +493,41 @@ export const TriggerTaskRequestBody = z
 
 export type TriggerTaskRequestBody = z.infer<typeof TriggerTaskRequestBody>;
 
+/**
+ * Items for one buffered task: each joins the open window for its `(bufferKey, region)`. The
+ * server answers 202 with no body once every item is stored. Options are passthrough so the
+ * server can name an option buffered items don't support instead of dropping it.
+ */
+export const BufferRequestBody = z.object({
+  items: z
+    .array(
+      z.object({
+        payload: z.any(),
+        options: z
+          .object({
+            /** A media type: stored with every item, outside the byte caps. */
+            payloadType: z.string().max(128).optional(),
+            /** Items with different keys never share a window. */
+            bufferKey: z.string().min(1).max(128).optional(),
+            /** The SDK's id for this item, the same on every retry of one call. */
+            requestId: z.string().max(128).optional(),
+            idempotencyKey: z.string().max(2048).optional(),
+            idempotencyKeyTTL: z.string().optional(),
+            tags: RunTags.optional(),
+            /** Items for different regions never share a window. Empty means the project default. */
+            region: z.string().max(64).optional(),
+          })
+          .passthrough()
+          .optional(),
+      })
+    )
+    .min(1)
+    // The route answers with this message, so it says what to do; the SDK splits for you.
+    .max(1000, "A buffer request takes up to 1000 items. Split the items over several requests."),
+});
+
+export type BufferRequestBody = z.infer<typeof BufferRequestBody>;
+
 export const TriggerTaskResponse = z.object({
   id: z.string(),
   isCached: z.boolean().optional(),

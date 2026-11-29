@@ -294,6 +294,7 @@ export type CreateFailedRunData = {
   batchId?: string;
   resumeParentOnCompletion?: boolean;
   taskEventStore?: string;
+  runTags?: string[];
 };
 
 export type CreateFailedRunInput = {

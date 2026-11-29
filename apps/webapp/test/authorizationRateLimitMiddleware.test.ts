@@ -619,3 +619,43 @@ describe.skipIf(process.env.GITHUB_ACTIONS)("authorizationRateLimitMiddleware", 
     });
   });
 });
+
+describe.skipIf(process.env.GITHUB_ACTIONS)(
+  "authorizationRateLimitMiddleware route headers",
+  () => {
+    // Catches: the buffered trigger's own x-ratelimit-reset appended after the limiter's (clients
+    // read the first value), or every other route paying for the header override.
+    redisTest(
+      "only the buffer route's x-ratelimit-* headers replace the limiter's",
+      async ({ redisOptions }) => {
+        const app = express();
+        app.use(
+          authorizationRateLimitMiddleware({
+            redis: { ...redisOptions, tlsDisabled: true },
+            keyPrefix: "test-headers",
+            defaultLimiter: { type: "tokenBucket", refillRate: 10, interval: "1m", maxTokens: 100 },
+            pathMatchers: [/^\/api/],
+            log: { rejections: false, requests: false },
+          })
+        );
+        const handler: express.RequestHandler = (_req, res) => {
+          res.append("x-ratelimit-reset", "42");
+          res.status(200).json({});
+        };
+        app.post("/api/v1/tasks/:taskId/buffer", handler);
+        app.post("/api/v1/tasks/:taskId/trigger", handler);
+
+        const buffered = await request(app)
+          .post("/api/v1/tasks/my-task/buffer")
+          .set("Authorization", "Bearer test-token");
+        expect(buffered.headers["x-ratelimit-reset"]).toBe("42");
+
+        const plain = await request(app)
+          .post("/api/v1/tasks/my-task/trigger")
+          .set("Authorization", "Bearer test-token");
+        expect(plain.headers["x-ratelimit-reset"]).not.toBe("42");
+        expect(plain.headers["x-ratelimit-reset"]).toContain("42");
+      }
+    );
+  }
+);
