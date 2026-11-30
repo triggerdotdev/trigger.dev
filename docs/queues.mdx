@@ -97,6 +97,8 @@ You can re-order runs within a queue at trigger time by giving them a priority:
 
 Queues are created when you deploy, so renaming a queue or deleting a task leaves its old queue behind. To tidy up the list, open the queue's menu on the Concurrency page in the dashboard and choose **Archive**.
 
+<DashboardFigure name="concurrency" highlight="row-menu:1, archive:2, show-archived:3" />
+
 Archiving only hides the queue in the dashboard, and it doesn't affect runs. Archived queues don't count towards the **Allocated** total, even if they have runs. To see them, turn on the **Show archived** toggle; to bring one back, choose **Unarchive** from its menu.
 
 - You can only archive a queue that your current deployment no longer declares.

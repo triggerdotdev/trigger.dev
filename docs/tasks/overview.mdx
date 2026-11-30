@@ -160,6 +160,12 @@ export const timeSensitiveTask = task({
 
 You can override this per-trigger by passing `ttl` in the trigger options, or set a project-wide default in your [trigger.config.ts](/config/config-file#ttl). Set `ttl: 0` to opt out of a config-level TTL. See [Time-to-live (TTL)](/runs#time-to-live-ttl) for more information.
 
+### All task options
+
+Every option `task()` accepts, generated from the SDK's `TaskOptions` type.
+
+<SdkType name="TaskOptions" />
+
 ## Global lifecycle hooks
 
 <Note>When specifying global lifecycle hooks, we recommend using the `init.ts` file.</Note>
