@@ -40,6 +40,10 @@ if (process.env.SENTRY_DSN) {
     maxBreadcrumbs: 0,
     shutdownTimeout: 10,
 
+    enableLogs: false,
+    enableMetrics: false,
+    integrations: [Sentry.httpIntegration({ spans: false })],
+
     serverName: process.env.SERVICE_NAME,
     environment: process.env.APP_ENV,
 
