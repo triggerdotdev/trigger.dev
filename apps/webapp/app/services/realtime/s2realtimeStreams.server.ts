@@ -1,5 +1,10 @@
 // app/realtime/S2RealtimeStreams.ts
 import type { UnkeyCache } from "@internal/cache";
+import {
+  redactCredentialHeaders,
+  redactSessionSseBody,
+  redactTurnCompleteData,
+} from "./sessionOutCredentials.server";
 import type { StreamIngestor, StreamRecord, StreamResponder, StreamResponseOptions } from "./types";
 import type { LogLevel } from "@trigger.dev/core/logger";
 import { Logger } from "@trigger.dev/core/logger";
@@ -353,11 +358,21 @@ export class S2RealtimeStreams implements StreamResponder, StreamIngestor {
     channel?: string,
     limit?: number
   ): Promise<StreamRecord[]> {
-    return this.#readRecordsByName(
+    const records = await this.#readRecordsByName(
       this.toSessionStreamName(friendlyId, io, channel),
       afterSeqNum,
       limit
     );
+    // Only `.out` is filtered: agents never write the token to `.in`, and a server-side proxy may
+    // inject per-turn credentials there that its reader has to receive unchanged.
+    if (io !== "out") return records;
+    return records.map((record) => {
+      const headers = redactCredentialHeaders(record.headers);
+      const data = redactTurnCompleteData(record.data);
+      return headers === record.headers && data === record.data
+        ? record
+        : { ...record, headers, data };
+    });
   }
 
   async listSessionChannels(
@@ -616,6 +631,26 @@ export class S2RealtimeStreams implements StreamResponder, StreamIngestor {
    */
   async streamResponseFromSessionStream(
     request: Request,
+    friendlyId: string,
+    io: "out" | "in",
+    signal: AbortSignal,
+    options?: StreamResponseOptions,
+    channel?: string
+  ): Promise<Response> {
+    const response = await this.#sessionStreamResponse(friendlyId, io, signal, options, channel);
+    if (io !== "out" || !response.body) return response;
+
+    // The body is rewritten on its way out, so the length S2 reported is stale.
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return new Response(response.body.pipeThrough(redactSessionSseBody()), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+
+  async #sessionStreamResponse(
     friendlyId: string,
     io: "out" | "in",
     signal: AbortSignal,
