@@ -283,7 +283,7 @@ describe("SpanPresenter debug spans", () => {
     }
   );
   containerTestWithClickhouse(
-    "reads by spanId and parentSpanId in the run's environment context",
+    "reads in the run's environment context and lists only that environment's child runs",
     async ({ prisma, clickhouseContainer }) => {
       const user = await prisma.user.create({
         data: { email: "span-ctx@example.com", authenticationMethod: "MAGIC_LINK" },
@@ -372,6 +372,68 @@ describe("SpanPresenter debug spans", () => {
       ]);
       expect(insertError).toBeNull();
 
+      // Three runs name the span as their parent: one in this environment, one in another
+      // environment of the same project, and one in another organisation's environment. Span ids
+      // are not tenant identifiers.
+      const stagingEnvironment = await prisma.runtimeEnvironment.create({
+        data: {
+          slug: "staging",
+          type: "STAGING",
+          projectId: project.id,
+          organizationId: organization.id,
+          apiKey: "tr_stg_span_ctx",
+          pkApiKey: "pk_stg_span_ctx",
+          shortcode: "sc-span-ctx-stg",
+        },
+      });
+      const otherOrganization = await prisma.organization.create({
+        data: { title: "span-ctx-other", slug: "span-ctx-other" },
+      });
+      const otherProject = await prisma.project.create({
+        data: {
+          name: "span-ctx-other",
+          slug: "span-ctx-other",
+          organizationId: otherOrganization.id,
+          externalRef: "proj_span_ctx_other",
+        },
+      });
+      const otherEnvironment = await prisma.runtimeEnvironment.create({
+        data: {
+          slug: "prod",
+          type: "PRODUCTION",
+          projectId: otherProject.id,
+          organizationId: otherOrganization.id,
+          apiKey: "tr_prod_span_ctx_other",
+          pkApiKey: "pk_prod_span_ctx_other",
+          shortcode: "sc-span-ctx-other",
+        },
+      });
+      for (const [friendlyId, env, spanId] of [
+        ["run_span_ctx_child", environment, "childrun00000003"],
+        ["run_span_ctx_staging", stagingEnvironment, "stagrun000000003"],
+        ["run_span_ctx_other", otherEnvironment, "otherrun00000003"],
+      ] as const) {
+        await prisma.taskRun.create({
+          data: {
+            friendlyId,
+            taskIdentifier: "child-task",
+            status: "COMPLETED_SUCCESSFULLY",
+            payload: "{}",
+            payloadType: "application/json",
+            traceId: "e".repeat(32),
+            spanId,
+            parentSpanId: "childspan0000003",
+            queue: "task/child-task",
+            runtimeEnvironmentId: env.id,
+            projectId: env.projectId,
+            organizationId: env.organizationId!,
+            environmentType: env.type,
+            engine: "V2",
+            createdAt,
+          },
+        });
+      }
+
       // The environment each run-store read sees in the organisation context.
       const seen: Record<"findRun" | "findRuns", Array<string | undefined>> = {
         findRun: [],
@@ -403,6 +465,12 @@ describe("SpanPresenter debug spans", () => {
         // The parent read names its run; the read by spanId and by parentSpanId name none.
         expect(seen.findRun).toEqual([undefined, environment.id]);
         expect(seen.findRuns).toEqual([environment.id]);
+        // Only the run's own environment's child runs are listed.
+        expect(
+          (
+            result as { span: { triggeredRuns: Array<{ friendlyId: string }> } }
+          ).span.triggeredRuns.map((r) => r.friendlyId)
+        ).toEqual(["run_span_ctx_child"]);
       } finally {
         await Promise.all([
           (repository as any)._flushScheduler.shutdown(),
