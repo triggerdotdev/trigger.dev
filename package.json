@@ -97,6 +97,7 @@
       "@ai-sdk/anthropic@3.0.125": "patches/@ai-sdk__anthropic@3.0.125.patch"
     },
     "overrides": {
+      "deepmerge-ts@<8": "^8.0.2",
       "@types/node": "24.13.3",
       "@types/react-dom@18>@types/react": "18.2.69",
       "react@^18": "18.3.1",

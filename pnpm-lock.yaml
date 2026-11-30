@@ -11,6 +11,7 @@ catalogs:
       version: 7.0.2
 
 overrides:
+  deepmerge-ts@<8: ^8.0.2
   '@types/node': 24.13.3
   '@types/react-dom@18>@types/react': 18.2.69
   react@^18: 18.3.1
@@ -11469,10 +11470,6 @@ packages:
   deep-object-diff@1.1.9:
     resolution: {integrity: sha512-Rn+RuwkmkDwCi2/oXOFS9Gsr5lJZu/yTGpK7wAaAIE75CC+LCGEZHpY6VQJa/RoJcrmaA/docWJZvYohlNkWPA==}
 
-  deepmerge-ts@7.1.5:
-    resolution: {integrity: sha512-HOJkrhaYsweh+W+e74Yn7YStZOilkoPb6fycpwNLKzSPtruFs48nYis0zy5yJz1+ktUhHxoRDJ27RQAWLIJVJw==}
-    engines: {node: '>=16.0.0'}
-
   deepmerge-ts@8.0.2:
     resolution: {integrity: sha512-uqbvqLUMrc6p0MO+WBRtTxY55hmyh94WRwI5a++PZe54X+bfVh59FSN7uWCBCW1CCVjzjnrwzfI8zidE2obMMw==}
     engines: {node: '>=16.9.0'}
@@ -22072,7 +22069,7 @@ snapshots:
   '@prisma/config@6.14.0(magicast@0.3.5)':
     dependencies:
       c12: 3.1.0(magicast@0.3.5)
-      deepmerge-ts: 7.1.5
+      deepmerge-ts: 8.0.2
       effect: 3.22.5
       empathic: 2.0.0
     transitivePeerDependencies:
@@ -22081,7 +22078,7 @@ snapshots:
   '@prisma/config@6.19.0(magicast@0.3.5)':
     dependencies:
       c12: 3.1.0(magicast@0.3.5)
-      deepmerge-ts: 7.1.5
+      deepmerge-ts: 8.0.2
       effect: 3.22.5
       empathic: 2.0.0
     transitivePeerDependencies:
@@ -27096,8 +27093,6 @@ snapshots:
   dedent@1.7.2: {}
 
   deep-object-diff@1.1.9: {}
-
-  deepmerge-ts@7.1.5: {}
 
   deepmerge-ts@8.0.2: {}
 
