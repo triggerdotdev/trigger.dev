@@ -155,7 +155,7 @@ const TOOLS: Array<{
     ownText:
       "This project has no branchable preview environment. Enable preview branches in the dashboard first.",
   },
-  { tool: "list_regions", args: {}, scope: "read:projects", ownText: regionsOff },
+  { tool: "list_regions", args: {}, scope: "read:environments", ownText: regionsOff },
   {
     tool: "promote_deployment",
     args: { ...project, shortCode: "abc" },
@@ -418,7 +418,7 @@ const TOOLS: Array<{
     scope: "read:queues",
     served: /^## Environment concurrency\n/,
   },
-  { tool: "get_limits", args: project, scope: "read:projects", served: /^## Limits\n/ },
+  { tool: "get_limits", args: project, scope: "read:environments", served: /^## Limits\n/ },
   {
     tool: "pause_queue",
     args: queue,
@@ -855,6 +855,26 @@ describe("mcp tools authorization matrix", () => {
       else expect(served[tool], tool).toMatch(expected);
     }
   });
+
+  postgresTest(
+    "get_limits and list_regions refuse a token with only read:projects",
+    async ({ prisma }) => {
+      const { uatCall } = await seed(prisma);
+
+      const outcomes: Record<string, { isError: boolean; refusal: boolean }> = {};
+      for (const tool of ["get_limits", "list_regions"]) {
+        const args = TOOLS.find((t) => t.tool === tool)!.args;
+        const result = await uatCall(tool, args, ["read:projects"]);
+        outcomes[tool] = {
+          isError: result.isError === true,
+          refusal: /^Insufficient scope\b.*\bread:environments\b/.test(textOf(result)),
+        };
+      }
+
+      const refused = { isError: true, refusal: true };
+      expect(outcomes).toEqual({ get_limits: refused, list_regions: refused });
+    }
+  );
 
   postgresTest("no tool answers an error with a JSON body", async ({ prisma }) => {
     const { uatCall } = await seed(prisma);

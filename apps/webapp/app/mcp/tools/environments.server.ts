@@ -324,7 +324,7 @@ export function createEnvironmentsTools(
       description:
         "List the regions this project's runs can execute in, like the Regions page, and which one is the project's default. Change the default with set_default_region.",
       shape: ListRegionsInput.shape,
-      auth: { action: "read", subject: "projects" },
+      auth: { action: "read", subject: "environments" },
       run: async (_input, ctx) => {
         const budget = startReadBudget(deps.readBudgetMs, ctx.signal);
         const project = await budget.read(() => findProject(ctx));
