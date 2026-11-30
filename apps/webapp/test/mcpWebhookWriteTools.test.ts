@@ -10,6 +10,7 @@ import { setTimeout } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
@@ -256,7 +257,7 @@ async function seed(prisma: PrismaClient, redisOptions: RedisOptions, engineDisa
   const b = await createTestOrgProjectWithMember(prisma);
   await prisma.organization.update({
     where: { id: a.organization.id },
-    data: { featureFlags: { hasWebhooksAccess: true } },
+    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, hasWebhooksAccess: true } },
   });
   const sameOrgProject = await prisma.project.create({
     data: {
@@ -831,7 +832,7 @@ describe("hosted webhook endpoint write tools", () => {
       const endpoint = await createEndpoint(prisma, own);
       await prisma.organization.update({
         where: { id: a.organization.id },
-        data: { featureFlags: {} },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
       });
       const tools = WRITE_TOOLS;
 
@@ -858,7 +859,7 @@ describe("hosted webhook endpoint write tools", () => {
       await createEndpoint(prisma, own);
       await prisma.organization.update({
         where: { id: a.organization.id },
-        data: { featureFlags: {} },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
       });
       resetConfirmations({ autoApprove: false });
 
@@ -1419,7 +1420,7 @@ describe("cancel_webhook_waiter", () => {
       const waiterId = await waiterOn(engine, endpoint, { "event.id": "evt_flag" });
       await prisma.organization.update({
         where: { id: a.organization.id },
-        data: { featureFlags: {} },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
       });
       const args = { endpointId: "payments", waiterId };
 

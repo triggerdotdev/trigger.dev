@@ -180,7 +180,7 @@ describe("finalize and deployment checks", () => {
       });
 
       const target = await seed(prisma, loaded, "DEPLOYING");
-      expect(target.authenticated.organization.featureFlags ?? null).toBeNull();
+      expect(target.authenticated.organization.featureFlags).not.toHaveProperty("computeOnly");
       await prisma.organization.update({
         where: { id: target.authenticated.organizationId },
         data: { featureFlags: { computeOnly: true } },

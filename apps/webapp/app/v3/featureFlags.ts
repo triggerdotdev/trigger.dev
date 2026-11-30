@@ -28,6 +28,7 @@ export const FEATURE_FLAG = {
   promotedDashboardAgentPrompt: "promotedDashboardAgentPrompt",
   hasComputeAccess: "hasComputeAccess",
   hasPrivateConnections: "hasPrivateConnections",
+  hasRemoteMcp: "hasRemoteMcp",
   hasSso: "hasSso",
   hasThemeSwitcher: "hasThemeSwitcher",
   hasDocsPanel: "hasDocsPanel",
@@ -163,6 +164,8 @@ export const FeatureFlagCatalog = {
   // (microVM) lanes, with no container fallback. Org-scoped only. Strict z.boolean().
   [FEATURE_FLAG.computeOnly]: z.boolean(),
   [FEATURE_FLAG.hasPrivateConnections]: z.coerce.boolean(),
+  // Lets an organization use the remote MCP server. Strict: a stray string must not turn it on.
+  [FEATURE_FLAG.hasRemoteMcp]: z.boolean(),
   [FEATURE_FLAG.hasSso]: z.coerce.boolean(),
   // Gates the Interface theme setting in /account. Off by default.
   [FEATURE_FLAG.hasThemeSwitcher]: z.coerce.boolean(),

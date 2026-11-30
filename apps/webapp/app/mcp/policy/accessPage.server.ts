@@ -26,7 +26,10 @@ import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashb
 import { CONNECTIONS_CURSOR_PARAM } from "~/utils/mcpClient";
 import { organizationPath } from "~/utils/pathBuilder";
 
-export type AccessPageOptions = { mcpServerEnabled: boolean };
+export type AccessPageOptions = {
+  mcpServerEnabled: boolean;
+  canUseRemoteMcp: (organizationId: string) => Promise<boolean>;
+};
 
 const Params = z.object({ organizationSlug: z.string() });
 
@@ -77,12 +80,14 @@ export type ToolRowData = Omit<McpWriteToolEntry, "approval" | "orgConfigurable"
   revision: string;
 };
 
-export const accessLoader = ({ mcpServerEnabled }: AccessPageOptions) =>
+export const accessLoader = ({ mcpServerEnabled, canUseRemoteMcp }: AccessPageOptions) =>
   dashboardLoader(
     { params: Params, context, authorization },
     async ({ request, params, context, user }) => {
-      if (!mcpServerEnabled) throw redirect(organizationPath({ slug: params.organizationSlug }));
+      const home = organizationPath({ slug: params.organizationSlug });
+      if (!mcpServerEnabled) throw redirect(home);
       if (!context.organizationId) throw new Response("Not Found", { status: 404 });
+      if (!(await canUseRemoteMcp(context.organizationId))) throw redirect(home);
       await requireRecentMfa(request, {
         userId: user.id,
         action: "organizationSecurity",
@@ -143,13 +148,15 @@ export const accessLoader = ({ mcpServerEnabled }: AccessPageOptions) =>
     }
   );
 
-export const accessAction = ({ mcpServerEnabled }: AccessPageOptions) =>
+export const accessAction = ({ mcpServerEnabled, canUseRemoteMcp }: AccessPageOptions) =>
   dashboardAction(
     { params: Params, context, authorization },
     async ({ request, params, context, user }) => {
-      if (!mcpServerEnabled) throw redirect(organizationPath({ slug: params.organizationSlug }));
+      const home = organizationPath({ slug: params.organizationSlug });
+      if (!mcpServerEnabled) throw redirect(home);
       const organizationId = context.organizationId;
       if (!organizationId) throw new Response("Not Found", { status: 404 });
+      if (!(await canUseRemoteMcp(organizationId))) throw redirect(home);
 
       if ((await getImpersonationState(request, user.id)).isImpersonating) {
         return jsonWithErrorMessage(

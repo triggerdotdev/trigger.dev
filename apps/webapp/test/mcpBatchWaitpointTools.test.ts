@@ -16,6 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, vi } from "vitest";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
@@ -919,7 +920,7 @@ describe("list_waitpoint_tokens on the waitpoint store", () => {
       const { own, call } = await seed(prisma, redisOptions, { store });
       await prisma.organization.update({
         where: { id: own.organizationId },
-        data: { featureFlags: { waitpointStoreStandaloneTokens: true } },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, waitpointStoreStandaloneTokens: true } },
       });
       const scope = {
         organizationId: own.organizationId,

@@ -321,8 +321,9 @@ describe("mcp read tools", () => {
     async ({ prisma }) => {
       const { a, identity, request } = await seed(prisma);
       const patOff = await createTestOrgProjectWithMember(prisma, { userId: a.user.id });
+      const unflagged = await createTestOrgProjectWithMember(prisma, { userId: a.user.id });
       const open = await createTestOrgProjectWithMember(prisma, { userId: a.user.id });
-      const orgs = [a, patOff, open];
+      const orgs = [a, patOff, unflagged, open];
       await prisma.project.updateMany({
         where: { id: { in: orgs.map((o) => o.project.id) } },
         data: { version: "V3" },
@@ -336,6 +337,11 @@ describe("mcp read tools", () => {
         orgs.map((o) => text.includes(o.organization.slug) || text.includes(o.project.externalRef));
 
       const partial = (text: string) => ({ shows: shows(text), last: text.split("\n").at(-1) });
+      const oneRefused = (await list("list_orgs")).split("\n").at(-1);
+      await prisma.organization.update({
+        where: { id: unflagged.organization.id },
+        data: { featureFlags: {} },
+      });
       const someRefused = {
         orgs: partial(await list("list_orgs")),
         projects: partial(await list("list_projects")),
@@ -356,18 +362,17 @@ describe("mcp read tools", () => {
       const failing = [await list("list_orgs"), await list("list_projects")];
       mocks.db = prisma as unknown as Record<string | symbol, unknown>;
 
-      const oneHidden =
-        "1 organization is not available to this connection because of its MCP access settings.";
-      expect({ someRefused, allRefused, failing }).toEqual({
+      const hidden = (count: number) =>
+        `${count} organizations are not available to this connection: remote MCP is not enabled for them yet, or their MCP access settings refuse this connection.`;
+      expect({ oneRefused, someRefused, allRefused, failing }).toEqual({
+        oneRefused:
+          "1 organization is not available to this connection: remote MCP is not enabled for it yet, or its MCP access settings refuse this connection.",
         someRefused: {
-          orgs: { shows: [true, false, true], last: oneHidden },
-          projects: { shows: [true, false, true], last: oneHidden },
+          orgs: { shows: [true, false, false, true], last: hidden(2) },
+          projects: { shows: [true, false, false, true], last: hidden(2) },
         },
         failing: ["The tool failed. Try again later.", "The tool failed. Try again later."],
-        allRefused: [
-          "3 organizations are not available to this connection because of their MCP access settings.",
-          "3 organizations are not available to this connection because of their MCP access settings.",
-        ],
+        allRefused: [hidden(4), hidden(4)],
       });
     }
   );

@@ -7,7 +7,7 @@ import { parsePacket } from "@trigger.dev/core/v3";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
 import { createHash } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { uniqueId } from "./fixtures/environmentVariablesFixtures";
+import { TEST_ORG_FEATURE_FLAGS, uniqueId } from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 
@@ -124,6 +124,10 @@ async function seed(prisma: PrismaClient, redisOptions: any) {
   mocks.engine = engine as unknown as Record<string | symbol, unknown>;
 
   const environment = await setupAuthenticatedEnvironment(prisma, "DEVELOPMENT");
+  await prisma.organization.update({
+    where: { id: environment.organizationId },
+    data: { featureFlags: TEST_ORG_FEATURE_FLAGS },
+  });
   const { worker } = await setupBackgroundWorker(engine, environment, ["task-a", "task-b"]);
 
   const user = await prisma.user.create({

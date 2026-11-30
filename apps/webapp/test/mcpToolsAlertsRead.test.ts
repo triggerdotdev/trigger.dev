@@ -4,6 +4,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
 import { describe, expect, vi } from "vitest";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
@@ -180,7 +181,7 @@ async function seed(
   });
   await prisma.organization.updateMany({
     where: { id: { in: [a.organization.id, b.organization.id] } },
-    data: { featureFlags: { alertsEnabled: true } },
+    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, alertsEnabled: true } },
   });
   const env = (projectId: string, organizationId: string) =>
     createRuntimeEnvironment(prisma, {

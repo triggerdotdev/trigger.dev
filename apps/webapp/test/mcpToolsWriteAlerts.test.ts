@@ -4,6 +4,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
 import { describe, expect, vi } from "vitest";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   createTestUser,
@@ -117,7 +118,7 @@ async function seed(prisma: PrismaClient) {
   const b = await createTestOrgProjectWithMember(prisma);
   await prisma.organization.update({
     where: { id: a.organization.id },
-    data: { featureFlags: { alertsEnabled: true } },
+    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, alertsEnabled: true } },
   });
   const env = await createRuntimeEnvironment(prisma, {
     projectId: a.project.id,

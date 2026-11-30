@@ -28,13 +28,16 @@ import { accessAction, accessLoader, type ToolRowData } from "~/mcp/policy/acces
 import { areaConfirmation } from "~/utils/mcpConfirmationArea";
 import { CONNECTIONS_CURSOR_PARAM } from "~/utils/mcpClient";
 import { pageMeta } from "~/utils/pageTitle";
+import { canUseRemoteMcp } from "~/v3/canUseRemoteMcp.server";
 import { McpAccessSection, Subsection } from "./McpAccessSection";
 
 export const meta = pageMeta("Access");
 
-export const loader = accessLoader({ mcpServerEnabled: env.MCP_SERVER_ENABLED });
+const accessOptions = { mcpServerEnabled: env.MCP_SERVER_ENABLED, canUseRemoteMcp };
 
-export const action = accessAction({ mcpServerEnabled: env.MCP_SERVER_ENABLED });
+export const loader = accessLoader(accessOptions);
+
+export const action = accessAction(accessOptions);
 
 const SEGMENTS = [
   { value: "ask" as const, label: "Ask every time", icon: <HandRaisedIcon className="size-3" /> },

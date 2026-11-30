@@ -22,8 +22,8 @@ async function withoutRefused<T>(
 
 const notAvailableText = (count: number) =>
   count === 1
-    ? "1 organization is not available to this connection because of its MCP access settings."
-    : `${count} organizations are not available to this connection because of their MCP access settings.`;
+    ? "1 organization is not available to this connection: remote MCP is not enabled for it yet, or its MCP access settings refuse this connection."
+    : `${count} organizations are not available to this connection: remote MCP is not enabled for them yet, or their MCP access settings refuse this connection.`;
 
 // A partial list says how many organizations were left out, never which.
 const withHidden = (text: string, hidden: number) =>

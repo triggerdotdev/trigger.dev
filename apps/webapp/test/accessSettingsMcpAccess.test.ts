@@ -41,6 +41,7 @@ vi.mock("~/db.server", () => ({
 
 import { mcpWriteToolCatalogue } from "~/mcp/policy/catalogue.server";
 import { accessAction, accessLoader } from "~/mcp/policy/accessPage.server";
+import { canUseRemoteMcp } from "~/v3/canUseRemoteMcp.server";
 import { commitImpersonationSession, setImpersonationId } from "~/services/impersonation.server";
 import { MFA_VERIFIED_AT_SESSION_KEY } from "~/services/mfa/mfaPolicy.server";
 import { commitSession, getSession } from "~/services/sessionStorage.server";
@@ -52,8 +53,8 @@ type Handler = (args: {
   user: { id: string };
 }) => Promise<Response>;
 
-const loader = accessLoader({ mcpServerEnabled: true });
-const action = accessAction({ mcpServerEnabled: true });
+const loader = accessLoader({ mcpServerEnabled: true, canUseRemoteMcp });
+const action = accessAction({ mcpServerEnabled: true, canUseRemoteMcp });
 
 const suffix = () => Math.random().toString(36).slice(2, 10);
 
@@ -75,6 +76,7 @@ async function seed(prisma: PrismaClient) {
     data: {
       title: slug,
       slug,
+      featureFlags: { hasRemoteMcp: true },
       members: {
         create: [
           { userId: owner.id, role: "ADMIN" },

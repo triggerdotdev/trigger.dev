@@ -959,6 +959,7 @@ describe("withMcpToolAuth", () => {
       organizationSlug: a.organization.slug,
     });
     const reasons = [
+      "remote_mcp_not_enabled",
       "org_mcp_disabled",
       "org_connections_disabled",
       "org_pat_disabled",
@@ -1154,6 +1155,22 @@ describe("withMcpToolAuth", () => {
       const allowed = { ran: true, outcome: "ok", denyReason: undefined, rawQueries: 1 };
 
       const noRows = await call(a.project.externalRef);
+      const setRemoteMcp = (featureFlags: object) =>
+        prisma.organization.update({ where: { id: a.organization.id }, data: { featureFlags } });
+      await setRemoteMcp({});
+      const flagOff = await call(a.project.externalRef);
+      const flagOffOtherOrg = await call(b.project.externalRef);
+      await setRemoteMcp({ hasRemoteMcp: "true" });
+      const flagUnreadable = await call(a.project.externalRef);
+      await setRemoteMcp({});
+      await prisma.featureFlag.create({ data: { key: "hasRemoteMcp", value: true } });
+      const flagOnForEveryone = await call(a.project.externalRef);
+      await setRemoteMcp({ hasRemoteMcp: "true" });
+      const unreadableFallsToGlobal = await call(a.project.externalRef);
+      await setRemoteMcp({ hasRemoteMcp: false });
+      const flagOffOverridesGlobal = await call(a.project.externalRef);
+      await prisma.featureFlag.deleteMany({ where: { key: "hasRemoteMcp" } });
+      await setRemoteMcp({ hasRemoteMcp: true });
       await setPolicy({ allowMcp: false });
       const off = await call(a.project.externalRef);
       const otherOrg = await call(b.project.externalRef);
@@ -1201,8 +1218,20 @@ describe("withMcpToolAuth", () => {
       const otherMember = await call(a.project.externalRef, otherCaller);
       mocks.db = prisma as unknown as Record<string | symbol, unknown>;
 
+      const flagRefused = {
+        ran: false,
+        outcome: "blocked",
+        denyReason: "remote_mcp_not_enabled",
+        rawQueries: 1,
+      };
       expect({
         noRows,
+        flagOff,
+        flagOffOtherOrg,
+        flagUnreadable,
+        flagOnForEveryone,
+        unreadableFallsToGlobal,
+        flagOffOverridesGlobal,
         off,
         otherOrg,
         patOff,
@@ -1212,6 +1241,12 @@ describe("withMcpToolAuth", () => {
         otherMember,
       }).toEqual({
         noRows: allowed,
+        flagOff: flagRefused,
+        flagOffOtherOrg: allowed,
+        flagUnreadable: flagRefused,
+        flagOnForEveryone: allowed,
+        unreadableFallsToGlobal: allowed,
+        flagOffOverridesGlobal: flagRefused,
         off: { ran: false, outcome: "blocked", denyReason: "org_mcp_disabled", rawQueries: 1 },
         otherOrg: allowed,
         patOff: { ran: false, outcome: "blocked", denyReason: "org_pat_disabled", rawQueries: 1 },

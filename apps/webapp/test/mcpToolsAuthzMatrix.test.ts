@@ -113,7 +113,7 @@ vi.mock("~/services/rbac.server", () => ({
 }));
 
 import { PostgresRunStore } from "@internal/run-store";
-import { resetConfirmations } from "./helpers/mcpConfirm";
+import { pending, resetConfirmations } from "./helpers/mcpConfirm";
 import { mcpTools } from "~/mcp/registry.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
@@ -786,14 +786,19 @@ async function seed(prisma: PrismaClient) {
     projectRef: a.project.externalRef,
   });
 
-  const outsiderCall = (tool: string, args: Record<string, unknown>) =>
+  const outsiderCall = (tool: string, args: Record<string, unknown>, scoped = true) =>
     call(tool)(
-      withProject(args),
+      scoped ? withProject(args) : args,
       { kind: "pat", userId: outsider.user.id, tokenId: outsiderPat.id },
       bearer(outsiderPat.token)
     );
 
-  const uatCall = async (tool: string, args: Record<string, unknown>, cap: string[]) => {
+  const uatCall = async (
+    tool: string,
+    args: Record<string, unknown>,
+    cap: string[],
+    scoped = true
+  ) => {
     const token = await signUserActorToken(SECRET, {
       userId: a.user.id,
       client: "mcp",
@@ -802,13 +807,16 @@ async function seed(prisma: PrismaClient) {
       cap,
     });
     return call(tool)(
-      withProject(args),
+      scoped ? withProject(args) : args,
       { kind: "uat", userId: a.user.id, sourceTokenId: memberPat.id, cap },
       bearer(token)
     );
   };
 
-  return { outsiderCall, uatCall };
+  const setRemoteMcp = (featureFlags: object) =>
+    prisma.organization.update({ where: { id: a.organization.id }, data: { featureFlags } });
+
+  return { outsiderCall, uatCall, setRemoteMcp, organization: a.organization };
 }
 
 describe("mcp tools authorization matrix", () => {
@@ -823,6 +831,42 @@ describe("mcp tools authorization matrix", () => {
 
     expect(outcomes).toEqual(Object.fromEntries(TOOLS.map(({ tool }) => [tool, "Not authorized"])));
   });
+
+  postgresTest(
+    "an organization without remote MCP refuses its members and stays hidden from outsiders",
+    async ({ prisma }) => {
+      const { outsiderCall, uatCall, setRemoteMcp, organization } = await seed(prisma);
+      const all = [...new Set([...TOOLS, ...MISSING_ARGS].map((t) => t.scope))];
+      const createProject = { orgParam: organization.slug, name: "new" };
+      const outsiderAnswers = async () => {
+        const answers: Record<string, string> = {};
+        for (const { tool, args } of TOOLS) answers[tool] = textOf(await outsiderCall(tool, args));
+        answers.create_project_in_org = textOf(
+          await outsiderCall("create_project_in_org", createProject, false)
+        ).replace(/boundary="\w+"/g, "");
+        return answers;
+      };
+      const flagged = await outsiderAnswers();
+
+      await setRemoteMcp({});
+      const unflagged = await outsiderAnswers();
+      resetConfirmations({ autoApprove: false });
+      const refused =
+        /^Remote MCP is not enabled for organization .+ yet\. Ask whoever runs this Trigger\.dev instance to enable it\.$/;
+      const member: Record<string, boolean> = {};
+      for (const { tool, args } of TOOLS) {
+        member[tool] = refused.test(textOf(await uatCall(tool, args, all)));
+      }
+      member.create_project_in_org = refused.test(
+        textOf(await uatCall("create_project_in_org", createProject, all, false))
+      );
+
+      expect(unflagged).toEqual(flagged);
+      expect(member).toEqual(Object.fromEntries(Object.keys(member).map((tool) => [tool, true])));
+      expect(pending()).toEqual([]);
+      expect(await prisma.project.count({ where: { name: "new" } })).toBe(0);
+    }
+  );
 
   // Catches: a tool gated on a different scope than its row declares, in either direction.
   postgresTest("every tool needs exactly its own scope in a uat cap", async ({ prisma }) => {

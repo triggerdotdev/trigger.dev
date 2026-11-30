@@ -11,6 +11,7 @@ import { SelectBestEnvironmentPresenter } from "./SelectBestEnvironmentPresenter
 import { sortEnvironments } from "~/utils/environmentSort";
 import { defaultAvatar, parseAvatar } from "~/components/primitives/Avatar";
 import { bufferedTasksEnabled } from "~/v3/buffer/bufferedTasksFlag.server";
+import { hasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
 import { globalFeatureFlags, mergeOrgFeatureFlags } from "~/v3/featureFlags.server";
 import { hydrateEnvsWithActivity } from "./v3/BranchesPresenter.server";
 
@@ -183,6 +184,7 @@ export class OrganizationsPresenter {
             oidcEnabled: await isExternalOidcEnabled(org.featureFlags),
             trustedDeploysEnabled: await isTrustedDeploysEnabled(org.featureFlags),
             bufferedTasksEnabled: bufferedTasksEnabled(org.featureFlags),
+            hasRemoteMcp: hasRemoteMcp(org.featureFlags, globalFlags.hasRemoteMcp),
           },
           supportAccessMode: org.supportAccessMode,
           projects: org.projects.map((project) => ({

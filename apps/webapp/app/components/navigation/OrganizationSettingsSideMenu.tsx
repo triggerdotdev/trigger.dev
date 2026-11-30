@@ -161,7 +161,7 @@ export function OrganizationSettingsSideMenu({
             to={organizationSecurityPath(organization)}
             data-action="security"
           />
-          {isMcpServerEnabled && (
+          {isMcpServerEnabled && featureFlags.hasRemoteMcp && (
             <SideMenuItem
               name="Access"
               icon={KeyIcon}

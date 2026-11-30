@@ -4,6 +4,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { createHash, randomBytes } from "node:crypto";
 import { afterAll, describe, expect, vi } from "vitest";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   createTestUser,
@@ -1211,7 +1212,7 @@ describe("promote, rollback and cancel deployment", () => {
         expect(await waitsOn(prisma, "WorkerDeploymentPromotion", 15_000)).toBe(true);
         await prisma.organization.update({
           where: { id: s.a.organization.id },
-          data: { featureFlags: { computeOnly: true } },
+          data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, computeOnly: true } },
         });
         await promotions.release();
         expect((await run).isError).toBe(true);
@@ -1713,7 +1714,7 @@ describe("deploy_tracked_branch", () => {
     const s = await seed(prisma);
     await prisma.organization.update({
       where: { id: s.a.organization.id },
-      data: { featureFlags: { deployNowEnabled: true } },
+      data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, deployNowEnabled: true } },
     });
     const installation = await prisma.githubAppInstallation.create({
       data: {
@@ -1788,12 +1789,12 @@ describe("deploy_tracked_branch", () => {
       });
       await prisma.organization.update({
         where: { id: s.a.organization.id },
-        data: { featureFlags: {} },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
       });
       expect(await refusal(prodOnly)).toContain("Deploy now feature is not enabled");
       await prisma.organization.update({
         where: { id: s.a.organization.id },
-        data: { featureFlags: { deployNowEnabled: true } },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, deployNowEnabled: true } },
       });
       await prisma.connectedGithubRepository.deleteMany({ where: { projectId: s.a.project.id } });
       expect(await refusal(prodOnly)).toContain("no connected GitHub repository");
@@ -2003,7 +2004,7 @@ describe("deploy_tracked_branch", () => {
       });
       await prisma.organization.update({
         where: { id: s.a.organization.id },
-        data: { featureFlags: {} },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
       });
       const { tools, triggered } = deployTools(pool, prisma);
 
