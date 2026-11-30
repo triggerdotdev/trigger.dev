@@ -745,4 +745,127 @@ describe("RunsReplicationService (part 4/7)", () => {
       await metricsHelper.shutdown();
     }
   );
+
+  // Catches: the feed's handler losing the old row of an update under full replica identity, or
+  // landing the old row instead of the new one.
+  replicationContainerTest(
+    "hands the handler an update's old row beside the new one and lands only the new row",
+    async ({ clickhouseContainer, redisOptions, postgresContainer, prisma }) => {
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-old-row",
+        logLevel: "warn",
+      });
+
+      const runsReplicationService = new RunsReplicationService({
+        clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+        pgConnectionUrl: postgresContainer.getConnectionUri(),
+        serviceName: "runs-replication-old-row",
+        slotName: "task_runs_old_row_v1",
+        publicationName: "task_runs_old_row_v1_publication",
+        redisOptions,
+        maxFlushConcurrency: 1,
+        flushIntervalMs: 100,
+        flushBatchSize: 1,
+        leaderLockTimeoutMs: 5000,
+        leaderLockExtendIntervalMs: 1000,
+        ackIntervalSeconds: 5,
+        logLevel: "warn",
+      });
+
+      const updates: any[] = [];
+      runsReplicationService.events.on("message", ({ message }) => {
+        if (message.tag === "update") updates.push(message);
+      });
+
+      try {
+        await runsReplicationService.start();
+
+        const organization = await prisma.organization.create({
+          data: { title: "test-old-row", slug: "test-old-row" },
+        });
+        const project = await prisma.project.create({
+          data: {
+            name: "test-old-row",
+            slug: "test-old-row",
+            organizationId: organization.id,
+            externalRef: "test-old-row",
+          },
+        });
+        const runtimeEnvironment = await prisma.runtimeEnvironment.create({
+          data: {
+            slug: "test-old-row",
+            type: "DEVELOPMENT",
+            projectId: project.id,
+            organizationId: organization.id,
+            apiKey: "test-old-row",
+            pkApiKey: "test-old-row",
+            shortcode: "test-old-row",
+          },
+        });
+
+        const taskRun = await prisma.taskRun.create({
+          data: {
+            friendlyId: `run_old_row_${Date.now()}`,
+            taskIdentifier: "my-task-old-row",
+            payload: JSON.stringify({ foo: "old-row" }),
+            payloadType: "application/json",
+            traceId: "old-row-1234",
+            spanId: "old-row-1234",
+            queue: "test-old-row",
+            runtimeEnvironmentId: runtimeEnvironment.id,
+            projectId: project.id,
+            organizationId: organization.id,
+            environmentType: "DEVELOPMENT",
+            engine: "V2",
+            status: "PENDING",
+          },
+        });
+
+        await prisma.$transaction(async (tx) => {
+          await tx.taskRun.update({
+            where: { id: taskRun.id },
+            data: { status: TaskRunStatus.EXECUTING },
+          });
+        });
+
+        const update = await vi.waitFor(
+          () => {
+            const found = updates.filter((m) => m.new?.id === taskRun.id);
+            expect(found).toHaveLength(1);
+            return found[0];
+          },
+          { timeout: 30_000, interval: 100 }
+        );
+
+        expect(update.tag).toBe("update");
+        expect(update.key).toBeNull();
+        expect(update.old.id).toBe(taskRun.id);
+        expect(update.new.id).toBe(taskRun.id);
+        expect(update.old.status).toBe(TaskRunStatus.PENDING);
+        expect(update.new.status).toBe(TaskRunStatus.EXECUTING);
+
+        const queryRuns = clickhouse.reader.query({
+          name: "runs-replication-old-row",
+          query:
+            "SELECT run_id, status FROM trigger_dev.task_runs_v2 FINAL WHERE run_id = {run_id:String} AND _is_deleted = 0",
+          schema: z.object({ run_id: z.string(), status: z.string() }),
+          params: z.object({ run_id: z.string() }),
+        });
+
+        await vi.waitFor(
+          async () => {
+            const [queryError, rows] = await queryRuns({ run_id: taskRun.id });
+            expect(queryError).toBeNull();
+            expect(rows).toEqual([{ run_id: taskRun.id, status: TaskRunStatus.EXECUTING }]);
+          },
+          { timeout: 30_000, interval: 250 }
+        );
+      } finally {
+        await runsReplicationService.stop();
+      }
+    }
+  );
 });

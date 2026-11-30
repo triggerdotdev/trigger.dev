@@ -541,4 +541,143 @@ describe("RunsReplicationService (part 8/8) - dual-source dedup", () => {
       }
     }
   );
+
+  // Catches: start() going on past a source that cannot connect, or a later source subscribing,
+  // creating its slot or landing rows after an earlier source failed.
+  replicationContainerTest(
+    "start() rejects at a first source that cannot connect and never subscribes the later source",
+    async ({ clickhouseContainer, redisOptions, postgresContainer, network }) => {
+      const missingDatabaseUrl = new URL(postgresContainer.getConnectionUri());
+      missingDatabaseUrl.pathname = "/a1_database_that_does_not_exist";
+
+      const { url: newUrl, container: pg17 } = await createPostgresContainer(network, {
+        imageTag: "docker.io/postgres:17",
+      });
+
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-start-fails",
+        logLevel: "warn",
+      });
+
+      const newPrisma = new PrismaClient({ datasources: { db: { url: newUrl } } });
+      let runsReplicationService: RunsReplicationService | undefined;
+
+      try {
+        await newPrisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+
+        runsReplicationService = new RunsReplicationService({
+          clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+          serviceName: "runs-replication-start-fails",
+          pgConnectionUrl: missingDatabaseUrl.toString(),
+          slotName: "tr_start_fails_legacy",
+          publicationName: "tr_start_fails_legacy_pub",
+          redisOptions,
+          sources: [
+            {
+              id: "legacy",
+              pgConnectionUrl: missingDatabaseUrl.toString(),
+              slotName: "tr_start_fails_legacy",
+              publicationName: "tr_start_fails_legacy_pub",
+              originGeneration: 0,
+            },
+            {
+              id: "new",
+              pgConnectionUrl: newUrl,
+              slotName: "tr_start_fails_new",
+              publicationName: "tr_start_fails_new_pub",
+              originGeneration: 1,
+            },
+          ],
+          maxFlushConcurrency: 1,
+          flushIntervalMs: 100,
+          flushBatchSize: 1,
+          leaderLockTimeoutMs: 5000,
+          leaderLockExtendIntervalMs: 1000,
+          ackIntervalSeconds: 5,
+          logLevel: "warn",
+        });
+
+        const startError = await runsReplicationService.start().then(
+          () => undefined,
+          (error: unknown) => error as { code?: string; message?: string }
+        );
+
+        // Recorded on base.
+        expect({ code: startError?.code, message: startError?.message }).toEqual({
+          code: "3D000",
+          message: 'database "a1_database_that_does_not_exist" does not exist',
+        });
+
+        const org = await newPrisma.organization.create({
+          data: { title: "start-fails", slug: "start-fails" },
+        });
+        const project = await newPrisma.project.create({
+          data: {
+            name: "start-fails",
+            slug: "start-fails",
+            organizationId: org.id,
+            externalRef: "start-fails",
+          },
+        });
+        const env = await newPrisma.runtimeEnvironment.create({
+          data: {
+            slug: "start-fails",
+            type: "PRODUCTION",
+            projectId: project.id,
+            organizationId: org.id,
+            apiKey: "start-fails",
+            pkApiKey: "start-fails",
+            shortcode: "start-fails",
+          },
+        });
+        const run = await newPrisma.taskRun.create({
+          data: {
+            friendlyId: `run_start_fails_${Date.now()}`,
+            taskIdentifier: "my-task",
+            payload: JSON.stringify({ foo: "bar" }),
+            payloadType: "application/json",
+            traceId: "start-fails",
+            spanId: "start-fails",
+            queue: "test",
+            runtimeEnvironmentId: env.id,
+            projectId: project.id,
+            organizationId: org.id,
+            environmentType: "PRODUCTION",
+            engine: "V2",
+            status: "PENDING",
+          },
+        });
+
+        const visible = clickhouse.reader.query({
+          name: "runs-replication-start-fails",
+          query:
+            "SELECT run_id FROM trigger_dev.task_runs_v2 FINAL WHERE run_id = {run_id:String} AND _is_deleted = 0",
+          schema: z.object({ run_id: z.string() }),
+          params: z.object({ run_id: z.string() }),
+        });
+
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const slots = await newPrisma.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_replication_slots WHERE slot_name = 'tr_start_fails_new'`;
+          const publications = await newPrisma.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_publication WHERE pubname = 'tr_start_fails_new_pub'`;
+          const [queryError, rows] = await visible({ run_id: run.id });
+          expect(queryError).toBeNull();
+          expect({
+            slots: Number(slots[0]!.n),
+            publications: Number(publications[0]!.n),
+            visible: rows?.length ?? 0,
+          }).toEqual({ slots: 0, publications: 0, visible: 0 });
+          await setTimeout(250);
+        }
+      } finally {
+        await runsReplicationService?.shutdown();
+        await runsReplicationService?.stop();
+        await newPrisma.$disconnect();
+        await pg17.stop({ timeout: 0 });
+      }
+    }
+  );
 });
