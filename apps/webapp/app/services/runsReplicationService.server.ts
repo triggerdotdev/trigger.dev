@@ -52,6 +52,15 @@ import {
   type JsonParseRecoveryOutcome,
 } from "~/v3/eventRepository/sanitizeRowsOnParseError.server";
 
+/**
+ * How often a MemoryDB source reads its pending changes, independent of the flush interval. Measured
+ * at 250 changes a second: the lag and the insert cost both stay within today's feed's.
+ */
+export const MEMORYDB_POLL_INTERVAL_MS = 300;
+
+/** How often the MemoryDB source's lease holder samples its backlog for the pending gauges. */
+export const MEMORYDB_PENDING_SAMPLE_INTERVAL_MS = 5_000;
+
 interface TransactionEvent<T = any> {
   tag: "insert" | "update" | "delete";
   data: T;
@@ -424,10 +433,12 @@ export class RunsReplicationService {
 
     for (const source of sources) {
       if (source.kind === "memorydb") {
+        // The gauges read 0 once the lease expires, without waiting for the next sample.
+        let pending = { oldestAgeMs: 0, count: 0 };
         const reader = new MemoryDbSourceReader({
           source,
           leaseOwner: `${options.serviceName}:${source.id}:${nanoid()}`,
-          pollIntervalMs: options.flushIntervalMs ?? 100,
+          pollIntervalMs: MEMORYDB_POLL_INTERVAL_MS,
           readLimit: options.flushBatchSize ?? 50,
           // Two full rounds of flushes: enough to keep every flush slot busy, while a backlog
           // cannot queue more batches than that ahead of the write-ahead log's.
@@ -436,7 +447,30 @@ export class RunsReplicationService {
           present: (item, committedAtMs) => this.#presentFromMemoryDb(source, item, committedAtMs),
           onError: (error) => this.options.onSourceError?.({ sourceId: source.id, error }),
           logger: this.logger,
+          pending: {
+            intervalMs: MEMORYDB_PENDING_SAMPLE_INTERVAL_MS,
+            record: (oldestAgeMs, count) => {
+              pending = { oldestAgeMs, count };
+            },
+          },
         });
+        this._meter
+          .createObservableGauge("runs_replication.memorydb_pending_changes", {
+            description:
+              "Pending changes in the MemoryDB source at its last sample; 0 without the lease",
+            unit: "changes",
+          })
+          .addCallback((result) =>
+            result.observe(reader.leaseHeld ? pending.count : 0, { source: source.id })
+          );
+        this._meter
+          .createObservableGauge("runs_replication.memorydb_oldest_pending_age_ms", {
+            description: "Age of the MemoryDB source's oldest pending change; 0 without the lease",
+            unit: "ms",
+          })
+          .addCallback((result) =>
+            result.observe(reader.leaseHeld ? pending.oldestAgeMs : 0, { source: source.id })
+          );
         this._memoryDbReader = reader;
         this.events.on("flushSettled", (s) => reader.onFlushSettled(s));
         continue;

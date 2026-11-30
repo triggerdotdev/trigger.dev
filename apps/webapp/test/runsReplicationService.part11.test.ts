@@ -2,9 +2,12 @@ import { ClickHouse } from "@internal/clickhouse";
 import { createRedisClient, type RedisClient, type RedisOptions } from "@internal/redis";
 import {
   ClickhouseFeedStore,
+  feedLeaseKey,
   PENDING_CHANGE_LUA,
   pendingChangeIndexKeyForRun,
   pendingChangeKey,
+  PENDING_PARTITION_COUNT,
+  runToPartition,
   type ActiveRunFeedRead,
   type ActiveRunFeedReader,
 } from "@internal/run-store";
@@ -16,6 +19,8 @@ import { z } from "zod";
 import { ClickhouseFactory, type ClientType } from "~/services/clickhouse/clickhouseFactory.server";
 import type { OrganizationDataStoresRegistry } from "~/services/dataStores/organizationDataStoresRegistry.server";
 import {
+  MEMORYDB_PENDING_SAMPLE_INTERVAL_MS,
+  MEMORYDB_POLL_INTERVAL_MS,
   RunsReplicationService,
   type FlushedRunOutcome,
   type RunsReplicationServiceEvents,
@@ -136,12 +141,44 @@ const V = (n: bigint) => ((254n << 56n) | n).toString();
 type Settlement = RunsReplicationServiceEvents["flushSettled"][0];
 
 /**
- * Counts lease calls and partition-0 index reads (one per tick that held the lease), records each
- * clear, and can hold index reads (so a tick stays running) or landed clears until released.
+ * Its index reads fail while `failReads` is set, so every tick fails after taking the lease, and its
+ * lease renewals fail while `failLease` is set, as a timed-out command would.
+ */
+class FailingReadsFeedStore extends ClickhouseFeedStore {
+  failReads = false;
+  failLease = false;
+
+  override acquireOrRenewLease(owner: string, ttlMs: number) {
+    if (this.failLease) return Promise.reject(new Error("lease renewal fails"));
+    return super.acquireOrRenewLease(owner, ttlMs);
+  }
+
+  override readIndex(partition: number, offset: number, limit: number) {
+    if (this.failReads) return Promise.reject(new Error("index read fails"));
+    return super.readIndex(partition, offset, limit);
+  }
+}
+
+/** Its backlog read of partition 0 always fails, as a timed-out command would. */
+class FailingSummaryFeedStore extends ClickhouseFeedStore {
+  summaryFailures = 0;
+
+  override summary(partition: number) {
+    if (partition !== 0) return super.summary(partition);
+    this.summaryFailures++;
+    return Promise.reject(new Error("summary fails"));
+  }
+}
+
+/**
+ * Counts lease calls, partition-0 index reads (one per tick that held the lease) and backlog reads,
+ * records each clear, and can hold index reads (so a tick stays running) or landed clears until
+ * released.
  */
 class CountingFeedStore extends ClickhouseFeedStore {
   acquires = 0;
   partition0Reads = 0;
+  summaries = 0;
   clears: Array<{ runId: string; rowLanded: boolean; creationLanded: boolean }> = [];
   holdReads = false;
   holdClears = false;
@@ -167,6 +204,11 @@ class CountingFeedStore extends ClickhouseFeedStore {
     if (partition === 0) this.partition0Reads++;
     if (this.holdReads) await new Promise<void>((resolve) => this.heldReads.push(resolve));
     return super.readIndex(partition, offset, limit);
+  }
+
+  override summary(partition: number) {
+    this.summaries++;
+    return super.summary(partition);
   }
 
   override async clearPendingChange(
@@ -1603,6 +1645,422 @@ describe("RunsReplicationService (part 11) - MemoryDB source", () => {
       } finally {
         await service.stop();
         await proxy.close();
+        await redis.quit();
+      }
+    }
+  );
+
+  // Catches: gauges that miss the holder's backlog, report it on a process without the lease
+  // (never held, lost, expired while its renewals fail, or stopped), never fall once changes land,
+  // or appear without the source.
+  replicationContainerTest(
+    "reports the pending count and oldest pending age on the lease holder, and zero elsewhere",
+    async ({ clickhouseContainer, redisOptions, postgresContainer, prisma }) => {
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-memorydb-gauges",
+        logLevel: "warn",
+      });
+      const refused = new ClickHouse({
+        url: "http://127.0.0.1:1",
+        name: "runs-replication-memorydb-gauges-refused",
+        logLevel: "error",
+      });
+      const redis = createRedisClient(redisOptions);
+      const env = await seedOrgEnvironment(prisma, "memorydb-gauges");
+      const routes = new Map([[env.organizationId, refused]]);
+      const holderMetrics = createInMemoryMetrics();
+      const holderStore = new FailingReadsFeedStore(redis);
+      const holderErrors: unknown[] = [];
+      const { writer, source } = standInSource(redis, holderStore);
+      const holder = buildService(redisOptions, [source], {
+        clickhouseFactory: new OrgRoutingClickhouseFactory(routes),
+        meter: holderMetrics.meter,
+        onSourceError: (info) => holderErrors.push(info),
+        insertBaseDelayMs: 10,
+        insertMaxDelayMs: 50,
+        logLevel: "error",
+      });
+      const otherMetrics = createInMemoryMetrics();
+      const otherStore = new CountingFeedStore(redis);
+      const other = buildService(redisOptions, [standInSource(redis, otherStore).source], {
+        clickhouseFactory: new OrgRoutingClickhouseFactory(routes),
+        meter: otherMetrics.meter,
+        logLevel: "error",
+      });
+
+      async function gauges(metrics: ReturnType<typeof createInMemoryMetrics>) {
+        metrics.reset();
+        const { getMetricData } = makeMetricReaders(await metrics.getMetrics());
+        const value = (name: string) =>
+          getMetricData(name)?.dataPoints.find((point) => point.attributes.source === "memorydb")
+            ?.value;
+        return {
+          count: value("runs_replication.memorydb_pending_changes"),
+          age: value("runs_replication.memorydb_oldest_pending_age_ms"),
+        };
+      }
+      async function waitForGauges(
+        metrics: ReturnType<typeof createInMemoryMetrics>,
+        expected: (g: Awaited<ReturnType<typeof gauges>>) => void
+      ) {
+        await vi.waitFor(async () => expected(await gauges(metrics)), {
+          timeout: 30_000,
+          interval: 100,
+        });
+      }
+      const backlogOf3 = (g: Awaited<ReturnType<typeof gauges>>) => {
+        expect(g.count).toBe(3);
+        expect(g.age).toBeGreaterThan(0);
+      };
+      const zero = (g: Awaited<ReturnType<typeof gauges>>) =>
+        expect(g).toEqual({ count: 0, age: 0 });
+
+      const runs: TaskRun[] = [];
+      try {
+        await holder.start();
+        for (const name of ["g1", "g2", "g3"]) {
+          const run = await standInRun(prisma, env, name);
+          await writer.create(run);
+          runs.push(run);
+        }
+        await waitForGauges(holderMetrics, backlogOf3);
+
+        // The oldest change sits in an earlier partition than another's: the age is the largest
+        // `now - oldest` over every partition, not the last partition's, and not the count.
+        const byPartition = [...runs].sort((a, b) => runToPartition(a.id) - runToPartition(b.id));
+        expect(runToPartition(byPartition[0]!.id)).toBeLessThan(runToPartition(byPartition[2]!.id));
+        const oldestMs = Date.now() - 600_000;
+        await redis.zadd(
+          pendingChangeIndexKeyForRun(byPartition[0]!.id),
+          "XX",
+          oldestMs,
+          byPartition[0]!.id
+        );
+        const oldestAge = (g: Awaited<ReturnType<typeof gauges>>) => {
+          expect(g.count).toBe(3);
+          expect(g.age).toBeGreaterThanOrEqual(600_000);
+          expect(g.age).toBeLessThanOrEqual(Date.now() - oldestMs);
+        };
+        await waitForGauges(holderMetrics, oldestAge);
+
+        // A tick that fails keeps the last values: it does not report an empty backlog.
+        const errorsBefore = holderErrors.length;
+        holderStore.failReads = true;
+        await vi.waitFor(
+          () => expect(holderErrors.length).toBeGreaterThanOrEqual(errorsBefore + 2),
+          {
+            timeout: 30_000,
+            interval: 50,
+          }
+        );
+        oldestAge(await gauges(holderMetrics));
+        holderStore.failReads = false;
+
+        await other.start();
+        await vi.waitFor(() => expect(otherStore.acquires).toBeGreaterThanOrEqual(2), {
+          timeout: 30_000,
+          interval: 50,
+        });
+        zero(await gauges(otherMetrics));
+        backlogOf3(await gauges(holderMetrics));
+        await other.stop();
+
+        await holder.stop();
+        await waitForGauges(holderMetrics, zero);
+        await holder.start();
+        await waitForGauges(holderMetrics, backlogOf3);
+
+        // Another owner takes the lease: the process that held it reports zero, then its backlog
+        // again once the lease is free.
+        await redis.set(feedLeaseKey(), "another-process", "PX", 60_000);
+        await waitForGauges(holderMetrics, zero);
+        await redis.del(feedLeaseKey());
+        await waitForGauges(holderMetrics, backlogOf3);
+
+        // Renewals fail past the lease's lifetime while the backlog reads still succeed: the
+        // process can no longer hold the lease, so it reports zero until it takes it again.
+        // An observation made once the lease has expired (the clock moved on by the lease TTL),
+        // before the next sample, already reads zero.
+        const errorsBeforeLeaseFails = holderErrors.length;
+        holderStore.failLease = true;
+        await vi.waitFor(
+          () => expect(holderErrors.length).toBeGreaterThan(errorsBeforeLeaseFails),
+          {
+            timeout: 30_000,
+            interval: 50,
+          }
+        );
+        const realNow = Date.now.bind(Date);
+        const pastTtl = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 5_000);
+        try {
+          zero(await gauges(holderMetrics));
+        } finally {
+          pastTtl.mockRestore();
+        }
+        await waitForGauges(holderMetrics, zero);
+        holderStore.failLease = false;
+        await waitForGauges(holderMetrics, backlogOf3);
+
+        routes.set(env.organizationId, clickhouse);
+        await vi.waitFor(
+          async () => {
+            for (const run of runs) expect(await isVisible(clickhouse, run.id)).toBe(true);
+          },
+          { timeout: 30_000, interval: 100 }
+        );
+        await waitForGauges(holderMetrics, zero);
+      } finally {
+        await other.stop();
+        await holder.stop();
+      }
+
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+      const walMetrics = createInMemoryMetrics();
+      const walOnly = buildService(
+        redisOptions,
+        [legacySource(postgresContainer.getConnectionUri(), "gauges")],
+        {
+          clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+          meter: walMetrics.meter,
+        }
+      );
+      try {
+        await walOnly.start();
+        await waitForSlotActive(prisma, "tr_gauges_legacy");
+        const run = await prisma.taskRun.create({ data: runData(env, "gauges-wal") });
+        await vi.waitFor(async () => expect(await isVisible(clickhouse, run.id)).toBe(true), {
+          timeout: 30_000,
+          interval: 100,
+        });
+        const { getMetricData } = makeMetricReaders(await walMetrics.getMetrics());
+        expect(getMetricData("runs_replication.events_processed")).not.toBeNull();
+        expect(getMetricData("runs_replication.memorydb_pending_changes")).toBeNull();
+        expect(getMetricData("runs_replication.memorydb_oldest_pending_age_ms")).toBeNull();
+      } finally {
+        await walOnly.stop();
+        await redis.quit();
+      }
+    }
+  );
+
+  // Catches: the MemoryDB source polling at the flush interval, which adds up to one flush interval
+  // to every MemoryDB change's lag over a write-ahead-log change's, and the backlog gauges read on
+  // every poll (two commands per partition) rather than on their own slower interval.
+  replicationContainerTest(
+    "polls the MemoryDB source at its own interval, not the flush interval",
+    async ({ clickhouseContainer, redisOptions }) => {
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-memorydb-poll",
+        logLevel: "warn",
+      });
+      const redis = createRedisClient(redisOptions);
+      const feedStore = new CountingFeedStore(redis);
+      const { source } = standInSource(redis, feedStore);
+      const service = buildService(redisOptions, [source], {
+        clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+        flushIntervalMs: 60_000,
+      });
+
+      try {
+        const startedAt = Date.now();
+        await service.start();
+        // Five ticks take about five poll intervals; the flush interval is a minute.
+        await vi.waitFor(() => expect(feedStore.partition0Reads).toBeGreaterThanOrEqual(5), {
+          timeout: 20 * MEMORYDB_POLL_INTERVAL_MS,
+          interval: 50,
+        });
+        // At most one backlog sample, of every partition, per sample interval.
+        const samples = Math.floor((Date.now() - startedAt) / MEMORYDB_PENDING_SAMPLE_INTERVAL_MS);
+        expect(feedStore.summaries).toBeLessThanOrEqual(samples * PENDING_PARTITION_COUNT);
+      } finally {
+        await service.stop();
+        await redis.quit();
+      }
+    }
+  );
+
+  // Catches: a failed backlog read that stops the walk, so no later partition's change lands.
+  replicationContainerTest(
+    "lands a later partition's change while the backlog read of partition 0 fails",
+    async ({ clickhouseContainer, redisOptions, prisma }) => {
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-memorydb-summary-fails",
+        logLevel: "warn",
+      });
+      const redis = createRedisClient(redisOptions);
+      const feedStore = new FailingSummaryFeedStore(redis);
+      const { writer, source } = standInSource(redis, feedStore);
+      const service = buildService(redisOptions, [source], {
+        clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+      });
+
+      try {
+        const env = await seedOrgEnvironment(prisma, "memorydb-summary-fails");
+        let run = await standInRun(prisma, env, "summary-fails-0");
+        for (let i = 1; runToPartition(run.id) === 0; i++) {
+          run = await standInRun(prisma, env, `summary-fails-${i}`);
+        }
+        await service.start();
+        await vi.waitFor(() => expect(feedStore.summaryFailures).toBeGreaterThan(0), {
+          timeout: 30_000,
+          interval: 100,
+        });
+        expect(await writer.create(run)).toBe(1n);
+        await waitForLanded(clickhouse, redis, run, 1n);
+      } finally {
+        await service.stop();
+        await redis.quit();
+      }
+    }
+  );
+
+  // Catches: the MemoryDB source picking up, or a pending change being made for, a run written only
+  // to Postgres. Nothing on this path reads organisation flags: the feed-off organisation shows only
+  // that its flags do not change that, not that a run's store follows them.
+  replicationContainerTest(
+    "carries runs written only to Postgres only through the write-ahead log, with no pending change",
+    async ({ clickhouseContainer, redisOptions, postgresContainer, prisma }) => {
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-memorydb-wal-only",
+        logLevel: "warn",
+      });
+      const redis = createRedisClient(redisOptions);
+      const { writer, source } = standInSource(redis);
+      const legacy = legacySource(postgresContainer.getConnectionUri(), "walonly");
+      const service = buildService(redisOptions, [legacy, source], {
+        clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+      });
+
+      const rawGenerations = async (runId: string) => {
+        const [error, rows] = await clickhouse.reader.query({
+          name: "runs-replication-memorydb-raw-versions",
+          query:
+            "SELECT toString(_version) AS v FROM trigger_dev.task_runs_v2 WHERE run_id = {run_id:String}",
+          schema: z.object({ v: z.string() }),
+          params: z.object({ run_id: z.string() }),
+        })({ run_id: runId });
+        expect(error).toBeNull();
+        return [...new Set((rows ?? []).map((r) => BigInt(r.v) >> 56n))];
+      };
+
+      try {
+        await service.start();
+        await waitForSlotActive(prisma, "tr_walonly_legacy");
+
+        const plain = await seedOrgEnvironment(prisma, "memorydb-wal-plain");
+        const feedOff = await seedOrgEnvironment(prisma, "memorydb-wal-feedoff");
+        await prisma.organization.update({
+          where: { id: feedOff.organizationId },
+          data: { featureFlags: { runResidencyEnabled: true, clickhouseFeedEnabled: false } },
+        });
+        const third = await seedOrgEnvironment(prisma, "memorydb-wal-third");
+
+        const m = await standInRun(prisma, third, "wal-third");
+        expect(await writer.create(m)).toBe(1n);
+
+        const runs = [
+          await prisma.taskRun.create({ data: runData(plain, "wal-plain") }),
+          await prisma.taskRun.create({ data: runData(feedOff, "wal-feedoff") }),
+        ];
+        const steps: Pick<Partial<TaskRun>, "status" | "completedAt">[] = [
+          {},
+          { status: "EXECUTING" },
+          { status: "COMPLETED_SUCCESSFULLY", completedAt: new Date() },
+        ];
+        for (const [i, patch] of steps.entries()) {
+          const states =
+            i === 0
+              ? runs
+              : await Promise.all(
+                  runs.map((run) => prisma.taskRun.update({ where: { id: run.id }, data: patch }))
+                );
+          for (const state of states) {
+            await vi.waitFor(
+              async () => {
+                const rows = await visibleState(clickhouse, state.id);
+                expect(rows.map(({ status, updated_ms }) => ({ status, updated_ms }))).toEqual([
+                  { status: state.status, updated_ms: state.updatedAt.getTime() },
+                ]);
+              },
+              { timeout: 30_000, interval: 100 }
+            );
+            expect(await pendingOf(redis, state.id)).toEqual(GONE);
+            expect(await rawGenerations(state.id)).toEqual([0n]);
+          }
+        }
+
+        await waitForLanded(clickhouse, redis, m, 1n);
+        expect(await redis.keys("feed:v1:*")).toEqual([feedLeaseKey()]);
+      } finally {
+        await service.stop();
+        await redis.quit();
+      }
+    }
+  );
+
+  // Catches: the MemoryDB source dropping a run's later changes once its organisation's
+  // residency switch or feed flag is turned off, which would leave its row stale in ClickHouse. The
+  // stand-in writer reads no flags, so this covers the source, not where a run is written.
+  replicationContainerTest(
+    "keeps landing a MemoryDB run's changes after its organisation's switch or feed flag is turned off",
+    async ({ clickhouseContainer, redisOptions, prisma }) => {
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-memorydb-flags-off",
+        logLevel: "warn",
+      });
+      const redis = createRedisClient(redisOptions);
+      const { writer, source } = standInSource(redis);
+      const service = buildService(redisOptions, [source], {
+        clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+      });
+
+      try {
+        await service.start();
+        const cases = [
+          {
+            slug: "memorydb-switch-off",
+            flags: { runResidencyEnabled: false, clickhouseFeedEnabled: true },
+          },
+          {
+            slug: "memorydb-feed-off",
+            flags: { runResidencyEnabled: true, clickhouseFeedEnabled: false },
+          },
+        ];
+        for (const { slug, flags } of cases) {
+          const env = await seedOrgEnvironment(prisma, slug);
+          console.log(`organisation ${slug}: ${env.organizationId}`);
+          const created = await standInRun(prisma, env, slug);
+          expect(await writer.create(created)).toBe(1n);
+          await waitForLanded(clickhouse, redis, created, 1n);
+
+          await prisma.organization.update({
+            where: { id: env.organizationId },
+            data: { featureFlags: flags },
+          });
+
+          const written = await writeState(writer, created, { status: "EXECUTING" });
+          expect(written.seq).toBe(2n);
+          await waitForLanded(clickhouse, redis, written.next, 2n);
+          const completed = await writeState(writer, written.next, {
+            status: "COMPLETED_SUCCESSFULLY",
+            completedAt: new Date(),
+          });
+          expect(completed.seq).toBe(3n);
+          await waitForLanded(clickhouse, redis, completed.next, 3n);
+          const tagged = await writeState(writer, completed.next, {
+            runTags: ["after-completion"],
+          });
+          expect(tagged.seq).toBe(4n);
+          await waitForLanded(clickhouse, redis, tagged.next, 4n);
+        }
+      } finally {
+        await service.stop();
         await redis.quit();
       }
     }

@@ -2572,6 +2572,10 @@ const EnvironmentSchema = z
     // per-deploy, but DEFAULTS encode the canonical legacy=0 / new=1 contract.
     RUN_REPLICATION_LEGACY_ORIGIN_GENERATION: z.coerce.number().int().default(0),
     RUN_REPLICATION_NEW_ORIGIN_GENERATION: z.coerce.number().int().default(1),
+    // "1" builds the MemoryDB source at a replication process's boot; anything else leaves it off.
+    RUN_REPLICATION_MEMORYDB_ENABLED: z.string().default("0"),
+    // The MemoryDB source's origin generation, the top 8 bits of every version it writes.
+    RUN_REPLICATION_MEMORYDB_ORIGIN_GENERATION: z.coerce.number().int().default(254),
 
     // Run-ops id mint cutover — per-env, canary-first, OFF by default.
     // Even when on, an env mints run-ops ids only if its per-org runOpsMintKind flag is

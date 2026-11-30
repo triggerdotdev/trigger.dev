@@ -24,8 +24,12 @@ export class MemoryDbSourceReader {
   /** Where the next tick's walk starts: the partition a tick stopped at for the in-flight cap. */
   #nextPartition = 0;
   #timer: NodeJS.Timeout | undefined;
+  #sampleTimer: NodeJS.Timeout | undefined;
   #stopped = true;
   #currentTick: Promise<void> | undefined;
+  /** When the last confirmed lease ends: a renewal that throws does not extend it. */
+  #leaseUntil = 0;
+  #sampling = false;
 
   constructor(
     private readonly opts: {
@@ -39,8 +43,19 @@ export class MemoryDbSourceReader {
       present: (item: TaskRunInsert, committedAtMs: number) => void;
       onError: (error: unknown) => void;
       logger: Logger;
+      /**
+       * Samples the backlog every `intervalMs` while this reader holds the lease, apart from the walk
+       * so the gauges cost no poll its reads. Records (0, 0) on losing the lease, once the last
+       * confirmed lease has expired, and after stop; a failed sample records nothing.
+       */
+      pending?: { intervalMs: number; record: (oldestAgeMs: number, count: number) => void };
     }
   ) {}
+
+  /** Whether the last confirmed lease is still in force: false from the moment it expires. */
+  get leaseHeld(): boolean {
+    return Date.now() < this.#leaseUntil;
+  }
 
   /** Starts ticking every `pollIntervalMs`. Issues no MemoryDB command itself. */
   start(): void {
@@ -48,6 +63,13 @@ export class MemoryDbSourceReader {
     if (this.#timer) return;
     this.#timer = setInterval(() => void this.tick(), this.opts.pollIntervalMs);
     this.#timer.unref?.();
+    if (this.opts.pending) {
+      this.#sampleTimer = setInterval(
+        () => void this.#samplePending(),
+        this.opts.pending.intervalMs
+      );
+      this.#sampleTimer.unref?.();
+    }
   }
 
   /**
@@ -61,8 +83,12 @@ export class MemoryDbSourceReader {
       clearInterval(this.#timer);
       this.#timer = undefined;
     }
+    clearInterval(this.#sampleTimer);
+    this.#sampleTimer = undefined;
     await this.#currentTick?.catch(() => {});
     await this.opts.source.feedStore.releaseLease(this.opts.leaseOwner).catch(() => {});
+    this.#leaseUntil = 0;
+    this.opts.pending?.record(0, 0);
   }
 
   tick(): Promise<void> {
@@ -89,8 +115,11 @@ export class MemoryDbSourceReader {
         // Stamped before the call: the lease lifetime starts no earlier than this.
         const at = Date.now();
         if (!(await feedStore.acquireOrRenewLease(this.opts.leaseOwner, this.opts.leaseTtlMs))) {
+          this.#leaseUntil = 0;
+          this.opts.pending?.record(0, 0);
           return;
         }
+        this.#leaseUntil = at + this.opts.leaseTtlMs;
         renewedAt = at;
       }
       const room = this.opts.maxInFlight - this.#inFlight.size;
@@ -134,6 +163,43 @@ export class MemoryDbSourceReader {
           });
         }
       }
+    }
+  }
+
+  /** Every partition's backlog, or nothing if any read fails: a partial sum is not the backlog. */
+  async #samplePending(): Promise<void> {
+    if (this.#sampling) return;
+    if (Date.now() >= this.#leaseUntil) {
+      this.opts.pending?.record(0, 0);
+      return;
+    }
+    this.#sampling = true;
+    try {
+      const now = Date.now();
+      const { feedStore } = this.opts.source;
+      const summaries = await Promise.all(
+        Array.from({ length: PENDING_PARTITION_COUNT }, (_, p) => feedStore.summary(p))
+      );
+      if (this.#stopped || Date.now() >= this.#leaseUntil) {
+        this.opts.pending?.record(0, 0);
+        return;
+      }
+      let count = 0;
+      let oldestAgeMs = 0;
+      for (const summary of summaries) {
+        count += summary.count;
+        if (summary.oldestMs !== undefined) {
+          oldestAgeMs = Math.max(oldestAgeMs, now - summary.oldestMs);
+        }
+      }
+      this.opts.pending?.record(oldestAgeMs, count);
+    } catch (error) {
+      this.opts.logger.warn("MemoryDB source backlog sample failed", {
+        sourceId: this.opts.source.id,
+        error,
+      });
+    } finally {
+      this.#sampling = false;
     }
   }
 
