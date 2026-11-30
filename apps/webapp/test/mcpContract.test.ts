@@ -35,6 +35,7 @@ const REMOTE_ONLY: Record<string, string> = {
   list_run_tags: "the public API has no endpoint to list run tags",
   search_logs: "the public API has no endpoint to search logs",
   get_log: "the public API has no endpoint to read a log entry",
+  get_run_log_download: "the link is signed by the server for its own download route",
   reset_run_idempotency_key: "the public API has no endpoint for it; it mirrors a dashboard action",
   update_run_metadata: "the CLI has no tool for it yet",
   add_run_tags: "the CLI has no tool for it yet",

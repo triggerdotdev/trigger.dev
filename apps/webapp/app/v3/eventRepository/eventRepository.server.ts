@@ -68,6 +68,7 @@ import type {
   SpanDetailedSummary,
   SpanSummary,
   StreamedTraceEvent,
+  StreamTraceEventsOptions,
   TraceAttributes,
   TraceChunk,
   TraceChunkCursor,
@@ -593,14 +594,19 @@ export class EventRepository implements IEventRepository {
     traceId: string,
     startCreatedAt: Date,
     endCreatedAt?: Date,
-    options?: { includeDebugLogs?: boolean }
+    options?: StreamTraceEventsOptions
   ): AsyncIterable<StreamedTraceEvent> {
     for await (const event of this.taskEventStore.streamDetailedTraceEvents(
       storeTable,
       traceId,
       startCreatedAt,
       endCreatedAt,
-      { includeDebugLogs: options?.includeDebugLogs }
+      {
+        includeDebugLogs: options?.includeDebugLogs,
+        environmentId,
+        runId: options?.runId,
+        limit: options?.limit,
+      }
     )) {
       const properties = event.properties
         ? (removePrivateProperties(event.properties as Attributes) ?? {})

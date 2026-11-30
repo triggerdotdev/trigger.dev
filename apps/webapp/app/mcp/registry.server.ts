@@ -45,6 +45,7 @@ import { queuesWriteTools } from "./tools/queuesWrite.server";
 import { reportTools } from "./tools/report.server";
 import { logsTools } from "./tools/logs.server";
 import { runsTools } from "./tools/runs.server";
+import { runLogDownloadTools } from "./tools/runLogDownload.server";
 import { runStreamsTools } from "./tools/runStreams.server";
 import { schedulesTools } from "./tools/schedules.server";
 import { sessionsTools } from "./tools/sessions.server";
@@ -121,6 +122,7 @@ export const mcpTools: McpToolDefinition[] = assertUniqueToolNames([
   ...taskListTools,
   ...schedulesTools,
   ...runsTools,
+  ...runLogDownloadTools,
   ...runStreamsTools,
   ...logsTools,
   ...errorsTools,

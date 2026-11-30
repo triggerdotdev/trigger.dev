@@ -230,6 +230,7 @@ const TOOLS: Array<{
   { tool: "read_run_stream", args: { ...project, runId: "run_1" }, scope: "read:runs" },
   { tool: "search_logs", args: project, scope: "read:runs" },
   { tool: "get_log", args: { ...project, logId: "t::s::run_1::0" }, scope: "read:runs" },
+  { tool: "get_run_log_download", args: { ...project, runId: "run_1" }, scope: "read:runs" },
   { tool: "list_deploys", args: project, scope: "read:deployments" },
   {
     tool: "get_deployment_details",

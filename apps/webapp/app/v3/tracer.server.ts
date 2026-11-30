@@ -70,6 +70,7 @@ import { metricsRegister } from "~/metrics.server";
 import { collectDatabaseClientMetrics } from "~/utils/databaseMetrics.server";
 import { performance } from "node:perf_hooks";
 import { DatasourceAttributeSpanProcessor } from "~/utils/datasourceTagging.server";
+import { redactedIncomingUrlAttributes } from "~/utils/sanitizeHttpUrl";
 
 export const SEMINTATTRS_FORCE_RECORDING = "forceRecording";
 
@@ -359,7 +360,10 @@ function setupTelemetry() {
   ];
 
   if (!env.DISABLE_HTTP_INSTRUMENTATION) {
-    instrumentations.unshift(new HttpInstrumentation(), new ExpressInstrumentation());
+    instrumentations.unshift(
+      new HttpInstrumentation({ startIncomingSpanHook: redactedIncomingUrlAttributes }),
+      new ExpressInstrumentation()
+    );
   }
 
   if (env.INTERNAL_OTEL_TRACE_INSTRUMENT_PRISMA_ENABLED === "1") {

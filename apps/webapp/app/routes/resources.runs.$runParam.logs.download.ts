@@ -1,20 +1,12 @@
 import type { LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { prisma } from "~/db.server";
-import { env } from "~/env.server";
 import { runStore } from "~/v3/runStore.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
+import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
 import { requireUser } from "~/services/session.server";
-import { v3RunParamsSchema, v3RunPath } from "~/utils/pathBuilder";
-import { createGzip } from "zlib";
-import { Readable } from "stream";
-import { getTaskEventStoreTableForRun } from "~/v3/taskEventStore.server";
-import { getEventRepositoryForStore } from "~/v3/eventRepository/index.server";
-import { getTraceStartTimeEnd } from "~/v3/eventRepository/traceInsertedAtBound";
-import {
-  getTraceExportFormat,
-  streamTraceExport,
-  type TraceExportContext,
-} from "~/v3/eventRepository/traceExport.server";
+import { v3RunParamsSchema } from "~/utils/pathBuilder";
+import { getTraceExportFormat } from "~/v3/eventRepository/traceExport.server";
+import { streamGzipText, streamRunTraceExport } from "~/v3/eventRepository/runTraceExport.server";
 import { getMollifierBuffer } from "~/v3/mollifier/mollifierBuffer.server";
 import { undefinedOnUnroutableId } from "~/v3/runOpsMigration/unroutableRead.server";
 
@@ -98,50 +90,15 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
     return new Response("Not found", { status: 404 });
   }
 
-  const eventRepository = await getEventRepositoryForStore(run.taskEventStore, run.organizationId);
-
   // Stream the trace straight from the store to the gzip response, one event at
   // a time, never materialising the full set or building a tree. This keeps the
   // download bounded in memory and non-blocking regardless of how large the
   // trace is. The chosen format renders each event as it streams through.
-  const events = eventRepository.streamTraceEvents(
-    getTaskEventStoreTableForRun(run),
-    run.runtimeEnvironmentId,
-    run.traceId,
-    run.createdAt,
-    getTraceStartTimeEnd(run),
-    { includeDebugLogs: showDebug }
+  return streamGzipText(
+    await streamRunTraceExport(run, environment, format, {
+      includeDebugLogs: showDebug,
+      signal: getRequestAbortSignal(),
+    }),
+    filename
   );
-
-  const context: TraceExportContext = {
-    runFriendlyId: run.friendlyId,
-    traceId: run.traceId,
-    taskIdentifier: run.taskIdentifier,
-    runUrl: `${env.APP_ORIGIN}${v3RunPath(
-      environment.organization,
-      environment.project,
-      environment,
-      { friendlyId: run.friendlyId }
-    )}`,
-  };
-
-  return streamGzipText(streamTraceExport(events, format, context), filename);
-}
-
-function streamGzipText(source: string | AsyncIterable<string>, filename: string): Response {
-  // `Readable.from` handles both a single string and an async generator. For
-  // the generator case it pulls lazily under backpressure, so a large trace is
-  // never fully materialised in memory — gzip drains it as fast as the client
-  // reads, and the generator pauses in between.
-  const readable = typeof source === "string" ? Readable.from([source]) : Readable.from(source);
-  const compressedStream = readable.pipe(createGzip());
-
-  return new Response(compressedStream as any, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/octet-stream",
-      "Content-Disposition": `attachment; filename="${filename}"`,
-      "Content-Encoding": "gzip",
-    },
-  });
 }
