@@ -76,7 +76,7 @@ describe("RedisSnapshotStore read retry", () => {
     async ({ redisOptions }) => {
       await withStore(redisOptions, async (store, client) => {
         const spy = vi
-          .spyOn(client, "readPendingState")
+          .spyOn(client, "readPendingStateWithToken")
           .mockRejectedValueOnce(maxRetriesPerRequest());
         expect(await store.readPendingState("run_1")).toEqual({
           prepared: false,

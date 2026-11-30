@@ -1,6 +1,6 @@
 import type { TypedResponse } from "@remix-run/server-runtime";
 import { json } from "@remix-run/server-runtime";
-import { isPendingUnitInProgress } from "@internal/run-store";
+import { isPendingUnitInProgress, SnapshotStateExpiredError } from "@internal/run-store";
 import { RunId, SnapshotId } from "@trigger.dev/core/v3/isomorphic";
 import type { WorkloadHeartbeatResponseBody } from "@trigger.dev/core/v3/workers";
 import { z } from "zod";
@@ -10,6 +10,7 @@ import { devWorkerAuthorization } from "~/services/devWorkerAuthorization.server
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
+import { isFinalRunStatus } from "~/v3/taskStatus";
 
 const { action } = createActionApiRoute(
   {
@@ -27,8 +28,9 @@ const { action } = createActionApiRoute(
   }): Promise<TypedResponse<WorkloadHeartbeatResponseBody | { error: string }>> => {
     const { runFriendlyId, snapshotFriendlyId } = params;
 
+    let run: Awaited<ReturnType<typeof runStore.findRun>> = null;
     try {
-      const run = await runStore.findRun(
+      run = await runStore.findRun(
         {
           friendlyId: params.runFriendlyId,
           runtimeEnvironmentId: authentication.environment.id,
@@ -51,6 +53,13 @@ const { action } = createActionApiRoute(
       // Returned, not thrown: the route builder logs every thrown value as an error.
       if (isPendingUnitInProgress(error)) {
         return json({ error: "Snapshot read temporarily unavailable" }, { status: 503 });
+      }
+      // The run finished and its snapshot state has since expired: there is nothing to heartbeat.
+      if (error instanceof SnapshotStateExpiredError && run && isFinalRunStatus(run.status)) {
+        return json(
+          { error: "Run already finished" },
+          { status: 409, headers: { "x-should-retry": "false" } }
+        );
       }
       logger.error("Failed to heartbeat dev run", {
         environmentId: authentication.environment.id,

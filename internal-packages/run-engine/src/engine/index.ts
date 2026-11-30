@@ -90,11 +90,13 @@ import { DelayedRunSystem } from "./systems/delayedRunSystem.js";
 import { DequeueSystem } from "./systems/dequeueSystem.js";
 import { EnqueueSystem } from "./systems/enqueueSystem.js";
 import {
+  executionDataFromFinishedRun,
   executionDataFromSnapshot,
   ExecutionSnapshotSystem,
   getExecutionSnapshotsSince,
   getLatestExecutionSnapshot,
   getLatestExecutionSnapshotOrFinishedRun,
+  isExpiredSnapshotOfFinishedRun,
 } from "./systems/executionSnapshotSystem.js";
 import {
   PARKED_ON_EXTERNAL_DEPLOYMENT_STATUS_REASON,
@@ -111,6 +113,7 @@ import {
   isPendingUnitInProgress,
   PostgresRunStore,
   SnapshotReadUnavailableError,
+  SnapshotStateExpiredError,
   snapshotRouteFromSnapshot,
   toWireRoute,
 } from "@internal/run-store";
@@ -3400,6 +3403,24 @@ export class RunEngine {
           runId,
         });
         throw e;
+      }
+      if (e instanceof SnapshotStateExpiredError) {
+        const run = await this.runStore.findRun(
+          { id: runId, ...(environmentId ? { runtimeEnvironmentId: environmentId } : {}) },
+          {
+            select: {
+              id: true,
+              status: true,
+              attemptNumber: true,
+              completedAt: true,
+              updatedAt: true,
+            },
+          },
+          prisma
+        );
+        if (run && isExpiredSnapshotOfFinishedRun(e, run.status)) {
+          return executionDataFromFinishedRun(run);
+        }
       }
       this.logger.error("Failed to getRunExecutionData", {
         message: e instanceof Error ? e.message : e,

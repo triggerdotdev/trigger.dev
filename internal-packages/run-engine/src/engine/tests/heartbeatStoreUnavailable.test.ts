@@ -3,11 +3,12 @@
 // longer than the EXECUTING heartbeat timeout stalls (and crashes) every live run once MemoryDB is
 // back. Expired state for a finished run is not an outage and must not extend anything. Real
 // Postgres + real Redis, no mocks.
-import { containerTest } from "@internal/testcontainers";
+import { containerTestWithIsolatedRedis as containerTest } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
 import { setTimeout } from "node:timers/promises";
 import type { RedisOptions } from "@internal/redis";
 import type { PrismaClient } from "@trigger.dev/database";
+import { SnapshotId } from "@trigger.dev/core/v3/isomorphic";
 import { expect } from "vitest";
 import {
   PostgresRunStore,
@@ -17,6 +18,7 @@ import {
   TaskRunExecutionSnapshotStore,
 } from "@internal/run-store";
 import { RunEngine } from "../index.js";
+import { isFinalRunStatus } from "../statuses.js";
 import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
 
@@ -27,8 +29,18 @@ const EXECUTING_HEARTBEAT_MS = 600_000;
 
 type Env = Awaited<ReturnType<typeof setupAuthenticatedEnvironment>>;
 
-function redisOnlyEngine(prisma: PrismaClient, redisOptions: RedisOptions) {
-  const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+// Dev runs go to the environment's own worker queue, which the dev dequeue route reads.
+const workerQueueFor = (env: Env) => (env.type === "DEVELOPMENT" ? env.id : "main");
+
+function redisOnlyEngine(
+  prisma: PrismaClient,
+  redisOptions: RedisOptions,
+  options: { completedTtlMs?: number; executingWithWaitpointsHeartbeatMs?: number } = {}
+) {
+  const snapshotStore = new RedisSnapshotStore({
+    redisOptions,
+    completedTtlMs: options.completedTtlMs ?? 60_000,
+  });
   const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
   const engine = new RunEngine({
     prisma,
@@ -52,7 +64,12 @@ function redisOnlyEngine(prisma: PrismaClient, redisOptions: RedisOptions) {
       },
       baseCostInCents: 0.0001,
     },
-    heartbeatTimeoutsMs: { EXECUTING: EXECUTING_HEARTBEAT_MS },
+    heartbeatTimeoutsMs: {
+      EXECUTING: EXECUTING_HEARTBEAT_MS,
+      ...(options.executingWithWaitpointsHeartbeatMs !== undefined && {
+        EXECUTING_WITH_WAITPOINTS: options.executingWithWaitpointsHeartbeatMs,
+      }),
+    },
     tracer: trace.getTracer("test", "0.0.0"),
   });
   return { engine, snapshotStore };
@@ -71,7 +88,7 @@ async function triggerRun(engine: RunEngine, env: Env, prisma: PrismaClient, n: 
       traceContext: {},
       traceId: `t-hbunavail${n}`,
       spanId: `s-hbunavail${n}`,
-      workerQueue: "main",
+      workerQueue: workerQueueFor(env),
       queue: `task/${taskIdentifier}`,
       isTest: false,
       tags: [],
@@ -85,7 +102,7 @@ async function startRun(engine: RunEngine, env: Env, runId: string) {
     await engine.runQueue.processMasterQueueForEnvironment(env.id, 5);
     const dequeued = await engine.dequeueFromWorkerQueue({
       consumerId: "test_hbunavail",
-      workerQueue: "main",
+      workerQueue: workerQueueFor(env),
     });
     if (dequeued.length > 0) {
       expect(dequeued[0].run.id).toBe(runId);
@@ -165,6 +182,115 @@ describe("heartbeatRun with the snapshot store unavailable", () => {
         );
         expect(error).toBeInstanceOf(SnapshotStateExpiredError);
         expect(reschedule).not.toHaveBeenCalled();
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // A dev run waiting on a child stalls when the machine running the CLI sleeps, the engine fails it,
+  // and its snapshot state expires (shrunk here) before the CLI wakes and polls with its old snapshot.
+  // Catches: that poll never answering FINISHED, so the CLI polls forever.
+  containerTest(
+    "a dev run that stalled while waiting and outlived its snapshot state reads as FINISHED when its CLI wakes",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "DEVELOPMENT");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions, {
+        completedTtlMs: 500,
+        executingWithWaitpointsHeartbeatMs: 300,
+      });
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(engine, env, prisma, 4);
+        await startRun(engine, env, run.id);
+
+        // The task waits on a child, and heartbeats while the laptop is awake.
+        const { waitpoint } = await engine.createManualWaitpoint({
+          environmentId: env.id,
+          projectId: env.projectId,
+        });
+        const waiting = await engine.blockRunWithWaitpoint({
+          runId: run.id,
+          waitpoints: waitpoint.id,
+          projectId: env.projectId,
+          organizationId: env.organizationId,
+        });
+        expect(waiting.executionStatus).toBe("EXECUTING_WITH_WAITPOINTS");
+        await engine.heartbeatRun({
+          runId: run.id,
+          snapshotId: waiting.id,
+          organizationId: env.organizationId,
+        });
+
+        // The laptop sleeps: the heartbeats stop, and the engine fails the dev run without a retry.
+        const runStatus = async () =>
+          (await prisma.taskRun.findUniqueOrThrow({ where: { id: run.id } })).status;
+        await expect
+          .poll(async () => isFinalRunStatus(await runStatus()), {
+            timeout: 10_000,
+            interval: 50,
+            message: "the stalled dev run never reached a final status",
+          })
+          .toBe(true);
+
+        // The FINISHED entry armed the state's TTL, and the state expires.
+        await expect
+          .poll(() => snapshotStore.getLatest(run.id), {
+            timeout: 10_000,
+            interval: 50,
+            message: "the finished run's snapshot state never expired",
+          })
+          .toBeNull();
+
+        // The laptop wakes. The CLI's latest-snapshot poll, as the dev route calls it, must show the
+        // run finished under a new snapshot id that parses, because only that stops the CLI.
+        const latest = await engine.getRunExecutionData({
+          runId: run.id,
+          organizationId: env.organizationId,
+        });
+        expect(latest?.snapshot.executionStatus).toBe("FINISHED");
+        expect(latest?.run.status).toBe(await runStatus());
+        expect(latest!.snapshot.id).not.toBe(waiting.id);
+        expect(SnapshotId.toId(latest!.snapshot.friendlyId)).toBe(latest!.snapshot.id);
+        // Its heartbeat still finds no state to extend; the dev route answers it without an error.
+        await expect(
+          engine.heartbeatRun({
+            runId: run.id,
+            snapshotId: waiting.id,
+            organizationId: env.organizationId,
+          })
+        ).rejects.toBeInstanceOf(SnapshotStateExpiredError);
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // Catches: the FINISHED answer leaking a run to another environment, or a live run whose state was
+  // lost reading as finished.
+  containerTest(
+    "expired snapshot state reads as FINISHED only for a final run in the caller's environment",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const finished = await triggerRun(engine, env, prisma, 5);
+        const live = await triggerRun(engine, env, prisma, 6);
+        await engine.cancelRun({ runId: finished.id, reason: "stop" });
+        await snapshotStore.dropRun(finished.id);
+        await snapshotStore.dropRun(live.id);
+
+        expect(
+          (await engine.getRunExecutionData({ runId: finished.id, environmentId: env.id }))
+            ?.snapshot.executionStatus
+        ).toBe("FINISHED");
+        expect(
+          await engine.getRunExecutionData({ runId: finished.id, environmentId: "another_env" })
+        ).toBeNull();
+        expect(await engine.getRunExecutionData({ runId: live.id })).toBeNull();
       } finally {
         await engine.quit();
         await snapshotStore.quit();
