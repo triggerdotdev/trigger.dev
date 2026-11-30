@@ -68,6 +68,9 @@ export interface WindowCondition {
   branch?: number;
 }
 
+/** Conditions keyed by table name, then column name. */
+export type EnforcedTableConditions = Record<string, Record<string, WhereClauseCondition>>;
+
 /**
  * A time range used by `timeBucket()` to determine the appropriate bucket interval.
  */
@@ -149,6 +152,9 @@ export class PrinterContext {
   /** Per-table time windows merged into the enforced guard. */
   readonly windowConditions: WindowCondition[];
 
+  /** Conditions applied only to the named table, at every reference to it. */
+  readonly enforcedTableConditions: EnforcedTableConditions;
+
   constructor(
     /** Schema registry containing allowed tables and columns */
     public readonly schema: SchemaRegistry,
@@ -167,7 +173,8 @@ export class PrinterContext {
     fillGaps?: boolean,
     /** Floor for the timeBucket() interval, in seconds */
     minBucketSeconds?: number,
-    windowConditions: WindowCondition[] = []
+    windowConditions: WindowCondition[] = [],
+    enforcedTableConditions: EnforcedTableConditions = {}
   ) {
     // Initialize with default settings
     this.settings = { ...DEFAULT_QUERY_SETTINGS, ...settings };
@@ -177,6 +184,7 @@ export class PrinterContext {
     this.fillGaps = fillGaps;
     this.minBucketSeconds = minBucketSeconds;
     this.windowConditions = windowConditions;
+    this.enforcedTableConditions = enforcedTableConditions;
   }
 
   /**
@@ -260,7 +268,8 @@ export class PrinterContext {
       this.timeRange,
       this.fillGaps,
       this.minBucketSeconds,
-      this.windowConditions
+      this.windowConditions,
+      this.enforcedTableConditions
     );
     // Share the same values map so parameters are unified
     child.values = this.values;
@@ -321,6 +330,8 @@ export interface PrinterContextOptions {
   minBucketSeconds?: number;
   /** Per-table time windows applied at every reference to the table. */
   windowConditions?: WindowCondition[];
+  /** Conditions applied only to the named table, at every reference to it. */
+  enforcedTableConditions?: EnforcedTableConditions;
 }
 
 /**
@@ -335,6 +346,7 @@ export function createPrinterContext(options: PrinterContextOptions): PrinterCon
     options.timeRange,
     options.fillGaps,
     options.minBucketSeconds,
-    options.windowConditions
+    options.windowConditions,
+    options.enforcedTableConditions
   );
 }
