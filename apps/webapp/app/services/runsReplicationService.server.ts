@@ -90,6 +90,12 @@ export type RunsReplicationSource = {
   /** 0 = legacy/control-plane DB, 1 = dedicated run-ops DB. Packed into _version via composeTaskRunVersion. */
   originGeneration: number;
   kind?: "wal";
+  /** The table to replicate. Default "TaskRun". */
+  table?: string;
+  /** Publish a partitioned table through its root, under the root's name. Default false. */
+  publishViaPartitionRoot?: boolean;
+  /** A change-sequence column: when set, this source discards each insert and each update that changes it. */
+  outflowSequenceColumn?: string;
 };
 
 /** Reads pending run changes from MemoryDB (see `MemoryDbSourceReader`). At most one per service. */
@@ -428,8 +434,11 @@ export class RunsReplicationService {
     RunsReplicationService.#validateSources(sources);
 
     this._sources = new Map<string, SourceRuntime>();
-    // The tolerant start does not await a WAL connect, so a stop can come while one is under way.
-    const endAttemptOnShutdown = sources.some((source) => source.kind === "memorydb");
+    // A new source takes the tolerant start, which does not await a WAL connect, so a stop can come
+    // while one is under way.
+    const hasNewSource = sources.some(
+      (source) => source.kind === "memorydb" || !!source.outflowSequenceColumn
+    );
 
     for (const source of sources) {
       if (source.kind === "memorydb") {
@@ -483,7 +492,8 @@ export class RunsReplicationService {
         name: `${options.serviceName}:${source.id}`,
         slotName: source.slotName,
         publicationName: source.publicationName,
-        table: "TaskRun",
+        table: source.table ?? "TaskRun",
+        publishViaPartitionRoot: source.publishViaPartitionRoot,
         redisOptions: options.redisOptions,
         autoAcknowledge: false,
         resubscribeOnFailure: true,
@@ -497,7 +507,7 @@ export class RunsReplicationService {
         leaderLockAcquireAdditionalTimeMs: options.leaderLockAcquireAdditionalTimeMs ?? 10_000,
         leaderLockRetryIntervalMs: options.leaderLockRetryIntervalMs ?? 500,
         tracer: options.tracer,
-        ...(endAttemptOnShutdown ? { endAttemptOnShutdown } : {}),
+        ...(hasNewSource ? { endAttemptOnShutdown: true } : {}),
       });
 
       const runtime: SourceRuntime = {
@@ -516,7 +526,7 @@ export class RunsReplicationService {
       this._sources.set(source.id, runtime);
     }
 
-    this._hasNewSource = this._memoryDbReader !== undefined;
+    this._hasNewSource = hasNewSource;
 
     this._concurrentFlushScheduler = new ConcurrentFlushScheduler<TaskRunInsert>({
       batchSize: options.flushBatchSize ?? 50,
@@ -855,6 +865,10 @@ export class RunsReplicationService {
             runtime.currentParseDurationMs + Number(parseDuration) / 1_000_000;
         }
 
+        if (runtime.source.outflowSequenceColumn) {
+          break;
+        }
+
         runtime.currentTransaction.events.push({
           tag: message.tag,
           data: message.new as TaskRun,
@@ -870,6 +884,15 @@ export class RunsReplicationService {
         if (runtime.currentParseDurationMs) {
           runtime.currentParseDurationMs =
             runtime.currentParseDurationMs + Number(parseDuration) / 1_000_000;
+        }
+
+        const outflowColumn = runtime.source.outflowSequenceColumn;
+        if (
+          outflowColumn &&
+          message.old !== null &&
+          message.old[outflowColumn] !== message.new[outflowColumn]
+        ) {
+          break;
         }
 
         runtime.currentTransaction.events.push({
