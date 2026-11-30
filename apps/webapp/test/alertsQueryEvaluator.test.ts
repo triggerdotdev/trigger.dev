@@ -40,6 +40,10 @@ import {
   listAlertEvents,
   type Alert,
 } from "~/v3/services/alerts/storage/alertStore.server";
+import {
+  createInMemoryCurrentReadingCache,
+  getCurrentReading,
+} from "~/v3/services/alerts/engine/currentReading.server";
 import { evaluateAlert } from "~/v3/services/alerts/engine/evaluateAlert.server";
 import {
   createProductionEvaluateBinding,
@@ -705,4 +709,30 @@ describe("runs.completed_at column mapping per terminal status", () => {
       }
     );
   }
+});
+
+describe("query alerts: current reading", () => {
+  containerTestWithClickhouse(
+    "the live reading runs the alert's saved query",
+    async ({ clickhouseContainer, prisma }) => {
+      const ch = useClickhouse(clickhouseContainer.getConnectionUrl(), prisma);
+      const now = Date.now();
+      await insertRuns(ch, [
+        { id: "run_a", triggeredAt: now - 5 * MIN },
+        { id: "run_b", triggeredAt: now - 5 * MIN },
+      ]);
+      const alert = await createQueryAlert(prisma, {
+        query: "SELECT count() AS total FROM runs",
+        mode: "threshold",
+        condition: { kind: "threshold", operator: ">", value: 10, windowSec: 3600 },
+      });
+
+      const reading = await getCurrentReading(alert, {
+        evaluateBinding: createProductionEvaluateBinding({ queryConcurrency: 10 }),
+        cache: createInMemoryCurrentReadingCache(),
+      });
+
+      expect(reading).toMatchObject({ status: "available", result: { facts: { value: 2 } } });
+    }
+  );
 });
