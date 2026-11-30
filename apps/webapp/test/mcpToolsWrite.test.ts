@@ -169,7 +169,7 @@ describe("mcp write tools", () => {
     );
     expect(text).toContain(`Run ${run.friendlyId} canceled.`);
     expect(text).toContain("Status: CANCELED");
-    expect(text).toContain("Task: my-task");
+    expect(text).toMatch(/Task: <untrusted-data source="run-task"[^>]*>my-task<\/untrusted-data/);
   });
 
   // Catches: replay_run passing the local CLI source (mcp) instead of mcp-remote to the replay function.

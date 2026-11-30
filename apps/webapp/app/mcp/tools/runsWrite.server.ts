@@ -5,6 +5,7 @@ import { ApiRetrieveRunPresenter } from "~/presenters/v3/ApiRetrieveRunPresenter
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { MCP_REMOTE_TRIGGER_SOURCE } from "~/utils/triggerSource";
 import { runStore } from "~/v3/runStore.server";
+import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { defineWriteTool } from "./defineWrite.server";
@@ -119,7 +120,9 @@ export function createRunsWriteTools(options: RunsWriteOptions = {}): McpToolDef
         return textResult(
           [
             `Run ${input.runId} canceled.`,
-            ...(run ? [`Status: ${run.status}`, `Task: ${run.taskIdentifier}`] : []),
+            ...(run
+              ? [`Status: ${run.status}`, `Task: ${fenceUntrusted(run.taskIdentifier, "run-task")}`]
+              : []),
             `[View in dashboard](${dashboardUrl(`/projects/v3/${environment.project.externalRef}/runs/${input.runId}`)})`,
           ].join("\n")
         );

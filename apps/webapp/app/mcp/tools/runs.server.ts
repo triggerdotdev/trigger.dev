@@ -40,8 +40,10 @@ import {
   formatRunTrace,
   formatSpanDetail,
   invalidTraceCursor,
+  RUN_DETAILS_RESULT_CHARS,
   runNotFound,
   spanNotFound,
+  traceLinesPage,
   traceNotFound,
 } from "./format/runs";
 import { plainError } from "./format/insights";
@@ -59,6 +61,7 @@ const MAX_WAIT_MS = 60_000;
 const INITIAL_POLL_MS = 500;
 const MAX_POLL_MS = 5_000;
 const MAX_TRACE_PAGE_LINES = 2_000;
+const RESULT_MARGIN_CHARS = 1_000;
 const MESSAGE_CHARS = 300;
 
 const LIST_RUNS_QUERY_KEYS = {
@@ -336,10 +339,6 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
       const trace = await loadTrace(input.runId, environment);
       if (!trace && offset > 0) return plainError(traceNotFound(input.runId));
 
-      const allLines = trace ? formatRunTrace(trace).split("\n") : [];
-      const end = offset + Math.min(Math.max(input.maxTraceLines, 1), MAX_TRACE_PAGE_LINES);
-      const pageLines = allLines.slice(offset, end);
-
       const content: string[] = [];
 
       if (offset === 0) {
@@ -348,6 +347,15 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
         content.push(formatRun(run as Parameters<typeof formatRun>[0], found));
         content.push("");
       }
+
+      const allLines = trace ? formatRunTrace(trace) : [];
+      const page = traceLinesPage(
+        allLines,
+        offset,
+        Math.min(Math.max(input.maxTraceLines, 1), MAX_TRACE_PAGE_LINES),
+        RUN_DETAILS_RESULT_CHARS - RESULT_MARGIN_CHARS - content.join("\n").length
+      );
+      const { end, lines: pageLines } = page;
 
       if (trace) {
         content.push(
@@ -362,8 +370,11 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
       if (end < allLines.length) {
         content.push("");
         content.push(
-          `**More trace available.** Call \`get_run_details\` again with \`cursor: "${encodeTraceCursor(input.runId, end)}"\` and \`runId: "${input.runId}"\` to see the next page.`
+          `**More trace available.**${page.cutBySize ? " This page stopped at the size limit." : ""} Call \`get_run_details\` again with \`cursor: "${encodeTraceCursor(input.runId, end)}"\` and \`runId: "${input.runId}"\` to see the next page.`
         );
+      } else if (page.cutBySize) {
+        content.push("");
+        content.push("This page stopped at the size limit.");
       }
 
       if (offset === 0) {
@@ -442,7 +453,13 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
         ? ""
         : `Run still running after ${Math.round(boundMs / 1000)}s. Call wait_for_run_to_complete again to keep waiting. Current run state:\n\n`;
 
-      return textResult(prefix + formatRunShape(run as Parameters<typeof formatRunShape>[0]));
+      return textResult(
+        [
+          prefix + formatRunShape(run as Parameters<typeof formatRunShape>[0]),
+          "",
+          `[View in dashboard](${dashboardUrl(`/projects/v3/${environment.project.externalRef}/runs/${found.friendlyId}`)})`,
+        ].join("\n")
+      );
     },
   });
 

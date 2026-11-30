@@ -1560,4 +1560,74 @@ describe("fenceUntrusted", () => {
     expect(fenced.match(/<\s*\/\s*untrusted-data/gi)).toHaveLength(1);
     expect(fenced.endsWith(`</untrusted-data boundary="${boundary}">`)).toBe(true);
   });
+
+  it.each([
+    ["C0 control", "\u0007", String.raw`\u0007`],
+    ["vertical tab", "\u000b", String.raw`\u000b`],
+    ["form feed", "\u000c", String.raw`\u000c`],
+    ["ANSI escape", "\u001b[31m", String.raw`\u001b[31m`],
+    ["C1 control", "\u0085", String.raw`\u0085`],
+    ["soft hyphen", "\u00ad", String.raw`\u00ad`],
+    ["Arabic letter mark", "\u061c", String.raw`\u061c`],
+    ["Mongolian vowel separator", "\u180e", String.raw`\u180e`],
+    ["zero-width space", "\u200b", String.raw`\u200b`],
+    ["line separator", "\u2029", String.raw`\u2029`],
+    ["bidi override", "\u202e", String.raw`\u202e`],
+    ["word joiner", "\u2060", String.raw`\u2060`],
+    ["bidi isolate", "\u2066", String.raw`\u2066`],
+    ["deprecated format", "\u206a", String.raw`\u206a`],
+    ["run of variation selectors", "\ufe0f\ufe0f", String.raw`\ufe0f\ufe0f`],
+    ["byte order mark", "\ufeff", String.raw`\ufeff`],
+    ["interlinear annotation", "\ufff9", String.raw`\ufff9`],
+    ["tag character", "\u{e0041}", String.raw`\udb40\udc41`],
+    ["run of supplement selectors", "\u{e0100}\u{e0100}", String.raw`\udb40\udd00\udb40\udd00`],
+  ])("escapes a %s visibly", (_name, hidden, shown) => {
+    const fenced = fenceUntrusted(`a${hidden}b\tc\nd`, "run-output");
+
+    expect(fenced).toContain(`a${shown}b\tc\nd`);
+  });
+
+  it.each([
+    ["heart with one selector", "I \u2764\ufe0f it", "I \u2764\ufe0f it"],
+    ["keycap", "1\ufe0f\u20e3", "1\ufe0f\u20e3"],
+    ["letter", "a\ufe0f", String.raw`a\ufe0f`],
+    ["digit without a keycap", "1\ufe0f", String.raw`1\ufe0f`],
+    ["CJK variant", "\u845b\u{e0100}", "\u845b" + String.raw`\udb40\udd00`],
+    ["two after an emoji", "\u2764\ufe0f\ufe0f", "\u2764" + String.raw`\ufe0f\ufe0f`],
+    ["run after a base", "a\ufe00\ufe01\ufe02", String.raw`a\ufe00\ufe01\ufe02`],
+    ["selector at the start", "\ufe0fa", String.raw`\ufe0fa`],
+    ["selector after a space", "a \ufe0f", String.raw`a \ufe0f`],
+    [
+      "selector after a hidden character",
+      "\u{2764}\u{200b}\u{fe0f}",
+      "\u{2764}" + String.raw`\u200b\ufe0f`,
+    ],
+    ["text presentation", "\u{2764}\u{fe0e}", "\u{2764}\u{fe0e}"],
+    ["astral emoji", "\u{1f441}\u{fe0f}", "\u{1f441}\u{fe0f}"],
+    ["hash keycap", "#\u{fe0f}\u{20e3}", "#\u{fe0f}\u{20e3}"],
+    ["hash without a keycap", "#\u{fe0f}", String.raw`#\ufe0f`],
+    ["other selector after an emoji", "\u{2764}\u{fe00}", "\u{2764}" + String.raw`\ufe00`],
+    [
+      "supplement selector after an emoji",
+      "\u{2764}\u{e0100}",
+      "\u{2764}" + String.raw`\udb40\udd00`,
+    ],
+  ])("a variation selector: %s", (_name, text, shown) => {
+    expect(fenceUntrusted(text, "run-output")).toContain(`>${shown}</untrusted-data`);
+  });
+
+  it.each([
+    ["heart", "I \u2764\ufe0f it"],
+    ["flag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}"],
+    ["selector run", "a\ufe00\ufe01\ufe02"],
+    ["bidi override", "a\u202eb"],
+  ])("keeps escaped JSON parseable: %s", (_name, text) => {
+    const value = { text };
+    const fenced = fenceUntrusted(JSON.stringify(value), "run-output");
+    const inner = fenced
+      .replace(/^<untrusted-data[^>]*>/, "")
+      .replace(/<\/untrusted-data[^>]*>$/, "");
+
+    expect(JSON.parse(inner)).toEqual(value);
+  });
 });
