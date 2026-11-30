@@ -6,7 +6,9 @@ import { runStore } from "~/v3/runStore.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { untrusted } from "./format/logFields";
+import { runNotFound } from "./format/runs";
 import { ReadRunStreamInput } from "./schemas/runStreams";
+import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
 
 const POLL_INTERVAL_MS = 750;
 const READ_ALLOWANCE_MS = 10_000;
@@ -77,10 +79,14 @@ export function createRunStreamsTools({
       auth: { action: "read", subject: "runs" },
       run: async (input, ctx) => {
         if (input.direction === "input" && input.key === undefined) {
-          return errorResult("Pass key to read an input stream");
+          return errorResult(
+            "Pass the key argument to read an input stream. Omit key with direction output to list a run's output stream keys."
+          );
         }
         if (input.key?.startsWith(RESERVED_PREFIX)) {
-          return errorResult(`Stream keys starting with ${RESERVED_PREFIX} are reserved`);
+          return errorResult(
+            `Stream keys starting with ${RESERVED_PREFIX} are reserved, so key cannot start with it. Choose another key.`
+          );
         }
         if (input.direction === "input" && CHAT_INPUT_KEYS.has(input.key!)) {
           return errorResult(
@@ -89,7 +95,7 @@ export function createRunStreamsTools({
         }
 
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const where = { friendlyId: input.runId, runtimeEnvironmentId: environment.id };
         const args = {
@@ -98,7 +104,7 @@ export function createRunStreamsTools({
         const run =
           (await runStore.findRun(where, args, $replica)) ??
           (await runStore.findRunOnPrimary(where, args));
-        if (!run) return errorResult("Run not found");
+        if (!run) return errorResult(runNotFound(input.runId));
 
         if (run.realtimeStreamsVersion === "v1") return errorResult(FIRST_GENERATION);
         const stream = getRealtimeStreamInstance(environment, run.realtimeStreamsVersion, { run });

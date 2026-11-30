@@ -430,8 +430,8 @@ describe("list_sessions", () => {
       const during = await s.call("list_sessions", {}, controller.signal);
 
       expect([textOf(before), textOf(during)]).toEqual([
-        '{"error":"The read did not finish in time. Try again."}',
-        '{"error":"The read did not finish in time. Try again."}',
+        "The read did not finish in time. Try again.",
+        "The read did not finish in time. Try again.",
       ]);
     }
   );
@@ -458,7 +458,7 @@ describe("list_sessions", () => {
       const text = await s.text("list_sessions");
 
       expect({ text, queries: presenter.mock.calls.length }).toEqual({
-        text: '{"error":"The read did not finish in time. Try again."}',
+        text: "The read did not finish in time. Try again.",
         queries: 0,
       });
     }
@@ -474,9 +474,7 @@ describe("list_sessions", () => {
         clickhouse: () => new Promise(() => {}),
       });
 
-      expect(await s.text("list_sessions")).toBe(
-        '{"error":"The read did not finish in time. Try again."}'
-      );
+      expect(await s.text("list_sessions")).toBe("The read did not finish in time. Try again.");
     }
   );
 
@@ -493,7 +491,7 @@ describe("list_sessions", () => {
         await s.text("list_playground_conversations", { agentSlug: "a", limit: 11 }),
       ];
 
-      expect(outcomes.map((t) => t.startsWith('{"error":"Invalid arguments'))).toEqual([
+      expect(outcomes.map((t) => t.startsWith("Invalid arguments"))).toEqual([
         true,
         true,
         true,
@@ -552,7 +550,15 @@ describe("get_session_details", () => {
       }
       outcomes.add(await s.text("get_session_details", { sessionId: "shared" }));
 
-      expect(outcomes).toEqual(new Set(['{"error":"Session not found"}']));
+      expect(
+        new Set(
+          [...outcomes].map((t) =>
+            t.replace(/Session \S+ was not found/, "Session X was not found")
+          )
+        )
+      ).toEqual(
+        new Set(["Session X was not found in this environment. Use list_sessions to find it."])
+      );
     }
   );
 
@@ -930,7 +936,7 @@ describe("list_playground_conversations", () => {
 
       expect([text, capped, full].map((t) => t.includes("may exist"))).toEqual([false, true, true]);
       expect(text).toContain(`Run: ${run.friendlyId} (EXECUTING, active)`);
-      expect(missing).toBe('{"error":"Agent not found"}');
+      expect(missing).toContain("was not found in this environment. Use list_agents");
     }
   );
 
@@ -1238,9 +1244,7 @@ describe("session read deadline", () => {
         await s.text("list_playground_conversations", { agentSlug: "my-agent" }),
       ];
 
-      expect(new Set(outcomes)).toEqual(
-        new Set(['{"error":"The read did not finish in time. Try again."}'])
-      );
+      expect(new Set(outcomes)).toEqual(new Set(["The read did not finish in time. Try again."]));
     }
   );
 
@@ -1354,7 +1358,7 @@ describe("session read deadline", () => {
         cases.map(({ check }) => ({
           check,
           stopped: true,
-          text: '{"error":"The read did not finish in time. Try again."}',
+          text: "The read did not finish in time. Try again.",
           next: 0,
         }))
       );
@@ -1372,7 +1376,7 @@ describe("session read deadline", () => {
       });
       const session = await s.addSession(s.dev);
       await s.addAgent(s.dev, "my-agent");
-      const timedOut = '{"error":"The read did not finish in time. Try again."}';
+      const timedOut = "The read did not finish in time. Try again.";
       const spend = () => (clock += 1_200);
 
       watch(SessionPresenter.prototype, "call", spend);

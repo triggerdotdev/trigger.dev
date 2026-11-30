@@ -536,7 +536,7 @@ describe("read_session_transcript", () => {
         outcomes.push({ by, text, reads: reads().length - before });
       }
 
-      const timedOut = '{"error":"The read did not finish in time. Try again."}';
+      const timedOut = "The read did not finish in time. Try again.";
       expect(outcomes).toEqual([
         { by: "deadline", text: timedOut, reads: 1 },
         { by: "cancel", text: timedOut, reads: 1 },
@@ -611,7 +611,7 @@ describe("read_session_transcript", () => {
       }
 
       const unknown =
-        'error: {"error":"No message in the saved transcript matches the cursor. Read again without before."}';
+        "error: No message in the saved transcript matches the cursor. Read again without before.";
       expect(outcomes).toEqual({
         "seed, lines": [unknown, "0 messages"],
         "seed, legacy": [unknown, "0 messages"],
@@ -788,7 +788,13 @@ describe("read_session_transcript", () => {
         await prisma.session.delete({ where: { id: session.id } });
       }
 
-      expect(new Set(outcomes)).toEqual(new Set(['{"error":"Session not found"}']));
+      expect(
+        new Set(
+          outcomes.map((t) => t.replace(/Session \S+ was not found/, "Session X was not found"))
+        )
+      ).toEqual(
+        new Set(["Session X was not found in this environment. Use list_sessions to find it."])
+      );
     }
   );
 
@@ -823,7 +829,7 @@ describe("read_session_transcript", () => {
       s.read({ sessionId: "x".repeat(257) }),
     ]);
 
-    expect(outcomes.map((r) => textOf(r).startsWith('{"error":"Invalid arguments'))).toEqual([
+    expect(outcomes.map((r) => textOf(r).startsWith("Invalid arguments"))).toEqual([
       true,
       true,
       true,

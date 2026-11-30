@@ -23,6 +23,7 @@ import {
   webhooksAvailable,
   webhooksEngineEnabled,
 } from "./webhooksRead.server";
+import { ENVIRONMENT_NOT_FOUND, webhookEndpointNotFound } from "./format/toolErrors";
 
 const auth = { action: "write", subject: "webhooks" } as const;
 
@@ -87,14 +88,14 @@ async function findWritableEndpoint(
 ): Promise<{ endpoint: WritableEndpoint } | { error: McpToolResult }> {
   if (!deps.enabled()) return { error: errorResult(WEBHOOKS_NOT_ENABLED) };
   const environment = await resolveToolEnvironment(ctx);
-  if (!environment) return { error: errorResult("Not authorized") };
+  if (!environment) return { error: errorResult(ENVIRONMENT_NOT_FOUND) };
   if (!(await webhooksAvailable(ctx))) return { error: errorResult(WEBHOOKS_NOT_AVAILABLE) };
 
   const endpoint = await webhookPrisma.webhookEndpoint.findFirst({
     where: webhookEndpointLookup(environment.id, input.endpointId),
     select: endpointSelect,
   });
-  if (!endpoint) return { error: errorResult("Webhook endpoint not found") };
+  if (!endpoint) return { error: errorResult(webhookEndpointNotFound(input.endpointId)) };
   const refusal = await refusals[tool](endpoint, input);
   if (refusal) return { error: errorResult(refusal) };
   return { endpoint };

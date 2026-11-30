@@ -17,6 +17,7 @@ import {
   webhooksAvailable,
   webhooksEngineEnabled,
 } from "./webhooksRead.server";
+import { ENVIRONMENT_NOT_FOUND, webhookEndpointNotFound } from "./format/toolErrors";
 
 type WaiterEngine = Pick<WebhookEngine, "readWaiter" | "cancelWaiter">;
 
@@ -84,7 +85,7 @@ async function buildPlan(
     where: webhookEndpointLookup(environmentId, args.endpointId),
     select: { id: true, friendlyId: true },
   });
-  if (!endpoint) return { kind: "refuse", message: "Webhook endpoint not found" };
+  if (!endpoint) return { kind: "refuse", message: webhookEndpointNotFound(args.endpointId) };
 
   const waiter = await engine
     .readWaiter({ environmentId, waiterId: args.waiterId, endpointId: endpoint.id })
@@ -117,7 +118,7 @@ export function createWebhookWaiterWriteTools(
       auth: { action: "write", subject: "waitpoints" },
       confirm: {
         preview: async (args, subject) => {
-          if (!subject?.environmentId) return { refuse: "Not authorized" };
+          if (!subject?.environmentId) return { refuse: ENVIRONMENT_NOT_FOUND };
           if (!enabled()) return { refuse: WEBHOOKS_NOT_ENABLED };
           if (!(await organizationHasWebhooksAccess(subject.organizationId))) {
             return { refuse: WEBHOOKS_NOT_AVAILABLE };
@@ -128,7 +129,7 @@ export function createWebhookWaiterWriteTools(
       },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Not authorized");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
         if (!enabled()) return errorResult(WEBHOOKS_NOT_ENABLED);
         if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
 

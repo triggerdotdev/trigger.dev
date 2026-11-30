@@ -1,13 +1,12 @@
-import { EngineServiceValidationError } from "@internal/run-engine";
 import { TriggerTaskRequestBody } from "@trigger.dev/core/v3";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
-import { OutOfEntitlementError } from "~/v3/outOfEntitlementError.server";
 import { MCP_REMOTE_TRIGGER_SOURCE } from "~/utils/triggerSource";
-import { ServiceValidationError } from "~/v3/services/common.server";
 import { confirmationPreview, PREVIEW_LIMIT } from "../confirm/confirmation.server";
 import type { McpToolDefinition } from "../registry.server";
-import { defineWriteTool, fencedError } from "./defineWrite.server";
-import { dashboardUrl, resolveToolEnvironment, textResult } from "./define.server";
+import { defineWriteTool } from "./defineWrite.server";
+import { dashboardUrl, errorResult, resolveToolEnvironment, textResult } from "./define.server";
+import { ENVIRONMENT_NOT_FOUND, echo, invalidArguments } from "./format/toolErrors";
+import { triggerRefusal } from "./triggerRefusal.server";
 import { TriggerTaskInput } from "./schemas/write";
 
 export type TasksWriteOptions = {
@@ -96,7 +95,7 @@ export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolD
       },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return fencedError("Environment not found", "trigger-error");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const canTrigger = ctx.ability?.can("trigger", {
           type: "tasks",
@@ -104,9 +103,8 @@ export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolD
           envType: environment.type,
         });
         if (!canTrigger) {
-          return fencedError(
-            `Triggering requires permission to trigger the ${input.taskId} task`,
-            "trigger-error"
+          return errorResult(
+            `Triggering requires permission to trigger the ${echo(input.taskId, "task-id")} task. Nothing was triggered.`
           );
         }
 
@@ -114,22 +112,25 @@ export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolD
           payload: parsePayload(input.payload),
           options: input.options,
         });
-        if (!body.success) return fencedError(body.error.message, "trigger-error");
+        if (!body.success) return errorResult(invalidArguments(body.error.issues));
 
         let run: { id: string } | undefined;
         try {
           run = await triggerTask(input.taskId, environment, body.data, MCP_REMOTE_TRIGGER_SOURCE);
         } catch (error) {
-          if (
-            error instanceof ServiceValidationError ||
-            error instanceof EngineServiceValidationError ||
-            error instanceof OutOfEntitlementError
-          ) {
-            return fencedError(error.message, "trigger-error");
-          }
+          const refusal = triggerRefusal(
+            error,
+            "trigger_task",
+            input.options?.idempotencyKey !== undefined
+          );
+          if (refusal) return refusal;
           throw error;
         }
-        if (!run) return fencedError("Task not found", "trigger-error");
+        if (!run) {
+          return errorResult(
+            `Task ${echo(input.taskId, "task-id")} was not found in this environment. Use get_current_worker to list its tasks. Nothing was triggered.`
+          );
+        }
 
         const contents = [
           `Triggered ${input.taskId}: run ${run.id} created.`,

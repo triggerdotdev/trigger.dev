@@ -12,6 +12,7 @@ import { dashboardUrl, errorResult, textResult } from "./define.server";
 import { defineWriteTool } from "./defineWrite.server";
 import { subjectEnvironment } from "./query.server";
 import { CreateDashboardInput, SetDashboardWidgetsInput } from "./schemas/dashboards";
+import { ENVIRONMENT_NOT_FOUND, fence as fenceText } from "./format/toolErrors";
 
 const fence = (text: string) => fenceUntrusted(text, "dashboard");
 
@@ -37,7 +38,11 @@ async function guarded(fn: () => Promise<McpToolResult>): Promise<McpToolResult>
   try {
     return await fn();
   } catch (e) {
-    if (e instanceof ServiceValidationError) return errorResult(e.message);
+    if (e instanceof ServiceValidationError) {
+      return errorResult(
+        `The dashboard change was refused: ${fenceText(e.message, "dashboard-error", 500)}. Fix the arguments and call the tool again.`
+      );
+    }
     throw e;
   }
 }
@@ -53,7 +58,7 @@ export const dashboardsWriteTools: McpToolDefinition[] = [
     auth: { action: "write", subject: "query" },
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       return guarded(async () => {
         if (input.widgets) assertValidWidgetQueries(input.widgets);
@@ -85,7 +90,7 @@ export const dashboardsWriteTools: McpToolDefinition[] = [
     auth: { action: "write", subject: "query" },
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       return guarded(async () => {
         assertValidWidgetQueries(input.widgets);

@@ -385,7 +385,7 @@ describe("get_log", () => {
 
       const foreign = await call("get_log", { logId: stagingId });
       expect(foreign.isError).toBe(true);
-      expect(textOf(foreign)).toContain("Log not found");
+      expect(textOf(foreign)).toContain("was not found in this environment. Use search_logs");
     }
   );
 });
@@ -747,8 +747,8 @@ describe("search_logs across time slices", () => {
     async ({ prisma, clickhouseContainer }) => {
       const { call } = await seed(prisma, clickhouseContainer.getConnectionUrl());
       const cases: Array<[Record<string, unknown>, string]> = [
-        [{ period: "1h", from: "2026-01-01T00:00:00Z" }, "Pass either period or from/to, not both"],
-        [{ period: "1h", to: "2026-01-01T00:00:00Z" }, "Pass either period or from/to, not both"],
+        [{ period: "1h", from: "2026-01-01T00:00:00Z" }, "cannot be combined with from or to"],
+        [{ period: "1h", to: "2026-01-01T00:00:00Z" }, "cannot be combined with from or to"],
         [{ cursor: "A".repeat(16_385) }, "Invalid arguments"],
       ];
 

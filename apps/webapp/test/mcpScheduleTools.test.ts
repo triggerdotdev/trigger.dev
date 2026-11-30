@@ -867,7 +867,7 @@ describe("schedule write tools", () => {
       textOf(await s.call("create_schedule", { taskId: "nightly", cron: "*".repeat(101) })),
     ];
 
-    for (const text of texts) expect(text).toMatch(/^\{"error":"Invalid arguments/);
+    for (const text of texts) expect(text).toMatch(/^Invalid arguments/);
     expect(pending()).toEqual([]);
   });
 

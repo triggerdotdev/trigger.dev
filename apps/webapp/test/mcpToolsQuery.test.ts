@@ -365,7 +365,7 @@ describe("MCP read tools", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain('Dashboard \\"nope\\" not found');
+    expect(result.content[0]!.text).toContain("Dashboard nope was not found");
   });
 
   postgresTest("run_dashboard_query is denied for a non-member projectRef", async ({ prisma }) => {
@@ -390,7 +390,7 @@ describe("MCP read tools", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain("requires secret key authentication");
+    expect(result.content[0]!.text).toContain("can only be read with secret key authentication");
   });
 
   postgresTest("read_session_channel reports an unknown session_* id", async ({ prisma }) => {
@@ -402,7 +402,7 @@ describe("MCP read tools", () => {
       request
     );
 
-    expect(result.content[0]!.text).toContain("Session not found");
+    expect(result.content[0]!.text).toContain("Session session_missing was not found");
   });
 
   postgresTest("read_session_channel bounds the backend read to maxRecords", async ({ prisma }) => {

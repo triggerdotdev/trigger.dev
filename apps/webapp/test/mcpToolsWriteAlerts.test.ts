@@ -399,7 +399,9 @@ describe("legacy MCP write tools", () => {
       );
 
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toContain("needs permissions you don't have: my-task");
+      expect(textOf(result)).toMatch(
+        /needs permissions this connection does not have: <untrusted-data source="denied-permissions"[^>]*>my-task<\/untrusted-data/
+      );
     }
   );
 
@@ -416,7 +418,7 @@ describe("legacy MCP write tools", () => {
       );
 
       expect(result).toMatchObject({ isError: true });
-      expect(textOf(result)).toContain("Webhook delivery not found");
+      expect(textOf(result)).toContain("Webhook delivery whd_orig was not found");
     }
   );
 

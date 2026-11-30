@@ -1,4 +1,4 @@
-import { EngineServiceValidationError, type RunEngine } from "@internal/run-engine";
+import type { RunEngine } from "@internal/run-engine";
 import { BatchTriggerTaskV3RequestBody, TaskRunErrorCodes } from "@trigger.dev/core/v3";
 import superjson from "superjson";
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
@@ -9,15 +9,15 @@ import { logger } from "~/services/logger.server";
 import { v3BatchPath } from "~/utils/pathBuilder";
 import { MCP_REMOTE_TRIGGER_SOURCE } from "~/utils/triggerSource";
 import { findCurrentWorkerFromEnvironment } from "~/v3/models/workerDeployment.server";
-import { OutOfEntitlementError } from "~/v3/outOfEntitlementError.server";
-import { ServiceValidationError } from "~/v3/services/common.server";
 import { confirmationPreview, PREVIEW_LIMIT } from "../confirm/confirmation.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, resolveToolEnvironment, textResult } from "./define.server";
-import { defineWriteTool, fencedError, staleApproval } from "./defineWrite.server";
+import { defineWriteTool, staleApproval } from "./defineWrite.server";
 import { plainError } from "./format/insights";
+import { ENVIRONMENT_NOT_FOUND, invalidArguments } from "./format/toolErrors";
+import { triggerRefusal } from "./triggerRefusal.server";
 import { escapeLayout, escapeText } from "./format/runsEditPreview";
 import { READ_BUDGET_MS, startReadBudget } from "./readBudget.server";
 import { BATCH_TRIGGER_MAX_ITEMS, BatchTriggerTasksInput } from "./schemas/write";
@@ -41,6 +41,19 @@ function countsPerTask(taskIds: string[]) {
   const counts = new Map<string, number>();
   for (const taskId of taskIds) counts.set(taskId, (counts.get(taskId) ?? 0) + 1);
   return [...counts].map(([taskId, count]) => `${escapeText(taskId)} ${count}`).join(", ");
+}
+
+/** Names the tool argument behind a path of the re-shaped request body. */
+function itemArgumentName(path: PropertyKey[]): string {
+  const [root, index, key, option] = path;
+  if (root !== "items" || typeof index !== "number") return "an argument";
+  const at = `items[${index}]`;
+  if (key === "task") return `${at}.taskId`;
+  if (key === "payload") return `${at}.payload`;
+  if (key === "options" && typeof option === "string") {
+    return option === "payloadType" ? `${at}.payload` : `${at}.options.${option}`;
+  }
+  return at;
 }
 
 /** What the confirmation shows, or why the batch is refused before one exists. */
@@ -291,7 +304,7 @@ export const batchTriggerTools: McpToolDefinition[] = [
     },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
       const plan = await planBatch(input, ctx.subject, ctx.signal);
       if ("refuse" in plan) return plainError(plan.refuse);
@@ -308,19 +321,18 @@ export const batchTriggerTools: McpToolDefinition[] = [
           };
         }),
       });
-      if (!body.success) return fencedError(body.error.message, "trigger-error");
+      if (!body.success) return plainError(invalidArguments(body.error.issues, itemArgumentName));
 
       let batch: Awaited<ReturnType<typeof triggerBatch>>;
       try {
         batch = await triggerBatch(environment, body.data);
       } catch (error) {
-        if (
-          error instanceof ServiceValidationError ||
-          error instanceof EngineServiceValidationError ||
-          error instanceof OutOfEntitlementError
-        ) {
-          return fencedError(error.message, "trigger-error");
-        }
+        const refusal = triggerRefusal(
+          error,
+          "batch_trigger_tasks",
+          input.items.some((item) => item.options?.idempotencyKey !== undefined)
+        );
+        if (refusal) return refusal;
         throw error;
       }
 

@@ -13,6 +13,12 @@ import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, textResult } from "./define.server";
 import { subjectEnvironment } from "./query.server";
 import { ReadSessionChannelInput } from "./schemas/sessions";
+import {
+  ENVIRONMENT_NOT_FOUND,
+  NO_SESSION_CHANNELS,
+  fence,
+  sessionNotFound,
+} from "./format/toolErrors";
 
 const POLL_INTERVAL_MS = 750;
 const MAX_WAIT_SECONDS = 50;
@@ -28,28 +34,32 @@ export const sessionsTools: McpToolDefinition[] = [
     run: async (input, ctx) => {
       if (input.channel !== undefined && !SESSION_CHANNEL_NAME_REGEX.test(input.channel)) {
         return errorResult(
-          `Invalid channel name "${input.channel}": use 1-128 chars from [A-Za-z0-9._-].`
+          `The channel argument ${fence(input.channel, "session-channel")} is not a valid channel name. Use 1-128 characters from [A-Za-z0-9._-].`
         );
       }
 
       // Same rule as the realtime route: the reserved `.in` carries data for the agent only.
       if (input.channel === undefined && input.io === "in") {
-        return errorResult("Reading the in channel requires secret key authentication");
+        return errorResult(
+          "The in channel can only be read with secret key authentication. Read the out channel instead."
+        );
       }
 
       if (input.afterEventId !== undefined && !/^\d+$/.test(input.afterEventId)) {
-        return errorResult("afterEventId must be a numeric event id");
+        return errorResult(
+          "The afterEventId argument must be a numeric event id. Use the nextCursor from a previous read_session_channel call, or omit it."
+        );
       }
 
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const row =
         input.channel === undefined
           ? await resolveSessionByIdOrExternalId($replica, environment.id, input.sessionId)
           : await resolveSessionWithWriterFallback(environment.id, input.sessionId);
       if (!row && isSessionFriendlyIdForm(input.sessionId)) {
-        return errorResult("Session not found");
+        return errorResult(sessionNotFound(input.sessionId));
       }
 
       const stream = getRealtimeStreamInstance(environment, "v2", {
@@ -57,7 +67,7 @@ export const sessionsTools: McpToolDefinition[] = [
         organization: row ? null : environment.organization,
       });
       if (!(stream instanceof S2RealtimeStreams)) {
-        return errorResult("Session channels require the S2 realtime backend");
+        return errorResult(NO_SESSION_CHANNELS);
       }
 
       const key = canonicalSessionAddressingKey(row, input.sessionId);

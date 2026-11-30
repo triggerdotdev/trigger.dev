@@ -798,18 +798,12 @@ describe("stale approval", () => {
 
       const result = await call();
 
-      expect(result).toEqual({
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              error:
-                "What this change would do has changed since it was approved. Call the tool again to get a new confirmation.",
-            }),
-          },
-        ],
-        isError: true,
-      });
+      expect(result.isError).toBe(true);
+      expect(result.content).toHaveLength(1);
+      expect(result.content[0]).toMatchObject({ type: "text" });
+      expect((result.content[0] as { text: string }).text).toMatch(
+        /^What this change would do has changed since it was approved\. Call the tool again/
+      );
       expect(effects).toEqual([]);
       const logged = JSON.stringify(mocks.info.mock.calls);
       expect(mocks.info.mock.calls.find(([name]) => name === "mcp.tool")?.[1]).toMatchObject({
