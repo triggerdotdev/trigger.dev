@@ -11,6 +11,7 @@ import { WaitpointListPresenter } from "~/presenters/v3/WaitpointListPresenter.s
 import { logger } from "~/services/logger.server";
 import { runStore } from "~/v3/runStore.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
+import { canonicalJson } from "../confirm/confirmation.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, resolveToolEnvironment, textResult } from "./define.server";
 import {
@@ -21,7 +22,6 @@ import {
   waitpointNotFound,
 } from "./format/waitpoints";
 import { plainError } from "./format/insights";
-import { formatValue } from "./format/runsEditPreview";
 import { READ_BUDGET_MS, startReadBudget, stoppedText } from "./readBudget.server";
 import { GetWaitpointTokenInput, ListWaitpointTokensInput } from "./schemas/waitpoints";
 
@@ -97,13 +97,17 @@ async function connectedRuns(
   return { runs, foreign: runs.length < found.length };
 }
 
-/** The value a waiting run receives, as the preview shows it, not the stored transport packet. */
+const BIDI_AND_LINE_BREAKS = /[\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g;
+
+const escapeBidi = (text: string) =>
+  text.replace(BIDI_AND_LINE_BREAKS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** The value a waiting run receives, not the stored transport packet. */
 async function shownOutput(output: string | null | undefined, outputType: string | null) {
   if (output === undefined || output === null || outputType === "application/store") return output;
   try {
-    return formatValue(
-      await parsePacket({ data: output, dataType: outputType ?? "application/json" })
-    );
+    const value = await parsePacket({ data: output, dataType: outputType ?? "application/json" });
+    return escapeBidi(canonicalJson(value) ?? "undefined");
   } catch {
     return output;
   }

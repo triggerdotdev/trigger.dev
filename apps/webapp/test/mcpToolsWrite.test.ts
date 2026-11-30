@@ -522,12 +522,15 @@ describe("mcp write tools", () => {
         debounce: { key: "u7", delay: "5s" },
         concurrencyKey: "u7",
       };
-      const args = { ...scope, taskId: "my-task", payload: {}, options };
+      const payload = {
+        amount: `${String.fromCodePoint(0x202e)}0001${String.fromCodePoint(0x202c)}`,
+      };
+      const args = { ...scope, taskId: "my-task", payload, options };
 
       await expectPending(trigger(args, identity, request));
 
       expect(pending()[0]!.preview).toBe(
-        'trigger_task {"environment":"prod","options":{"concurrencyKey":"u7","debounce":{"delay":"5s","key":"u7"},"lockToVersion":"20250101.1","metadata":{"user":{"id":7,"name":"Ada"}},"priority":30},"payload":{},"projectRef":"' +
+        'trigger_task {"environment":"prod","options":{"concurrencyKey":"u7","debounce":{"delay":"5s","key":"u7"},"lockToVersion":"20250101.1","metadata":{"user":{"id":7,"name":"Ada"}},"priority":30},"payload":{"amount":"\\u202e0001\\u202c"},"projectRef":"' +
           scope.projectRef +
           '","taskId":"my-task"}'
       );

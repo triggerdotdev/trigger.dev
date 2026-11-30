@@ -67,6 +67,10 @@ import {
   type McpToolResult,
 } from "~/mcp/gate/withMcpToolAuth.server";
 import { staleApproval } from "~/mcp/tools/defineWrite.server";
+import { quoted, quotedJson } from "~/mcp/tools/format/alertPreviews";
+import { escapeLayout, escapeText, formatValue } from "~/mcp/tools/format/runsEditPreview";
+import { previewJson } from "~/mcp/tools/format/sessions";
+import { quoteForPreview } from "~/mcp/tools/format/webhooks";
 import { action, headers, loader } from "~/routes/mcp.confirm.$confirmationId/route";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
@@ -586,6 +590,56 @@ describe("confirmation preview", () => {
       (await confirmationPreview("t", true, { secret: "s3cr3t" }, null, key)).preview;
 
     expect(await hidden("key-1")).not.toBe(await hidden("key-2"));
+  });
+
+  const helpers: Array<[string, (text: string) => string | Promise<string>]> = [
+    ["escapeText", escapeText],
+    ["escapeLayout", escapeLayout],
+    ["formatValue", formatValue],
+    ["quoteForPreview", quoteForPreview],
+    ["previewJson", previewJson],
+    ["quoted", quoted],
+    ["quotedJson", quotedJson],
+    [
+      "confirmationPreview",
+      async (text) => (await confirmationPreview("t", true, { v: text }, null, "k")).preview,
+    ],
+  ];
+  it.each(helpers)("%s shows every invisible character as an escape", async (_name, show) => {
+    const samples: Array<[number, string]> = [
+      [0x202e, "\\u202e"],
+      [0x2066, "\\u2066"],
+      [0x200b, "\\u200b"],
+      [0xfeff, "\\ufeff"],
+      [0x2060, "\\u2060"],
+      [0x00ad, "\\u00ad"],
+      [0xfe0f, "\\ufe0f"],
+      [0xe0041, "\\u{e0041}"],
+      [0x0085, "\\u0085"],
+      [0x2028, "\\u2028"],
+      [0x2029, "\\u2029"],
+      [0x00a0, "\\u00a0"],
+      [0x2800, "\\u2800"],
+    ];
+    for (const [code, escaped] of samples) {
+      const shown = await show(`a${String.fromCodePoint(code)}b`);
+      expect(shown, escaped).not.toContain(String.fromCodePoint(code));
+      expect(shown, escaped).toContain(escaped);
+    }
+  });
+
+  it.each(helpers)("%s keeps text, CJK and emoji but escapes a ZWJ", async (_name, show) => {
+    const [cjk, thumbs, woman, laptop] = [[0x4e16, 0x754c], [0x1f44d], [0x1f469], [0x1f4bb]].map(
+      (codes) => String.fromCodePoint(...codes)
+    );
+    const shown = await show(
+      `Hello ${cjk} ${thumbs} ${woman}${String.fromCodePoint(0x200d)}${laptop}`
+    );
+    expect(shown).toContain(`Hello ${cjk} ${thumbs} ${woman}\\u200d${laptop}`);
+  });
+
+  it("escapeLayout keeps newlines and tabs and escapes a carriage return", () => {
+    expect(escapeLayout("a\nb\tc\rd")).toBe("a\nb\tc\\u000dd");
   });
 });
 
@@ -1226,10 +1280,14 @@ describe("confirmation environment text", () => {
 });
 
 describe("schedule environment label", () => {
-  it("keeps the layout-only escaping", () => {
-    const environment = { type: "PREVIEW", slug: "preview", branchName: "a\u200Bb\u202Ec" };
+  it("shows invisible characters in a branch name as escapes", () => {
+    const environment = {
+      type: "PREVIEW",
+      slug: "preview",
+      branchName: "a\u{200B}b\u{202E}c\u{E0041}",
+    };
 
-    expect(environmentLabel(environment)).toBe('preview branch "a\u200Bb\\u202ec"');
+    expect(environmentLabel(environment)).toBe('preview branch "a\\u200bb\\u202ec\\u{e0041}"');
   });
 });
 

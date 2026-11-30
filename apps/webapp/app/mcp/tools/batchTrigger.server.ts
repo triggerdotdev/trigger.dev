@@ -18,7 +18,7 @@ import { defineWriteTool, staleApproval } from "./defineWrite.server";
 import { plainError } from "./format/insights";
 import { ENVIRONMENT_NOT_FOUND, invalidArguments } from "./format/toolErrors";
 import { triggerRefusal } from "./triggerRefusal.server";
-import { escapeLayout, escapeText } from "./format/runsEditPreview";
+import { escapeText } from "./format/runsEditPreview";
 import { READ_BUDGET_MS, startReadBudget } from "./readBudget.server";
 import { BATCH_TRIGGER_MAX_ITEMS, BatchTriggerTasksInput } from "./schemas/write";
 import { describeConcurrency } from "./tasksWrite.server";
@@ -119,7 +119,7 @@ async function planBatch(
         subject
       );
       const change = describeConcurrency(item.options?.concurrency);
-      return [`${index + 1}. ${escapeLayout(shown.preview)}`, ...(change ? [`   ${change}`] : [])];
+      return [`${index + 1}. ${shown.preview}`, ...(change ? [`   ${change}`] : [])];
     })
   );
   const preview = [...lines, ...itemLines.flat()].join("\n");

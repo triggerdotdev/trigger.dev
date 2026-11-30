@@ -21,8 +21,8 @@ import { errorResult, resolveToolEnvironment, textResult } from "./define.server
 import { defineWriteTool, staleAnswer, staleApproval } from "./defineWrite.server";
 import { plainError } from "./format/insights";
 import { capText } from "./format/logFields";
-import { renderSessionId } from "./format/sessions";
-import { PREVIEW_UNSAFE, quoteForPreview } from "./format/webhooks";
+import { previewJson, renderSessionId } from "./format/sessions";
+import { quoteForPreview } from "./format/webhooks";
 import { startReadBudget } from "./readBudget.server";
 import {
   CloseSessionInput,
@@ -59,12 +59,6 @@ const sessionNotFound = (id: string) =>
 
 const revisionLine = (session: { updatedAt: Date }) =>
   `Session revision ${session.updatedAt.toISOString()}: if the session changes before this runs, it is refused.`;
-
-const previewJson = (value: unknown) =>
-  canonicalJson(value).replace(
-    PREVIEW_UNSAFE,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
 
 function shown(value: unknown) {
   if (value === null || value === undefined) return "none";

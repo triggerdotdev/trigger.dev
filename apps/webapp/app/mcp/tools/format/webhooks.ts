@@ -10,6 +10,7 @@ import type { WebhookDetail } from "~/presenters/v3/WebhookDetailPresenter.serve
 import type { WebhookEndpointsListItem } from "~/presenters/v3/WebhookEndpointsListPresenter.server";
 import { fenceUntrusted } from "../../gate/fence.server";
 import { capText } from "./logFields";
+import { escapeInvisible } from "./previewEscape";
 
 const EVENT_CHARS = 4_000;
 const PATH_CHARS = 500;
@@ -21,14 +22,8 @@ const ENDPOINT_ID = /^wh_[a-z0-9]{1,64}$/;
 const WAITPOINT_ID = /^waitpoint_[a-z0-9]{1,64}$/;
 const CURSOR = /^[A-Za-z0-9_-]{1,2000}$/;
 
-export const PREVIEW_UNSAFE =
-  /[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g;
-
 export function quoteForPreview(text: string): string {
-  return JSON.stringify(text).replace(
-    PREVIEW_UNSAFE,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
+  return escapeInvisible(JSON.stringify(text));
 }
 
 const MASK_TAIL_MIN_CHARS = 16;

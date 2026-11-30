@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import type { RbacAbility } from "@trigger.dev/rbac";
 import { $replica } from "~/db.server";
 import type { McpConfirmSpec, McpIdentity, McpPreviewRefusal, McpSubject } from "../gate/types";
+import { escapeInvisible } from "../tools/format/previewEscape";
 import { environmentTarget, quoteFull } from "../tools/format/environments";
 
 export const PREVIEW_LIMIT = 64 * 1024;
@@ -88,9 +89,11 @@ export async function confirmationPreview(
     }
     return { preview, truncated: false };
   }
-  const preview = `${tool} ${canonicalJson(
-    hideSensitive(args ?? {}, fingerprintKey ?? (await defaultFingerprintKey()))
-  )}`;
+  const preview = escapeInvisible(
+    `${tool} ${canonicalJson(
+      hideSensitive(args ?? {}, fingerprintKey ?? (await defaultFingerprintKey()))
+    )}`
+  );
   return preview.length > PREVIEW_LIMIT
     ? { preview: `${preview.slice(0, PREVIEW_LIMIT)}…`, truncated: true }
     : { preview, truncated: false };

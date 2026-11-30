@@ -874,6 +874,24 @@ describe("list_waitpoint_tokens and get_waitpoint_token", () => {
     }
   );
 
+  containerTest(
+    "shows a token's output with emoji and no-break spaces as stored",
+    async ({ prisma, redisOptions }) => {
+      const { own, call, createWaitpoint } = await seed(prisma, redisOptions);
+      const heart = String.fromCodePoint(0x2764, 0xfe0f);
+      const nbsp = String.fromCodePoint(0xa0);
+      const rlo = String.fromCodePoint(0x202e);
+      const output = JSON.stringify({ e: heart, n: `a${nbsp}b`, r: `x${rlo}` });
+      const id = await createWaitpoint(own, { status: "COMPLETED", output });
+
+      const text = stable(textOf(await call("get_waitpoint_token", { waitpointId: id })));
+
+      expect(text.split("\n").find((line) => line.startsWith("Output"))).toBe(
+        `Output: ${fence("waitpoint-output", `{"e":"${heart}","n":"a${nbsp}b","r":"x\\u202e"}`)}`
+      );
+    }
+  );
+
   // Catches: a waitpoint looked up outside the caller's environment, project or organization.
   containerTest(
     "treats another environment's, project's or organization's waitpoint as not found",
@@ -1359,6 +1377,30 @@ describe("complete_waitpoint_token", () => {
       expect(row).toEqual({ output: packet.data, outputType: packet.dataType });
       expect(shown.split("\n").find((line) => line.startsWith("Output"))).toBe(
         `Output: ${fence("waitpoint-output", '{"a":"\\u202ehi","b":1}')}`
+      );
+    }
+  );
+
+  containerTest(
+    "shows a hidden tag character in the output as an escape and completes once approved",
+    async ({ prisma, redisOptions }) => {
+      const { own, call, held, createWaitpoint } = await seed(prisma, redisOptions);
+      const id = await createWaitpoint(own);
+      const tag = String.fromCodePoint(0xe0041);
+      const args = {
+        waitpointId: id,
+        action: "complete",
+        output: JSON.stringify({ a: `hi${tag}` }),
+      };
+
+      const preview = await held("complete_waitpoint_token", args);
+      await approveAll();
+      const result = textOf(await call("complete_waitpoint_token", args));
+
+      expect(preview).toContain('with this output: {"a":"hi\\u{e0041}"}');
+      expect(preview).not.toContain(tag);
+      expect(result).toBe(
+        `Completed waitpoint token ${id} with the output given. No run was waiting on it when this was approved.`
       );
     }
   );
