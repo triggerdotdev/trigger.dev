@@ -56,6 +56,10 @@ const ABANDON_UNREGISTER_CONCURRENCY = 10;
  * Neither case can add watchers.
  */
 export class StoreWaitpointBlockRefusedError extends Error {
+  // Callers handle `positionOwned` (the item resolves to the position's run) and `ownerGone` (the
+  // batch finished, the child is retired), so loggers keep them out of error reporting. Other outcomes
+  // fail the caller and stay at error.
+  readonly logLevel?: "warn";
   readonly runId: string;
   readonly outcome: "stale" | "terminal" | "cleanupOwed" | "ownerGone" | "positionOwned";
   readonly currentBlockId?: string;
@@ -76,6 +80,8 @@ export class StoreWaitpointBlockRefusedError extends Error {
     this.outcome = params.outcome;
     this.currentBlockId = params.currentBlockId;
     this.positionOwnerWaitpointId = params.positionOwnerWaitpointId;
+    if (params.outcome === "positionOwned" || params.outcome === "ownerGone")
+      this.logLevel = "warn";
   }
 }
 
