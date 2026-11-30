@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: mocks.dbProxy(),
   prisma: mocks.dbProxy(),
   boundedIn: <T>(values: T[]) => values,
@@ -76,6 +79,7 @@ import {
 } from "~/v3/services/alerts/storage/alertStore.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
 import { approveAll, expectPending, pending, resetConfirmations } from "./helpers/mcpConfirm";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const LS = String.fromCharCode(0x2028);
 const FUTURE = "2099-01-01T00:00:00.000Z";

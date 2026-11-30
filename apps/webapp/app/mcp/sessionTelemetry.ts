@@ -107,6 +107,7 @@ export function toolCalledProperties(input: {
   args: unknown;
   environmentType?: string;
   denyReason?: string;
+  approvalDecision?: string;
   tokenKind: string;
   clientId?: string;
   userAgent?: string;
@@ -130,6 +131,7 @@ export function toolCalledProperties(input: {
     argKeys: argKeys(input.args),
     environmentType: input.environmentType,
     denyReason: input.denyReason,
+    approvalDecision: input.approvalDecision,
     tokenKind: input.tokenKind,
     clientId: input.clientId,
   };

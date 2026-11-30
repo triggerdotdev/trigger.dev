@@ -2,6 +2,7 @@ import { ArrowLeftIcon } from "@heroicons/react/24/solid";
 import { BellIcon } from "~/assets/icons/BellIcon";
 import { ChainLinkIcon } from "~/assets/icons/ChainLinkIcon";
 import { ListCheckedIcon } from "~/assets/icons/ListCheckedIcon";
+import { KeyIcon } from "~/assets/icons/KeyIcon";
 import { CreditCardIcon } from "~/assets/icons/CreditCardIcon";
 import { FolderOpenIcon } from "~/assets/icons/FolderOpenIcon";
 import { PadlockIcon } from "~/assets/icons/PadlockIcon";
@@ -17,6 +18,7 @@ import { useFeatures } from "~/hooks/useFeatures";
 import { type MatchedOrganization } from "~/hooks/useOrganizations";
 import { cn } from "~/utils/cn";
 import {
+  organizationAccessPath,
   organizationPath,
   organizationProjectsPath,
   organizationRolesPath,
@@ -158,6 +160,14 @@ export function OrganizationSettingsSideMenu({
             inactiveIconColor="text-text-dimmed"
             to={organizationSecurityPath(organization)}
             data-action="security"
+          />
+          <SideMenuItem
+            name="Access"
+            icon={KeyIcon}
+            activeIconColor="text-text-bright"
+            inactiveIconColor="text-text-dimmed"
+            to={organizationAccessPath(organization)}
+            data-action="access"
           />
           {featureFlags.hasPrivateConnections && (
             <SideMenuItem

@@ -1283,6 +1283,9 @@ describe("session read deadline", () => {
           stop();
         };
       const displayable = (args: any[]) => Boolean(args[0]?.select?.orgMember);
+      // Other raw reads, such as the gate's MCP access check before the tool runs, are not presenter queries.
+      const sessionRunsQuery = (args: any[]) =>
+        [args[0]?.strings ?? args[0]].flat().join("").includes('"SessionRun"');
       const calls = {
         environment: watch(
           prisma.runtimeEnvironment,
@@ -1291,7 +1294,7 @@ describe("session read deadline", () => {
         ),
         list: watch(SessionsRepository.prototype, "listSessions", stopOn("list")),
         sessionLookup: watch(prisma.session, "findFirst", stopOn("sessionLookup")),
-        sessionRuns: watch(prisma, "$queryRaw", stopOn("sessionRuns")),
+        sessionRuns: watch(prisma, "$queryRaw", stopOn("sessionRuns", sessionRunsQuery)),
         runs: watch(runStore, "findRuns", stopOn("runs")),
         run: watch(runStore, "findRun", stopOn("run")),
         worker: watch(prisma.backgroundWorker, "findFirst", stopOn("worker")),
@@ -1341,7 +1344,12 @@ describe("session read deadline", () => {
           key: after,
           stop: by === "cancel" ? () => controller.abort() : () => (clock += 60_000),
         };
-        const counted = next === "environment" ? displayable : undefined;
+        const counted =
+          next === "environment"
+            ? displayable
+            : next === "sessionRuns"
+              ? sessionRunsQuery
+              : undefined;
         const before = calls[next](counted);
         const text = textOf(await s.call(call[0], call[1], controller.signal));
         // Lets a read that kept going after the cancel reach its next query.

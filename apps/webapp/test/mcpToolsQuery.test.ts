@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -55,6 +58,7 @@ import { promptsTools } from "~/mcp/tools/prompts.server";
 import { agentsTools } from "~/mcp/tools/agents.server";
 import { queryTools } from "~/mcp/tools/query.server";
 import { sessionsTools } from "~/mcp/tools/sessions.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 function tool(tools: { name: string; handler: Function }[], name: string) {
   return tools.find((t) => t.name === name)!.handler as (

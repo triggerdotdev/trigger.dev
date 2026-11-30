@@ -1,5 +1,5 @@
 import { postgresBlipTest, postgresTest } from "@internal/testcontainers";
-import plugin from "@trigger.dev/rbac";
+import plugin, { signUserActorToken } from "@trigger.dev/rbac";
 import type { PrismaClient } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,10 +11,13 @@ import {
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
 import { approveAll, expectPending, pending, resetConfirmations } from "./helpers/mcpConfirm";
+import type { McpIdentity } from "~/mcp/gate/types";
 import type { McpToolDefinition } from "~/mcp/registry.server";
 import type { createSchedulesTools as CreateSchedulesTools } from "~/mcp/tools/schedules.server";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 180_000 });
+
+const USER_ACTOR_SECRET = "test-user-actor-secret";
 
 const mocks = vi.hoisted(() => {
   const defaults = {
@@ -27,6 +30,8 @@ const mocks = vi.hoisted(() => {
     CLICKHOUSE_URL: "http://localhost:8123",
   };
   for (const [key, value] of Object.entries(defaults)) process.env[key] ??= value;
+  // Set, not defaulted: OAuth calls are verified with it.
+  process.env.SESSION_SECRET = "test-user-actor-secret";
   // Set, not defaulted: the phase test computes the expected phase from this same seed.
   const phaseSeed = "test-schedule-phase-seed";
   process.env.SCHEDULE_PHASE_SEED = phaseSeed;
@@ -199,7 +204,7 @@ async function seed(prisma: PrismaClient) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;
   mocks.rbac = plugin.create(
     { primary: prisma, replica: prisma },
-    { forceFallback: true, userActorSecret: "test-user-actor-secret" }
+    { forceFallback: true, userActorSecret: USER_ACTOR_SECRET }
   ) as any;
   resetConfirmations({ autoApprove: false });
 
@@ -226,7 +231,7 @@ async function seed(prisma: PrismaClient) {
   await currentWorker(prisma, { projectId: a.project.id, environmentId: prod.id });
 
   const pat = `tr_pat_${uniqueId("tok")}`;
-  const token = await prisma.personalAccessToken.create({
+  const tokenRow = await prisma.personalAccessToken.create({
     data: {
       name: "mcp",
       encryptedToken: {},
@@ -235,7 +240,7 @@ async function seed(prisma: PrismaClient) {
       userId: a.user.id,
     },
   });
-  const identity = { kind: "pat" as const, userId: a.user.id, tokenId: token.id };
+  const identity = { kind: "pat" as const, userId: a.user.id, tokenId: tokenRow.id };
   const request = new Request("https://api.trigger.dev/mcp", {
     headers: { Authorization: `Bearer ${pat}` },
   });
@@ -243,22 +248,52 @@ async function seed(prisma: PrismaClient) {
   const call = (
     name: string,
     args: Record<string, unknown>,
-    options: { budgetMs?: number; signal?: AbortSignal } = {}
+    options: {
+      budgetMs?: number;
+      signal?: AbortSignal;
+      caller?: { identity: McpIdentity; request: Request };
+    } = {}
   ) =>
     [...writeTools, ...createReadTools({ budgetMs: options.budgetMs })]
       .find((t) => t.name === name)!
       .handler(
         { projectRef: a.project.externalRef, environment: "prod", ...args },
-        identity,
-        request,
+        options.caller?.identity ?? identity,
+        options.caller?.request ?? request,
         {
           signal: options.signal ?? new AbortController().signal,
           requestId: 1,
         }
       );
 
+  const oauth = async (cap: string[]) => {
+    const { mcpResource } = await import("~/services/oauth/metadata.server");
+    const token = await signUserActorToken(USER_ACTOR_SECRET, {
+      userId: a.user.id,
+      client: "mcp",
+      pat: tokenRow.id,
+      audience: mcpResource(),
+      cap,
+    });
+    const caller: McpIdentity = {
+      kind: "uat",
+      userId: a.user.id,
+      sourceTokenId: tokenRow.id,
+      clientId: "client_test",
+      cap,
+    };
+    return {
+      identity: caller,
+      request: new Request("https://api.trigger.dev/mcp", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    };
+  };
+
   return {
     call,
+    oauth,
+    organizationId: a.organization.id,
     projectId: a.project.id,
     prod,
     stg,
@@ -1075,6 +1110,57 @@ describe("schedule write tools", () => {
         deletedAfterRead: true,
         stale: true,
         schedulesLeft: 0,
+      });
+    }
+  );
+
+  postgresTest(
+    "a skipped confirmation still refuses a schedule changed before the write",
+    async ({ prisma }) => {
+      const s = await seed(prisma);
+      resetConfirmations({ autoApprove: false, confirmationMode: async () => "skip" });
+      const caller = await s.oauth(["write:tasks"]);
+      const target = await schedule(prisma, s.projectId, [s.prod.id]);
+      let toolReads = 0;
+      mocks.db = prisma.$extends({
+        query: {
+          taskSchedule: {
+            async findFirst({ args: query, query: run }) {
+              const found = await run(query);
+              const toolRead =
+                query.select !== undefined && "userProvidedDeduplicationKey" in query.select;
+              // The gate's preview reads first; change the schedule after the handler's own read.
+              if (toolRead && ++toolReads === 2) {
+                await prisma.taskSchedule.update({
+                  where: { id: target.id },
+                  data: { generatorDescription: "changed elsewhere" },
+                });
+              }
+              return found;
+            },
+          },
+        },
+      }) as unknown as Record<string | symbol, unknown>;
+
+      const result = await s.call(
+        "deactivate_schedule",
+        { scheduleId: target.friendlyId },
+        { caller }
+      );
+      mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+
+      expect({
+        toolReads,
+        pending: pending().length,
+        isError: result.isError,
+        text: textOf(result),
+        active: (await prisma.taskSchedule.findFirstOrThrow({ where: { id: target.id } })).active,
+      }).toEqual({
+        toolReads: 2,
+        pending: 0,
+        isError: true,
+        text: "The schedule was changed by another request before this ran; nothing changed. Call the tool again.",
+        active: true,
       });
     }
   );

@@ -25,7 +25,7 @@ import type { McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import { textResult } from "./define.server";
-import { defineWriteTool, staleAnswer, staleApproval } from "./defineWrite.server";
+import { changedMeanwhile, defineWriteTool, staleApproval } from "./defineWrite.server";
 import { deploymentNotFoundText } from "./format/deployments";
 import {
   agentFence,
@@ -407,7 +407,7 @@ function changeTool(direction: Direction, fingerprintKey: () => Promise<string>)
           expectedCurrentDeploymentId: plan.currentId,
           expectedClearedThresholds: plan.clearing,
         });
-        if (result.stale) return staleAnswer(plainError);
+        if (result.stale) return changedMeanwhile(ctx, plainError);
         return textResult(
           `${describeDeploymentForAgent(plan.deployment)} is now the current deployment of ${environmentLabelForAgent(plan.environment)}${plan.replaced ? `, replacing ${describeDeploymentForAgent({ ...plan.replaced, git: null })}` : ""}.${clearedText(result.skewProtectionThresholdsCleared)}`
         );

@@ -98,6 +98,68 @@ describe("SegmentedToggle", () => {
     expect(radio("Beta").disabled).toBe(true);
   });
 
+  it("calls onChange for the active segment only when reselectable", () => {
+    stubReducedMotion(true);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const changes: string[] = [];
+    const render = (reselectable: boolean) =>
+      act(() =>
+        root!.render(
+          createElement(SegmentedToggle, {
+            segments,
+            value: "a",
+            onChange: (value: string) => changes.push(value),
+            reselectable,
+          })
+        )
+      );
+    const active = () => container!.querySelector('[aria-checked="true"]') as HTMLButtonElement;
+
+    render(false);
+    act(() => active().click());
+    render(true);
+    act(() => active().click());
+
+    expect(changes).toEqual(["a"]);
+  });
+
+  it("with manual activation, arrow keys move focus and a click applies", () => {
+    stubReducedMotion(true);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    function Manual() {
+      const [value, setValue] = useState("a");
+      return createElement(SegmentedToggle, {
+        segments,
+        value,
+        onChange: setValue,
+        manualActivation: true,
+      });
+    }
+    act(() => root!.render(createElement(Manual)));
+    const radio = (label: string) =>
+      container!.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement;
+
+    act(() => {
+      radio("Alpha").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })
+      );
+    });
+    const afterArrow = {
+      focused: document.activeElement === radio("Beta"),
+      checked: radio("Beta").getAttribute("aria-checked"),
+    };
+    act(() => radio("Beta").click());
+
+    expect({ afterArrow, checked: radio("Beta").getAttribute("aria-checked") }).toEqual({
+      afterArrow: { focused: true, checked: "false" },
+      checked: "true",
+    });
+  });
+
   it("moves selection with arrow keys", () => {
     const { radio } = mount();
     act(() => {

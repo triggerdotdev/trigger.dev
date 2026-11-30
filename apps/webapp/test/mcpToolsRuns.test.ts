@@ -316,6 +316,62 @@ describe("mcp read tools", () => {
     }
   });
 
+  postgresTest(
+    "list tools leave out organizations that refuse this connection",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      const patOff = await createTestOrgProjectWithMember(prisma, { userId: a.user.id });
+      const open = await createTestOrgProjectWithMember(prisma, { userId: a.user.id });
+      const orgs = [a, patOff, open];
+      await prisma.project.updateMany({
+        where: { id: { in: orgs.map((o) => o.project.id) } },
+        data: { version: "V3" },
+      });
+      await prisma.mcpOrganizationPolicy.create({
+        data: { organizationId: patOff.organization.id, allowPersonalTokens: false },
+      });
+      const list = async (name: "list_orgs" | "list_projects") =>
+        textOf(await tool(orgsTools, name)({}, identity, request));
+      const shows = (text: string) =>
+        orgs.map((o) => text.includes(o.organization.slug) || text.includes(o.project.externalRef));
+
+      const partial = (text: string) => ({ shows: shows(text), last: text.split("\n").at(-1) });
+      const someRefused = {
+        orgs: partial(await list("list_orgs")),
+        projects: partial(await list("list_projects")),
+      };
+      for (const o of [a, open]) {
+        await prisma.mcpOrganizationPolicy.create({
+          data: { organizationId: o.organization.id, allowMcp: false },
+        });
+      }
+      const allRefused = [await list("list_orgs"), await list("list_projects")];
+      mocks.db = prisma.$extends({
+        query: {
+          async $queryRaw() {
+            throw new Error("database down");
+          },
+        },
+      }) as unknown as Record<string | symbol, unknown>;
+      const failing = [await list("list_orgs"), await list("list_projects")];
+      mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+
+      const oneHidden =
+        "1 organization is not available to this connection because of its MCP access settings.";
+      expect({ someRefused, allRefused, failing }).toEqual({
+        someRefused: {
+          orgs: { shows: [true, false, true], last: oneHidden },
+          projects: { shows: [true, false, true], last: oneHidden },
+        },
+        failing: ["The tool failed. Try again later.", "The tool failed. Try again later."],
+        allRefused: [
+          "3 organizations are not available to this connection because of their MCP access settings.",
+          "3 organizations are not available to this connection because of their MCP access settings.",
+        ],
+      });
+    }
+  );
+
   postgresTest("list_projects excludes non-member projects", async ({ prisma }) => {
     const { a, b, identity, request } = await seed(prisma);
     await prisma.project.updateMany({

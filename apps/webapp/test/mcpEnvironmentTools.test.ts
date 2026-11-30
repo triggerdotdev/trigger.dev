@@ -3030,6 +3030,44 @@ describe("regions", () => {
         .defaultWorkerGroupId
     ).toBe(south.id);
   });
+
+  postgresTest(
+    "a skipped confirmation losing the write answers changed, not stale",
+    async ({ prisma }) => {
+      const s = await seed(prisma);
+      const writes = createEnvironmentsWriteTools();
+      const { group, east } = await regions(prisma);
+      const south = await group("ap-south-1");
+      await prisma.featureFlag.create({
+        data: { key: "defaultWorkerInstanceGroupId", value: east.id },
+      });
+      resetConfirmations({ autoApprove: false, confirmationMode: async () => "skip" });
+
+      const rival = holdRivalWrite(prisma, (tx) =>
+        tx.project.update({
+          where: { id: s.a.project.id },
+          data: { defaultWorkerGroupId: south.id },
+        })
+      );
+      const pid = await rival.pid;
+      const run = s.uatCall(writes, "set_default_region", { region: "eu-west-1" }, [
+        "manage:project",
+      ]);
+      await untilBlockedBy(prisma, pid, "Project");
+      await rival.commit();
+
+      expect({
+        text: textOf(await run),
+        pending: pending().length,
+        region: (await prisma.project.findFirstOrThrow({ where: { id: s.a.project.id } }))
+          .defaultWorkerGroupId,
+      }).toEqual({
+        text: "This changed meanwhile, so nothing changed. Call the tool again.",
+        pending: 0,
+        region: south.id,
+      });
+    }
+  );
 });
 
 describe("environment reads", () => {

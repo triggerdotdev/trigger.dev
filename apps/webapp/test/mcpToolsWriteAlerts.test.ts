@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: mocks.dbProxy(),
   prisma: mocks.dbProxy(),
   webhookPrisma: mocks.dbProxy(),
@@ -102,6 +105,7 @@ import {
   pending,
   resetConfirmations,
 } from "./helpers/mcpConfirm";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 async function seed(prisma: PrismaClient) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;

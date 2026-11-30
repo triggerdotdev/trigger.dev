@@ -24,6 +24,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -49,6 +52,7 @@ import {
   seed as seedData,
   withServer,
 } from "./fixtures/mcpHarness";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const PROTOCOL_VERSION = "2025-11-25";
 const FIXTURES_DIR = join(__dirname, "fixtures/mcp-golden", PROTOCOL_VERSION);

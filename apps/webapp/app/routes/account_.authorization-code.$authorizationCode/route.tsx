@@ -464,6 +464,10 @@ function OAuthConsent({
               </li>
             ))}
           </ul>
+          <Paragraph variant="extra-small" className="mt-2">
+            Organization owners and admins can change when tools ask for confirmation, or turn off
+            MCP access, in Organization settings → Access.
+          </Paragraph>
         </div>
       </div>
       <Paragraph variant="extra-small">

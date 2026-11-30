@@ -12,6 +12,7 @@ import {
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
 import type { createTaskListTools as CreateTaskListTools } from "~/mcp/tools/tasksList.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 180_000 });
 
@@ -33,7 +34,13 @@ const mocks = vi.hoisted(() => {
   return state;
 });
 
-vi.mock("~/db.server", () => ({ $replica: mocks.dbProxy(), prisma: mocks.dbProxy() }));
+vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
+  $replica: mocks.dbProxy(),
+  prisma: mocks.dbProxy(),
+}));
 vi.mock("~/services/rbac.server", () => ({
   rbac: new Proxy(
     {},
