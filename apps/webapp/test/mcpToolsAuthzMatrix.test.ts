@@ -35,9 +35,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
-vi.mock("~/db.server", () => {
+vi.mock("~/db.server", async () => {
+  const { Prisma } = await import("@trigger.dev/database");
   const db = () => new Proxy({}, { get: (_, prop) => mocks.db[prop] });
   return {
+    sqlDatabaseSchema: Prisma.sql([`public`]),
     $replica: db(),
     prisma: db(),
     webhookPrisma: db(),

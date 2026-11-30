@@ -1,7 +1,7 @@
 import { CURRENT_DEPLOYMENT_LABEL } from "@trigger.dev/core/v3/isomorphic";
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import type { RbacAbility } from "@trigger.dev/rbac";
-import { prisma } from "~/db.server";
+import { prisma, sqlDatabaseSchema } from "~/db.server";
 import { DeleteProjectService } from "~/services/deleteProject.server";
 import { logger } from "~/services/logger.server";
 import { engine } from "~/v3/runEngine.server";
@@ -127,7 +127,7 @@ const engineRunCounts: LiveRunCounts = async (environments, project, live) => {
 async function environmentSet(projectId: string) {
   const [set] = await prisma.$queryRaw<[{ digest: string }]>`
     SELECT md5(coalesce(string_agg(id, ',' ORDER BY id), '')) AS digest
-    FROM "RuntimeEnvironment" WHERE "projectId" = ${projectId} AND "archivedAt" IS NULL`;
+    FROM ${sqlDatabaseSchema}."RuntimeEnvironment" WHERE "projectId" = ${projectId} AND "archivedAt" IS NULL`;
   return set.digest.slice(0, 12);
 }
 
