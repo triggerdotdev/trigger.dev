@@ -6,6 +6,7 @@ import { describe, expect, vi } from "vitest";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
+  createTestUser,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
 
@@ -426,41 +427,53 @@ describe("legacy MCP write tools", () => {
     }
   );
 
-  postgresTest(
-    "resolve_alert is denied when the alert's own environment is not writable",
-    async ({ prisma }) => {
-      const { a, identity, request } = await seed(prisma);
-      const dev = await createRuntimeEnvironment(prisma, {
-        projectId: a.project.id,
-        organizationId: a.organization.id,
-        type: "DEVELOPMENT",
-        slug: "dev",
+  postgresTest.for([
+    { owner: "prod", environment: "dev", resolves: false },
+    { owner: "other member", environment: "dev", resolves: false },
+    { owner: "own dev", environment: "dev", resolves: true },
+  ])(
+    "resolve_alert on a $owner alert with environment $environment resolves: $resolves",
+    async ({ owner, environment, resolves }, { prisma }) => {
+      const { a, env, identity, request, alert } = await seed(prisma);
+      const other = await createTestUser(prisma);
+      const otherMember = await prisma.orgMember.create({
+        data: { organizationId: a.organization.id, userId: other.id, role: "MEMBER" },
       });
-      const devAlert = await prisma.alert.create({
-        data: {
-          id: uniqueId("alert"),
-          organizationId: a.organization.id,
+      const devEnv = (orgMemberId: string) =>
+        createRuntimeEnvironment(prisma, {
           projectId: a.project.id,
-          environmentId: dev.id,
-          capabilityKey: "queue.depth",
-          params: {},
-          condition: {},
-          attention: "needs_attention",
-          createdBy: a.user.id,
-        },
+          organizationId: a.organization.id,
+          type: "DEVELOPMENT",
+          slug: "dev",
+          orgMemberId,
+        });
+      const ownDev = await devEnv(a.organization.members[0]!.id);
+      const otherDev = await devEnv(otherMember.id);
+      const environmentId = { prod: env.id, "other member": otherDev.id, "own dev": ownDev.id }[
+        owner
+      ]!;
+      const target = await prisma.alert.update({
+        where: { id: alert.id },
+        data: { environmentId },
       });
-      denyAbility((action, resource) => action === "write" && resource.envType === "DEVELOPMENT");
 
       const result = await tool(alertsWriteTools, "resolve_alert")(
-        { projectRef: a.project.externalRef, environment: "prod", alertId: devAlert.id },
+        { projectRef: a.project.externalRef, environment, alertId: target.id },
         identity,
         request
       );
 
-      expect(result).toMatchObject({ isError: true });
-      expect(textOf(result)).toContain("Not authorized");
-      const row = await prisma.alert.findUniqueOrThrow({ where: { id: devAlert.id } });
-      expect(row.attention).toBe("needs_attention");
+      const row = await prisma.alert.findFirstOrThrow({ where: { id: target.id } });
+      const events = await prisma.alertEvent.count({ where: { alertId: target.id } });
+      if (resolves) {
+        expect(textOf(result)).toBe(`Alert ${target.id} resolved.`);
+        expect(row.attention).toBe("clear");
+        expect(events).toBe(1);
+      } else {
+        expect(result).toMatchObject({ isError: true, content: [{ text: "Alert not found" }] });
+        expect(row).toEqual(target);
+        expect(events).toBe(0);
+      }
     }
   );
 });
