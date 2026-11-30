@@ -486,85 +486,127 @@ async function seed(prisma: PrismaClient) {
   };
 }
 
-describe.each(["promote_deployment", "rollback_deployment", "cancel_deployment"] as const)(
-  "%s on a preview branch",
-  (tool) => {
-    async function seedBranch(prisma: PrismaClient) {
-      const s = await seed(prisma);
-      const feature = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "feature");
-      const older = await s.deploy(feature, "20250101.1", "DEPLOYED");
-      const current = await s.deploy(feature, "20250101.2", "DEPLOYED");
-      const newer = await s.deploy(feature, "20250101.3", "DEPLOYED");
-      const building = await s.deploy(feature, "20250101.4", "BUILDING");
-      await s.makeCurrent(feature.id, current.id);
-      const target = {
-        promote_deployment: newer,
-        rollback_deployment: older,
-        cancel_deployment: building,
-      }[tool];
-      const args = (branch: string) => ({
-        environment: "preview",
-        branch,
-        shortCode: target.shortCode,
-      });
-      const archive = () =>
-        prisma.runtimeEnvironment.update({
-          where: { id: feature.id },
-          data: { archivedAt: new Date() },
-        });
-      const state = async () => ({
-        current: await s.currentOf(feature.id),
-        statuses: await prisma.workerDeployment.findMany({
-          where: { environmentId: feature.id },
-          select: { id: true, status: true },
-          orderBy: { version: "asc" },
-        }),
-      });
-      return { s, args, archive, state };
-    }
+const DEPLOYMENT_WRITE_TOOLS = [
+  "promote_deployment",
+  "rollback_deployment",
+  "cancel_deployment",
+] as const;
 
-    postgresTest("names an archived or unknown branch", async ({ prisma }) => {
-      const { s, args, archive, state } = await seedBranch(prisma);
+async function seedBranch(prisma: PrismaClient, tool: (typeof DEPLOYMENT_WRITE_TOOLS)[number]) {
+  const s = await seed(prisma);
+  const feature = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "feature");
+  const older = await s.deploy(feature, "20250101.1", "DEPLOYED");
+  const current = await s.deploy(feature, "20250101.2", "DEPLOYED");
+  const newer = await s.deploy(feature, "20250101.3", "DEPLOYED");
+  const building = await s.deploy(feature, "20250101.4", "BUILDING");
+  await s.makeCurrent(feature.id, current.id);
+  const target = {
+    promote_deployment: newer,
+    rollback_deployment: older,
+    cancel_deployment: building,
+  }[tool];
+  const args = (branch: string, shortCode = target.shortCode) => ({
+    environment: "preview",
+    branch,
+    shortCode,
+  });
+  const archive = (id = feature.id) =>
+    prisma.runtimeEnvironment.update({ where: { id }, data: { archivedAt: new Date() } });
+  const state = async () => ({
+    current: await s.currentOf(feature.id),
+    statuses: await prisma.workerDeployment.findMany({
+      where: { environmentId: feature.id },
+      select: { id: true, status: true },
+      orderBy: { version: "asc" },
+    }),
+  });
+  return { s, feature, building, older, args, archive, state };
+}
+
+describe.each(DEPLOYMENT_WRITE_TOOLS)("%s on a preview branch", (tool) => {
+  postgresTest("names an unknown branch", async ({ prisma }) => {
+    const { s, args, state } = await seedBranch(prisma, tool);
+    const before = await state();
+
+    expect(await s.refused(deploymentsWriteTools, tool, args("nope"))).toContain(
+      "was not found in this project"
+    );
+    expect(await state()).toEqual(before);
+  });
+
+  postgresTest("keeps the gate in front of the branch reason", async ({ prisma }) => {
+    const { s, args, archive } = await seedBranch(prisma, tool);
+    await archive();
+
+    expect({
+      otherEnvironment: textOf(
+        await s.uatCall(
+          deploymentsWriteTools,
+          tool,
+          args("feature"),
+          ["write:deployments"],
+          s.staging.id
+        )
+      ),
+      noPreviewWrite: textOf(
+        await withoutPreviewDeployWrite(() => s.call(deploymentsWriteTools, tool, args("feature")))
+      ).startsWith("Not authorized"),
+    }).toEqual({ otherEnvironment: "Not authorized", noPreviewWrite: true });
+  });
+
+  postgresTest(
+    "refuses a token limited to the preview environment for an archived branch",
+    async ({ prisma }) => {
+      const { s, args, archive, state } = await seedBranch(prisma, tool);
       await archive();
       const before = await state();
 
-      expect({
-        archived: (await s.refused(deploymentsWriteTools, tool, args("feature"))).includes(
-          "is archived"
-        ),
-        unknown: (await s.refused(deploymentsWriteTools, tool, args("nope"))).includes(
-          "was not found in this project"
-        ),
-        state: await state(),
-      }).toEqual({ archived: true, unknown: true, state: before });
-    });
-
-    postgresTest("keeps the gate in front of the branch reason", async ({ prisma }) => {
-      const { s, args, archive } = await seedBranch(prisma);
-      await archive();
-
-      expect({
-        otherEnvironment: textOf(
+      expect(
+        textOf(
           await s.uatCall(
             deploymentsWriteTools,
             tool,
             args("feature"),
             ["write:deployments"],
-            s.staging.id
+            s.previewRoot.id
           )
-        ),
-        noPreviewWrite: textOf(
-          await withoutPreviewDeployWrite(() =>
-            s.call(deploymentsWriteTools, tool, args("feature"))
-          )
-        ).startsWith("Not authorized"),
-      }).toEqual({ otherEnvironment: "Not authorized", noPreviewWrite: true });
+        )
+      ).toBe("Not authorized");
+      expect(await state()).toEqual(before);
+    }
+  );
+
+  postgresTest("does not apply the branch fallback outside preview", async ({ prisma }) => {
+    const { s, args, state } = await seedBranch(prisma, tool);
+    const before = await state();
+
+    for (const environment of ["prod", "staging"]) {
+      expect(
+        await s.refused(deploymentsWriteTools, tool, { ...args("feature"), environment })
+      ).toBe("Not authorized");
+    }
+    expect(await state()).toEqual(before);
+  });
+});
+
+describe.each(["promote_deployment", "rollback_deployment"] as const)(
+  "%s on an archived preview branch",
+  (tool) => {
+    postgresTest("names an archived branch", async ({ prisma }) => {
+      const { s, args, archive, state } = await seedBranch(prisma, tool);
+      await archive();
+      const before = await state();
+
+      expect(await s.refused(deploymentsWriteTools, tool, args("feature"))).toContain(
+        "is archived"
+      );
+      expect(await state()).toEqual(before);
     });
 
     postgresTest(
       "confirms a live branch and refuses the approval once it is archived",
       async ({ prisma }) => {
-        const { s, args, archive, state } = await seedBranch(prisma);
+        const { s, args, archive, state } = await seedBranch(prisma, tool);
         const before = await state();
 
         resetConfirmations({ autoApprove: false });
@@ -593,7 +635,7 @@ describe.each(["promote_deployment", "rollback_deployment", "cancel_deployment"]
     postgresTest(
       "refuses a branch archived while the replica still shows it live",
       async ({ prisma }) => {
-        const { s, args, archive, state } = await seedBranch(prisma);
+        const { s, args, archive, state } = await seedBranch(prisma, tool);
         const before = await state();
 
         const answer = await withFrozenReplica(prisma, async () => {
@@ -609,20 +651,22 @@ describe.each(["promote_deployment", "rollback_deployment", "cancel_deployment"]
       }
     );
 
-    postgresTest("does not apply the branch fallback outside preview", async ({ prisma }) => {
-      const { s, args, state } = await seedBranch(prisma);
-      const before = await state();
+    postgresTest(
+      "names an archived branch to a token without an environment limit",
+      async ({ prisma }) => {
+        const { s, args, archive } = await seedBranch(prisma, tool);
+        await archive();
 
-      for (const environment of ["prod", "staging"]) {
         expect(
-          await s.refused(deploymentsWriteTools, tool, { ...args("feature"), environment })
-        ).toBe("Not authorized");
+          textOf(
+            await s.uatCall(deploymentsWriteTools, tool, args("feature"), ["write:deployments"])
+          )
+        ).toContain("is archived");
       }
-      expect(await state()).toEqual(before);
-    });
+    );
 
     postgresTest("names an archived branch given with a refs/heads/ prefix", async ({ prisma }) => {
-      const { s, args, archive } = await seedBranch(prisma);
+      const { s, args, archive } = await seedBranch(prisma, tool);
       await archive();
 
       expect(await s.refused(deploymentsWriteTools, tool, args("refs/heads/feature"))).toContain(
@@ -631,6 +675,269 @@ describe.each(["promote_deployment", "rollback_deployment", "cancel_deployment"]
     });
   }
 );
+
+describe("cancel_deployment on an archived preview branch", () => {
+  const tool = "cancel_deployment";
+  const statusOf = async (prisma: PrismaClient, ...ids: string[]) =>
+    (
+      await prisma.workerDeployment.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, status: true },
+        orderBy: { id: "asc" },
+      })
+    ).map((d) => d.status);
+
+  postgresTest("previews the archived branch and cancels after approval", async ({ prisma }) => {
+    const { s, building, args, archive } = await seedBranch(prisma, tool);
+    await archive();
+    const tools = deploymentsWriteTools;
+
+    const first = await s.held(tools, tool, args("feature"));
+    await prisma.workerDeployment.update({
+      where: { id: building.id },
+      data: { status: "DEPLOYING" },
+    });
+    const { preview, text } = await s.approved(tools, tool, args("feature"));
+
+    expect(first).toContain('Preview branch "feature" is archived');
+    expect(first).toContain(`version 20250101.4 (short code ${building.shortCode})`);
+    expect(first).toContain("will be cancelled");
+    expect(first).toContain(building.status);
+    expect(preview).toContain("DEPLOYING");
+    expect(preview).not.toContain(building.status);
+    expect(text).toContain(`Canceled deployment version 20250101.4`);
+    expect(await statusOf(prisma, building.id)).toEqual(["CANCELED"]);
+  });
+
+  postgresTest(
+    "cancels through a normalised branch name and a lagging replica",
+    async ({ prisma }) => {
+      const { s, building, args, archive } = await seedBranch(prisma, tool);
+
+      const text = await withFrozenReplica(prisma, async () => {
+        await archive();
+        return (await s.approved(deploymentsWriteTools, tool, args("refs/heads/feature"))).text;
+      });
+
+      expect(text).toContain("Canceled deployment");
+      expect(await statusOf(prisma, building.id)).toEqual(["CANCELED"]);
+    }
+  );
+
+  postgresTest(
+    "answers as before for a final deployment, an unknown deployment or branch",
+    async ({ prisma }) => {
+      const { s, older, building, args, archive } = await seedBranch(prisma, tool);
+      await archive();
+      const refused = (branch: string, shortCode?: string) =>
+        s.refused(deploymentsWriteTools, tool, args(branch, shortCode));
+
+      expect({
+        final: await refused("feature", older.shortCode),
+        unknownDeployment: await refused("feature", "nope"),
+        unknownBranch: await refused("nope"),
+      }).toEqual({
+        final: `Deployment version 20250101.1 (short code ${older.shortCode}) is already DEPLOYED and cannot be canceled; nothing changed.`,
+        unknownDeployment:
+          "Deployment nope was not found in this environment. Use list_deploys to see the deployments in this environment.",
+        unknownBranch: expect.stringContaining("was not found in this project"),
+      });
+      expect(await statusOf(prisma, building.id)).toEqual(["BUILDING"]);
+    }
+  );
+
+  postgresTest(
+    "cancels the deployment of the archived generation that owns it",
+    async ({ prisma }) => {
+      const { s, building, args, archive } = await seedBranch(prisma, tool);
+      await archive();
+      const second = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "feature");
+      await archive(second.id);
+      const other = await s.deploy(second, "20250101.1", "BUILDING");
+
+      await s.approved(deploymentsWriteTools, tool, args("feature", other.shortCode));
+
+      expect(await statusOf(prisma, building.id)).toEqual(["BUILDING"]);
+      expect(await statusOf(prisma, other.id)).toEqual(["CANCELED"]);
+    }
+  );
+
+  postgresTest("does not reach a deployment of prod or of a live branch", async ({ prisma }) => {
+    const { s, args, archive } = await seedBranch(prisma, tool);
+    await archive();
+    const live = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "live");
+    const onLive = await s.deploy(live, "20250101.1", "BUILDING");
+    const onProd = await s.deploy(s.prod, "20250101.1", "BUILDING");
+
+    for (const other of [onLive, onProd]) {
+      expect(await s.refused(deploymentsWriteTools, tool, args("feature", other.shortCode))).toBe(
+        `Deployment ${other.shortCode} was not found in this environment. Use list_deploys to see the deployments in this environment.`
+      );
+    }
+    expect(await statusOf(prisma, onLive.id, onProd.id)).toEqual(["BUILDING", "BUILDING"]);
+  });
+
+  postgresTest("finds an archived branch through its normalised name", async ({ prisma }) => {
+    const { s, building, args, archive } = await seedBranch(prisma, tool);
+    await archive();
+
+    await s.approved(deploymentsWriteTools, tool, args("refs/heads/feature"));
+
+    expect(await statusOf(prisma, building.id)).toEqual(["CANCELED"]);
+  });
+
+  postgresTest(
+    "acts on the live branch when an archived one shares its name",
+    async ({ prisma }) => {
+      const { s, building, args, archive } = await seedBranch(prisma, tool);
+      await archive();
+      const live = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "feature");
+      const onLive = await s.deploy(live, "20250101.1", "BUILDING");
+
+      expect(
+        await s.refused(deploymentsWriteTools, tool, args("feature", building.shortCode))
+      ).toContain("was not found in this environment");
+      await s.approved(deploymentsWriteTools, tool, args("feature", onLive.shortCode));
+
+      expect(await statusOf(prisma, building.id)).toEqual(["BUILDING"]);
+      expect(await statusOf(prisma, onLive.id)).toEqual(["CANCELED"]);
+    }
+  );
+
+  postgresTest(
+    "keeps the approval when the deployment moves to another cancelable phase",
+    async ({ prisma }) => {
+      const { s, building, args, archive } = await seedBranch(prisma, tool);
+      await archive();
+
+      await s.held(deploymentsWriteTools, tool, args("feature"));
+      await prisma.workerDeployment.update({
+        where: { id: building.id },
+        data: { status: "DEPLOYING" },
+      });
+      const answer = await s.call(deploymentsWriteTools, tool, args("feature"));
+
+      expect(textOf(answer)).toContain("Canceled deployment");
+      expect(await statusOf(prisma, building.id)).toEqual(["CANCELED"]);
+    }
+  );
+
+  describe("through a replica that still shows the archived branch as live", () => {
+    const CHANGED = "changed while this call was being prepared; nothing changed";
+
+    postgresTest("sends a recreated live branch to a new call", async ({ prisma }) => {
+      const { s, building, args, archive } = await seedBranch(prisma, tool);
+      const onLive: { id?: string; shortCode?: string } = {};
+
+      const answers = await withFrozenReplica(prisma, async () => {
+        await archive();
+        const live = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "feature");
+        Object.assign(onLive, await s.deploy(live, "20250101.1", "BUILDING"));
+        return {
+          live: await s.refused(deploymentsWriteTools, tool, args("feature", onLive.shortCode)),
+          archived: await s.refused(
+            deploymentsWriteTools,
+            tool,
+            args("feature", building.shortCode)
+          ),
+          limitedToken: textOf(
+            await s.uatCall(
+              deploymentsWriteTools,
+              tool,
+              args("feature", onLive.shortCode),
+              ["write:deployments"],
+              (
+                await prisma.runtimeEnvironment.findFirstOrThrow({
+                  where: { branchName: "feature", archivedAt: { not: null } },
+                })
+              ).id
+            )
+          ),
+        };
+      });
+
+      expect(answers.live).toContain(CHANGED);
+      expect(answers.archived).toContain(CHANGED);
+      expect(answers.limitedToken).toContain(CHANGED);
+      expect(await statusOf(prisma, building.id, onLive.id!)).toEqual(["BUILDING", "BUILDING"]);
+    });
+
+    postgresTest("does not reach another archived generation", async ({ prisma }) => {
+      const { s, building, args, archive } = await seedBranch(prisma, tool);
+      const other: { id?: string; shortCode?: string } = {};
+
+      const refused = await withFrozenReplica(prisma, async () => {
+        await archive();
+        const older = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "feature");
+        await archive(older.id);
+        Object.assign(other, await s.deploy(older, "20250101.1", "BUILDING"));
+        return s.refused(deploymentsWriteTools, tool, args("feature", other.shortCode));
+      });
+
+      expect(refused).toContain("was not found in this environment");
+      expect(await statusOf(prisma, building.id, other.id!)).toEqual(["BUILDING", "BUILDING"]);
+    });
+  });
+
+  describe.each([
+    {
+      name: "keeps the approval when the phase moves",
+      change: { status: "DEPLOYING" as const },
+      answer: "Canceled deployment",
+      after: "CANCELED",
+    },
+    {
+      name: "is stale when the commit message changes",
+      change: { git: { commitMessage: "x is FAILED and will be cancelled." } },
+      answer: STALE,
+      after: "BUILDING",
+    },
+  ])("an approval for a commit message quoting the phase", ({ name, change, answer, after }) => {
+    postgresTest(name, async ({ prisma }) => {
+      const { s, building, args, archive } = await seedBranch(prisma, tool);
+      await prisma.workerDeployment.update({
+        where: { id: building.id },
+        data: { git: { commitMessage: "x is BUILDING and will be cancelled." } },
+      });
+      await archive();
+
+      await s.held(deploymentsWriteTools, tool, args("feature"));
+      await prisma.workerDeployment.update({ where: { id: building.id }, data: change });
+
+      expect(textOf(await s.call(deploymentsWriteTools, tool, args("feature")))).toContain(answer);
+      expect(await statusOf(prisma, building.id)).toEqual([after]);
+    });
+  });
+
+  postgresTest("an approval fits only its own branch and deployment", async ({ prisma }) => {
+    const { s, feature, building, args, archive } = await seedBranch(prisma, tool);
+    const otherDeployment = await s.deploy(feature, "20250101.5", "BUILDING");
+    const branchY = await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "other");
+    await archive();
+    await archive(branchY.id);
+    const tools = deploymentsWriteTools;
+
+    await s.held(tools, tool, args("feature"));
+    await expect(s.call(tools, tool, args("feature", otherDeployment.shortCode))).rejects.toThrow();
+    expect(await s.call(tools, tool, args("other")).then((r) => r.isError)).toBe(true);
+    expect(await statusOf(prisma, building.id, otherDeployment.id)).toEqual([
+      "BUILDING",
+      "BUILDING",
+    ]);
+
+    expect(textOf(await s.call(tools, tool, args("feature")))).toContain("Canceled deployment");
+  });
+
+  postgresTest("an approval from while the branch was live is not reused", async ({ prisma }) => {
+    const { s, building, args, archive } = await seedBranch(prisma, tool);
+
+    await s.held(deploymentsWriteTools, tool, args("feature"));
+    await archive();
+
+    await expect(s.call(deploymentsWriteTools, tool, args("feature"))).rejects.toThrow();
+    expect(await statusOf(prisma, building.id)).toEqual(["BUILDING"]);
+  });
+});
 
 const prodArgs = (shortCode: string) => ({ environment: "prod", shortCode });
 
