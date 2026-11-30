@@ -1,11 +1,13 @@
 import { ClickHouse } from "@internal/clickhouse";
 import { replicationContainerTest } from "@internal/testcontainers";
+import { Logger } from "@trigger.dev/core/logger";
 import type { PrismaClient } from "@trigger.dev/database";
 import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
 import { ClickhouseFactory, type ClientType } from "~/services/clickhouse/clickhouseFactory.server";
 import type { OrganizationDataStoresRegistry } from "~/services/dataStores/organizationDataStoresRegistry.server";
 import { RunsReplicationService } from "~/services/runsReplicationService.server";
+import type { FlushedRunOutcome, TaskRunInsert } from "~/services/runsReplicationService.server";
 import {
   expectFlushLsnHoldsPastIdleWal,
   withShortWalSenderTimeout,
@@ -130,6 +132,62 @@ async function isVisible(clickhouse: ClickHouse, runId: string) {
   expect(error).toBeNull();
   return (rows?.length ?? 0) > 0;
 }
+
+type Settlement = {
+  flushId: string;
+  batch: readonly TaskRunInsert[];
+} & ({ outcomes: FlushedRunOutcome[] } | { error: Error });
+
+/** The outcome of the run's item presented as `event`, from the first settlement with outcomes. */
+function outcomeOf(settlements: Settlement[], runId: string, event: TaskRunInsert["event"]) {
+  for (const settlement of settlements) {
+    if (!("outcomes" in settlement)) continue;
+    const index = settlement.batch.findIndex((i) => i.run.id === runId && i.event === event);
+    if (index >= 0) return settlement.outcomes[index];
+  }
+  return undefined;
+}
+
+async function waitForOutcome(
+  settlements: Settlement[],
+  runId: string,
+  event: TaskRunInsert["event"]
+) {
+  return await vi.waitFor(
+    () => {
+      const outcome = outcomeOf(settlements, runId, event);
+      expect(outcome).toBeDefined();
+      return outcome!;
+    },
+    { timeout: 30_000, interval: 100 }
+  );
+}
+
+function expectEverySettlementHolds(settlements: Settlement[]) {
+  for (const settlement of settlements) {
+    if ("outcomes" in settlement) expect(settlement.outcomes).toHaveLength(settlement.batch.length);
+  }
+}
+
+/** Throws for one organisation's ClickHouse, as a broken data-store route would. */
+class ThrowingClickhouseFactory extends OrgRoutingClickhouseFactory {
+  constructor(
+    routes: Map<string, ClickHouse>,
+    private readonly throwFor: string
+  ) {
+    super(routes);
+  }
+
+  override getClickhouseForOrganizationSync(organizationId: string, clientType: ClientType) {
+    if (organizationId === this.throwFor) {
+      throw new Error(`no ClickHouse for organisation ${organizationId}`);
+    }
+    return super.getClickhouseForOrganizationSync(organizationId, clientType);
+  }
+}
+
+const sent = (taskRun: "returned" | "failed", payload: "returned" | "failed" | "none") =>
+  ({ kind: "sent", taskRun, payload }) satisfies FlushedRunOutcome;
 
 describe("RunsReplicationService (part 5/7)", () => {
   replicationContainerTest(
@@ -620,6 +678,217 @@ describe("RunsReplicationService (part 5/7)", () => {
       } finally {
         await service.stop();
         await metricsHelper.shutdown();
+      }
+    }
+  );
+
+  // Catches: an outcome on the wrong item, from the wrong group or table, or one per sorted row.
+  replicationContainerTest(
+    "reports each item's outcome from its group's two inserts, in batch order",
+    async ({ clickhouseContainer, clickhouseClient, redisOptions, postgresContainer, prisma }) => {
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-outcomes",
+        logLevel: "warn",
+      });
+      const refused = new ClickHouse({
+        url: "http://127.0.0.1:1",
+        name: "runs-replication-outcomes-refused",
+        logLevel: "error",
+      });
+      const wrongPasswordUrl = new URL(clickhouseContainer.getConnectionUrl());
+      wrongPasswordUrl.password = "not-the-password";
+      const wrongPassword = new ClickHouse({
+        url: wrongPasswordUrl.toString(),
+        name: "runs-replication-outcomes-wrong-password",
+        logLevel: "error",
+      });
+
+      const envR = await seedOrgEnvironment(prisma, "outcomes-r");
+      const envU = await seedOrgEnvironment(prisma, "outcomes-u");
+      const envW = await seedOrgEnvironment(prisma, "outcomes-w");
+
+      const service = new RunsReplicationService({
+        clickhouseFactory: new OrgRoutingClickhouseFactory(
+          new Map([
+            [envR.organizationId, clickhouse],
+            [envU.organizationId, refused],
+            [envW.organizationId, wrongPassword],
+          ])
+        ),
+        pgConnectionUrl: postgresContainer.getConnectionUri(),
+        serviceName: "runs-replication-outcomes",
+        slotName: "task_runs_outcomes_v1",
+        publicationName: "task_runs_outcomes_v1_publication",
+        redisOptions,
+        maxFlushConcurrency: 1,
+        flushIntervalMs: 100,
+        flushBatchSize: 10,
+        leaderLockTimeoutMs: 5000,
+        leaderLockExtendIntervalMs: 1000,
+        ackIntervalSeconds: 5,
+        logLevel: "error",
+      });
+      const settlements: Settlement[] = [];
+      service.events.on("flushSettled", (s) => settlements.push(s));
+
+      let renamed = false;
+      try {
+        await service.start();
+
+        const [u1, r1, w1, r2, untyped] = await prisma.$transaction(async (tx) => [
+          await tx.taskRun.create({ data: runData(envU, "u1") }),
+          await tx.taskRun.create({ data: runData(envR, "r1") }),
+          await tx.taskRun.create({ data: runData(envW, "w1") }),
+          await tx.taskRun.create({ data: runData(envR, "r2") }),
+          await tx.taskRun.create({ data: { ...runData(envR, "untyped"), environmentType: null } }),
+        ]);
+
+        const expected: Array<[string, FlushedRunOutcome]> = [
+          [u1.id, sent("failed", "failed")],
+          [r1.id, sent("returned", "returned")],
+          [w1.id, sent("failed", "failed")],
+          [r2.id, sent("returned", "returned")],
+          [untyped.id, { kind: "skipped" }],
+        ];
+        for (const [runId, outcome] of expected) {
+          expect(await waitForOutcome(settlements, runId, "insert"), runId).toEqual(outcome);
+        }
+        for (const run of [r1, r2]) {
+          await vi.waitFor(
+            async () => {
+              expect(await isVisible(clickhouse, run.id)).toBe(true);
+              const [payloadError, payloads] = await payloadQuery(clickhouse)({ run_id: run.id });
+              expect(payloadError).toBeNull();
+              expect(payloads).toEqual([{ run_id: run.id }]);
+            },
+            { timeout: 30_000, interval: 250 }
+          );
+        }
+        expect(await isVisible(clickhouse, u1.id)).toBe(false);
+        expect(await isVisible(clickhouse, w1.id)).toBe(false);
+
+        await prisma.taskRun.update({ where: { id: r1.id }, data: { status: "EXECUTING" } });
+        expect(await waitForOutcome(settlements, r1.id, "update")).toEqual(
+          sent("returned", "none")
+        );
+
+        await clickhouseClient.command({
+          query:
+            "RENAME TABLE trigger_dev.raw_task_runs_payload_v1 TO trigger_dev.raw_task_runs_payload_v1_away",
+        });
+        renamed = true;
+        // An insert and an update in one group whose payload insert fails: only the insert had a payload row.
+        const [r3] = await prisma.$transaction(async (tx) => [
+          await tx.taskRun.create({ data: runData(envR, "r3") }),
+          await tx.taskRun.update({ where: { id: r2.id }, data: { status: "EXECUTING" } }),
+        ]);
+        expect(await waitForOutcome(settlements, r3.id, "insert")).toEqual(
+          sent("returned", "failed")
+        );
+        expect(await waitForOutcome(settlements, r2.id, "update")).toEqual(
+          sent("returned", "none")
+        );
+        const shared = settlements.find(
+          (s) =>
+            s.batch.some((i) => i.run.id === r3.id && i.event === "insert") &&
+            s.batch.some((i) => i.run.id === r2.id && i.event === "update")
+        );
+        expect(shared, "the insert and the update flushed together").toBeDefined();
+        await vi.waitFor(async () => expect(await isVisible(clickhouse, r3.id)).toBe(true), {
+          timeout: 30_000,
+          interval: 250,
+        });
+
+        expectEverySettlementHolds(settlements);
+      } finally {
+        if (renamed) {
+          await clickhouseClient.command({
+            query:
+              "RENAME TABLE trigger_dev.raw_task_runs_payload_v1_away TO trigger_dev.raw_task_runs_payload_v1",
+          });
+        }
+        await service.stop();
+      }
+    }
+  );
+
+  // Catches: a throwing flush that reports nothing, or one no longer logged and dropped as failed.
+  replicationContainerTest(
+    "reports a flush that throws, and still logs and drops it",
+    async ({ clickhouseContainer, redisOptions, postgresContainer, prisma }) => {
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-throws",
+        logLevel: "warn",
+      });
+      const envR = await seedOrgEnvironment(prisma, "throws-r");
+      const envX = await seedOrgEnvironment(prisma, "throws-x");
+
+      const service = new RunsReplicationService({
+        clickhouseFactory: new ThrowingClickhouseFactory(
+          new Map([[envR.organizationId, clickhouse]]),
+          envX.organizationId
+        ),
+        pgConnectionUrl: postgresContainer.getConnectionUri(),
+        serviceName: "runs-replication-throws",
+        slotName: "task_runs_throws_v1",
+        publicationName: "task_runs_throws_v1_publication",
+        redisOptions,
+        maxFlushConcurrency: 1,
+        flushIntervalMs: 100,
+        flushBatchSize: 10,
+        leaderLockTimeoutMs: 5000,
+        leaderLockExtendIntervalMs: 1000,
+        ackIntervalSeconds: 5,
+        logLevel: "error",
+      });
+      const settlements: Settlement[] = [];
+      service.events.on("flushSettled", (s) => settlements.push(s));
+      const logs: Record<string, unknown>[] = [];
+      Logger.onLog = (log) => logs.push(log);
+
+      try {
+        await service.start();
+
+        const x1 = await prisma.taskRun.create({ data: runData(envX, "x1") });
+        const failed = await vi.waitFor(
+          () => {
+            const settlement = settlements.find((s) => s.batch.some((i) => i.run.id === x1.id));
+            expect(settlement).toBeDefined();
+            return settlement!;
+          },
+          { timeout: 30_000, interval: 100 }
+        );
+        expect(failed).not.toHaveProperty("outcomes");
+        expect("error" in failed && failed.error.message).toBe(
+          `no ClickHouse for organisation ${envX.organizationId}`
+        );
+
+        const r1 = await prisma.taskRun.create({ data: runData(envR, "r1") });
+        expect(await waitForOutcome(settlements, r1.id, "insert")).toEqual(
+          sent("returned", "returned")
+        );
+        await vi.waitFor(async () => expect(await isVisible(clickhouse, r1.id)).toBe(true), {
+          timeout: 30_000,
+          interval: 250,
+        });
+
+        const flushErrors = logs.filter(
+          (l) => l.name === "ConcurrentFlushScheduler" && l.message === "flush_batch_error"
+        );
+        expect(flushErrors).toHaveLength(1);
+        expect((flushErrors[0]!.error as { message: string }).message).toBe(
+          `no ClickHouse for organisation ${envX.organizationId}`
+        );
+        expectEverySettlementHolds(settlements);
+      } finally {
+        Logger.onLog = undefined;
+        await service.stop();
       }
     }
   );

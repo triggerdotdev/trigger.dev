@@ -1,3 +1,4 @@
+import type { RedisClient } from "@internal/redis";
 import type { TaskRun } from "@trigger.dev/database";
 import { partitionTag, runToPartition } from "./snapshotKeys.js";
 
@@ -162,4 +163,137 @@ export type ActiveRunFeedRead =
 /** Implemented by the store that holds the active run record. See `ActiveRunFeedRead`. */
 export interface ActiveRunFeedReader {
   readRunForFeed(runId: string): Promise<ActiveRunFeedRead>;
+}
+
+/** The ClickHouse feed's one fleet-wide lease, `feed:v1:lease`. No partition, run or tenant in it. */
+export function feedLeaseKey(): string {
+  return `${FEED_NAMESPACE}:lease`;
+}
+
+// The feed's compare-and-clear. KEYS: the pending change hash, the run's partition index. ARGV: the
+// run id, the change sequence that was read, rowLanded and creationLanded as "1" or "0".
+const CLEAR_PENDING_CHANGE_LUA = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  redis.call('ZREM', KEYS[2], ARGV[1])
+  return 'absent'
+end
+if ARGV[4] == '1' then redis.call('HDEL', KEYS[1], 'create') end
+if ARGV[3] == '1' and redis.call('HGET', KEYS[1], 'seq') == ARGV[2]
+    and redis.call('HEXISTS', KEYS[1], 'create') == 0 then
+  redis.call('DEL', KEYS[1])
+  redis.call('ZREM', KEYS[2], ARGV[1])
+  return 'cleared'
+end
+return 'kept'
+`;
+
+/**
+ * The ClickHouse feed's reads and clears of pending changes, and its lease. Only the feed uses it.
+ * Every method issues single-key commands or one script whose keys share a slot; none scans.
+ *
+ * How the MemoryDB source calls it:
+ * - the process holding the lease (`acquireOrRenewLease`, with the service's leader lock timeout)
+ *   reads each of the `PENDING_PARTITION_COUNT` partitions with `readIndex`, keeping one offset per
+ *   partition between ticks and passing each `nextOffset` on. Always starting at 0 starves the
+ *   entries behind ones that cannot land, as the cursor of `PendingIndex.autoclaim` would;
+ * - after a flush settles, it calls `clearPendingChange` with the change sequence it read, and
+ *   `rowLanded` and `creationLanded` by the rules on the runs replication service's
+ *   `FlushedRunOutcome`;
+ * - after a read that answers `noPendingChange`, it calls `clearPendingChange` with both flags false,
+ *   which removes an index entry left without its hash;
+ * - the metrics reader sums `summary` over every partition, and reports zero on a process that does
+ *   not hold the lease.
+ */
+export class ClickhouseFeedStore {
+  constructor(private readonly redis: RedisClient) {}
+
+  /**
+   * Up to `limit` run ids of the partition's index from rank `offset`, oldest score first and ties by
+   * run id. `nextOffset` is 0 when fewer than `limit` came back, so the next read starts again at the
+   * front.
+   */
+  async readIndex(
+    partition: number,
+    offset: number,
+    limit: number
+  ): Promise<{ runIds: string[]; nextOffset: number }> {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`readIndex limit must be an integer of at least 1, got ${limit}`);
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new Error(`readIndex offset must be an integer of at least 0, got ${offset}`);
+    }
+    const runIds = await this.redis.zrange(
+      pendingChangeIndexKey(partition),
+      offset,
+      offset + limit - 1
+    );
+    return { runIds, nextOffset: runIds.length < limit ? 0 : offset + runIds.length };
+  }
+
+  /**
+   * Clears the run's pending change only if it is still the change that was read. `absent`: there
+   * was no pending change, and the run's index entry, if any, is removed. With `creationLanded`, the
+   * `create` field is removed first. `cleared`: with `rowLanded`, the stored `seq` equals
+   * `read.changeSequence` (compared as strings) and no `create` remains, so the hash and the index
+   * entry are removed together. `kept`: nothing more changed. Sets and removes no lifetime.
+   */
+  async clearPendingChange(
+    runId: string,
+    read: { changeSequence: bigint; rowLanded: boolean; creationLanded: boolean }
+  ): Promise<"cleared" | "kept" | "absent"> {
+    return (await this.redis.eval(
+      CLEAR_PENDING_CHANGE_LUA,
+      2,
+      pendingChangeKey(runId),
+      pendingChangeIndexKeyForRun(runId),
+      runId,
+      read.changeSequence.toString(),
+      read.rowLanded ? "1" : "0",
+      read.creationLanded ? "1" : "0"
+    )) as "cleared" | "kept" | "absent";
+  }
+
+  /** Takes a free lease for `ttlMs`, renews the caller's own, and refuses another owner's. */
+  async acquireOrRenewLease(owner: string, ttlMs: number): Promise<boolean> {
+    const result = (await this.redis.eval(
+      `local cur = redis.call('GET', KEYS[1])
+       if cur == false then redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2])); return 1
+       elseif cur == ARGV[1] then redis.call('PEXPIRE', KEYS[1], ARGV[2]); return 1
+       else return 0 end`,
+      1,
+      feedLeaseKey(),
+      owner,
+      String(ttlMs)
+    )) as number;
+    return result === 1;
+  }
+
+  // Compare-owner, so a former owner cannot delete a successor's lease.
+  async releaseLease(owner: string): Promise<void> {
+    await this.redis.eval(
+      `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end`,
+      1,
+      feedLeaseKey(),
+      owner
+    );
+  }
+
+  /** Whether any process holds the lease. */
+  async isLeaseHeld(): Promise<boolean> {
+    return (await this.redis.exists(feedLeaseKey())) === 1;
+  }
+
+  /**
+   * The partition's pending count and lowest index score, the MemoryDB time in milliseconds of the
+   * first write since that run last had no pending change. Never a scan.
+   */
+  async summary(partition: number): Promise<{ count: number; oldestMs?: number }> {
+    const key = pendingChangeIndexKey(partition);
+    const [count, first] = await Promise.all([
+      this.redis.zcard(key),
+      this.redis.zrange(key, 0, 0, "WITHSCORES"),
+    ]);
+    return first.length === 0 ? { count } : { count, oldestMs: Number(first[1]) };
+  }
 }

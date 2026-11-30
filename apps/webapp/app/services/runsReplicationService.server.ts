@@ -152,16 +152,51 @@ type SourceRuntime = {
   currentParseDurationMs: number | null;
 };
 
-type TaskRunInsert = {
+export type TaskRunInsert = {
   _version: bigint;
   run: PostgresTaskRun;
   event: "insert" | "update" | "delete";
 };
 
+/**
+ * What a flush did with one item of its batch.
+ * - `skipped`: the item's run has no `organizationId` or no `environmentType`; nothing was sent.
+ * - `taskRun` / `payload` `returned`: the insert of the item's ClickHouse group, for that table,
+ *   returned. Every row in it landed, landed with its output emptied, or was skipped by the JSON
+ *   parse recovery and counted and logged. An async insert with `wait_for_async_insert: 0` (the
+ *   payload writer's default, and `insert_async` without `waitForAsyncInsert`) returns once the
+ *   rows are buffered, and the buffer's flush can still drop them: then `returned` means buffered.
+ * - `failed`: that insert returned an error after its last try (one try for a permanent error).
+ * - `payload` `none`: the item had no payload row (an update or delete, or payload inserts off).
+ *
+ * The rules a listener reads from it, where each insert waited for its rows (see above):
+ * - an item's change has landed when its outcome is `sent` with `taskRun` `returned` and `payload`
+ *   not `failed`;
+ * - the creation has landed, for an item presented as an `insert`, when its outcome is `sent` with
+ *   `payload` not `failed`;
+ * - a `skipped` item has not landed, and a settlement with `error` lands nothing of its batch;
+ * - an item replaced in the scheduler's batch before its flush (same event and run id, higher or
+ *   equal version) gets no outcome; the item that replaced it does. A source that presents a run
+ *   again only after its last presentation has settled gets exactly one outcome per presentation;
+ * - a `flushSettled` listener must not throw: a throw reaches the scheduler, which logs the flush
+ *   as failed.
+ */
+export type FlushedRunOutcome =
+  | { kind: "skipped" }
+  | { kind: "sent"; taskRun: "returned" | "failed"; payload: "returned" | "failed" | "none" };
+
 export type RunsReplicationServiceEvents = {
   message: [{ lsn: string; message: PgoutputMessage; service: RunsReplicationService }];
   batchFlushed: [
     { flushId: string; taskRunInserts: TaskRunInsertArray[]; payloadInserts: PayloadInsertArray[] },
+  ];
+  /**
+   * Once per flush the scheduler runs, after it returns or throws: `outcomes[i]` belongs to
+   * `batch[i]` (see `FlushedRunOutcome`), or `error` is what the flush threw. `backfill` emits none.
+   */
+  flushSettled: [
+    | { flushId: string; batch: readonly TaskRunInsert[]; outcomes: FlushedRunOutcome[] }
+    | { flushId: string; batch: readonly TaskRunInsert[]; error: Error },
   ];
 };
 
@@ -407,7 +442,7 @@ export class RunsReplicationService {
       batchSize: options.flushBatchSize ?? 50,
       flushInterval: options.flushIntervalMs ?? 100,
       maxConcurrency: options.maxFlushConcurrency ?? 100,
-      callback: this.#flushBatch.bind(this),
+      callback: this.#flushAndSettle.bind(this),
       // Key-based deduplication to reduce duplicates sent to ClickHouse
       getKey: (item) => {
         if (!item?.run?.id) {
@@ -873,9 +908,18 @@ export class RunsReplicationService {
     }
   }
 
-  async #flushBatch(flushId: string, batch: Array<TaskRunInsert>) {
+  async #flushAndSettle(flushId: string, batch: TaskRunInsert[]): Promise<void> {
+    const [error, outcomes] = await tryCatch(this.#flushBatch(flushId, batch));
+    if (error) {
+      this.events.emit("flushSettled", { flushId, batch, error });
+      throw error;
+    }
+    this.events.emit("flushSettled", { flushId, batch, outcomes });
+  }
+
+  async #flushBatch(flushId: string, batch: Array<TaskRunInsert>): Promise<FlushedRunOutcome[]> {
     if (batch.length === 0) {
-      return;
+      return [];
     }
 
     this.logger.debug("Flushing batch", {
@@ -885,7 +929,8 @@ export class RunsReplicationService {
 
     const flushStartTime = performance.now();
 
-    await startSpan(this._tracer, "flushBatch", async (span) => {
+    return await startSpan(this._tracer, "flushBatch", async (span) => {
+      const outcomes: FlushedRunOutcome[] = batch.map(() => ({ kind: "skipped" }));
       const preparedInserts = await startSpan(this._tracer, "prepare_inserts", async () => {
         return await Promise.all(batch.map(this.#prepareRunInserts.bind(this)));
       });
@@ -893,7 +938,12 @@ export class RunsReplicationService {
       const routeCache = new Map<string, ClickHouse>();
       const groups = new Map<
         ClickHouse,
-        { taskRunInserts: TaskRunInsertArray[]; payloadInserts: PayloadInsertArray[] }
+        {
+          taskRunInserts: TaskRunInsertArray[];
+          payloadInserts: PayloadInsertArray[];
+          // By batch index, so the sorts of the rows below do not move it.
+          items: Array<{ index: number; hasPayload: boolean }>;
+        }
       >();
 
       for (let i = 0; i < batch.length; i++) {
@@ -916,7 +966,7 @@ export class RunsReplicationService {
 
         let group = groups.get(client);
         if (!group) {
-          group = { taskRunInserts: [], payloadInserts: [] };
+          group = { taskRunInserts: [], payloadInserts: [], items: [] };
           groups.set(client, group);
         }
 
@@ -926,6 +976,7 @@ export class RunsReplicationService {
         if (prep.payloadInsert) {
           group.payloadInserts.push(prep.payloadInsert);
         }
+        group.items.push({ index: i, hasPayload: Boolean(prep.payloadInsert) });
       }
 
       const sortTaskRunInserts = (rows: TaskRunInsertArray[]) =>
@@ -993,6 +1044,14 @@ export class RunsReplicationService {
           payloadError = plErr;
         }
 
+        for (const { index, hasPayload } of group.items) {
+          outcomes[index] = {
+            kind: "sent",
+            taskRun: trErr ? "failed" : "returned",
+            payload: hasPayload ? (plErr ? "failed" : "returned") : "none",
+          };
+        }
+
         if (!trErr && trOutcome) {
           this._taskRunsInsertedCounter.add(landedRowCount(group.taskRunInserts.length, trOutcome));
         }
@@ -1045,6 +1104,8 @@ export class RunsReplicationService {
       this._batchSizeHistogram.record(batch.length);
       this._flushDurationHistogram.record(flushDurationMs);
       this._batchesFlushedCounter.add(1, { success: !hasErrors });
+
+      return outcomes;
     });
   }
 

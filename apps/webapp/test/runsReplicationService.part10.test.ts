@@ -3,6 +3,7 @@ import { replicationContainerTest } from "@internal/testcontainers";
 import { Logger } from "@trigger.dev/core/logger";
 import { z } from "zod";
 import { RunsReplicationService } from "~/services/runsReplicationService.server";
+import type { FlushedRunOutcome, TaskRunInsert } from "~/services/runsReplicationService.server";
 import { TestReplicationClickhouseFactory } from "./utils/testReplicationClickhouseFactory";
 import { createInMemoryTracing } from "./utils/tracing";
 
@@ -113,6 +114,31 @@ async function createRun(
   });
 }
 
+type Settlement = {
+  flushId: string;
+  batch: readonly TaskRunInsert[];
+} & ({ outcomes: FlushedRunOutcome[] } | { error: Error });
+
+/** Waits for the outcome of the run's insert item, and checks every settlement has one per item. */
+async function insertOutcome(settlements: Settlement[], runId: string) {
+  return await vi.waitFor(
+    () => {
+      for (const settlement of settlements) {
+        if ("outcomes" in settlement) {
+          expect(settlement.outcomes).toHaveLength(settlement.batch.length);
+        }
+      }
+      const settled = settlements.find(
+        (s) => "outcomes" in s && s.batch.some((i) => i.run.id === runId && i.event === "insert")
+      );
+      expect(settled).toBeDefined();
+      const index = settled!.batch.findIndex((i) => i.run.id === runId && i.event === "insert");
+      return (settled as { outcomes: FlushedRunOutcome[] }).outcomes[index];
+    },
+    { timeout: 30_000, interval: 100 }
+  );
+}
+
 describe("RunsReplicationService (part 10/10) — JSON parse recovery", () => {
   replicationContainerTest(
     "strips a single poison run and lands every run (poison run keeps its status, output stripped)",
@@ -134,6 +160,8 @@ describe("RunsReplicationService (part 10/10) — JSON parse recovery", () => {
         500,
         logger
       );
+      const settlements: Settlement[] = [];
+      runsReplicationService.events.on("flushSettled", (s) => settlements.push(s));
       await runsReplicationService.start();
 
       const ctx = await setupProject(prisma);
@@ -188,6 +216,11 @@ describe("RunsReplicationService (part 10/10) — JSON parse recovery", () => {
       );
       expect(JSON.stringify(logger.entries)).not.toContain('"k0"');
       expect(logger.entries.filter((e) => e.level === "error")).toEqual([]);
+      expect(await insertOutcome(settlements, poisonRunId)).toEqual({
+        kind: "sent",
+        taskRun: "returned",
+        payload: "returned",
+      });
 
       await runsReplicationService.stop();
     }
@@ -277,6 +310,8 @@ describe("RunsReplicationService (part 10/10) — JSON parse recovery", () => {
         3000,
         logger
       );
+      const settlements: Settlement[] = [];
+      runsReplicationService.events.on("flushSettled", (s) => settlements.push(s));
       await runsReplicationService.start();
 
       const ctx = await setupProject(prisma);
@@ -332,6 +367,12 @@ describe("RunsReplicationService (part 10/10) — JSON parse recovery", () => {
         e.message.startsWith("Landed the batch via allow_errors")
       );
       expect(landed?.meta.strippedRunIds).toEqual([landedPoison[0]]);
+      for (const id of poisonRunIds) {
+        expect(await insertOutcome(settlements, id)).toMatchObject({
+          kind: "sent",
+          taskRun: "returned",
+        });
+      }
 
       await runsReplicationService.stop();
     }
