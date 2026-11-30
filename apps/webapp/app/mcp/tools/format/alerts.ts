@@ -1,5 +1,6 @@
 import { fenceUntrusted } from "../../gate/fence.server";
 import type { McpToolResult } from "../../gate/withMcpToolAuth.server";
+import { formatAlertValue } from "~/components/alerts/formatAlertTick";
 import { capText } from "./logFields";
 
 type AlertCapabilityParam = {
@@ -91,6 +92,7 @@ export type AlertDetailView = {
   conditionSummary: string;
   scopeSummary: string;
   compiledQuery?: string;
+  currentReadingLine?: string;
   expiresAt: Date | null;
   resolvedByLabel: string | null;
   stoppedByLabel: string | null;
@@ -125,6 +127,7 @@ export function formatAlertDetail(
   if (alert.compiledQuery) {
     lines.push(`Query: ${fenceCapped(alert.compiledQuery, "alert-query", MAX_QUERY)}`);
   }
+  if (alert.currentReadingLine) lines.push(alert.currentReadingLine);
   lines.push(`Expires: ${alert.expiresAt ? alert.expiresAt.toISOString() : "never"}`);
   if (alert.resolvedByLabel && alert.status.status !== "needs_attention") {
     lines.push(`Resolved by: ${fenceCapped(alert.resolvedByLabel, "alert-member")}`);
@@ -187,6 +190,53 @@ export function formatAlertDetail(
   return lines.join("\n");
 }
 
+export type CurrentReadingView = {
+  observedAt: Date;
+  outcome: string;
+  reading:
+    | { kind?: "value"; value: number; threshold?: number }
+    | { kind: "lowVolume"; total: number; windowSec?: number }
+    | { kind: "noData"; reason?: string; windowSec?: number }
+    | { kind: "state"; state: string }
+    | null;
+};
+
+const inWindow = (windowSec?: number) => (windowSec ? ` in the last ${windowSec}s` : "");
+
+function readingText(
+  reading: CurrentReadingView["reading"],
+  condition: { operator?: ">" | "<"; thresholdValue?: number; unit?: string }
+): string {
+  if (!reading) return "no metric value";
+  switch (reading.kind) {
+    case "lowVolume":
+      return `low volume, ${reading.total} samples${inWindow(reading.windowSec)}`;
+    case "noData":
+      return (
+        `no data${inWindow(reading.windowSec)}` +
+        (reading.reason ? ` (${fenceCapped(reading.reason, "alert-reading")})` : "")
+      );
+    case "state":
+      return `state ${plainToken(reading.state, "alert-reading")}`;
+    default: {
+      const value = formatAlertValue(reading.value, condition.unit);
+      const threshold = reading.threshold ?? condition.thresholdValue;
+      const operator = condition.operator ? `${condition.operator} ` : "";
+      return threshold === undefined
+        ? value
+        : `${value} vs threshold ${operator}${formatAlertValue(threshold, condition.unit)}`;
+    }
+  }
+}
+
+export function formatCurrentReading(
+  view: CurrentReadingView | undefined,
+  condition: { operator?: ">" | "<"; thresholdValue?: number; unit?: string }
+): string {
+  if (!view) return "Current reading unavailable";
+  return `Current reading (as of ${view.observedAt.toISOString()}): ${readingText(view.reading, condition)} · condition ${plainToken(view.outcome, "alert-outcome")}`;
+}
+
 const HOSTNAME = /^(?:[a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}$|^\[[0-9a-f:.]{2,45}\]$/;
 
 export function webhookHost(url: string): string {
@@ -225,7 +275,13 @@ function channelTarget(properties: AlertChannelView["properties"]): string {
   }
 }
 
-export function formatAlertChannelLine(channel: AlertChannelView): string {
+export const RECENT_DELIVERY_EVENTS = 200;
+export const RECENT_DELIVERY_DAYS = 30;
+
+export function formatAlertChannelLine(
+  channel: AlertChannelView,
+  lastDelivery?: DeliveryView | "unreadable"
+): string {
   return [
     `- ${fenceCapped(channel.name, "alert-channel-name")} (channelId=${plainToken(channel.id, "alert-channel-id")}, friendlyId=${plainToken(channel.friendlyId, "alert-channel-id")})`,
     `type=${plainToken(channel.type, "alert-channel-type")}`,
@@ -233,6 +289,11 @@ export function formatAlertChannelLine(channel: AlertChannelView): string {
     `alertTypes=${channel.alertTypes.map((t) => plainToken(t, "alert-type")).join(",") || "none"}`,
     `environments=${channel.environmentTypes.map((t) => plainToken(t, "alert-env")).join(",") || "none"}`,
     channelTarget(channel.properties),
+    lastDelivery === "unreadable"
+      ? "monitoring alert delivery status could not be read"
+      : lastDelivery
+        ? `last monitoring alert delivery: ${deliveryState(lastDelivery)}`
+        : `no monitoring alert deliveries in recent activity (last ${RECENT_DELIVERY_EVENTS} alert events within ${RECENT_DELIVERY_DAYS} days)`,
   ].join(" · ");
 }
 

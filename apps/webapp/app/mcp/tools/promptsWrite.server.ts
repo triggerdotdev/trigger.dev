@@ -13,6 +13,7 @@ import {
   ReactivateOverrideInput,
   UpdateOverrideInput,
 } from "./schemas/prompts";
+import { ENVIRONMENT_NOT_FOUND, echo, fence, notFound } from "./format/toolErrors";
 
 async function withPrompt(
   ctx: McpToolContext,
@@ -20,18 +21,26 @@ async function withPrompt(
   fn: (prompt: { id: string }, service: PromptService) => Promise<McpToolResult>
 ): Promise<McpToolResult> {
   const environment = await subjectEnvironment(ctx);
-  if (!environment) return errorResult("Environment not found");
+  if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
   const prompt = await prisma.prompt.findFirst({
     where: { projectId: environment.projectId, runtimeEnvironmentId: environment.id, slug },
     select: { id: true },
   });
-  if (!prompt) return errorResult("Prompt not found");
+  if (!prompt) {
+    return errorResult(
+      `${notFound("Prompt", slug, "prompt-slug", "list_prompts")} Nothing changed.`
+    );
+  }
 
   try {
     return await fn(prompt, new PromptService());
   } catch (e) {
-    if (e instanceof ServiceValidationError) return errorResult(e.message);
+    if (e instanceof ServiceValidationError) {
+      return errorResult(
+        `The prompt change was refused: ${fence(e.message, "prompt-error", 500)}. Fix the arguments and call the tool again.`
+      );
+    }
     throw e;
   }
 }
@@ -47,7 +56,10 @@ async function withVersion(
       where: { promptId: prompt.id, version },
       select: { id: true },
     });
-    if (!target) return errorResult(`Version ${version} not found`);
+    if (!target)
+      return errorResult(
+        `Version ${version} of prompt ${echo(slug, "prompt-slug")} was not found. Use get_prompt_versions to list its versions. Nothing changed.`
+      );
     return fn(prompt.id, target.id, service);
   });
 }

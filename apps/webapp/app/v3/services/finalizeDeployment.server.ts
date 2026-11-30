@@ -1,4 +1,4 @@
-import type { FinalizeDeploymentRequestBody } from "@trigger.dev/core/v3/schemas";
+import { type FinalizeDeploymentRequestBody, machineNameOf } from "@trigger.dev/core/v3/schemas";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { updateEnvConcurrencyLimits } from "../runQueue.server";
@@ -15,6 +15,7 @@ import { tryCatch } from "@trigger.dev/core";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
 import type { PrismaClientOrTransaction } from "~/db.server";
 import { queueDeploymentCheck } from "../deploymentChecksWorker.server";
+import { gateDeployment, type DeploymentGateResult } from "../deploymentChecks.server";
 import { computeOnlyEnabled, loadOrgFeatureFlags } from "~/v3/computeOnlyFlag.server";
 
 const COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE =
@@ -23,7 +24,8 @@ const COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE =
 export class FinalizeDeploymentService extends BaseService {
   constructor(
     prisma?: PrismaClientOrTransaction,
-    private readonly queueCheck: (deploymentId: string) => Promise<void> = queueDeploymentCheck
+    private readonly queueCheck: (deploymentId: string) => Promise<void> = queueDeploymentCheck,
+    private readonly gate: typeof gateDeployment = gateDeployment
   ) {
     super(prisma);
   }
@@ -36,7 +38,11 @@ export class FinalizeDeploymentService extends BaseService {
      * The org's `featureFlags` read from the primary, when the caller already did. Not the
      * authenticated env's copy, which comes from a replica that can miss a just-set `computeOnly`.
      */
-    primaryOrgFeatureFlags?: unknown
+    primaryOrgFeatureFlags?: unknown,
+    /**
+     * The finalize-time result, when the caller already ran it. Left out, it runs here.
+     */
+    gated?: DeploymentGateResult
   ) {
     const deployment = await this._prisma.workerDeployment.findFirst({
       where: {
@@ -49,6 +55,7 @@ export class FinalizeDeploymentService extends BaseService {
             tasks: true,
           },
         },
+        machines: { select: { machineId: true, templateKey: true } },
       },
     });
 
@@ -110,7 +117,46 @@ export class FinalizeDeploymentService extends BaseService {
       throw new ServiceValidationError(error.message);
     }
 
-    const imageDigest = validatedImageDigest(body.imageDigest);
+    const machineImageError = missingMachineImage(
+      deployment.machines,
+      deployment.worker.tasks,
+      computeOnlyEnabled(orgFeatureFlags)
+    );
+    if (machineImageError) {
+      await failRefusedDeployment(this._prisma, authenticatedEnv, deployment.friendlyId, {
+        name: "MissingMachineImage",
+        message: machineImageError,
+      });
+    }
+
+    // The finalize-time step, on every route.
+    const gate =
+      gated ??
+      (await this.gate(
+        {
+          id: deployment.id,
+          friendlyId: deployment.friendlyId,
+          imageReference: deployment.imageReference,
+          type: deployment.type,
+          organizationId: authenticatedEnv.organizationId,
+          projectRef: authenticatedEnv.project.externalRef,
+        },
+        body.imageDigest
+      ));
+    if (gate.kind === "refuse") {
+      await failRefusedDeployment(
+        this._prisma,
+        authenticatedEnv,
+        deployment.friendlyId,
+        gate.error
+      );
+    }
+
+    // Use the resolved digest when there is one.
+    const imageDigest =
+      gate.kind === "proceed" && gate.checked
+        ? gate.imageDigest
+        : validatedImageDigest(body.imageDigest);
     const deployedAt = new Date();
     const imageReference = imageDigest
       ? `${deployment.imageReference}@${imageDigest}`
@@ -137,8 +183,8 @@ export class FinalizeDeploymentService extends BaseService {
       throw new ServiceValidationError("Worker deployment is not in DEPLOYING status");
     }
 
-    // Queue the check as soon as the deployment is marked DEPLOYED.
-    void this.queueCheck(deployment.id);
+    // Queue the follow-up check unless it already ran.
+    if (!(gate.kind === "proceed" && gate.checked)) void this.queueCheck(deployment.id);
 
     const finalizedDeployment = {
       ...deployment,
@@ -180,7 +226,9 @@ export class FinalizeDeploymentService extends BaseService {
     if (typeof body.skipPromotion === "undefined" || !body.skipPromotion) {
       const promotionService = new ChangeCurrentDeploymentService(this._prisma);
 
-      await promotionService.call(finalizedDeployment, "promote", undefined, orgFeatureFlags);
+      await promotionService.call(finalizedDeployment, "promote", {
+        organizationFeatureFlags: orgFeatureFlags,
+      });
     }
 
     try {
@@ -232,6 +280,38 @@ export class FinalizeDeploymentService extends BaseService {
     await PerformDeploymentAlertsService.enqueue(deployment.id);
 
     return finalizedDeployment;
+  }
+}
+
+/** Fails a refused deployment with its generic message, and throws it for the client. */
+export async function failRefusedDeployment(
+  prisma: PrismaClientOrTransaction,
+  authenticatedEnv: AuthenticatedEnvironment,
+  deploymentFriendlyId: string,
+  error: { name: string; message: string }
+): Promise<never> {
+  await new FailDeploymentService(prisma).call(authenticatedEnv, deploymentFriendlyId, { error });
+  throw new ServiceValidationError(error.message);
+}
+
+/** Why a task on a named machine could not run on this deployment, if it could not. */
+function missingMachineImage(
+  machines: { machineId: string; templateKey: string | null }[],
+  tasks: { slug: string; machineConfig: unknown; executionMode: string }[],
+  computeOnly: boolean
+): string | undefined {
+  for (const task of tasks) {
+    const machineName = machineNameOf(task.machineConfig);
+    if (!machineName) {
+      continue;
+    }
+    const image = machines.find((machine) => machine.machineId === machineName);
+    if (!image) {
+      return `Task "${task.slug}" runs on machine "${machineName}", which this deployment did not build. Deploy with --native-build or --local-build.`;
+    }
+    if (!image.templateKey && (task.executionMode === "SANDBOX" || computeOnly)) {
+      return `Task "${task.slug}" needs microVM compute, but machine "${machineName}" has no compute template.`;
+    }
   }
 }
 

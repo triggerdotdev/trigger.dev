@@ -130,7 +130,11 @@ export async function createRun(
 }
 
 /** Inserts the ClickHouse list-index rows synchronously, without logical replication. */
-export async function insertTaskRunV2Rows(clickhouse: ClickHouse, runs: TaskRun[]): Promise<void> {
+/** `bufferKey` stands in for the key the replication reads from a buffered run's annotation. */
+export async function insertTaskRunV2Rows(
+  clickhouse: ClickHouse,
+  runs: (TaskRun & { bufferKey?: string })[]
+): Promise<void> {
   const insert = clickhouse.writer.insert({
     name: "insertApiRunListPresenterTaskRuns",
     table: "trigger_dev.task_runs_v2",
@@ -170,6 +174,7 @@ export async function insertTaskRunV2Rows(clickhouse: ClickHouse, runs: TaskRun[
     worker_queue: run.workerQueue,
     region: run.region ?? "",
     bulk_action_group_ids: run.bulkActionGroupIds,
+    buffer_key: run.bufferKey ?? "",
     _version: String(run.updatedAt.getTime()),
     _is_deleted: 0,
   }));

@@ -80,6 +80,7 @@ export type RunListOptions = {
   regions?: string[];
   machines?: MachinePresetName[];
   errorId?: string;
+  bufferKey?: string;
   sources?: string[];
   //pagination
   direction?: Direction;
@@ -105,8 +106,9 @@ export type NextRunListItem = NextRunList["runs"][0];
 // Embedded run tables build these by hand, so the time fields stay optional.
 export type NextRunListAppliedFilters = Omit<
   NextRunList["filters"],
-  "period" | "isDefaultPeriod"
+  "period" | "isDefaultPeriod" | "bufferKeys"
 > & {
+  bufferKeys?: string[];
   period?: string;
   isDefaultPeriod?: boolean;
 };
@@ -174,6 +176,7 @@ export class NextRunListPresenter {
       regions,
       machines,
       errorId,
+      bufferKey,
       sources,
       from,
       to,
@@ -211,6 +214,7 @@ export class NextRunListPresenter {
       (regions !== undefined && regions.length > 0) ||
       (machines !== undefined && machines.length > 0) ||
       (errorId !== undefined && errorId !== "") ||
+      (bufferKey !== undefined && bufferKey !== "") ||
       typeof isTest === "boolean" ||
       rootOnly === true ||
       !time.isDefault;
@@ -309,6 +313,7 @@ export class NextRunListPresenter {
       regions,
       machines,
       errorId,
+      bufferKey,
       taskKinds: sources,
       page: {
         size: pageSize,
@@ -334,6 +339,7 @@ export class NextRunListPresenter {
 
         const startedAt = run.startedAt ?? run.lockedAt;
         const triggeredAt = runTriggeredAt(run);
+        const annotations = RunAnnotations.safeParse(run.annotations).data;
 
         return {
           id: run.id,
@@ -378,7 +384,9 @@ export class NextRunListPresenter {
             type: run.queue.startsWith("task/") ? "task" : "custom",
           },
           region: regionForDisplay(run.region, run.workerQueue),
-          taskKind: RunAnnotations.safeParse(run.annotations).data?.taskKind ?? "STANDARD",
+          taskKind: annotations?.taskKind ?? "STANDARD",
+          /** Set on a buffered task's runs: the window's item count, close and buffer key. */
+          buffer: annotations?.buffer ?? null,
         };
       }),
       pagination: {
@@ -396,6 +404,7 @@ export class NextRunListPresenter {
         tasks: tasks || [],
         versions: versions || [],
         statuses: statuses || [],
+        bufferKeys: bufferKey ? [bufferKey] : [],
         from: time.from,
         to: time.to,
         period: appliedPeriod,

@@ -1393,6 +1393,9 @@ export class RunsReplicationService {
       this.#readExternalDeploymentId(run),
       workerStamp?.workerCell ?? "", // worker_cell
       workerStamp?.workerLane ?? "", // worker_lane
+      // A buffered task's run with no window annotation was a direct trigger: one item.
+      annotations?.buffer?.itemCount ?? (annotations?.taskKind === "BUFFERED" ? 1 : 0), // buffer_item_count
+      annotations?.buffer?.bufferKey ?? "", // buffer_key
     ];
   }
 

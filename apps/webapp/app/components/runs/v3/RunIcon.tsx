@@ -1,3 +1,4 @@
+import { BufferedTaskIcon } from "~/assets/icons/BufferedTaskIcon";
 import {
   ClockIcon,
   HandRaisedIcon,
@@ -83,6 +84,8 @@ export function RunIcon({ name, className, spanName }: TaskIconProps) {
       return <TaskCachedIcon className={cn(className, "text-tasks")} />;
     case "agent":
       return <CubeSparkleIcon className={cn(className, "text-agents")} />;
+    case "buffered":
+      return <BufferedTaskIcon className={cn(className, "text-tasks")} />;
     case "scheduled":
       return <ClockIcon className={cn(className, "text-schedules")} />;
     case "webhook":

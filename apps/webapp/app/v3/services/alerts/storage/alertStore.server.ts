@@ -12,6 +12,7 @@ import {
   type Alert as AlertRow,
   type AlertDelivery as AlertDeliveryRow,
   type AlertEvent as AlertEventRow,
+  type PrismaClient,
 } from "@trigger.dev/database";
 import {
   $transaction,
@@ -1112,6 +1113,87 @@ export async function listDeliveriesForEvents(
     },
     orderBy: [{ eventAt: "desc" }, { alertEventId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     take: params.take,
+  });
+  return rows.map((row) => ({ ...row, status: row.status as AlertDeliveryStatus }));
+}
+
+const LATEST_DELIVERIES_STATEMENT_TIMEOUT_MS = 2_000;
+
+/**
+ * Latest delivery per notifier among the environment's `eventLimit` most recent alert events
+ * in [since, until]. Only alerts updated since `since` are probed: every event write bumps
+ * `updatedAt`. Those events all belong to the `eventLimit` alerts with the newest event and are
+ * no older than the oldest of those alerts' newest events, which caps the rows read at
+ * `eventLimit` squared. Events come from (alertId, at), deliveries from (alertEventId, notifierId, eventAt).
+ */
+export async function listLatestDeliveriesForNotifiers(
+  // Not a transaction client: SET LOCAL would leak into the caller's transaction.
+  db: PrismaClient,
+  params: {
+    projectId: string;
+    environmentId: string;
+    notifierIds: string[];
+    since: Date;
+    until: Date;
+    eventLimit: number;
+  }
+): Promise<AlertDeliverySummary[]> {
+  if (params.notifierIds.length === 0) return [];
+  const rows = await inTransaction(db, ACTION_TRANSACTION_TIMEOUT_MS, async (tx) => {
+    await tx.$executeRawUnsafe(
+      `SET LOCAL statement_timeout = ${LATEST_DELIVERIES_STATEMENT_TIMEOUT_MS}`
+    );
+    return tx.$queryRaw<AlertDeliverySummary[]>`
+      WITH latest AS (
+        SELECT a."id", l."at"
+        FROM "Alert" a
+        CROSS JOIN LATERAL (
+          SELECT ev."at" FROM "AlertEvent" ev
+          WHERE ev."alertId" = a."id"
+            AND ev."at" >= ${iso(params.since)} AND ev."at" <= ${iso(params.until)}
+          ORDER BY ev."at" DESC
+          LIMIT 1
+        ) l
+        WHERE a."environmentId" = ${params.environmentId}
+          AND a."projectId" = ${params.projectId}
+          AND a."updatedAt" >= ${iso(params.since)}
+        ORDER BY l."at" DESC
+        LIMIT ${params.eventLimit}
+      ),
+      floor AS (
+        SELECT CASE WHEN count(*) >= ${params.eventLimit} THEN min("at")
+          ELSE ${iso(params.since)} END AS "at"
+        FROM latest
+      ),
+      recent AS (
+        SELECT e."id", e."at"
+        FROM latest la
+        CROSS JOIN floor f
+        CROSS JOIN LATERAL (
+          SELECT ev."id", ev."at" FROM "AlertEvent" ev
+          WHERE ev."alertId" = la."id"
+            AND ev."at" >= f."at"
+            AND ev."at" >= ${iso(params.since)} AND ev."at" <= ${iso(params.until)}
+          ORDER BY ev."at" DESC
+          LIMIT ${params.eventLimit}
+        ) e
+        ORDER BY e."at" DESC
+        LIMIT ${params.eventLimit}
+      )
+      SELECT DISTINCT ON (d."notifierId")
+        d."id", d."alertEventId", d."eventAt", d."notifierId", d."status", d."failureReason",
+        d."deliveredAt", d."createdAt", d."attempts"
+      FROM recent r
+      CROSS JOIN LATERAL (
+        SELECT * FROM "AlertDelivery" dd
+        WHERE dd."alertEventId" = r."id"
+          AND dd."eventAt" >= date_trunc('milliseconds', r."at")
+          AND dd."eventAt" < date_trunc('milliseconds', r."at") + interval '1 millisecond'
+          AND dd."eventAt" >= ${iso(params.since)} AND dd."eventAt" <= ${iso(params.until)}
+        OFFSET 0
+      ) d
+      WHERE d."notifierId" = ANY(${params.notifierIds}::text[])
+      ORDER BY d."notifierId", d."eventAt" DESC, d."createdAt" DESC, d."id" DESC`;
   });
   return rows.map((row) => ({ ...row, status: row.status as AlertDeliveryStatus }));
 }

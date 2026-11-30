@@ -10,8 +10,12 @@ import type { McpToolContext } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { parseLogHandle } from "./format/logFields";
+import { ENVIRONMENT_NOT_FOUND, echo, fence, notFound } from "./format/toolErrors";
 import { formatLogDetail, formatLogsPage } from "./format/logs";
 import { GetLogInput, SearchLogsInput } from "./schemas/logs";
+
+const invalidTime = (name: "from" | "to", value: string | undefined) =>
+  `The ${name} argument ${fence(value ?? "", `logs-${name}`)} is not a date. Use an ISO 8601 date such as 2025-01-31T00:00:00Z.`;
 
 const LOGS_NOT_AVAILABLE = "Logs are not available for this organization.";
 
@@ -19,7 +23,7 @@ async function resolveLogsEnvironment(
   ctx: McpToolContext
 ): Promise<{ environment: AuthenticatedEnvironment } | { error: string }> {
   const environment = await resolveToolEnvironment(ctx);
-  if (!environment) return { error: "Environment not found" };
+  if (!environment) return { error: ENVIRONMENT_NOT_FOUND };
 
   const allowed = await hasLogsPageAccess(
     ctx.identity.userId,
@@ -48,9 +52,9 @@ function createSearchLogs(searchBudgetMs: number, now: () => number) {
       const { environment } = resolved;
 
       const from = parseTime(input.from);
-      if (from === null) return errorResult(`Invalid arguments: from=${input.from}`);
+      if (from === null) return errorResult(invalidTime("from", input.from));
       const to = parseTime(input.to);
-      if (to === null) return errorResult(`Invalid arguments: to=${input.to}`);
+      if (to === null) return errorResult(invalidTime("to", input.to));
 
       try {
         const { page, ...coverage } = await searchLogsInEnvironment(
@@ -71,7 +75,11 @@ function createSearchLogs(searchBudgetMs: number, now: () => number) {
         );
         return textResult(formatLogsPage(page, coverage));
       } catch (error) {
-        if (error instanceof ServiceValidationError) return errorResult(error.message);
+        if (error instanceof ServiceValidationError) {
+          return errorResult(
+            `The log search was refused: ${fence(error.message, "logs-error", 500)}. Fix the arguments and call search_logs again.`
+          );
+        }
         throw error;
       }
     },
@@ -91,7 +99,11 @@ const getLog = defineReadTool({
     const { environment } = resolved;
 
     const parts = parseLogHandle(input.logId);
-    if (!parts) return errorResult("Invalid log ID");
+    if (!parts) {
+      return errorResult(
+        `The logId ${echo(input.logId, "log-id", 256)} is not a log ID. Use the ID that search_logs returns.`
+      );
+    }
     const { traceId, spanId, startTime } = parts;
 
     const logsClickhouse = await clickhouseFactory.getClickhouseForOrganization(
@@ -108,17 +120,22 @@ const getLog = defineReadTool({
         traceId,
         startTime,
       });
-      if (!log) return errorResult("Log not found");
+      if (!log) return errorResult(notFound("Log", input.logId, "log-id", "search_logs"));
 
       return textResult(formatLogDetail(log));
     } catch (error) {
-      if (error instanceof ServiceValidationError) return errorResult(error.message);
+      if (error instanceof ServiceValidationError) {
+        return errorResult(
+          `The log could not be read: ${fence(error.message, "logs-error", 500)}. Check the logId and call get_log again.`
+        );
+      }
       throw error;
     }
   },
 });
 
-const PERIOD_WITH_RANGE = "Invalid arguments: Pass either period or from/to, not both";
+const PERIOD_WITH_RANGE =
+  "The period argument cannot be combined with from or to. Pass either period, or from and to, and call search_logs again.";
 
 export function createLogsTools({
   searchBudgetMs = LOGS_SEARCH_BUDGET_MS,

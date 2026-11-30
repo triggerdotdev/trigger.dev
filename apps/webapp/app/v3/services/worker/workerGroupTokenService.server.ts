@@ -14,7 +14,12 @@ import type {
   TaskRunExecutionResult,
 } from "@trigger.dev/core/v3";
 import { getMeter } from "@internal/tracing";
-import { requiresSecretProxy, SemanticInternalAttributes } from "@trigger.dev/core/v3";
+import {
+  hasRestrictedNetwork,
+  requiresSecretProxy,
+  SemanticInternalAttributes,
+} from "@trigger.dev/core/v3";
+import { runNetworkAllow } from "./runNetworkPolicy.server";
 import { fromFriendlyId } from "@trigger.dev/core/v3/isomorphic";
 import {
   WORKER_HEADERS,
@@ -40,6 +45,10 @@ import { customAlphabet } from "nanoid";
 import { z } from "zod";
 import { env } from "~/env.server";
 import { evaluateCreatedAtGate, runAgeBucket } from "./workloadTokenAuthorization.server";
+import {
+  assertWorkerActionTokenStartVersion,
+  type WorkerActionTokenStartVersion,
+} from "./workerActionToken.server";
 import { dequeueWorkerQueues } from "~/runEngine/concerns/workerQueueDequeue.server";
 import {
   createWorkerQueueConsumer,
@@ -80,6 +89,14 @@ const authenticatedWorkerInstanceCache = singleton(
   "authenticatedWorkerInstanceCache",
   createAuthenticatedWorkerInstanceCache
 );
+
+// Retryable: the run requeues for a worker whose interceptor and CNI policy enforce it.
+function networkPolicyUnsupported() {
+  return json(
+    { error: "This run's network policy needs a worker that enforces it" },
+    { status: 409 }
+  );
+}
 
 function secretProxyPlacementRequired() {
   return json({ error: "Run requires secret proxy placement" }, { status: 409 });
@@ -647,12 +664,21 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     }
   }
 
+  async findRunCreatedAt(runFriendlyId: string): Promise<Date | undefined> {
+    const run = await this._engine.runStore.findRun(
+      { id: fromFriendlyId(runFriendlyId) },
+      { select: { createdAt: true } }
+    );
+    return run?.createdAt;
+  }
+
   async heartbeatRun({
     runFriendlyId,
     snapshotFriendlyId,
     runnerId,
     environmentId,
     sandboxRunId,
+    tokenEnvironmentId,
     runTokenReport,
     usageJwtReport,
   }: {
@@ -661,6 +687,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     runnerId?: string;
     environmentId?: string;
     sandboxRunId?: string;
+    tokenEnvironmentId?: string;
     runTokenReport?: RunTokenHeartbeatReport;
     usageJwtReport?: WorkerApiRunHeartbeatRequestBody["usageJwt"];
   }): Promise<{ runToken?: string; usageJwt?: string; usageJwtError?: "refresh_failed" }> {
@@ -669,6 +696,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
       snapshotId: fromFriendlyId(snapshotFriendlyId),
       workerId: this.workerInstanceId,
       runnerId,
+      ...(tokenEnvironmentId ? { environmentId: tokenEnvironmentId } : {}),
     });
 
     const runToken = await refreshRunTokenOnHeartbeat({
@@ -734,6 +762,8 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     supportsUsageJwtRefresh,
     supportsRootKeyFreeExecution,
     supportsSecretProxy,
+    startVersion,
+    supportsNetworkPolicy,
   }: {
     runFriendlyId: string;
     snapshotFriendlyId: string;
@@ -747,6 +777,8 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     supportsUsageJwtRefresh?: boolean;
     supportsRootKeyFreeExecution?: boolean;
     supportsSecretProxy?: boolean;
+    startVersion?: WorkerActionTokenStartVersion;
+    supportsNetworkPolicy?: boolean;
   }): Promise<
     StartRunAttemptResult & {
       envVars: Record<string, string>;
@@ -759,11 +791,24 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     await this.assertCreatedAtGate({ runId, environmentId, action: "start" });
 
     // Resolved before the attempt exists, so an unavailable key leaves the run startable.
-    const { environment, pinned, secretProxyRequired } = await this.findAttemptEnvironment(
-      runId,
-      environmentId
-    );
+    const { environment, pinned, secretProxyRequired, taskVersion } =
+      await this.findAttemptEnvironment(runId, environmentId, startVersion !== undefined);
+    if (startVersion) {
+      const lockedVersion =
+        startVersion.mode === "enforce" && taskVersion === null
+          ? await this.findTaskVersionOnPrimary(runId)
+          : taskVersion;
+      assertWorkerActionTokenStartVersion({
+        startVersion,
+        lockedVersion,
+        worker: this,
+        runFriendlyId,
+      });
+    }
     if (secretProxyRequired && !supportsSecretProxy) throw secretProxyPlacementRequired();
+    const networkAllow = runNetworkAllow(pinned);
+    if (networkAllow && (!supportsNetworkPolicy || !supportsSecretProxy))
+      throw networkPolicyUnsupported();
     const requiresRunToken = rootKeyInjectionDisabled(environment);
 
     const runTokenSupported = supportsRunTokenRefresh === true && environmentId === environment.id;
@@ -818,13 +863,15 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
           env.CONTROL_PLANE_DEQUEUE_READS_FROM_REPLICA === "1" ? this._replica : this._prisma
         )
       : undefined;
-    const proxyHosts = await proxy?.preflightRuntime(
-      environment.projectId,
-      environment.id,
-      prepared.proxyValues,
-      runTokenAvailable,
-      supportsSecretProxy === true
-    );
+    const proxyHosts =
+      (await proxy?.preflightRuntime(
+        environment.projectId,
+        environment.id,
+        prepared.proxyValues,
+        runTokenAvailable,
+        supportsSecretProxy === true
+      )) ?? [];
+    const delivery = proxy ?? (networkAllow ? secretProxy(this._replica) : undefined);
 
     const stamped = acceptsWorkerStamp(this.type);
 
@@ -865,14 +912,19 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
         runnerId,
       });
     }
-    if (proxy && runToken) {
-      const delivery = proxy.finalizeRuntime(prepared.proxyValues, proxyHosts!, {
-        runId: engineResult.execution.run.id,
-        attempt: engineResult.execution.attempt.number,
-        expiresAtMs: decodeJwt(runToken).exp! * 1000,
-      });
-      secretProxyMetadata = delivery.secretProxy;
-      variables = [...variables, ...delivery.placeholders];
+    if (delivery && runToken) {
+      const finalized = delivery.finalizeRuntime(
+        prepared.proxyValues,
+        proxyHosts,
+        {
+          runId: engineResult.execution.run.id,
+          attempt: engineResult.execution.attempt.number,
+          expiresAtMs: decodeJwt(runToken).exp! * 1000,
+        },
+        networkAllow
+      );
+      secretProxyMetadata = finalized.secretProxy;
+      variables = [...variables, ...finalized.placeholders];
     }
 
     const usageAuth = this.initialUsageAuthFor({
@@ -937,10 +989,28 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     return kind;
   }
 
+  private async findTaskVersionOnPrimary(runId: string): Promise<string | null> {
+    const run = await this._engine.runStore.findRunOnPrimary(
+      { id: runId },
+      { select: { taskVersion: true } }
+    );
+    return run?.taskVersion ?? null;
+  }
+
   // The engine validates the header's scope before any resolved variables are returned.
-  private async findAttemptEnvironment(runId: string, environmentId?: string) {
+  private async findAttemptEnvironment(
+    runId: string,
+    environmentId?: string,
+    includeTaskVersion = false
+  ) {
     const where = { id: runId };
-    const select = { select: { runtimeEnvironmentId: true, annotations: true } };
+    const select = {
+      select: {
+        runtimeEnvironmentId: true,
+        annotations: true,
+        ...(includeTaskVersion ? { taskVersion: true } : {}),
+      },
+    };
     // With a verified environment, a replica miss is lag on a just-triggered run. Legacy callers
     // without one keep the retryable 503 below.
     const run =
@@ -972,6 +1042,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
       environment,
       pinned: pinnedRunPolicy(run.annotations),
       secretProxyRequired: requiresSecretProxy(run.annotations),
+      taskVersion: "taskVersion" in run ? (run.taskVersion as string | null) : undefined,
     };
   }
 
@@ -1079,12 +1150,14 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     snapshotFriendlyId,
     checkpoint,
     runnerId,
+    tokenEnvironmentId,
   }: {
     runFriendlyId: string;
     snapshotFriendlyId: string;
     checkpoint: CheckpointInput;
     runnerId?: string;
     environmentId?: string;
+    tokenEnvironmentId?: string;
   }) {
     return await this._engine.createCheckpoint({
       runId: fromFriendlyId(runFriendlyId),
@@ -1092,6 +1165,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
       checkpoint,
       workerId: this.workerInstanceId,
       runnerId,
+      ...(tokenEnvironmentId ? { environmentId: tokenEnvironmentId } : {}),
     });
   }
 
@@ -1101,6 +1175,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     runnerId,
     environmentId,
     supportsSecretProxy,
+    supportsNetworkPolicy,
     sandboxRunId,
   }: {
     runFriendlyId: string;
@@ -1108,16 +1183,24 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     runnerId?: string;
     environmentId?: string;
     supportsSecretProxy?: boolean;
+    supportsNetworkPolicy?: boolean;
     sandboxRunId?: string;
   }) {
-    await this.assertCreatedAtGate({
-      runId: fromFriendlyId(runFriendlyId),
-      environmentId,
-      action: "continue",
-    });
+    const runId = fromFriendlyId(runFriendlyId);
+    await this.assertCreatedAtGate({ runId, environmentId, action: "continue" });
+    // A restore can land on a worker that cannot enforce the network, so check before continuing.
+    // Only sandbox runs can be restricted, and start already requires their verified run claim.
+    if (sandboxRunId === runFriendlyId && (!supportsNetworkPolicy || !supportsSecretProxy)) {
+      const where = { id: runId };
+      const select = { select: { annotations: true } };
+      const run =
+        (await this._engine.runStore.findRun(where, select)) ??
+        (await this._engine.runStore.findRunOnPrimary(where, select));
+      if (run && hasRestrictedNetwork(run.annotations)) throw networkPolicyUnsupported();
+    }
 
     const result = await this._engine.continueRunExecution({
-      runId: fromFriendlyId(runFriendlyId),
+      runId,
       snapshotId: fromFriendlyId(snapshotFriendlyId),
       workerId: this.workerInstanceId,
       runnerId,
@@ -1146,12 +1229,13 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     sandboxRunId?: string
   ): Promise<{ runToken?: string; secretProxy?: SecretProxyExecutionMetadata }> {
     const { environment, pinned } = await this.findAttemptEnvironment(result.run.id, environmentId);
+    const networkAllow = runNetworkAllow(pinned);
     const resolved = await resolveAttemptVariables(
       environment,
       environment.parentEnvironment ?? undefined,
       { grant: pinned?.policy.envVars }
     );
-    if (!resolved.proxyValues.length || !result.run.attemptNumber) return {};
+    if ((!resolved.proxyValues.length && !networkAllow) || !result.run.attemptNumber) return {};
     const proxy = secretProxy(
       env.CONTROL_PLANE_DEQUEUE_READS_FROM_REPLICA === "1" ? this._replica : this._prisma
     );
@@ -1182,11 +1266,16 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
       true,
       true
     );
-    const { secretProxy: metadata } = proxy.finalizeRuntime(resolved.proxyValues, hosts, {
-      runId: result.run.friendlyId,
-      attempt: result.run.attemptNumber,
-      expiresAtMs: decodeJwt(runToken).exp! * 1000,
-    });
+    const { secretProxy: metadata } = proxy.finalizeRuntime(
+      resolved.proxyValues,
+      hosts,
+      {
+        runId: result.run.friendlyId,
+        attempt: result.run.attemptNumber,
+        expiresAtMs: decodeJwt(runToken).exp! * 1000,
+      },
+      networkAllow
+    );
     return { runToken, secretProxy: metadata };
   }
 

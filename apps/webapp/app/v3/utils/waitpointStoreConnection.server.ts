@@ -5,7 +5,7 @@ import { isTransientRedisClientError } from "@internal/run-store";
 
 const CONNECT_TIMEOUT_MS = 1_000;
 const COMMAND_TIMEOUT_MS = 2_000;
-const SLOTS_REFRESH_INTERVAL_MS = 2_000;
+const SLOTS_REFRESH_INTERVAL_MS = 5_000;
 const SLOT_REFRESH_SETTLE_MS = 2_000;
 const POLICY_CHECK_INTERVAL_MS = 30_000;
 
@@ -52,6 +52,8 @@ export function waitpointClusterOptions(endpoint: string) {
   return {
     nodes: [{ host: url.hostname, port: Number(url.port || 6379) }],
     failFast: true,
+    // Spread connect attempts across the endpoint's nodes; see snapshotStoreConnection.server.ts.
+    spreadStartupNodes: true,
     clusterOptions: {
       lazyConnect: true,
       scaleReads: "master" as const,
@@ -80,6 +82,8 @@ export function createWaitpointStoreConnection(
     onActivate?: () => void;
     /** How long a passed memory-policy check is trusted. Defaults to 30s. */
     policyCheckIntervalMs?: number;
+    /** How long completed waitpoint records are kept. Defaults to the coordinator's 14 days. */
+    completedTtlMs?: number;
   } = {}
 ) {
   let client: Cluster | undefined;
@@ -159,6 +163,7 @@ export function createWaitpointStoreConnection(
         client: getClient(),
         beforeCommand,
         meter: options.meter,
+        terminalRetentionMs: options.completedTtlMs,
       });
       for (const listener of activationListeners) listener();
       activationListeners.clear();

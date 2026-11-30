@@ -5,6 +5,7 @@ import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, textResult } from "./define.server";
 import { subjectEnvironment } from "./query.server";
 import { ListPromptsInput, PromptSlugInput } from "./schemas/prompts";
+import { ENVIRONMENT_NOT_FOUND, notFound } from "./format/toolErrors";
 
 // The listing methods only read Postgres, so no ClickHouse client is needed.
 const presenter = () => new PromptPresenter(undefined as never, $replica);
@@ -20,7 +21,7 @@ export const promptsTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "prompts" },
     run: async (_input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const prompts = await presenter().listPrompts(environment.projectId, environment.id);
 
@@ -47,7 +48,7 @@ export const promptsTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "prompts" },
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const prompt = await $replica.prompt.findFirst({
         where: {
@@ -57,7 +58,8 @@ export const promptsTools: McpToolDefinition[] = [
         },
         select: { id: true },
       });
-      if (!prompt) return errorResult("Prompt not found");
+      if (!prompt)
+        return errorResult(notFound("Prompt", input.slug, "prompt-slug", "list_prompts"));
 
       const versions = await presenter().listVersions(prompt.id);
 

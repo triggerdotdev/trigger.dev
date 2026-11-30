@@ -35,7 +35,10 @@ import {
   workloadTokenEnforced,
   workloadTokensEnabled,
 } from "../workloadToken.js";
-import type { WorkloadDeploymentTokenClaims } from "@trigger.dev/core/v3";
+import {
+  looksLikeWorkloadDeploymentToken,
+  type WorkloadDeploymentTokenClaims,
+} from "@trigger.dev/core/v3";
 import {
   SecretProxyAllocationBusyError,
   type SecretProxyBindings,
@@ -316,11 +319,14 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         sandboxRunId?: string;
         workloadNetwork?: WorkloadDeploymentTokenClaims["workload_network"];
         claims?: WorkloadDeploymentTokenClaims;
+        workloadToken?: string;
       }
     | { ok: false }
   > {
+    const workloadToken = this.workloadTokenToForward(req);
+
     if (!workloadTokensEnabled) {
-      return this.secretProxy ? { ok: false } : { ok: true };
+      return this.secretProxy ? { ok: false } : { ok: true, workloadToken };
     }
 
     const result = await verifyDeploymentIdHeader(this.deploymentIdFromRequest(req), "http");
@@ -375,7 +381,13 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
       environmentId: verified?.environment_id,
       sandboxRunId: verified?.execution_mode === "SANDBOX" ? verified.run : undefined,
       claims: result.outcome === "jwt_valid" ? result.claims : undefined,
+      workloadToken,
     };
+  }
+
+  private workloadTokenToForward(req: IncomingMessage): string | undefined {
+    const raw = this.deploymentIdFromRequest(req);
+    return raw && looksLikeWorkloadDeploymentToken(raw) ? raw : undefined;
   }
 
   private previousKeyRunAllowed(runFriendlyId: string, caller: PreviousKeyCaller): boolean {
@@ -670,12 +682,15 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                         ...body,
                         isWarmStart: placement?.isWarmStart ?? body.isWarmStart,
                         supportsSecretProxy,
+                        // The trusted Runner's interceptor and CNI policy restrict this VM.
+                        supportsNetworkPolicy: !!placement?.restrictedNetwork,
                         workerCell: this.workerStamp.workerCell,
                         workerLane: this.workerStamp.workerLane,
                       },
                       caller.runnerId,
                       auth.environmentId,
-                      auth.sandboxRunId
+                      auth.sandboxRunId,
+                      auth.workloadToken
                     );
                     if (startResponse.success && (placement || startResponse.data.secretProxy)) {
                       const response = startResponse;
@@ -705,7 +720,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                               forceRequeue: true,
                             },
                             caller.runnerId,
-                            auth.environmentId
+                            auth.environmentId,
+                            auth.workloadToken
                           );
                         if (proxy && placement) {
                           await proxy.failStart(caller, placement.bindingId, complete);
@@ -807,7 +823,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     params.snapshotFriendlyId,
                     proxy ? body : completion,
                     runnerId,
-                    auth.environmentId
+                    auth.environmentId,
+                    auth.workloadToken
                   );
                 const completeResponse = proxy
                   ? await proxy.complete(
@@ -872,7 +889,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     body,
                     runnerId,
                     auth.environmentId,
-                    auth.sandboxRunId
+                    auth.sandboxRunId,
+                    auth.workloadToken
                   );
                   if (response.success) {
                     await proxy?.refresh(params.runFriendlyId, response.data.runToken);
@@ -1073,7 +1091,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   {
                     retryBudget: this.continueRetryBudget,
                     supportsSecretProxy: !!placement || !!tracked,
+                    supportsNetworkPolicy: tracked
+                      ? !!proxy?.restrictsNetwork(params.runFriendlyId)
+                      : !!placement?.restrictedNetwork,
                     sandboxRunId: auth.sandboxRunId,
+                    workloadToken: auth.workloadToken,
                   }
                 );
 
@@ -1126,7 +1148,12 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     return;
                   }
                 }
-                reply.json(continuation as WorkloadContinueRunExecutionResponseBody);
+                const { executionData } = continuation;
+                reply.json({
+                  ...continuation,
+                  // Same form as `snapshots/since` returns, so the runner can use it instead.
+                  executionData: executionData && legacifyCheckpointType(executionData),
+                } satisfies WorkloadContinueRunExecutionResponseBody);
 
                 await this.cancelCheckpointsAfterReply(params.runFriendlyId);
               }
@@ -1155,7 +1182,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   params.runFriendlyId,
                   params.snapshotFriendlyId,
                   this.runnerIdFromRequest(req),
-                  auth.environmentId
+                  auth.environmentId,
+                  auth.workloadToken
                 );
 
                 if (!sinceSnapshotResponse.success) {
@@ -1302,6 +1330,10 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
             : result.outcome === "legacy_bare"
               ? socket.data.deploymentId
               : undefined;
+      } else {
+        const raw = socket.data.deploymentId;
+        socket.data.deploymentFriendlyId =
+          raw && !looksLikeWorkloadDeploymentToken(raw) ? raw : undefined;
       }
 
       this.logger.debug("[WS] handshake complete", {
@@ -1312,14 +1344,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
       next();
     });
     websocketServer.on("connection", (socket) => {
-      const socketLogger = this.logger.child({
-        socketId: socket.id,
-        socketData: socket.data,
-      });
+      const socketLogger = this.logger.child({ socketId: socket.id });
 
       const getSocketMetadata = () => {
         return {
-          deploymentId: socket.data.deploymentFriendlyId ?? socket.data.deploymentId,
+          deploymentId: socket.data.deploymentFriendlyId,
           runId: socket.data.runFriendlyId,
           snapshotId: socket.data.snapshotId,
           runnerId: socket.data.runnerId,
@@ -1338,7 +1367,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
           populate: (state) => {
             state.extras.event = event;
             setMeta(state, "run_id", friendlyId);
-            const deploymentId = socket.data.deploymentFriendlyId ?? socket.data.deploymentId;
+            const deploymentId = socket.data.deploymentFriendlyId;
             if (deploymentId) {
               setMeta(state, "deployment_id", deploymentId);
             }

@@ -456,7 +456,7 @@ describe("hosted webhook endpoint write tools", () => {
       expect(afterResumeActive.updatedAt).toEqual(created.updatedAt);
       expect([pauseAutoApproved.isError, textOf(pauseAutoApproved)]).toEqual([
         true,
-        JSON.stringify({ error: 'Endpoint "payments" is already paused; nothing changed.' }),
+        'Endpoint "payments" is already paused; nothing changed.',
       ]);
       expect(afterAutoApproved.manuallyDeactivatedAt).toEqual(paused.manuallyDeactivatedAt);
       expect(afterPauseAgain.manuallyDeactivatedAt).toEqual(paused.manuallyDeactivatedAt);
@@ -559,9 +559,7 @@ describe("hosted webhook endpoint write tools", () => {
         ingest: { outcome: "secret_missing", status: 400 },
         recorded: 0,
         handshake: "handshake",
-        repeat: JSON.stringify({
-          error: 'Endpoint "payments" has no signing secret; nothing changed.',
-        }),
+        repeat: 'Endpoint "payments" has no signing secret; nothing changed.',
       });
       expect(paused).toBe(`Paused ${endpoint.friendlyId}.`);
       expect(afterPause).toEqual({
@@ -570,9 +568,7 @@ describe("hosted webhook endpoint write tools", () => {
         handshake: "endpoint_inactive",
         testSend: "endpoint_inactive",
         newWaiter: "endpoint_not_found",
-        repeat: JSON.stringify({
-          error: 'Endpoint "payments" is already paused; nothing changed.',
-        }),
+        repeat: 'Endpoint "payments" is already paused; nothing changed.',
       });
     }
   );
@@ -666,19 +662,17 @@ describe("hosted webhook endpoint write tools", () => {
 
       expect(refused(resume)).toEqual([
         true,
-        JSON.stringify({ error: 'Endpoint "payments" is not paused; nothing changed.' }),
+        'Endpoint "payments" is not paused; nothing changed.',
       ]);
       expect(afterResume.updatedAt).toEqual(beforeResume.updatedAt);
       expect(refused(handshake)).toEqual([
         true,
-        JSON.stringify({
-          error: "This endpoint's source does not verify its URL with a GET request.",
-        }),
+        "This endpoint's source does not verify its URL with a GET request.",
       ]);
       expect(await verifyToken(prisma, endpoint.id)).toBeUndefined();
       expect([refused(pause), refused(cancel)]).toEqual([
-        [true, JSON.stringify({ error: WEBHOOKS_NOT_ENABLED })],
-        [true, JSON.stringify({ error: WEBHOOKS_NOT_ENABLED })],
+        [true, WEBHOOKS_NOT_ENABLED],
+        [true, WEBHOOKS_NOT_ENABLED],
       ]);
       expect((await row()).manuallyDeactivatedAt).toBeNull();
       expect(await waitpointRow(prisma, waiterId)).toMatchObject({ status: "PENDING" });
@@ -782,8 +776,10 @@ describe("hosted webhook endpoint write tools", () => {
       const tools = WRITE_TOOLS;
 
       const outcomes: Record<string, string> = {};
+      const ids: Record<string, string> = {};
       for (const [where, scope] of Object.entries(foreign)) {
         const endpoint = await createEndpoint(prisma, scope);
+        ids[where] = endpoint.friendlyId;
         for (const name of tools) {
           outcomes[`${name} ${where}`] = textOf(
             await call(name, { endpointId: endpoint.friendlyId })
@@ -797,11 +793,12 @@ describe("hosted webhook endpoint write tools", () => {
         );
       }
 
-      const notFound = JSON.stringify({ error: "Webhook endpoint not found" });
+      const notFound = (where: string) =>
+        `Webhook endpoint ${ids[where]} was not found in this environment. Use list_webhook_endpoints to find it.`;
       expect(outcomes).toEqual(
         Object.fromEntries(
           Object.keys(foreign).flatMap((where) => [
-            ...tools.map((name) => [`${name} ${where}`, notFound]),
+            ...tools.map((name) => [`${name} ${where}`, notFound(where)]),
             [`${where} unchanged`, "true"],
           ])
         )
@@ -828,9 +825,7 @@ describe("hosted webhook endpoint write tools", () => {
       const after = await prisma.webhookEndpoint.findFirstOrThrow({ where: { id: endpoint.id } });
 
       expect(outcomes).toEqual(
-        Object.fromEntries(
-          tools.map((name) => [name, JSON.stringify({ error: WEBHOOKS_NOT_AVAILABLE })])
-        )
+        Object.fromEntries(tools.map((name) => [name, WEBHOOKS_NOT_AVAILABLE]))
       );
       expect(after).toMatchObject({ status: "ACTIVE", manuallyDeactivatedAt: null });
       expect(after.signingSecretKey).not.toBeNull();
@@ -1045,8 +1040,10 @@ describe("cancel_webhook_waiter", () => {
       const ownEndpoint = await createEndpoint(prisma, own);
       const outcomes: Record<string, string> = {};
       const waiters: string[] = [];
+      const endpointIds: string[] = [];
       for (const [where, scope] of Object.entries(foreign)) {
         const endpoint = await createEndpoint(prisma, scope);
+        endpointIds.push(endpoint.friendlyId);
         const waiterId = await waiterOn(engine, endpoint, { "event.id": where });
         waiters.push(waiterId);
         outcomes[`${where} by wh_ id`] = textOf(
@@ -1064,7 +1061,10 @@ describe("cancel_webhook_waiter", () => {
       expect(outcomes).toEqual(
         Object.fromEntries(
           Object.keys(foreign).flatMap((where, i) => [
-            [`${where} by wh_ id`, JSON.stringify({ error: "Webhook endpoint not found" })],
+            [
+              `${where} by wh_ id`,
+              `Webhook endpoint ${endpointIds[i]} was not found in this environment. Use list_webhook_endpoints to find it.`,
+            ],
             [
               `${where} on own endpoint`,
               `Waiter ${waiters[i]} is no longer waiting on this endpoint: a delivery matched it, it timed out or it was cancelled earlier. Nothing was cancelled.`,
@@ -1161,7 +1161,7 @@ describe("cancel_webhook_waiter", () => {
 
       expect([textOf(beforeApproval), textOf(approved)]).toEqual([
         WEBHOOKS_NOT_AVAILABLE,
-        JSON.stringify({ error: WEBHOOKS_NOT_AVAILABLE }),
+        WEBHOOKS_NOT_AVAILABLE,
       ]);
       expect(pending()).toEqual([]);
       expect(await waitpointRow(prisma, waiterId)).toMatchObject({ status: "PENDING" });
@@ -1212,9 +1212,7 @@ describe("cancel_webhook_waiter", () => {
         content: [
           {
             type: "text",
-            text: JSON.stringify({
-              error: `Cancelling waiter ${waiterId} did not finish: the waiter may have been removed while its runs are still waiting. Call this tool again within an hour to complete it; after that its runs stay waiting until the waiter times out.`,
-            }),
+            text: `Cancelling waiter ${waiterId} did not finish: the waiter may have been removed while its runs are still waiting. Call this tool again within an hour to complete it; after that its runs stay waiting until the waiter times out.`,
           },
         ],
         isError: true,

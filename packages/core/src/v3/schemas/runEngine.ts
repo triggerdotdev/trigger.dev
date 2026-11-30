@@ -61,6 +61,24 @@ export const RunAnnotations = z.object({
   executionPolicy: RunExecutionPolicy.optional(),
   /** The Session that triggered this run. Fills `$session` in policy scopes. */
   sessionId: z.string().optional(),
+  /** Set on a buffered task's window run: what the window held and why it closed. */
+  buffer: z
+    .object({
+      bufferKey: z.string().optional(),
+      itemCount: z.number().int(),
+      closeReason: z.enum(["count", "time", "size", "direct"]),
+      /** The region the window was triggered in, when its items named one. */
+      region: z.string().optional(),
+      /** Epoch ms of the window's first item. */
+      firstItemAt: z.number(),
+      /** Epoch ms the window closed. */
+      closedAt: z.number(),
+      /** The window's limits when its first item arrived. */
+      maxItems: z.number().int().optional(),
+      maxDelayMs: z.number().int().optional(),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 export type RunAnnotations = z.infer<typeof RunAnnotations>;
@@ -281,6 +299,16 @@ export const RunExecutionData = z.object({
 });
 export type RunExecutionData = z.infer<typeof RunExecutionData>;
 
+/** The response to the Worker when it continues a run restored from a checkpoint */
+export const ContinueRunExecutionResult = ExecutionResult.extend({
+  /**
+   * The snapshot `continue` created, as `snapshots/since` returns it, so the runner can act on it
+   * without fetching. Older platforms don't send it.
+   */
+  executionData: RunExecutionData.optional(),
+});
+export type ContinueRunExecutionResult = z.infer<typeof ContinueRunExecutionResult>;
+
 export const CreateCheckpointResult = discriminatedUnion("ok", [
   z
     .object({
@@ -328,6 +356,8 @@ export const DequeuedMessage = z.object({
   image: z.string().optional(),
   /** Names a prebuilt template of `image`. */
   templateKey: z.string().optional(),
+  /** The named machine whose image `image` is, when the task runs on one. */
+  machineName: z.string().optional(),
   checkpoint: DequeueMessageCheckpoint.optional(),
   completedWaitpoints: z.array(CompletedWaitpoint),
   backgroundWorker: z.object({

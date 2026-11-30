@@ -62,6 +62,8 @@ import { orgsWriteTools } from "~/mcp/tools/orgsWrite.server";
 import { createRunsWriteTools } from "~/mcp/tools/runsWrite.server";
 import { createTasksWriteTools } from "~/mcp/tools/tasksWrite.server";
 import { sanitizeTriggerSource } from "~/utils/triggerSource";
+import { OutOfEntitlementError } from "~/v3/outOfEntitlementError.server";
+import { QueueSizeLimitExceededError, ServiceValidationError } from "~/v3/services/common.server";
 import { TriggerTaskInput } from "~/mcp/tools/schemas/write";
 import { TriggerTaskInput as CliTriggerTaskInput } from "../../../packages/cli-v3/src/mcp/schemas";
 
@@ -187,6 +189,24 @@ describe("mcp write tools", () => {
         "mcp-remote"
       );
       expect(text).toContain(`Run ${run.friendlyId} replayed as run_replayed.`);
+    }
+  );
+
+  postgresTest(
+    "replay_run names what is known when the service creates no replay",
+    async ({ prisma }) => {
+      const { run, identity, request, scope } = await seed(prisma);
+
+      const result = await tool(
+        createRunsWriteTools({ replayRun: async () => null }),
+        "replay_run"
+      )({ ...scope, runId: run.friendlyId }, identity, request);
+
+      const text = textOf(result);
+      expect(result.isError).toBe(true);
+      expect(text).toContain(`Run ${run.friendlyId} was found, but no replay was created`);
+      expect(text).toContain("plan or billing state");
+      expect(text).not.toContain("list_runs");
     }
   );
 
@@ -349,7 +369,7 @@ describe("mcp write tools", () => {
         expect.objectContaining({ payload: { email: "a@b.c" } }),
         "mcp-remote"
       );
-      expect(text).toContain("Task my-task triggered and run with ID created: run_new.");
+      expect(text).toContain("Triggered my-task: run run_new created.");
     }
   );
 
@@ -383,7 +403,7 @@ describe("mcp write tools", () => {
     expect(denied.isError).toBe(true);
     expect(triggerTask).not.toHaveBeenCalled();
 
-    expect(textOf(await call(["trigger:tasks"]))).toContain("ID created: run_new");
+    expect(textOf(await call(["trigger:tasks"]))).toContain("run run_new created.");
     expect(triggerTask).toHaveBeenCalledTimes(1);
   });
 
@@ -417,7 +437,7 @@ describe("mcp write tools", () => {
         identity,
         request
       );
-      expect(textOf(allowed)).toContain("ID created: run_new");
+      expect(textOf(allowed)).toContain("run run_new created.");
 
       const denied = await trigger(
         { ...scope, taskId: "other-task", payload: {} },
@@ -465,7 +485,7 @@ describe("mcp write tools", () => {
       expect(bodies).toEqual([]);
 
       await approveAll();
-      expect(textOf(await trigger(args, identity, request))).toContain("ID created: run_new");
+      expect(textOf(await trigger(args, identity, request))).toContain("run run_new created.");
       expect(bodies).toEqual([options]);
     }
   );
@@ -587,6 +607,60 @@ describe("mcp write tools", () => {
     expect(textOf(result)).toContain("Invalid arguments");
     expect(triggerTask).not.toHaveBeenCalled();
   });
+
+  postgresTest(
+    "trigger_task gives each refusal the next step that fits its cause",
+    async ({ prisma }) => {
+      const { identity, request, scope } = await seed(prisma);
+      const failures: Array<[Error, RegExp, RegExp, Record<string, unknown>]> = [
+        [
+          new OutOfEntitlementError(),
+          /plan or billing state\. Nothing was triggered.*dashboard/,
+          /argument|trigger_task/,
+          {},
+        ],
+        [
+          new QueueSizeLimitExceededError("queue full", 10),
+          /queue.*is full.*Nothing was triggered.*drained/,
+          /argument/,
+          {},
+        ],
+        [
+          new ServiceValidationError("bad delay"),
+          /refused.*Nothing was triggered.*names an argument/,
+          /plan or billing/,
+          {},
+        ],
+        [
+          new ServiceValidationError("busy", 503),
+          /right now.*This call did not trigger a run\. Call trigger_task again later/,
+          /Nothing was triggered|idempotency/,
+          {},
+        ],
+        [
+          new ServiceValidationError("busy", 503),
+          /This call did not trigger a run\. A run with this idempotency key may already exist; while the key is still active.*same idempotency key returns that run/,
+          /Nothing was triggered/,
+          { idempotencyKey: "k1" },
+        ],
+      ];
+
+      for (const [error, expected, unexpected, options] of failures) {
+        const text = textOf(
+          await tool(
+            createTasksWriteTools({
+              triggerTask: async () => {
+                throw error;
+              },
+            }),
+            "trigger_task"
+          )({ ...scope, taskId: "my-task", payload: {}, options }, identity, request)
+        );
+        expect(text, error.name).toMatch(expected);
+        expect(text, error.name).not.toMatch(unexpected);
+      }
+    }
+  );
 });
 
 describe("trigger_task options match the trigger API", () => {

@@ -1,4 +1,5 @@
 import type { TaskTriggerSource } from "@trigger.dev/database";
+import { redirect } from "@remix-run/server-runtime";
 import { z } from "zod";
 import { DirectionSchema } from "~/components/ListPagination";
 import { storedQueueName } from "~/components/queues/queue-name";
@@ -19,12 +20,14 @@ import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import { RunsListQueryError } from "~/services/runsRepository/runsRepository.server";
 import { requireUser } from "~/services/session.server";
 import { throwNotFound } from "~/utils/httpErrors";
-import { EnvironmentParamSchema } from "~/utils/pathBuilder";
+import { EnvironmentParamSchema, v3RunsPath, v3TaskPagePath } from "~/utils/pathBuilder";
 import { parseFiniteInt } from "~/utils/searchParams";
 import { canAccessQueueMetricsUi } from "~/v3/canAccessQueueMetricsUi.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
 import { findCurrentVersion } from "~/v3/models/workerDeployment.server";
 import { engine } from "~/v3/runEngine.server";
+import { showsUpgradeSessions } from "~/presenters/v3/SkewProtectionThresholdPresenter.server";
+import { canWriteDeployments } from "~/services/canWriteDeployments.server";
 
 const TaskPageParamsSchema = EnvironmentParamSchema.extend({
   taskParam: z.string(),
@@ -75,25 +78,57 @@ export async function loadTaskDetailPage({
     taskSlug: taskParam,
     expectedTriggerSource: triggerSource,
   });
-  if (!task) throwNotFound("Task not found");
-
-  const [auth, alertsEnabled, queueMetricsUi, currentVersion, queueResult] = await Promise.all([
-    rbac.authenticateSession(request, {
-      userId,
-      organizationId: project.organizationId,
+  if (!task) {
+    // The task changed type in a newer version (e.g. standard to buffered): open its new page.
+    const anyType = await presenter.findTask({
       projectId: project.id,
-    }),
-    canUseAlertsList({
-      orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
-      user,
-    }),
-    canAccessQueueMetricsUi({ request, userId, organizationSlug }),
-    // One lookup per page load for the header, the rail and every version label in the tables.
-    findCurrentVersion(environment, $replica),
-    task.queue
-      ? new QueueRetrievePresenter().call({ environment, queueInput: task.queue.friendlyId })
-      : undefined,
-  ]);
+      environmentId: environment.id,
+      environmentType: environment.type,
+      taskSlug: taskParam,
+    });
+    if (anyType) {
+      const search = new URL(request.url).search;
+      throw redirect(
+        `${v3TaskPagePath({ slug: organizationSlug }, project, environment, anyType)}${search}`
+      );
+    }
+    // Not in the current version (removed, or never deployed here): its run history.
+    throw redirect(
+      v3RunsPath({ slug: organizationSlug }, project, environment, {
+        tasks: [taskParam],
+        rootOnly: false,
+      })
+    );
+  }
+
+  const [auth, alertsEnabled, queueMetricsUi, currentVersion, queueResult, upgradeSessions] =
+    await Promise.all([
+      rbac.authenticateSession(request, {
+        userId,
+        organizationId: project.organizationId,
+        projectId: project.id,
+      }),
+      canUseAlertsList({
+        orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+        user,
+      }),
+      canAccessQueueMetricsUi({ request, userId, organizationSlug }),
+      // One lookup per page load for the header, the rail and every version label in the tables.
+      findCurrentVersion(environment, $replica),
+      task.queue
+        ? new QueueRetrievePresenter().call({ environment, queueInput: task.queue.friendlyId })
+        : undefined,
+      // The header's Upgrade sessions button. An agent always has it (outside development); another
+      // task once it has had a session in the environment.
+      showsUpgradeSessions($replica, {
+        environment,
+        taskIdentifier: task.slug,
+        onlyIfTaskHasSessions: triggerSource !== "AGENT",
+      }),
+    ]);
+
+  // The same display check as the Deployments page; the resource route is the real gate.
+  const canWriteDeploymentsHere = upgradeSessions && canWriteDeployments(auth);
 
   const canWriteTasks = auth.ok && auth.ability.can("write", { type: "tasks" });
   const canManageBilling = auth.ok && auth.ability.can("manage", { type: "billing" });
@@ -116,18 +151,25 @@ export async function loadTaskDetailPage({
     url.searchParams.get("direction") ?? undefined
   );
   const versions = url.searchParams.getAll("versions").filter((v) => v.length > 0);
+  // Only a buffered task's runs have a buffer key to filter on.
+  const bufferKey =
+    triggerSource === "BUFFERED" ? url.searchParams.get("bufferKey") || undefined : undefined;
   const time = timeFilterFromTo({ period, from, to, defaultPeriod: "7d" });
 
-  const activity = presenter
-    .getActivity({
-      organizationId: project.organizationId,
-      projectId: project.id,
-      environmentId: environment.id,
-      taskSlug: task.slug,
-      from: time.from,
-      to: time.to,
-    })
-    .catch(() => ({ data: [], statuses: [] }) satisfies TaskActivity);
+  // A buffered task's page draws its own chart, so it skips this query.
+  const activity =
+    triggerSource === "BUFFERED"
+      ? Promise.resolve({ data: [], statuses: [] } satisfies TaskActivity)
+      : presenter
+          .getActivity({
+            organizationId: project.organizationId,
+            projectId: project.id,
+            environmentId: environment.id,
+            taskSlug: task.slug,
+            from: time.from,
+            to: time.to,
+          })
+          .catch(() => ({ data: [], statuses: [] }) satisfies TaskActivity);
 
   const runListPresenter = new NextRunListPresenter($replica, runsListClickhouse);
   const columns = getRunColumnsForSelect(request);
@@ -138,6 +180,7 @@ export async function loadTaskDetailPage({
       projectId: project.id,
       tasks: [task.slug],
       versions: versions.length > 0 ? versions : undefined,
+      bufferKey,
       period,
       from,
       to,
@@ -176,6 +219,7 @@ export async function loadTaskDetailPage({
     project,
     environment,
     time,
+    bufferKey,
     /** What the page renders; the route spreads it into `typeddefer` so the promises stream. */
     page: {
       task,
@@ -183,6 +227,9 @@ export async function loadTaskDetailPage({
       alertsEnabled,
       canWriteTasks,
       canManageBilling,
+      upgradeSessions,
+      canWriteDeployments: canWriteDeploymentsHere,
+      environmentId: environment.id,
       queue,
       queueFullName,
       queuedRunsPeriod: QUEUED_RUNS_PERIOD,

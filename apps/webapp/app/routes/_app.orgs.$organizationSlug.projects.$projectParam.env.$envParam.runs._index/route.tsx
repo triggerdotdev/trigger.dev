@@ -1,3 +1,4 @@
+import { DocsHeaderButton, useDocsLink } from "~/components/DocsPanel";
 import { CurrentVersionProvider } from "~/components/versions/VersionLabel";
 import { findCurrentVersion } from "~/v3/models/workerDeployment.server";
 import { BeakerIcon, BookOpenIcon } from "@heroicons/react/24/solid";
@@ -68,7 +69,6 @@ import { checkPermissions } from "~/services/routeBuilders/permissions.server";
 import { cn } from "~/utils/cn";
 import type { Handle } from "~/utils/handle";
 import {
-  docsPath,
   EnvironmentParamSchema,
   v3ProjectPath,
   v3TestPath,
@@ -186,13 +186,7 @@ export default function Page() {
         <PageAccessories>
           <AdminDebugTooltip />
           <WhenAgentUnavailable>
-            <LinkButton
-              variant={"docs/small"}
-              LeadingIcon={BookOpenIcon}
-              to={docsPath("/runs-and-attempts")}
-            >
-              Runs docs
-            </LinkButton>
+            <DocsHeaderButton path="/runs-and-attempts">Runs docs</DocsHeaderButton>
           </WhenAgentUnavailable>
         </PageAccessories>
       </NavBar>
@@ -482,6 +476,7 @@ function CreateFirstTaskInstructions() {
 }
 
 function RunTaskInstructions({ task }: { task?: { slug: string } }) {
+  const docsLink = useDocsLink();
   const organization = useOrganization();
   const project = useProject();
   const environment = useEnvironment();
@@ -519,7 +514,7 @@ function RunTaskInstructions({ task }: { task?: { slug: string } }) {
           Performing a real run depends on the type of trigger your task is using.
         </Paragraph>
         <LinkButton
-          to={docsPath("/triggering")}
+          {...docsLink("/triggering")}
           variant="docs/medium"
           LeadingIcon={BookOpenIcon}
           className="inline-flex"
@@ -532,6 +527,7 @@ function RunTaskInstructions({ task }: { task?: { slug: string } }) {
 }
 
 function RunsHelpTooltip() {
+  const project = useProject();
   return (
     <SimpleTooltip
       button={
@@ -554,6 +550,15 @@ function RunsHelpTooltip() {
               automatically retry on failure.
             </Paragraph>
           </div>
+          {project.secretProxyEnabled && (
+            <div>
+              <Paragraph variant="small/bright">Agent Vault</Paragraph>
+              <Paragraph variant="small" className="mt-1">
+                For sealed variables, task code gets a placeholder instead of the secret. Only
+                runtime requests to allowed domains receive the real value.
+              </Paragraph>
+            </div>
+          )}
           <div className="flex flex-col gap-2.5 border-t border-grid-dimmed pt-3">
             <div>
               <Paragraph variant="small/bright">

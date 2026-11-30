@@ -434,10 +434,8 @@ const CASES: Case[] = [
   },
 ];
 
-const STALE = JSON.stringify({
-  error:
-    "What this change would do has changed since it was approved. Call the tool again to get a new confirmation.",
-});
+const STALE =
+  "What this change would do has changed since it was approved. Call the tool again to get a new confirmation.";
 
 const alertRows = (prisma: PrismaClient, projectId: string) => () =>
   prisma.alert.findMany({
@@ -1611,7 +1609,7 @@ describe("remote alert management tools", () => {
     });
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/^\{"error":"Invalid arguments: /);
+    expect(textOf(result)).toMatch(/^Invalid arguments/);
     expect(pending()).toEqual([]);
   });
 });
