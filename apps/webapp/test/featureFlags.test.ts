@@ -12,9 +12,11 @@ import { createReloadingRegistry } from "~/utils/reloadingRegistry.server";
 import {
   FEATURE_FLAG,
   FeatureFlagCatalog,
+  getAllFlagControlTypes,
+  hasUnreadableTurnEvalsOverride,
+  mergeReplacedOrgFlags,
   GLOBAL_LOCKED_FLAGS,
   GRACED_FLAG_GROUPS,
-  hasUnreadableTurnEvalsOverride,
   ORG_LOCKED_FLAG_EFFECT,
   ORG_LOCKED_FLAGS,
   parseStoredOrgFlags,
@@ -189,6 +191,47 @@ describe("deployNowEnabled flag", () => {
   });
 });
 
+describe("clickhouseFeedEnabled flag", () => {
+  // Catches: the key missing from the catalogue, or a coercing schema that reads "false" as on.
+  it("is in the catalogue as a strict boolean, editable as a boolean", () => {
+    expect(FEATURE_FLAG.clickhouseFeedEnabled).toBe("clickhouseFeedEnabled");
+    const schema = FeatureFlagCatalog[FEATURE_FLAG.clickhouseFeedEnabled];
+    expect(schema.safeParse(true)).toEqual({ success: true, data: true });
+    expect(schema.safeParse(false)).toEqual({ success: true, data: false });
+    for (const value of ["true", "false", 1, 0, null]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+
+    const partial = validatePartialFeatureFlags({ clickhouseFeedEnabled: true });
+    expect(partial.success).toBe(true);
+    expect(partial.data).toEqual({ clickhouseFeedEnabled: true });
+
+    expect(getAllFlagControlTypes().clickhouseFeedEnabled).toEqual({ type: "boolean" });
+  });
+
+  // Catches: an org override stored as an unknown key, or a string "true" accepted as on.
+  it("keeps an org override only as a real boolean", () => {
+    expect(parseStoredOrgFlags({ clickhouseFeedEnabled: false })).toEqual({
+      valid: { clickhouseFeedEnabled: false },
+      invalid: {},
+      unknownKeys: {},
+    });
+    expect(parseStoredOrgFlags({ clickhouseFeedEnabled: "true" })).toEqual({
+      valid: {},
+      invalid: { clickhouseFeedEnabled: "true" },
+      unknownKeys: {},
+    });
+
+    expect(mergeReplacedOrgFlags({ clickhouseFeedEnabled: true }, {})).toEqual({
+      success: true,
+      flags: { clickhouseFeedEnabled: true },
+    });
+    expect(mergeReplacedOrgFlags({ clickhouseFeedEnabled: "true" }, {})).toEqual({
+      success: false,
+      rejectedKeys: ["clickhouseFeedEnabled"],
+    });
+  });
+});
 describe("runResidencyEnabled flag", () => {
   // Catches: a coercing schema, which reads the string "false" as on and enrols the wrong orgs.
   it("is registered as a strict boolean flag", () => {

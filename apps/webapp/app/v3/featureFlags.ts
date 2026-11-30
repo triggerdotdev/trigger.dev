@@ -8,6 +8,7 @@ export function hasAgentVault(flags: unknown) {
 
 export const FEATURE_FLAG = {
   waitpointStoreEnabled: "waitpointStoreEnabled",
+  clickhouseFeedEnabled: "clickhouseFeedEnabled",
   checkpointStoreEnabled: "checkpointStoreEnabled",
   waitpointStoreStandaloneTokens: "waitpointStoreStandaloneTokens",
   snapshotStoreMode: "snapshotStoreMode",
@@ -117,6 +118,10 @@ const WorkerQueueEnvironmentOverrideKey = z
 
 export const FeatureFlagCatalog = {
   [FEATURE_FLAG.waitpointStoreEnabled]: z.boolean(),
+  // Whether this org's runs born in MemoryDB are fed to ClickHouse; residency in MemoryDB requires it.
+  // Org override wins over the global value; off by default. Strict z.boolean(): coercion reads the
+  // string "false" as true, which would turn the feed on for an org meant to be off.
+  [FEATURE_FLAG.clickhouseFeedEnabled]: z.boolean(),
   // Organization override, then global default, then off. Strict: coercion reads "false" as true.
   [FEATURE_FLAG.checkpointStoreEnabled]: z.boolean(),
   // Standalone wait tokens go to the waitpoint store only when waitpointStoreEnabled is on too.

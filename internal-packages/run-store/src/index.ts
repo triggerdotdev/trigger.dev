@@ -5,6 +5,7 @@ export * from "./readReplicaClient.js";
 export * from "./replicaRecoveryConflictRetry.js";
 export * from "./redisSnapshotStore.js";
 export * from "./snapshotKeys.js";
+export * from "./clickhouseFeed.js";
 export * from "./pendingIndex.js";
 export * from "./pendingRecoveryWorker.js";
 export * from "./routingStoreMetrics.js";
