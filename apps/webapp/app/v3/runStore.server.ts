@@ -28,6 +28,7 @@ import {
 } from "./transactionResilience.server";
 import { globalFlagsRegistry } from "./globalFlagsRegistry.server";
 import { createSnapshotRolloutResolver } from "./utils/snapshotStoreRollout.server";
+import { memoryDbRunStore } from "./memoryDbRunStore.server";
 import { createSnapshotConnection } from "./utils/snapshotStoreConnection.server";
 import { createSnapshotStoreRuntime } from "./utils/snapshotStoreRuntime.server";
 import { createSnapshotStoreMetrics } from "./utils/snapshotStoreMetrics.server";
@@ -61,7 +62,7 @@ type BuildRunStoreDeps = {
   singleResilience?: TransactionResilienceConfig;
   newResilience?: TransactionResilienceConfig;
   legacyResilience?: TransactionResilienceConfig;
-  /** The store registered under the MemoryDB key; no production caller yet. */
+  /** The store registered under the MemoryDB key; filled from memoryDbRunStore(). */
   memoryDbStore?: RunStore;
   /** Decides when an id-less operation also asks memoryDbStore; required with it. */
   memoryDbGate?: MemoryDbGate;
@@ -305,6 +306,7 @@ export function splitRunStoreDeps(
     singleResilience: resilienceForClient(prisma),
     newResilience: resilienceForClient(handles.newWriter),
     legacyResilience: resilienceForClient(handles.legacyWriter),
+    memoryDbStore: memoryDbRunStore(),
     memoryDbGate,
   };
 }

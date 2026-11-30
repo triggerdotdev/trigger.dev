@@ -1,6 +1,7 @@
 import { ClickHouse } from "@internal/clickhouse";
 import { createRedisClient, createRedisClusterClient } from "@internal/redis";
 import { ClickhouseFeedStore, feedLeaseKey } from "@internal/run-store";
+import type { RunStore } from "@internal/run-store";
 import {
   createPostgresContainer,
   hasLocalRedisServer,
@@ -25,6 +26,7 @@ const overrides = vi.hoisted(() => ({
   clickhouseIsReady: undefined as (() => Promise<boolean>) | undefined,
   db: undefined as unknown,
   bootInputs: undefined as RunsReplicationBootInputs | undefined,
+  memoryDbRunStore: undefined as RunStore | undefined,
   clickhouseFor: undefined as
     | ((organizationId: string, clientType: string) => ClickHouse)
     | undefined,
@@ -63,6 +65,14 @@ vi.mock("~/services/runsReplicationBootInputs.server", async (importOriginal) =>
   return {
     ...actual,
     runsReplicationBootInputs: () => overrides.bootInputs ?? actual.runsReplicationBootInputs(),
+  };
+});
+
+vi.mock("~/v3/memoryDbRunStore.server", async (importOriginal) => {
+  const actual = (await importOriginal()) as { memoryDbRunStore: () => RunStore | undefined };
+  return {
+    ...actual,
+    memoryDbRunStore: () => overrides.memoryDbRunStore ?? actual.memoryDbRunStore(),
   };
 });
 
@@ -1166,9 +1176,11 @@ describe("runs replication boot", () => {
     overrides.splitEnabled = undefined;
     overrides.clickhouseIsReady = undefined;
     overrides.bootInputs = undefined;
+    overrides.memoryDbRunStore = undefined;
     overrides.clickhouseFor = undefined;
     process.env.DATABASE_URL = savedDatabaseUrl;
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   function bootSettings(
@@ -1398,6 +1410,65 @@ describe("runs replication boot", () => {
             }
           }
         } finally {
+          await probe.quit();
+        }
+      }
+    );
+  }
+
+  for (const [splitEnabled, routing] of [
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ]) {
+    // Catches: a boot that does not read the registered MemoryDB run store, so a process that can
+    // store runs in MemoryDB starts without its MemoryDB source, in either split mode or with the
+    // run store singleton on either arm.
+    postgresAndRedisTest(
+      `a process whose MemoryDB run store is registered and whose MemoryDB source is off exits, with split mode ${splitEnabled ? "on" : "off"}, run store routing ${routing ? "on" : "off"}`,
+      async ({ postgresContainer, redisOptions }) => {
+        const slotName = `memorydb_registered_${splitEnabled ? "on" : "off"}_${routing ? "routed" : "single"}`;
+        // Split mode's check passes on this name; nothing connects to it before the exit.
+        const runOps = new URL(postgresContainer.getConnectionUri());
+        runOps.pathname = "/run_ops_database_that_does_not_exist";
+        // The run store singleton routes only with both run-ops URLs set: set them, or clear them,
+        // in the settings and in the process environment.
+        const runOpsUrl = routing ? runOps.toString() : undefined;
+        vi.stubEnv("RUN_OPS_DATABASE_URL", runOpsUrl);
+        vi.stubEnv("RUN_OPS_LEGACY_DATABASE_URL", runOpsUrl);
+        overrides.env = {
+          ...bootSettings(postgresContainer.getConnectionUri(), redisOptions, slotName),
+          ...(splitEnabled && { RUN_REPLICATION_RUN_OPS_DATABASE_URL: runOps.toString() }),
+          RUN_OPS_DATABASE_URL: runOpsUrl,
+          RUN_OPS_LEGACY_DATABASE_URL: runOpsUrl,
+          RUN_REPLICATION_MEMORYDB_ENABLED: undefined,
+        };
+        overrides.splitEnabled = splitEnabled;
+        overrides.memoryDbRunStore = {} as unknown as RunStore;
+        overrides.clickhouseIsReady = async () => true;
+
+        const exitCodes: unknown[] = [];
+        const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+          exitCodes.push(code);
+        }) as never);
+        const errorSpy = vi.spyOn(console, "error");
+        const probe = new Redis(redisOptions);
+
+        const mod = await bootReplicationInstance();
+        try {
+          await vi.waitFor(() => expect(exitCodes).toEqual([1]), { timeout: 15_000, interval: 50 });
+          const fatal = errorSpy.mock.calls.findIndex((call) => String(call[0]).includes("FATAL"));
+          expect(fatal).toBeGreaterThanOrEqual(0);
+          expect(errorSpy.mock.invocationCallOrder[fatal]!).toBeLessThan(
+            exitSpy.mock.invocationCallOrder[0]!
+          );
+          const [, details] = errorSpy.mock.calls[fatal]!;
+          expect((details as { error: Error }).error.name).toBe("MemoryDbSourceMissingError");
+          await keyAbsentFor(probe, `${LEADER_LOCK_PREFIX}${slotName}`, 2_000);
+          expect(exitCodes).toEqual([1]);
+        } finally {
+          await mod.runsReplicationInstance?.shutdown();
           await probe.quit();
         }
       }

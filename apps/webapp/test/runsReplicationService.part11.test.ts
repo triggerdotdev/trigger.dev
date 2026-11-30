@@ -2084,23 +2084,56 @@ describe("RunsReplicationService (part 11) - MemoryDB source", () => {
         ),
         logLevel: "error",
       });
-      const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+      // The stalled source's own timers, read from its client's private fields, so no other timer
+      // in the process can change the result.
+      const stalledRuntime = () =>
+        (
+          service as unknown as {
+            _sources: Map<
+              string,
+              {
+                client: Record<string, NodeJS.Timeout | null>;
+                acknowledgeInterval: NodeJS.Timeout | null;
+              }
+            >;
+          }
+        )._sources.get("stalled");
+      const clientTimers = () => {
+        const runtime = stalledRuntime();
+        return {
+          heartbeat: runtime?.client.leaderLockHeartbeatTimer ?? null,
+          ack: runtime?.client.ackIntervalTimer ?? null,
+          resubscribe: runtime?.client.resubscribeTimer ?? null,
+        };
+      };
       const lockKeys = () => redis.keys("*tr_stalled_stalled");
 
       try {
-        const timersBefore = timers();
         await service.start();
         await vi.waitFor(() => expect(database.connections()).toBe(1), {
           timeout: 10_000,
           interval: 50,
         });
         expect(await lockKeys()).toHaveLength(1);
+        // The service turns auto-acknowledge off, so the client runs no ack timer; the service's own
+        // acknowledge interval is checked below.
+        expect(clientTimers()).toMatchObject({ heartbeat: expect.anything(), ack: null });
+        const heartbeat = stalledRuntime()?.client.leaderLockHeartbeatTimer ?? null;
+        const acknowledgeInterval = stalledRuntime()?.acknowledgeInterval ?? null;
+        expect(heartbeat).not.toBeNull();
+        expect(acknowledgeInterval).not.toBeNull();
 
-        await service.stop();
+        const cleared = vi.spyOn(globalThis, "clearInterval");
+        try {
+          await service.stop();
 
-        // Checked as soon as `stop()` resolves. The flush scheduler's interval is the one timer
-        // `stop()` leaves.
-        expect(timers()).toBeLessThanOrEqual(timersBefore + 1);
+          // Checked as soon as `stop()` resolves, before `mockRestore()` drops the recorded calls.
+          expect(clientTimers()).toEqual({ heartbeat: null, ack: null, resubscribe: null });
+          expect(cleared).toHaveBeenCalledWith(heartbeat);
+          expect(cleared).toHaveBeenCalledWith(acknowledgeInterval);
+        } finally {
+          cleared.mockRestore();
+        }
         expect(await lockKeys()).toEqual([]);
         await vi.waitFor(() => expect(database.closed()).toBe(1), { timeout: 5_000, interval: 50 });
 
