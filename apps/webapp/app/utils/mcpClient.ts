@@ -18,3 +18,5 @@ export function mcpClientName(client: {
     selfReported: client.displayName === null && client.selfReportedName !== null,
   };
 }
+
+export const CONNECTIONS_CURSOR_PARAM = "connections";

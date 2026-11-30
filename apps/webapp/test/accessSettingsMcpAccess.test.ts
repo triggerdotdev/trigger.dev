@@ -40,16 +40,20 @@ vi.mock("~/db.server", () => ({
 }));
 
 import { mcpWriteToolCatalogue } from "~/mcp/policy/catalogue.server";
-import { action, loader } from "~/routes/_app.orgs.$organizationSlug.settings.access/route";
+import { accessAction, accessLoader } from "~/mcp/policy/accessPage.server";
 import { commitImpersonationSession, setImpersonationId } from "~/services/impersonation.server";
 import { MFA_VERIFIED_AT_SESSION_KEY } from "~/services/mfa/mfaPolicy.server";
 import { commitSession, getSession } from "~/services/sessionStorage.server";
 
 type Handler = (args: {
   request: Request;
+  params: { organizationSlug: string };
   context: { organizationId?: string };
   user: { id: string };
 }) => Promise<Response>;
+
+const loader = accessLoader({ mcpServerEnabled: true });
+const action = accessAction({ mcpServerEnabled: true });
 
 const suffix = () => Math.random().toString(36).slice(2, 10);
 
@@ -121,6 +125,7 @@ const run = ({ owner, org }: Seeded, fields: Record<string, string>, cookie?: st
       body,
       headers: cookie ? { Cookie: cookie } : {},
     }),
+    params: { organizationSlug: org.slug },
     context: { organizationId: org.id },
     user: { id: owner.id },
   }).then(
@@ -132,6 +137,7 @@ const run = ({ owner, org }: Seeded, fields: Record<string, string>, cookie?: st
 async function load({ owner, org }: Seeded) {
   const response = await (loader as unknown as Handler)({
     request: new Request(`http://localhost:3030/orgs/${org.slug}/settings/access`),
+    params: { organizationSlug: org.slug },
     context: { organizationId: org.id },
     user: { id: owner.id },
   });

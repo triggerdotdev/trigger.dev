@@ -65,7 +65,7 @@ export function OrganizationSettingsSideMenu({
   isUsingPlugin: boolean;
   isSsoUsingPlugin: boolean;
 }) {
-  const { isManagedCloud } = useFeatures();
+  const { isManagedCloud, isMcpServerEnabled } = useFeatures();
   const featureFlags = useFeatureFlags();
   const currentPlan = useCurrentPlan();
   const showSelfServe = useShowSelfServe();
@@ -161,14 +161,16 @@ export function OrganizationSettingsSideMenu({
             to={organizationSecurityPath(organization)}
             data-action="security"
           />
-          <SideMenuItem
-            name="Access"
-            icon={KeyIcon}
-            activeIconColor="text-text-bright"
-            inactiveIconColor="text-text-dimmed"
-            to={organizationAccessPath(organization)}
-            data-action="access"
-          />
+          {isMcpServerEnabled && (
+            <SideMenuItem
+              name="Access"
+              icon={KeyIcon}
+              activeIconColor="text-text-bright"
+              inactiveIconColor="text-text-dimmed"
+              to={organizationAccessPath(organization)}
+              data-action="access"
+            />
+          )}
           {featureFlags.hasPrivateConnections && (
             <SideMenuItem
               name="Private Connections"
