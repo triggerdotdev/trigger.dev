@@ -31,6 +31,28 @@ export function quoteForPreview(text: string): string {
   );
 }
 
+const MASK_TAIL_MIN_CHARS = 16;
+const MASK_HEAD_MIN_CHARS = 32;
+const MASK_HEAD_CHARS = 6;
+const MASK_TAIL_CHARS = 4;
+const SHORT_SECRET_CAUTION =
+  "Most providers issue longer secrets; deny this if the secret your provider shows is longer.";
+
+// Shows at most a third of the secret: 4 of 16+ characters, 10 of 32+, none below 16.
+export function maskSecretForPreview(secret: string): string {
+  const chars = Array.from(secret);
+  const length = `${chars.length} characters long`;
+  const tail = quoteForPreview(chars.slice(-MASK_TAIL_CHARS).join(""));
+  if (chars.length < MASK_TAIL_MIN_CHARS) {
+    return `a secret ${length}, too short to show any of it. ${SHORT_SECRET_CAUTION}`;
+  }
+  if (chars.length < MASK_HEAD_MIN_CHARS) {
+    return `the secret ending ${tail}, ${length}. ${SHORT_SECRET_CAUTION}`;
+  }
+  const head = quoteForPreview(chars.slice(0, MASK_HEAD_CHARS).join(""));
+  return `the secret starting ${head} and ending ${tail}, ${length}.`;
+}
+
 function fenced(text: string, source: string, max = NAME_CHARS): string {
   return fenceUntrusted(capText(text, max), source);
 }

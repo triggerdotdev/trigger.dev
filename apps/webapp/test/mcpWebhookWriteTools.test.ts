@@ -5,7 +5,7 @@ import { containerTest } from "@internal/testcontainers";
 import { WebhookEngine, type WebhookWaitpointPorts } from "@internal/webhook-engine";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
 import type { PrismaClient } from "@trigger.dev/database";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomInt } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -90,6 +90,7 @@ import {
   WEBHOOKS_NOT_ENABLED,
 } from "~/mcp/tools/webhooksRead.server";
 import { createWebhookWaiterWriteTools } from "~/mcp/tools/webhooksWaiterWrite.server";
+import { webhooksWriteTools } from "~/mcp/tools/webhooksWrite.server";
 import type { McpToolDefinition } from "~/mcp/registry.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
 import { getSecretStore } from "~/services/secrets/secretStore.server";
@@ -97,6 +98,7 @@ import { webhookVerifyTokenKey } from "~/v3/webhookEngine.server";
 import { activeSigningSecrets, StoredSigningSecret } from "~/v3/webhookSigningSecret";
 import { webhookHttpResponseFor } from "~/v3/webhookIngressResponse.server";
 import {
+  ASYMMETRIC_GENERATE_REFUSAL,
   storeWebhookSigningSecret,
   webhookSigningSecretKey,
 } from "~/v3/webhookSigningSecret.server";
@@ -120,6 +122,17 @@ const NO_HANDSHAKE_ARTIFACT = {
 const VERIFIER_ARTIFACT = {
   ...NO_HANDSHAKE_ARTIFACT,
   getHandshake: { tokenParam: "hub.verify_token", challengeParam: "hub.challenge" },
+};
+
+const ASYMMETRIC_ARTIFACT = {
+  kind: "config",
+  config: {
+    scheme: "asymmetric",
+    algorithm: "ed25519",
+    encoding: "hex",
+    signatureHeader: "x-signature-ed25519",
+    signingString: { template: "{body}" },
+  },
 };
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
@@ -873,6 +886,258 @@ describe("hosted webhook endpoint write tools", () => {
       expect(result.isError).toBe(true);
       expect(textOf(result)).toContain("Invalid arguments");
       expect(pending()).toEqual([]);
+    }
+  );
+});
+
+describe("set_webhook_secret", () => {
+  const hex = (bytes: number) => randomBytes(bytes).toString("hex").toUpperCase();
+
+  containerTest(
+    "the preview masks a shared secret and shows only a public key whole",
+    async ({ prisma, redisOptions }) => {
+      const { invoke, own } = await seed(prisma, redisOptions);
+      const endpoint = await createEndpoint(prisma, own);
+      const rlo = String.fromCharCode(0x202e);
+      const previewFor = async (secret: string) => {
+        resetConfirmations({ autoApprove: false });
+        await expectPending(
+          invoke(webhooksWriteTools, "set_webhook_secret", { endpointId: "payments", secret })
+        );
+        return pending()[0]!.preview;
+      };
+      const distinct = (length: number) => {
+        const start = 0x4e00 + randomInt(10_000);
+        return Array.from({ length }, (_, i) => String.fromCharCode(start + i)).join("");
+      };
+
+      const problems: string[] = [];
+      for (const length of [15, 16, 21, 31, 32, 38]) {
+        const secret = distinct(length);
+        const preview = await previewFor(secret);
+        const shown = Array.from(secret).filter((c) => preview.includes(c)).length;
+        const expected = [
+          `${length} characters`,
+          ...(length >= 16 ? [`"${secret.slice(-4)}"`] : []),
+          ...(length >= 32 ? [`"${secret.slice(0, 6)}"`] : ["deny this"]),
+        ];
+        problems.push(
+          ...expected
+            .filter((text) => !preview.includes(text))
+            .map(() => `${length}: missing part`),
+          ...(shown > Math.floor(length / 3) ? [`${length}: shows ${shown} characters`] : []),
+          ...(length < 16 && shown > 0 ? [`${length}: shows ${shown} characters`] : [])
+        );
+      }
+      const unsafe = await previewFor(`${rlo}whsec${distinct(30)}${rlo}\n`);
+      problems.push(
+        ...['"\\u202ewhsec"', '\\u202e\\n"']
+          .filter((text) => !unsafe.includes(text))
+          .map((text) => `unsafe: missing ${text}`),
+        ...(unsafe.includes(rlo) || unsafe.includes("\n") ? ["unsafe: raw layout character"] : [])
+      );
+
+      await prisma.webhookEndpoint.update({
+        where: { id: endpoint.id },
+        data: { verifierArtifact: ASYMMETRIC_ARTIFACT },
+      });
+      const keyPem = (type: "publicKey" | "privateKey") =>
+        generateKeyPairSync("ed25519")
+          [type].export({ type: type === "publicKey" ? "spki" : "pkcs8", format: "pem" })
+          .toString();
+      const pemBody = (key: string) => key.split("\n")[1]!;
+      const [keyA, keyB, privateKey] = [
+        keyPem("publicKey"),
+        keyPem("publicKey"),
+        keyPem("privateKey"),
+      ];
+      const der = () =>
+        generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" });
+      const withTrailing = () =>
+        Buffer.concat([der(), Buffer.from("TRAILING-MARKER")]).toString("base64");
+      const pemOf = (body: string) =>
+        `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----\n`;
+      const mislabeled = pemOf(randomBytes(40).toString("base64"));
+      const pemTrailing = pemOf(withTrailing());
+      const indented = ` ${keyPem("publicKey")}`;
+      const [
+        previewA,
+        previewB,
+        privatePreview,
+        mislabeledPreview,
+        pemTrailingPreview,
+        indentedPreview,
+      ] = [
+        await previewFor(keyA),
+        await previewFor(keyB),
+        await previewFor(privateKey),
+        await previewFor(mislabeled),
+        await previewFor(pemTrailing),
+        await previewFor(indented),
+      ];
+      const encoded = async (publicKeyEncoding: string, value: string) => {
+        await prisma.webhookEndpoint.update({
+          where: { id: endpoint.id },
+          data: {
+            verifierArtifact: {
+              ...ASYMMETRIC_ARTIFACT,
+              config: { ...ASYMMETRIC_ARTIFACT.config, publicKeyEncoding },
+            },
+          },
+        });
+        return previewFor(value);
+      };
+      const rawHex = der().subarray(12).toString("hex").toUpperCase();
+      const rawBase64 = der().subarray(12).toString("base64");
+      const spki = der().toString("base64");
+      const spkiTrailing = withTrailing();
+      const unpadded = der().toString("base64").replace(/=+$/, "");
+      const [rawHexPreview, rawBase64Preview, spkiPreview, spkiTrailingPreview, unpaddedPreview] = [
+        await encoded("raw-hex", rawHex),
+        await encoded("raw-base64", rawBase64),
+        await encoded("spki-der-base64", spki),
+        await encoded("spki-der-base64", spkiTrailing),
+        await encoded("spki-der-base64", unpadded),
+      ];
+      const revealed = (value: string, preview: string) => {
+        const covered = new Set<number>();
+        for (let i = 0; i + 5 <= value.length; i++) {
+          if (preview.includes(value.slice(i, i + 5)))
+            for (let j = i; j < i + 5; j++) covered.add(j);
+        }
+        return covered.size;
+      };
+      const masked = (value: string, preview: string) =>
+        revealed(value, preview) <= Math.floor(value.length / 3);
+
+      expect(problems).toEqual([]);
+      expect({
+        labelled: previewA.includes("public key"),
+        shownA: previewA.includes(pemBody(keyA)),
+        shownB: previewB.includes(pemBody(keyB)),
+        same: previewA === previewB,
+        spkiShown: spkiPreview.includes(spki),
+        unpaddedShown: unpaddedPreview.includes(`"${unpadded}"`),
+        indentedMasked:
+          masked(indented, indentedPreview) && !indentedPreview.includes(pemBody(indented)),
+        privateMasked: masked(privateKey, privatePreview),
+        mislabeledMasked: masked(mislabeled, mislabeledPreview),
+        rawHexMasked: masked(rawHex, rawHexPreview),
+        rawBase64Masked: masked(rawBase64, rawBase64Preview),
+        pemTrailingMasked:
+          masked(pemTrailing, pemTrailingPreview) &&
+          !pemTrailingPreview.includes(pemBody(pemTrailing)),
+        spkiTrailingMasked:
+          masked(spkiTrailing, spkiTrailingPreview) && !spkiTrailingPreview.includes(spkiTrailing),
+      }).toEqual({
+        labelled: true,
+        shownA: true,
+        shownB: true,
+        same: false,
+        spkiShown: true,
+        unpaddedShown: true,
+        indentedMasked: true,
+        privateMasked: true,
+        mislabeledMasked: true,
+        rawHexMasked: true,
+        rawBase64Masked: true,
+        pemTrailingMasked: true,
+        spkiTrailingMasked: true,
+      });
+    }
+  );
+
+  containerTest(
+    "previews say what happens to other secrets whatever the endpoint holds now",
+    async ({ prisma, redisOptions }) => {
+      const { invoke, own } = await seed(prisma, redisOptions);
+      const endpoint = await createEndpoint(prisma, own);
+      const previewFor = async (name: string, args: Record<string, unknown>) => {
+        resetConfirmations({ autoApprove: false });
+        await expectPending(invoke(webhooksWriteTools, name, { endpointId: "payments", ...args }));
+        return pending()[0]!.preview;
+      };
+      const secret = `whsec_${hex(16)}`;
+      const calls: [string, Record<string, unknown>][] = [
+        ["set_webhook_secret", { secret }],
+        ["set_webhook_secret", { secret, previousSecretTtlSeconds: 60 }],
+        ["generate_webhook_secret", {}],
+        ["generate_webhook_secret", { previousSecretTtlSeconds: 60 }],
+      ];
+      const previewsOf = async () => {
+        const previews: string[] = [];
+        for (const [name, args] of calls) previews.push(await previewFor(name, args));
+        return previews;
+      };
+
+      const withSecret = await previewsOf();
+      await prisma.webhookEndpoint.update({
+        where: { id: endpoint.id },
+        data: { signingSecretKey: null },
+      });
+      const withoutSecret = await previewsOf();
+
+      expect(withoutSecret).toEqual(withSecret);
+      expect(withSecret.map((preview) => preview.includes("60 seconds"))).toEqual([
+        false,
+        true,
+        false,
+        true,
+      ]);
+      expect(withSecret[1]).toContain(
+        "If this differs from the current secret, the current one keeps verifying deliveries for 60 seconds"
+      );
+    }
+  );
+
+  containerTest(
+    "generate_webhook_secret refuses an asymmetric endpoint before any confirmation",
+    async ({ prisma, redisOptions }) => {
+      const { invoke, own } = await seed(prisma, redisOptions);
+      const endpoint = await createEndpoint(prisma, own);
+      await prisma.webhookEndpoint.update({
+        where: { id: endpoint.id },
+        data: { verifierArtifact: ASYMMETRIC_ARTIFACT },
+      });
+      resetConfirmations({ autoApprove: false });
+
+      const result = await invoke(webhooksWriteTools, "generate_webhook_secret", {
+        endpointId: "payments",
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(ASYMMETRIC_GENERATE_REFUSAL);
+      expect(pending()).toEqual([]);
+    }
+  );
+
+  containerTest(
+    "approving one secret does not let a different secret be set",
+    async ({ prisma, redisOptions }) => {
+      const { invoke, own } = await seed(prisma, redisOptions);
+      const endpoint = await createEndpoint(prisma, own);
+      const secretA = `whsec_${hex(16)}`;
+      const secretB = `whsec_${hex(16)}`;
+      const set = (secret: string) =>
+        invoke(webhooksWriteTools, "set_webhook_secret", { endpointId: "payments", secret });
+      const stored = async () =>
+        (
+          await getSecretStore("DATABASE", { prismaClient: prisma }).getSecret(
+            StoredSigningSecret,
+            webhookSigningSecretKey(endpoint.id)
+          )
+        )?.secret;
+      resetConfirmations({ autoApprove: false });
+
+      await expectPending(set(secretA));
+      await approveAll();
+      await expectPending(set(secretB));
+      const afterB = await stored();
+      const result = await set(secretA);
+
+      expect([afterB === secretB, afterB === secretA]).toEqual([false, false]);
+      expect(result.isError).toBeUndefined();
+      expect((await stored()) === secretA).toBe(true);
     }
   );
 });

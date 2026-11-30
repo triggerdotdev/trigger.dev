@@ -241,7 +241,7 @@ describe("legacy MCP write tools", () => {
       );
 
       const [record] = pending();
-      expect(record!.preview).toContain("[redacted]");
+      expect(record!.preview).toContain(`"${secret.slice(-4)}", ${secret.length} characters long`);
       expect(JSON.stringify(record)).not.toContain(secret);
     }
   );
