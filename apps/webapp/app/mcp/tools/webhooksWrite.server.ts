@@ -12,8 +12,16 @@ import {
 } from "~/v3/webhookSigningSecret.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { defineWriteTool, fencedError } from "./defineWrite.server";
+import { defineWriteTool } from "./defineWrite.server";
 import { DeliveryInput, EndpointInput } from "./schemas/webhooks";
+import { WEBHOOKS_NOT_ENABLED } from "./webhooksRead.server";
+import {
+  ENVIRONMENT_NOT_FOUND,
+  echo,
+  fence,
+  webhookDeliveryNotFound,
+  webhookEndpointNotFound,
+} from "./format/toolErrors";
 
 const auth = { action: "write", subject: "webhooks" } as const;
 
@@ -59,11 +67,13 @@ export const webhooksWriteTools: McpToolDefinition[] = [
     approval: "required",
     auth,
     run: async (input, ctx) => {
-      if (serverEnv.WEBHOOK_ENABLED !== "1") return errorResult("Not found");
+      if (serverEnv.WEBHOOK_ENABLED !== "1") return errorResult(WEBHOOKS_NOT_ENABLED);
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
       const { ability } = ctx;
-      if (!ability) return fencedError("Not authorized", "webhook-replay-error");
+      if (!ability) {
+        return errorResult("This connection is not allowed to replay webhook deliveries.");
+      }
       const envType = environment.type;
 
       const clickhouse = await clickhouseFactory.getClickhouseForOrganization(
@@ -79,7 +89,7 @@ export const webhooksWriteTools: McpToolDefinition[] = [
         environmentId: environment.id,
         friendlyId: input.deliveryId,
       });
-      if (!original) return errorResult("Webhook delivery not found");
+      if (!original) return errorResult(webhookDeliveryNotFound(input.deliveryId));
 
       const result = await webhookEngine.replayDelivery({
         id: original.id,
@@ -103,20 +113,22 @@ export const webhooksWriteTools: McpToolDefinition[] = [
       switch (result.outcome) {
         case "forbidden":
           return errorResult(
-            `Replaying this delivery needs permissions you don't have: ${[...new Set(result.denied)].join(", ")}`
+            `Replaying this delivery needs permissions this connection does not have: ${fence([...new Set(result.denied)].join(", "), "denied-permissions")}. Nothing was replayed.`
           );
         case "replayed":
           return textResult(
             `Replayed ${input.deliveryId}${input.targetId ? ` to ${input.targetId}` : ""} as ${result.deliveryFriendlyId}. Call get_webhook_delivery with ${result.deliveryFriendlyId} once it has processed to see where it went.`
           );
         case "target_not_found":
-          return errorResult(`The endpoint has no subscriber "${input.targetId}".`);
+          return errorResult(
+            `The endpoint has no subscriber ${echo(input.targetId ?? "", "webhook-target-id")}. Use get_webhook_endpoint_details to list the subscribers the endpoint has now. Nothing was replayed.`
+          );
         case "queue_full":
           return errorResult(
-            "This environment has too many webhook deliveries waiting. Try again later."
+            "This environment has too many webhook deliveries waiting. Nothing was replayed; call replay_webhook_delivery again later."
           );
         default:
-          return errorResult("Webhook delivery not found");
+          return errorResult(webhookDeliveryNotFound(input.deliveryId));
       }
     },
   }),
@@ -130,15 +142,15 @@ export const webhooksWriteTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const endpoint = await findEndpoint(environment.id, input.endpointId);
-      if (!endpoint) return errorResult("Webhook endpoint not found");
+      if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
       const result = await generateWebhookSigningSecret(endpoint, {
         previousSecretTtlSeconds: input.previousSecretTtlSeconds,
       });
-      if (!result.ok) return errorResult(result.error);
+      if (!result.ok) return errorResult(`${result.error} Nothing was changed.`);
 
       return textResult(
         `Generated a new signing secret for ${endpoint.friendlyId}. It is shown once; give it to the provider and don't print, log or commit it.${previousSecretNote(result.previousSecretExpiresAt)}\n\n${result.secret}`
@@ -161,10 +173,10 @@ export const webhooksWriteTools: McpToolDefinition[] = [
       },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Not authorized");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const endpoint = await findEndpoint(environment.id, input.endpointId);
-        if (!endpoint) return errorResult("Webhook endpoint not found");
+        if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
         const { previousSecretExpiresAt } = await storeWebhookSigningSecret(
           endpoint,

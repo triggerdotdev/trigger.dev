@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: mocks.dbProxy(),
   prisma: mocks.dbProxy(),
   webhookReplica: mocks.dbProxy(),
@@ -55,6 +58,7 @@ import { alertsTools } from "~/mcp/tools/alerts.server";
 import { createDocsTools } from "~/mcp/tools/docs.server";
 import { reportTools, renderReport } from "~/mcp/tools/report.server";
 import { webhooksTools } from "~/mcp/tools/webhooks.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const SECRET_KEY = "secret-ref-SHOULD-NOT-LEAK";
 

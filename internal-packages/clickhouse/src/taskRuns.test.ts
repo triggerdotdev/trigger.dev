@@ -96,6 +96,8 @@ describe("Task Runs V2", () => {
       "", // external_deployment_id
       "", // worker_cell
       "", // worker_lane
+      0, // buffer_item_count
+      "", // buffer_key
     ];
 
     const [insertError, insertResult] = await insert([taskRunData]);
@@ -242,6 +244,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const [insertError, insertResult] = await insert([taskRunData]);
@@ -345,6 +349,8 @@ describe("Task Runs V2", () => {
       "", // external_deployment_id
       "", // worker_cell
       "", // worker_lane
+      0, // buffer_item_count
+      "", // buffer_key
     ];
 
     const run2: TaskRunInsertArray = [
@@ -406,6 +412,8 @@ describe("Task Runs V2", () => {
       "", // external_deployment_id
       "", // worker_cell
       "", // worker_lane
+      0, // buffer_item_count
+      "", // buffer_key
     ];
 
     const [insertError, insertResult] = await insert([run1, run2]);
@@ -514,6 +522,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const [_insertError, _insertResult] = await insert([taskRun]);
@@ -630,6 +640,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const childA_v1: TaskRunInsertArray = [
@@ -691,6 +703,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const childA_v2: TaskRunInsertArray = [...childA_v1];
@@ -756,6 +770,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const childDeleted_v1: TaskRunInsertArray = [
@@ -817,6 +833,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const childDeleted_v2: TaskRunInsertArray = [...childDeleted_v1];
@@ -998,6 +1016,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const rdsSnapshot: TaskRunInsertArray = [...base];
@@ -1105,6 +1125,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const earlier: TaskRunInsertArray = [...base];
@@ -1212,6 +1234,8 @@ describe("Task Runs V2", () => {
         "", // external_deployment_id
         "", // worker_cell
         "", // worker_lane
+        0, // buffer_item_count
+        "", // buffer_key
       ];
 
       const rdsSnapshot: TaskRunInsertArray = [...base];

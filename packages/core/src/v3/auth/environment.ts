@@ -91,6 +91,7 @@ export type AuthenticatedEnvironment = {
     apiRateLimiterConfig: unknown;
     batchRateLimitConfig: unknown;
     batchQueueConcurrencyConfig: unknown;
+    bufferRateLimitConfig?: unknown;
   };
 
   // `user` is optional because most call sites only fetch `userId`.

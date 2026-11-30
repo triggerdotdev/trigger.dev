@@ -20,11 +20,12 @@ import { isBranchableEnvironment } from "~/utils/branchableEnvironment";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { compareDeploymentVersions } from "~/v3/utils/deploymentVersions";
 import { defaultFingerprintKey } from "../confirm/confirmation.server";
+import { branchLookupNames, firstBranchMatch } from "../gate/resolveSubject.server";
 import type { McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import { textResult } from "./define.server";
-import { defineWriteTool, staleAnswer, staleApproval } from "./defineWrite.server";
+import { changedMeanwhile, defineWriteTool, staleApproval } from "./defineWrite.server";
 import { deploymentNotFoundText } from "./format/deployments";
 import {
   agentFence,
@@ -103,28 +104,81 @@ type Located = {
     id: string;
     type: string;
     branchName: string | null;
+    archivedAt: Date | null;
     organization: { featureFlags: unknown };
   };
   deployment: WorkerDeployment;
 };
 
+type LocateOptions = {
+  // Cancel follows the Dashboard: an archived preview branch's deployment can still be canceled.
+  allowArchived?: boolean;
+};
+
+const findEnvironmentRow = (id: string, projectId: string) =>
+  prisma.runtimeEnvironment.findFirst({ where: { id, projectId }, select: environmentSelect });
+
+// A live row with the name is never acted on here: the caller retries and the gate resolves it.
+// Otherwise only the gate's subject row, or under the root fallback any archived generation.
+async function locateArchivedBranch(
+  args: DeploymentArgs,
+  rootId: string,
+  projectId: string,
+  branch: string,
+  subjectBranchId?: string
+): Promise<Located | { refuse: string }> {
+  const root = { id: rootId, type: "PREVIEW", parentEnvironmentId: null };
+  const rows = await firstBranchMatch(branchLookupNames(branch), async (branchName) => {
+    const found = await prisma.runtimeEnvironment.findMany({
+      where: { parentEnvironmentId: rootId, projectId, branchName },
+      select: environmentSelect,
+    });
+    return found.length > 0 ? found : null;
+  });
+  if (!rows || rows.some((row) => !row.archivedAt)) {
+    return {
+      refuse: (await previewBranchRefusal(root, branch)) ?? deploymentNotFoundText(args.shortCode),
+    };
+  }
+  const deployment = await prisma.workerDeployment.findFirst({
+    where: { projectId, shortCode: args.shortCode },
+  });
+  const reachable = subjectBranchId ? rows.filter((row) => row.id === subjectBranchId) : rows;
+  const environment = reachable.find((row) => row.id === deployment?.environmentId);
+  if (!deployment || !environment) return { refuse: deploymentNotFoundText(args.shortCode) };
+  return { environment, deployment };
+}
+
 async function locate(
   args: DeploymentArgs,
   subject: McpSubject | null,
   // Set by tools whose gate falls back to the preview parent for an unresolved branch.
-  fallbackBranch?: string
+  fallbackBranch?: string,
+  { allowArchived = false }: LocateOptions = {}
 ): Promise<Located | { refuse: string }> {
   if (!subject?.environmentId || !subject.projectId)
     return { refuse: deploymentNotFoundText(args.shortCode) };
-  const environment = await prisma.runtimeEnvironment.findFirst({
-    where: { id: subject.environmentId, projectId: subject.projectId },
-    select: environmentSelect,
-  });
+  const environment = await findEnvironmentRow(subject.environmentId, subject.projectId);
   if (!environment) return { refuse: deploymentNotFoundText(args.shortCode) };
+  // The root is the fallback subject; an archived branch here is a replica that lagged behind.
+  if (
+    allowArchived &&
+    fallbackBranch !== undefined &&
+    environment.type === "PREVIEW" &&
+    (environment.parentEnvironmentId === null || environment.archivedAt)
+  ) {
+    return locateArchivedBranch(
+      args,
+      environment.parentEnvironmentId ?? environment.id,
+      subject.projectId,
+      fallbackBranch,
+      environment.parentEnvironmentId ? environment.id : undefined
+    );
+  }
   const branchRefusal = await previewBranchRefusal(environment, fallbackBranch);
   if (branchRefusal) return { refuse: branchRefusal };
   // The gate may have resolved the branch on a lagging replica; the primary decides.
-  if (environment.archivedAt && environment.type === "PREVIEW") {
+  if (!allowArchived && environment.archivedAt && environment.type === "PREVIEW") {
     return {
       refuse: `Preview branch ${agentFence(environment.branchName ?? "", "branch-name")} is archived; nothing changed.`,
     };
@@ -285,11 +339,20 @@ async function planChange(
   };
 }
 
+const phaseSentence = (status: WorkerDeploymentStatus) => ` Its phase is ${status}.`;
+
+/** The preview without its closing phase sentence: the phase moves between cancelable phases and is not checked again. */
+const boundFacts = (preview: string) => {
+  const phases = (Object.keys(IS_FINAL) as WorkerDeploymentStatus[]).filter((s) => !IS_FINAL[s]);
+  const closing = phases.map(phaseSentence).find((sentence) => preview.endsWith(sentence));
+  return closing ? preview.slice(0, -closing.length) : preview;
+};
+
 async function planCancel(
   args: DeploymentArgs,
   subject: McpSubject | null
 ): Promise<(Located & { preview: string }) | { refuse: string }> {
-  const located = await locate(args, subject, args.branch);
+  const located = await locate(args, subject, args.branch, { allowArchived: true });
   if ("refuse" in located) return located;
   const { deployment, environment } = located;
   const target = describeDeploymentForAgent(deployment);
@@ -301,11 +364,15 @@ async function planCancel(
   return {
     ...located,
     preview: [
-      `Cancel deployment ${describeDeploymentForPreview(deployment)} in ${environmentLabelForPreview(environment)}.`,
+      environment.archivedAt
+        ? `Preview branch ${previewQuote(environment.branchName ?? "")} is archived; its deployment ${describeDeploymentForPreview(deployment)} will be cancelled.`
+        : `Cancel deployment ${describeDeploymentForPreview(deployment)} in ${environmentLabelForPreview(environment)}.`,
       "It is marked canceled and is never finalized, so it never becomes the current deployment.",
       "Canceling cannot be undone; start a new deployment instead.",
       "The current deployment and existing runs are not changed.",
-    ].join(" "),
+    ]
+      .join(" ")
+      .concat(environment.archivedAt ? phaseSentence(deployment.status) : ""),
   };
 }
 
@@ -340,7 +407,7 @@ function changeTool(direction: Direction, fingerprintKey: () => Promise<string>)
           expectedCurrentDeploymentId: plan.currentId,
           expectedClearedThresholds: plan.clearing,
         });
-        if (result.stale) return staleAnswer(plainError);
+        if (result.stale) return changedMeanwhile(ctx, plainError);
         return textResult(
           `${describeDeploymentForAgent(plan.deployment)} is now the current deployment of ${environmentLabelForAgent(plan.environment)}${plan.replaced ? `, replacing ${describeDeploymentForAgent({ ...plan.replaced, git: null })}` : ""}.${clearedText(result.skewProtectionThresholdsCleared)}`
         );
@@ -760,6 +827,17 @@ export const createDeploymentsWriteTools = (
     run: async (input, ctx) => {
       const plan = await planCancel(input, ctx.subject);
       if ("refuse" in plan) return plainError(plan.refuse);
+      const stale = staleApproval(
+        ctx.confirmation
+          ? {
+              ...ctx,
+              confirmation: { ...ctx.confirmation, preview: boundFacts(ctx.confirmation.preview) },
+            }
+          : ctx,
+        boundFacts(plan.preview),
+        plainError
+      );
+      if (stale) return stale;
 
       const outcome = await cancelOutcome(plan.environment.id, plan.deployment.friendlyId);
       const target = describeDeploymentForAgent(plan.deployment);

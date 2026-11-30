@@ -369,6 +369,26 @@ describe("rename_project", () => {
 });
 
 describe("delete_project", () => {
+  postgresTest(
+    "previews and deletes when the schema is not on the search path",
+    async ({ prisma }) => {
+      const { call, held, project } = await seed(prisma);
+      const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`;
+      await prisma.$executeRawUnsafe(`ALTER DATABASE "${db}" SET search_path TO pg_catalog`);
+      await prisma.$disconnect();
+
+      const preview = await held(() => call("delete_project"));
+      await approveAll();
+      const result = await call("delete_project");
+
+      expect({
+        digest: /environment set [0-9a-f]{12} and/.test(preview.split("\n").at(-1) ?? ""),
+        isError: result.isError,
+        deleted: (await project()).deletedAt !== null,
+      }).toEqual({ digest: true, isError: undefined, deleted: true });
+    }
+  );
+
   // Catches: a preview missing a counted fact, or the delete not removing the queues or not marking the project.
   postgresTest("shows the counted facts, then deletes after approval", async ({ prisma }) => {
     const { a, call, held, schedule, enqueueRun, project } = await seed(prisma);

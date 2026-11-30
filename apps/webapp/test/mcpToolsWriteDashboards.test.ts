@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   $transaction: (client: any, _name: string, fn: (tx: unknown) => Promise<unknown>) =>
@@ -55,6 +58,7 @@ import {
 } from "./helpers/mcpConfirm";
 import { dashboardsWriteTools } from "~/mcp/tools/dashboardsWrite.server";
 import { promptsWriteTools } from "~/mcp/tools/promptsWrite.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 function tool(tools: { name: string; handler: Function }[], name: string) {
   return tools.find((t) => t.name === name)!.handler as (

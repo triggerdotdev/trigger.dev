@@ -244,6 +244,29 @@ const AgentConfig = z.object({
   turnHandover: z.boolean().optional(),
 });
 
+/** Window settings of a buffered task (`buffer.task()`). */
+export const BufferConfig = z.object({
+  /** Close the window at this many items. */
+  maxItems: z.number().int().min(1).max(1000),
+  /** Close the window this long after its first item, as a duration string ("5s", "2m"). */
+  maxDelay: z.string(),
+});
+
+export type BufferConfig = z.infer<typeof BufferConfig>;
+
+/**
+ * The payload type of a buffered task's run once its window closes: a JSON envelope holding each
+ * item's own packet, in append order. Items keep their serialization (and offloaded items stay
+ * references), so the worker imports and parses each one.
+ */
+export const BUFFER_ENVELOPE_PACKET_TYPE = "application/x-trigger-buffer+json";
+
+export const BufferEnvelope = z.object({
+  items: z.array(z.object({ data: z.string().optional(), dataType: z.string() })),
+});
+
+export type BufferEnvelope = z.infer<typeof BufferEnvelope>;
+
 const taskMetadata = {
   id: z.string(),
   description: z.string().optional(),
@@ -256,6 +279,7 @@ const taskMetadata = {
   namedMachine: NamedMachine.optional(),
   triggerSource: z.string().optional(),
   agentConfig: AgentConfig.optional(),
+  buffer: BufferConfig.optional(),
   sandbox: SandboxTaskConfig.optional(),
   schedule: ScheduleMetadata.optional(),
   maxDuration: z.number().optional(),

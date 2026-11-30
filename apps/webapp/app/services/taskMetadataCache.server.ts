@@ -1,6 +1,6 @@
 import type { Redis, Result, Callback } from "ioredis";
 import { parseGates } from "@internal/run-engine";
-import { RunExecutionPolicy } from "@trigger.dev/core/v3";
+import { BufferConfig, RunExecutionPolicy } from "@trigger.dev/core/v3";
 import type { TaskTriggerSource } from "@trigger.dev/database";
 import { logger } from "./logger.server";
 
@@ -16,6 +16,8 @@ export type TaskMetadataEntry = {
   queueName: string;
   /** Task-declared gates, applied to every trigger that does not override them. */
   gates: TaskMetadataGate[] | null;
+  /** Window settings of a BUFFERED task, null otherwise. */
+  buffer?: BufferConfig | null;
   /**
    * The template key of the worker's deployment, set on reads only. It is stored once per hash,
    * not per slug, and writers pass it separately.
@@ -89,6 +91,13 @@ export function parseTaskGates(gates: unknown): TaskMetadataGate[] | null {
   return parsed.length > 0 ? parsed : null;
 }
 
+/** A BUFFERED task keeps its window settings in BackgroundWorkerTask.config. */
+export function parseBufferConfig(triggerSource: TaskTriggerSource, config: unknown) {
+  if (triggerSource !== "BUFFERED") return null;
+  const parsed = BufferConfig.safeParse(config);
+  return parsed.success ? parsed.data : null;
+}
+
 /** A malformed stored policy must fail closed rather than run with standard access. */
 export function parseExecutionPolicy(policy: unknown): RunExecutionPolicy | null {
   if (policy === null || policy === undefined) return null;
@@ -103,6 +112,8 @@ type EncodedEntry = {
   g?: TaskMetadataGate[] | null;
   /** Null for standard tasks. Absent means the entry predates policies and must be re-read. */
   p?: RunExecutionPolicy | null;
+  /** Buffer window settings, BUFFERED tasks only. */
+  b?: BufferConfig | null;
 };
 
 function encode(entry: TaskMetadataEntry): string {
@@ -113,6 +124,7 @@ function encode(entry: TaskMetadataEntry): string {
     n: entry.queueName,
     g: entry.gates,
     p: entry.executionPolicy,
+    ...(entry.buffer ? { b: entry.buffer } : {}),
   };
   return JSON.stringify(payload);
 }
@@ -130,6 +142,7 @@ function decode(slug: string, raw: string): TaskMetadataEntry | null {
       queueName: parsed.n,
       gates: parseTaskGates(parsed.g ?? null),
       executionPolicy: parseExecutionPolicy(parsed.p),
+      buffer: parsed.b ?? null,
     };
   } catch (error) {
     logger.error("Failed to decode task metadata cache entry", { slug, error });

@@ -11,7 +11,7 @@ import {
 import type { z } from "zod";
 import { logger } from "~/services/logger.server";
 import { MCP_SCOPES } from "~/services/oauth/metadata.server";
-import type { McpRequestExtra, McpToolAuth } from "./gate/types";
+import type { McpApprovalClass, McpRequestExtra, McpToolAuth } from "./gate/types";
 import { missingScopes } from "./gate/withMcpToolAuth.server";
 import { reportToolCall, type ReportToolCall } from "./gate/reportToolCall.server";
 import {
@@ -78,7 +78,7 @@ import { webhooksWaiterWriteTools } from "./tools/webhooksWaiterWrite.server";
 import { deploymentsWriteTools } from "./tools/deploymentsWrite.server";
 import { environmentsWriteTools } from "./tools/environmentsWrite.server";
 
-export type McpApprovalClass = "required" | "configurable" | "none";
+export type { McpApprovalClass } from "./gate/types";
 
 export type McpToolDefinition = {
   name: string;

@@ -16,6 +16,9 @@ import { isValidCronExpression } from "./utils/cron";
 import { DEFAULT_EVENT_RETENTION_DAYS } from "~/v3/eventRepository/eventRetention";
 import { isValidDuration } from "./services/realtime/duration.server";
 import { WorkerQueueSubscriptionPolicyEnv } from "./runEngine/concerns/workerQueueSubscriptions.server";
+import { applyBufferRolePreset } from "./v3/buffer/bufferRolePreset";
+
+applyBufferRolePreset(process.env);
 
 // `z.string()` constrained to a `parseDuration`-parseable string (e.g.
 // `7d`, `1h`). Validated at boot so a typo'd duration fails fast.
@@ -1122,6 +1125,35 @@ const EnvironmentSchema = z
       .string()
       .regex(/^[a-z0-9]+$/)
       .optional(),
+
+    // Buffered tasks: items are written to the object store (the provider named by
+    // BUFFERED_TASKS_OBJECT_STORE_PROTOCOL, else the default one) under BUFFERED_TASKS_OBJECT_PREFIX.
+    BUFFERED_TASKS_OBJECT_STORE_PROTOCOL: z
+      .string()
+      .regex(/^[a-z0-9]+$/)
+      .optional(),
+    // For tests. Changing it on a running deployment strands every held item, so
+    // it isn't documented for operators.
+    BUFFERED_TASKS_OBJECT_PREFIX: z.string().default("buffer"),
+    // Whether orgs without their own bufferedTasks flag (and no global one) can buffer items.
+    BUFFERED_TASKS_ENABLED: z.string().default("1"),
+    BUFFERED_TASKS_INGEST_INTERVAL_MS: z.coerce.number().int().default(50),
+    // "all": this process accepts and stores items. "api": forward items to BUFFERED_TASKS_INGEST_ORIGIN
+    // and never write to the buffer store. "ingest": serve only the internal ingest endpoint.
+    // "consumer": only turn windows into runs (no HTTP beyond the health check).
+    BUFFERED_TASKS_ROLE: z.enum(["all", "api", "ingest", "consumer"]).default("all"),
+    BUFFERED_TASKS_INGEST_ORIGIN: z.string().optional(),
+    BUFFERED_TASKS_INGEST_SECRET: z.string().optional(),
+    // Windows are spread over shards by (env, task, bufferKey). It can grow to a multiple of the
+    // current count (at most 4x per change) and never shrink.
+    // Default 1 with BUFFERED_TASKS_ROLE=all (one process does everything), else 16.
+    BUFFERED_TASKS_SHARD_COUNT: z.coerce.number().int().min(1).max(256).optional(),
+    // Buffered items per second per environment (token bucket, separate from the API rate limit).
+    BUFFERED_TASKS_INGEST_RATE_LIMIT_PER_SECOND: z.coerce.number().int().default(1000),
+    BUFFERED_TASKS_INGEST_RATE_LIMIT_BURST: z.coerce.number().int().default(2000),
+    // Per environment, what may wait in buffer windows before new items get a 429.
+    BUFFERED_TASKS_MAX_HELD_WINDOWS_PER_ENV: z.coerce.number().int().min(1).default(100_000),
+    BUFFERED_TASKS_MAX_HELD_ITEMS_PER_ENV: z.coerce.number().int().min(1).default(1_000_000),
 
     ARTIFACTS_OBJECT_STORE_BUCKET: z.string().optional(),
     ARTIFACTS_OBJECT_STORE_BASE_URL: z.string().optional(),

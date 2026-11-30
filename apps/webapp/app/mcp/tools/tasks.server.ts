@@ -7,6 +7,7 @@ import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { CommonProjectsInput } from "./schemas/common";
 import { GetTaskSchemaInput } from "./schemas/tasks";
+import { ENVIRONMENT_NOT_FOUND, NO_WORKER, echo } from "./format/toolErrors";
 
 async function loadCurrentWorker(
   environment: Parameters<typeof findCurrentWorkerFromEnvironment>[0]
@@ -37,10 +38,10 @@ const getCurrentWorker = defineReadTool({
   auth: { action: "read", subject: "deployments" },
   run: async (input, ctx) => {
     const environment = await resolveToolEnvironment(ctx);
-    if (!environment) return errorResult("Environment not found");
+    if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
     const current = await loadCurrentWorker(environment);
-    if (!current) return errorResult("Worker not found");
+    if (!current) return errorResult(NO_WORKER);
     const { worker, tasks } = current;
 
     const runsUrl = `${env.APP_ORIGIN}${v3RunsPath(
@@ -101,16 +102,18 @@ const getTaskSchema = defineReadTool({
   auth: { action: "read", subject: "deployments" },
   run: async (input, ctx) => {
     const environment = await resolveToolEnvironment(ctx);
-    if (!environment) return errorResult("Environment not found");
+    if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
     const current = await loadCurrentWorker(environment);
-    if (!current) return errorResult("Worker not found");
+    if (!current) return errorResult(NO_WORKER);
 
     const task = current.tasks.find((t) => t.slug === input.taskSlug);
 
     if (!task) {
       const available = fenceUntrusted(current.tasks.map((t) => t.slug).join(", "), "task-slug");
-      return errorResult(`Task "${input.taskSlug}" not found. Available tasks: ${available}`);
+      return errorResult(
+        `Task ${echo(input.taskSlug, "task-slug")} was not found in the current worker. Pick one of the available tasks: ${available}`
+      );
     }
 
     const content = [

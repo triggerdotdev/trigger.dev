@@ -17,6 +17,11 @@ import { engine } from "~/v3/runEngine.server";
 import { getQueueSizeLimit, getQueueSizeLimitSource } from "~/v3/utils/queueLimits.server";
 import { webhookEngine } from "~/v3/webhookEngine.server";
 import { webhookLimitsFromConfig } from "~/v3/webhookLimits.server";
+import { bufferedTasksEnabled } from "~/v3/buffer/bufferedTasksFlag.server";
+import {
+  BUFFER_INGEST_RATE_LIMIT_KEY_PREFIX,
+  resolveBufferRateLimitConfig,
+} from "~/v3/buffer/bufferRateLimit.server";
 
 // Create a singleton Redis client for rate limit queries
 const rateLimitRedisClient = singleton("rateLimitQueryRedisClient", () =>
@@ -63,6 +68,8 @@ export type LimitsResult = {
   rateLimits: {
     api: RateLimitInfo;
     batch: RateLimitInfo;
+    /** Null when buffered tasks are off for the org. */
+    buffer: RateLimitInfo | null;
   };
   quotas: {
     projects: QuotaInfo;
@@ -127,6 +134,8 @@ export class LimitsPresenter extends BasePresenter {
         apiRateLimiterConfig: true,
         batchRateLimitConfig: true,
         batchQueueConcurrencyConfig: true,
+        bufferRateLimitConfig: true,
+        featureFlags: true,
         webhookLimitsConfig: true,
         _count: {
           select: {
@@ -151,6 +160,9 @@ export class LimitsPresenter extends BasePresenter {
     // Resolve rate limit configs (org override or default)
     const apiRateLimitConfig = resolveApiRateLimitConfig(organization.apiRateLimiterConfig);
     const batchRateLimitConfig = resolveBatchRateLimitConfig(organization.batchRateLimitConfig);
+    const bufferRateLimitConfig = bufferedTasksEnabled(organization.featureFlags)
+      ? resolveBufferRateLimitConfig(organization.bufferRateLimitConfig)
+      : null;
 
     // Resolve batch concurrency config
     const batchConcurrencyConfig = resolveBatchConcurrencyConfig(
@@ -237,6 +249,14 @@ export class LimitsPresenter extends BasePresenter {
       environmentId,
       batchRateLimitConfig
     );
+    // The buffer ingest limiter keys its bucket by environment ID, under its own prefix.
+    const bufferRateLimitTokens = bufferRateLimitConfig
+      ? await getRateLimitRemainingTokens(
+          BUFFER_INGEST_RATE_LIMIT_KEY_PREFIX,
+          environmentId,
+          bufferRateLimitConfig
+        )
+      : null;
 
     // Get current queue size for this environment
 
@@ -294,6 +314,15 @@ export class LimitsPresenter extends BasePresenter {
           config: batchRateLimitConfig,
           currentTokens: batchRateLimitTokens,
         },
+        buffer: bufferRateLimitConfig
+          ? {
+              name: "Buffered tasks ingest rate limit",
+              description:
+                "Items added to buffered tasks, one token per item. Separate from the API rate limit.",
+              config: bufferRateLimitConfig,
+              currentTokens: bufferRateLimitTokens,
+            }
+          : null,
       },
       quotas: {
         projects: {

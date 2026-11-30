@@ -15,7 +15,7 @@ import { agentListPresenter, type AgentActiveState } from "./AgentListPresenter.
 import { readLimitOptions, type ReadLimit } from "./clickhouseReadLimit";
 import { taskListPresenter, type TaskListItem } from "./TaskListPresenter.server";
 
-export type UnifiedTaskKind = "STANDARD" | "SCHEDULED" | "AGENT" | "WEBHOOK";
+export type UnifiedTaskKind = "STANDARD" | "SCHEDULED" | "AGENT" | "WEBHOOK" | "BUFFERED";
 
 export type UnifiedTaskListItem = {
   kind: UnifiedTaskKind;
@@ -238,7 +238,9 @@ function toUnifiedItems(
           ? "SCHEDULED"
           : task.triggerSource === "WEBHOOK"
             ? "WEBHOOK"
-            : "STANDARD",
+            : task.triggerSource === "BUFFERED"
+              ? "BUFFERED"
+              : "STANDARD",
       slug: task.slug,
       filePath: task.filePath,
       triggerSource: task.triggerSource,

@@ -14,6 +14,7 @@ import {
   parseExecutionPolicy,
   parseTaskGates,
   type TaskMetadataEntry,
+  parseBufferConfig,
 } from "~/services/taskMetadataCache.server";
 import { taskMetadataCacheInstance } from "~/services/taskMetadataCacheInstance.server";
 import { BaseService, ServiceValidationError } from "./baseService.server";
@@ -264,6 +265,7 @@ export class ChangeCurrentDeploymentService extends BaseService {
           executionPolicy: true,
           ttl: true,
           gates: true,
+          config: true,
           queue: { select: { id: true, name: true } },
         },
       })
@@ -304,6 +306,7 @@ export class ChangeCurrentDeploymentService extends BaseService {
         queueId: t.queue?.id ?? null,
         queueName: t.queue?.name ?? "",
         gates: parseTaskGates(t.gates),
+        buffer: parseBufferConfig(t.triggerSource, t.config),
       }));
 
       // Cache calls log+swallow internally.

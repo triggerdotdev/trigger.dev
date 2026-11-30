@@ -22,7 +22,7 @@ import type { McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import { textResult } from "./define.server";
-import { defineWriteTool, staleAnswer, staleApproval } from "./defineWrite.server";
+import { changedMeanwhile, defineWriteTool, staleApproval } from "./defineWrite.server";
 import { branchesSubject, REGIONS_NOT_AVAILABLE } from "./environments.server";
 import { agentFence, previewQuote } from "./format/environments";
 import { plainError } from "./format/insights";
@@ -531,7 +531,7 @@ export function createEnvironmentsWriteTools(
           undefined,
           plan.previous
         );
-        if (saved?.stale) return staleAnswer(plainError);
+        if (saved?.stale) return changedMeanwhile(ctx, plainError);
         const excluded = plan.policy.excludedBranches.length;
         return textResult(
           plan.policy.days === null
@@ -573,7 +573,7 @@ export function createEnvironmentsWriteTools(
           );
         } catch (error) {
           if (error instanceof ServiceValidationError) {
-            if (error.message === DEFAULT_REGION_CHANGED) return staleAnswer(plainError);
+            if (error.message === DEFAULT_REGION_CHANGED) return changedMeanwhile(ctx, plainError);
             return plainError(fenceUntrusted(error.message, "region-error"));
           }
           throw error;

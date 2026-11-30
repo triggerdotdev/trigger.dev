@@ -22,7 +22,7 @@
         "content": [
           {
             "type": "text",
-            "text": "{\"error\":\"Worker not found\"}"
+            "text": "This environment has no deployed worker yet. Deploy your tasks or start the dev server, then try again."
           }
         ],
         "isError": true

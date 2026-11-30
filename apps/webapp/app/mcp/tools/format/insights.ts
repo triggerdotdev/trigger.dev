@@ -1,5 +1,4 @@
 import { canonicalJson } from "../../confirm/confirmation.server";
-import type { McpToolResult } from "../../gate/withMcpToolAuth.server";
 import { untrusted } from "./logFields";
 
 const NAME_CHARS = 256;
@@ -9,11 +8,7 @@ export const MODEL_NAME = /^[A-Za-z0-9._:/@+-]{1,128}$/;
 export const WIDGET_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const DASHBOARD_ID = /^dashboard_[A-Za-z0-9]{1,64}$/;
 
-/** A tool error as plain text, the same form the confirmation gate uses for a refusal. */
-export const plainError = (text: string): McpToolResult => ({
-  content: [{ type: "text", text }],
-  isError: true,
-});
+export { plainError } from "./toolErrors";
 
 /** Names the dashboard that was asked for and where to find the right id, without a final period. */
 export const dashboardNotFound = (dashboardId: string) =>

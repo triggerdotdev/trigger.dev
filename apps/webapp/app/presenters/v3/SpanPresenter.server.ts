@@ -1,6 +1,8 @@
+import { runBufferDetails } from "./ApiRetrieveRunPresenter.server";
 import { readExternalDeploymentIdAnnotation } from "@internal/run-engine";
 import {
   type MachinePreset,
+  BUFFER_ENVELOPE_PACKET_TYPE,
   prettyPrintPacket,
   RunAnnotations,
   SemanticInternalAttributes,
@@ -41,6 +43,7 @@ import { getEventRepositoryForStore } from "~/v3/eventRepository/index.server";
 import { machinePresetFromRun } from "~/v3/machinePresets.server";
 import { findRunByIdWithMollifierFallback } from "~/v3/mollifier/readFallback.server";
 import { buildSyntheticSpanRun } from "~/v3/mollifier/syntheticSpanRun.server";
+import { isBufferedWindowRun } from "~/v3/buffer/replayWindowPayload";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
 import { runTriggeredAt } from "~/v3/runTimestamps";
@@ -351,11 +354,13 @@ export class SpanPresenter extends BasePresenter {
 
     const externalTraceId = this.#getExternalTraceId(run.traceContext);
 
-    const taskKind = RunAnnotations.safeParse(run.annotations).data?.taskKind;
+    const runAnnotations = RunAnnotations.safeParse(run.annotations).data;
+    const taskKind = runAnnotations?.taskKind;
     const workerStamp = WorkerStampAnnotations.safeParse(run.annotations).data;
     const isAgentRun = taskKind === "AGENT";
     const isScheduled = taskKind === "SCHEDULED";
     const isWebhook = taskKind === "WEBHOOK";
+    const isBufferedTask = isBufferedWindowRun(runAnnotations);
 
     let region: { name: string; location: string | null } | null = null;
 
@@ -470,6 +475,7 @@ export class SpanPresenter extends BasePresenter {
       } | null,
       schedule: await this.resolveSchedule(run.scheduleId ?? undefined),
       webhook: await this.resolveWebhook(run.annotations, environment.id),
+      buffer: runBufferDetails(run.annotations, { withLimits: true }),
       queue: {
         name: run.queue,
         isCustomQueue: !run.queue.startsWith("task/"),
@@ -488,9 +494,12 @@ export class SpanPresenter extends BasePresenter {
       isAgentRun,
       isScheduled,
       isWebhook,
-      executionPolicy: RunAnnotations.safeParse(run.annotations).data?.executionPolicy,
+      isBufferedTask,
+      executionPolicy: runAnnotations?.executionPolicy,
       payload,
-      payloadType: run.payloadType,
+      // A buffered window's envelope is shown as the JSON array of its items.
+      payloadType:
+        run.payloadType === BUFFER_ENVELOPE_PACKET_TYPE ? "application/json" : run.payloadType,
       output,
       outputType: run?.outputType ?? "application/json",
       error,

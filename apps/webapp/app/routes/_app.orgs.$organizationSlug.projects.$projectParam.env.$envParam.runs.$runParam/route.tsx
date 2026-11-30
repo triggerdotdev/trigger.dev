@@ -126,7 +126,11 @@ async function getRunsListFromTableState({
 
   try {
     const tableStateSearchParams = new URLSearchParams(decodeURIComponent(tableStateParam));
-    const filters = getRunFiltersFromSearchParams(tableStateSearchParams);
+    const filters = {
+      ...getRunFiltersFromSearchParams(tableStateSearchParams),
+      // A buffered task's page filters by buffer key, which isn't a runs list filter.
+      bufferKey: tableStateSearchParams.get("bufferKey") || undefined,
+    };
 
     const project = await findProjectBySlug(organizationSlug, projectParam, userId);
     const environment = await findEnvironmentBySlug(project?.id ?? "", envParam, userId);
@@ -946,7 +950,8 @@ function useAdjacentRunPaths({
   }
 
   const previousURLSearchParams = new URLSearchParams();
-  previousURLSearchParams.set("tableState", previousRunTableState.toString());
+  // Encoded like the runs table encodes it: the loader decodes it once more.
+  previousURLSearchParams.set("tableState", encodeURIComponent(previousRunTableState.toString()));
   if (previousRun && useSpan) {
     previousURLSearchParams.set("span", previousRun.spanId);
   }
@@ -958,7 +963,7 @@ function useAdjacentRunPaths({
     : null;
 
   const nextURLSearchParams = new URLSearchParams();
-  nextURLSearchParams.set("tableState", nextRunTableState.toString());
+  nextURLSearchParams.set("tableState", encodeURIComponent(nextRunTableState.toString()));
   if (nextRun && useSpan) {
     nextURLSearchParams.set("span", nextRun.spanId);
   }

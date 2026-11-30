@@ -52,12 +52,20 @@ import {
 } from "../gate/withMcpToolAuth.server";
 import type { McpApprovalClass, McpToolDefinition } from "../registry.server";
 import { errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { defineWriteTool, fencedError } from "./defineWrite.server";
+import { defineWriteTool } from "./defineWrite.server";
 import {
   CloseAgentChatInput,
   SendAgentMessageInput,
   StartAgentChatInput,
 } from "./schemas/agentChat";
+import {
+  ENVIRONMENT_NOT_FOUND,
+  NO_SESSION_CHANNELS,
+  echo,
+  fence,
+  invalidArguments,
+  sessionNotFound,
+} from "./format/toolErrors";
 
 const MAX_WAIT_MS = 50_000;
 const POLL_INTERVAL_MS = 750;
@@ -435,15 +443,28 @@ function sessionStreamIO(
   return {
     append: async (part) => {
       const session = await resolveSessionWithWriterFallback(environment.id, sessionId);
-      if (!session) return { ok: false, error: "Session not found" };
-      if (session.closedAt) return { ok: false, error: "Cannot append to a closed session" };
+      if (!session) {
+        return { ok: false, error: `${sessionNotFound(sessionId)} Nothing was sent.` };
+      }
+      if (session.closedAt) {
+        return {
+          ok: false,
+          error:
+            "The session of this chat is closed, so nothing was sent. Use start_agent_chat with a new chatId.",
+        };
+      }
       if (session.expiresAt && session.expiresAt.getTime() < Date.now()) {
-        return { ok: false, error: "Cannot append to an expired session" };
+        return {
+          ok: false,
+          error:
+            "The session of this chat has expired, so nothing was sent. Use start_agent_chat with a new chatId.",
+        };
       }
       if (!canTrigger(session.taskIdentifier)) {
         return {
           ok: false,
-          error: "Sending to this chat needs permission to trigger its agent task",
+          error:
+            "Sending to this chat needs permission to trigger its agent task. Nothing was sent.",
         };
       }
 
@@ -457,9 +478,14 @@ function sessionStreamIO(
       });
       if (result.ok) return { ok: true };
       if (result.kind === "unsupported_backend") {
-        return { ok: false, error: "Session channels require the S2 realtime backend" };
+        return { ok: false, error: `${NO_SESSION_CHANNELS} Nothing was sent.` };
       }
-      if (result.kind === "rejected") return { ok: false, error: result.message };
+      if (result.kind === "rejected") {
+        return {
+          ok: false,
+          error: `The message was refused: ${fence(result.message, "agent-chat-error", 500)}. Nothing was sent.`,
+        };
+      }
       throw result.error;
     },
     read: async (afterEventId) => {
@@ -494,11 +520,24 @@ function sessionStreamIO(
   };
 }
 
+const chatArgumentName = (path: PropertyKey[]) => {
+  const [root, second] = path;
+  if (root === "externalId") return "chatId";
+  if (root === "taskIdentifier") return "agentId";
+  if (root === "triggerConfig" && second === "basePayload") return "clientData";
+  return "an argument";
+};
+
 const createChatSession: CreateChatSession = async (
   environment,
   { chatId, agentId, binding, clientData }
 ) => {
-  if (!isSafeSessionExternalId(chatId)) return { ok: false, error: SESSION_EXTERNAL_ID_FOLD_ERROR };
+  if (!isSafeSessionExternalId(chatId)) {
+    return {
+      ok: false,
+      error: `The chatId argument is not usable: ${SESSION_EXTERNAL_ID_FOLD_ERROR.replace(/^externalId/, "it")}. Pass another chatId, or omit it.`,
+    };
+  }
 
   const body = CreateSessionRequestBody.safeParse({
     type: "chat.agent",
@@ -514,7 +553,9 @@ const createChatSession: CreateChatSession = async (
       tags: [`chat:${chatId}`],
     },
   });
-  if (!body.success) return { ok: false, error: body.error.message };
+  if (!body.success) {
+    return { ok: false, error: invalidArguments(body.error.issues, chatArgumentName) };
+  }
 
   const triggerConfig = {
     ...body.data.triggerConfig,
@@ -535,7 +576,11 @@ const createChatSession: CreateChatSession = async (
     if (isCached) {
       const stored = z.object({ mcpBinding: ChatBinding }).safeParse(session.metadata);
       if (!stored.success) {
-        return { ok: false, error: "This chat was started without a binding; start a new chatId" };
+        return {
+          ok: false,
+          error:
+            "This chat was started without a binding. Pass a new chatId to start another chat.",
+        };
       }
       const { userId, client, task } = stored.data.mcpBinding;
       if (
@@ -546,7 +591,8 @@ const createChatSession: CreateChatSession = async (
       ) {
         return {
           ok: false,
-          error: "This chat belongs to another client or agent; use a new chatId",
+          error:
+            "This chat belongs to another client or agent. Pass a new chatId to start your own chat.",
         };
       }
     }
@@ -554,13 +600,13 @@ const createChatSession: CreateChatSession = async (
     if (session.closedAt) {
       return {
         ok: false,
-        error: "Session is closed; use a different externalId to create a new session",
+        error: "The session of this chat is closed. Pass a new chatId to start another chat.",
       };
     }
     if (session.expiresAt && session.expiresAt.getTime() < Date.now()) {
       return {
         ok: false,
-        error: "Session is expired; use a different externalId to create a new session",
+        error: "The session of this chat has expired. Pass a new chatId to start another chat.",
       };
     }
 
@@ -578,7 +624,12 @@ const createChatSession: CreateChatSession = async (
 
     return { ok: true, sessionId: session.friendlyId, runId: run.friendlyId, isCached };
   } catch (error) {
-    if (error instanceof ServiceValidationError) return { ok: false, error: error.message };
+    if (error instanceof ServiceValidationError) {
+      return {
+        ok: false,
+        error: `The chat could not be started: ${fence(error.message, "agent-chat-error", 500)}. Check the agentId and try again.`,
+      };
+    }
     throw error;
   }
 };
@@ -610,8 +661,10 @@ const canTriggerTask =
   (ctx: McpToolContext, envType: AuthenticatedEnvironment["type"]) => (taskIdentifier: string) =>
     ctx.ability?.can("trigger", { type: "tasks", id: taskIdentifier, envType }) ?? false;
 
-const noActiveChat = (chatId: string, hint = "") =>
-  errorResult(`No active chat with ID "${chatId}".${hint}`);
+const noActiveChat = (chatId: string) =>
+  errorResult(
+    `No active chat with chatId ${echo(chatId, "chat-id")}. Use start_agent_chat to start one.`
+  );
 
 export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpToolDefinition[] {
   const store = () => options.store ?? mcpChatHandleStore();
@@ -686,7 +739,7 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
       auth,
       handler: async (args, identity, request, extra) => {
         const parsed = schema.safeParse(args ?? {});
-        if (!parsed.success) return errorResult(`Invalid arguments: ${parsed.error.message}`);
+        if (!parsed.success) return errorResult(invalidArguments(parsed.error.issues));
         const result = await gated(parsed.data, identity, request, extra);
         return missing.has(parsed.data)
           ? tool.missing((parsed.data as { chatId: string }).chatId)
@@ -706,13 +759,12 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
       auth: { action: "write", subject: "sessions" },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const canTrigger = canTriggerTask(ctx, environment.type);
         if (!canTrigger(input.agentId)) {
-          return fencedError(
-            `Starting this chat needs permission to trigger the ${input.agentId} task`,
-            "agent-chat-error"
+          return errorResult(
+            `Starting this chat needs permission to trigger the ${echo(input.agentId, "agent-id")} task. Nothing was started.`
           );
         }
 
@@ -750,7 +802,11 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
             Date.now() + (options.maxWaitMs ?? MAX_WAIT_MS),
             ctx.signal
           );
-          if (!tail) return errorResult("Timed out reading the session. Try again.");
+          if (!tail) {
+            return errorResult(
+              "Reading the chat session took too long. Call start_agent_chat again with the same chatId."
+            );
+          }
           lastEventId = tail.id;
         }
 
@@ -787,10 +843,10 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
         "Send a message to an active agent chat and get the full response text back. Use the chatId from start_agent_chat. The agent remembers full context from previous messages in the same chat.",
       shape: SendAgentMessageInput.shape,
       approval: "none",
-      missing: (chatId) => noActiveChat(chatId, " Use start_agent_chat first."),
+      missing: (chatId) => noActiveChat(chatId),
       run: async (input, handle, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const { userId } = ctx.identity;
         const client = chatHandleScope(ctx.identity);

@@ -10,6 +10,8 @@ import { type TaskRun } from "@trigger.dev/database";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import { baseWorkerQueue } from "~/runEngine/concerns/workerQueueSplit.server";
 import { logger } from "~/services/logger.server";
+import { copyPacketToEnvironment } from "~/v3/objectStore.server";
+import { windowReplay } from "~/v3/buffer/replayWindowPayload";
 import { BaseService, ServiceValidationError } from "./baseService.server";
 import { OutOfEntitlementError, TriggerTaskService } from "./triggerTask.server";
 import { type RunOptionsData } from "../testTask";
@@ -106,14 +108,60 @@ export class ReplayTaskRunService extends BaseService {
       select: {
         id: true,
         type: true,
+        slug: true,
+        project: { select: { externalRef: true } },
       },
     });
 
-    const payloadPacket = await this.overrideExistingPayloadPacket(
-      existingTaskRun,
-      overrideOptions.payload,
-      overrideOptions.payloadType
+    // A buffered task's window run replays with its items as one envelope.
+    const window = await windowReplay(existingTaskRun, overrideOptions);
+    const sourcePacket =
+      window?.payload ??
+      (await this.overrideExistingPayloadPacket(
+        existingTaskRun,
+        overrideOptions.payload,
+        overrideOptions.payloadType
+      ));
+    // Checked before the payload copy, so a refused replay leaves no copy behind.
+    const [queueError, taskQueue] = await tryCatch(
+      this._prisma.taskQueue.findFirst({
+        where: {
+          runtimeEnvironmentId: authenticatedEnvironment.id,
+          name: overrideOptions.queue ?? existingTaskRun.queue,
+        },
+      })
     );
+    if (queueError) {
+      // Like any other unexpected failure below: no run.
+      logger.error("Failed to replay a run", { error: queueError.message });
+      return;
+    }
+
+    if (overrideOptions.queue && !taskQueue) {
+      throw new ServiceValidationError(
+        `Queue "${overrideOptions.queue}" was not found in this environment`
+      );
+    }
+
+    // A stored payload's path is relative to its environment: a replay into another environment
+    // needs its own copy.
+    const [copyError, payloadPacket] = await tryCatch(
+      copyPacketToEnvironment(
+        sourcePacket,
+        { projectRef: existingEnvironment.project.externalRef, envSlug: existingEnvironment.slug },
+        {
+          projectRef: authenticatedEnvironment.project.externalRef,
+          envSlug: authenticatedEnvironment.slug,
+        }
+      )
+    );
+    if (copyError) {
+      logger.error("Failed to copy a replayed run's payload to the new environment", {
+        taskRunId: existingTaskRun.id,
+        error: copyError.message,
+      });
+      throw new ServiceValidationError("The run's payload couldn't be copied to that environment");
+    }
     const parsedPayload =
       payloadPacket.dataType === "application/json"
         ? await parsePacket(payloadPacket)
@@ -133,19 +181,6 @@ export class ReplayTaskRunService extends BaseService {
         baseWorkerQueue(existingTaskRun.workerQueue);
 
     try {
-      const taskQueue = await this._prisma.taskQueue.findFirst({
-        where: {
-          runtimeEnvironmentId: authenticatedEnvironment.id,
-          name: overrideOptions.queue ?? existingTaskRun.queue,
-        },
-      });
-
-      if (overrideOptions.queue && !taskQueue) {
-        throw new ServiceValidationError(
-          `Queue "${overrideOptions.queue}" was not found in this environment`
-        );
-      }
-
       const triggerTaskService = new TriggerTaskService();
       const triggerInRegion = (region: string | undefined) =>
         triggerTaskService.call(
@@ -168,7 +203,7 @@ export class ReplayTaskRunService extends BaseService {
                 (overrideOptions.delaySeconds
                   ? new Date(Date.now() + overrideOptions.delaySeconds * 1000)
                   : undefined),
-              ttl: overrideOptions.ttl ?? overrideOptions.ttlSeconds,
+              ttl: overrideOptions.ttl ?? overrideOptions.ttlSeconds ?? (window ? 0 : undefined),
               idempotencyKey: overrideOptions.idempotencyKey,
               idempotencyKeyTTL:
                 overrideOptions.idempotencyKeyTTL ??
@@ -212,6 +247,7 @@ export class ReplayTaskRunService extends BaseService {
             ),
             triggerSource: overrideOptions.triggerSource ?? "api",
             triggerAction: "replay",
+            ...(window && { customIcon: "buffered", bufferAnnotation: window.annotation }),
           }
         );
 

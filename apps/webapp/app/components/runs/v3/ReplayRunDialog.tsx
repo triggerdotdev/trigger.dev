@@ -183,9 +183,13 @@ function ReplayForm({
 
   const isSubmitting = navigation.formAction === formAction;
 
-  const editablePayload =
-    replayData.payloadType === "application/json" ||
-    replayData.payloadType === "application/super+json";
+  // A buffered task's run: its payload is the array of the window's items (one item for a direct
+  // trigger), and the replay runs once with them.
+  const bufferWindow = replayData.bufferWindow;
+  const editablePayload = bufferWindow
+    ? bufferWindow.editable
+    : replayData.payloadType === "application/json" ||
+      replayData.payloadType === "application/super+json";
   const versionChoices = replayVersionChoices(replayData.latestVersions, replayData.currentVersion);
   const offerCurrent = replayData.disableVersionSelection || replayData.taskInCurrentVersion;
 
@@ -211,7 +215,10 @@ function ReplayForm({
     lastResult: lastSubmission as any,
     onSubmit(event, { formData }) {
       event.preventDefault();
-      if (editablePayload) {
+      // An unchanged window replays its stored envelope as is, without re-encoding the items.
+      const unchangedWindow =
+        bufferWindow !== undefined && currentPayloadJson.current === replayData.payload;
+      if (editablePayload && !unchangedWindow) {
         formData.set(fields.payload.name, currentPayloadJson.current);
       }
       formData.set(fields.metadata.name, currentMetadataJson.current);
@@ -292,15 +299,33 @@ function ReplayForm({
                       >
                         Payload
                       </TabButton>
-                      {!editablePayload && (
+                      {bufferWindow?.editable && (
                         <InfoIconTooltip
                           content={
                             <span className="text-sm">
-                              Payload is not editable for runs with{" "}
-                              <TextLink to={docsPath("triggering#large-payloads")}>
-                                large payloads.
-                              </TextLink>
+                              An unedited replay keeps every item exactly. Any edit sends every item
+                              as plain JSON, so types like Date arrive as strings.
                             </span>
+                          }
+                        />
+                      )}
+                      {!editablePayload && (
+                        <InfoIconTooltip
+                          content={
+                            bufferWindow ? (
+                              <span className="text-sm">
+                                These items are too large to edit here. Replay them unchanged or use
+                                the <TextLink to={docsPath("management/runs/replay")}>API</TextLink>
+                                .
+                              </span>
+                            ) : (
+                              <span className="text-sm">
+                                Payload is not editable for runs with{" "}
+                                <TextLink to={docsPath("triggering#large-payloads")}>
+                                  large payloads.
+                                </TextLink>
+                              </span>
+                            )
                           }
                         />
                       )}
@@ -315,6 +340,11 @@ function ReplayForm({
                       Metadata
                     </TabButton>
                   </div>
+                  {bufferWindow && (
+                    <Hint className="pr-2">
+                      {bufferWindowNote(bufferWindow.itemCount, bufferWindow.editable)}
+                    </Hint>
+                  )}
                 </TabContainer>
               }
             />
@@ -633,4 +663,11 @@ function ReplayForm({
       </div>
     </Form>
   );
+}
+
+function bufferWindowNote(itemCount: number | undefined, editable: boolean): string {
+  if (editable) return "The replay runs once with the items in this array";
+  const items =
+    itemCount === undefined ? "items" : itemCount === 1 ? "1 item" : `${itemCount} items`;
+  return `Replays the same ${items} unchanged (too large to edit here)`;
 }

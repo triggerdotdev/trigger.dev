@@ -29,6 +29,7 @@ import {
   UpdateSessionInput,
   WriteSessionChannelInput,
 } from "./schemas/sessions";
+import { ENVIRONMENT_NOT_FOUND, NO_SESSION_CHANNELS, fence } from "./format/toolErrors";
 
 const auth = { action: "write", subject: "sessions" } as const;
 
@@ -189,7 +190,7 @@ type AppendChannelRecord = (
 const appendChannelRecord: AppendChannelRecord = async (environment, session, record) => {
   const stream = getRealtimeStreamInstance(environment, "v2", { session });
   if (!(stream instanceof S2RealtimeStreams)) {
-    return { ok: false, error: "Session channels require the S2 realtime backend" };
+    return { ok: false, error: `${NO_SESSION_CHANNELS} Nothing was written.` };
   }
 
   const [appendError] = await tryCatch(
@@ -202,7 +203,10 @@ const appendChannelRecord: AppendChannelRecord = async (environment, session, re
     )
   );
   if (appendError instanceof ServiceValidationError) {
-    return { ok: false, error: appendError.message };
+    return {
+      ok: false,
+      error: `The record was refused: ${fence(appendError.message, "session-channel-error", 500)}. Nothing was written. Fix the value and call write_session_channel again.`,
+    };
   }
   if (appendError) throw appendError;
   return { ok: true };
@@ -225,18 +229,26 @@ export function createSessionsWriteTools(
       run: async (input, ctx) => {
         if (!SESSION_CHANNEL_NAME_REGEX.test(input.channel)) {
           return errorResult(
-            `Invalid channel name "${input.channel}": use 1-128 chars from [A-Za-z0-9._-].`
+            `The channel argument ${fence(input.channel, "session-channel")} is not a valid channel name. Use 1-128 characters from [A-Za-z0-9._-]. Nothing was written.`
           );
         }
 
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const session = await resolveSessionWithWriterFallback(environment.id, input.sessionId);
-        if (!session) return errorResult("Session not found");
-        if (session.closedAt) return errorResult("Cannot append to a closed session");
+        if (!session) {
+          return errorResult(sessionNotFound(input.sessionId));
+        }
+        if (session.closedAt) {
+          return errorResult(
+            "This session is closed, so nothing was written. Use list_sessions to find an open session."
+          );
+        }
         if (session.expiresAt && session.expiresAt.getTime() < Date.now()) {
-          return errorResult("Cannot append to an expired session");
+          return errorResult(
+            "This session has expired, so nothing was written. Use list_sessions to find an open session."
+          );
         }
 
         const appended = await append(environment, session, {

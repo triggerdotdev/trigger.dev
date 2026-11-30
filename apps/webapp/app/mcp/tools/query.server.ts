@@ -11,6 +11,7 @@ import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { formatQueryResults, formatSchemaTable } from "./format/query";
 import { QueryInput, QuerySchemaInput } from "./schemas/query";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
+import { ENVIRONMENT_NOT_FOUND, echo, fence } from "./format/toolErrors";
 
 // Same ceiling the query route applies to a delegated (non-secret-key) credential.
 const MCP_QUERY_SCOPE_CEILING: QueryScopeCeiling = "environment";
@@ -24,7 +25,9 @@ export async function runScopedQuery(
     from?: string | null;
     to?: string | null;
   }
-): Promise<{ ok: true; rows: Record<string, unknown>[] } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; rows: Record<string, unknown>[] } | { ok: false; error: string; invalidQuery?: true }
+> {
   const resolvedScope = resolveQueryScope({
     ceiling: MCP_QUERY_SCOPE_CEILING,
     requested: options.scope,
@@ -51,10 +54,17 @@ export async function runScopedQuery(
     }
     if (queryResult.error instanceof QueryError) {
       logger.warn("MCP query error", { error: queryResult.error.message });
-      return { ok: false, error: queryResult.error.message };
+      return {
+        ok: false,
+        error: `The query could not be run: ${fence(queryResult.error.message, "query-error", 1_000)}`,
+        invalidQuery: true,
+      };
     }
     logger.error("MCP query error", { error: queryResult.error });
-    return { ok: false, error: "An unexpected error occurred while executing the query." };
+    return {
+      ok: false,
+      error: "The query failed unexpectedly. Try again later.",
+    };
   }
 
   return { ok: true, rows: queryResult.result.rows as Record<string, unknown>[] };
@@ -86,7 +96,9 @@ export const queryTools: McpToolDefinition[] = [
 
       if (!table) {
         const available = tables.map((t) => `${t.name} (${t.description ?? ""})`).join(", ");
-        return errorResult(`Table "${input.table}" not found. Available tables: ${available}`);
+        return errorResult(
+          `Table ${echo(input.table, "table-name")} was not found. Use one of the available tables: ${available}`
+        );
       }
 
       return textResult(formatSchemaTable(table));
@@ -101,10 +113,16 @@ export const queryTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "query" },
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const result = await runScopedQuery(environment, input);
-      if (!result.ok) return errorResult(result.error);
+      if (!result.ok) {
+        return errorResult(
+          result.invalidQuery
+            ? `${result.error}\nThe query may be invalid, or it may have hit a time or resource limit. Check it against get_query_schema, and narrow the time range or add filters, then call query again.`
+            : result.error
+        );
+      }
 
       const rowCount = result.rows.length;
       return queryResultText(

@@ -1115,7 +1115,7 @@ describe("error write tools", () => {
         ["ignore_error", { errorId: "error_fpAlpha", occurrenceRate: 0.5 }],
       ] as const) {
         const result = await call(tool, args);
-        outcomes.push([result.isError, textOf(result).startsWith('{"error":"Invalid arguments')]);
+        outcomes.push([result.isError, textOf(result).startsWith("Invalid arguments")]);
       }
 
       expect(outcomes).toEqual(Array(8).fill([true, true]));

@@ -124,6 +124,7 @@ import {
   v3RunRedirectPath,
   v3RunSpanPath,
   v3RunsPath,
+  v3TaskPagePath,
   v3ScheduledTaskSchedulePath,
   v3WebhookDeliveryPath,
   v3WebhookEndpointPath,
@@ -577,9 +578,11 @@ function RunBody({
                   ? "scheduled"
                   : run.isWebhook
                     ? "webhook"
-                    : run.isCached
-                      ? "task-cached"
-                      : "task"
+                    : run.isBufferedTask
+                      ? "buffered"
+                      : run.isCached
+                        ? "task-cached"
+                        : "task"
             }
             spanName={run.taskIdentifier}
             className="size-5 min-h-5 min-w-5"
@@ -692,8 +695,19 @@ function RunBody({
                     <SimpleTooltip
                       button={
                         <TextLink
-                          to={v3RunsPath(organization, project, environment, {
-                            tasks: [run.taskIdentifier],
+                          to={v3TaskPagePath(organization, project, environment, {
+                            slug: run.taskIdentifier,
+                            // A wrong guess (an old run with no task kind) redirects to the
+                            // task's own page.
+                            triggerSource: run.isAgentRun
+                              ? "AGENT"
+                              : run.isScheduled
+                                ? "SCHEDULED"
+                                : run.isWebhook
+                                  ? "WEBHOOK"
+                                  : run.isBufferedTask
+                                    ? "BUFFERED"
+                                    : "STANDARD",
                           })}
                         >
                           <CopyableText
@@ -703,7 +717,7 @@ function RunBody({
                           />
                         </TextLink>
                       }
-                      content={`View runs filtered by ${run.taskIdentifier}`}
+                      content={`Open the ${run.taskIdentifier} task`}
                       disableHoverableContent
                     />
                   </Property.Value>
@@ -1147,6 +1161,22 @@ function RunBody({
                     </Property.Value>
                   </Property.Item>
                 )}
+                {run.buffer && (
+                  <Property.Item>
+                    <Property.Label>Buffered</Property.Label>
+                    <Property.Value>
+                      <BufferedWindowSummary buffer={run.buffer} />
+                    </Property.Value>
+                  </Property.Item>
+                )}
+                {run.buffer?.bufferKey && (
+                  <Property.Item>
+                    <Property.Label>Buffer key</Property.Label>
+                    <Property.Value>
+                      <CopyableText value={run.buffer.bufferKey} className="font-mono" />
+                    </Property.Value>
+                  </Property.Item>
+                )}
                 <Property.Item>
                   <Property.Label>Queue</Property.Label>
                   <Property.Value>
@@ -1277,7 +1307,7 @@ function RunBody({
                       Admin only
                     </Paragraph>
                     <Property.Item>
-                      <Property.Label>Buffered</Property.Label>
+                      <Property.Label>Held by mollifier</Property.Label>
                       <Property.Value>{run.isBuffered ? "Yes" : "No"}</Property.Value>
                     </Property.Item>
                     <Property.Item>
@@ -1917,4 +1947,92 @@ function SpanEntity({ span, statusAccessory }: { span: Span; statusAccessory?: R
       assertNever(span.entity);
     }
   }
+}
+
+const BUFFER_CLOSE_REASON: Record<string, string> = {
+  count: "closed by count",
+  time: "closed by time",
+  size: "closed by size",
+};
+
+type BufferedWindow = {
+  itemCount: number;
+  closeReason: string;
+  firstItemAt: Date | string;
+  closedAt: Date | string;
+  maxItems?: number;
+  maxDelayMs?: number;
+};
+
+/** "100 items, closed by count 1.2s after the first", with how full each limit got. */
+function BufferedWindowSummary({ buffer }: { buffer: BufferedWindow }) {
+  const openMs = Math.max(
+    0,
+    new Date(buffer.closedAt).getTime() - new Date(buffer.firstItemAt).getTime()
+  );
+  const items = `${buffer.itemCount.toLocaleString()} ${buffer.itemCount === 1 ? "item" : "items"}`;
+  // "direct": a replay of a window that failed before its run existed, so it has no window details.
+  if (buffer.closeReason === "direct") {
+    return <span>{items}, replayed from a window with no details</span>;
+  }
+  const reason = BUFFER_CLOSE_REASON[buffer.closeReason] ?? `closed (${buffer.closeReason})`;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <span>
+        {items}, {reason} {formatDurationMilliseconds(openMs, { style: "short" })} after the first
+      </span>
+      {buffer.maxItems !== undefined && buffer.maxDelayMs !== undefined ? (
+        <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 text-xs">
+          <BufferLimitMeter
+            label="Items"
+            value={buffer.itemCount}
+            limit={buffer.maxItems}
+            reached={buffer.closeReason === "count"}
+            format={(n) => n.toLocaleString()}
+          />
+          <BufferLimitMeter
+            label="Time"
+            value={openMs}
+            limit={buffer.maxDelayMs}
+            reached={buffer.closeReason === "time"}
+            format={(ms) => formatDurationMilliseconds(ms, { style: "short" })}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function BufferLimitMeter({
+  label,
+  value,
+  limit,
+  reached,
+  format,
+}: {
+  label: string;
+  value: number;
+  limit: number;
+  reached: boolean;
+  format: (n: number) => string;
+}) {
+  const fraction = limit > 0 ? Math.min(1, value / limit) : 0;
+  return (
+    <>
+      <span className="text-text-dimmed">{label}</span>
+      <div className="relative h-1 w-full min-w-16 rounded-full bg-background-dimmed">
+        <div
+          className={cn(
+            "absolute left-0 top-0 h-full rounded-full",
+            reached ? "bg-tasks" : "bg-charcoal-500"
+          )}
+          style={{ width: `${Math.max(fraction * 100, 2)}%` }}
+        />
+      </div>
+      <span className={cn("tabular-nums", reached ? "text-text-bright" : "text-text-dimmed")}>
+        {format(value)} of {format(limit)}
+      </span>
+    </>
+  );
 }

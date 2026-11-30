@@ -1,4 +1,4 @@
-import type { TriggerTaskRequestBody } from "@trigger.dev/core/v3";
+import type { RunAnnotations, TriggerTaskRequestBody } from "@trigger.dev/core/v3";
 import type { RunEngineVersion, TaskRun } from "@trigger.dev/database";
 import { env } from "~/env.server";
 import { IdempotencyKeyConcern } from "~/runEngine/concerns/idempotencyKeys.server";
@@ -44,6 +44,8 @@ export type TriggerTaskServiceOptions = {
   sessionInSeq?: number;
   /** The first `.in` seq it is started to answer, if before the tail (`RunAnnotations.sessionInFirstSeq`). */
   sessionInFirstSeq?: number;
+  /** A buffered task's window run: what the window held (`RunAnnotations.buffer`). */
+  bufferAnnotation?: RunAnnotations["buffer"];
 };
 
 export { OutOfEntitlementError } from "../outOfEntitlementError.server";

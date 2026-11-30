@@ -14,6 +14,15 @@ import type { Duration, Limiter } from "./rateLimiter.server";
 import { createRedisRateLimitClient, RateLimiter } from "./rateLimiter.server";
 import { RedisCacheStore } from "./unkey/redisCacheStore.server";
 
+const RATE_LIMIT_HEADERS = new Set([
+  "x-ratelimit-limit",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+]);
+
+/** The buffered trigger endpoint, the only route that sets its own x-ratelimit-* headers. */
+const BUFFER_ROUTE = /^\/api\/v1\/tasks\/[^/]+\/buffer$/;
+
 const DurationSchema = z.custom<Duration>((value) => {
   if (typeof value !== "string") {
     throw new Error("Duration must be a string");
@@ -427,6 +436,15 @@ export function authorizationRateLimitMiddleware({
     res.set("x-ratelimit-reset", reset.toString());
 
     if (success) {
+      if (!BUFFER_ROUTE.test(req.path)) return next();
+      // A route that answers with its own x-ratelimit-* headers (the buffered trigger's 429s) must
+      // replace these rather than add to them: Remix appends route headers, and clients read the
+      // first value, so they'd retry on this limiter's reset instead of the route's.
+      const append = res.append.bind(res);
+      res.append = ((field: string, value?: string[] | string) =>
+        RATE_LIMIT_HEADERS.has(field.toLowerCase()) && value !== undefined
+          ? res.set(field, value)
+          : append(field, value)) as typeof res.append;
       return next();
     }
 

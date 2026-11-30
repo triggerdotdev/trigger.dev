@@ -24,6 +24,7 @@ const KINDS: Record<UnifiedTaskListItem["kind"], string> = {
   SCHEDULED: "scheduled",
   AGENT: "agent",
   WEBHOOK: "webhook",
+  BUFFERED: "buffered",
 };
 
 const ListTasksInput = CommonProjectsInput.extend({
@@ -104,7 +105,7 @@ export function createTaskListTools({
     defineReadTool({
       name: "list_tasks",
       title: "List Tasks",
-      description: `List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent or webhook), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns ${PAGE_SIZE} tasks per page.`,
+      description: `List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent, webhook or buffered), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns ${PAGE_SIZE} tasks per page.`,
       shape: ListTasksInput.shape,
       auth: { action: "read", subject: "tasks" },
       run: async (input, ctx) => {

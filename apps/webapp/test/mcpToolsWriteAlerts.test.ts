@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: mocks.dbProxy(),
   prisma: mocks.dbProxy(),
   webhookPrisma: mocks.dbProxy(),
@@ -102,6 +105,7 @@ import {
   pending,
   resetConfirmations,
 } from "./helpers/mcpConfirm";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 async function seed(prisma: PrismaClient) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;
@@ -399,7 +403,9 @@ describe("legacy MCP write tools", () => {
       );
 
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toContain("needs permissions you don't have: my-task");
+      expect(textOf(result)).toMatch(
+        /needs permissions this connection does not have: <untrusted-data source="denied-permissions"[^>]*>my-task<\/untrusted-data/
+      );
     }
   );
 
@@ -416,7 +422,7 @@ describe("legacy MCP write tools", () => {
       );
 
       expect(result).toMatchObject({ isError: true });
-      expect(textOf(result)).toContain("Webhook delivery not found");
+      expect(textOf(result)).toContain("Webhook delivery whd_orig was not found");
     }
   );
 

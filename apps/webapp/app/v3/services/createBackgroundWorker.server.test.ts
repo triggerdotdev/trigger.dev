@@ -213,6 +213,7 @@ describe("worker task creation", () => {
             queueId: queue.id,
             queueName: queue.name,
             gates: null,
+            buffer: null,
           },
         ],
         [
@@ -224,6 +225,7 @@ describe("worker task creation", () => {
             queueId: queue.id,
             queueName: queue.name,
             gates: null,
+            buffer: null,
           },
         ],
       ]);

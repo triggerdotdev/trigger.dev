@@ -1,5 +1,10 @@
 import type { ClickHouse } from "@internal/clickhouse";
-import { ScheduledTaskPayload, parsePacket, prettyPrintPacket } from "@trigger.dev/core/v3";
+import {
+  BufferConfig,
+  ScheduledTaskPayload,
+  parsePacket,
+  prettyPrintPacket,
+} from "@trigger.dev/core/v3";
 import {
   type Prisma,
   type PrismaClientOrTransaction,
@@ -114,6 +119,13 @@ export type TestTaskResult =
     }
   | {
       foundTask: true;
+      triggerSource: "BUFFERED";
+      task: Task;
+      /** The window limits of the version being tested. */
+      buffer: { maxItems: number; maxDelay: string } | null;
+    }
+  | {
+      foundTask: true;
       triggerSource: "WEBHOOK";
     }
   | {
@@ -123,6 +135,10 @@ export type TestTaskResult =
 export type StandardTaskResult = Extract<
   TestTaskResult,
   { foundTask: true; triggerSource: "STANDARD" }
+>;
+export type BufferedTaskResult = Extract<
+  TestTaskResult,
+  { foundTask: true; triggerSource: "BUFFERED" }
 >;
 export type ScheduledTaskResult = Extract<
   TestTaskResult,
@@ -298,6 +314,20 @@ export class TestTaskPresenter {
     };
 
     switch (task.triggerSource) {
+      // Test items go through the buffer, so there are no run options to offer.
+      case "BUFFERED": {
+        const row = await this.replica.backgroundWorkerTask.findFirst({
+          where: { id: task.id },
+          select: { config: true },
+        });
+        const buffer = BufferConfig.safeParse(row?.config);
+        return {
+          foundTask: true,
+          triggerSource: "BUFFERED",
+          task: taskWithEnvironment,
+          buffer: buffer.success ? buffer.data : null,
+        };
+      }
       case "STANDARD":
         return {
           foundTask: true,

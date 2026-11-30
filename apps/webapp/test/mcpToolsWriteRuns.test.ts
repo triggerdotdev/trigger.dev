@@ -209,7 +209,9 @@ describe("run edit tools", () => {
     for (const { tool, service, args, run } of CASES) {
       const foreign = await createRun(staging.id, run);
       const result = await call(tools, tool, { ...args, runId: foreign.friendlyId });
-      expect(textOf(result), tool).toContain("Run not found");
+      expect(textOf(result), tool).toContain(
+        `Run ${foreign.friendlyId} was not found in this environment. Use list_runs`
+      );
       expect(services[service], tool).not.toHaveBeenCalled();
     }
   });
@@ -338,7 +340,7 @@ describe("run edit tools", () => {
     const result = await call(tools, "reschedule_run", { runId: run.friendlyId, delay: "1h" });
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("Cannot reschedule a run that is not delayed");
+    expect(textOf(result)).toContain("This run is not delayed, so it cannot be rescheduled");
     expect(services.rescheduleRun).not.toHaveBeenCalled();
   });
 
@@ -351,7 +353,7 @@ describe("run edit tools", () => {
     const result = await call(tools, "reset_run_idempotency_key", { runId: run.friendlyId });
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("This run does not have an idempotency key");
+    expect(textOf(result)).toContain("has no idempotency key");
     expect(services.resetIdempotencyKey).not.toHaveBeenCalled();
   });
 });
@@ -366,31 +368,31 @@ describe("run edits that would change nothing", () => {
         tool: "reset_run_idempotency_key",
         run: {},
         args: {},
-        refusal: (id: string) => `Run "${id}" has no idempotency key to reset; nothing changed.`,
+        refusal: (id: string) => `Run ${id} has no idempotency key to reset; nothing changed.`,
       },
       {
         tool: "add_run_tags",
         run: { runTags: ["a", "b"] },
         args: { tags: ["b", "a", "a"] },
-        refusal: (id: string) => `Run "${id}" already has every tag given; nothing changed.`,
+        refusal: (id: string) => `Run ${id} already has every tag given; nothing changed.`,
       },
       {
         tool: "reschedule_run",
         run: { status: "EXECUTING" },
         args: { delay: "1h" },
-        refusal: (id: string) => `Run "${id}" is not delayed; nothing changed.`,
+        refusal: (id: string) => `Run ${id} is not delayed; nothing changed.`,
       },
       {
         tool: "update_run_metadata",
         run: { metadata: JSON.stringify({ a: 1, b: [2] }), metadataType: "application/json" },
         args: { operations: [{ type: "set", key: "b", value: [2] }] },
-        refusal: (id: string) => `The metadata of run "${id}" already matches; nothing changed.`,
+        refusal: (id: string) => `The metadata of run ${id} already matches; nothing changed.`,
       },
       {
         tool: "update_run_metadata",
         run: { metadata: '{"b":{"y":2,"x":1},"a":1}', metadataType: "application/json" },
         args: { metadata: { a: 1, b: { x: 1, y: 2 } } },
-        refusal: (id: string) => `The metadata of run "${id}" already matches; nothing changed.`,
+        refusal: (id: string) => `The metadata of run ${id} already matches; nothing changed.`,
       },
       {
         tool: "update_run_metadata",
@@ -400,14 +402,14 @@ describe("run edits that would change nothing", () => {
         },
         args: { operations: [{ type: "set", key: "a", value: 1 }] },
         refusal: (id: string) =>
-          `Run "${id}": Cannot update metadata for a completed run; nothing changed.`,
+          `Run ${id}: Cannot update metadata for a completed run; nothing changed.`,
       },
       {
         tool: "add_run_tags",
         run: { runTags: Array.from({ length: 9 }, (_, i) => `t${i}`) },
         args: { tags: ["a", "b", "t0"] },
         refusal: (id: string) =>
-          `Run "${id}": Runs can only have 10 tags, you're trying to set 11. No tags were added; nothing changed.`,
+          `Run ${id}: Runs can only have 10 tags, you're trying to set 11. No tags were added; nothing changed.`,
       },
     ];
 
@@ -433,7 +435,9 @@ describe("run edits on a run that does not exist", () => {
       resetConfirmations({ autoApprove: false });
       const result = await call(tools, tool, { ...args, runId: "run_doesnotexist" });
       expect(result.isError, tool).toBe(true);
-      expect(textOf(result), tool).toBe("Run not found");
+      const text = textOf(result);
+      expect(text, tool).toContain("run_doesnotexist");
+      expect(text, tool).toContain("list_runs");
       expect(pending(), tool).toEqual([]);
     }
     for (const service of Object.values(services)) expect(service).not.toHaveBeenCalled();
@@ -883,7 +887,7 @@ describe("run edit tools on a buffered run", () => {
         );
         const notDelayed = await bufferRun(buffer, seeded.prod);
         expect(await call("reschedule_run", { runId: notDelayed, delay: "2h" })).toBe(
-          `Run "${notDelayed}" is not delayed; nothing changed.`
+          `Run ${notDelayed} is not delayed; nothing changed.`
         );
         expect(pending()).toEqual([]);
 
@@ -900,7 +904,7 @@ describe("run edit tools on a buffered run", () => {
           tags: Array.from({ length: 9 }, (_, i) => `t${i}`),
         });
         expect(await call("add_run_tags", { runId: full, tags: ["a", "b"] })).toBe(
-          `Run "${full}": Runs can only have 10 tags, you're trying to set 11. No tags were added; nothing changed.`
+          `Run ${full}: Runs can only have 10 tags, you're trying to set 11. No tags were added; nothing changed.`
         );
         expect(pending()).toEqual([]);
 
@@ -913,7 +917,9 @@ describe("run edit tools on a buffered run", () => {
           ["reschedule_run", { delay: "2h" }],
           ["reset_run_idempotency_key", {}],
         ] as const) {
-          expect(await call(tool, { runId: foreign, ...args }), tool).toContain("Run not found");
+          expect(await call(tool, { runId: foreign, ...args }), tool).toContain(
+            "was not found in this environment. Use list_runs"
+          );
         }
         const untouched = await snapshotOf(buffer, foreign);
         expect(untouched.tags).toEqual([]);

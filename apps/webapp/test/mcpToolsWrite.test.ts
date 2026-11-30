@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -62,8 +65,11 @@ import { orgsWriteTools } from "~/mcp/tools/orgsWrite.server";
 import { createRunsWriteTools } from "~/mcp/tools/runsWrite.server";
 import { createTasksWriteTools } from "~/mcp/tools/tasksWrite.server";
 import { sanitizeTriggerSource } from "~/utils/triggerSource";
+import { OutOfEntitlementError } from "~/v3/outOfEntitlementError.server";
+import { QueueSizeLimitExceededError, ServiceValidationError } from "~/v3/services/common.server";
 import { TriggerTaskInput } from "~/mcp/tools/schemas/write";
 import { TriggerTaskInput as CliTriggerTaskInput } from "../../../packages/cli-v3/src/mcp/schemas";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 function tool(tools: McpToolDefinition[], name: string) {
   return tools.find((t) => t.name === name)!.handler;
@@ -190,6 +196,24 @@ describe("mcp write tools", () => {
     }
   );
 
+  postgresTest(
+    "replay_run names what is known when the service creates no replay",
+    async ({ prisma }) => {
+      const { run, identity, request, scope } = await seed(prisma);
+
+      const result = await tool(
+        createRunsWriteTools({ replayRun: async () => null }),
+        "replay_run"
+      )({ ...scope, runId: run.friendlyId }, identity, request);
+
+      const text = textOf(result);
+      expect(result.isError).toBe(true);
+      expect(text).toContain(`Run ${run.friendlyId} was found, but no replay was created`);
+      expect(text).toContain("plan or billing state");
+      expect(text).not.toContain("list_runs");
+    }
+  );
+
   // Catches: dropping the per-task trigger check, so write:runs alone could replay.
   postgresTest("replay_run requires trigger permission on the run's task", async ({ prisma }) => {
     const { a, run, scope } = await seed(prisma);
@@ -275,6 +299,51 @@ describe("mcp write tools", () => {
       expect(result.isError).toBe(true);
       expect(textOf(result)).toContain("Organization not found");
       expect(await prisma.project.count()).toBe(before);
+    }
+  );
+
+  postgresTest(
+    "create_project_in_org checks the target organization's MCP access first",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      resetConfirmations({ autoApprove: false });
+      await prisma.organization.update({
+        where: { id: a.organization.id },
+        data: { isActivated: true },
+      });
+      const create = (name: string, orgParam = a.organization.slug) =>
+        tool(orgsWriteTools, "create_project_in_org")({ orgParam, name }, identity, request);
+      const projects = () => prisma.project.count({ where: { organizationId: a.organization.id } });
+      const before = await projects();
+
+      await prisma.mcpOrganizationPolicy.create({
+        data: { organizationId: a.organization.id, allowMcp: false },
+      });
+      const refused = await create("refused");
+      const refusedById = await create("refused", a.organization.id);
+      const afterRefused = { pending: pending().length, projects: await projects() };
+
+      await prisma.mcpOrganizationPolicy.update({
+        where: { organizationId: a.organization.id },
+        data: { allowMcp: true },
+      });
+      await expectPending(create("allowed"));
+      await approveAll();
+      const created = await create("allowed");
+
+      expect({
+        refused: [refused, refusedById].every(
+          (r) => r.isError && textOf(r).includes("does not allow MCP access")
+        ),
+        afterRefused,
+        created: created.isError,
+        projects: await projects(),
+      }).toEqual({
+        refused: true,
+        afterRefused: { pending: 0, projects: before },
+        created: undefined,
+        projects: before + 1,
+      });
     }
   );
 
@@ -587,6 +656,60 @@ describe("mcp write tools", () => {
     expect(textOf(result)).toContain("Invalid arguments");
     expect(triggerTask).not.toHaveBeenCalled();
   });
+
+  postgresTest(
+    "trigger_task gives each refusal the next step that fits its cause",
+    async ({ prisma }) => {
+      const { identity, request, scope } = await seed(prisma);
+      const failures: Array<[Error, RegExp, RegExp, Record<string, unknown>]> = [
+        [
+          new OutOfEntitlementError(),
+          /plan or billing state\. Nothing was triggered.*dashboard/,
+          /argument|trigger_task/,
+          {},
+        ],
+        [
+          new QueueSizeLimitExceededError("queue full", 10),
+          /queue.*is full.*Nothing was triggered.*drained/,
+          /argument/,
+          {},
+        ],
+        [
+          new ServiceValidationError("bad delay"),
+          /refused.*Nothing was triggered.*names an argument/,
+          /plan or billing/,
+          {},
+        ],
+        [
+          new ServiceValidationError("busy", 503),
+          /right now.*This call did not trigger a run\. Call trigger_task again later/,
+          /Nothing was triggered|idempotency/,
+          {},
+        ],
+        [
+          new ServiceValidationError("busy", 503),
+          /This call did not trigger a run\. A run with this idempotency key may already exist; while the key is still active.*same idempotency key returns that run/,
+          /Nothing was triggered/,
+          { idempotencyKey: "k1" },
+        ],
+      ];
+
+      for (const [error, expected, unexpected, options] of failures) {
+        const text = textOf(
+          await tool(
+            createTasksWriteTools({
+              triggerTask: async () => {
+                throw error;
+              },
+            }),
+            "trigger_task"
+          )({ ...scope, taskId: "my-task", payload: {}, options }, identity, request)
+        );
+        expect(text, error.name).toMatch(expected);
+        expect(text, error.name).not.toMatch(unexpected);
+      }
+    }
+  );
 });
 
 describe("trigger_task options match the trigger API", () => {

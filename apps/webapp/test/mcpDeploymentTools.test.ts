@@ -35,7 +35,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/db.server", () => {
   const db = new Proxy({}, { get: (_, prop) => mocks.db[prop] });
-  return { $replica: db, prisma: db };
+  return {
+    get sqlDatabaseSchema() {
+      return testSqlDatabaseSchema;
+    },
+    $replica: db,
+    prisma: db,
+  };
 });
 vi.mock("~/services/clickhouse/clickhouseFactoryInstance.server", () => ({
   clickhouseFactory: { getClickhouseForOrganization: async () => mocks.clickhouse },
@@ -55,6 +61,7 @@ vi.mock("~/services/rbac.server", () => ({
 import type { McpIdentity } from "~/mcp/types";
 import { createDeploymentDetailsTools } from "~/mcp/tools/deploymentDetails.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const tools = createDeploymentDetailsTools();
 const tool = (name: string, list = tools) => list.find((t) => t.name === name)!.handler;

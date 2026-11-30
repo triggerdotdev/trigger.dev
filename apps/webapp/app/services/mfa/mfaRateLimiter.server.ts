@@ -35,6 +35,8 @@ export function createMfaRateLimiters(options: {
       redisClient,
       keyPrefix: "mfa:validation",
       limiter: Ratelimit.slidingWindow(options.perMinuteAttempts ?? MFA_PER_MINUTE_ATTEMPTS, "1 m"),
+      // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+      timeoutMs: 0,
       logSuccess: false,
       logFailure: true,
     }),
@@ -42,6 +44,8 @@ export function createMfaRateLimiters(options: {
       redisClient,
       keyPrefix: "mfa:validation:daily",
       limiter: Ratelimit.slidingWindow(options.dailyAttempts ?? MFA_DAILY_ATTEMPTS, "24 h"),
+      // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+      timeoutMs: 0,
       logSuccess: false,
       logFailure: true,
     }),

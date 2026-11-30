@@ -95,15 +95,12 @@ import { cn } from "~/utils/cn";
 import { useLatchedDeploymentOnboarding } from "~/hooks/useLatchedDeploymentOnboarding";
 import {
   EnvironmentParamSchema,
-  v3AgentTaskPath,
   v3DeploymentPath,
   v3PlaygroundAgentPath,
   v3RunsPath,
-  v3ScheduledTaskPath,
-  v3StandardTaskPath,
+  v3TaskPagePath,
   v3TasksStreamingPath,
   v3TestTaskPath,
-  v3WebhookTaskPath,
 } from "~/utils/pathBuilder";
 import { sectionAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
 import { WhenAgentUnavailable } from "~/components/dashboard-agent/WhenAgentUnavailable";
@@ -247,6 +244,7 @@ const KIND_OPTIONS: { value: UnifiedTaskKind; label: string }[] = [
   { value: "STANDARD", label: "Standard" },
   { value: "SCHEDULED", label: "Scheduled" },
   { value: "WEBHOOK", label: "Webhook" },
+  { value: "BUFFERED", label: "Buffered" },
 ];
 
 const VALID_KINDS = new Set<UnifiedTaskKind>(KIND_OPTIONS.map((o) => o.value));
@@ -265,7 +263,7 @@ type TaskTypeSegment = typeof ALL_TASK_TYPES | UnifiedTaskKind;
 
 /** Segmented control options. "All" shows as a word; the task kinds show as
  *  icon-only segments. Every segment has a tooltip (label + shortcut).
- *  Order = shortcut keys 0–3. */
+  Order = shortcut keys 0–5. */
 const TASK_TYPE_SEGMENTS: {
   value: TaskTypeSegment;
   tooltip: string;
@@ -277,6 +275,7 @@ const TASK_TYPE_SEGMENTS: {
   { value: "STANDARD", tooltip: "Standard tasks", source: "STANDARD" },
   { value: "SCHEDULED", tooltip: "Scheduled tasks", source: "SCHEDULED" },
   { value: "WEBHOOK", tooltip: "Webhook tasks", source: "WEBHOOK" },
+  { value: "BUFFERED", tooltip: "Buffered tasks", source: "BUFFERED" },
 ];
 
 /** Mirrors the side menu's Webhooks gate, so the two surfaces can't disagree
@@ -554,14 +553,10 @@ function TaskRow({
   environment,
   isPanelAnimating,
 }: TaskRowProps) {
-  const rowPath =
-    item.kind === "AGENT"
-      ? v3AgentTaskPath(organization, project, environment, item.slug)
-      : item.kind === "SCHEDULED"
-        ? v3ScheduledTaskPath(organization, project, environment, item.slug)
-        : item.kind === "WEBHOOK"
-          ? v3WebhookTaskPath(organization, project, environment, item.slug)
-          : v3StandardTaskPath(organization, project, environment, item.slug);
+  const rowPath = v3TaskPagePath(organization, project, environment, {
+    slug: item.slug,
+    triggerSource: item.kind,
+  });
 
   // A webhook task runs from a verified inbound event, not a hand-built
   // payload, so it has no Test page.
@@ -595,7 +590,9 @@ function TaskRow({
                 ? "Scheduled"
                 : item.kind === "WEBHOOK"
                   ? "Webhook"
-                  : "Standard"}
+                  : item.kind === "BUFFERED"
+                    ? "Buffered"
+                    : "Standard"}
           </span>
           {item.kind === "AGENT" && item.agentType && (
             <Badge variant="extra-small">{formatAgentType(item.agentType)}</Badge>
@@ -688,12 +685,16 @@ function RunningCell({ state }: { state: UnifiedRunningState | undefined }) {
 function TaskTypeFilter() {
   const { values, replace } = useSearchParams();
   const hasWebhooksAccess = useHasWebhooksAccess();
-  const segments = hasWebhooksAccess
-    ? TASK_TYPE_SEGMENTS
-    : TASK_TYPE_SEGMENTS.filter((option) => option.value !== "WEBHOOK");
   const raw = parseTypesParam(values("types"));
   // Single-select: exactly one kind selects it, anything else falls back to All.
   const current: TaskTypeSegment = raw.length === 1 ? raw[0] : ALL_TASK_TYPES;
+  // A selected Buffered segment stays visible, so a link to it still shows what's filtered.
+  const showBuffered = useFeatureFlags().bufferedTasksEnabled === true || current === "BUFFERED";
+  const segments = TASK_TYPE_SEGMENTS.filter(
+    (option) =>
+      (hasWebhooksAccess || option.value !== "WEBHOOK") &&
+      (showBuffered || option.value !== "BUFFERED")
+  );
 
   const select = (value: string) => {
     // "All" drops the param; a kind filters to just that kind. Always reset page.

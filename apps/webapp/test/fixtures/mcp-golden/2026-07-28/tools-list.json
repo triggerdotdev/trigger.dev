@@ -128,7 +128,7 @@
           {
             "name": "list_tasks",
             "title": "List Tasks",
-            "description": "List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent or webhook), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns 100 tasks per page.",
+            "description": "List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent, webhook or buffered), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns 100 tasks per page.",
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2619,7 +2619,7 @@
           {
             "name": "get_alert_details",
             "title": "Get Monitoring Alert Details",
-            "description": "Get one monitoring alert: status, condition, scope, notifiers, expiry, its recent activity with the delivery state of each notification and, for a group alert, its members.",
+            "description": "Get one monitoring alert: status, condition, the current reading of the monitored value, scope, notifiers, expiry, its recent activity with the delivery state of each notification and, for a group alert, its members.",
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2658,7 +2658,7 @@
           {
             "name": "list_alert_channels",
             "title": "List Alert Channels",
-            "description": "List the project's alert channels that can deliver for an environment: channelId, friendlyId, name, type, whether it is enabled, the alert and environment types it takes, and its target (email address, Slack channel, or webhook host). Pass the channelId (not the friendlyId) as a channel notifier, e.g. { type: 'channel', channelId }.",
+            "description": "List the project's alert channels that can deliver for an environment: channelId, friendlyId, name, type, whether it is enabled, the alert and environment types it takes, its target (email address, Slack channel, or webhook host), and its latest monitoring alert delivery in recent activity. Pass the channelId (not the friendlyId) as a channel notifier, e.g. { type: 'channel', channelId }.",
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",

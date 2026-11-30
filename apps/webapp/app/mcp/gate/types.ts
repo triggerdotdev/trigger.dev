@@ -13,6 +13,8 @@ export type McpSubject = {
   environmentType?: RuntimeEnvironmentType;
 };
 
+export type McpApprovalClass = "required" | "configurable" | "none";
+
 export type McpPreviewRefusal = { refuse: string };
 
 export type McpPrecheckDenial =
@@ -45,13 +47,22 @@ export type McpConfirmSpec<A = unknown> = {
 export type McpToolAuth =
   | { public: true }
   /** No project subject: the handler must filter by `identity.userId` membership itself. */
-  | { user: true; action: string; subject: string; confirm?: boolean | McpConfirmSpec }
+  | {
+      user: true;
+      action: string;
+      subject: string;
+      confirm?: boolean | McpConfirmSpec;
+      approval?: McpApprovalClass;
+      /** The organization the call targets, when its args name one; the gate checks its MCP access settings first. */
+      organizationOf?: (args: any, identity: McpIdentity) => Promise<string | null>;
+    }
   | {
       action: string;
       subject: string;
       /** The token scope that grants the action, when it is not `action:subject` itself. */
       scope?: string;
       confirm?: boolean | McpConfirmSpec;
+      approval?: McpApprovalClass;
       /** A project-wide subject passes when the right holds in any environment type; the tool checks each. */
       anyEnvType?: true;
       resourceId?: (args: any) => string | undefined;

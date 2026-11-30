@@ -10,6 +10,7 @@ import path from "path";
 import { setSourceMapsSupport } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { Server as IoServer } from "socket.io";
+import type { ShutdownManager } from "@trigger.dev/core/v3/serverOnly";
 import type { RateLimitMiddleware } from "~/services/apiRateLimit.server";
 import { type RunWithHttpContextFunction } from "~/services/httpAsyncStorage.server";
 import { createHostHeaderGuard } from "./app/utils/hostHeader";
@@ -168,8 +169,24 @@ async function startServer() {
     Reflect.deleteProperty(Error, "prepareStackTrace");
   }
 
+  // The buffer ingest service serves only its internal endpoint and the health check; a buffer
+  // consumer only the health check.
+  const isBufferService =
+    process.env.BUFFERED_TASKS_ROLE === "ingest" || process.env.BUFFERED_TASKS_ROLE === "consumer";
+  if (isBufferService) {
+    const allowed =
+      process.env.BUFFERED_TASKS_ROLE === "ingest"
+        ? ["/internal/buffer/items", "/healthcheck"]
+        : ["/healthcheck"];
+    app.use((req, res, next) => {
+      if (allowed.includes(req.path)) return next();
+      res.status(404).send("Not Found");
+    });
+  }
+
   const apiOnlyServiceMode = parseApiOnlyServiceMode(process.env.API_ONLY_SERVICE_MODE);
-  if (apiOnlyServiceMode) {
+  // A buffer service's allowlist above is narrower, and this gate would refuse its internal endpoint.
+  if (apiOnlyServiceMode && !isBufferService) {
     app.use(
       createApiOnlyServiceMiddleware({
         mode: apiOnlyServiceMode,
@@ -256,6 +273,8 @@ async function startServer() {
     );
     const ignoreRefusedBodyErrors: ErrorRequestHandler = build.entry.module.ignoreRefusedBodyErrors;
     const flushAuditLogs: () => Promise<void> = build.entry.module.flushAuditLogs;
+    const shutdownManager: ShutdownManager = build.entry.module.shutdownManager;
+    const bufferRefusalMiddleware: RequestHandler = build.entry.module.bufferRefusalMiddleware;
     const mcpRouter: RequestHandler | undefined = build.entry.module.mcpRouter;
     const mcpProtectedResource: RequestHandler | undefined =
       build.entry.module.mcpProtectedResource;
@@ -326,6 +345,8 @@ async function startServer() {
       }
 
       app.use(apiRateLimiter);
+      // A buffered trigger refused a moment ago with this token is refused again here, cheaply.
+      app.use(bufferRefusalMiddleware);
       app.use(deploymentRateLimiter);
       app.use(engineRateLimiter);
       app.use(otlpRateLimiter);
@@ -392,6 +413,12 @@ async function startServer() {
       if (didCloseServer) return;
       didCloseServer = true;
 
+      // Without a cluster primary nothing else ends this process: exit once in-flight requests
+      // and the shutdown handlers are done, or after GRACEFUL_SHUTDOWN_TIMEOUT at the latest.
+      if (!cluster.isWorker) {
+        setTimeout(() => process.exit(0), Number(process.env.GRACEFUL_SHUTDOWN_TIMEOUT || 30_000));
+      }
+
       healthServer?.close();
       server.close((err) => {
         if (err) {
@@ -400,7 +427,11 @@ async function startServer() {
           console.log("Express server closed gracefully.");
         }
         // The requests still running at the signal have finished: hand their audit events over.
-        void flushAuditLogs();
+        const flushed = flushAuditLogs();
+        if (!cluster.isWorker) {
+          // Runs the registered handlers, then exits with 128 + the signal number.
+          void flushed.finally(() => shutdownManager.shutdown(signal as "SIGTERM" | "SIGINT"));
+        }
       });
       // Dev-only: release Vite's file watchers and HMR websocket
       viteDevServer?.close();

@@ -89,6 +89,8 @@ const RunListInputOptionsSchema = z.object({
   regions: z.array(z.string()).optional(),
   machines: MachinePresetName.array().optional(),
   errorId: z.string().optional(),
+  // A buffered run's buffer key, exact match. Only the buffered task page sets it.
+  bufferKey: z.string().optional(),
   taskKinds: z.array(z.string()).optional(),
 });
 

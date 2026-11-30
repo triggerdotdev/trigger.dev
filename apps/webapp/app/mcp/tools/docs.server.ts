@@ -81,7 +81,10 @@ export function createDocsTools({
             : await response.json()
         ) as { result?: McpToolResult };
 
-        if (!data.result?.content) return errorResult("Docs search returned no result");
+        if (!data.result?.content)
+          return errorResult(
+            "The docs search returned no result. Try again with different search words."
+          );
         return boundResult({ content: data.result.content, isError: data.result.isError });
       },
     }),

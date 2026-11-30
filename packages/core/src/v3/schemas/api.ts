@@ -493,6 +493,41 @@ export const TriggerTaskRequestBody = z
 
 export type TriggerTaskRequestBody = z.infer<typeof TriggerTaskRequestBody>;
 
+/**
+ * Items for one buffered task: each joins the open window for its `(bufferKey, region)`. The
+ * server answers 202 with no body once every item is stored. Options are passthrough so the
+ * server can name an option buffered items don't support instead of dropping it.
+ */
+export const BufferRequestBody = z.object({
+  items: z
+    .array(
+      z.object({
+        payload: z.any(),
+        options: z
+          .object({
+            /** A media type: stored with every item, outside the byte caps. */
+            payloadType: z.string().max(128).optional(),
+            /** Items with different keys never share a window. */
+            bufferKey: z.string().min(1).max(128).optional(),
+            /** The SDK's id for this item, the same on every retry of one call. */
+            requestId: z.string().max(128).optional(),
+            idempotencyKey: z.string().max(2048).optional(),
+            idempotencyKeyTTL: z.string().optional(),
+            tags: RunTags.optional(),
+            /** Items for different regions never share a window. Empty means the project default. */
+            region: z.string().max(64).optional(),
+          })
+          .passthrough()
+          .optional(),
+      })
+    )
+    .min(1)
+    // The route answers with this message, so it says what to do; the SDK splits for you.
+    .max(1000, "A buffer request takes up to 1000 items. Split the items over several requests."),
+});
+
+export type BufferRequestBody = z.infer<typeof BufferRequestBody>;
+
 export const TriggerTaskResponse = z.object({
   id: z.string(),
   isCached: z.boolean().optional(),
@@ -1624,8 +1659,26 @@ const RetrieveRunCommandFields = {
 
 export const RelatedRunDetails = z.object(RetrieveRunCommandFields);
 
+/** A buffered task's window run: how many items it holds, and when and why its window closed. */
+export const RunBufferDetails = z.object({
+  /** The `bufferKey` its items were triggered with, if any. */
+  bufferKey: z.string().optional(),
+  itemCount: z.number(),
+  /**
+   * "count" (reached maxItems), "time" (maxDelay after the first item), "size" (byte cap), or
+   * "direct" (triggered with `tasks.trigger`, not buffered: one item, closed at once).
+   */
+  closeReason: z.enum(["count", "time", "size", "direct"]),
+  firstItemAt: z.coerce.date(),
+  closedAt: z.coerce.date(),
+});
+
+export type RunBufferDetails = z.infer<typeof RunBufferDetails>;
+
 export const RetrieveRunResponse = z.object({
   ...RetrieveRunCommandFields,
+  /** Set when the run is a buffered task's window. Its payload is the array of items. */
+  buffer: RunBufferDetails.optional(),
   payload: z.any().optional(),
   payloadPresignedUrl: z.string().optional(),
   output: z.any().optional(),

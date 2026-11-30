@@ -79,6 +79,7 @@ export const FEATURE_FLAG = {
   trustedDeploysEnabled: "trustedDeploysEnabled",
   sandboxTasks: "sandboxTasks",
   namedMachines: "namedMachines",
+  bufferedTasks: "bufferedTasks",
   computeOnly: "computeOnly",
   auditLogsRecording: "auditLogsRecording",
   hasAuditLogsAccess: "hasAuditLogsAccess",
@@ -283,6 +284,9 @@ export const FeatureFlagCatalog = {
   // Lets tasks run on a machine from defineMachine(). Org override wins over the global value; off
   // by default.
   [FEATURE_FLAG.namedMachines]: z.boolean(),
+  // Accepts items on the buffer endpoint. Org override wins over the global value, which wins
+  // over BUFFERED_TASKS_ENABLED. Off: new items get a 403; items already accepted still run.
+  [FEATURE_FLAG.bufferedTasks]: z.boolean(),
   [FEATURE_FLAG.trustedDeploysEnabled]: z.boolean(),
   // Records the org's audit events, behind the AUDIT_LOGS_RECORDING_ENABLED master switch. Org
   // override wins over the global value; off by default. Strict z.boolean(): coercion reads the

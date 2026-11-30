@@ -14,6 +14,8 @@ import { agentFence } from "./format/environments";
 export async function resolvePreviewBranchSubject(args: unknown, identity: McpIdentity) {
   const subject = await resolveMcpSubject(args, identity);
   const { environment, branch } = (args ?? {}) as { environment?: unknown; branch?: unknown };
+  // An environment-limited token is checked against the root on the fallback, so it gets no fallback.
+  if (identity.kind === "uat" && identity.environmentId) return subject;
   if (subject || environment !== "preview" || typeof branch !== "string") return subject;
   return resolveMcpSubject({ ...(args as object), branch: undefined }, identity);
 }

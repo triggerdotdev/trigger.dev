@@ -1,3 +1,4 @@
+import { BufferedTaskIcon } from "~/assets/icons/BufferedTaskIcon";
 import { BellAlertIcon } from "@heroicons/react/20/solid";
 import { useLocation } from "@remix-run/react";
 import type { TaskTriggerSource } from "@trigger.dev/database";
@@ -55,7 +56,7 @@ import { RunsDisplayOptions } from "~/components/runs/v3/RunsDisplayOptions";
 import { TimeFilter } from "~/components/runs/v3/SharedFilters";
 import { taskTriggerSourceDescription } from "~/components/runs/v3/TaskTriggerSource";
 import { NewRunsButton, TaskRunsList } from "~/components/runs/v3/TaskRunsList";
-import { TaskRunsTable } from "~/components/runs/v3/TaskRunsTable";
+import { type RunsTableExtraColumn, TaskRunsTable } from "~/components/runs/v3/TaskRunsTable";
 import { CurrentVersionProvider, VersionLabel } from "~/components/versions/VersionLabel";
 import { useAutoRevalidate } from "~/hooks/useAutoRevalidate";
 import { useEnvironment } from "~/hooks/useEnvironment";
@@ -89,6 +90,7 @@ const TRIGGER_SOURCE_ICON: Record<TaskTriggerSource, { icon: typeof ClockIcon; c
   SCHEDULED: { icon: ClockIcon, color: "text-schedules" },
   AGENT: { icon: CubeSparkleIcon, color: "text-agents" },
   WEBHOOK: { icon: WebhookIcon, color: "text-webhooks" },
+  BUFFERED: { icon: BufferedTaskIcon, color: "text-tasks" },
 };
 
 /** The runs table's default columns, for the Runs and Queue tab skeletons. */
@@ -120,6 +122,9 @@ export function TaskDetailView({
   detailsExtra,
   railAfterDetails,
   railExtra,
+  runColumns,
+  runsChart,
+  runFilter,
 }: {
   data: TaskDetailPageData;
   /** A tab before Runs that opens by default, e.g. an agent's Sessions or a webhook's Deliveries. */
@@ -136,6 +141,15 @@ export function TaskDetailView({
   railAfterDetails?: ReactNode;
   /** Property groups after Execution, e.g. a scheduled task's next and last run. */
   railExtra?: ReactNode;
+  /** Columns the Runs tab's table adds after Status, e.g. a buffered task's items and key. */
+  runColumns?: RunsTableExtraColumn[];
+  /** Replaces the Runs tab's runs-by-status chart, e.g. a buffered task's items by close. */
+  runsChart?: ReactNode;
+  /**
+   * A filter the Runs tab's toolbar adds after the time filter, e.g. a buffered task's buffer
+   * key. While it's applied, the links out (runs list, bulk replay) hide: they can't carry it.
+   */
+  runFilter?: { control: ReactNode; applied: boolean };
 }) {
   const { task, currentVersion, queue } = data;
   const tabIds = [
@@ -190,7 +204,14 @@ export function TaskDetailView({
         ) : tab === "queue" ? (
           <TaskQueueTab data={data} isPending={isTabPending} />
         ) : (
-          <TaskRunsTab task={task} data={data} isPending={isTabPending} />
+          <TaskRunsTab
+            task={task}
+            data={data}
+            isPending={isTabPending}
+            runColumns={runColumns}
+            runsChart={runsChart}
+            runFilter={runFilter}
+          />
         )}
       </DetailPage>
     </CurrentVersionProvider>
@@ -312,10 +333,16 @@ function TaskRunsTab({
   task,
   data,
   isPending,
+  runColumns,
+  runsChart,
+  runFilter,
 }: {
   task: TaskDetail;
   data: TaskDetailPageData;
   isPending: boolean;
+  runColumns?: RunsTableExtraColumn[];
+  runsChart?: ReactNode;
+  runFilter?: { control: ReactNode; applied: boolean };
 }) {
   const organization = useOrganization();
   const project = useProject();
@@ -345,33 +372,42 @@ function TaskRunsTab({
   params.delete("tab");
   const retainKey = params.toString();
 
-  const tools = <TimeFilter defaultPeriod="7d" labelName="Runs" />;
+  const tools = (
+    <>
+      <TimeFilter defaultPeriod="7d" labelName="Runs" />
+      {runFilter?.control}
+    </>
+  );
   const actions = (
     <>
       {newRunsCount > 0 ? (
         <NewRunsButton count={newRunsCount} onClick={() => showNewRunsRef.current()} />
       ) : null}
       <RunsDisplayOptions sampleFilters={{ tasks: task.slug, rootOnly: "false" }} />
-      <LinkButton
-        variant="tertiary/small"
-        to={bulkReplayPath}
-        LeadingIcon={ListCheckedIcon}
-        leadingIconClassName="-mx-1 text-bulkActions"
-      >
-        Bulk replay…
-      </LinkButton>
-      <LinkButton
-        variant="tertiary/small"
-        to={runsPath}
-        LeadingIcon={RunsIcon}
-        leadingIconClassName="text-runs"
-      >
-        Open in runs list
-      </LinkButton>
+      {runFilter?.applied ? null : (
+        <>
+          <LinkButton
+            variant="tertiary/small"
+            to={bulkReplayPath}
+            LeadingIcon={ListCheckedIcon}
+            leadingIconClassName="-mx-1 text-bulkActions"
+          >
+            Bulk replay…
+          </LinkButton>
+          <LinkButton
+            variant="tertiary/small"
+            to={runsPath}
+            LeadingIcon={RunsIcon}
+            leadingIconClassName="text-runs"
+          >
+            Open in runs list
+          </LinkButton>
+        </>
+      )}
     </>
   );
 
-  const chart = (
+  const chart = runsChart ?? (
     <div className="h-36 flex-none border-b border-grid-bright px-3 pb-2 pt-3">
       <ChartSyncProvider onZoom={zoomToTimeFilter}>
         <DeferredContent
@@ -431,6 +467,7 @@ function TaskRunsTab({
               taskSlug={task.slug}
               onNewRunsCountChange={setNewRunsCount}
               showNewRunsRef={showNewRunsRef}
+              extraColumns={runColumns}
             />
           </DetailTableTab>
         ) : (

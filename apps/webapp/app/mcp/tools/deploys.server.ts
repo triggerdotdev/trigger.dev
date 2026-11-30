@@ -5,21 +5,32 @@ import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { ListDeploysInput, ListPreviewBranchesInput } from "./schemas/deploys";
+import { ENVIRONMENT_NOT_FOUND, fence, invalidCursor } from "./format/toolErrors";
 
 function createdAtFilter(
   input: ListDeploysInput
 ): { filter: { createdAt?: { gte: Date; lte?: Date } } } | { error: string } {
   if (input.period) {
     const duration = parseDuration(input.period, "ms");
-    if (!duration) return { error: `Invalid search query parameter: period=${input.period}` };
+    if (!duration) {
+      return {
+        error: `The period argument ${fence(input.period, "period")} is not a duration. Use a value like 1d or 12h.`,
+      };
+    }
     return { filter: { createdAt: { gte: new Date(Date.now() - duration), lte: new Date() } } };
   }
 
   const from = input.from ? parseDate(input.from) : undefined;
   const to = input.from && input.to ? parseDate(input.to) : undefined;
-  if (input.from && !from) return { error: `Invalid search query parameter: from=${input.from}` };
+  if (input.from && !from) {
+    return {
+      error: `The from argument ${fence(input.from, "from")} is not a date. Use an ISO 8601 date such as 2025-01-31T00:00:00Z.`,
+    };
+  }
   if (input.from && input.to && !to) {
-    return { error: `Invalid search query parameter: to=${input.to}` };
+    return {
+      error: `The to argument ${fence(input.to, "to")} is not a date. Use an ISO 8601 date such as 2025-01-31T00:00:00Z.`,
+    };
   }
 
   return { filter: from ? { createdAt: { gte: from, ...(to ? { lte: to } : {}) } } : {} };
@@ -34,7 +45,7 @@ const listDeploys = defineReadTool({
   auth: { action: "read", subject: "deployments" },
   run: async (input, ctx) => {
     const environment = await resolveToolEnvironment(ctx);
-    if (!environment) return errorResult("Environment not found");
+    if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
     const created = createdAtFilter(input);
     if ("error" in created) return errorResult(created.error);
@@ -46,7 +57,7 @@ const listDeploys = defineReadTool({
           where: { friendlyId: input.cursor, environmentId: environment.id },
         })
       : undefined;
-    if (input.cursor && !afterDeployment) return errorResult("Invalid cursor");
+    if (input.cursor && !afterDeployment) return errorResult(invalidCursor("list_deploys"));
 
     const deployments = await $replica.workerDeployment.findMany({
       where: {
@@ -100,7 +111,10 @@ const listPreviewBranches = defineReadTool({
   shape: ListPreviewBranchesInput.shape,
   auth: { action: "read", subject: "branches" },
   run: async (_input, { subject }) => {
-    if (!subject?.projectId) return errorResult("Project not found");
+    if (!subject?.projectId)
+      return errorResult(
+        "The project of this connection was not found. Use list_projects to see the projects you can use."
+      );
 
     const previewEnvironment = await $replica.runtimeEnvironment.findFirst({
       select: { id: true },
@@ -109,7 +123,7 @@ const listPreviewBranches = defineReadTool({
 
     if (!previewEnvironment) {
       return errorResult(
-        "You don't have preview branches setup. Go to the dashboard to enable them."
+        "Preview branches are not set up for this project. Enable them in the dashboard, then call list_preview_branches again."
       );
     }
 

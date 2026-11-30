@@ -806,6 +806,21 @@ describe("routes with their own limit", () => {
     expect(events).toMatchObject([{ cap: "attempt-completion" }]);
   });
 
+  // Catches: a valid buffered batch (many items, each under 128 KiB) or an API server's forward of
+  // several requests refused at the default before the route's own limit applies.
+  it.each([
+    ["/api/v1/tasks/my-task/buffer", 2 * 1024 * 1024],
+    ["/internal/buffer/items", 12 * 1024 * 1024],
+  ])("takes buffered items over the default on %s", async (path, size) => {
+    const { url, events } = await listen();
+
+    const response = await postChunked(`${url}${path}`, size, 256 * 1024);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ bytes: size });
+    expect(events).toEqual([]);
+  });
+
   // Catches: a deployment failure carrying the indexer's full output being held to the default.
   it("takes a deployment failure report over the default", async () => {
     const { url, events } = await listen();

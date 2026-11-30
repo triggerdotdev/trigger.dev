@@ -7,6 +7,7 @@ import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, textResult } from "./define.server";
 import { queryResultText, runScopedQuery, subjectEnvironment } from "./query.server";
 import { ListDashboardsInput, RunDashboardQueryInput } from "./schemas/dashboards";
+import { ENVIRONMENT_NOT_FOUND, echo } from "./format/toolErrors";
 
 const BUILT_IN_DASHBOARD_KEYS = ["overview", "llm"];
 
@@ -37,6 +38,13 @@ async function listDashboards(organizationId: string): Promise<DashboardSummary[
   const custom = await new MetricDashboardService().list(organizationId);
   return [...builtIn, ...custom.map(toDashboardSummary)];
 }
+
+/** The one-day default applies only without a period and without from; a period overrides from and to. */
+const dashboardQueryPeriod = (input: { period?: string; from?: string }) =>
+  input.period ?? (input.from ? undefined : "1d");
+
+const LONE_TO =
+  "The to argument needs from as well, or use period instead. Give from with to, or only period, and call run_dashboard_query again.";
 
 export const dashboardsTools: McpToolDefinition[] = [
   defineReadTool({
@@ -81,7 +89,7 @@ export const dashboardsTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "query" },
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const dashboards = await listDashboards(ctx.subject!.organizationId);
       const dashboard = dashboards.find((d) => d.key === input.dashboardKey);
@@ -89,7 +97,7 @@ export const dashboardsTools: McpToolDefinition[] = [
       if (!dashboard) {
         const available = dashboards.map((d) => d.key).join(", ");
         return errorResult(
-          `Dashboard "${input.dashboardKey}" not found. Available dashboards: ${available}`
+          `Dashboard ${echo(input.dashboardKey, "dashboard-key")} was not found. Use one of the available dashboards: ${fence(available)}`
         );
       }
 
@@ -98,18 +106,26 @@ export const dashboardsTools: McpToolDefinition[] = [
       if (!widget) {
         const available = dashboard.widgets.map((w) => `${w.id} (${fence(w.title)})`).join(", ");
         return errorResult(
-          `Widget "${input.widgetId}" not found in dashboard "${input.dashboardKey}". Available widgets: ${available}`
+          `Widget ${echo(input.widgetId, "widget-id")} was not found in dashboard ${echo(input.dashboardKey, "dashboard-key")}. Use one of the available widgets: ${available}`
         );
       }
+
+      if (!input.period && input.to && !input.from) return errorResult(LONE_TO);
 
       const result = await runScopedQuery(environment, {
         query: widget.query,
         scope: input.scope,
-        period: input.period ?? "1d",
+        period: dashboardQueryPeriod(input),
         from: input.from,
         to: input.to,
       });
-      if (!result.ok) return errorResult(result.error);
+      if (!result.ok) {
+        return errorResult(
+          result.invalidQuery
+            ? `${result.error}\nThis widget's query may have hit a time or resource limit, or its saved query may be invalid. Narrow the time range with period, or with from and to together, and call run_dashboard_query again, or pick another widget (list_dashboards shows them).`
+            : result.error
+        );
+      }
 
       const rowCount = result.rows.length;
       return queryResultText(
