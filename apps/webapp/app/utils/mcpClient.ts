@@ -1,3 +1,5 @@
+import { escapeName } from "~/mcp/tools/format/previewEscape";
+
 const MCP_CLIENT_KIND_LABELS: Record<string, string> = {
   PREREGISTERED: "Pre-registered",
   CIMD: "Metadata URL",
@@ -13,8 +15,9 @@ export function mcpClientName(client: {
   displayName: string | null;
   selfReportedName: string | null;
 }) {
+  const name = client.displayName ?? client.selfReportedName;
   return {
-    name: client.displayName ?? client.selfReportedName,
+    name: name === null ? null : escapeName(name),
     selfReported: client.displayName === null && client.selfReportedName !== null,
   };
 }

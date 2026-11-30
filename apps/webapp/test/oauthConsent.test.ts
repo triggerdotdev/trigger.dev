@@ -58,6 +58,7 @@ import {
 import { AUTHORIZATION_CODE_TTL_MS } from "~/services/personalAccessToken.server";
 
 const REDIRECT_URI = "https://app.example.com/callback";
+const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const PAGE = "https://cloud.example.com/account/authorization-code/x";
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
@@ -73,6 +74,7 @@ async function seedUser(prisma: PrismaClient) {
 }
 
 type CodeOverrides = Partial<{
+  redirectUri: string;
   createdAt: Date;
   approvedByUserId: string;
   requestedByUserId: string | null;
@@ -178,18 +180,28 @@ describe("OAuth consent", () => {
 
   postgresTest("CIMD and DCR identities follow the client kind", async ({ prisma }) => {
     const user = await seedUser(prisma);
-    const cimd = await seedCode(prisma, user, {
-      kind: "CIMD",
-      clientId: "https://client.example.org/meta.json",
-      selfReportedName: "Cimd App",
-      redirectUris: [REDIRECT_URI],
-    });
-    const dcr = await seedCode(prisma, user, {
-      kind: "DCR",
-      clientId: `client_${suffix()}`,
-      selfReportedName: "Totally Trusted",
-      redirectUris: [REDIRECT_URI],
-    });
+    const cimd = await seedCode(
+      prisma,
+      user,
+      {
+        kind: "CIMD",
+        clientId: "https://client.example.org/meta.json",
+        selfReportedName: "Cimd App",
+        redirectUris: [CLAUDE_CALLBACK],
+      },
+      { redirectUri: CLAUDE_CALLBACK }
+    );
+    const dcr = await seedCode(
+      prisma,
+      user,
+      {
+        kind: "DCR",
+        clientId: `client_${suffix()}`,
+        selfReportedName: "Totally Trusted",
+        redirectUris: [CLAUDE_CALLBACK],
+      },
+      { redirectUri: CLAUDE_CALLBACK }
+    );
 
     const [cimdView, dcrView] = await Promise.all(
       [cimd, dcr].map((c) => loadOAuthConsent(new Request(PAGE), c.code, user.id))
@@ -200,7 +212,7 @@ describe("OAuth consent", () => {
     });
     expect(dcrView).toMatchObject({
       client: {
-        primary: "Unverified application (https://app.example.com)",
+        primary: "Unverified application (https://claude.ai)",
         unverified: true,
         selfReported: "Totally Trusted",
       },
@@ -223,6 +235,77 @@ describe("OAuth consent", () => {
       expect(name).toBe('"Totally Trusted" (unverified)');
     }
   );
+
+  postgresTest("invisible characters in a client name are shown escaped", async ({ prisma }) => {
+    const user = await seedUser(prisma);
+    const code = await seedCode(
+      prisma,
+      user,
+      {
+        kind: "DCR",
+        clientId: `client_${suffix()}`,
+        selfReportedName: "a\u{200B}b\u{202E}c\u{E0041}d\u{AD}e",
+        redirectUris: [CLAUDE_CALLBACK],
+      },
+      { redirectUri: CLAUDE_CALLBACK }
+    );
+
+    const view = await loadOAuthConsent(new Request(PAGE), code.code, user.id);
+
+    expect(view).toMatchObject({
+      client: { selfReported: "a\\u200bb\\u202ec\\u{e0041}d\\u00ade" },
+    });
+  });
+
+  postgresTest("a client's own text cannot pass for an escape", async ({ prisma }) => {
+    const user = await seedUser(prisma);
+    const code = await seedCode(
+      prisma,
+      user,
+      {
+        kind: "PREREGISTERED",
+        clientId: `client_${suffix()}`,
+        displayName: "Ac\u{200B}me",
+        selfReportedName: "x\\u202e",
+        redirectUris: [CLAUDE_CALLBACK],
+      },
+      { redirectUri: CLAUDE_CALLBACK }
+    );
+    const view = await loadOAuthConsent(new Request(PAGE), code.code, user.id);
+
+    expect(view).toMatchObject({ client: { primary: "Ac\\u200bme" } });
+    const unverified = await seedCode(
+      prisma,
+      user,
+      {
+        kind: "DCR",
+        clientId: `client_${suffix()}`,
+        selfReportedName: "x\\u202e",
+        redirectUris: [CLAUDE_CALLBACK],
+      },
+      { redirectUri: CLAUDE_CALLBACK }
+    );
+    expect(await loadOAuthConsent(new Request(PAGE), unverified.code, user.id)).toMatchObject({
+      client: { selfReported: "x\\\\u202e" },
+    });
+  });
+
+  postgresTest("an unverified client is shown by the redirect origin", async ({ prisma }) => {
+    const user = await seedUser(prisma);
+    const redirectUri = "http://127.0.0.1:8080/callback";
+    const code = await seedCode(
+      prisma,
+      user,
+      { kind: "DCR", clientId: `client_${suffix()}`, redirectUris: [redirectUri] },
+      { redirectUri }
+    );
+
+    const view = await loadOAuthConsent(new Request(PAGE), code.code, user.id);
+
+    expect(view).toMatchObject({
+      client: { primary: "Unverified application (http://127.0.0.1:8080)" },
+    });
+  });
 
   postgresTest("switch account link rebuilds the authorize request", async ({ prisma }) => {
     const user = await seedUser(prisma);
@@ -302,7 +385,7 @@ describe("OAuth consent", () => {
   });
 
   postgresTest(
-    "expired, approved, foreign and unowned codes are invalid and unchanged",
+    "expired, approved, foreign, unowned and disallowed-redirect codes are invalid and unchanged",
     async ({ prisma }) => {
       const user = await seedUser(prisma);
       const other = await seedUser(prisma);
@@ -313,6 +396,11 @@ describe("OAuth consent", () => {
         approved: await seedCode(prisma, user, preregistered(), { approvedByUserId: other.id }),
         foreign: await seedCode(prisma, other, preregistered()),
         unowned: await seedCode(prisma, user, preregistered(), { requestedByUserId: null }),
+        disallowedRedirect: await seedCode(prisma, user, {
+          kind: "DCR",
+          clientId: `client_${suffix()}`,
+          redirectUris: [REDIRECT_URI],
+        }),
       };
 
       for (const [name, code] of Object.entries(cases)) {

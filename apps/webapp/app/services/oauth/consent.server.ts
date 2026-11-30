@@ -2,6 +2,7 @@ import type { OAuthClient } from "@trigger.dev/database";
 import { $replica, prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { getCsrfToken, verifyCsrfToken } from "~/services/csrf.server";
+import { escapeName } from "~/mcp/tools/format/previewEscape";
 import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { AUTHORIZATION_CODE_TTL_MS } from "~/services/personalAccessToken.server";
 import {
@@ -10,6 +11,7 @@ import {
   findOAuthCode,
   oauthCodeKey,
 } from "./authorize.server";
+import { isAllowedRedirectUri } from "./clients.server";
 
 type ClientIdentity = {
   primary: string;
@@ -38,6 +40,15 @@ function originOf(value: string) {
 
 /** Identity comes only from the OAuthClient row, never from the request. */
 function describeOAuthClient(client: ClientRow, redirectUri?: string): ClientIdentity {
+  const { primary, unverified, selfReported } = rawOAuthClientIdentity(client, redirectUri);
+  return {
+    primary: escapeName(primary),
+    unverified,
+    selfReported: selfReported === undefined ? undefined : escapeName(selfReported),
+  };
+}
+
+function rawOAuthClientIdentity(client: ClientRow, redirectUri?: string): ClientIdentity {
   switch (client.kind) {
     case "PREREGISTERED":
       return { primary: client.displayName ?? client.clientId, unverified: false };
@@ -148,6 +159,10 @@ function startedBy(row: { requestedByUserId: string | null }, userId: string) {
   return row.requestedByUserId === userId;
 }
 
+function redirectStillAllowed(client: { kind: OAuthClient["kind"] }, redirectUri: string) {
+  return client.kind === "PREREGISTERED" || isAllowedRedirectUri(redirectUri);
+}
+
 function mintableWhere(code: string, userId: string) {
   return {
     code: oauthCodeKey(code),
@@ -214,7 +229,12 @@ export async function loadOAuthConsent(
   if (!env.MCP_SERVER_ENABLED) return { status: "invalid" };
   if (isImpersonating) return { status: "impersonating" };
 
-  if (!row.oauthClient || !row.redirectUri || !isPending(row, userId)) {
+  if (
+    !row.oauthClient ||
+    !row.redirectUri ||
+    !isPending(row, userId) ||
+    !redirectStillAllowed(row.oauthClient, row.redirectUri)
+  ) {
     return { status: "invalid" };
   }
 
@@ -262,7 +282,14 @@ export async function decideOAuthConsent(
   if (!(await verifyCsrfToken(request, params.formData.get("csrfToken")))) {
     return { status: "csrf" };
   }
-  if (!row.redirectUri || !startedBy(row, params.userId)) return { status: "invalid" };
+  if (
+    !row.oauthClient ||
+    !row.redirectUri ||
+    !startedBy(row, params.userId) ||
+    !redirectStillAllowed(row.oauthClient, row.redirectUri)
+  ) {
+    return { status: "invalid" };
+  }
 
   const decision = params.formData.get("decision");
   if (decision !== "approve" && decision !== "deny") return { status: "bad_request" };

@@ -8,3 +8,6 @@ export const escapeCodePoint = (c: string) => {
 /** Escapes characters an approver cannot see, except ordinary spaces and those in `keep`. */
 export const escapeInvisible = (text: string, keep = "") =>
   text.replace(INVISIBLE, (c) => (keep.includes(c) ? c : escapeCodePoint(c)));
+
+/** For a name shown on its own: also doubles every backslash, so typed text never reads as an escape. */
+export const escapeName = (text: string) => escapeInvisible(text.replaceAll("\\", "\\\\"));

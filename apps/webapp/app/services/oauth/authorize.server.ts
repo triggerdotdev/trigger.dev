@@ -5,7 +5,7 @@ import { logger } from "~/services/logger.server";
 import { AUTHORIZATION_CODE_TTL_MS } from "~/services/personalAccessToken.server";
 import { hashToken } from "~/utils/tokens.server";
 import { type MetadataTransport } from "./cimdFetch.server";
-import { redirectUriMatches, resolveClient } from "./clients.server";
+import { isAllowedRedirectUri, redirectUriMatches, resolveClient } from "./clients.server";
 import { mcpResource, oauthError, parseScope, type OAuthError } from "./metadata.server";
 
 export type AuthorizationRequest = {
@@ -48,6 +48,17 @@ export async function validateAuthorizationRequest(
       ok: false,
       redirect: false,
       error: oauthError("invalid_request", "redirect_uri is not registered for this client"),
+    };
+  }
+  // Registrations made before the allow-list was narrowed must register again.
+  if (client.kind !== "PREREGISTERED" && !isAllowedRedirectUri(redirectUri)) {
+    return {
+      ok: false,
+      redirect: false,
+      error: oauthError(
+        "invalid_request",
+        "redirect_uri is no longer allowed. Register the client again with a supported redirect URI."
+      ),
     };
   }
 
