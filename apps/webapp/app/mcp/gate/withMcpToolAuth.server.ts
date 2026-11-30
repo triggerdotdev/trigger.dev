@@ -394,7 +394,7 @@ export function withMcpToolAuth<TArgs>(
       if (approval) {
         const precheck =
           typeof approval === "object"
-            ? await approval.precheck?.(args, authorization.ability, subject)
+            ? await approval.precheck?.(args, authorization.ability, subject, identity)
             : undefined;
         if (precheck && typeof precheck === "object" && "refuse" in precheck) {
           outcome = "forbidden";

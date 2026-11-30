@@ -67,6 +67,7 @@ import { projectsWriteTools } from "./tools/projectsWrite.server";
 import { playgroundWriteTools } from "./tools/playgroundWrite.server";
 import { promptsWriteTools } from "./tools/promptsWrite.server";
 import { runsEditTools } from "./tools/runsEdit.server";
+import { replayToEnvironmentTools } from "./tools/runsReplayToEnvironment.server";
 import { runsWriteTools } from "./tools/runsWrite.server";
 import { schedulesWriteTools } from "./tools/schedulesWrite.server";
 import { sessionsWriteTools } from "./tools/sessionsWrite.server";
@@ -156,6 +157,7 @@ export const mcpTools: McpToolDefinition[] = assertUniqueToolNames([
   ...playgroundWriteTools,
   ...promptsWriteTools,
   ...runsWriteTools,
+  ...replayToEnvironmentTools,
   ...runsEditTools,
   ...bulkActionsWriteTools,
   ...sessionsWriteTools,

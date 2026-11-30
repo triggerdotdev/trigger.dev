@@ -255,3 +255,23 @@ export const ReplayRunInput = CommonRunsInput.extend({
 });
 
 export type ReplayRunInput = z.output<typeof ReplayRunInput>;
+
+export const ReplayRunToEnvironmentInput = ReplayRunInput.extend({
+  payload: z
+    .any()
+    .describe(
+      "A new payload for the replayed run, as the actual payload object (not a JSON string); for a buffered window run, an array of items. Omit it to reuse the original run's payload."
+    )
+    .optional(),
+  targetEnvironment: z
+    .enum(["dev", "staging", "prod", "preview"])
+    .describe("The environment of the same project to replay the run into"),
+  targetBranch: z
+    .string()
+    .describe(
+      "The branch to replay into: required for preview, optional for a branchable dev environment"
+    )
+    .optional(),
+});
+
+export type ReplayRunToEnvironmentInput = z.output<typeof ReplayRunToEnvironmentInput>;

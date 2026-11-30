@@ -20,7 +20,7 @@ export function canonicalJson(value: unknown): string {
   );
 }
 
-function hideSensitive(value: unknown, key: string, hidden = false): unknown {
+export function hideSensitive(value: unknown, key: string, hidden = false): unknown {
   if (Array.isArray(value)) return value.map((item) => hideSensitive(item, key, hidden));
   if (value && typeof value === "object") {
     return Object.fromEntries(

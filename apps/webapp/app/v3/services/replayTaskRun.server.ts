@@ -81,7 +81,9 @@ export class ReplayTaskRunService extends BaseService {
           overrideEnvironmentId: overrideOptions.environmentId,
           overrideProjectId: overrideEnvironment?.projectId ?? null,
         });
-        throw new Error("Cannot replay a run into an environment outside its project");
+        throw new ServiceValidationError(
+          "Cannot replay a run into an environment outside its project"
+        );
       }
     }
 
@@ -93,7 +95,7 @@ export class ReplayTaskRunService extends BaseService {
     }
 
     if (authenticatedEnvironment.archivedAt) {
-      throw new Error("Can't replay a run on an archived environment");
+      throw new ServiceValidationError("Can't replay a run on an archived environment");
     }
 
     logger.info("Replaying task run", {

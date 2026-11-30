@@ -5493,6 +5493,145 @@
             }
           },
           {
+            "name": "replay_run_to_environment",
+            "title": "Replay Run To Environment",
+            "description": "Replay a run into another environment of the same project, like the Dashboard's replay dialog: create a new run of the same task in targetEnvironment (and targetBranch for a preview branch), reusing the original run's payload, metadata, tags, queue, concurrency key and machine. Takes the same overrides as replay_run. Every call needs the user's approval. The run ID starts with run_",
+            "inputSchema": {
+              "type": "object",
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "properties": {
+                "projectRef": {
+                  "type": "string",
+                  "description": "The trigger.dev project ref, starts with proj_. We will attempt to automatically detect the project ref if running inside a directory that includes a trigger.config.ts file, or if you pass the --project-ref option to the MCP server."
+                },
+                "configPath": {
+                  "type": "string",
+                  "description": "The path to the trigger.config.ts file. Only used when the trigger.config.ts file is not at the root dir (like in a monorepo setup). If not provided, we will try to find the config file in the current working directory"
+                },
+                "environment": {
+                  "default": "dev",
+                  "type": "string",
+                  "enum": ["dev", "staging", "prod", "preview"],
+                  "description": "The environment to get tasks for"
+                },
+                "branch": {
+                  "type": "string",
+                  "description": "The branch to get tasks for, only used for preview environments and branchable development environments"
+                },
+                "runId": {
+                  "type": "string",
+                  "description": "The ID of the run to get the details of, starts with run_"
+                },
+                "payload": {
+                  "description": "A new payload for the replayed run, as the actual payload object (not a JSON string); for a buffered window run, an array of items. Omit it to reuse the original run's payload."
+                },
+                "metadata": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {},
+                  "description": "New metadata for the replayed run. Omit it to reuse the original run's metadata."
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Tags for the replayed run, replacing the original run's tags. Up to 10."
+                },
+                "queue": {
+                  "type": "string",
+                  "description": "The name of an existing queue to run on. Omit it to use the original run's queue."
+                },
+                "concurrencyKey": {
+                  "type": "string",
+                  "description": "The concurrency key for the replayed run"
+                },
+                "machine": {
+                  "type": "string",
+                  "enum": [
+                    "micro",
+                    "small-1x",
+                    "small-2x",
+                    "medium-1x",
+                    "medium-2x",
+                    "large-1x",
+                    "large-2x"
+                  ],
+                  "description": "The machine preset for the replayed run"
+                },
+                "version": {
+                  "type": "string",
+                  "description": "Lock the replayed run to this deployed version, e.g. 20250101.1. Defaults to the current version."
+                },
+                "region": {
+                  "type": "string",
+                  "description": "The region to run in. Defaults to the original run's region."
+                },
+                "delay": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    }
+                  ],
+                  "description": "Delay the replayed run, as a duration like 1h30m or an ISO 8601 date"
+                },
+                "ttl": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  ],
+                  "description": "How long the replayed run can stay queued before it expires, as a duration like 10m or a number of seconds"
+                },
+                "idempotencyKey": {
+                  "type": "string",
+                  "description": "An idempotency key for the replayed run"
+                },
+                "maxAttempts": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991,
+                  "description": "The maximum number of attempts for the replayed run"
+                },
+                "maxDuration": {
+                  "type": "number",
+                  "description": "The maximum duration in seconds of the replayed run"
+                },
+                "priority": {
+                  "type": "number",
+                  "description": "Priority offset in seconds. Higher values are dequeued sooner."
+                },
+                "targetEnvironment": {
+                  "type": "string",
+                  "enum": ["dev", "staging", "prod", "preview"],
+                  "description": "The environment of the same project to replay the run into"
+                },
+                "targetBranch": {
+                  "type": "string",
+                  "description": "The branch to replay into: required for preview, optional for a branchable dev environment"
+                }
+              },
+              "required": ["runId", "targetEnvironment"]
+            },
+            "annotations": {
+              "title": "Replay Run To Environment",
+              "readOnlyHint": false,
+              "destructiveHint": true
+            }
+          },
+          {
             "name": "reset_run_idempotency_key",
             "title": "Reset Run Idempotency Key",
             "description": "Clear the idempotency key of a run, so a new trigger with the same key starts a new run instead of returning this one. The run ID starts with run_",

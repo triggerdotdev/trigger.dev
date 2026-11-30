@@ -248,6 +248,11 @@ const TOOLS: Array<{
     args: { ...project, runId: "run_1", delay: "1h" },
     scope: "write:runs",
   },
+  {
+    tool: "replay_run_to_environment",
+    args: { ...project, runId: "run_1", targetEnvironment: "staging" },
+    scope: "write:runs",
+  },
   { tool: "list_bulk_actions", args: project, scope: "read:runs" },
   { tool: "get_bulk_action", args: { ...project, bulkActionId: "bulk_1" }, scope: "read:runs" },
   {

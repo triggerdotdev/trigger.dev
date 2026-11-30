@@ -30,7 +30,8 @@ export type McpConfirmSpec<A = unknown> = {
   precheck?: (
     args: A,
     ability: RbacAbility | undefined,
-    subject: McpSubject | null
+    subject: McpSubject | null,
+    identity: McpIdentity
   ) =>
     | McpPrecheckDenial
     | McpPreviewRefusal

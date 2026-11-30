@@ -23,7 +23,7 @@ export type RunsWriteOptions = {
     overrides: Omit<
       ReplayRunInput,
       "runId" | "projectRef" | "configPath" | "environment" | "branch"
-    >,
+    > & { environmentId?: string },
     triggerSource: string
   ) => Promise<{ id: string } | null>;
 };
@@ -56,7 +56,7 @@ const defaultCancelRun: NonNullable<RunsWriteOptions["cancelRun"]> = async (envi
   return outcome.kind === "not_found" || outcome.kind === "timed_out" ? outcome.kind : "canceled";
 };
 
-const defaultReplayRun: NonNullable<RunsWriteOptions["replayRun"]> = async (
+export const defaultReplayRun: NonNullable<RunsWriteOptions["replayRun"]> = async (
   taskRun,
   overrides,
   triggerSource
@@ -64,6 +64,7 @@ const defaultReplayRun: NonNullable<RunsWriteOptions["replayRun"]> = async (
   const { ReplayTaskRunService } = await import("~/v3/services/replayTaskRun.server");
 
   const newRun = await new ReplayTaskRunService().call(taskRun, {
+    environmentId: overrides.environmentId,
     triggerSource,
     payload: overrides.payload === undefined ? undefined : JSON.stringify(overrides.payload),
     payloadType: "application/json",
