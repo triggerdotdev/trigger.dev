@@ -1248,6 +1248,10 @@ function createChatAccessToken<TTask extends AnyTask>(
  * (needs the secret key). To CONTINUE a session from another surface (drive it, not just watch), mint
  * a read+write token instead ({@link createChatStartSessionAction}).
  *
+ * The token is not renewed by the stream. When it expires the viewer's transport calls its
+ * `accessToken` callback, so have that callback mint a fresh token on your server (after re-checking
+ * the viewer) rather than return a fixed one.
+ *
  * @example
  * ```ts
  * // actions.ts
@@ -9244,9 +9248,10 @@ export type ChatAgentOptions<
   idleTimeoutInSeconds?: number;
 
   /**
-   * How long the `chatAccessToken` (scoped to this run) remains valid.
-   * A fresh token is minted after each turn, so this only needs to cover
-   * the gap between turns.
+   * How long the `chatAccessToken` (scoped to this run) remains valid. It
+   * is the token handed to the lifecycle hooks, and the one you persist
+   * from them. Clients renew their own token through the transport's
+   * `accessToken` callback, not through this one.
    *
    * Accepts a duration string (e.g. `"1h"`, `"30m"`, `"2h"`).
    *
@@ -12661,7 +12666,7 @@ function chatAgent<
                   }
 
                   // Mint a scoped public access token once per turn, reused for
-                  // onChatStart, onTurnStart, onTurnComplete, and the turn-complete chunk.
+                  // onChatStart, onTurnStart and onTurnComplete.
                   const currentRunId = ctx.run.id;
                   let turnAccessToken = "";
                   if (currentRunId) {
@@ -13646,8 +13651,7 @@ function chatAgent<
                   postTurnHookLatches.open(currentWirePayload.chatId);
                   // Write turn-complete control chunk — closes the frontend stream.
                   const turnCompleteResult = await writeTurnCompleteChunk(
-                    currentWirePayload.chatId,
-                    turnAccessToken
+                    currentWirePayload.chatId
                   );
 
                   // Tool calls that have not had controls posted yet; a resume with the rest still
@@ -15792,10 +15796,21 @@ function createStopSignal(): {
  * ```
  */
 async function chatWriteTurnComplete(options?: {
+  /**
+   * @deprecated Ignored. Turn-complete records carry no token; the transport
+   * renews its token through its `accessToken` callback.
+   */
   publicAccessToken?: string;
 }): Promise<{ lastEventId?: string; sessionInEventId?: string }> {
   await flushDeferredChatCustomAgentClientDataErrors();
-  const result = await writeTurnCompleteChunk(undefined, options?.publicAccessToken);
+  if (options?.publicAccessToken !== undefined && !warnedWriteTurnCompleteToken) {
+    warnedWriteTurnCompleteToken = true;
+    logger.warn(
+      "chat.writeTurnComplete: the `publicAccessToken` option is deprecated and ignored. " +
+        "Turn-complete records carry no token; clients renew theirs through `accessToken`."
+    );
+  }
+  const result = await writeTurnCompleteChunk();
   // Same cursor written to the `session-in-event-id` header inside
   // `writeTurnCompleteChunk`; surfaced here so the caller can persist it.
   const inCursor = chatInputRouter().resumeFloor();
@@ -15804,6 +15819,8 @@ async function chatWriteTurnComplete(options?: {
     ...(inCursor !== undefined ? { sessionInEventId: String(inCursor) } : {}),
   };
 }
+
+let warnedWriteTurnCompleteToken = false;
 
 /**
  * Writes the client-data errors held back by the default `"turn-end"` timing.
@@ -18232,9 +18249,9 @@ async function writeTurnStartChunk(payload: object): Promise<void> {
  * at steady state.
  *
  * The control record's body is empty; `trigger-control: turn-complete`
- * plus an optional `public-access-token` ride on the headers (see
- * `docs/ai-chat/client-protocol.mdx`). SDK transports filter it from the
- * consumer chunk stream and surface it via `onControl` / `onTurnComplete`.
+ * rides on the headers (see `docs/ai-chat/client-protocol.mdx`). SDK
+ * transports filter it from the consumer chunk stream and surface it via
+ * `onControl` / `onTurnComplete`.
  *
  * Trim is opportunistic and monotonic at S2's layer. A failed trim is
  * logged and swallowed; the next turn will retry against a fresher
@@ -18242,10 +18259,7 @@ async function writeTurnStartChunk(payload: object): Promise<void> {
  *
  * @internal
  */
-async function writeTurnCompleteChunk(
-  _chatId?: string,
-  publicAccessToken?: string
-): Promise<StreamWriteResult> {
+async function writeTurnCompleteChunk(_chatId?: string): Promise<StreamWriteResult> {
   locals.set(chatManagedResponseActiveKey, false);
   const response = locals.get(chatManagedResponseKey);
   if (response) await response.close();
@@ -18268,16 +18282,11 @@ async function writeTurnCompleteChunk(
   //    this record's seq_num — that's the trim target for the NEXT turn.
   //
   //    Sibling headers:
-  //    - `public-access-token` (optional): refresh token surfaced to
-  //      browser-side transports via `onTurnComplete`.
   //    - `session-in-event-id` (optional): the committed-consume cursor
   //      on `.in` as of this turn-complete. On next worker boot, the
   //      boot scan reads this back and seeds the `.in` subscription so
   //      already-processed user messages aren't re-delivered.
   const extraHeaders: Array<[string, string]> = [];
-  if (publicAccessToken) {
-    extraHeaders.push(["public-access-token", publicAccessToken]);
-  }
   const routerCheckpoint = chatInputRouter().checkpoint();
   const inCursor = routerCheckpoint.resumeFrom;
   if (inCursor !== undefined) {

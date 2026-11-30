@@ -164,6 +164,7 @@ import {
   runShapeStream,
   type SSEStreamPart,
   STREAM_START_HEADER,
+  withoutCredentialHeaders,
 } from "./runStream.js";
 import type {
   CreateBulkActionOptions,
@@ -1723,7 +1724,7 @@ export class ApiClient {
       ? `${recordsBase}/channels/${encodeURIComponent(options.channel)}/${io}/records`
       : `${recordsBase}/${io}/records`;
     const url = `${recordsPath}${qs.toString() ? `?${qs.toString()}` : ""}`;
-    return zodfetch(
+    const body = await zodfetch(
       ReadSessionStreamRecordsResponseBody,
       url,
       {
@@ -1732,6 +1733,12 @@ export class ApiClient {
       },
       this.#requestOptions("readSessionStreamRecords", undefined)
     );
+    return {
+      ...body,
+      records: body.records.map((record) =>
+        record.headers ? { ...record, headers: withoutCredentialHeaders(record.headers) } : record
+      ),
+    };
   }
 
   /**

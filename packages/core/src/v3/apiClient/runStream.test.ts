@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClient } from "./index.js";
+import type { SSEStreamPart } from "./runStream.js";
 import { SSEStreamSubscription, STREAM_START_HEADER } from "./runStream.js";
 
 vi.setConfig({ testTimeout: 10_000 });
@@ -591,11 +593,17 @@ describe("SSEStreamSubscription retry behavior", () => {
     expect(result.error).toBeDefined();
   });
 
-  it("does not re-mint for a connection that is accepted but delivers nothing", async () => {
+  // Catches: an idle watch that renews once and then stops, because the renewal
+  // guard only reset when a record was decoded.
+  it("renews again after a quiet reconnect that was accepted but delivered nothing", async () => {
     let attempts = 0;
-    globalThis.fetch = vi.fn().mockImplementation(async () => {
+    const seenTokens: Array<string | null> = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
       attempts++;
+      seenTokens.push(new Headers(init.headers).get("authorization"));
+      // 1: expired -> renew. 2: accepted, silent, drops. 3: expired again -> renew.
       if (attempts === 2) return makeDroppedResponse();
+      if (attempts === 4) return makeSSEResponse();
       return new Response("unauthorized", { status: 401 });
     });
 
@@ -611,8 +619,39 @@ describe("SSEStreamSubscription retry behavior", () => {
     });
 
     const result = await sub.subscribe().then(drain);
+    expect(refreshes).toBe(2);
+    expect(seenTokens).toEqual([
+      "Bearer expired",
+      "Bearer fresh-1",
+      "Bearer fresh-1",
+      "Bearer fresh-2",
+    ]);
+    expect(result.error).toBeUndefined();
+  });
+
+  // Catches: a renewal guard that is relaxed so far that two rejections in a row
+  // (no accepted connection between them) keep minting.
+  it("stays terminal on two consecutive 401/403 responses", async () => {
+    let attempts = 0;
+    globalThis.fetch = vi.fn().mockImplementation(async () => {
+      attempts++;
+      return new Response("rejected", { status: attempts === 1 ? 401 : 403 });
+    });
+
+    let refreshes = 0;
+    const sub = new SSEStreamSubscription("http://example.test/sse", {
+      headers: { Authorization: "Bearer expired" },
+      retryDelayMs: 1,
+      maxRetryDelayMs: 5,
+      resolveHeaders: async () => {
+        refreshes++;
+        return { Authorization: `Bearer fresh-${refreshes}` };
+      },
+    });
+
+    const result = await sub.subscribe().then(drain);
+    expect(attempts).toBe(2);
     expect(refreshes).toBe(1);
-    expect(attempts).toBe(3);
     expect(result.error).toBeDefined();
   });
 
@@ -825,9 +864,138 @@ describe("SSEStreamSubscription v2 batch parsing — record kinds", () => {
     // but its `chunk` is undefined (empty body).
     expect(parts).toHaveLength(1);
     expect(parts[0]!.chunk).toBeUndefined();
-    expect(parts[0]!.headers).toEqual([
+    expect(parts[0]!.headers).toEqual([["trigger-control", "turn-complete"]]);
+  });
+
+  it("a token header on a control record never reaches a consumer", async () => {
+    // Catches: a token carried on a record header reaching `onControl` / `lastControl`
+    // callers. Record headers reach consumers without a token header.
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      makeBatchResponse([
+        {
+          body: "",
+          seq_num: 7,
+          timestamp: 1700000000003,
+          headers: [
+            ["trigger-control", "turn-complete"],
+            ["public-access-token", "eyJ..."],
+            ["session-in-event-id", "12"],
+          ],
+        },
+      ])
+    );
+    const client = new ApiClient("http://x", "tr_test_key");
+    const controls: Array<{ subtype: string; headers: ReadonlyArray<readonly [string, string]> }> =
+      [];
+    const parts: SSEStreamPart[] = [];
+    const stream = await client.subscribeToSessionStream("chat-1", "out", {
+      onControl: (event) => controls.push({ subtype: event.subtype, headers: event.headers }),
+      onPart: (part) => parts.push(part),
+    });
+    for await (const _ of stream) {
+      // drain
+    }
+
+    expect(controls).toHaveLength(1);
+    expect(controls[0]!.headers).toEqual([
       ["trigger-control", "turn-complete"],
-      ["public-access-token", "eyJ..."],
+      ["session-in-event-id", "12"],
+    ]);
+    expect(JSON.stringify(parts)).not.toContain("public-access-token");
+  });
+
+  it("a mixed-case token header on a control record never reaches a consumer", async () => {
+    // Catches: the header-name match being case-sensitive on the SSE path, so a record
+    // carrying the name in another case reaches `onControl` callers.
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      makeBatchResponse([
+        {
+          body: "",
+          seq_num: 7,
+          timestamp: 1700000000003,
+          headers: [
+            ["trigger-control", "turn-complete"],
+            ["Public-Access-Token", "eyJ..."],
+            ["session-in-event-id", "12"],
+          ],
+        },
+      ])
+    );
+    const client = new ApiClient("http://x", "tr_test_key");
+    const controls: Array<{ headers: ReadonlyArray<readonly [string, string]> }> = [];
+    const stream = await client.subscribeToSessionStream("chat-1", "out", {
+      onControl: (event) => controls.push({ headers: event.headers }),
+    });
+    for await (const _ of stream) {
+      // drain
+    }
+
+    expect(controls).toHaveLength(1);
+    expect(controls[0]!.headers).toEqual([
+      ["trigger-control", "turn-complete"],
+      ["session-in-event-id", "12"],
+    ]);
+  });
+
+  it("readSessionStreamRecords drops a mixed-case token header", async () => {
+    // Catches: the header-name match being case-sensitive on the non-SSE drain.
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          records: [
+            {
+              data: {},
+              id: "r1",
+              seqNum: 7,
+              headers: [
+                ["trigger-control", "turn-complete"],
+                ["PUBLIC-ACCESS-TOKEN", "eyJ..."],
+                ["session-in-event-id", "12"],
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new ApiClient("http://x", "tr_test_key");
+
+    const { records } = await client.readSessionStreamRecords("chat-1", "out");
+
+    expect(records[0]!.headers).toEqual([
+      ["trigger-control", "turn-complete"],
+      ["session-in-event-id", "12"],
+    ]);
+  });
+
+  it("readSessionStreamRecords returns record headers without a token header", async () => {
+    // Catches: the non-SSE drain handing back a token header that the SSE path strips.
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          records: [
+            {
+              data: {},
+              id: "r1",
+              seqNum: 7,
+              headers: [
+                ["trigger-control", "turn-complete"],
+                ["public-access-token", "eyJ..."],
+                ["session-in-event-id", "12"],
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new ApiClient("http://x", "tr_test_key");
+
+    const { records } = await client.readSessionStreamRecords("chat-1", "out");
+
+    expect(records[0]!.headers).toEqual([
+      ["trigger-control", "turn-complete"],
+      ["session-in-event-id", "12"],
     ]);
   });
 

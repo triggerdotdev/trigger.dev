@@ -350,7 +350,7 @@ Endpoints: `POST /api/v1/sessions` (create), `GET /realtime/v1/sessions/{id}/out
 `ChatTaskWirePayload` carries `chatId`, `trigger` (`submit-message | regenerate-message | preload |
 close | action | handover-prepare`), `message?`, `metadata?`, `action?`, `continuation?`,
 `previousRunId?`, and more. Control records are header-form: `trigger-control: turn-complete` (with
-optional `public-access-token`, `session-in-event-id`) and `trigger-control: upgrade-required`. The
+optional `session-in-event-id`) and `trigger-control: upgrade-required`. The
 TS helpers `SSEStreamSubscription` and `controlSubtype(headers)` (documented in
 `docs/ai-chat/client-protocol.mdx`) handle batch decoding and control-record filtering for you.
 
