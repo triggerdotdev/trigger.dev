@@ -1,12 +1,12 @@
 import { fenceUntrusted } from "../../gate/fence.server";
 import { SCHEDULE_ID } from "../schemas/schedules";
+import { type EnvironmentFacts, environmentLabel } from "./environments";
 import { capText, untrusted } from "./logFields";
 import { escapeText } from "./runsEditPreview";
 
 const TEXT_CHARS = 256;
 const ANCHOR = /^Next fire times after (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z) /m;
 const TIMEZONES = new Set(["UTC", ...Intl.supportedValuesOf("timeZone")]);
-const ENVIRONMENT_TYPES = new Set(["PRODUCTION", "STAGING", "DEVELOPMENT", "PREVIEW"]);
 
 export const FIRE_TIMES = 3;
 
@@ -18,8 +18,6 @@ export type WindowFacts = {
   defaultWindowDurationSeconds: number | null;
   minimumWindowDurationSeconds: number | null;
 };
-
-export type EnvironmentFacts = { type: string; slug: string; branchName: string | null };
 
 export type ScheduleFacts = WindowFacts & {
   friendlyId: string;
@@ -75,13 +73,6 @@ export function describeWindow(facts: WindowFacts): string {
     return `Window: none set, so the ${spread} default captured for this schedule applies — each run starts at a fixed point within ${spread} after its fire time.${minimum}`;
   }
   return `Window: none — each run starts within a minute after its fire time.${minimum}`;
-}
-
-export function environmentLabel(environment: EnvironmentFacts): string {
-  const type = ENVIRONMENT_TYPES.has(environment.type) ? environment.type.toLowerCase() : "unknown";
-  return environment.branchName
-    ? `${type} branch ${escapeText(environment.branchName)}`
-    : `${type} (${escapeText(environment.slug)})`;
 }
 
 export function fireTimeLines(anchor: Date, times: FireTime[], timezone: string): string[] {

@@ -5,7 +5,11 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { Redis, type RedisOptions } from "ioredis";
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createTestOrgProjectWithMember, uniqueId } from "./fixtures/environmentVariablesFixtures";
+import {
+  createRuntimeEnvironment,
+  createTestOrgProjectWithMember,
+  uniqueId,
+} from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -51,8 +55,10 @@ import {
   canonicalJson,
   confirmationDigest,
   confirmationPreview,
+  describeMcpSubject,
   PREVIEW_LIMIT,
 } from "~/mcp/confirm/confirmation.server";
+import { environmentLabel } from "~/mcp/tools/format/environments";
 import { createMcpConfirmationStore } from "~/mcp/confirm/store.server";
 import type { McpConfirmSpec, McpIdentity, McpPrecheckDenial, McpSubject } from "~/mcp/gate/types";
 import {
@@ -1141,4 +1147,128 @@ describe("MCP confirm route", () => {
     await t.pending(t.call(args));
     expect(t.calls).toHaveLength(0);
   });
+});
+
+describe("confirmation environment text", () => {
+  containerTest("names the environment type and labels branches", async ({ prisma }) => {
+    mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+    const { organization, project } = await createTestOrgProjectWithMember(prisma);
+    const base = { projectId: project.id, organizationId: organization.id };
+    const root = (type: "PRODUCTION" | "STAGING" | "PREVIEW" | "DEVELOPMENT", slug?: string) =>
+      createRuntimeEnvironment(prisma, { ...base, type, slug });
+    const branchOf = async (
+      parent: { id: string },
+      type: "PREVIEW" | "DEVELOPMENT",
+      name: string
+    ) =>
+      prisma.runtimeEnvironment.create({
+        data: {
+          slug: uniqueId("br"),
+          type,
+          ...base,
+          parentEnvironmentId: parent.id,
+          branchName: name,
+          apiKey: uniqueId("api"),
+          pkApiKey: uniqueId("pk"),
+          shortcode: uniqueId("sc"),
+        },
+      });
+    const text = async (environment: { id: string }) =>
+      (await describeMcpSubject({ ...base, environmentId: environment.id })).split(" / ")[2];
+
+    const preview = await root("PREVIEW", "preview");
+    const development = await root("DEVELOPMENT", "dev");
+
+    expect(await text(await root("PRODUCTION", "prod"))).toBe('production ("prod")');
+    expect(await text(await root("STAGING", "stage"))).toBe('staging ("stage")');
+    expect(await text(preview)).toBe('preview ("preview")');
+    expect(await text(await branchOf(preview, "PREVIEW", "prod"))).toBe('preview branch "prod"');
+    expect(await text(await branchOf(development, "DEVELOPMENT", "feat"))).toBe(
+      'development branch "feat"'
+    );
+    expect(await text(await branchOf(preview, "PREVIEW", "a\u202Eb"))).toBe(
+      'preview branch "a\\u202eb"'
+    );
+
+    const long = "b".repeat(254);
+    const [one, two] = [
+      await text(await branchOf(preview, "PREVIEW", `${long}1`)),
+      await text(await branchOf(preview, "PREVIEW", `${long}2`)),
+    ];
+    expect(one).not.toBe(two);
+
+    const invisible = [
+      [0x200b, "\\u200b"],
+      [0x2060, "\\u2060"],
+      [0xad, "\\u00ad"],
+      [0xfe0f, "\\ufe0f"],
+      [0xe0041, "\\u{e0041}"],
+      [0x202e, "\\u202e"],
+    ] as const;
+    for (const [code, escaped] of invisible) {
+      const name = `a${String.fromCodePoint(code)}b`;
+      await prisma.organization.update({ where: { id: organization.id }, data: { title: name } });
+      await prisma.project.update({ where: { id: project.id }, data: { name } });
+      const branch = await branchOf(preview, "PREVIEW", name);
+      const want = `"a${escaped}b"`;
+      expect(await describeMcpSubject({ ...base, environmentId: branch.id })).toBe(
+        `${want} / ${want} / preview branch ${want}`
+      );
+    }
+
+    const target = async (name: string) => {
+      await prisma.project.update({ where: { id: project.id }, data: { name } });
+      return describeMcpSubject({ ...base, environmentId: preview.id });
+    };
+    expect(await target("Payments")).not.toBe(await target(`Pay${"\u200B"}ments`));
+    expect(await target("Payments")).toContain('/ "Payments" /');
+  });
+});
+
+describe("schedule environment label", () => {
+  it("keeps the layout-only escaping", () => {
+    const environment = { type: "PREVIEW", slug: "preview", branchName: "a\u200Bb\u202Ec" };
+
+    expect(environmentLabel(environment)).toBe('preview branch "a\u200Bb\\u202ec"');
+  });
+});
+
+describe("confirmation page environment", () => {
+  containerTest(
+    "shows a preview branch named prod differently from production",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const base = { projectId: t.a.project.id, organizationId: t.a.organization.id };
+      const production = await createRuntimeEnvironment(prisma, {
+        ...base,
+        type: "PRODUCTION",
+        slug: "prod",
+      });
+      const preview = await createRuntimeEnvironment(prisma, { ...base, type: "PREVIEW" });
+      const branch = await prisma.runtimeEnvironment.create({
+        data: {
+          slug: uniqueId("br"),
+          type: "PREVIEW",
+          ...base,
+          parentEnvironmentId: preview.id,
+          branchName: "prod",
+          apiKey: uniqueId("api"),
+          pkApiKey: uniqueId("pk"),
+          shortcode: uniqueId("sc"),
+        },
+      });
+      const targetFor = async (environmentId: string) => {
+        const gate = t.gate("trigger_task", async () => ({ ...base, environmentId }));
+        const { elicitationId } = await t.pending(gate(t.argsA));
+        return (await openPage(t.identity.userId, elicitationId)).body.target;
+      };
+
+      const real = await targetFor(production.id);
+      const fake = await targetFor(branch.id);
+
+      expect(real).toContain('production ("prod")');
+      expect(fake).toContain('preview branch "prod"');
+      expect(fake).not.toBe(real);
+    }
+  );
 });

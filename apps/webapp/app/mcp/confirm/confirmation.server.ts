@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import type { RbacAbility } from "@trigger.dev/rbac";
 import { $replica } from "~/db.server";
 import type { McpConfirmSpec, McpIdentity, McpPreviewRefusal, McpSubject } from "../gate/types";
+import { environmentTarget, quoteFull } from "../tools/format/environments";
 
 export const PREVIEW_LIMIT = 64 * 1024;
 const SENSITIVE_KEY = /secret|password|token|apikey|api_key|authorization/i;
@@ -118,11 +119,15 @@ export async function describeMcpSubject(
     subject.environmentId
       ? $replica.runtimeEnvironment.findFirst({
           where: { id: subject.environmentId },
-          select: { slug: true, branchName: true },
+          select: { type: true, slug: true, branchName: true },
         })
       : null,
   ]);
-  return [organization?.title, project?.name, environment?.branchName ?? environment?.slug]
+  return [
+    organization && quoteFull(organization.title),
+    project && quoteFull(project.name),
+    environment && environmentTarget(environment),
+  ]
     .filter(Boolean)
     .join(" / ");
 }
