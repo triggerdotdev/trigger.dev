@@ -1214,7 +1214,9 @@ export function expandDashboardFigures(markdown: string): string {
     if (!meta) continue;
     const badges = badgeText(parseHighlight(name, highlight));
     out += markdown.slice(last, index);
-    out += `[Dashboard: ${meta.description}${badges ? ` Marked ${badges}.` : ""}]`;
+    // The page is parsed as MDX next (lib/agent-mdx.ts): a `{` or `<` in a description would start an expression or tag.
+    const description = meta.description.replace(/[\\{}<]/g, "\\$&");
+    out += `[Dashboard: ${description}${badges ? ` Marked ${badges}.` : ""}]`;
     out += caption ? `\n\n${caption}` : "";
     last = index + tag.length;
   }

@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   expandDashboardFigures,
   figureTags,
   highlightKey,
   parseHighlight,
 } from "./dashboard-figures";
+import { agentMarkdown } from "./agent-mdx";
 
 describe("parseHighlight", () => {
   it("reads marks with optional badge labels", () => {
@@ -116,5 +117,16 @@ describe("expandDashboardFigures", () => {
     expect(md).toMatch(
       / Marked 1: nav, 2: add new\.\]\n\n```mdx\n<DashboardFigure name="api-keys" \/>\n```$/
     );
+  });
+
+  it("escapes braces in a description so the page still parses as MDX", () => {
+    // On a parse error agentMarkdown logs and returns its input, which would also contain the payload.
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const md = expandDashboardFigures('<DashboardFigure name="test-task" />');
+    const out = agentMarkdown(md, { pageUrl: "/x", docsUrl: "https://trigger.dev/docs" });
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+    expect(out).toContain('{ "name": "Acme" }');
+    expect(out).not.toContain("\\{");
   });
 });
