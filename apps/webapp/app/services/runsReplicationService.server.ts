@@ -11,6 +11,7 @@ import {
   TASK_RUN_INDEX,
 } from "@internal/clickhouse";
 import { type RedisOptions } from "@internal/redis";
+import type { ActiveRunFeedReader, ClickhouseFeedStore } from "@internal/run-store";
 import {
   LogicalReplicationClient,
   type MessageDelete,
@@ -44,6 +45,7 @@ import pLimit from "p-limit";
 import { detectBadJsonStrings } from "~/utils/detectBadJsonStrings";
 import { calculateErrorFingerprint } from "~/utils/errorFingerprinting";
 import { baseWorkerQueue } from "~/runEngine/concerns/workerQueueSplit.server";
+import { MemoryDbSourceReader } from "./runsReplicationMemoryDbSource.server";
 import {
   insertWithBadRowSkip,
   insertWithLimitedStrip,
@@ -78,7 +80,23 @@ export type RunsReplicationSource = {
   publicationName: string;
   /** 0 = legacy/control-plane DB, 1 = dedicated run-ops DB. Packed into _version via composeTaskRunVersion. */
   originGeneration: number;
+  kind?: "wal";
 };
+
+/** Reads pending run changes from MemoryDB (see `MemoryDbSourceReader`). At most one per service. */
+export type RunsReplicationMemoryDbSource = {
+  kind: "memorydb";
+  /** Unique across all sources; the lag metric's `source` tag. */
+  id: string;
+  /** Unique across all sources; the top 8 bits of every version it writes. */
+  originGeneration: number;
+  /** The one read of a run's state. */
+  reader: ActiveRunFeedReader;
+  /** The pending-change index read, the clear and the lease. */
+  feedStore: ClickhouseFeedStore;
+};
+
+export type RunsReplicationServiceSource = RunsReplicationSource | RunsReplicationMemoryDbSource;
 
 export type RunsReplicationServiceOptions = {
   clickhouseFactory: ClickhouseFactory;
@@ -93,7 +111,7 @@ export type RunsReplicationServiceOptions = {
    * `publicationName` are used as a single implicit `"default"` source,
    * preserving the legacy single-source behavior exactly.
    */
-  sources?: RunsReplicationSource[];
+  sources?: RunsReplicationServiceSource[];
   redisOptions: RedisOptions;
   maxFlushConcurrency?: number;
   flushIntervalMs?: number;
@@ -210,6 +228,10 @@ export class RunsReplicationService {
    * logical-replication transactions interleave per stream.
    */
   private _sources: Map<string, SourceRuntime>;
+  private _memoryDbReader: MemoryDbSourceReader | undefined;
+  private _memoryDbItems = new WeakSet<TaskRunInsert>();
+  /** Whether a source other than today's WAL sources is present; its start tolerates failures. */
+  private _hasNewSource: boolean;
 
   private _concurrentFlushScheduler: ConcurrentFlushScheduler<TaskRunInsert>;
   private logger: Logger;
@@ -381,7 +403,7 @@ export class RunsReplicationService {
     this._disablePayloadInsert = options.disablePayloadInsert ?? false;
     this._disableErrorFingerprinting = options.disableErrorFingerprinting ?? false;
 
-    const sources: RunsReplicationSource[] =
+    const sources: RunsReplicationServiceSource[] =
       options.sources && options.sources.length > 0
         ? options.sources
         : [
@@ -397,8 +419,29 @@ export class RunsReplicationService {
     RunsReplicationService.#validateSources(sources);
 
     this._sources = new Map<string, SourceRuntime>();
+    // The tolerant start does not await a WAL connect, so a stop can come while one is under way.
+    const endAttemptOnShutdown = sources.some((source) => source.kind === "memorydb");
 
     for (const source of sources) {
+      if (source.kind === "memorydb") {
+        const reader = new MemoryDbSourceReader({
+          source,
+          leaseOwner: `${options.serviceName}:${source.id}:${nanoid()}`,
+          pollIntervalMs: options.flushIntervalMs ?? 100,
+          readLimit: options.flushBatchSize ?? 50,
+          // Two full rounds of flushes: enough to keep every flush slot busy, while a backlog
+          // cannot queue more batches than that ahead of the write-ahead log's.
+          maxInFlight: 2 * (options.maxFlushConcurrency ?? 100) * (options.flushBatchSize ?? 50),
+          leaseTtlMs: options.leaderLockTimeoutMs ?? 30_000,
+          present: (item, committedAtMs) => this.#presentFromMemoryDb(source, item, committedAtMs),
+          onError: (error) => this.options.onSourceError?.({ sourceId: source.id, error }),
+          logger: this.logger,
+        });
+        this._memoryDbReader = reader;
+        this.events.on("flushSettled", (s) => reader.onFlushSettled(s));
+        continue;
+      }
+
       const client = new LogicalReplicationClient({
         pgConfig: {
           connectionString: source.pgConnectionUrl,
@@ -420,6 +463,7 @@ export class RunsReplicationService {
         leaderLockAcquireAdditionalTimeMs: options.leaderLockAcquireAdditionalTimeMs ?? 10_000,
         leaderLockRetryIntervalMs: options.leaderLockRetryIntervalMs ?? 500,
         tracer: options.tracer,
+        ...(endAttemptOnShutdown ? { endAttemptOnShutdown } : {}),
       });
 
       const runtime: SourceRuntime = {
@@ -437,6 +481,8 @@ export class RunsReplicationService {
 
       this._sources.set(source.id, runtime);
     }
+
+    this._hasNewSource = this._memoryDbReader !== undefined;
 
     this._concurrentFlushScheduler = new ConcurrentFlushScheduler<TaskRunInsert>({
       batchSize: options.flushBatchSize ?? 50,
@@ -465,10 +511,11 @@ export class RunsReplicationService {
     this._insertMaxDelayMs = options.insertMaxDelayMs ?? 2000;
   }
 
-  static #validateSources(sources: RunsReplicationSource[]) {
+  static #validateSources(sources: RunsReplicationServiceSource[]) {
     const ids = new Set<string>();
     const slotNames = new Set<string>();
     const originGenerations = new Set<number>();
+    let hasMemoryDbSource = false;
 
     for (const source of sources) {
       // Distinct id: a duplicate id derives a duplicate client name -> duplicate
@@ -480,13 +527,23 @@ export class RunsReplicationService {
       }
       ids.add(source.id);
 
-      // Distinct slotName: two consumers on one WAL stream is a data race.
-      if (slotNames.has(source.slotName)) {
-        throw new Error(
-          `RunsReplicationService: duplicate slotName "${source.slotName}" — slot names must be unique across sources`
-        );
+      if (source.kind === "memorydb") {
+        // One lease and one set of indexes: a second MemoryDB source would read the same changes.
+        if (hasMemoryDbSource) {
+          throw new Error(
+            `RunsReplicationService: duplicate MemoryDB source "${source.id}" — at most one MemoryDB source is allowed`
+          );
+        }
+        hasMemoryDbSource = true;
+      } else {
+        // Distinct slotName: two consumers on one WAL stream is a data race.
+        if (slotNames.has(source.slotName)) {
+          throw new Error(
+            `RunsReplicationService: duplicate slotName "${source.slotName}" — slot names must be unique across sources`
+          );
+        }
+        slotNames.add(source.slotName);
       }
-      slotNames.add(source.slotName);
 
       // Distinct originGeneration: a shared generation defeats the dedup tiebreak.
       if (originGenerations.has(source.originGeneration)) {
@@ -574,6 +631,7 @@ export class RunsReplicationService {
     if (this._isShuttingDown) return;
 
     this._isShuttingDown = true;
+    if (this._memoryDbReader) await this._memoryDbReader.stop();
 
     this.logger.info("Initiating shutdown of runs replication service");
 
@@ -594,6 +652,8 @@ export class RunsReplicationService {
   }
 
   async start() {
+    if (this._hasNewSource) return this.#startTolerant();
+
     for (const runtime of this._sources.values()) {
       this.logger.info("Starting replication client", {
         sourceId: runtime.source.id,
@@ -612,6 +672,8 @@ export class RunsReplicationService {
   }
 
   async stop() {
+    if (this._memoryDbReader) await this._memoryDbReader.stop();
+
     for (const runtime of this._sources.values()) {
       this.logger.info("Stopping replication client", { sourceId: runtime.source.id });
 
@@ -624,6 +686,8 @@ export class RunsReplicationService {
   }
 
   async teardown() {
+    if (this._memoryDbReader) await this._memoryDbReader.stop();
+
     for (const runtime of this._sources.values()) {
       this.logger.info("Teardown replication client", { sourceId: runtime.source.id });
 
@@ -633,6 +697,52 @@ export class RunsReplicationService {
         clearInterval(runtime.acknowledgeInterval);
       }
     }
+  }
+
+  /**
+   * The start with a new source present: a source that cannot connect stops nothing else. Each WAL
+   * subscribe is not awaited; a failed one is logged, and the client's own resubscribe retries it.
+   */
+  async #startTolerant() {
+    // A subscribe re-arms a shut-down client.
+    if (this._isShuttingDown) return;
+    this._concurrentFlushScheduler.start();
+    this._memoryDbReader?.start();
+
+    for (const runtime of this._sources.values()) {
+      this.logger.info("Starting replication client", {
+        sourceId: runtime.source.id,
+        lastLsn: runtime.latestCommitEndLsn,
+      });
+
+      runtime.acknowledgeInterval = setInterval(
+        () => this.#acknowledgeLatestTransaction(runtime),
+        1000
+      );
+
+      runtime.client.subscribe(runtime.latestCommitEndLsn ?? undefined).catch((error) => {
+        this.logger.error("Replication client failed to start", {
+          sourceId: runtime.source.id,
+          error,
+        });
+      });
+    }
+  }
+
+  #presentFromMemoryDb(
+    source: RunsReplicationMemoryDbSource,
+    item: TaskRunInsert,
+    committedAtMs: number
+  ) {
+    this._memoryDbItems.add(item);
+    this._concurrentFlushScheduler.addToBatch([item]);
+
+    this._replicationLagHistogram.record(Date.now() - committedAtMs, {
+      source: source.id,
+      generation: source.originGeneration,
+    });
+
+    this._eventsProcessedCounter.add(1, { event_type: item.event });
   }
 
   async backfill(runs: PostgresTaskRun[], sourceId?: string) {
@@ -1035,8 +1145,19 @@ export class RunsReplicationService {
           taskRunError = trErr;
         }
 
+        // A MemoryDB change with a payload is cleared once that insert returns, so the insert waits for
+        // its rows to land (still an async insert, so no extra parts).
+        const holdsMemoryDbItem = group.items.some(
+          ({ index, hasPayload }) => hasPayload && this._memoryDbItems.has(batch[index]!)
+        );
         const [plErr, plOutcome] = await this.#insertWithRetry(
-          (attempt) => this.#insertPayloadInserts(clickhouse, group.payloadInserts, attempt),
+          (attempt) =>
+            this.#insertPayloadInserts(
+              clickhouse,
+              group.payloadInserts,
+              attempt,
+              holdsMemoryDbItem ? { wait_for_async_insert: 1 } : undefined
+            ),
           "payload inserts",
           flushId
         );
@@ -1260,7 +1381,8 @@ export class RunsReplicationService {
   async #insertPayloadInserts(
     clickhouse: ClickHouse,
     payloadInserts: PayloadInsertArray[],
-    attempt: number
+    attempt: number,
+    groupSettings?: ClickHouseSettings
   ) {
     if (payloadInserts.length === 0) {
       return;
@@ -1271,7 +1393,11 @@ export class RunsReplicationService {
           rows,
           {
             params: {
-              clickhouse_settings: { ...this.#getClickhouseInsertSettings(), ...extraSettings },
+              clickhouse_settings: {
+                ...this.#getClickhouseInsertSettings(),
+                ...groupSettings,
+                ...extraSettings,
+              },
             },
           }
         );
