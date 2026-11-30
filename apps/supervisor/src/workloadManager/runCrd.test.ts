@@ -3095,6 +3095,12 @@ describe("runnerStartFailure", () => {
     });
   });
 
+  it("names a cold start whose node takes no new VMs", () => {
+    expect(runnerStartFailure(failedRunner("NodeTakesNoNewVMs"))?.outcome.reason).toBe(
+      "NodeTakesNoNewVMs"
+    );
+  });
+
   // The restore watch settles a resume; reporting it here as well would requeue it twice.
   it("leaves a resume to the restore watch", () => {
     expect(

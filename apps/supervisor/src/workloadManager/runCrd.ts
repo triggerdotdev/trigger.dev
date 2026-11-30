@@ -1343,7 +1343,7 @@ export function startingColdStart(runner: unknown): StartingColdStart | undefine
 }
 
 /** Reasons a cold start fails for that another lane may not, so it is moved there. */
-const FALLBACK_START_REASONS = new Set(["TemplateNotFound"]);
+const FALLBACK_START_REASONS = new Set(["TemplateNotFound", "NodeTakesNoNewVMs"]);
 
 /** A cold start that failed before its attempt began, with the dequeue it was created for. */
 export type RunnerStartFailure = {
