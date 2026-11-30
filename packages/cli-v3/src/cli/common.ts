@@ -31,6 +31,11 @@ export function commonOptions(command: Command) {
     .option("--skip-telemetry", "Opt-out of sending telemetry");
 }
 
+/** True only when `--profile` was passed, not when it fell back to the current profile. */
+export function isExplicitProfile(command: Command) {
+  return command.getOptionValueSource("profile") === "cli";
+}
+
 export class SkipLoggingError extends Error {}
 export class SkipCommandError extends Error {}
 export class OutroCommandError extends SkipCommandError {}

@@ -5,7 +5,12 @@ import { VERSION } from "@trigger.dev/core";
 import { tryCatch } from "@trigger.dev/core/utils";
 import type { Command } from "commander";
 import { z } from "zod";
-import { CommonCommandOptions, commonOptions, wrapCommandAction } from "../cli/common.js";
+import {
+  CommonCommandOptions,
+  commonOptions,
+  isExplicitProfile,
+  wrapCommandAction,
+} from "../cli/common.js";
 import { serverMetadata } from "../mcp/config.js";
 import { McpContext } from "../mcp/context.js";
 import { toMcpContextOptions } from "../mcp/contextOptions.js";
@@ -15,6 +20,7 @@ import { registerTools } from "../mcp/tools.js";
 import { printStandloneInitialBanner } from "../utilities/initialBanner.js";
 import { logger } from "../utilities/logger.js";
 import { handleInitialized } from "../mcp/startup.js";
+import { closeLegacyTraceDir } from "../mcp/traceCache.js";
 import { installMcpServer } from "./install-mcp.js";
 import { initiateSkillsInstallWizard } from "./skills.js";
 
@@ -28,7 +34,7 @@ const McpCommandOptions = CommonCommandOptions.extend({
 
 export type McpCommandOptions = z.infer<typeof McpCommandOptions>;
 
-export function configureMcpCommand(program: Command) {
+export function configureMcpCommand(program: Command, run = mcpCommand) {
   return commonOptions(
     program
       .command("mcp")
@@ -47,14 +53,14 @@ export function configureMcpCommand(program: Command) {
         "--install",
         "Run the interactive install wizard instead of starting the server. Bare `mcp` always starts the server (so clients that spawn it over a PTY don't get stuck in the wizard)."
       )
-  ).action(async (options) => {
+  ).action(async (options, command: Command) => {
     wrapCommandAction("mcp", McpCommandOptions, options, async (opts) => {
-      await mcpCommand(opts);
+      await run(opts, isExplicitProfile(command));
     });
   });
 }
 
-async function mcpCommand(options: McpCommandOptions) {
+async function mcpCommand(options: McpCommandOptions, profileFromFlag: boolean) {
   // The install wizard runs ONLY when explicitly requested (`trigger mcp --install`).
   // Bare `trigger mcp` always starts the server — MCP hosts (e.g. Claude Code) spawn it
   // over a PTY, so `process.stdout.isTTY` is true even though no human is there; gating
@@ -87,6 +93,7 @@ async function mcpCommand(options: McpCommandOptions) {
   }
 
   logger.loggerLevel = "none";
+  closeLegacyTraceDir();
 
   const server = new McpServer(
     {
@@ -99,8 +106,8 @@ async function mcpCommand(options: McpCommandOptions) {
   );
 
   server.server.oninitialized = async () => {
-    fileLogger?.log("initialized mcp command", { options, argv: process.argv });
     await handleInitialized({
+      log: () => fileLogger?.log("initialized mcp command", { options, argv: process.argv }),
       loadProjectProfile: () => context.loadProjectProfile(),
       sessionStarted: () => context.telemetry.sessionStarted(server.server.getClientVersion()),
     });
@@ -113,7 +120,7 @@ async function mcpCommand(options: McpCommandOptions) {
     ? new FileLogger(options.logFile, server)
     : undefined;
 
-  const context = new McpContext(server, toMcpContextOptions(options, fileLogger));
+  const context = new McpContext(server, toMcpContextOptions(options, fileLogger, profileFromFlag));
 
   registerTools(context);
   registerPrompts(context);
