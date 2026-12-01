@@ -2,6 +2,7 @@ import { deriveRunWaitpointId } from "../waitpointCoordinator/runWaitpointId.js"
 import { keyedWaitpointTest as containerTest } from "./utils/keyedWaitpointTest.js";
 import {
   hasStoreWaitpoints,
+  MEMORYDB_SHARD_KEY,
   PostgresRunStore,
   RedisSnapshotStore,
   SnapshotResidencyResolver,
@@ -1095,8 +1096,13 @@ describe("storeWaitpointLifecycleRouting", () => {
       prisma: PrismaClient,
       redisOptions: RedisOptions,
       dial: SnapshotStoreDial,
-      isWaitpointStoreEnabled: () => boolean = () => true
+      isWaitpointStoreEnabled: () => boolean = () => true,
+      shape: "v1" | "v3" = "v1"
     ) {
+      const mint = () =>
+        shape === "v3"
+          ? `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`
+          : `run_${generateRunOpsId()}`;
       await prisma.$executeRawUnsafe(
         `ALTER TABLE "_completedWaitpoints" DROP CONSTRAINT IF EXISTS "_completedWaitpoints_B_fkey"`
       );
@@ -1193,12 +1199,12 @@ describe("storeWaitpointLifecycleRouting", () => {
       // A started parent waiting on a new child; `restored` and `started` parents are checkpointed.
       async function waitingParent(env: Env, variant: Variant, label: string) {
         const parent = await triggerRun(engine, env, prisma, {
-          friendlyId: `run_${generateRunOpsId()}`,
+          friendlyId: mint(),
           taskIdentifier: "parent-task",
         });
         await dequeueAndStart(engine, `${label}_parent`);
         const run = await triggerRun(engine, env, prisma, {
-          friendlyId: `run_${generateRunOpsId()}`,
+          friendlyId: mint(),
           taskIdentifier: "child-task",
           parentTaskRunId: parent.id,
           resumeParentOnCompletion: true,
@@ -1299,7 +1305,7 @@ describe("storeWaitpointLifecycleRouting", () => {
         const second = await phase(child, () =>
           engine.heartbeatRun({ runId: parent.id, snapshotId })
         );
-        expect(first.reads[0]).toBeGreaterThanOrEqual(1);
+        if (shape === "v1") expect(first.reads[0]).toBeGreaterThanOrEqual(1);
         expect(second.reads[0]).toBe(first.reads[0]);
         table.heartbeat = [first.reads, second.reads];
         const since = await phase(child, () =>
@@ -1316,7 +1322,11 @@ describe("storeWaitpointLifecycleRouting", () => {
           data: { output: '{"changed":true}' },
         });
         const changed = await phase(child, () => engine.getRunExecutionData({ runId: parent.id }));
-        expectChildOutput(changed.result?.completedWaitpoints, child, '{"changed":true}');
+        expectChildOutput(
+          changed.result?.completedWaitpoints,
+          child,
+          shape === "v3" ? '{"v":1}' : '{"changed":true}'
+        );
         expect(
           (await store.readCompletedRecords([child.waitpointId])).get(child.waitpointId)?.completion
             ?.output
@@ -1412,17 +1422,44 @@ describe("storeWaitpointLifecycleRouting", () => {
     }
 
     for (const dial of dials) {
+      // Catches: any read of a parent's latest snapshot that takes a MemoryDB child's output from its run record.
+      containerTest(
+        `each read of a ${dial} parent's latest snapshot takes a MemoryDB child's output from its completed waitpoint`,
+        async ({ prisma, redisOptions }) => {
+          const h = await outputReads(prisma, redisOptions, dial, undefined, "v3");
+          try {
+            const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+            await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
+            const recorded = dial === "redis-only" ? memoryDbCycleReads : memoryDbHydratedReads;
+            expect(await h.variant(env, "continued")).toEqual(recorded.continued);
+            expect(await h.variant(env, "restored")).toEqual(recorded.restored);
+            expect(await h.variant(env, "started")).toEqual(recorded.started);
+          } finally {
+            await h.quit();
+          }
+        }
+      );
+    }
+
+    for (const [dial, shape] of dials.flatMap(
+      (d) =>
+        [
+          [d, "v1"],
+          [d, "v3"],
+        ] as const
+    )) {
       // Catches: a waitpoint record or parent receipt that drops, coerces or copies the child's
       // output differently from its run record (null, empty, inline or offloaded).
       containerTest(
-        `the waitpoint store holds the run record's output string for each output form, ${dial} parent`,
+        `the waitpoint store holds the run record's output string for each output form, ${dial} parent${shape === "v3" ? ", MemoryDB child" : ""}`,
         async ({ prisma, redisOptions }) => {
-          const h = await outputReads(prisma, redisOptions, dial);
+          const h = await outputReads(prisma, redisOptions, dial, undefined, shape);
           const raw = createRedisClient(redisOptions);
           try {
             const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
             await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
             const observed: Record<string, unknown> = {};
+            const childReads: Record<string, number> = {};
             for (const form of ["null", "empty", "inline", "offloaded"] as const) {
               const { parent, child, childAttempt } = await h.waitingParent(
                 env,
@@ -1474,8 +1511,11 @@ describe("storeWaitpointLifecycleRouting", () => {
                 record.output,
                 record.outputType,
               ]);
-              const latest = await h.engine.getRunExecutionData({ runId: parent.id });
-              const [entry] = h.childEntries(latest?.completedWaitpoints, child);
+              const latest = await h.phase(child, () =>
+                h.engine.getRunExecutionData({ runId: parent.id })
+              );
+              childReads[form] = latest.reads[0]!;
+              const [entry] = h.childEntries(latest.result?.completedWaitpoints, child);
               if (form !== "null") {
                 expect(entry).toMatchObject({ output: row.output, outputType: row.outputType });
               }
@@ -1503,6 +1543,9 @@ describe("storeWaitpointLifecycleRouting", () => {
                 latest: ["packets/<child>/output.json", "application/store"],
               },
             });
+            if (shape === "v3") {
+              expect(childReads).toEqual({ null: 0, empty: 0, inline: 0, offloaded: 0 });
+            }
           } finally {
             raw.disconnect();
             await h.quit();
@@ -1577,6 +1620,7 @@ describe("storeWaitpointLifecycleRouting", () => {
             old: () => generateFriendlyId("run"),
             v1: () => `run_${generateRunOpsId()}`,
             v2: () => `run_${generateRunOpsIdV2("a")}`,
+            v3: () => `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`,
           };
           const describe = async (id: string) => {
             const d = await h.store.describeWaitpoint(id);
@@ -1609,7 +1653,7 @@ describe("storeWaitpointLifecycleRouting", () => {
               });
             return { parent, childId, waitpointId, trigger };
           };
-          for (const shape of ["cuid", "v1", "v2"] as const) {
+          for (const shape of ["cuid", "v1", "v2", "v3"] as const) {
             const { parent, childId, waitpointId, trigger } = await family(shape);
             expect(waitpointId).toEqual(expect.any(String));
             expect(await describe(waitpointId!)).toEqual(["missing"]);
@@ -1731,6 +1775,94 @@ const cycleReads = {
     since: [1, 0],
     changed: [1, 0],
     ending: [1, 0],
+    after: [0, 0],
+  },
+};
+
+// A MemoryDB child (generation 3) keeps its output on its completed waitpoint: no phase reads the
+// child's run record. A Postgres-hydrating parent still reads the waitpoint store at each read point.
+const memoryDbHydratedReads = {
+  continued: {
+    resume: [false, true],
+    latest: [0, 1],
+    heartbeat: [
+      [0, 1],
+      [0, 1],
+    ],
+    since: [0, 1],
+    changed: [0, 1],
+    ending: [0, 1],
+    after: [0, 0],
+  },
+  restored: {
+    resume: [false, true],
+    dequeue: [0, 1],
+    continue: [0, 1],
+    latest: [0, 1],
+    heartbeat: [
+      [0, 1],
+      [0, 1],
+    ],
+    since: [0, 1],
+    changed: [0, 1],
+    ending: [0, 1],
+    after: [0, 0],
+  },
+  started: {
+    resume: [false, true],
+    dequeue: [0, 1],
+    start: [0, 1],
+    latest: [0, 1],
+    heartbeat: [
+      [0, 1],
+      [0, 1],
+    ],
+    since: [0, 1],
+    changed: [0, 1],
+    ending: [0, 1],
+    after: [0, 0],
+  },
+};
+// A MemoryDB-cycle parent of a MemoryDB child makes neither read after the resume.
+const memoryDbCycleReads = {
+  continued: {
+    resume: [false, true],
+    latest: [0, 0],
+    heartbeat: [
+      [0, 0],
+      [0, 0],
+    ],
+    since: [0, 0],
+    changed: [0, 0],
+    ending: [0, 0],
+    after: [0, 0],
+  },
+  restored: {
+    resume: [false, true],
+    dequeue: [0, 0],
+    continue: [0, 0],
+    latest: [0, 0],
+    heartbeat: [
+      [0, 0],
+      [0, 0],
+    ],
+    since: [0, 0],
+    changed: [0, 0],
+    ending: [0, 0],
+    after: [0, 0],
+  },
+  started: {
+    resume: [false, true],
+    dequeue: [0, 0],
+    start: [0, 0],
+    latest: [0, 0],
+    heartbeat: [
+      [0, 0],
+      [0, 0],
+    ],
+    since: [0, 0],
+    changed: [0, 0],
+    ending: [0, 0],
     after: [0, 0],
   },
 };

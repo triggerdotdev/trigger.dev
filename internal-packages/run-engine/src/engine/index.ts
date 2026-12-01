@@ -34,6 +34,7 @@ import {
   parseWaitpointId,
   RunId,
   mintWaitpointIdFor,
+  resolveShard,
   type ShardKey,
 } from "@trigger.dev/core/v3/isomorphic";
 import {
@@ -109,6 +110,7 @@ import type { SystemResources } from "./systems/systems.js";
 import {
   type RunStore,
   type SnapshotRoute,
+  MEMORYDB_SHARD_KEY,
   PENDING_UNIT_IN_PROGRESS_REASON,
   isPendingUnitInProgress,
   PostgresRunStore,
@@ -3990,7 +3992,23 @@ export class RunEngine {
   }) {
     const prisma = tx ?? this.prisma;
     return await this.runLock.lock("handleStalledSnapshot", [runId], async () => {
-      const latestSnapshot = await getLatestExecutionSnapshot(prisma, runId, this.runStore);
+      const latest =
+        resolveShard(runId) === MEMORYDB_SHARD_KEY
+          ? await getLatestExecutionSnapshotOrFinishedRun(prisma, runId, this.runStore, undefined, {
+              id: true,
+            })
+          : {
+              snapshot: await getLatestExecutionSnapshot(prisma, runId, this.runStore),
+              finishedRun: null,
+            };
+      if (latest.finishedRun) {
+        this.logger.log(
+          "RunEngine.#handleStalledSnapshot() run finished and its snapshot state expired, stopping the heartbeat.",
+          { runId, snapshotId }
+        );
+        return;
+      }
+      const latestSnapshot = latest.snapshot;
       if (latestSnapshot.id !== snapshotId) {
         this.logger.log(
           "RunEngine.#handleStalledSnapshot() no longer the latest snapshot, stopping the heartbeat.",

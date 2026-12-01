@@ -8,9 +8,10 @@ import { trace } from "@internal/tracing";
 import { setTimeout } from "node:timers/promises";
 import type { RedisOptions } from "@internal/redis";
 import type { PrismaClient } from "@trigger.dev/database";
-import { SnapshotId } from "@trigger.dev/core/v3/isomorphic";
+import { generateRunOpsId, generateRunOpsIdV2, SnapshotId } from "@trigger.dev/core/v3/isomorphic";
 import { expect } from "vitest";
 import {
+  MEMORYDB_SHARD_KEY,
   PostgresRunStore,
   RedisSnapshotStore,
   SnapshotReadUnavailableError,
@@ -75,11 +76,17 @@ function redisOnlyEngine(
   return { engine, snapshotStore };
 }
 
-async function triggerRun(engine: RunEngine, env: Env, prisma: PrismaClient, n: number) {
+async function triggerRun(
+  engine: RunEngine,
+  env: Env,
+  prisma: PrismaClient,
+  n: number,
+  friendlyId = `run_hbunavail${n}`
+) {
   return engine.trigger(
     {
       number: n,
-      friendlyId: `run_hbunavail${n}`,
+      friendlyId,
       environment: env,
       taskIdentifier,
       payload: "{}",
@@ -122,6 +129,21 @@ async function captureError(fn: () => Promise<unknown>): Promise<unknown> {
   throw new Error("expected the call to reject");
 }
 
+// The stalled-snapshot job, called as the worker calls it: its rejection, or "resolved".
+function stalledJob(engine: RunEngine, runId: string, snapshotId: string): Promise<unknown> {
+  return (engine as any).worker.jobs
+    .heartbeatSnapshot({
+      id: `heartbeatSnapshot.${runId}`,
+      payload: { runId, snapshotId },
+      attempt: 0,
+      visibilityTimeoutMs: 30_000,
+    })
+    .then(
+      () => "resolved",
+      (e: unknown) => e
+    );
+}
+
 describe("a finished run whose snapshot state has expired", () => {
   // The row is read before the first call, so a write by any of them (a late heartbeat included) shows.
   async function expiredAnswers(
@@ -141,14 +163,7 @@ describe("a finished run whose snapshot state has expired", () => {
       ? await captureError(() => engine.heartbeatRun({ runId, snapshotId }))
       : undefined;
     const since = await engine.getSnapshotsSince({ runId, snapshotId, environmentId: env.id });
-    const stalled = await captureError(() =>
-      (engine as any).worker.jobs.heartbeatSnapshot({
-        id: `heartbeatSnapshot.${runId}`,
-        payload: { runId, snapshotId },
-        attempt: 0,
-        visibilityTimeoutMs: 30_000,
-      })
-    );
+    const stalled = await stalledJob(engine, runId, snapshotId);
     return { before, heartbeat, since, stalled, after: await row() };
   }
 
@@ -214,6 +229,202 @@ describe("a finished run whose snapshot state has expired", () => {
         expect(answers.stalled).toBeInstanceOf(SnapshotStateExpiredError);
         expect(answers.after).toEqual(answers.before);
         expect(answers.after.status).toBe("CANCELED");
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // Catches: a stalled-snapshot job of a succeeded MemoryDB run with expired state that rejects or writes.
+  containerTest(
+    "a successful MemoryDB run: the stalled-snapshot job finishes and changes nothing, a late heartbeat rejects, snapshots-since is null",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(
+          engine,
+          env,
+          prisma,
+          6,
+          `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`
+        );
+        const attempt = await startRun(engine, env, run.id);
+        const done = await engine.completeRunAttempt({
+          runId: run.id,
+          snapshotId: attempt.snapshot.id,
+          completion: {
+            id: run.id,
+            ok: true,
+            output: '{"done":true}',
+            outputType: "application/json",
+          },
+        });
+        expect(done.snapshot.executionStatus).toBe("FINISHED");
+
+        await snapshotStore.dropRun(run.id);
+        expect(await snapshotStore.getLatest(run.id)).toBeNull();
+
+        const reschedule = vi.spyOn((engine as any).worker, "reschedule");
+        const answers = await expiredAnswers(engine, env, run.id, attempt.snapshot.id, true);
+        expect(answers.heartbeat).toBeInstanceOf(SnapshotStateExpiredError);
+        expect(reschedule).not.toHaveBeenCalled();
+        expect(answers.since).toBeNull();
+        expect(answers.stalled).toBe("resolved");
+        expect(answers.after).toEqual(answers.before);
+        expect(answers.after.status).toBe("COMPLETED_SUCCESSFULLY");
+        expect(await snapshotStore.getLatest(run.id)).toBeNull();
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // Catches: a stalled-snapshot job of a MemoryDB run cancelled unstarted, state expired, that rejects or writes.
+  containerTest(
+    "a MemoryDB run cancelled before it started: the stalled-snapshot job finishes and changes nothing, snapshots-since is null",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(
+          engine,
+          env,
+          prisma,
+          7,
+          `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`
+        );
+        const cancelled = await engine.cancelRun({ runId: run.id, reason: "stop" });
+        expect(cancelled.snapshot.executionStatus).toBe("FINISHED");
+
+        await snapshotStore.dropRun(run.id);
+        expect(await snapshotStore.getLatest(run.id)).toBeNull();
+
+        const answers = await expiredAnswers(engine, env, run.id, cancelled.snapshot.id);
+        expect(answers.since).toBeNull();
+        expect(answers.stalled).toBe("resolved");
+        expect(answers.after).toEqual(answers.before);
+        expect(answers.after.status).toBe("CANCELED");
+        expect(await snapshotStore.getLatest(run.id)).toBeNull();
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+});
+
+describe("the stalled-snapshot job by run id shape", () => {
+  // Catches: a live MemoryDB run whose stall is skipped or handled differently from a generation 1 run.
+  containerTest(
+    "a live MemoryDB run with its snapshot state is handled as a generation 1 run is",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        // Both runs start before either stalls: a stall requeues its run's retry on the same queue,
+        // which could otherwise be dequeued in place of the next run.
+        const started = [];
+        for (const [shape, n, friendlyId] of [
+          ["v1", 8, `run_${generateRunOpsId()}`],
+          ["v3", 9, `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`],
+        ] as const) {
+          const run = await triggerRun(engine, env, prisma, n, friendlyId);
+          const attempt = await startRun(engine, env, run.id);
+          expect(attempt.snapshot.executionStatus).toBe("EXECUTING");
+          started.push({ shape, run, attempt });
+        }
+        const handled: Record<string, unknown> = {};
+        for (const { shape, run, attempt } of started) {
+          const stalled = await stalledJob(engine, run.id, attempt.snapshot.id);
+          const latest = await engine.getRunExecutionData({ runId: run.id });
+          const row = await prisma.taskRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: { status: true, attemptNumber: true },
+          });
+          handled[shape] = { stalled, snapshot: latest?.snapshot.executionStatus, ...row };
+        }
+        expect(handled.v1).not.toMatchObject({ snapshot: "EXECUTING" });
+        expect(handled.v3).toEqual(handled.v1);
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // Catches: a MemoryDB run that is not final, with expired state, whose stalled-snapshot job resolves.
+  containerTest(
+    "a live MemoryDB run with expired snapshot state: the stalled-snapshot job rejects",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(
+          engine,
+          env,
+          prisma,
+          12,
+          `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`
+        );
+        const attempt = await startRun(engine, env, run.id);
+        await snapshotStore.dropRun(run.id);
+        const row = () =>
+          prisma.taskRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: { status: true, updatedAt: true },
+          });
+        const before = await row();
+        expect(await stalledJob(engine, run.id, attempt.snapshot.id)).toBeInstanceOf(
+          SnapshotStateExpiredError
+        );
+        expect(await row()).toEqual(before);
+        expect(before.status).toBe("EXECUTING");
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // Catches: a finished generation 1 or 2 run, with expired state, whose stalled-snapshot job resolves.
+  containerTest(
+    "finished generation 1 and 2 runs with expired snapshot state: the stalled-snapshot job rejects",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        for (const [n, friendlyId] of [
+          [10, `run_${generateRunOpsId()}`],
+          [11, `run_${generateRunOpsIdV2("a")}`],
+        ] as const) {
+          const run = await triggerRun(engine, env, prisma, n, friendlyId);
+          const cancelled = await engine.cancelRun({ runId: run.id, reason: "stop" });
+          expect(cancelled.snapshot.executionStatus).toBe("FINISHED");
+          await snapshotStore.dropRun(run.id);
+          const before = await prisma.taskRun.findUniqueOrThrow({
+            where: { id: run.id },
+            select: { status: true, updatedAt: true },
+          });
+          const stalled = await stalledJob(engine, run.id, cancelled.snapshot.id);
+          expect([friendlyId, stalled]).toEqual([
+            friendlyId,
+            expect.any(SnapshotStateExpiredError),
+          ]);
+          expect(
+            await prisma.taskRun.findUniqueOrThrow({
+              where: { id: run.id },
+              select: { status: true, updatedAt: true },
+            })
+          ).toEqual(before);
+        }
       } finally {
         await engine.quit();
         await snapshotStore.quit();
