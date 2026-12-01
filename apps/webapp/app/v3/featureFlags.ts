@@ -85,6 +85,7 @@ export const FEATURE_FLAG = {
   computeOnly: "computeOnly",
   auditLogsRecording: "auditLogsRecording",
   hasAuditLogsAccess: "hasAuditLogsAccess",
+  outflowEnabled: "outflowEnabled",
 } as const;
 
 // Mirrors the core worker-queue enums; defined here because this module is imported client-side.
@@ -303,6 +304,10 @@ export const FeatureFlagCatalog = {
   // on the Roles page. Independent of recording. Org override wins over the global value; off by
   // default. Strict z.boolean(), as for recording: the string "false" must not show the log.
   [FEATURE_FLAG.hasAuditLogsAccess]: z.boolean(),
+  // Whether the outflow moves this org's completed runs from MemoryDB to the archive. It moves them only
+  // when the archive's and the read path's flags are on as well. Org override wins over the global value;
+  // off by default. Strict z.boolean(): coercion reads the string "false" as true.
+  [FEATURE_FLAG.outflowEnabled]: z.boolean(),
 };
 
 export type FeatureFlagKey = keyof typeof FeatureFlagCatalog;
