@@ -19,15 +19,21 @@ for (const entry of gated) {
   else pages.set(path, entry);
 }
 
-/** The gated pages these flags open, for the sidebar, in file order. */
+/** The gated pages these flags open, for the sidebar, in order then file order. */
 export function gatedNav(flags: DocsFlag[]): GatedNavItem[] {
   return [...pages]
     .filter(([, e]) => flags.includes(e.flag))
-    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .sort(([aSlug, a], [bSlug, b]) => {
+      if (a.order !== b.order) {
+        return (a.order ?? Number.POSITIVE_INFINITY) - (b.order ?? Number.POSITIVE_INFINITY);
+      }
+      return aSlug < bSlug ? -1 : aSlug > bSlug ? 1 : 0;
+    })
     .map(([slug, e]) => ({
       url: `/${encodeURI(slug)}`,
-      title: e.title ?? slug,
+      title: e.sidebarTitle ?? e.title ?? slug,
       after: `/${e.after}`,
+      ...(e.group ? { group: e.group } : {}),
     }));
 }
 

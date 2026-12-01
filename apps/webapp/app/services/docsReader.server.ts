@@ -160,6 +160,8 @@ export const DOCS_FLAGS = [
   "hasDocsPanel",
   "bufferedTasks",
   "agentVault",
+  "sandboxTasks",
+  "namedMachines",
 ] as const satisfies readonly FeatureFlagKey[];
 
 export type DocsFlag = (typeof DOCS_FLAGS)[number];

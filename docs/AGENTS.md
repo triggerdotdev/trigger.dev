@@ -84,7 +84,7 @@ after: private-networking/aws-console-setup
 ---
 ```
 
-`after` is the `docs.json` path of a page in the sidebar (not a hidden page or one whose `url` links out). Flagged readers see the gated page right after it, in the same group, and at `/docs/<path>`; everyone else gets the normal 404. Several gated pages after the same page are listed in file name order. Don't add a gated page to `docs.json`.
+`after` is the `docs.json` path of a page in the sidebar (not a hidden page or one whose `url` links out). Flagged readers see the gated page right after it, in the same group, and at `/docs/<path>`; everyone else gets the normal 404. Optional `sidebarTitle`, `order`, and `group` frontmatter customize the sidebar label, sort order, and sidebar section heading when placing multiple pages after the same `after` page. Don't add a gated page to `docs.json`.
 
 - `flag` must be in `DOCS_FLAGS` (`apps/docs/lib/gated-flags.ts`, and the dashboard's copy in `apps/webapp/app/services/docsReader.server.ts`). Add a new flag to both.
 - Write it like a public page: the same components (`<Steps>`, `<Tabs>`, `<CodeGroup>`, callouts, `<Accordion>`, ...), snippets and code blocks work. Two things don't: images, videos and iframes (the build fails on them, since their files would be public), and type hovers (gated code blocks render without them). A gated section can't hold another `<Gated>`.

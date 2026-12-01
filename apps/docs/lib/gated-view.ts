@@ -4,18 +4,41 @@ import type { Reader } from "./reader";
 // What the browser shows for gated docs (components/gated.tsx), kept apart so it can be tested.
 
 /** A gated page the reader's flags open, from /api/gated/nav: listed in the sidebar after `after`. */
-export type GatedNavItem = { url: string; title: string; after: string };
+export type GatedNavItem = { url: string; title: string; after: string; group?: string };
 
 /**
  * The sidebar tree with each gated page right after the page its `after` names, in that page's
  * folder (first in a folder whose index page it names). Pages after the same page keep their order.
+ * Items with a `group` are placed after ungrouped items under a sidebar separator heading.
  */
 export function withGatedPages(tree: Root, items: GatedNavItem[]): Root {
   if (!items.length) return tree;
-  const after = (url: string): Node[] =>
-    items
-      .filter((i) => i.after === url)
-      .map((i) => ({ type: "page", name: i.title, url: i.url, $id: `gated:${i.url}` }));
+  const after = (url: string): Node[] => {
+    const matched = items.filter((i) => i.after === url);
+    if (!matched.length) return [];
+    const plain: Node[] = [];
+    const grouped = new Map<string, Node[]>();
+    for (const item of matched) {
+      const node: Node = {
+        type: "page",
+        name: item.title,
+        url: item.url,
+        $id: `gated:${item.url}`,
+      };
+      if (!item.group) {
+        plain.push(node);
+      } else {
+        const list = grouped.get(item.group) ?? [];
+        list.push(node);
+        grouped.set(item.group, list);
+      }
+    }
+    const groups: Node[] = [];
+    for (const [name, pages] of grouped) {
+      groups.push({ type: "separator", name, $id: `gated-group:${url}:${name}` }, ...pages);
+    }
+    return [...plain, ...groups];
+  };
   const place = (nodes: Node[]): Node[] =>
     nodes.flatMap((n): Node[] => {
       if (n.type === "page") return [n, ...after(n.url)];
