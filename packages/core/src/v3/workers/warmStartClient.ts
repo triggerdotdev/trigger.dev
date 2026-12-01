@@ -12,6 +12,8 @@ export type WarmStartClientOptions = {
   deploymentVersion: string;
   machineCpu: string;
   machineMemory: string;
+  /** The named machine whose image this runner is on, if any. */
+  machineName?: string;
 };
 
 export class WarmStartClient {
@@ -98,6 +100,7 @@ export class WarmStartClient {
             "x-trigger-deployment-version": this.opts.deploymentVersion,
             "x-trigger-machine-cpu": this.opts.machineCpu,
             "x-trigger-machine-memory": this.opts.machineMemory,
+            ...(this.opts.machineName ? { "x-trigger-machine-name": this.opts.machineName } : {}),
             "x-trigger-worker-instance-name": workerInstanceName,
           },
         },

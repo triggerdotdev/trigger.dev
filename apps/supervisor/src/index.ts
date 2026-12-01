@@ -1188,10 +1188,8 @@ class ManagedSupervisor {
     dequeuedMessage: DequeuedMessage,
     traceparent: string | undefined
   ): Promise<boolean> {
-    // Warm runners are keyed by deployment and machine size, not image.
     if (
       !this.warmStartUrl ||
-      dequeuedMessage.machineName ||
       !mayWarmStart(
         dequeuedMessage.run.annotations,
         dequeuedMessage.previousRunnerId,
