@@ -70,7 +70,10 @@ export function BackgroundWrapper({ children }: { children: ReactNode }) {
         </div>
       ))}
 
-      <div className="relative z-10 h-full w-full">{children}</div>
+      {/* The wrapper clips the backdrop, so content taller than the viewport scrolls here. */}
+      <div className="relative z-10 h-full w-full overflow-y-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
+        {children}
+      </div>
     </div>
   );
 }

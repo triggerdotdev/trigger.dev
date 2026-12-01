@@ -111,7 +111,7 @@ export default function FreeCardStepPage() {
     <AppContainer>
       <PageBody className="bg-background-deep">
         <BackgroundWrapper>
-          <div className="mx-auto mt-4 flex h-fit min-h-full w-full max-w-xl flex-col items-center justify-center gap-8 lg:mt-0">
+          <div className="mx-auto flex h-fit min-h-full w-full max-w-xl flex-col items-center justify-center gap-8 pt-4 lg:pt-0">
             <Header1 className="text-center">Unlock your $5/month Free tier credits</Header1>
             <div className="w-full rounded-lg border border-grid-bright bg-background-dimmed p-5 shadow-lg">
               <div className="flex w-full flex-col gap-6 border border-grid-dimmed p-6">
