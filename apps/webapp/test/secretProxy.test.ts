@@ -284,6 +284,68 @@ describe("secret proxy integration", () => {
   );
 
   postgresTest(
+    "a save keeps the policy fields it doesn't set, inherited ones for a branch override",
+    async ({ prisma }) => {
+      const f = await seed(prisma);
+      const branch = await createRuntimeEnvironment(prisma, {
+        projectId: f.project.id,
+        organizationId: f.organization.id,
+        type: "PREVIEW",
+      });
+      await prisma.runtimeEnvironment.update({
+        where: { id: branch.id },
+        data: { parentEnvironmentId: f.environment.id },
+      });
+      const { variable } = await f.variable("PAYMENTS_KEY", "base");
+      await f.variable("PAYMENTS_KEY", "branch", branch.id);
+      const repository = new EnvironmentVariablesRepository(prisma, prisma, f.encryption);
+      const save = (environmentId: string, policy: object, value?: string) =>
+        repository.saveVaultValue(f.project.id, {
+          id: variable.id,
+          environmentId,
+          policy,
+          value,
+          userId: f.user.id,
+        });
+      const stored = async (environmentId: string) =>
+        prisma.environmentVariableValue.findFirstOrThrow({
+          where: { variableId: variable.id, environmentId },
+          select: { isProxyOnly: true, proxyConfig: true },
+        });
+
+      expect(await save(f.environment.id, {})).toMatchObject({
+        success: false,
+        error: expect.stringContaining("domain"),
+      });
+      expect(
+        await save(f.environment.id, {
+          allowedHosts: ["api.example.com", "old.example.com"],
+          allowedHeaders: ["authorization", "x-custom-key"],
+        })
+      ).toMatchObject({ success: true });
+      expect(await save(f.environment.id, { allowedHosts: ["api.example.com"] })).toMatchObject({
+        success: true,
+      });
+      expect((await stored(f.environment.id)).proxyConfig).toEqual({
+        allowedHosts: ["api.example.com"],
+        allowedHeaders: ["authorization", "x-custom-key"],
+      });
+
+      // The override is in Vault through its parent. Rotating it keeps it following the parent.
+      expect(await save(branch.id, {}, "rotated")).toMatchObject({ success: true });
+      expect(await stored(branch.id)).toEqual({ isProxyOnly: false, proxyConfig: null });
+      // Setting its domains starts from the parent's headers, not the defaults.
+      expect(await save(branch.id, { allowedHosts: ["api.example.com"] })).toMatchObject({
+        success: true,
+      });
+      expect((await stored(branch.id)).proxyConfig).toEqual({
+        allowedHosts: ["api.example.com"],
+        allowedHeaders: ["authorization", "x-custom-key"],
+      });
+    }
+  );
+
+  postgresTest(
     "refuses a Vault save that leaves a Preview branch with no domains",
     async ({ prisma }) => {
       const f = await seed(prisma);
@@ -443,11 +505,12 @@ describe("secret proxy integration", () => {
       const { variable } = await f.variable("API_TOKEN", "base");
       await f.variable("API_TOKEN", "x".repeat(SECRET_PROXY_MAX_CREDENTIAL_BYTES + 1), branch.id);
       const repository = new EnvironmentVariablesRepository(prisma, prisma, f.encryption);
-      const move = () =>
+      const move = (value?: string) =>
         repository.saveVaultValue(f.project.id, {
           id: variable.id,
           environmentId: f.environment.id,
           policy: parseProxyConfig({ allowedHosts: ["api.example.com"] }),
+          value,
           userId: f.user.id,
         });
       const base = () =>
@@ -455,11 +518,13 @@ describe("secret proxy integration", () => {
           where: { variableId: variable.id, environmentId: f.environment.id },
         });
 
-      expect(await move()).toMatchObject({
-        success: false,
-        error: expect.stringContaining("too large"),
-      });
-      expect(await base()).toMatchObject({ isProxyOnly: false });
+      for (const value of [undefined, "replacement"]) {
+        expect(await move(value)).toMatchObject({
+          success: false,
+          error: expect.stringContaining("too large"),
+        });
+        expect(await base()).toMatchObject({ isProxyOnly: false });
+      }
 
       await prisma.runtimeEnvironment.update({
         where: { id: branch.id },
@@ -467,6 +532,14 @@ describe("secret proxy integration", () => {
       });
       expect(await move()).toMatchObject({ success: true });
       expect(await base()).toMatchObject({ isProxyOnly: true });
+
+      // Once the value is in Vault, the override is already covered: rotating the value doesn't
+      // check it again, even on an active branch.
+      await prisma.runtimeEnvironment.update({
+        where: { id: branch.id },
+        data: { archivedAt: null },
+      });
+      expect(await move("rotated")).toMatchObject({ success: true });
     }
   );
 

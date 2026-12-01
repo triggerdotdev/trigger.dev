@@ -17,7 +17,8 @@ import { logger } from "../utilities/logger.js";
 import { writePrivateEnvFile } from "../utilities/privateEnvFile.js";
 import { getProjectClient } from "../utilities/session.js";
 import { spinner } from "../utilities/windows.js";
-import { buildEnvSetImportBody } from "./envSet.js";
+import { CliApiClient } from "../apiClient.js";
+import { buildEnvSetImportBody, buildSecretProxyBody } from "./envSet.js";
 import { login } from "./login.js";
 
 const EnvListOptions = CommonCommandOptions.extend({
@@ -43,8 +44,12 @@ const EnvSetOptions = CommonCommandOptions.extend({
   name: z.string().trim().min(1),
   value: z
     .string()
-    .refine((value) => value.trim().length > 0, "Environment variable values cannot be empty"),
+    .refine((value) => value.trim().length > 0, "Environment variable values cannot be empty")
+    .optional(),
   secret: z.boolean().default(false),
+  secretProxy: z.boolean().default(false),
+  allowedDomain: z.array(z.string()).optional(),
+  allowedHeader: z.array(z.string()).optional(),
   env: z.enum(["prod", "staging", "preview", "production"]).default("prod"),
   branch: z.string().optional(),
 });
@@ -140,8 +145,10 @@ export function configureEnvCommand(program: Command) {
 
   commonOptions(
     envCommand
-      .command("set <name> <value>")
-      .description("Set the value of an environment variable, creating or updating it")
+      .command("set <name> [value]")
+      .description(
+        "Set the value of an environment variable, creating or updating it. With --secret-proxy, the value can be left out to move an existing variable into Secret Proxy or change its policy."
+      )
       .option("-c, --config <config file>", "The name of the config file")
       .option(
         "-p, --project-ref <project ref>",
@@ -154,6 +161,20 @@ export function configureEnvCommand(program: Command) {
       )
       .option("-b, --branch <branch>", "The preview branch when using --env preview")
       .option("--secret", "Store the value as a secret, so it can't be read back")
+      .option(
+        "--secret-proxy",
+        "Store the value in Secret Proxy: tasks get a placeholder, and the real value is only sent to allowed domains"
+      )
+      .option(
+        "--allowed-domain <domain>",
+        "With --secret-proxy, a domain the value may be sent to. Repeat or comma-separate to add more. Replaces the current list",
+        collectList
+      )
+      .option(
+        "--allowed-header <header>",
+        "With --secret-proxy, a request header the value may be sent in. Repeat or comma-separate to add more. Replaces the current list (default: authorization, x-api-key)",
+        collectList
+      )
   ).action(async (name, value, options) => {
     await handleTelemetry(async () => {
       await printInitialBanner(false, options.profile);
@@ -162,6 +183,16 @@ export function configureEnvCommand(program: Command) {
   });
 
   return envCommand;
+}
+
+function collectList(value: string, previous: string[] | undefined) {
+  return [
+    ...(previous ?? []),
+    ...value
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean),
+  ];
 }
 
 async function envListCommand(options: unknown) {
@@ -208,7 +239,8 @@ async function envPullCommand(options: unknown) {
   );
 }
 
-async function resolveProjectEnv(
+/** Login, project and environment, without fetching the environment's API key. */
+async function resolveTarget(
   options:
     | z.infer<typeof EnvListOptions>
     | z.infer<typeof EnvGetOptions>
@@ -246,12 +278,29 @@ async function resolveProjectEnv(
     throw new Error("Missing branch for the preview environment.");
   }
 
-  const projectClient = await getProjectClient({
-    accessToken: authorization.auth.accessToken,
-    apiUrl: authorization.auth.apiUrl,
+  return {
     projectRef: resolvedConfig.project,
     env,
     branch: options.branch,
+    auth: authorization.auth,
+  };
+}
+
+async function resolveProjectEnv(
+  options:
+    | z.infer<typeof EnvListOptions>
+    | z.infer<typeof EnvGetOptions>
+    | z.infer<typeof EnvPullOptions>
+    | z.infer<typeof EnvSetOptions>
+) {
+  const { projectRef, env, branch, auth } = await resolveTarget(options);
+
+  const projectClient = await getProjectClient({
+    accessToken: auth.accessToken,
+    apiUrl: auth.apiUrl,
+    projectRef,
+    env,
+    branch,
     profile: options.profile,
   });
 
@@ -259,12 +308,7 @@ async function resolveProjectEnv(
     throw new Error("Failed to get project client");
   }
 
-  return {
-    projectClient,
-    projectRef: resolvedConfig.project,
-    env,
-    branch: options.branch,
-  };
+  return { projectClient, projectRef, env, branch };
 }
 
 async function _envListCommand(options: z.infer<typeof EnvListOptions>) {
@@ -402,6 +446,17 @@ async function _envGetCommand(options: z.infer<typeof EnvGetOptions>) {
 }
 
 async function _envSetCommand(options: z.infer<typeof EnvSetOptions>) {
+  if (options.secretProxy) {
+    return await _envSetSecretProxyCommand(options);
+  }
+  if (options.allowedDomain || options.allowedHeader) {
+    throw new Error("--allowed-domain and --allowed-header need --secret-proxy.");
+  }
+  if (options.value === undefined) {
+    throw new Error("Missing value. Only --secret-proxy can be used without one.");
+  }
+  const value = options.value;
+
   intro(`Setting environment variable: ${options.name}`);
 
   const $spinner = spinner();
@@ -415,7 +470,7 @@ async function _envSetCommand(options: z.infer<typeof EnvSetOptions>) {
   const result = await projectClient.client.importEnvVars(
     projectRef,
     env,
-    buildEnvSetImportBody(options.name, options.value, options.secret)
+    buildEnvSetImportBody(options.name, value, options.secret)
   );
 
   if (!result.success) {
@@ -426,6 +481,53 @@ async function _envSetCommand(options: z.infer<typeof EnvSetOptions>) {
   $spinner.stop(`Set ${options.name}`);
 
   log.success(chalk.green(`${options.name} is set${options.secret ? " as a secret" : ""}`));
+
+  const envInfo = branch ? `${env} (${branch})` : env;
+  outro(`Project: ${projectRef} | Environment: ${envInfo}`);
+}
+
+async function _envSetSecretProxyCommand(options: z.infer<typeof EnvSetOptions>) {
+  if (options.secret) {
+    throw new Error(
+      "--secret and --secret-proxy can't be used together. Secret Proxy values are always secret."
+    );
+  }
+
+  intro(`Setting Secret Proxy variable: ${options.name}`);
+
+  const $spinner = spinner();
+
+  if (options.branch && options.env !== "preview") {
+    throw new Error("--branch can only be used with --env preview.");
+  }
+
+  const { projectRef, env, branch, auth } = await resolveTarget(options);
+
+  if (auth.tokenType !== "personal") {
+    throw new Error(
+      "Secret Proxy values can only be changed with a personal login. Run `trigger login`."
+    );
+  }
+
+  $spinner.start(`Setting ${options.name}`);
+
+  // The API refuses environment API keys for Secret Proxy writes, so this uses the user's token.
+  const client = new CliApiClient(auth.apiUrl, auth.accessToken, branch);
+  const result = await client.setSecretProxyVariable(
+    projectRef,
+    env,
+    options.name,
+    buildSecretProxyBody(options)
+  );
+
+  if (!result.success) {
+    $spinner.stop(`Failed to set ${options.name}`);
+    throw new Error(`Failed to set Secret Proxy variable: ${result.error}`);
+  }
+
+  $spinner.stop(`Set ${options.name}`);
+
+  log.success(chalk.green(`${options.name} is in Secret Proxy`));
 
   const envInfo = branch ? `${env} (${branch})` : env;
   outro(`Project: ${projectRef} | Environment: ${envInfo}`);

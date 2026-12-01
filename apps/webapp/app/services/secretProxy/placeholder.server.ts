@@ -140,14 +140,14 @@ const PROXY_HEADERS_ERROR = `Enter 1 to ${MAX_PROXY_ALLOWED_HEADERS} header name
  * on its own so the form can say which one is wrong.
  */
 export function parseProxyPolicyForm(domains: string, headers: string) {
-  const list = (text: string) =>
-    text
-      .toLowerCase()
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-  const allowedHosts = ProxyAllowedHosts.safeParse(list(domains));
-  const allowedHeaders = ProxyAllowedHeaders.safeParse(list(headers));
+  return checkProxyPolicy({ allowedHosts: domains.split(","), allowedHeaders: headers.split(",") });
+}
+
+/** Checks a submitted policy, ignoring case and blank entries, and says which field is wrong. */
+export function checkProxyPolicy(submitted: { allowedHosts: string[]; allowedHeaders: string[] }) {
+  const list = (items: string[]) => items.map((item) => item.trim().toLowerCase()).filter(Boolean);
+  const allowedHosts = ProxyAllowedHosts.safeParse(list(submitted.allowedHosts));
+  const allowedHeaders = ProxyAllowedHeaders.safeParse(list(submitted.allowedHeaders));
   if (!allowedHosts.success) return { error: "domains" as const, message: PROXY_DOMAINS_ERROR };
   if (!allowedHeaders.success) return { error: "headers" as const, message: PROXY_HEADERS_ERROR };
   return { policy: { allowedHosts: allowedHosts.data, allowedHeaders: allowedHeaders.data } };
