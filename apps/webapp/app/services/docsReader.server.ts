@@ -156,7 +156,10 @@ export async function docsReaderUserId(
  * The feature flags docs pages may be gated on. `me` only ever reports these, so the docs never
  * learn about any other flag. apps/docs/lib/gated-flags.ts mirrors this list (a test compares them).
  */
-export const DOCS_FLAGS = ["hasDocsPanel"] as const satisfies readonly FeatureFlagKey[];
+export const DOCS_FLAGS = [
+  "hasDocsPanel",
+  "bufferedTasks",
+] as const satisfies readonly FeatureFlagKey[];
 
 export type DocsFlag = (typeof DOCS_FLAGS)[number];
 

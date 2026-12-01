@@ -57,6 +57,7 @@ import {
   type RetrieveQueueParam,
   type RetryOptions,
   type TriggerTaskRequestBody,
+  type BufferRequestBody,
   type UpdateEnvironmentVariableRequestBody,
   type UpdateMetadataRequestBody,
   type UpdatePromptOverrideRequestBody,
@@ -484,6 +485,22 @@ export class ApiClient {
         headers: this.#getHeaders(false, undefined, "getBatchResults"),
       },
       this.#requestOptions("getBatchResults", requestOptions)
+    );
+  }
+
+  /** Buffers 1 to 1,000 items for a buffered task. Resolves once the server has stored them all. */
+  async buffer(taskId: string, body: BufferRequestBody, requestOptions?: TriggerRequestOptions) {
+    // 202 with no body: there is nothing to return.
+    await zodfetch(
+      z.unknown(),
+      `${this.baseUrl}/api/v1/tasks/${encodeTaskIdForPath(taskId)}/buffer`,
+      {
+        method: "POST",
+        headers: this.#getHeaders(false, undefined, "buffer"),
+        body: JSON.stringify(body),
+      },
+      // Every item carries a requestId, so repeating a request is safe while the store is down.
+      { ...this.#requestOptions("buffer", requestOptions), retryAfterBudgetMs: 60_000 }
     );
   }
 

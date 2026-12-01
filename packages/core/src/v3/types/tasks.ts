@@ -487,6 +487,35 @@ export type TaskWithSchemaOptions<
   schema?: TSchema;
 };
 
+export type BufferWindowOptions = {
+  /** Close the window once it holds this many items (1 to 1000). */
+  maxItems: number;
+  /**
+   * Close the window this long after its first item, whichever comes first with `maxItems`.
+   * A duration string such as "5s", "30s" or "2m" (1s to 15m).
+   */
+  maxDelay: string;
+};
+
+/**
+ * Options for `buffer.task()`. `schema` describes one item: triggers take one item, and `run`
+ * receives the array of items collected in the window, each parsed with the schema.
+ */
+export type BufferTaskOptions<
+  TIdentifier extends string,
+  TSchema extends TaskSchema,
+  TOutput = unknown,
+  TInitOutput extends InitOutput = any,
+> = Omit<
+  CommonTaskOptions<TIdentifier, Array<inferSchemaOut<TSchema>>, TOutput, TInitOutput>,
+  "ttl"
+> & {
+  schema: TSchema;
+  buffer: BufferWindowOptions;
+  /** Not supported: an accepted item must never expire unrun because of a backlog. */
+  ttl?: never;
+};
+
 export type TaskWithToolOptions<
   TIdentifier extends string,
   TParameters extends ToolTaskParameters,

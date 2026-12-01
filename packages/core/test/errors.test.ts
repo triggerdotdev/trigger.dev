@@ -627,6 +627,30 @@ describe("createJsonErrorObject cause chains", () => {
   });
 });
 
+describe("createJsonErrorObject internal errors", () => {
+  // Catches: a buffered window's schema failure reaching API callers as a bare code, without the item index
+  it("keeps the message of a TASK_INPUT_ERROR", () => {
+    const serialized = createJsonErrorObject({
+      type: "INTERNAL_ERROR",
+      code: "TASK_INPUT_ERROR",
+      message:
+        "TaskPayloadParsedError: Parsing payload with schema failed: Item 1 of the buffered window failed to parse: expected string",
+    });
+
+    expect(serialized.message).toContain("Item 1 of the buffered window failed to parse");
+  });
+
+  it("hides the message of other internal errors", () => {
+    const serialized = createJsonErrorObject({
+      type: "INTERNAL_ERROR",
+      code: "TASK_PROCESS_SIGSEGV",
+      message: "Segmentation fault",
+    });
+
+    expect(serialized.message).toBe("trigger.dev internal error (TASK_PROCESS_SIGSEGV)");
+  });
+});
+
 describe("createErrorFromCauses stacks", () => {
   it("does not fabricate a stack pointing into the runtime", () => {
     const rebuilt = createErrorTaskError({

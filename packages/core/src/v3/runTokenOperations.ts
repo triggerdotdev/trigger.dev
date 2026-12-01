@@ -1,6 +1,7 @@
 /** Audited against the server routes, not inferred from method names or HTTP verbs. */
 export const runTokenOperationPolicy = {
   triggerTask: true,
+  buffer: true,
   batchTriggerV3: true,
   createBatch: true,
   streamBatchItems: true,
