@@ -31,7 +31,7 @@ type MeResponse = {
   organizations: { title: string; projects: { ref: string; name: string }[] }[];
   lastProjectRef: string | null;
   docsFlags: string[];
-  /** Signed proof of docsFlags for /api/gated, valid for 10 minutes; null without flags. */
+  /** Signed proof of docsFlags for gated docs (withGrant), valid for 10 minutes; null without flags. */
   grant: string | null;
 };
 
@@ -141,32 +141,42 @@ function load(): Promise<void> {
 }
 
 /**
- * `/api/gated/<path>` with the reader's grant, or null when they have none. A grant lasts 10
- * minutes, so one older than 9 is renewed first, and a refused one (the key pair was rotated) is
- * renewed and tried once more.
+ * `call` with the reader's grant, or null when they have none. A grant lasts 10 minutes, so one
+ * older than 9 is renewed first, and a refused one (`isRefused`, e.g. after the key pair was
+ * rotated) is renewed and tried once more.
  */
-export async function fetchGated(path: string): Promise<Response | null> {
+export async function withGrant<T>(
+  call: (grant: string) => Promise<T>,
+  isRefused: (answer: T) => boolean
+): Promise<T | null> {
   let sent: string | null = null;
   let seen = 0;
   const send = async (refused?: string | null) => {
     await load();
     if (me?.grant && (me.grant === refused || Date.now() - meAt > 9 * 60_000)) {
-      // A refused fetch joins a renewal started since it was sent rather than start another.
+      // A refused call joins a renewal started since it was sent rather than start another.
       if (me.grant === refused && renewals !== seen) await renewing?.done;
       else await renew(me.grant);
     }
     sent = me?.grant ?? null;
     seen = renewals;
-    if (!sent) return null;
-    return fetch(`${basePath}/api/gated/${path}`, {
-      headers: { authorization: `Bearer ${sent}` },
-      cache: "no-store",
-      signal: AbortSignal.timeout(10_000),
-    });
+    return sent ? call(sent) : null;
   };
-  const res = await send();
-  return res?.status === 401 ? send(sent) : res;
+  const answer = await send();
+  return answer !== null && isRefused(answer) ? send(sent) : answer;
 }
+
+/** `/api/gated/<path>` with the reader's grant (withGrant), or null when they have none. */
+export const fetchGated = (path: string): Promise<Response | null> =>
+  withGrant(
+    (grant) =>
+      fetch(`${basePath}/api/gated/${path}`, {
+        headers: { authorization: `Bearer ${grant}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      }),
+    (res) => res.status === 401
+  );
 
 // One renewal at a time per grant, however many gated fetches find it stale or refused at once.
 // A settled one is forgotten, so a failed renewal is tried again by a later fetch.

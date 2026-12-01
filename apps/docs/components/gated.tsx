@@ -9,44 +9,76 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { usePathname } from "next/navigation";
+import { unstable_isUnrecognizedActionError, usePathname } from "next/navigation";
 import { DocsLayout } from "fumadocs-ui/layouts/notebook";
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layouts/notebook/page";
 import { EmbedFrame } from "@/components/embed";
 import { gatedPageView, withGatedPages, withGatedTabs, type GatedNavItem } from "@/lib/gated-view";
-import { fetchGated, hasSignedInHint, useReader } from "@/lib/reader";
+import { loadGated } from "@/lib/gated-action";
+import { fetchGated, hasSignedInHint, useReader, withGrant } from "@/lib/reader";
 
-// Gated docs in the browser (lib/gated-content.ts): fetched from /api/gated with the reader's
-// grant after the page loads, so the static HTML, and everyone without the flag, never has them.
-// The HTML comes from our own MDX, compiled by lib/rehype-gated.ts with components refused.
+// Gated docs in the browser (lib/gated-content.ts), asked for with the reader's grant after the
+// page loads, so the static HTML, and everyone without the flag, never has them: the sidebar entries
+// from /api/gated/nav, page and section bodies from the loadGated server action, rendered on the
+// server with the public pages' MDX components.
 
-type GatedPageData = { title: string; description: string | null; html: string };
+type Loaded = Exclude<Awaited<ReturnType<typeof loadGated>>, "refused" | null>;
+type GatedSection = Pick<Loaded, "body">;
+type GatedPageData = Extract<Loaded, { title: string }>;
 
-/** The gated response at `path` for this reader: undefined until it answers, null if it found nothing. */
-function useGated<T>(path: string): T | null | undefined {
+/** Gives up on a slow answer, as fetchGated does, so a page shows its 404 instead of a skeleton. */
+const within10s = <T,>(p: Promise<T>) =>
+  Promise.race([p, new Promise<null>((done) => setTimeout(() => done(null), 10_000))]);
+
+function ask(kind: "nav" | "page" | "section", id: string): Promise<unknown> {
+  if (kind === "nav") return fetchGated("nav").then((res) => (res?.ok ? res.json() : null));
+  return within10s(
+    withGrant(
+      (grant) => loadGated(grant, kind, id),
+      (a) => a === "refused"
+    )
+  ).then((a) => (a === "refused" ? null : a), reloadIfRedeployed);
+}
+
+const RELOADED = "trigger-docs:reloaded";
+
+/** A deploy since this page loaded retires its action ids. Reload into the new build, keeping the
+ * skeleton meanwhile; at most once a minute, so a rollout serving both builds can't loop. */
+function reloadIfRedeployed(error: unknown): Promise<never> {
+  if (unstable_isUnrecognizedActionError(error)) {
+    try {
+      if (Date.now() - Number(sessionStorage.getItem(RELOADED)) > 60_000) {
+        sessionStorage.setItem(RELOADED, String(Date.now()));
+        location.reload();
+        return new Promise(() => {});
+      }
+    } catch {}
+  }
+  return Promise.reject(error);
+}
+
+/** The gated answer for this reader: undefined until it comes, null if it found nothing. */
+function useGated<T>(kind: "nav" | "page" | "section", id = ""): T | null | undefined {
   const reader = useReader();
   const flags = reader.kind === "signed-in" ? reader.docsFlags.join() : "";
-  const key = `${flags} ${path}`;
+  const key = `${flags} ${kind} ${id}`;
   const [got, setGot] = useState<{ key: string; data: T | null }>();
   useEffect(() => {
     if (!flags) return;
     let live = true;
-    fetchGated(path)
-      .then((res) => (res?.ok ? (res.json() as Promise<T>) : null))
+    ask(kind, id)
       .catch(() => null)
-      .then((data) => live && setGot({ key, data }));
+      .then((data) => live && setGot({ key, data: data as T | null }));
     return () => {
       live = false;
     };
-  }, [path, flags, key]);
+  }, [kind, id, flags, key]);
   // Keyed, so another URL or reader never shows the last answer while its own loads.
   return got?.key === key ? got.data : undefined;
 }
 
-const Html = ({ html }: { html: string }) => <div dangerouslySetInnerHTML={{ __html: html }} />;
-
-// Gated MDX can't use components, so the site marks it as a private beta here, in the callout
-// "tip" tone (app/global.css), and authors never write the note themselves.
+// The site marks gated content as a private beta here, in the callout "tip" tone (app/global.css),
+// and authors never write the note themselves.
 const tone = {
   "--tone": "var(--callout-tip)",
   "--tint": "var(--callout-tip-tint)",
@@ -71,7 +103,7 @@ function PrivateBetaBadge() {
 
 /** `<Gated id="..." />` in a page: the section's content for readers whose flags open it. */
 export function Gated({ id }: { id: string }) {
-  const section = useGated<{ html: string }>(`section/${encodeURIComponent(id)}`);
+  const section = useGated<GatedSection>("section", id);
   if (!section) return null;
   return (
     <section
@@ -83,7 +115,7 @@ export function Gated({ id }: { id: string }) {
         <PrivateBetaBadge />
       </div>
       <div className="px-4 [&>div>:first-child]:mt-4 [&>div>:last-child]:mb-4">
-        <Html html={section.html} />
+        <div>{section.body}</div>
       </div>
     </section>
   );
@@ -102,10 +134,19 @@ export function GatedDocsLayout(props: ComponentProps<typeof DocsLayout>) {
 
 const noSubscribe = () => () => {};
 
+const decodePath = (p: string) => {
+  try {
+    return decodeURIComponent(p);
+  } catch {
+    return p; // a malformed escape can't name a gated page; it stays a 404
+  }
+};
+
 function useGatedPage() {
   const reader = useReader();
   const path = usePathname().replace(/^\/embed(?=\/)/, "");
-  const page = useGated<GatedPageData>(`page${path}`);
+  // usePathname keeps percent escapes; gated pages are keyed by their file names.
+  const page = useGated<GatedPageData>("page", decodePath(path.slice(1)));
   const hint = useSyncExternalStore(
     noSubscribe,
     () => hasSignedInHint(document.cookie),
@@ -141,7 +182,7 @@ export function GatedPageOr({ children }: { children: ReactNode }) {
   const { view, page } = useGatedPage();
   if (view === "404") return children;
   return (
-    <DocsPage toc={[]}>
+    <DocsPage toc={page?.toc ?? []}>
       {page ? (
         <>
           <header className="flex flex-col gap-2 border-b pb-6">
@@ -151,9 +192,7 @@ export function GatedPageOr({ children }: { children: ReactNode }) {
             )}
             <PrivateBetaBadge />
           </header>
-          <DocsBody>
-            <Html html={page.html} />
-          </DocsBody>
+          <DocsBody>{page.body}</DocsBody>
         </>
       ) : (
         <Skeleton />
@@ -184,9 +223,7 @@ export function EmbedGatedPageOr({ title, children }: { title: string; children:
                 )}
                 <PrivateBetaBadge />
               </header>
-              <DocsBody>
-                <Html html={page.html} />
-              </DocsBody>
+              <DocsBody>{page.body}</DocsBody>
             </>
           ) : (
             <Skeleton />

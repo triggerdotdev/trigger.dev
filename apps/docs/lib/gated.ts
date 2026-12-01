@@ -1,9 +1,13 @@
+import "server-only";
+import type { MDXContent } from "mdx/types";
+import type { TOCItemType } from "fumadocs-core/toc";
 import { gated } from "fumadocs-mdx:collections/server";
 import type { DocsFlag } from "./gated-flags";
 import type { GatedNavItem } from "./gated-view";
 
-// Gated pages and sections (lib/gated-content.ts), for /api/gated only. Nothing else imports this
-// module: every public surface reads `source` (lib/source.ts), which never holds gated content.
+// Gated pages and sections (lib/gated-content.ts), for /api/gated/nav and the loadGated server
+// action (lib/gated-action.tsx) only. Every public surface reads `source` (lib/source.ts), which
+// never holds gated content, and `server-only` fails the build if client code imports this.
 
 type Entry = (typeof gated)[number];
 
@@ -20,28 +24,26 @@ export function gatedNav(flags: DocsFlag[]): GatedNavItem[] {
   return [...pages]
     .filter(([, e]) => flags.includes(e.flag))
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([slug, e]) => ({ url: `/${slug}`, title: e.title ?? slug, after: `/${e.after}` }));
+    .map(([slug, e]) => ({
+      url: `/${encodeURI(slug)}`,
+      title: e.title ?? slug,
+      after: `/${e.after}`,
+    }));
 }
 
-/** The body HTML rehypeGated compiled (lib/rehype-gated.ts). */
-async function html(entry: Entry): Promise<string> {
-  // Loaded on demand in builds, already there in dev, as loadPage in lib/source.ts.
-  type Loaded = { _exports: { html?: string } };
+type Loaded = { body: MDXContent; toc: TOCItemType[] };
+
+/** The compiled body and TOC: loaded on demand in builds, already there in dev, as loadPage in lib/source.ts. */
+function load(entry: Entry): Promise<Loaded> {
   const data = entry as unknown as Loaded & { load?: () => Promise<Loaded> };
-  const loaded = data.load ? await data.load() : data;
-  return String(loaded._exports.html ?? "");
+  return data.load ? data.load() : Promise.resolve(data);
 }
 
-/** A gated page these flags open, else null. */
-export async function gatedPage(slug: string, flags: DocsFlag[]) {
-  const e = pages.get(slug);
+/** A gated page or section these flags open, compiled, else null. */
+export async function gatedEntry(kind: "page" | "section", id: string, flags: DocsFlag[]) {
+  const e = (kind === "page" ? pages : sections).get(id);
   if (!e || !flags.includes(e.flag)) return null;
-  return { title: e.title ?? slug, description: e.description ?? null, html: await html(e) };
-}
-
-/** A gated section these flags open, else null. */
-export async function gatedSection(id: string, flags: DocsFlag[]) {
-  const e = sections.get(id);
-  if (!e || !flags.includes(e.flag)) return null;
-  return { html: await html(e) };
+  // Only these two: the module's other exports are getters (structuredData) meant for search.
+  const { body, toc } = await load(e);
+  return { title: e.title ?? id, description: e.description ?? null, body, toc };
 }

@@ -10,7 +10,7 @@ import { frontmatter, prepareGatedContent } from "./gated-content.ts";
 import { DOCS_FLAGS } from "./gated-flags.ts";
 import { requestGrant, signGrant, verifyGrant } from "./gated-grant.ts";
 import { checkPublicPage, gatedSlots } from "./gated-slots.ts";
-import { rehypeGated } from "./rehype-gated.ts";
+import { rehypeGated, remarkGated } from "./rehype-gated.ts";
 import { remarkNpmTabs } from "./remark-npm-tabs.ts";
 
 // Base64 DER, as DOCS_GRANT_PRIVATE_KEY and DOCS_GRANT_PUBLIC_KEY hold them.
@@ -277,49 +277,69 @@ describe("prepareGatedContent", () => {
   });
 });
 
-describe("rehypeGated", () => {
+describe("gated MDX", () => {
   const el = (tagName: string, properties = {}, children: Element["children"] = []): Element => ({
     type: "element",
     tagName,
     properties,
     children,
   });
-  const run = (children: Root["children"], file = "/app/.generated/gated/sections/ab12.mdx") => {
+  const gatedFile = "/app/.generated/gated/sections/ab12.mdx";
+  const run = (children: Root["children"], file = gatedFile) => {
     const tree: Root = { type: "root", children };
     rehypeGated()(tree, new VFile({ path: file }));
     return tree;
   };
+  const jsx = (name: string) => ({ type: "mdxJsxFlowElement", name, attributes: [], children: [] });
 
-  it("exports the body as html, with links under the base path", () => {
-    const tree = run([
-      el("h2", { id: "setup" }, [{ type: "text", value: "Setup" }]),
-      el("p", {}, [el("a", { href: "/queues" }, [{ type: "text", value: "queues" }])]),
-    ]);
-    const esm = tree.children.at(-1) as unknown as {
-      data: {
-        estree: { body: { declaration: { declarations: { init: { value: string } }[] } }[] };
-      };
+  // Catches: media in gated content, which the build would publish in public/, and a nested slot.
+  it("refuses images, videos, iframes and <Gated>", () => {
+    for (const node of [
+      el("img", { src: "/x.png" }),
+      jsx("img"),
+      jsx("video"),
+      el("source"),
+      jsx("iframe"),
+      jsx("Gated"),
+      { ...jsx("Card"), attributes: [{ type: "mdxJsxAttribute", name: "img", value: "/x.png" }] },
+    ])
+      expect(() => run([node as never])).toThrow(/Gated content can't hold/);
+    expect(() => run([jsx("Card") as never])).not.toThrow();
+  });
+
+  // Catches: type hovers in gated code, which would be published under /hovers.
+  it("turns type hovers off for every gated code block", () => {
+    const code = (lang: string, meta?: string) => ({
+      type: "code" as const,
+      lang,
+      meta,
+      value: "",
+    });
+    const tree: MdRoot = {
+      type: "root",
+      children: [code("ts"), code("typescript"), code("tsx", 'title="a.tsx"'), code("bash")],
     };
-    const html = esm.data.estree.body[0]!.declaration.declarations[0]!.init.value;
-    expect(html).toBe('<h2 id="setup">Setup</h2><p><a href="/docs/queues">queues</a></p>');
+    remarkGated()(tree, new VFile({ path: gatedFile }));
+    expect(tree.children.map((c) => (c as { meta?: string }).meta)).toEqual([
+      "no-twoslash",
+      "no-twoslash",
+      'title="a.tsx" no-twoslash',
+      "no-twoslash",
+    ]);
+    const pub: MdRoot = { type: "root", children: [code("ts")] };
+    remarkGated()(pub, new VFile({ path: "/repo/docs/queues.mdx" }));
+    expect((pub.children[0] as { meta?: string }).meta).toBeUndefined();
   });
 
-  // Catches: a component or image in gated content, which would need public assets or code.
-  it("refuses components, expressions, images and type hovers", () => {
-    const jsx = { type: "mdxJsxFlowElement", name: "Callout", attributes: [], children: [] };
-    const expr = { type: "mdxFlowExpression", value: "1" };
-    for (const node of [jsx, expr, el("img", { src: "/x.png" }), el("Popup")])
-      expect(() => run([node as never])).toThrow(/plain MDX only/);
-  });
-
-  // Catches: a plain npm fence turned into a <CodeGroup>, which gated content refuses.
-  it("keeps npm fences in gated content as plain code", () => {
+  // Catches: npm fences in gated content left as one plain block instead of package manager tabs.
+  it("turns npm fences into package manager tabs", () => {
     const tree: MdRoot = {
       type: "root",
       children: [{ type: "code", lang: "bash", value: "npm i -D @trigger.dev/build" }],
     };
-    remarkNpmTabs()(tree, new VFile({ path: "/app/.generated/gated/sections/ab12.mdx" }));
-    expect(tree.children[0]!.type).toBe("code");
+    // With a gated file, as unified passes it: the plugin used to skip gated files.
+    (remarkNpmTabs() as (tree: MdRoot, file: VFile) => void)(tree, new VFile({ path: gatedFile }));
+    expect((tree.children[0] as { name?: string }).name).toBe("CodeGroup");
   });
 
   it("leaves public pages alone", () => {

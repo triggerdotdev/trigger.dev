@@ -16,7 +16,7 @@ export const githubUrl = "https://github.com/triggerdotdev/trigger.dev";
 // Pages are routed by file path relative to trigger.dev/docs, exactly like Mintlify.
 // baseUrl is "/" because Next adds the /docs basePath.
 // Every public surface (pages, embed, .md, llms, MCP, Ask AI, sitemap, OG images, hovers) reads
-// pages from here. Gated pages are a separate collection that only /api/gated reads (lib/gated.ts),
+// pages from here. Gated pages are a separate collection that only lib/gated.ts reads,
 // so none of those surfaces can see them. The fixture pages hold the leak check's gated sections and
 // exist only in its build (lib/gated-content.ts).
 const docsSource = docs.toFumadocsSource();

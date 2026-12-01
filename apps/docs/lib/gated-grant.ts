@@ -4,7 +4,7 @@ import { isDocsFlag, type DocsFlag } from "./gated-flags.ts";
 // The grant the dashboard's `/resources/docs/me` gives a reader whose orgs have docs flags on:
 // `<payload>.<signature>`, both base64url, the signature Ed25519 over the payload. The webapp signs
 // it with DOCS_GRANT_PRIVATE_KEY (docsGrant in apps/webapp/app/services/docsReader.server.ts);
-// /api/gated verifies it with DOCS_GRANT_PUBLIC_KEY, so the docs site can't mint one. Keys are
+// the docs site verifies it with DOCS_GRANT_PUBLIC_KEY, so it can't mint one. Keys are
 // base64 DER: PKCS#8 for the private key, SPKI for the public one.
 
 export type GatedGrant = { userId: string; flags: DocsFlag[]; exp: number };

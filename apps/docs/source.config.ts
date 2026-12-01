@@ -12,7 +12,7 @@ import { twoslashTransformers } from "./lib/twoslash";
 import { rehypeCodeDefaultOptions } from "fumadocs-core/mdx-plugins/rehype-code";
 import { rehypeLazyHovers, rehypeTokenClasses } from "./lib/rehype-code-weight";
 import { rehypeHiddenToc } from "./lib/rehype-hidden-toc";
-import { rehypeGated } from "./lib/rehype-gated";
+import { rehypeGated, remarkGated } from "./lib/rehype-gated";
 import { DOCS_FLAGS } from "./lib/gated-flags";
 
 const sluggers = new WeakMap<object, (text: string) => string>();
@@ -61,8 +61,8 @@ const publicDocs = (dir: string) =>
 // Content is read in place from trigger.dev/docs; snippets are compiled only when imported.
 export const docs = publicDocs("../../docs");
 
-// Gated pages and sections, copied from docs-gated/ by lib/gated-content.ts. Only /api/gated reads
-// them, so they stay in the server bundle (lib/gated.ts).
+// Gated pages and sections, copied from docs-gated/ by lib/gated-content.ts. Only the server reads
+// them (lib/gated.ts): /api/gated/nav and the loadGated server action, which renders them per request.
 export const gated = defineCollections({
   type: "doc",
   dir: ".generated/gated",
@@ -93,6 +93,8 @@ export default defineConfig({
       remarkTaskTest,
       remarkMdxMermaid,
       ...v,
+      // Last, so it sees every code block: gated code gets no type hovers.
+      remarkGated,
     ],
     // Heading ids as the previous site made them, so existing deep links keep working.
     remarkHeadingOptions: {
@@ -105,7 +107,6 @@ export default defineConfig({
     // Images stay plain <img> tags; the img component adds the /docs base path.
     remarkImageOptions: false,
     // After rehype-code: token classes first, so popup HTML gets them too.
-    // rehypeGated before the hovers: it refuses them in gated content.
     rehypePlugins: [rehypeTokenClasses, rehypeGated, rehypeLazyHovers, rehypeHiddenToc],
     rehypeCodeOptions: {
       themes: { light: triggerLight, dark: triggerDark },
