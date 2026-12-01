@@ -90,6 +90,10 @@ model User {
   platformNotifications            PlatformNotification[]
   platformNotificationInteractions PlatformNotificationInteraction[]
   environmentVariableIgnores       EnvironmentVariableIgnore[]
+  mcpToolPolicies                  McpToolPolicy[]
+  mcpPoliciesUpdated               McpOrganizationPolicy[]
+  mcpClientBlocks                  McpClientBlock[]                  @relation("McpClientBlockUser")
+  mcpClientBlocksMade              McpClientBlock[]                  @relation("McpClientBlockBlockedBy")
 }
 
 model MfaBackupCode {
@@ -136,7 +140,7 @@ model AuthorizationCode {
   personalAccessTokenId String?
 
   /// Client IP of the request that minted the code, compared with the approving browser's IP. Deleted with the code once it expires.
-  requesterIp String?
+  requesterIp      String?
   /// S256 PKCE challenge from the client that minted the code. Null for codes minted by CLIs that predate it.
   codeChallenge    String?
   /// Loopback port the approving browser is redirected to with the approval code. Null means the user pastes it.
@@ -232,6 +236,7 @@ model OAuthClient {
   authorizationCodes   AuthorizationCode[]
   personalAccessTokens PersonalAccessToken[]
   refreshTokens        OAuthRefreshToken[]
+  mcpClientBlocks      McpClientBlock[]
 
   @@index([kind, lastUsedAt])
 }
@@ -374,12 +379,94 @@ model Organization {
   supportAccessModeUpdatedById String?
 
   supportAccessRequests SupportAccessRequest[]
+  mcpToolPolicies       McpToolPolicy[]
+  mcpPolicy             McpOrganizationPolicy?
+  mcpClientBlocks       McpClientBlock[]
 
   /// When true, members without MFA are locked out of the dashboard and CLI until they set it up.
   mfaRequired            Boolean  @default(false)
   /// Dashboard actions that need an MFA check within the step-up window (see MfaStepUpAction in the webapp).
   mfaStepUpActions       String[] @default([])
   mfaStepUpWindowMinutes Int      @default(5)
+}
+
+enum McpConfirmationMode {
+  ASK
+  SKIP
+}
+
+/// Per-organization choice of whether a remote MCP write tool asks for confirmation. No row means ASK.
+model McpToolPolicy {
+  id String @id @default(cuid())
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  organizationId String
+
+  toolName String
+  mode     McpConfirmationMode
+
+  updatedBy   User?   @relation(fields: [updatedById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  updatedById String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, toolName])
+  @@index([updatedById])
+}
+
+/// Per-organization switches for remote MCP access. No row means everything is allowed.
+model McpOrganizationPolicy {
+  id String @id @default(cuid())
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  organizationId String       @unique
+
+  allowMcp            Boolean @default(true)
+  allowConnections    Boolean @default(true)
+  allowPersonalTokens Boolean @default(true)
+
+  updatedBy   User?   @relation(fields: [updatedById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  updatedById String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([updatedById])
+}
+
+enum McpClientBlockScope {
+  CONNECTION
+  ORGANIZATION_CLIENT
+}
+
+/// An OAuth client blocked from an organization's MCP access, for one member or for everyone.
+/// scopeKey is the userId for CONNECTION and "*" for ORGANIZATION_CLIENT (a CHECK enforces it).
+model McpClientBlock {
+  id String @id @default(cuid())
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  organizationId String
+
+  scope McpClientBlockScope
+
+  user   User?   @relation("McpClientBlockUser", fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  userId String?
+
+  oauthClient   OAuthClient @relation(fields: [oauthClientId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  oauthClientId String
+
+  scopeKey String
+
+  blockedBy   User?   @relation("McpClientBlockBlockedBy", fields: [blockedById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  blockedById String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([organizationId, oauthClientId, scopeKey])
+  @@index([userId])
+  @@index([oauthClientId])
+  @@index([blockedById])
 }
 
 model OrgMember {
@@ -443,11 +530,11 @@ model RuntimeEnvironment {
   encryptionPolicy EnvironmentEncryptionPolicy?
   encryptionKeys   EnvironmentEncryptionKey[]
 
-  id                 String    @id @default(cuid())
-  slug               String
-  apiKey             String    @unique
+  id                         String    @id @default(cuid())
+  slug                       String
+  apiKey                     String    @unique
   /// Non-null prevents the root API key from being returned to users.
-  rootApiKeyHiddenAt DateTime?
+  rootApiKeyHiddenAt         DateTime?
   /// Non-null disables automatic root key injection into new deployed attempts.
   rootKeyInjectionDisabledAt DateTime?
 
@@ -509,7 +596,7 @@ model RuntimeEnvironment {
   /// T = { version, setAt, setBy? }. Null when none is set. A session on a version before its
   /// threshold (the higher of the environment's and its task's) moves to the current deployment
   /// the next time it's used. Read on every session append, through the authenticated environment.
-  skewProtectionThresholds Json?
+  skewProtectionThresholds       Json?
   skewProtectionThresholdChanges SkewProtectionThresholdChange[]
 
   tunnelId String?
@@ -707,13 +794,13 @@ enum EnvironmentKeyWrappingProvider {
 }
 
 model EnvironmentEncryptionPolicy {
-  environmentId        String                         @id
-  environment          RuntimeEnvironment             @relation(fields: [environmentId], references: [id], onDelete: Cascade)
-  revision             Int                            @default(0)
+  environmentId        String                          @id
+  environment          RuntimeEnvironment              @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+  revision             Int                             @default(0)
   wrappingProvider     EnvironmentKeyWrappingProvider?
   wrappingKeyReference String?
   activeKeyId          String?
-  activeKey            EnvironmentEncryptionKey?      @relation("activeEnvironmentKey", fields: [activeKeyId, environmentId], references: [id, environmentId], onDelete: NoAction, onUpdate: NoAction)
+  activeKey            EnvironmentEncryptionKey?       @relation("activeEnvironmentKey", fields: [activeKeyId, environmentId], references: [id, environmentId], onDelete: NoAction, onUpdate: NoAction)
 }
 
 model EnvironmentEncryptionKey {
@@ -1043,12 +1130,12 @@ model WebhookEndpoint {
   /// The declared webhooks.endpoint.define id (string ref, no relation).
   declaredId       String
   /// Subscribers of this endpoint: StoredWebhookRoutingTarget[] ({ id, type: "task" | "session", ..., filterAst }).
-  routingTargets   Json    @default("[]")
+  routingTargets   Json   @default("[]")
   verifierArtifact Json // VerifierArtifact tagged union (config|preset in P1)
-  metadata         Json    @default("{}") // arbitrary user metadata; flows into the webhook task
+  metadata         Json   @default("{}") // arbitrary user metadata; flows into the webhook task
 
   // who supplies the secret/key; drives the Connect UI (paste vs generate). From the source.
-  secretProvisioning String @default("either") // "provider" | "integrator" | "either"
+  secretProvisioning String  @default("either") // "provider" | "integrator" | "either"
   /// The source's instructions for an AI agent registering this endpoint with the provider.
   setupPrompt        String?
 
@@ -2337,17 +2424,17 @@ model TaskQueue {
   runtimeEnvironmentId String
 
   /// Represents the current concurrency limit for the queue
-  concurrencyLimit                Int?
+  concurrencyLimit                  Int?
   /// When the concurrency limit was overridden
-  concurrencyLimitOverriddenAt    DateTime?
+  concurrencyLimitOverriddenAt      DateTime?
   /// Who overrode the concurrency limit (will be null if overridden via the API)
-  concurrencyLimitOverriddenBy    String?
+  concurrencyLimitOverriddenBy      String?
   /// If concurrencyLimit is overridden, this is the overridden value
-  concurrencyLimitBase            Int?
+  concurrencyLimitBase              Int?
   /// If the override was expressed as a percentage of the environment limit, this stores that
   /// percentage (the source of truth). The absolute concurrencyLimit is materialized from it.
   /// Decimal(5,2) allows fractional percentages like 12.50% (0.01–100.00).
-  concurrencyLimitOverridePercent Decimal?  @db.Decimal(5, 2)
+  concurrencyLimitOverridePercent   Decimal?  @db.Decimal(5, 2)
   /// Caps total concurrent runs across ALL concurrencyKey values of this queue
   /// (concurrencyLimit applies per key value). Null = no total cap.
   totalConcurrencyLimit             Int?
@@ -2357,7 +2444,7 @@ model TaskQueue {
   totalConcurrencyLimitOverriddenBy String?
   /// If totalConcurrencyLimit is overridden, the declared value it reverts to on reset
   totalConcurrencyLimitBase         Int?
-  rateLimit                       Json?
+  rateLimit                         Json?
 
   paused Boolean @default(false)
 
@@ -2371,10 +2458,8 @@ model TaskQueue {
   tasks    BackgroundWorkerTask[]
   workers  BackgroundWorker[]
 
-
   @@unique([runtimeEnvironmentId, name])
 }
-
 
 enum TaskQueueType {
   VIRTUAL
@@ -2537,13 +2622,13 @@ model BatchTaskRunError {
 }
 
 model EnvironmentVariable {
-  id         String                     @id @default(cuid())
-  friendlyId String                     @unique
+  id         String                      @id @default(cuid())
+  friendlyId String                      @unique
   key        String
-  project    Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  project    Project                     @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   projectId  String
-  createdAt  DateTime                   @default(now())
-  updatedAt  DateTime                   @updatedAt
+  createdAt  DateTime                    @default(now())
+  updatedAt  DateTime                    @updatedAt
   values     EnvironmentVariableValue[]
   ignores    EnvironmentVariableIgnore[]
 
@@ -2562,8 +2647,8 @@ model EnvironmentVariableValue {
   /// If true, the value is secret and cannot be revealed
   isSecret Boolean @default(false)
 
-  isProxyOnly       Boolean  @default(false)
-  proxyConfig       Json?
+  isProxyOnly Boolean @default(false)
+  proxyConfig Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

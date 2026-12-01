@@ -131,6 +131,10 @@ export function organizationSecurityPath(organization: OrgForPath) {
   return `${organizationSettingsPath(organization)}/security`;
 }
 
+export function organizationAccessPath(organization: OrgForPath) {
+  return `${organizationSettingsPath(organization)}/access`;
+}
+
 /**
  * Where the impersonation consent page's form must POST back to.
  *

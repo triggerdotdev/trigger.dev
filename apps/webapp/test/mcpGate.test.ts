@@ -1,8 +1,9 @@
-import { postgresTest } from "@internal/testcontainers";
+import { containerTest, postgresTest } from "@internal/testcontainers";
 import { UrlElicitationRequiredError } from "@modelcontextprotocol/server";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
-import type { PrismaClient } from "@trigger.dev/database";
-import { createHash } from "node:crypto";
+import { $transaction as realTransaction, type PrismaClient } from "@trigger.dev/database";
+import { Redis } from "ioredis";
+import { createHash, randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   createRuntimeEnvironment,
@@ -19,11 +20,21 @@ const mocks = vi.hoisted(() => ({
   rbacCalls: 0,
   rbac: undefined as unknown as Record<string, (...args: any[]) => any>,
   info: vi.fn(),
+  error: vi.fn(),
 }));
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
+  $transaction: (client: PrismaClient, nameOrFn: unknown, fnOrOptions?: unknown) => {
+    const fn = (typeof nameOrFn === "function" ? nameOrFn : fnOrOptions) as Parameters<
+      typeof realTransaction
+    >[1];
+    return realTransaction(client, fn, () => {});
+  },
 }));
 vi.mock("~/env.server", () => ({
   env: { SESSION_SECRET: SECRET, MCP_ORIGIN: "https://mcp.test" },
@@ -42,15 +53,22 @@ vi.mock("~/services/rbac.server", () => ({
   ),
 }));
 vi.mock("~/services/logger.server", () => ({
-  logger: { debug: vi.fn(), error: vi.fn(), warn: vi.fn(), info: mocks.info },
+  logger: { debug: vi.fn(), error: mocks.error, warn: vi.fn(), info: mocks.info },
 }));
 
 import { fenceUntrusted } from "~/mcp/gate/fence.server";
 import { resolveMcpSubject } from "~/mcp/gate/resolveSubject.server";
-import type { McpConfirmationStore } from "~/mcp/confirm/store.server";
+import { createMcpConfirmationStore, type McpConfirmationStore } from "~/mcp/confirm/store.server";
 import type { McpIdentity, McpToolAuth } from "~/mcp/gate/types";
-import { withMcpToolAuth, type McpToolResult } from "~/mcp/gate/withMcpToolAuth.server";
+import {
+  withMcpToolAuth,
+  type McpConfirmationModeReader,
+  type McpToolResult,
+} from "~/mcp/gate/withMcpToolAuth.server";
+import { blockMcpClient } from "~/mcp/policy/mcpAccess.server";
+import { getToolConfirmationMode, setToolConfirmationMode } from "~/mcp/policy/toolPolicy.server";
 import { MCP_SCOPES, mcpResource } from "~/services/oauth/metadata.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const ok: McpToolResult = { content: [{ type: "text", text: "ok" }] };
 
@@ -430,6 +448,7 @@ describe("withMcpToolAuth", () => {
       approve: async () => false,
       deny: async () => false,
       consumeApproved: async () => null,
+      closeForSkip: async () => null,
     };
     const capped = await uatCall(prisma, a.user.id, { cap: ["read:runs"] });
     const pat = { identity, request };
@@ -500,6 +519,7 @@ describe("withMcpToolAuth", () => {
       approve: async () => false,
       deny: async () => false,
       consumeApproved: async () => null,
+      closeForSkip: async () => null,
     };
     const tool = withMcpToolAuth(
       { action: "write", subject: "runs" },
@@ -689,6 +709,711 @@ describe("withMcpToolAuth", () => {
       expect(calls).toHaveLength(0);
     }
   );
+
+  postgresTest(
+    "skips confirmation only for a configurable tool on OAuth when the org chose skip",
+    async ({ prisma }) => {
+      const { a, identity: pat, request: patRequest } = await seed(prisma);
+      const uat = await uatCall(prisma, a.user.id, { cap: ["write:runs"] });
+      const args = { projectRef: a.project.externalRef };
+      const configurable: McpToolAuth = {
+        action: "write",
+        subject: "runs",
+        approval: "configurable",
+      };
+      const skip: McpConfirmationModeReader = async () => "skip";
+      type Case = {
+        name: string;
+        auth: McpToolAuth;
+        reader?: McpConfirmationModeReader;
+        call?: { identity: McpIdentity; request: Request };
+        args?: object;
+        approved?: true;
+        denied?: true;
+        logsError?: true;
+        unread?: true;
+        outcome: "skipped" | "confirmed" | "pending" | "user_denied" | "forbidden";
+      };
+      const cases: Case[] = [
+        { name: "skip", auth: configurable, reader: skip, outcome: "skipped" },
+        { name: "ask", auth: configurable, reader: async () => "ask", outcome: "pending" },
+        { name: "no reader", auth: configurable, outcome: "pending" },
+        {
+          name: "required",
+          auth: { ...configurable, approval: "required" },
+          reader: skip,
+          unread: true,
+          outcome: "pending",
+        },
+        {
+          name: "no class",
+          auth: { action: "write", subject: "runs" },
+          reader: skip,
+          unread: true,
+          outcome: "pending",
+        },
+        {
+          name: "pat",
+          auth: configurable,
+          reader: skip,
+          unread: true,
+          call: { identity: pat, request: patRequest },
+          outcome: "pending",
+        },
+        {
+          name: "reader throws",
+          auth: configurable,
+          reader: async () => {
+            throw new Error("policy store down");
+          },
+          logsError: true,
+          outcome: "pending",
+        },
+        {
+          name: "no organization",
+          auth: { user: true, action: "write", subject: "runs", approval: "configurable" },
+          reader: skip,
+          unread: true,
+          outcome: "pending",
+        },
+        {
+          name: "already approved",
+          auth: configurable,
+          reader: skip,
+          approved: true,
+          outcome: "confirmed",
+        },
+        { name: "denied", auth: configurable, reader: skip, denied: true, outcome: "user_denied" },
+        {
+          name: "truncated preview",
+          auth: configurable,
+          reader: skip,
+          args: { ...args, payload: "x".repeat(70_000) },
+          outcome: "pending",
+        },
+        {
+          name: "precheck denies",
+          auth: {
+            ...configurable,
+            confirm: { preview: () => "x", precheck: () => "forbidden" },
+          },
+          reader: skip,
+          unread: true,
+          outcome: "forbidden",
+        },
+      ];
+
+      for (const c of cases) {
+        mocks.info.mockClear();
+        mocks.error.mockClear();
+        const pending: unknown[] = [];
+        const reads: unknown[] = [];
+        const store: McpConfirmationStore = {
+          createPending: async (record) => {
+            pending.push(record);
+            return { id: "mcpc_test", url: "https://cloud.test/mcp/confirm/mcpc_test" };
+          },
+          get: async () => null,
+          approve: async () => false,
+          deny: async () => false,
+          consumeApproved: async () => (c.approved ? { id: "mcpc_ok", preview: "approved" } : null),
+          closeForSkip: async () => (c.denied ? { denied: "mcpc_denied" } : null),
+        };
+        const { calls, handler } = spyHandler();
+        const reader = c.reader;
+        const reported: Record<string, unknown>[] = [];
+        const tool = withMcpToolAuth(c.auth, handler, "cancel_run", {
+          confirmations: () => store,
+          confirmationErrorMode: "tool-error",
+          confirmationMode: reader
+            ? (organizationId, name) => {
+                reads.push([organizationId, name]);
+                return reader(organizationId, name);
+              }
+            : undefined,
+          report: (call) => reported.push(call.properties),
+        });
+        const call = c.call ?? uat;
+
+        const result = await tool(c.args ?? args, call.identity, call.request);
+
+        const log = mocks.info.mock.calls.find(([event]) => event === "mcp.tool")?.[1];
+        const ran = c.outcome === "skipped" || c.outcome === "confirmed";
+        const decision = c.outcome === "skipped" ? "org_policy" : undefined;
+        expect({
+          name: c.name,
+          ran: calls.length === 1,
+          isError: result.isError,
+          outcome: log?.outcome,
+          held: pending.length === 1,
+          confirmation: (calls[0] as { confirmation?: unknown } | undefined)?.confirmation,
+          logged: log?.approvalDecision,
+          reported: reported.map((p) => [p.outcome, p.approvalDecision]),
+          loggedError: mocks.error.mock.calls.length > 0,
+          read: reads.length > 0,
+        }).toEqual({
+          name: c.name,
+          ran,
+          isError: ran ? undefined : true,
+          outcome: c.outcome,
+          held: c.outcome === "pending",
+          confirmation: c.approved ? { id: "mcpc_ok", preview: "approved" } : undefined,
+          logged: decision,
+          reported: [[c.outcome, decision]],
+          loggedError: !!c.logsError,
+          read: !!c.reader && !c.unread,
+        });
+        if (c.name === "skip") expect(reads).toEqual([[a.organization.id, "cancel_run"]]);
+      }
+    }
+  );
+
+  postgresTest("the stored organization setting decides whether to ask", async ({ prisma }) => {
+    const { a, b, identity: pat, request: patRequest } = await seed(prisma);
+    await prisma.orgMember.create({
+      data: { organizationId: b.organization.id, userId: a.user.id },
+    });
+    const uat = await uatCall(prisma, a.user.id, { cap: ["write:runs"] });
+    const pending: unknown[] = [];
+    const store: McpConfirmationStore = {
+      createPending: async (record) => {
+        pending.push(record);
+        return { id: "mcpc_test", url: "https://cloud.test/mcp/confirm/mcpc_test" };
+      },
+      get: async () => null,
+      approve: async () => false,
+      deny: async () => false,
+      consumeApproved: async () => null,
+      closeForSkip: async () => null,
+    };
+    const { calls, handler } = spyHandler();
+    const tool = withMcpToolAuth(
+      { action: "write", subject: "runs", approval: "configurable" },
+      handler,
+      "cancel_run",
+      { confirmations: () => store }
+    );
+    const attempt = async (
+      projectRef: string,
+      call: { identity: McpIdentity; request: Request }
+    ) => {
+      pending.length = 0;
+      calls.length = 0;
+      mocks.info.mockClear();
+      const asked = await tool({ projectRef }, call.identity, call.request).then(
+        () => false,
+        (e: unknown) => e instanceof UrlElicitationRequiredError
+      );
+      const log = mocks.info.mock.calls.find(([event]) => event === "mcp.tool")?.[1];
+      return {
+        ran: calls.length,
+        asked,
+        pending: pending.length,
+        outcome: log?.outcome,
+        decision: log?.approvalDecision,
+      };
+    };
+    const set = async (from: "ask" | "skip", to: "ask" | "skip") => {
+      const row = await prisma.mcpToolPolicy.findFirst({
+        where: { organizationId: a.organization.id, toolName: "cancel_run" },
+      });
+      return setToolConfirmationMode(
+        {
+          organizationId: a.organization.id,
+          tool: "cancel_run",
+          from,
+          to,
+          revision: row?.updatedAt ?? null,
+          userId: a.user.id,
+        },
+        prisma
+      );
+    };
+    const skipped = {
+      ran: 1,
+      asked: false,
+      pending: 0,
+      outcome: "skipped",
+      decision: "org_policy",
+    };
+    const asks = { ran: 0, asked: true, pending: 1, outcome: "pending", decision: undefined };
+
+    expect(await set("ask", "skip")).toEqual({ ok: true });
+    expect({
+      own: await attempt(a.project.externalRef, uat),
+      otherOrg: await attempt(b.project.externalRef, uat),
+      pat: await attempt(a.project.externalRef, { identity: pat, request: patRequest }),
+    }).toEqual({ own: skipped, otherOrg: asks, pat: asks });
+
+    expect(await set("skip", "ask")).toEqual({ ok: true });
+    expect(await attempt(a.project.externalRef, uat)).toEqual(asks);
+  });
+
+  postgresTest("an organization's MCP access settings stop a call first", async ({ prisma }) => {
+    const { a } = await seed(prisma);
+    const uat = await uatCall(prisma, a.user.id, { cap: ["write:runs"] });
+    const args = { projectRef: a.project.externalRef };
+    const refusal = (reason: string) => ({
+      allowed: false as const,
+      reason: reason as "org_mcp_disabled",
+      organizationSlug: a.organization.slug,
+    });
+    const reasons = [
+      "org_mcp_disabled",
+      "org_connections_disabled",
+      "org_pat_disabled",
+      "client_blocked",
+      "connection_blocked",
+    ];
+    const run = async (
+      auth: McpToolAuth,
+      decide: () => Promise<{ allowed: true } | ReturnType<typeof refusal>>
+    ) => {
+      mocks.info.mockClear();
+      const steps = {
+        consumed: 0,
+        pending: 0,
+        previews: 0,
+        decisions: 0,
+        ran: 0,
+        prechecks: 0,
+        modeReads: 0,
+      };
+      const reported: Record<string, unknown>[] = [];
+      const tool = withMcpToolAuth(
+        {
+          ...auth,
+          confirm: {
+            precheck: () => {
+              steps.prechecks++;
+            },
+            preview: () => {
+              steps.previews++;
+              return "plan";
+            },
+          },
+        } as McpToolAuth,
+        async () => {
+          steps.ran++;
+          return ok;
+        },
+        "cancel_run",
+        {
+          confirmations: () => ({
+            createPending: async () => {
+              steps.pending++;
+              return { id: "mcpc_test", url: "https://cloud.test/mcp/confirm/mcpc_test" };
+            },
+            get: async () => null,
+            approve: async () => false,
+            deny: async () => false,
+            // An approval already given for this call.
+            consumeApproved: async () => {
+              steps.consumed++;
+              return { id: "mcpc_ok", preview: "plan" };
+            },
+            closeForSkip: async () => null,
+          }),
+          confirmationErrorMode: "tool-error",
+          confirmationMode: async () => {
+            steps.modeReads++;
+            return "ask";
+          },
+          accessDecision: async (organizationId) => {
+            decidedFor.push(organizationId);
+            steps.decisions++;
+            return decide();
+          },
+          report: (call) => reported.push(call.properties),
+        }
+      );
+      const result = await tool(args, uat.identity, uat.request);
+      const log = mocks.info.mock.calls.find(([event]) => event === "mcp.tool")?.[1];
+      return {
+        text: result.content.map((c) => c.text).join("\n"),
+        isError: result.isError,
+        steps,
+        logged: [log?.outcome, log?.denyReason],
+        reported: reported.map((p) => [p.outcome, p.denyReason]),
+      };
+    };
+    const decidedFor: string[] = [];
+    const write: McpToolAuth = { action: "write", subject: "runs", approval: "configurable" };
+    const untouched = {
+      consumed: 0,
+      pending: 0,
+      previews: 0,
+      decisions: 1,
+      ran: 0,
+      prechecks: 0,
+      modeReads: 0,
+    };
+
+    for (const reason of reasons) {
+      const outcome = await run(write, async () => refusal(reason));
+      expect({ reason, ...outcome, text: outcome.text.includes(a.organization.slug) }).toEqual({
+        reason,
+        text: true,
+        isError: true,
+        steps: untouched,
+        logged: ["blocked", reason],
+        reported: [["blocked", reason]],
+      });
+    }
+    const failed = await run(write, async () => {
+      throw new Error("database down");
+    });
+    expect(failed).toEqual({
+      text: "Couldn't check this organization's MCP access settings. Nothing changed.",
+      isError: true,
+      steps: untouched,
+      logged: ["error", "access_check_failed"],
+      reported: [["error", "access_check_failed"]],
+    });
+    const allowed = await run(write, async () => ({ allowed: true }));
+    expect(allowed.steps).toEqual({
+      consumed: 1,
+      pending: 0,
+      previews: 0,
+      decisions: 1,
+      ran: 1,
+      prechecks: 1,
+      modeReads: 1,
+    });
+    const customSubject = await run(
+      {
+        ...write,
+        resolveSubject: async () => ({
+          organizationId: a.organization.id,
+          projectId: a.project.id,
+        }),
+      },
+      async () => refusal("client_blocked")
+    );
+    expect([customSubject.steps, customSubject.logged, decidedFor.at(-1)]).toEqual([
+      untouched,
+      ["blocked", "client_blocked"],
+      a.organization.id,
+    ]);
+
+    const userTool = await withMcpToolAuth(
+      { user: true, action: "write", subject: "runs", confirm: false },
+      spyHandler().handler,
+      "t",
+      {
+        accessDecision: async () => {
+          throw new Error("asked without an organization");
+        },
+      }
+    )({}, uat.identity, uat.request);
+    expect(userTool).toEqual(ok);
+  });
+
+  postgresTest(
+    "the stored MCP access settings refuse only in their organization",
+    async ({ prisma }) => {
+      const { a, b, identity: pat, request: patRequest } = await seed(prisma);
+      await prisma.orgMember.create({
+        data: { organizationId: b.organization.id, userId: a.user.id },
+      });
+      let rawQueries = 0;
+      mocks.db = prisma.$extends({
+        query: {
+          async $queryRaw({ args, query }) {
+            rawQueries++;
+            return query(args);
+          },
+        },
+      }) as unknown as Record<string | symbol, unknown>;
+      const tool = withMcpToolAuth(
+        { action: "read", subject: "runs" },
+        spyHandler().handler,
+        "list_runs"
+      );
+      const call = async (
+        projectRef: string,
+        caller: { identity: McpIdentity; request: Request } = { identity: pat, request: patRequest }
+      ) => {
+        rawQueries = 0;
+        mocks.info.mockClear();
+        const result = await tool({ projectRef }, caller.identity, caller.request);
+        const log = mocks.info.mock.calls.find(([event]) => event === "mcp.tool")?.[1];
+        return {
+          ran: !result.isError,
+          outcome: log?.outcome,
+          denyReason: log?.denyReason,
+          rawQueries,
+        };
+      };
+      const setPolicy = (data: { allowMcp?: boolean; allowPersonalTokens?: boolean }) =>
+        prisma.mcpOrganizationPolicy.upsert({
+          where: { organizationId: a.organization.id },
+          create: { organizationId: a.organization.id, ...data },
+          update: data,
+        });
+      const allowed = { ran: true, outcome: "ok", denyReason: undefined, rawQueries: 1 };
+
+      const noRows = await call(a.project.externalRef);
+      await setPolicy({ allowMcp: false });
+      const off = await call(a.project.externalRef);
+      const otherOrg = await call(b.project.externalRef);
+      await setPolicy({ allowMcp: true, allowPersonalTokens: false });
+      const patOff = await call(a.project.externalRef);
+      const apiStillAuthenticates = (
+        await mocks.rbac.authenticatePat(patRequest, {
+          organizationId: a.organization.id,
+          projectId: a.project.id,
+        })
+      ).ok;
+      await setPolicy({ allowPersonalTokens: true });
+      const back = await call(a.project.externalRef);
+
+      // OAuth connections through the real decision: a connection block stops only its own member.
+      await prisma.orgMember.create({
+        data: { organizationId: a.organization.id, userId: b.user.id },
+      });
+      const oauthClient = await prisma.oAuthClient.create({
+        data: { kind: "DCR", clientId: uniqueId("client") },
+      });
+      const connect = async (userId: string) => {
+        const caller = await uatCall(prisma, userId, { cap: ["read:runs"] });
+        if (caller.identity.kind === "uat") {
+          await prisma.personalAccessToken.update({
+            where: { id: caller.identity.sourceTokenId },
+            data: { oauthClientId: oauthClient.id },
+          });
+        }
+        return caller;
+      };
+      const blockedCaller = await connect(a.user.id);
+      const otherCaller = await connect(b.user.id);
+      await blockMcpClient(
+        {
+          organizationId: a.organization.id,
+          oauthClientId: oauthClient.id,
+          scope: "CONNECTION",
+          userId: a.user.id,
+          blockedById: a.user.id,
+        },
+        prisma
+      );
+      const connectionBlocked = await call(a.project.externalRef, blockedCaller);
+      const otherMember = await call(a.project.externalRef, otherCaller);
+      mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+
+      expect({
+        noRows,
+        off,
+        otherOrg,
+        patOff,
+        apiStillAuthenticates,
+        back,
+        connectionBlocked,
+        otherMember,
+      }).toEqual({
+        noRows: allowed,
+        off: { ran: false, outcome: "blocked", denyReason: "org_mcp_disabled", rawQueries: 1 },
+        otherOrg: allowed,
+        patOff: { ran: false, outcome: "blocked", denyReason: "org_pat_disabled", rawQueries: 1 },
+        apiStillAuthenticates: true,
+        back: allowed,
+        connectionBlocked: {
+          ran: false,
+          outcome: "blocked",
+          denyReason: "connection_blocked",
+          rawQueries: 1,
+        },
+        otherMember: allowed,
+      });
+    }
+  );
+
+  containerTest(
+    "an org switching to skip settles the call's open prompt",
+    async ({ prisma, redisOptions }) => {
+      const { a } = await seed(prisma);
+      const uat = await uatCall(prisma, a.user.id, { cap: ["write:runs"] });
+      const redis = new Redis(redisOptions);
+      try {
+        let beforeClose: (() => Promise<void>) | undefined;
+        const store = createMcpConfirmationStore(redis, {
+          origin: "https://cloud.test",
+          beforeClose: async () => beforeClose?.(),
+        });
+        const { calls, handler } = spyHandler();
+        let duringPreview: (() => Promise<unknown>) | undefined;
+        const tool = (name: string) =>
+          withMcpToolAuth(
+            {
+              action: "write",
+              subject: "runs",
+              approval: "configurable",
+              confirm: {
+                preview: async () => {
+                  const hook = duringPreview;
+                  duringPreview = undefined;
+                  await hook?.();
+                  // The raced call's own preview differs, so only the approved one can reach the handler.
+                  return hook ? "plan v2" : "plan v1";
+                },
+              },
+            },
+            handler,
+            name,
+            {
+              confirmations: () => store,
+              confirmationErrorMode: "rpc-error",
+              confirmationMode: (organizationId, tool) =>
+                getToolConfirmationMode(organizationId, tool, prisma),
+            }
+          );
+        const setMode = async (name: string, from: "ask" | "skip", to: "ask" | "skip") => {
+          const row = await prisma.mcpToolPolicy.findFirst({
+            where: { organizationId: a.organization.id, toolName: name },
+          });
+          await setToolConfirmationMode(
+            {
+              organizationId: a.organization.id,
+              tool: name,
+              from,
+              to,
+              revision: row?.updatedAt ?? null,
+              userId: a.user.id,
+            },
+            prisma
+          );
+        };
+        const call = async (name: string) => {
+          calls.length = 0;
+          mocks.info.mockClear();
+          const prompt = await tool(name)(
+            { projectRef: a.project.externalRef },
+            uat.identity,
+            uat.request
+          ).then(
+            () => undefined,
+            (e: unknown) => (e as UrlElicitationRequiredError).elicitations[0]!.elicitationId
+          );
+          const log = mocks.info.mock.calls.find(([event]) => event === "mcp.tool")?.[1];
+          return {
+            prompt,
+            outcome: log?.outcome,
+            runs: calls.map((ctx) => (ctx as { confirmation?: unknown }).confirmation),
+          };
+        };
+
+        // Left open: the skipped retry closes it, so approving it later does nothing.
+        const leftOpen = (await call("cancel_run")).prompt!;
+        await setMode("cancel_run", "ask", "skip");
+        const firstRetry = await call("cancel_run");
+        const approveOld = await store.approve(leftOpen, a.user.id);
+        const secondRetry = await call("cancel_run");
+
+        // Approved while the skipped retry builds its preview: the retry runs as that approval.
+        const approvedLate = (await call("replay_run")).prompt!;
+        await setMode("replay_run", "ask", "skip");
+        duringPreview = () => store.approve(approvedLate, a.user.id);
+        const raced = await call("replay_run");
+        const after = await call("replay_run");
+
+        // The prompt keeps changing under the close: after the retries the call asks.
+        await call("trigger_task");
+        await setMode("trigger_task", "ask", "skip");
+        beforeClose = async () => {
+          for (const key of await redis.keys(`mcp:confirm:{${a.user.id}}:pending:*`)) {
+            await redis.set(key, `mcpc_${randomBytes(24).toString("base64url")}`, "KEEPTTL");
+          }
+        };
+        const unsettled = await call("trigger_task");
+        beforeClose = undefined;
+
+        expect({
+          firstRetry,
+          approveOld,
+          secondRetry,
+          raced,
+          after,
+          unsettled: { ...unsettled, prompt: typeof unsettled.prompt },
+        }).toEqual({
+          firstRetry: { prompt: undefined, outcome: "skipped", runs: [undefined] },
+          approveOld: false,
+          secondRetry: { prompt: undefined, outcome: "skipped", runs: [undefined] },
+          raced: {
+            prompt: undefined,
+            outcome: "confirmed",
+            runs: [{ id: approvedLate, preview: "plan v1" }],
+          },
+          after: { prompt: undefined, outcome: "skipped", runs: [undefined] },
+          unsettled: { prompt: "string", outcome: "pending", runs: [] },
+        });
+      } finally {
+        await redis.quit();
+      }
+    }
+  );
+
+  postgresTest("the skip path refuses and denies exactly like the ask path", async ({ prisma }) => {
+    const { a } = await seed(prisma);
+    const prod = await createRuntimeEnvironment(prisma, {
+      projectId: a.project.id,
+      organizationId: a.organization.id,
+      type: "PRODUCTION",
+      slug: "prod",
+    });
+    await createRuntimeEnvironment(prisma, {
+      projectId: a.project.id,
+      organizationId: a.organization.id,
+      type: "STAGING",
+      slug: "stg",
+    });
+    const writer = await uatCall(prisma, a.user.id, { cap: ["write:runs"] });
+    const readOnly = await uatCall(prisma, a.user.id, { cap: ["read:runs"] });
+    const prodOnly = await uatCall(prisma, a.user.id, { environmentId: prod.id });
+    const args = { projectRef: a.project.externalRef };
+    const auth: McpToolAuth = {
+      action: "write",
+      subject: "runs",
+      approval: "configurable",
+      confirm: { preview: () => ({ refuse: "Run is already paused; nothing changed." }) },
+    };
+    const cases = [
+      { name: "plan refusal", call: writer, args },
+      { name: "no scope", call: readOnly, args },
+      { name: "other environment", call: prodOnly, args: { ...args, environment: "staging" } },
+    ];
+
+    for (const c of cases) {
+      const answers = [];
+      for (const mode of ["ask", "skip"] as const) {
+        const { calls, handler } = spyHandler();
+        const pending: unknown[] = [];
+        const tool = withMcpToolAuth(auth, handler, "pause_queue", {
+          confirmations: () => ({
+            createPending: async (record) => {
+              pending.push(record);
+              return { id: "mcpc_test", url: "https://cloud.test/mcp/confirm/mcpc_test" };
+            },
+            get: async () => null,
+            approve: async () => false,
+            deny: async () => false,
+            consumeApproved: async () => null,
+            closeForSkip: async () => null,
+          }),
+          confirmationErrorMode: "tool-error",
+          confirmationMode: async () => mode,
+        });
+        const result = await tool(c.args, c.call.identity, c.call.request);
+        answers.push({ result, ran: calls.length, pending: pending.length });
+      }
+      expect({ name: c.name, skip: answers[1] }).toEqual({ name: c.name, skip: answers[0] });
+      expect({ name: c.name, ...answers[0] }).toMatchObject({
+        name: c.name,
+        ran: 0,
+        pending: 0,
+        result: { isError: true },
+      });
+    }
+  });
 
   it("public tools run without args or rbac", async () => {
     mocks.rbacCalls = 0;

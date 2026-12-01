@@ -39,6 +39,9 @@ vi.mock("~/db.server", async () => {
     { get: (_target, prop) => (ctx.prisma as unknown as Record<string, unknown>)[prop as string] }
   );
   return {
+    get sqlDatabaseSchema() {
+      return testSqlDatabaseSchema;
+    },
     prisma: proxy,
     $replica: proxy,
     $transaction: (db: PrismaClient, fn: Parameters<PrismaClient["$transaction"]>[0]) =>
@@ -62,6 +65,7 @@ import type { McpIdentity } from "~/mcp/gate/types";
 import { alertsManageTools } from "~/mcp/tools/alertsManage.server";
 import { alertEvaluationJobId } from "~/v3/services/alerts/engine/evaluateAlertJob.server";
 import * as confirmations from "./helpers/mcpConfirm";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const { approveAll, expectPending, resetConfirmations } = confirmations;
 (globalThis as any).__alertConfirm = confirmations;

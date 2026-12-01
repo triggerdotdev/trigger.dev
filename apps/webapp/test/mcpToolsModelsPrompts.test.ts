@@ -34,7 +34,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/db.server", () => {
   const db = new Proxy({}, { get: (_, prop) => mocks.db[prop] });
-  return { $replica: db, prisma: db };
+  return {
+    get sqlDatabaseSchema() {
+      return testSqlDatabaseSchema;
+    },
+    $replica: db,
+    prisma: db,
+  };
 });
 vi.mock("~/services/clickhouse/clickhouseFactoryInstance.server", () => ({
   clickhouseFactory: { getClickhouseForOrganization: async () => mocks.clickhouse },
@@ -56,6 +62,7 @@ import { createModelsTools } from "~/mcp/tools/models.server";
 import { createPromptsReadTools } from "~/mcp/tools/promptsRead.server";
 import { compilePromptTemplate, compilePromptTemplateBounded } from "~/v3/promptTemplate";
 import { readLimitOptions } from "~/presenters/v3/clickhouseReadLimit";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 type Result = { isError?: boolean; content: { text: string }[] };
 type Ids = { organization_id: string; project_id: string; environment_id: string };

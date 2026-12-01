@@ -9,6 +9,7 @@ import {
   createTestOrgProjectWithMember,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -30,6 +31,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));

@@ -22,7 +22,7 @@ export function defineWriteTool<S extends z.ZodRawShape>(tool: {
   return {
     ...defineReadTool({
       ...rest,
-      auth: { ...tool.auth, confirm: (confirm as McpConfirmSpec | undefined) ?? true },
+      auth: { ...tool.auth, approval, confirm: (confirm as McpConfirmSpec | undefined) ?? true },
     }),
     annotations: { title: tool.title, readOnlyHint: false, destructiveHint: true },
     approval,
@@ -38,6 +38,15 @@ export const staleAnswer = (toError: (text: string) => McpToolResult = errorResu
       "What this change would do has changed since it was approved. Call the tool again to get a new confirmation."
     )
   );
+
+/** A guarded write lost to a concurrent change: stale for an approved call, plain otherwise. */
+export const changedMeanwhile = (
+  ctx: McpToolContext,
+  toError: (text: string) => McpToolResult = errorResult
+) =>
+  ctx.confirmation
+    ? staleAnswer(toError)
+    : toError("This changed meanwhile, so nothing changed. Call the tool again.");
 
 export function staleApproval(
   ctx: McpToolContext,

@@ -34,6 +34,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -64,6 +67,7 @@ import type { McpIdentity } from "~/mcp/types";
 import { mcpResource } from "~/services/oauth/metadata.server";
 import type { StreamRecord } from "~/services/realtime/types";
 import { expectPending, getMcpConfirmationStore, resetConfirmations } from "./helpers/mcpConfirm";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const client = "pat_src:pat";
 

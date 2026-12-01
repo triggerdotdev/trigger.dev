@@ -10,6 +10,16 @@ import { CreateProjectInOrgInput } from "./schemas/write";
 
 const { isCuid } = cuid;
 
+const memberOrganization = (orgParam: string, userId: string) =>
+  prisma.organization.findFirst({
+    where: {
+      ...(isCuid(orgParam) ? { id: orgParam } : { slug: orgParam }),
+      deletedAt: null,
+      members: { some: { userId } },
+    },
+    select: { id: true, slug: true },
+  });
+
 export const orgsWriteTools: McpToolDefinition[] = [
   defineWriteTool({
     name: "create_project_in_org",
@@ -18,16 +28,15 @@ export const orgsWriteTools: McpToolDefinition[] = [
       "Create a new project in an organization. Only do this if the user wants to add Trigger.dev to an existing project. If there is already a trigger.config.ts file present, then you should not create a new project.",
     shape: CreateProjectInOrgInput.shape,
     approval: "configurable",
-    auth: { user: true, action: "write", subject: "projects" },
+    auth: {
+      user: true,
+      action: "write",
+      subject: "projects",
+      organizationOf: async (args: { orgParam: string }, identity) =>
+        (await memberOrganization(args.orgParam, identity.userId))?.id ?? null,
+    },
     run: async (input, { identity }) => {
-      const organization = await prisma.organization.findFirst({
-        where: {
-          ...(isCuid(input.orgParam) ? { id: input.orgParam } : { slug: input.orgParam }),
-          deletedAt: null,
-          members: { some: { userId: identity.userId } },
-        },
-        select: { slug: true },
-      });
+      const organization = await memberOrganization(input.orgParam, identity.userId);
       if (!organization) return fencedError("Organization not found", "create-project-error");
 
       const body = CreateProjectRequestBody.safeParse({ name: input.name });

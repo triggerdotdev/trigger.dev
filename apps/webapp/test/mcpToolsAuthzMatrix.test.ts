@@ -36,10 +36,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", async () => {
-  const { Prisma } = await import("@trigger.dev/database");
   const db = () => new Proxy({}, { get: (_, prop) => mocks.db[prop] });
   return {
-    sqlDatabaseSchema: Prisma.sql([`public`]),
+    get sqlDatabaseSchema() {
+      return testSqlDatabaseSchema;
+    },
     $replica: db(),
     prisma: db(),
     webhookPrisma: db(),
@@ -115,6 +116,7 @@ import { PostgresRunStore } from "@internal/run-store";
 import { resetConfirmations } from "./helpers/mcpConfirm";
 import { mcpTools } from "~/mcp/registry.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const project = { environment: "prod" };
 const endpoint = { ...project, endpointId: "payments" };

@@ -58,6 +58,9 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: mocks.proxy(() => mocks.db),
   prisma: mocks.proxy(() => mocks.db),
   runOpsNewReplicaClient: undefined,
@@ -87,6 +90,7 @@ import { createWaitpointsTools } from "~/mcp/tools/waitpoints.server";
 import { createWaitpointsWriteTools } from "~/mcp/tools/waitpointsWrite.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
 import { approveAll, pending, resetConfirmations } from "./helpers/mcpConfirm";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 type Env = { id: string; projectId: string; organizationId: string };
 type Caller = { identity: McpIdentity; request: Request };

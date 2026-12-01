@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -66,6 +69,7 @@ import { OutOfEntitlementError } from "~/v3/outOfEntitlementError.server";
 import { QueueSizeLimitExceededError, ServiceValidationError } from "~/v3/services/common.server";
 import { TriggerTaskInput } from "~/mcp/tools/schemas/write";
 import { TriggerTaskInput as CliTriggerTaskInput } from "../../../packages/cli-v3/src/mcp/schemas";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 function tool(tools: McpToolDefinition[], name: string) {
   return tools.find((t) => t.name === name)!.handler;
@@ -295,6 +299,51 @@ describe("mcp write tools", () => {
       expect(result.isError).toBe(true);
       expect(textOf(result)).toContain("Organization not found");
       expect(await prisma.project.count()).toBe(before);
+    }
+  );
+
+  postgresTest(
+    "create_project_in_org checks the target organization's MCP access first",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      resetConfirmations({ autoApprove: false });
+      await prisma.organization.update({
+        where: { id: a.organization.id },
+        data: { isActivated: true },
+      });
+      const create = (name: string, orgParam = a.organization.slug) =>
+        tool(orgsWriteTools, "create_project_in_org")({ orgParam, name }, identity, request);
+      const projects = () => prisma.project.count({ where: { organizationId: a.organization.id } });
+      const before = await projects();
+
+      await prisma.mcpOrganizationPolicy.create({
+        data: { organizationId: a.organization.id, allowMcp: false },
+      });
+      const refused = await create("refused");
+      const refusedById = await create("refused", a.organization.id);
+      const afterRefused = { pending: pending().length, projects: await projects() };
+
+      await prisma.mcpOrganizationPolicy.update({
+        where: { organizationId: a.organization.id },
+        data: { allowMcp: true },
+      });
+      await expectPending(create("allowed"));
+      await approveAll();
+      const created = await create("allowed");
+
+      expect({
+        refused: [refused, refusedById].every(
+          (r) => r.isError && textOf(r).includes("does not allow MCP access")
+        ),
+        afterRefused,
+        created: created.isError,
+        projects: await projects(),
+      }).toEqual({
+        refused: true,
+        afterRefused: { pending: 0, projects: before },
+        created: undefined,
+        projects: before + 1,
+      });
     }
   );
 

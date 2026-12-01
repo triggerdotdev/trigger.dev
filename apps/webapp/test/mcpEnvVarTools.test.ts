@@ -39,7 +39,13 @@ vi.mock("~/env.server", async (original) =>
 );
 vi.mock("~/db.server", () => {
   const db = new Proxy({}, { get: (_, prop) => mocks.db[prop] });
-  return { $replica: db, prisma: db };
+  return {
+    get sqlDatabaseSchema() {
+      return testSqlDatabaseSchema;
+    },
+    $replica: db,
+    prisma: db,
+  };
 });
 vi.mock("~/services/rbac.server", () => ({
   rbac: new Proxy(
@@ -63,6 +69,7 @@ import {
   installAuditLogPlugin,
   uninstallAuditLogPlugin,
 } from "./helpers/auditLogPlugin";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const TOOL = "list_environment_variables";
 const handlerOf = (options?: Parameters<typeof createEnvVarTools>[0]) =>
