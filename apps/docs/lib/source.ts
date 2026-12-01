@@ -2,7 +2,7 @@ import { loader } from "fumadocs-core/source";
 import type { TOCItemType } from "fumadocs-core/toc";
 import type { MDXContent } from "mdx/types";
 import { createOpenAPI } from "fumadocs-openapi/server";
-import { docs } from "fumadocs-mdx:collections/server";
+import { docs, gatedFixturePages } from "fumadocs-mdx:collections/server";
 import { specs } from "@/.generated/openapi.js";
 import docsJsonFile from "../../../docs/docs.json";
 import { withSchemaExamples } from "./api-reference";
@@ -15,9 +15,21 @@ export const githubUrl = "https://github.com/triggerdotdev/trigger.dev";
 
 // Pages are routed by file path relative to trigger.dev/docs, exactly like Mintlify.
 // baseUrl is "/" because Next adds the /docs basePath.
+// Every public surface (pages, embed, .md, llms, MCP, Ask AI, sitemap, OG images, hovers) reads
+// pages from here. Gated pages are a separate collection that only /api/gated reads (lib/gated.ts),
+// so none of those surfaces can see them. The fixture pages hold the leak check's gated sections and
+// exist only in its build (lib/gated-content.ts).
+const docsSource = docs.toFumadocsSource();
 export const source = loader({
   baseUrl: "/",
-  source: docs.toFumadocsSource(),
+  source: {
+    ...docsSource,
+    // Same schema as `docs` (source.config.ts publicDocs); only the collection's type differs.
+    files: [
+      ...docsSource.files,
+      ...(gatedFixturePages.toFumadocsSource().files as typeof docsSource.files),
+    ],
+  },
 });
 
 export type DocPage = NonNullable<ReturnType<typeof source.getPage>>;

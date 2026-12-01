@@ -2,7 +2,15 @@ import type { LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { prisma } from "~/db.server";
 import { getUserById } from "~/models/user.server";
 import { SelectBestEnvironmentPresenter } from "~/presenters/SelectBestEnvironmentPresenter.server";
-import { docsJson, docsPreflight, docsReaderUserId } from "~/services/docsReader.server";
+import {
+  DOCS_FLAGS,
+  type DocsFlag,
+  docsGrant,
+  docsJson,
+  docsPreflight,
+  docsReaderUserId,
+} from "~/services/docsReader.server";
+import { globalFeatureFlags, mergeOrgFeatureFlags } from "~/v3/featureFlags.server";
 
 // Read by apps/docs/lib/reader.ts (MeResponse there): keep the two in step.
 /** What the docs site gets for a signed-in reader. Never a secret key: that's a separate call. */
@@ -15,6 +23,10 @@ export type DocsReader = {
   }[];
   /** The project the dashboard would open, by the rule it uses after login. */
   lastProjectRef: string | null;
+  /** The docs flags (DOCS_FLAGS) that are on for any of the reader's organizations. */
+  docsFlags: DocsFlag[];
+  /** Lets the docs serve the content gated on `docsFlags` for 10 minutes; null without flags. */
+  grant: string | null;
 };
 
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -32,6 +44,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     select: {
       slug: true,
       title: true,
+      featureFlags: true,
       projects: {
         where: { deletedAt: null, version: "V3" },
         orderBy: { name: "asc" },
@@ -47,6 +60,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
     projects,
   });
 
+  // One read of the global flags, merged with each org's own (resolveOrganizationFeatureFlags per org
+  // would read them once per org).
+  const globalFlags = await globalFeatureFlags();
+  const orgFlags = organizations.map((org) => mergeOrgFeatureFlags(globalFlags, org.featureFlags));
+  const docsFlags = DOCS_FLAGS.filter((flag) => orgFlags.some((flags) => flags[flag] === true));
+
   const reader: DocsReader = {
     user: { id: user.id, name: user.displayName ?? user.name, avatarUrl: user.avatarUrl },
     organizations: organizations.map((org) => ({
@@ -59,6 +78,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       })),
     })),
     lastProjectRef: projects.find((p) => p.id === lastProject?.id)?.externalRef ?? null,
+    docsFlags,
+    grant: docsGrant(user.id, docsFlags),
   };
 
   return docsJson(request, reader);

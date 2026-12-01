@@ -1,9 +1,11 @@
+import { createPrivateKey, sign } from "node:crypto";
 import { Ratelimit } from "@upstash/ratelimit";
 import { json } from "@remix-run/server-runtime";
 import { env } from "~/env.server";
 import { createRedisRateLimitClient, RateLimiter } from "~/services/rateLimiter.server";
 import { getUserId } from "~/services/session.server";
 import { singleton } from "~/utils/singleton";
+import type { FeatureFlagKey } from "~/v3/featureFlags";
 
 // The docs site reads the signed-in reader from these routes with `credentials: "include"`. Only
 // the configured docs origins get CORS headers, so no other site can read the response.
@@ -148,4 +150,34 @@ export async function docsReaderUserId(
   if (!limit.success) return { ok: false, response: tooManyRequests(request, limit.reset) };
 
   return { ok: true, userId };
+}
+
+/**
+ * The feature flags docs pages may be gated on. `me` only ever reports these, so the docs never
+ * learn about any other flag. apps/docs/lib/gated-flags.ts mirrors this list (a test compares them).
+ */
+export const DOCS_FLAGS = ["hasDocsPanel"] as const satisfies readonly FeatureFlagKey[];
+
+export type DocsFlag = (typeof DOCS_FLAGS)[number];
+
+/** How long a grant lets the docs serve gated pages before the reader asks `me` again. */
+const DOCS_GRANT_TTL_SECONDS = 10 * 60;
+
+/**
+ * A grant for the docs site's gated content: `<payload>.<signature>`, both base64url, the signature
+ * Ed25519 over the payload with DOCS_GRANT_PRIVATE_KEY. The docs site verifies it with the public
+ * key alone, so it can't mint one (apps/docs/lib/gated-grant.ts). Null when the key is unset or
+ * there are no flags to grant.
+ */
+export function docsGrant(userId: string, flags: DocsFlag[], now = Date.now()): string | null {
+  if (!env.DOCS_GRANT_PRIVATE_KEY || flags.length === 0) return null;
+  const payload = Buffer.from(
+    JSON.stringify({ userId, flags, exp: Math.floor(now / 1000) + DOCS_GRANT_TTL_SECONDS })
+  ).toString("base64url");
+  const key = createPrivateKey({
+    key: Buffer.from(env.DOCS_GRANT_PRIVATE_KEY, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  return `${payload}.${sign(null, Buffer.from(payload), key).toString("base64url")}`;
 }

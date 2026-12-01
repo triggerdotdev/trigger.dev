@@ -11,6 +11,7 @@ import {
   readSnippets,
   stripFrontmatter,
 } from "../lib/content-files.ts";
+import { gatedSourceDir } from "../lib/gated-content.ts";
 import { inlineSnippets, snippetImports } from "../lib/snippets.ts";
 
 const contentDir = contentDirOf(path.resolve(import.meta.dirname, ".."));
@@ -65,11 +66,29 @@ const SITE = /^https?:\/\/(?:www\.)?trigger\.dev\/docs(?=\/|#|$)/;
 // Images and videos with a root path must exist under docs/ (the build copies them to public/).
 const ASSET = /!\[[^\]]*\]\(\s*<?(\/(?:[^()\s>]|\([^()]*\))+)|\bsrc=["'](\/[^"']+)/g;
 
-// Snippets too: their links render on every page that imports them. A snippet has no slug of its
-// own, so only its root-absolute links are checked.
+// Gated pages and sections (lib/gated-content.ts, outside this tree) link into the docs too, and
+// may also link to gated pages; public pages may not, since those 404 for everyone else.
+const gatedDir = gatedSourceDir(path.resolve(import.meta.dirname, ".."));
+const gatedFiles = existsSync(gatedDir)
+  ? mdxFiles(gatedDir).filter((f) => !f.startsWith("fixtures/"))
+  : [];
+const readGated = (f) => readFileSync(path.join(gatedDir, f), "utf8");
+// A gated page's URL is its file path, `index` included (prepareGatedContent).
+const gatedPages = new Map(
+  gatedFiles
+    .filter((f) => !f.startsWith("sections/"))
+    .map((f) => [`/${f.replace(/\.mdx$/, "")}`, headingIds(stripFrontmatter(readGated(f)))])
+);
+
+// Snippets and gated files too: their links render on other pages or at a URL this tree doesn't
+// have, so only their root-absolute links are checked.
 const sources = [
   ...pages,
   ...Object.entries(snippets).map(([key, raw]) => [undefined, { file: key.slice(1), raw }]),
+  ...gatedFiles.map((f) => [
+    undefined,
+    { file: `docs-gated/${f}`, raw: readGated(f), gated: true },
+  ]),
 ];
 
 const broken = [];
@@ -95,19 +114,22 @@ for (const [slug, page] of sources) {
         if (!target) target = slug;
         else if (!target.startsWith("/"))
           target = path.posix.join(path.posix.dirname(slug), target);
-        const problem = resolve(target, anchor);
+        const problem = resolve(target, anchor, page.gated);
         if (problem) broken.push(`${page.file}:${i + 1}: ${href} (${problem})`);
       }
     }
   );
 }
 
-function resolve(target, anchor) {
+function resolve(target, anchor, fromGated = false) {
   for (let hops = 0; hops < 5; hops++) {
     if (target === "") target = "/";
     if (target.startsWith("/docs/"))
       return "has a /docs prefix; links are relative to the docs root";
-    const page = pages.get(target) ?? pages.get(target.replace(/\.md$/, ""));
+    const page =
+      (fromGated && gatedPages.has(target) ? { anchors: gatedPages.get(target) } : undefined) ??
+      pages.get(target) ??
+      pages.get(target.replace(/\.md$/, ""));
     if (page) {
       if (anchor && !page.anchors.has(decodeURIComponent(anchor))) return `no heading #${anchor}`;
       return;

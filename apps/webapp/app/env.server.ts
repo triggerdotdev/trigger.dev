@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto";
 import { z } from "zod";
 import { resolveEncryptionKeyring, parseEncryptionKeyring } from "./utils/encryptionKeyring.server";
 import { MachinePresetName } from "@trigger.dev/core/v3";
@@ -17,6 +18,19 @@ import { DEFAULT_EVENT_RETENTION_DAYS } from "~/v3/eventRepository/eventRetentio
 import { isValidDuration } from "./services/realtime/duration.server";
 import { WorkerQueueSubscriptionPolicyEnv } from "./runEngine/concerns/workerQueueSubscriptions.server";
 import { applyBufferRolePreset } from "./v3/buffer/bufferRolePreset";
+
+const isEd25519PrivateKey = (value: string) => {
+  try {
+    const key = createPrivateKey({
+      key: Buffer.from(value, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    return key.asymmetricKeyType === "ed25519";
+  } catch {
+    return false;
+  }
+};
 
 applyBufferRolePreset(process.env);
 
@@ -544,6 +558,16 @@ const EnvironmentSchema = z
           .array(z.url({ protocol: /^https?$/ }))
           .transform((origins) => origins.map((o) => new URL(o).origin))
       ),
+    // Signs the grant that lets a reader fetch docs gated on their orgs' feature flags: an Ed25519
+    // private key, base64 PKCS#8 DER (apps/docs/README.md has the command for a key pair). The docs
+    // site holds only the public key. Unset: no grant, so readers see no gated docs.
+    DOCS_GRANT_PRIVATE_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .refine(isEd25519PrivateKey, "must be an Ed25519 private key, base64 PKCS#8 DER")
+        .optional()
+    ),
     OIDC_ISSUER_URL: z.preprocess(
       (value) => (value === "" ? undefined : value),
       OidcIssuerSchema.optional()

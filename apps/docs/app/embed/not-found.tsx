@@ -1,17 +1,16 @@
 "use client";
 
-import { usePathname } from "next/navigation";
 import { DocsTitle } from "fumadocs-ui/layouts/notebook/page";
-import { EmbedFrame } from "@/components/embed";
+import { EmbedGatedPageOr } from "@/components/gated";
 import { NotFoundSearch } from "@/components/not-found-search";
 import { basePath } from "@/lib/base-path";
 
 // A missing page in the dashboard's docs panel: search seeded from the path, and a way back in.
-// EmbedFrame keeps these links inside the panel.
+// EmbedGatedPageOr's frame keeps these links inside the panel. A gated page renders here for
+// readers whose flags open it (components/gated.tsx).
 export default function EmbedNotFound() {
-  const path = usePathname().replace(/^\/embed(?=\/)/, "");
   return (
-    <EmbedFrame title="Not found" path={path}>
+    <EmbedGatedPageOr title="Not found">
       <article className="mx-auto flex w-full max-w-[860px] flex-col gap-6 px-5 py-5">
         <header className="flex flex-col gap-2 border-b pb-5">
           <p className="font-mono text-sm text-fd-primary">404</p>
@@ -29,6 +28,6 @@ export default function EmbedNotFound() {
           .
         </p>
       </article>
-    </EmbedFrame>
+    </EmbedGatedPageOr>
   );
 }

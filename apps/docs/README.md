@@ -75,6 +75,14 @@ Built and deployed from GitHub Actions only (the host's Git integration is off i
 | `NEXT_PUBLIC_POSTHOG_HOST` | build | optional | Events go to PostHog's EU host. |
 | `NEXT_PUBLIC_DASHBOARD_URL` | build | optional | Sign-in links and personalization use `https://cloud.trigger.dev`, which is right for production. |
 | `NEXT_PUBLIC_DOCS_PERSONALIZATION` | build | required | Every reader sees the anonymous docs: no project in code samples, no docs keys. |
+| `DOCS_GRANT_PUBLIC_KEY` | runtime | required once a page uses gated docs | No reader sees gated docs (`docs/AGENTS.md`, "Docs only some orgs can see"). The public half of the dashboard's `DOCS_GRANT_PRIVATE_KEY` pair, base64 SPKI DER; the command below prints a pair. |
+| `DOCS_GATED_FIXTURES` | build and check scripts | optional | Set to `1` only for the leak check's build (`scripts/check-gated.mjs`): it adds the gated fixtures. Never on a deployment. |
+
+A grant key pair for gated docs (one per environment): `DOCS_GRANT_PRIVATE_KEY` goes in the dashboard's env, `DOCS_GRANT_PUBLIC_KEY` here.
+
+```bash
+node -e 'const k = require("node:crypto").generateKeyPairSync("ed25519"); console.log("DOCS_GRANT_PRIVATE_KEY=" + k.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")); console.log("DOCS_GRANT_PUBLIC_KEY=" + k.publicKey.export({ format: "der", type: "spki" }).toString("base64"))'
+```
 | `DOCS_API_SERVER_URL` | build and runtime | optional | The API playground offers only the servers in the OpenAPI spec. Set it to add another (a local or staging API). |
 | `DOCS_TWOSLASH`, `DOCS_BUILD_CPUS` | build | optional | See "Dev server" and "SDK types in the docs". |
 | `DOCS_DEV_ORIGINS` | dev | optional | `next dev` answers only on localhost. Comma-separated hosts to allow another (a tailnet name, say). |

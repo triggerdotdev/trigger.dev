@@ -21,6 +21,8 @@ export type Reader =
       projects: ReaderProject[];
       /** The project picked in the docs, else the one the dashboard would open. */
       project: ReaderProject | null;
+      /** Docs flags on for any of the reader's orgs: which gated docs they can fetch (fetchGated). */
+      docsFlags: string[];
     };
 
 // The response of apps/webapp/app/routes/resources.docs.me.ts (DocsReader there).
@@ -28,6 +30,9 @@ type MeResponse = {
   user: { id: string; name: string | null; avatarUrl: string | null };
   organizations: { title: string; projects: { ref: string; name: string }[] }[];
   lastProjectRef: string | null;
+  docsFlags: string[];
+  /** Signed proof of docsFlags for /api/gated, valid for 10 minutes; null without flags. */
+  grant: string | null;
 };
 
 const PICKED_KEY = "trigger-docs:project";
@@ -37,6 +42,8 @@ const loading: Reader = { kind: "loading" };
 let me: MeResponse | null = null;
 let state: Reader = personalizationEnabled ? loading : anonymous;
 let started = false;
+let loadingMe: Promise<void> = Promise.resolve();
+let meAt = 0;
 const listeners = new Set<() => void>();
 
 function readPicked(): string | null {
@@ -69,7 +76,7 @@ function update() {
     projects.find((p) => p.ref === me?.lastProjectRef) ??
     projects[0] ??
     null;
-  state = { kind: "signed-in", user: me.user, projects, project };
+  state = { kind: "signed-in", user: me.user, projects, project, docsFlags: me.docsFlags ?? [] };
   listeners.forEach((l) => l());
 }
 
@@ -101,14 +108,14 @@ function recheck() {
   load();
 }
 
-function load() {
-  if (started || !personalizationEnabled) return;
+function load(): Promise<void> {
+  if (started || !personalizationEnabled) return loadingMe;
   if (!lastChecked) document.addEventListener("visibilitychange", recheck);
   started = true;
   lastChecked = Date.now();
-  if (!hasSignedInHint(document.cookie)) return signedOut();
+  if (!hasSignedInHint(document.cookie)) return (loadingMe = Promise.resolve(signedOut()));
   // A hung dashboard makes the reader anonymous after 10 s instead of "loading" for minutes.
-  fetch(dashboardLink("/resources/docs/me"), {
+  return (loadingMe = fetch(dashboardLink("/resources/docs/me"), {
     credentials: "include",
     signal: AbortSignal.timeout(10_000),
   })
@@ -123,13 +130,58 @@ function load() {
       if (!body) return setState(anonymous);
       keepKeysOf(body.user.id);
       me = body;
+      meAt = Date.now();
       update();
     })
     .catch(() => {
       // Blocked by CORS, dashboard unreachable or too slow, or a body that isn't JSON.
       track("docs_reader_error", { status: 0 });
       setState(anonymous);
+    }));
+}
+
+/**
+ * `/api/gated/<path>` with the reader's grant, or null when they have none. A grant lasts 10
+ * minutes, so one older than 9 is renewed first, and a refused one (the key pair was rotated) is
+ * renewed and tried once more.
+ */
+export async function fetchGated(path: string): Promise<Response | null> {
+  let sent: string | null = null;
+  let seen = 0;
+  const send = async (refused?: string | null) => {
+    await load();
+    if (me?.grant && (me.grant === refused || Date.now() - meAt > 9 * 60_000)) {
+      // A refused fetch joins a renewal started since it was sent rather than start another.
+      if (me.grant === refused && renewals !== seen) await renewing?.done;
+      else await renew(me.grant);
+    }
+    sent = me?.grant ?? null;
+    seen = renewals;
+    if (!sent) return null;
+    return fetch(`${basePath}/api/gated/${path}`, {
+      headers: { authorization: `Bearer ${sent}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
+  };
+  const res = await send();
+  return res?.status === 401 ? send(sent) : res;
+}
+
+// One renewal at a time per grant, however many gated fetches find it stale or refused at once.
+// A settled one is forgotten, so a failed renewal is tried again by a later fetch.
+let renewing: { grant: string; done: Promise<void> } | undefined;
+let renewals = 0;
+function renew(grant: string): Promise<void> {
+  if (renewing?.grant !== grant) {
+    started = false;
+    renewals++;
+    const done = load().finally(() => {
+      if (renewing?.done === done) renewing = undefined;
+    });
+    renewing = { grant, done };
+  }
+  return renewing.done;
 }
 
 function subscribe(listener: () => void) {
@@ -138,7 +190,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useReader(): Reader {
-  useEffect(load, []);
+  useEffect(() => void load(), []);
   // The server render, and hydration, are always anonymous; the reader arrives after.
   return useSyncExternalStore(
     subscribe,

@@ -1,6 +1,8 @@
 import convert from "npm-to-yarn";
 import type { Code, Parent, Root } from "mdast";
+import type { VFile } from "vfile";
 import { visit } from "unist-util-visit";
+import { isGatedFile } from "./rehype-gated";
 
 export const SHELL = new Set(["bash", "sh", "shell", "zsh", "terminal", "console"]);
 export const MANAGERS = ["pnpm", "yarn", "bun"] as const;
@@ -25,10 +27,12 @@ export function npmVariants(code: string): Record<(typeof MANAGERS)[number], str
 /**
  * A lone shell block of npm/npx commands becomes a CodeGroup with npm, pnpm, yarn and bun tabs,
  * which then follow the reader's package manager like hand-written ones. Blocks already in a
- * CodeGroup, or with a title, are left alone.
+ * CodeGroup, or with a title, are left alone, as is gated content (lib/rehype-gated.ts), which
+ * can't hold components.
  */
 export function remarkNpmTabs() {
-  return (tree: Root) => {
+  return (tree: Root, file?: VFile) => {
+    if (isGatedFile(file)) return;
     visit(tree, "code", (node: Code, index, parent: Parent | undefined) => {
       if (!parent || index === undefined || !SHELL.has(node.lang ?? "") || node.meta) return;
       if ((parent as { name?: string }).name === "CodeGroup") return;
