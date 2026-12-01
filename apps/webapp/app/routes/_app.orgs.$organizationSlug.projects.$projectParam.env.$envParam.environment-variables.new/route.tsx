@@ -94,7 +94,7 @@ import { findTargetEnvironments } from "~/v3/environmentVariables/targetEnvironm
 import { viewAfterCreate } from "~/v3/environmentVariables/viewAfterCreate.server";
 import { findUnauthorizedEnvironmentId } from "~/v3/writableEnvironments";
 import { pageMeta } from "~/utils/pageTitle";
-import { DomainInput } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/Vault";
+import { DomainInput } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/SecretProxy";
 import { proxyConfigHosts } from "~/services/secretProxy/placeholder.server";
 
 export const meta = pageMeta("New environment variable");

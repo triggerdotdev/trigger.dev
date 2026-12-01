@@ -308,7 +308,6 @@
             "pages": [
               "deployment/overview",
               "deploy-environment-variables",
-              "secret-proxy",
               "github-actions",
               "deployment/trusted-publishing",
               "deployment/preview-branches",
@@ -904,7 +903,7 @@
   "redirects": [
     {
       "source": "/vault",
-      "destination": "/secret-proxy"
+      "destination": "/deploy-environment-variables"
     },
     {
       "source": "/webhooks/sources",

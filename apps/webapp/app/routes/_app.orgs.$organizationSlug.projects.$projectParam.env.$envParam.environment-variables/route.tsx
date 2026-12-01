@@ -4,7 +4,7 @@ import {
   VaultBanner,
   VaultDomains,
   VaultValueDialog,
-} from "./Vault";
+} from "./SecretProxy";
 import { hasAgentVault } from "~/v3/featureFlags";
 import {
   canDisableProjectVault,

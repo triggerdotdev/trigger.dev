@@ -159,6 +159,7 @@ export async function docsReaderUserId(
 export const DOCS_FLAGS = [
   "hasDocsPanel",
   "bufferedTasks",
+  "agentVault",
 ] as const satisfies readonly FeatureFlagKey[];
 
 export type DocsFlag = (typeof DOCS_FLAGS)[number];
