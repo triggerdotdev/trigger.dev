@@ -7,6 +7,8 @@ export type SegmentedToggleSegment<T extends string> = {
   label: string;
   icon: ReactNode;
   ariaLabel?: string;
+  /** How the segment looks while active; `warning` marks a riskier choice. */
+  tone?: "default" | "warning";
 };
 
 type SegmentedToggleProps<T extends string> = {
@@ -14,6 +16,10 @@ type SegmentedToggleProps<T extends string> = {
   value: T;
   onChange: (value: T) => void;
   size?: "small" | "medium";
+  /** Clicking the active segment calls `onChange` too. */
+  reselectable?: boolean;
+  /** Arrow keys only move focus; Enter, Space or a click applies the segment. */
+  manualActivation?: boolean;
   disabled?: boolean;
   ariaLabel?: string;
   className?: string;
@@ -48,6 +54,8 @@ export function SegmentedToggle<T extends string>({
   value,
   onChange,
   size = "small",
+  reselectable,
+  manualActivation,
   disabled,
   ariaLabel,
   className,
@@ -68,7 +76,7 @@ export function SegmentedToggle<T extends string>({
     if (!step) return;
     event.preventDefault();
     const next = (index + step + segments.length) % segments.length;
-    onChange(segments[next]!.value);
+    if (!manualActivation) onChange(segments[next]!.value);
     refs.current[next]?.focus();
   };
 
@@ -101,20 +109,27 @@ export function SegmentedToggle<T extends string>({
             tabIndex={active ? 0 : -1}
             disabled={disabled}
             onClick={() => {
-              if (!active) onChange(segment.value);
+              if (!active || reselectable) onChange(segment.value);
             }}
             onKeyDown={(event) => onKeyDown(event, index)}
             className={cn(
               "relative flex items-center rounded-full focus-custom",
               sizes.segment,
-              active ? "text-text-bright" : "text-text-dimmed hover:text-text-bright"
+              active
+                ? segment.tone === "warning"
+                  ? "text-warning"
+                  : "text-text-bright"
+                : "text-text-dimmed hover:text-text-bright"
             )}
           >
             {active && (
               <motion.span
                 layoutId={pillId}
                 transition={{ duration, ease: "easeInOut" }}
-                className="absolute inset-0 rounded-full bg-background-raised"
+                className={cn(
+                  "absolute inset-0 rounded-full",
+                  segment.tone === "warning" ? "bg-warning/20" : "bg-background-raised"
+                )}
               />
             )}
             <span className="relative flex">{segment.icon}</span>

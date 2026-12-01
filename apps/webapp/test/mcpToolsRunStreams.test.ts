@@ -305,10 +305,7 @@ describe("read_run_stream input", () => {
       );
     }
     expect(await s.read({ runId: run.friendlyId, direction: "input", key: "chat-messages" })).toBe(
-      JSON.stringify({
-        error:
-          "Chat input streams can't be read through the MCP server; open the run in the dashboard.",
-      })
+      "Chat input streams can't be read through the MCP server; open the run in the dashboard."
     );
   });
 });
@@ -346,7 +343,7 @@ describe("read_run_stream negatives", () => {
       await append(run.friendlyId, "progress", ["foreign"]);
       for (const runId of [run.friendlyId, run.id]) {
         const text = await s.read({ runId, key: "progress" });
-        expect(text, runId).toContain("Run not found");
+        expect(text, runId).toContain("was not found in this environment. Use list_runs");
         expect(text, runId).not.toContain("foreign");
       }
     }

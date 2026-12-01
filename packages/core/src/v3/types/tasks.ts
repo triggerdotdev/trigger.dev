@@ -16,10 +16,12 @@ import type {
   OnStartAttemptHookFunction,
 } from "../lifecycleHooks/types.js";
 import type { RunTags } from "../schemas/api.js";
+import type { EnvVarGrant, SandboxNetwork } from "../schemas/executionPolicy.js";
 import type {
   MachineCpu,
   MachineMemory,
   MachinePresetName,
+  NamedMachine,
   RetryOptions,
   PromptMetadata,
   TaskMetadata,
@@ -170,6 +172,32 @@ export type HandleErrorArgs = {
 
 export type HandleErrorFunction = AnyOnCatchErrorHookFunction;
 
+/** Task options in preview, accepted by `task()` from `@trigger.dev/sdk/preview`. */
+export type PreviewTaskOptions = {
+  /**
+   * Run deployed tasks in a sandbox with access to only their own payload and output by default.
+   * `trigger dev` still runs locally with development credentials and is not an isolation boundary.
+   */
+  sandbox?:
+    | boolean
+    | {
+        /** Environment variables to grant. Defaults to none. */
+        envVars?: EnvVarGrant;
+        /** Additional API scopes. Use `basic` to inspect/manage this run and exchange messages with its session, `oidc` for OIDC tokens, or explicit scope strings. */
+        scopes?: string | string[];
+        /**
+         * Outbound internet access. Defaults to `"restricted"`: only Trigger.dev's own services, plus
+         * the allowed domains of any granted Vault (proxy-only) variables. `{ allow: [...] }` also
+         * allows HTTPS to the listed hosts (`"api.example.com"` or `"*.example.com"`). Restricted
+         * sandboxes can only make outbound connections on port 443.
+         */
+        network?: SandboxNetwork;
+      };
+
+  /** A preset or size, or a machine from `defineMachine()`: the task runs on its image. */
+  machine?: CommonTaskOptions<string>["machine"] | NamedMachine;
+};
+
 type CommonTaskOptions<
   TIdentifier extends string,
   TPayload = void,
@@ -283,6 +311,8 @@ type CommonTaskOptions<
 
         /** Preset to use for the machine. Defaults to small-1x */
         preset?: MachinePresetName;
+        /** A machine from `defineMachine()` is set from `@trigger.dev/sdk/preview`. */
+        id?: never;
       }
     | MachinePresetName;
 
@@ -407,7 +437,7 @@ type CommonTaskOptions<
   triggerSource?: string;
 
   /** @internal Agent configuration, only set when `triggerSource` is `"agent"`. */
-  agentConfig?: { type: string };
+  agentConfig?: { type: string; versionSkew?: string; turnHandover?: boolean };
 };
 
 /**

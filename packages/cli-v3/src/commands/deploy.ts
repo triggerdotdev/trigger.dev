@@ -47,6 +47,7 @@ import {
   handleTelemetry,
   OutroCommandError,
   SkipLoggingError,
+  exitAfterTracking,
   wrapCommandAction,
 } from "../cli/common.js";
 import { loadConfig } from "../config.js";
@@ -818,6 +819,7 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     authAccessToken: authorization.auth.accessToken,
     compilationPath: destination.path,
     buildEnvVars: buildManifest.build.env,
+    buildsMachineImages: isLocalBuild && deployment.supportsMachineImages,
     compression: options.compression,
     cacheCompression: options.cacheCompression,
     compressionLevel: options.compressionLevel,
@@ -937,6 +939,7 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     deployment.id,
     {
       imageDigest: buildResult.digest,
+      machineImageDigests: buildResult.machineDigests,
       skipPromotion: options.skipPromotion,
       skipPushToRegistry: skipServerSideRegistryPush,
     },
@@ -1613,7 +1616,7 @@ async function handleNativeBuildServerDeploy({
 
     outro(`Version ${deployment.version} is being deployed`);
 
-    return process.exit(0);
+    return exitAfterTracking(0);
   }
 
   await followBuildServerDeployment({
@@ -1949,7 +1952,7 @@ async function handleLocalBundleDeploy({
 
     outro(`Version ${deployment.version} is being deployed`);
 
-    return process.exit(0);
+    return exitAfterTracking(0);
   }
 
   await followBuildServerDeployment({
@@ -2044,6 +2047,7 @@ async function buildAndFinalizeFromBundle({
     authAccessToken,
     compilationPath,
     buildEnvVars,
+    buildsMachineImages: isLocalBuild && deployment.supportsMachineImages,
     compression: options.compression,
     cacheCompression: options.cacheCompression,
     compressionLevel: options.compressionLevel,
@@ -2163,6 +2167,7 @@ async function buildAndFinalizeFromBundle({
     deployment.id,
     {
       imageDigest: buildResult.digest,
+      machineImageDigests: buildResult.machineDigests,
       skipPromotion: options.skipPromotion,
       skipPushToRegistry: skipServerSideRegistryPush,
     },
@@ -2564,7 +2569,7 @@ async function followBuildServerDeployment({
             : ""
         }`
       );
-      return process.exit(0);
+      return exitAfterTracking(0);
     }
     case "failed": {
       renderer.finish("Deployment failed", "failure");
@@ -2642,7 +2647,7 @@ async function followBuildServerDeployment({
             : ""
         }`
       );
-      return process.exit(0);
+      return exitAfterTracking(0);
     }
   }
 }

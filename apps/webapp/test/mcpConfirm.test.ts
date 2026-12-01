@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -31,8 +34,9 @@ vi.mock("~/services/logger.server", () => ({
 vi.mock("~/services/session.server", () => ({
   requireUser: async () => ({ id: mocks.userId, isImpersonating: mocks.impersonating }),
 }));
-vi.mock("~/mcp/confirm/storeInstance.server", () => ({
+vi.mock("~/mcp/confirm/storeInstance.server", async () => ({
   getMcpConfirmationStore: () => mocks.store,
+  mcpAccessDecision: (await import("~/mcp/policy/mcpAccess.server")).decideMcpAccess,
 }));
 vi.mock("~/services/sessionStorage.server", async () => {
   const { createCookieSessionStorage } = await import("@remix-run/node");
@@ -58,6 +62,7 @@ import {
 } from "~/mcp/gate/withMcpToolAuth.server";
 import { staleApproval } from "~/mcp/tools/defineWrite.server";
 import { action, headers, loader } from "~/routes/mcp.confirm.$confirmationId/route";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const ok: McpToolResult = { content: [{ type: "text", text: "ok" }] };
 
@@ -239,6 +244,146 @@ describe("MCP write confirmation", () => {
 
       t.clock.now += 61 * 1000;
       expect((await t.pending(t.call(t.argsA))).elicitationId).not.toBe(first.elicitationId);
+    }
+  );
+
+  containerTest(
+    "closeForSkip keeps a live denial, uses an approval once and closes an open prompt",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const first = await t.pending(t.call(t.argsA));
+      const other = await t.pending(t.call(t.argsB));
+      const approved = await t.pending(t.call({ ...t.argsA, payload: { n: 3 } }));
+      const lookupOf = async (id: string) => {
+        const {
+          id: _id,
+          expiresAt: _expiresAt,
+          ...lookup
+        } = (await t.store.get(id, t.identity.userId))!;
+        return lookup;
+      };
+      const lookup = await lookupOf(first.elicitationId);
+      const otherLookup = await lookupOf(other.elicitationId);
+      const approvedLookup = await lookupOf(approved.elicitationId);
+      await t.store.deny(first.elicitationId, t.identity.userId);
+      await t.store.approve(approved.elicitationId, t.identity.userId);
+
+      const denied = await t.store.closeForSkip(lookup);
+      const deniedKept = !!(await t.store.get(first.elicitationId, t.identity.userId))?.deniedAt;
+      const otherCall = await t.store.closeForSkip(otherLookup);
+      const otherApprovable = await t.store.approve(other.elicitationId, t.identity.userId);
+      const usedApproval = await t.store.closeForSkip(approvedLookup);
+      const approvalsLeft = (await t.keys()).filter((k) => k.includes(":approved:"));
+      const usedAgain = await t.store.closeForSkip(approvedLookup);
+      t.clock.now += 61 * 1000;
+      const expired = await t.store.closeForSkip(lookup);
+
+      expect({
+        denied,
+        deniedKept,
+        otherCall,
+        otherApprovable,
+        usedApproval,
+        approvalsLeft,
+        usedAgain,
+        expired,
+      }).toEqual({
+        denied: { denied: first.elicitationId },
+        deniedKept: true,
+        otherCall: null,
+        otherApprovable: false,
+        usedApproval: { approved: { id: approved.elicitationId, preview: expect.any(String) } },
+        approvalsLeft: [],
+        usedAgain: null,
+        expired: null,
+      });
+    }
+  );
+
+  containerTest(
+    "closeForSkip uses only a live approval the call's approval key names",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const lookupOf = async (id: string) => {
+        const {
+          id: _id,
+          expiresAt: _expiresAt,
+          ...lookup
+        } = (await t.store.get(id, t.identity.userId))!;
+        return lookup;
+      };
+      const expiring = await t.pending(t.call(t.argsA));
+      const repointed = await t.pending(t.call(t.argsB));
+      const expiringLookup = await lookupOf(expiring.elicitationId);
+      const repointedLookup = await lookupOf(repointed.elicitationId);
+      await t.store.approve(expiring.elicitationId, t.identity.userId);
+      await t.store.approve(repointed.elicitationId, t.identity.userId);
+
+      const redis = new Redis(redisOptions);
+      try {
+        for (const key of await t.keys()) {
+          if (key.includes(":approved:") && (await redis.get(key)) === repointed.elicitationId) {
+            await redis.set(key, "mcpc_someoneelse", "KEEPTTL");
+          }
+        }
+      } finally {
+        await redis.quit();
+      }
+      const notPointedTo = await t.store.closeForSkip(repointedLookup);
+      t.clock.now += 11 * 60 * 1000;
+      const expired = await t.store.closeForSkip(expiringLookup);
+
+      expect({ notPointedTo, expired }).toEqual({ notPointedTo: null, expired: null });
+    }
+  );
+
+  containerTest(
+    "closeForSkip settles the prompt that replaced the one it read",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const settle = async (args: unknown, denyReplacement: boolean) => {
+        const first = await t.pending(t.call(args));
+        const {
+          id: _id,
+          expiresAt: _expiresAt,
+          ...record
+        } = (await t.store.get(first.elicitationId, t.identity.userId))!;
+        let replacement: string | undefined;
+        let replace: (() => Promise<void>) | undefined = async () => {
+          await t.store.approve(first.elicitationId, t.identity.userId);
+          await t.store.consumeApproved(record);
+          replacement = ((await t.store.createPending(record)) as { id: string }).id;
+          if (denyReplacement) await t.store.deny(replacement, t.identity.userId);
+        };
+        const racing = createMcpConfirmationStore(redis, {
+          origin: "https://cloud.test",
+          now: () => t.clock.now,
+          beforeClose: async () => {
+            const run = replace;
+            replace = undefined;
+            await run?.();
+          },
+        });
+
+        const result = await racing.closeForSkip(record);
+        await t.store.approve(replacement!, t.identity.userId);
+        return {
+          result: result && "denied" in result ? result.denied === replacement : result,
+          usable: !!(await t.store.consumeApproved(record)),
+        };
+      };
+      const redis = new Redis(redisOptions);
+      try {
+        expect({
+          closed: await settle(t.argsA, false),
+          denied: await settle(t.argsB, true),
+        }).toEqual({
+          closed: { result: null, usable: false },
+          denied: { result: true, usable: false },
+        });
+      } finally {
+        await redis.quit();
+      }
     }
   );
 
@@ -798,18 +943,12 @@ describe("stale approval", () => {
 
       const result = await call();
 
-      expect(result).toEqual({
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              error:
-                "What this change would do has changed since it was approved. Call the tool again to get a new confirmation.",
-            }),
-          },
-        ],
-        isError: true,
-      });
+      expect(result.isError).toBe(true);
+      expect(result.content).toHaveLength(1);
+      expect(result.content[0]).toMatchObject({ type: "text" });
+      expect((result.content[0] as { text: string }).text).toMatch(
+        /^What this change would do has changed since it was approved\. Call the tool again/
+      );
       expect(effects).toEqual([]);
       const logged = JSON.stringify(mocks.info.mock.calls);
       expect(mocks.info.mock.calls.find(([name]) => name === "mcp.tool")?.[1]).toMatchObject({

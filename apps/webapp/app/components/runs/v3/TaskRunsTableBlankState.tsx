@@ -42,9 +42,7 @@ export function BlankState({
   if (isLoading) return <TableBlankRow colSpan={colSpan} />;
 
   const { tasks, from, to, period, isDefaultPeriod, ...otherFilters } = filters;
-  const hasOtherFilters = !Object.values(otherFilters).every(
-    (filterArray) => filterArray.length === 0
-  );
+  const hasOtherFilters = !Object.values(otherFilters).every((filterArray) => !filterArray?.length);
   const singleTaskFromFilters = filters.tasks.length === 1 ? filters.tasks[0] : null;
   const testPath = singleTaskFromFilters
     ? v3TestTaskPath(organization, project, environment, { taskIdentifier: singleTaskFromFilters })

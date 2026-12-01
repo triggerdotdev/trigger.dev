@@ -30,6 +30,9 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   $transaction: (client: any, _name: string, fn: (tx: unknown) => Promise<unknown>) =>
@@ -52,6 +55,7 @@ import { approveAll, expectPending, pending, resetConfirmations } from "./helper
 import { dashboardsEditTools } from "~/mcp/tools/dashboardsEdit.server";
 import { dashboardsReadTools } from "~/mcp/tools/dashboardsRead.server";
 import { MetricDashboardService } from "~/v3/services/metricDashboard.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 type Result = { isError?: boolean; content: { text: string }[] };
 

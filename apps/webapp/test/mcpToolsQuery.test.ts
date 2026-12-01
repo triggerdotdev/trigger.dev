@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -55,6 +58,7 @@ import { promptsTools } from "~/mcp/tools/prompts.server";
 import { agentsTools } from "~/mcp/tools/agents.server";
 import { queryTools } from "~/mcp/tools/query.server";
 import { sessionsTools } from "~/mcp/tools/sessions.server";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 function tool(tools: { name: string; handler: Function }[], name: string) {
   return tools.find((t) => t.name === name)!.handler as (
@@ -365,7 +369,7 @@ describe("MCP read tools", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain('Dashboard \\"nope\\" not found');
+    expect(result.content[0]!.text).toContain("Dashboard nope was not found");
   });
 
   postgresTest("run_dashboard_query is denied for a non-member projectRef", async ({ prisma }) => {
@@ -390,7 +394,7 @@ describe("MCP read tools", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain("requires secret key authentication");
+    expect(result.content[0]!.text).toContain("can only be read with secret key authentication");
   });
 
   postgresTest("read_session_channel reports an unknown session_* id", async ({ prisma }) => {
@@ -402,7 +406,7 @@ describe("MCP read tools", () => {
       request
     );
 
-    expect(result.content[0]!.text).toContain("Session not found");
+    expect(result.content[0]!.text).toContain("Session session_missing was not found");
   });
 
   postgresTest("read_session_channel bounds the backend read to maxRecords", async ({ prisma }) => {

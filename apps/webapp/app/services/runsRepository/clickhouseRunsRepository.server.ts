@@ -433,7 +433,7 @@ export class ClickHouseRunsRepository implements IRunsRepository {
  * versions, because PREWHERE is evaluated before FINAL reconciles versions and would otherwise keep
  * a stale matching version and drop the winning one. That holds for columns that are only ever set
  * once and never change: trigger-time identity columns (task_identifier, task_version, schedule_id,
- * is_test, root_run_id, batch_id, friendly_id, queue, task_kind), append-only arrays under
+ * is_test, root_run_id, batch_id, friendly_id, queue, task_kind, buffer_key), append-only arrays under
  * `hasAny`/`hasAll` (tags, bulk_action_group_ids), `region` (set once at dequeue, `''` -> value,
  * never changes), and `error_fingerprint` (empty until a terminal error status, then fixed). Those
  * go in PREWHERE to filter (and, for tags, use the skip index) before FINAL and before materialising
@@ -555,6 +555,10 @@ function applyRunFiltersToQueryBuilder<T>(
     queryBuilder.prewhere("friendly_id IN {runIds: Array(String)}", {
       runIds: options.runId.map((runId) => RunId.toFriendlyId(runId)),
     });
+  }
+
+  if (options.bufferKey) {
+    queryBuilder.prewhere("buffer_key = {bufferKey: String}", { bufferKey: options.bufferKey });
   }
 
   if (options.queues && options.queues.length > 0) {

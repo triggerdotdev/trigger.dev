@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { env } from "~/env.server";
 import { eventRepository } from "./eventRepository.server";
 import { type IEventRepository, type TraceEventOptions } from "./eventRepository.types";
@@ -131,6 +132,17 @@ export async function getEventRepository(
   }
 }
 
+const runDebugLogsOff = new AsyncLocalStorage<true>();
+
+/**
+ * Runs `fn` with run debug events dropped for everything it triggers. Buffered task windows use it:
+ * the consumer creates many runs per second, and recording each one's creation snapshot (a run
+ * lookup plus an event write) was the biggest single cost of a window trigger.
+ */
+export function withoutRunDebugLogs<T>(fn: () => Promise<T>): Promise<T> {
+  return runDebugLogsOff.run(true, fn);
+}
+
 export async function recordRunDebugLog(
   runId: string,
   message: string,
@@ -149,7 +161,7 @@ export async function recordRunDebugLog(
       error?: unknown;
     }
 > {
-  if (env.EVENT_REPOSITORY_DEBUG_LOGS_DISABLED) {
+  if (env.EVENT_REPOSITORY_DEBUG_LOGS_DISABLED || runDebugLogsOff.getStore()) {
     // drop debug events silently
     return {
       success: true,

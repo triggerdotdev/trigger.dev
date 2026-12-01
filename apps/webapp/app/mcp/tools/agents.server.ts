@@ -5,6 +5,7 @@ import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, textResult } from "./define.server";
 import { subjectEnvironment } from "./query.server";
 import { CommonProjectsInput } from "./schemas/common";
+import { ENVIRONMENT_NOT_FOUND, NO_WORKER } from "./format/toolErrors";
 
 export const agentsTools: McpToolDefinition[] = [
   defineReadTool({
@@ -16,10 +17,10 @@ export const agentsTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "deployments" },
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const worker = await findCurrentWorkerFromEnvironment(environment, $replica, "current");
-      if (!worker) return errorResult("Worker not found");
+      if (!worker) return errorResult(NO_WORKER);
 
       const agents = await $replica.backgroundWorkerTask.findMany({
         where: { workerId: worker.id, triggerSource: "AGENT" },

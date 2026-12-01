@@ -1,4 +1,9 @@
-import type { RuntimeEnvironment, TaskRun, WorkerDeployment } from "@trigger.dev/database";
+import type {
+  RuntimeEnvironment,
+  TaskRun,
+  TaskTriggerSource,
+  WorkerDeployment,
+} from "@trigger.dev/database";
 import { z } from "zod";
 import { type TaskRunListSearchFilters } from "~/components/runs/v3/RunFilters";
 import type { Organization } from "~/models/organization.server";
@@ -124,6 +129,10 @@ export function organizationAuditLogFilterOptionsPath(organization: OrgForPath) 
 
 export function organizationSecurityPath(organization: OrgForPath) {
   return `${organizationSettingsPath(organization)}/security`;
+}
+
+export function organizationAccessPath(organization: OrgForPath) {
+  return `${organizationSettingsPath(organization)}/access`;
 }
 
 /**
@@ -624,6 +633,38 @@ export function v3ScheduledTaskPath(
   )}`;
 }
 
+export function v3BufferedTaskPath(
+  organization: OrgForPath,
+  project: ProjectForPath,
+  environment: EnvironmentForPath,
+  taskSlug: string
+) {
+  return `${v3EnvironmentPath(organization, project, environment)}/tasks/buffered/${encodeURIComponent(
+    taskSlug
+  )}`;
+}
+
+/** The page of a task of any type: each type has its own. */
+export function v3TaskPagePath(
+  organization: OrgForPath,
+  project: ProjectForPath,
+  environment: EnvironmentForPath,
+  task: { slug: string; triggerSource: TaskTriggerSource }
+) {
+  switch (task.triggerSource) {
+    case "AGENT":
+      return v3AgentTaskPath(organization, project, environment, task.slug);
+    case "SCHEDULED":
+      return v3ScheduledTaskPath(organization, project, environment, task.slug);
+    case "WEBHOOK":
+      return v3WebhookTaskPath(organization, project, environment, task.slug);
+    case "BUFFERED":
+      return v3BufferedTaskPath(organization, project, environment, task.slug);
+    case "STANDARD":
+      return v3StandardTaskPath(organization, project, environment, task.slug);
+  }
+}
+
 export function v3ScheduledTaskSchedulePath(
   organization: OrgForPath,
   project: ProjectForPath,
@@ -1065,6 +1106,14 @@ export function regionsPath(
   environment: EnvironmentForPath
 ) {
   return `${v3EnvironmentPath(organization, project, environment)}/regions`;
+}
+
+export function sessionUpgradesPath(
+  organization: OrgForPath,
+  project: ProjectForPath,
+  environment: EnvironmentForPath
+) {
+  return `${v3EnvironmentPath(organization, project, environment)}/session-upgrades`;
 }
 
 export function v3BillingPath(organization: OrgForPath, message?: BillingMessageKey) {

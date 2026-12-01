@@ -1,0 +1,369 @@
+{
+  "reg/w": {},
+  "shard/0/handoff/1": {
+    "epoch": 1,
+    "source": 0,
+    "at": 1800000003600,
+    "windows": [
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k0",
+        "items": [
+          {
+            "ref": ["w", 1, 1],
+            "item": {
+              "envId": "env",
+              "task": "t",
+              "bufferKey": "k0",
+              "data": "\"item_2\"",
+              "dataType": "application/json",
+              "at": 1800000000600,
+              "maxItems": 3,
+              "maxDelayMs": 60000,
+              "idem": "idem",
+              "idemTtlMs": 1800000
+            }
+          },
+          {
+            "ref": ["w", 1, 2],
+            "item": {
+              "envId": "env",
+              "task": "t",
+              "bufferKey": "k0",
+              "data": "\"item_3\"",
+              "dataType": "application/json",
+              "at": 1800000000700,
+              "maxItems": 3,
+              "maxDelayMs": 60000,
+              "rid": "req_3"
+            }
+          }
+        ],
+        "bytes": 24,
+        "firstAt": 1800000000600,
+        "deadline": 1800000060600,
+        "maxItems": 3
+      }
+    ],
+    "dedupe": {
+      "hashes": "FAjGxqe0FF4OnPEUtDjLQkxahuXx5B3JE7sX5fprs6mI",
+      "expires": [596900, 1797000, 597100, 597500]
+    },
+    "cursors": {
+      "w": 1
+    },
+    "retired": []
+  },
+  "shard/0/log/1": {
+    "epoch": 1,
+    "owner": "a",
+    "takeover": true,
+    "sealed": [],
+    "triggered": [],
+    "gen": "gen_vgoabajxvgbx"
+  },
+  "shard/0/log/2": {
+    "epoch": 1,
+    "owner": "a",
+    "sealed": [
+      {
+        "id": "gen_vgoabajxvgbx:0:2:0",
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k1",
+        "region": "eu-central-1",
+        "refs": [
+          ["w", 1, 0],
+          ["w", 2, 0],
+          ["w", 3, 0]
+        ],
+        "firstAt": 1800000000500,
+        "deadline": 1800000060500,
+        "closedAt": 1795815785216,
+        "closeReason": "count"
+      }
+    ],
+    "triggered": [],
+    "handoff": {
+      "epoch": 1,
+      "source": 0,
+      "at": 1800000003600,
+      "windows": [
+        {
+          "envId": "env",
+          "task": "t",
+          "bufferKey": "k0",
+          "items": [
+            {
+              "ref": ["w", 1, 1],
+              "item": {
+                "envId": "env",
+                "task": "t",
+                "bufferKey": "k0",
+                "data": "\"item_2\"",
+                "dataType": "application/json",
+                "at": 1800000000600,
+                "maxItems": 3,
+                "maxDelayMs": 60000,
+                "idem": "idem",
+                "idemTtlMs": 1800000
+              }
+            },
+            {
+              "ref": ["w", 1, 2],
+              "item": {
+                "envId": "env",
+                "task": "t",
+                "bufferKey": "k0",
+                "data": "\"item_3\"",
+                "dataType": "application/json",
+                "at": 1800000000700,
+                "maxItems": 3,
+                "maxDelayMs": 60000,
+                "rid": "req_3"
+              }
+            }
+          ],
+          "bytes": 24,
+          "firstAt": 1800000000600,
+          "deadline": 1800000060600,
+          "maxItems": 3
+        }
+      ],
+      "dedupe": {
+        "hashes": "FAjGxqe0FF4OnPEUtDjLQkxahuXx5B3JE7sX5fprs6mI",
+        "expires": [596900, 1797000, 597100, 597500]
+      },
+      "cursors": {
+        "w": 1
+      },
+      "retired": []
+    }
+  },
+  "shard/0/log/3": {
+    "epoch": 1,
+    "owner": "a",
+    "sealed": [],
+    "triggered": ["gen_vgoabajxvgbx:0:2:0"]
+  },
+  "shard/0/snap/1": {
+    "n": 1,
+    "gen": "gen_vgoabajxvgbx",
+    "epoch": 1,
+    "at": 1800000000800,
+    "cursors": {
+      "w": 1
+    },
+    "retired": [],
+    "open": [
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k1",
+        "region": "eu-central-1",
+        "items": [
+          {
+            "ref": ["w", 1, 0],
+            "item": {
+              "envId": "env",
+              "task": "t",
+              "bufferKey": "k1",
+              "data": "\"item_1\"",
+              "dataType": "application/json",
+              "at": 1800000000500,
+              "maxItems": 3,
+              "maxDelayMs": 60000,
+              "region": "eu-central-1",
+              "tags": ["vec"],
+              "rid": "req_1"
+            }
+          }
+        ],
+        "bytes": 12,
+        "firstAt": 1800000000500,
+        "deadline": 1800000060500,
+        "maxItems": 3
+      },
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k0",
+        "items": [
+          {
+            "ref": ["w", 1, 1],
+            "item": {
+              "envId": "env",
+              "task": "t",
+              "bufferKey": "k0",
+              "data": "\"item_2\"",
+              "dataType": "application/json",
+              "at": 1800000000600,
+              "maxItems": 3,
+              "maxDelayMs": 60000,
+              "idem": "idem",
+              "idemTtlMs": 1800000
+            }
+          },
+          {
+            "ref": ["w", 1, 2],
+            "item": {
+              "envId": "env",
+              "task": "t",
+              "bufferKey": "k0",
+              "data": "\"item_3\"",
+              "dataType": "application/json",
+              "at": 1800000000700,
+              "maxItems": 3,
+              "maxDelayMs": 60000,
+              "rid": "req_3"
+            }
+          }
+        ],
+        "bytes": 24,
+        "firstAt": 1800000000600,
+        "deadline": 1800000060600,
+        "maxItems": 3
+      }
+    ],
+    "pending": [],
+    "untriggered": [],
+    "handedOff": [],
+    "dedupe": {
+      "hashes": "FAjGxqe0FF4OnPEUtDjLQkxahuXx5B3JE",
+      "expires": [599700, 1799800, 599900]
+    }
+  },
+  "shard/0/snap/3": {
+    "n": 3,
+    "gen": "gen_vgoabajxvgbx",
+    "epoch": 1,
+    "at": 1800000091000,
+    "cursors": {
+      "w": 3
+    },
+    "retired": [],
+    "open": [],
+    "pending": [],
+    "untriggered": [],
+    "handedOff": [1],
+    "dedupe": {
+      "hashes": "FAjGxqe0FF4OnPEUtDjLQkxahuXx5B3JE7sX5fprs6mI",
+      "expires": [509500, 1709600, 509700, 510100]
+    }
+  },
+  "shards.json": {
+    "epochs": [
+      {
+        "count": 1,
+        "from": 0
+      },
+      {
+        "count": 2,
+        "from": 1800000001000
+      }
+    ]
+  },
+  "wal/w/1": {
+    "instance": "w",
+    "seq": 1,
+    "batch": "batch_1",
+    "items": [
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k1",
+        "data": "\"item_1\"",
+        "dataType": "application/json",
+        "at": 1800000000500,
+        "maxItems": 3,
+        "maxDelayMs": 60000,
+        "region": "eu-central-1",
+        "tags": ["vec"],
+        "rid": "req_1"
+      },
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k0",
+        "data": "\"item_2\"",
+        "dataType": "application/json",
+        "at": 1800000000600,
+        "maxItems": 3,
+        "maxDelayMs": 60000,
+        "idem": "idem",
+        "idemTtlMs": 1800000
+      },
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k0",
+        "data": "\"item_3\"",
+        "dataType": "application/json",
+        "at": 1800000000700,
+        "maxItems": 3,
+        "maxDelayMs": 60000,
+        "rid": "req_3"
+      }
+    ]
+  },
+  "wal/w/2": {
+    "instance": "w",
+    "seq": 2,
+    "batch": "batch_2",
+    "items": [
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k1",
+        "data": "\"item_4\"",
+        "dataType": "application/json",
+        "at": 1800000001100,
+        "maxItems": 3,
+        "maxDelayMs": 60000,
+        "region": "eu-central-1",
+        "rid": "req_4"
+      },
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k0",
+        "data": "\"item_5\"",
+        "dataType": "application/json",
+        "at": 1800000001100,
+        "maxItems": 3,
+        "maxDelayMs": 60000
+      },
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k0",
+        "data": "\"item_6\"",
+        "dataType": "application/json",
+        "at": 1800000001150,
+        "maxItems": 3,
+        "maxDelayMs": 60000,
+        "idem": "idem",
+        "idemTtlMs": 1800000
+      }
+    ]
+  },
+  "wal/w/3": {
+    "instance": "w",
+    "seq": 3,
+    "batch": "batch_3",
+    "items": [
+      {
+        "envId": "env",
+        "task": "t",
+        "bufferKey": "k1",
+        "data": "\"item_7\"",
+        "dataType": "application/json",
+        "at": 1800000003500,
+        "maxItems": 3,
+        "maxDelayMs": 60000,
+        "region": "eu-central-1"
+      }
+    ]
+  }
+}

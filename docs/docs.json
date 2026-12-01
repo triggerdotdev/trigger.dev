@@ -76,11 +76,20 @@
                 "pages": [
                   "ai-chat/patterns/sub-agents",
                   "ai-chat/patterns/version-upgrades",
+                  "ai-chat/patterns/mid-turn-handover",
                   "ai-chat/patterns/database-persistence",
                   "ai-chat/patterns/persistence-and-replay",
                   "ai-chat/patterns/branching-conversations",
                   "ai-chat/patterns/code-sandbox",
                   "ai-chat/patterns/human-in-the-loop",
+                  {
+                    "group": "Tool permissions",
+                    "pages": [
+                      "ai-chat/patterns/tool-permissions",
+                      "ai-chat/patterns/tool-permissions-chat",
+                      "ai-chat/patterns/tool-permissions-outside-chat"
+                    ]
+                  },
                   "ai-chat/patterns/tool-result-auditing",
                   "ai-chat/patterns/large-payloads",
                   "ai-chat/patterns/skills",
@@ -174,6 +183,7 @@
               "tags",
               "runs/metadata",
               "tasks/streams",
+              "tasks/signals",
               "run-usage",
               "context",
               "runs/priority",
@@ -298,11 +308,13 @@
             "pages": [
               "deployment/overview",
               "deploy-environment-variables",
+              "vault",
               "github-actions",
               "deployment/trusted-publishing",
               "deployment/preview-branches",
               "deployment/dev-branches",
               "deployment/atomic-deployment",
+              "deployment/skew-protection-threshold",
               {
                 "group": "Deployment integrations",
                 "pages": ["github-integration", "vercel-integration"]
@@ -376,7 +388,12 @@
           },
           {
             "group": "Observability",
-            "pages": ["observability/query", "observability/dashboards", "reports"]
+            "pages": [
+              "observability/logs",
+              "observability/query",
+              "observability/dashboards",
+              "reports"
+            ]
           },
           {
             "group": "Using the Dashboard",
@@ -562,7 +579,10 @@
               "management/deployments/list",
               "management/deployments/retrieve",
               "management/deployments/get-latest",
-              "management/deployments/promote"
+              "management/deployments/promote",
+              "management/deployments/get-skew-protection-threshold",
+              "management/deployments/set-skew-protection-threshold",
+              "management/deployments/clear-skew-protection-threshold"
             ]
           },
           {
@@ -618,6 +638,7 @@
             "pages": [
               "guides/ai-agents/overview",
               "guides/ai-agents/chat-agent",
+              "guides/ai-agents/deploy-a-breaking-change",
               "guides/ai-agents/generate-translate-copy",
               "guides/ai-agents/route-question",
               "guides/ai-agents/respond-and-check-content",
@@ -1075,7 +1096,7 @@
     },
     {
       "source": "/frontend/react-hooks/realtime",
-      "destination": "/realtime/react-hooks/realtime"
+      "destination": "/realtime/react-hooks/subscribe"
     },
     {
       "source": "/frontend/react-hooks/triggering",

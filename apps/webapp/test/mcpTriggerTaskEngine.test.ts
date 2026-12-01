@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -55,6 +58,7 @@ import {
   MockTraceEventConcern,
   MockTriggerTaskValidator,
 } from "./engine/triggerTaskTestHelpers";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 describe("trigger_task through the run engine", () => {
   // Catches: an option dropped or renamed between the tool and the trigger service, or a ttl the caller did not pass replacing the task's own.
@@ -156,7 +160,7 @@ describe("trigger_task through the run engine", () => {
           identity,
           request
         );
-        const runId = result.content[0]!.text!.match(/ID created: (run_\w+)/)![1];
+        const runId = result.content[0]!.text!.match(/run (run_\w+) created\./)![1];
         return prisma.taskRun.findFirstOrThrow({ where: { friendlyId: runId } });
       };
 

@@ -11,7 +11,7 @@ import type {
 } from "./workloadManager/types.js";
 import Docker from "dockerode";
 import { z } from "zod";
-import { type DequeuedMessage, isSandboxRun } from "@trigger.dev/core/v3";
+import { type DequeuedMessage, hasRestrictedNetwork, isSandboxRun } from "@trigger.dev/core/v3";
 import {
   DockerResourceMonitor,
   KubernetesResourceMonitor,
@@ -331,7 +331,11 @@ class ManagedSupervisor {
         });
       }
     } else if (this.isKubernetes) {
-      this.workloadManager = new KubernetesWorkloadManager(workloadManagerOptions);
+      this.workloadManager = new KubernetesWorkloadManager({
+        ...workloadManagerOptions,
+        podTokenSecretEnabled: env.KUBERNETES_POD_TOKEN_SECRET_ENABLED,
+        tokenSecretSettleMs: env.KUBERNETES_RUNNER_TOKEN_SECRET_SETTLE_MS,
+      });
       this.workloadManagerBackend = "kubernetes";
     } else {
       this.workloadManager = new DockerWorkloadManager(workloadManagerOptions);
@@ -623,7 +627,7 @@ class ManagedSupervisor {
             const { checkpoint, ...rest } = message;
 
             if (
-              message.run.annotations?.secretProxyRequired &&
+              this.workloadNetworkFor(message) === "proxy" &&
               (!this.runCrdManager ||
                 env.KUBERNETES_RUNNER_RUNTIME !== "microvm" ||
                 env.WORKLOAD_TOKEN_ENFORCEMENT !== "enforce" ||
@@ -1155,8 +1159,12 @@ class ManagedSupervisor {
     }
   }
 
+  /** Restricted networks are enforced by the secret proxy's interceptor, so they need it too. */
   private workloadNetworkFor(message: DequeuedMessage) {
-    return message.run.annotations?.secretProxyRequired ? ("proxy" as const) : undefined;
+    return message.run.annotations?.secretProxyRequired ||
+      hasRestrictedNetwork(message.run.annotations)
+      ? ("proxy" as const)
+      : undefined;
   }
 
   /** Gives back a run that needs the secret proxy, which this worker cannot provide. */
@@ -1179,7 +1187,12 @@ class ManagedSupervisor {
     dequeuedMessage: DequeuedMessage,
     traceparent: string | undefined
   ): Promise<boolean> {
-    if (!this.warmStartUrl || !mayWarmStart(dequeuedMessage.run.annotations)) {
+    // Warm runners are keyed by deployment and machine size, not image.
+    if (
+      !this.warmStartUrl ||
+      dequeuedMessage.machineName ||
+      !mayWarmStart(dequeuedMessage.run.annotations)
+    ) {
       return false;
     }
 

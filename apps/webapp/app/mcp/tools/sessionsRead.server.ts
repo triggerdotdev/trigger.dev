@@ -42,6 +42,7 @@ import {
   ReadSessionTranscriptInput,
   SessionDetailsInput,
 } from "./schemas/sessions";
+import { ENVIRONMENT_NOT_FOUND, notFound, sessionNotFound } from "./format/toolErrors";
 
 const READ_ALLOWANCE_MS = 10_000;
 const PLAYGROUND_CONVERSATIONS = 10;
@@ -152,7 +153,7 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
       auth,
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const list = await bounded("list_sessions", ctx, startDeadline(), async (checkpoint) => {
           const clickhouse = await deps.clickhouse(environment.organizationId);
@@ -192,7 +193,7 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
       auth,
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const deadline = startDeadline();
         const session = await bounded("get_session_details", ctx, deadline, (checkpoint) =>
@@ -207,7 +208,7 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
           })
         );
         if (!session.ok) return errorResult(session.error);
-        if (!session.value) return errorResult("Session not found");
+        if (!session.value) return errorResult(sessionNotFound(input.sessionId));
         const details = session.value;
 
         const channels = await bounded("get_session_details", ctx, deadline, async (checkpoint) => {
@@ -245,7 +246,7 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
       auth,
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const deadline = startDeadline();
         const found = await bounded("read_session_transcript", ctx, deadline, () =>
@@ -253,7 +254,7 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
         );
         if (!found.ok) return errorResult(found.error);
         const session = found.value;
-        if (!session) return errorResult("Session not found");
+        if (!session) return errorResult(sessionNotFound(input.sessionId));
 
         const location = {
           projectRef: environment.project.externalRef,
@@ -348,7 +349,7 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
       auth,
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Environment not found");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const deadline = startDeadline();
         const agent = await bounded("list_playground_conversations", ctx, deadline, (checkpoint) =>
@@ -360,7 +361,9 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
           })
         );
         if (!agent.ok) return errorResult(agent.error);
-        if (!agent.value) return errorResult("Agent not found");
+        if (!agent.value) {
+          return errorResult(notFound("Agent", input.agentSlug, "agent-slug", "list_agents"));
+        }
 
         const conversations = await bounded(
           "list_playground_conversations",

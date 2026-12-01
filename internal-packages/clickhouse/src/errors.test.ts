@@ -62,6 +62,8 @@ function failedRun(runId: string, createdAt: number, completedAt: number): TaskR
     "", // external_deployment_id
     "", // worker_cell
     "", // worker_lane
+    0, // buffer_item_count
+    "", // buffer_key
   ];
 }
 

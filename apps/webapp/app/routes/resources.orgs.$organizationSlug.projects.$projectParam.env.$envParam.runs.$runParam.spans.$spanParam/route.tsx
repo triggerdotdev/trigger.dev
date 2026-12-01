@@ -13,12 +13,17 @@ import {
 } from "@heroicons/react/20/solid";
 import { useParams } from "@remix-run/react";
 import { type LoaderFunctionArgs } from "@remix-run/server-runtime";
-import { formatDurationMilliseconds, type RunExecutionPolicy } from "@trigger.dev/core/v3";
+import {
+  formatDurationMilliseconds,
+  restrictedNetwork,
+  type RunExecutionPolicy,
+} from "@trigger.dev/core/v3";
 import { assertNever } from "assert-never";
 import { useEffect } from "react";
 import { typedjson, useTypedFetcher } from "remix-typedjson";
 import { toast } from "sonner";
 import { ExitIcon } from "~/assets/icons/ExitIcon";
+import { useDocsLink } from "~/components/DocsPanel";
 import { AdminDebugRun } from "~/components/admin/debugRun";
 import { CodeBlock } from "~/components/code/CodeBlock";
 import { RunError } from "~/components/runs/v3/RunError";
@@ -62,6 +67,7 @@ import { ToastUI } from "~/components/primitives/Toast";
 import { InfoIconTooltip, SimpleTooltip } from "~/components/primitives/Tooltip";
 import { TruncatedCopyableValue } from "~/components/primitives/TruncatedCopyableValue";
 import { RunTimeline, RunTimelineEvent, SpanTimeline } from "~/components/run/RunTimeline";
+import { RunContinuationProperties } from "~/components/sessions/v1/SessionHandover";
 import { AIEmbedSpanDetails, AISpanDetails, AIToolCallSpanDetails } from "~/components/runs/v3/ai";
 import { PacketDisplay } from "~/components/runs/v3/PacketDisplay";
 import { PromptSpanDetails } from "~/components/runs/v3/PromptSpanDetails";
@@ -118,6 +124,7 @@ import {
   v3RunRedirectPath,
   v3RunSpanPath,
   v3RunsPath,
+  v3TaskPagePath,
   v3ScheduledTaskSchedulePath,
   v3WebhookDeliveryPath,
   v3WebhookEndpointPath,
@@ -289,7 +296,7 @@ export function SpanView({
   refreshKey,
   tabParam = "tab",
   hideFocusOnRun = false,
-  headerAccessory,
+  statusAccessory,
 }: {
   runParam: string;
   spanId: string | undefined;
@@ -301,8 +308,11 @@ export function SpanView({
   /** The search param that holds the panel's tab, so a page can keep `tab` for its own tabs. */
   tabParam?: string;
   hideFocusOnRun?: boolean;
-  /** Shown in the panel header, before the close button. */
-  headerAccessory?: React.ReactNode;
+  /**
+   * Shown at the end of the status line, e.g. a link to the run page. A panel without a status
+   * line (a log, a not-started run) shows it in the header instead.
+   */
+  statusAccessory?: React.ReactNode;
 }) {
   const organization = useOrganization();
   const project = useProject();
@@ -367,7 +377,7 @@ export function SpanView({
           closePanel={closePanel}
           tabParam={tabParam}
           hideFocusOnRun={hideFocusOnRun}
-          headerAccessory={headerAccessory}
+          statusAccessory={statusAccessory}
         />
       );
     }
@@ -379,7 +389,7 @@ export function SpanView({
           runParam={runParam}
           closePanel={closePanel}
           tabParam={tabParam}
-          headerAccessory={headerAccessory}
+          statusAccessory={statusAccessory}
         />
       );
     }
@@ -392,14 +402,14 @@ function SpanBody({
   runParam,
   closePanel,
   tabParam,
-  headerAccessory,
+  statusAccessory,
 }: {
   span: Span;
   spanOverrides?: SpanOverride;
   runParam?: string;
   closePanel?: () => void;
   tabParam: string;
-  headerAccessory?: React.ReactNode;
+  statusAccessory?: React.ReactNode;
 }) {
   const _organization = useOrganization();
   const _project = useProject();
@@ -440,7 +450,7 @@ function SpanBody({
             </Header2>
           </div>
           {panelHeaderActions(
-            headerAccessory,
+            spanHasStatusLine(span) ? undefined : statusAccessory,
             runParam && closePanel && (
               <Button
                 onClick={closePanel}
@@ -455,15 +465,20 @@ function SpanBody({
         </div>
       </div>
       {isAiInspector ? (
-        <SpanEntity span={span} />
+        <SpanEntity span={span} statusAccessory={statusAccessory} />
       ) : (
         <div className="scrollbar-gutter-stable overflow-y-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
-          <SpanEntity span={span} />
+          <SpanEntity span={span} statusAccessory={statusAccessory} />
         </div>
       )}
     </div>
   );
 }
+/** A normal traced span shows its status first; logs and entity spans don't. */
+function spanHasStatusLine(span: Span) {
+  return !span.entity && span.level === "TRACE";
+}
+
 /** The header's right side: an optional accessory, then the close button. */
 function panelHeaderActions(accessory: React.ReactNode, closeButton: React.ReactNode) {
   if (!accessory) return closeButton;
@@ -520,7 +535,7 @@ function RunBody({
   closePanel,
   tabParam,
   hideFocusOnRun,
-  headerAccessory,
+  statusAccessory,
 }: {
   run: SpanRun;
   queueMetrics: RunQueueMetrics | null;
@@ -533,7 +548,7 @@ function RunBody({
   closePanel?: () => void;
   tabParam: string;
   hideFocusOnRun: boolean;
-  headerAccessory?: React.ReactNode;
+  statusAccessory?: React.ReactNode;
 }) {
   const organization = useOrganization();
   const project = useProject();
@@ -542,6 +557,8 @@ function RunBody({
   const { value, replace } = useSearchParams();
   const tab = value(tabParam);
   const resetFetcher = useTypedFetcher<typeof resetIdempotencyKeyAction>();
+  const handedOverTo = run.session?.handedOverTo;
+  const continuedFrom = run.session?.continuedFrom;
 
   const queuePath = queueMetrics?.queueFriendlyId
     ? concurrencyQueuePath(organization, project, environment, {
@@ -561,9 +578,11 @@ function RunBody({
                   ? "scheduled"
                   : run.isWebhook
                     ? "webhook"
-                    : run.isCached
-                      ? "task-cached"
-                      : "task"
+                    : run.isBufferedTask
+                      ? "buffered"
+                      : run.isCached
+                        ? "task-cached"
+                        : "task"
             }
             spanName={run.taskIdentifier}
             className="size-5 min-h-5 min-w-5"
@@ -592,7 +611,8 @@ function RunBody({
           {run.executionPolicy && <Badge variant="extra-small">Sandbox</Badge>}
         </div>
         {panelHeaderActions(
-          headerAccessory,
+          // The status line is on Overview only; elsewhere (and for a not-started run) it's here.
+          waitingView || (tab && tab !== "overview") ? statusAccessory : undefined,
           runParam && closePanel && (
             <Button
               onClick={closePanel}
@@ -675,8 +695,19 @@ function RunBody({
                     <SimpleTooltip
                       button={
                         <TextLink
-                          to={v3RunsPath(organization, project, environment, {
-                            tasks: [run.taskIdentifier],
+                          to={v3TaskPagePath(organization, project, environment, {
+                            slug: run.taskIdentifier,
+                            // A wrong guess (an old run with no task kind) redirects to the
+                            // task's own page.
+                            triggerSource: run.isAgentRun
+                              ? "AGENT"
+                              : run.isScheduled
+                                ? "SCHEDULED"
+                                : run.isWebhook
+                                  ? "WEBHOOK"
+                                  : run.isBufferedTask
+                                    ? "BUFFERED"
+                                    : "STANDARD",
                           })}
                         >
                           <CopyableText
@@ -686,7 +717,7 @@ function RunBody({
                           />
                         </TextLink>
                       }
-                      content={`View runs filtered by ${run.taskIdentifier}`}
+                      content={`Open the ${run.taskIdentifier} task`}
                       disableHoverableContent
                     />
                   </Property.Value>
@@ -814,6 +845,10 @@ function RunBody({
                     </>
                   )
                 ) : null}
+                <RunContinuationProperties
+                  handedOverTo={handedOverTo}
+                  continuedFrom={continuedFrom}
+                />
                 {run.batch && (
                   <Property.Item>
                     <Property.Label>Batch</Property.Label>
@@ -1126,6 +1161,22 @@ function RunBody({
                     </Property.Value>
                   </Property.Item>
                 )}
+                {run.buffer && (
+                  <Property.Item>
+                    <Property.Label>Buffered</Property.Label>
+                    <Property.Value>
+                      <BufferedWindowSummary buffer={run.buffer} />
+                    </Property.Value>
+                  </Property.Item>
+                )}
+                {run.buffer?.bufferKey && (
+                  <Property.Item>
+                    <Property.Label>Buffer key</Property.Label>
+                    <Property.Value>
+                      <CopyableText value={run.buffer.bufferKey} className="font-mono" />
+                    </Property.Value>
+                  </Property.Item>
+                )}
                 <Property.Item>
                   <Property.Label>Queue</Property.Label>
                   <Property.Value>
@@ -1256,7 +1307,7 @@ function RunBody({
                       Admin only
                     </Paragraph>
                     <Property.Item>
-                      <Property.Label>Buffered</Property.Label>
+                      <Property.Label>Held by mollifier</Property.Label>
                       <Property.Value>{run.isBuffered ? "Yes" : "No"}</Property.Value>
                     </Property.Item>
                     <Property.Item>
@@ -1307,11 +1358,17 @@ function RunBody({
               {waitingView ? (
                 <NotStartedCard initial={waitingView} runFriendlyId={run.friendlyId} />
               ) : (
-                <div className="border-b border-grid-bright pb-3">
+                <div
+                  className={cn(
+                    "border-b border-grid-bright pb-3",
+                    statusAccessory && "flex items-center justify-between gap-2"
+                  )}
+                >
                   <SimpleTooltip
                     button={<TaskRunStatusCombo status={run.status} className="text-sm" />}
                     content={descriptionForTaskRunStatus(run.status)}
                   />
+                  {statusAccessory}
                 </div>
               )}
               <RunTimeline run={run} />
@@ -1328,7 +1385,7 @@ function RunBody({
 
               {run.error && (
                 <div className="flex flex-col gap-2">
-                  <RunError error={run.error} />
+                  <RunError error={run.error} status={run.status} />
                   {isFailedRunStatus(run.status) ? (
                     <InvestigateButton
                       prompt={failedRunPrompt(run.friendlyId)}
@@ -1426,8 +1483,19 @@ function ExecutionPolicyProperties({
               : policy.envVars.join(", ")}
         </Property.Value>
       </Property.Item>
+      <Property.Item>
+        <Property.Label>Network</Property.Label>
+        <Property.Value>{networkDescription(policy)}</Property.Value>
+      </Property.Item>
     </>
   );
+}
+
+function networkDescription(policy: RunExecutionPolicy): string {
+  const network = restrictedNetwork(policy);
+  if (!network) return "Unrestricted";
+  const allowed = network.allow.length ? `, plus HTTPS to ${network.allow.join(", ")}` : "";
+  return `Restricted: Trigger.dev and Vault variable domains only${allowed}`;
 }
 
 function ExternalDeploymentIdValue({
@@ -1603,7 +1671,8 @@ function StartedSessionProperty({ session }: { session: StartedSession }) {
   );
 }
 
-function SpanEntity({ span }: { span: Span }) {
+function SpanEntity({ span, statusAccessory }: { span: Span; statusAccessory?: React.ReactNode }) {
+  const docsLink = useDocsLink();
   const isAdmin = useHasAdminAccess();
 
   const organization = useOrganization();
@@ -1616,7 +1685,12 @@ function SpanEntity({ span }: { span: Span }) {
       <div className="flex flex-col gap-4 p-3">
         {span.level === "TRACE" ? (
           <>
-            <div className="border-b border-grid-bright pb-3">
+            <div
+              className={cn(
+                "border-b border-grid-bright pb-3",
+                statusAccessory && "flex items-center justify-between gap-2"
+              )}
+            >
               <TaskRunAttemptStatusCombo
                 status={
                   span.isCancelled
@@ -1629,6 +1703,7 @@ function SpanEntity({ span }: { span: Span }) {
                 }
                 className="text-sm"
               />
+              {statusAccessory}
             </div>
             <SpanTimeline
               startTime={new Date(span.startTime)}
@@ -1783,7 +1858,7 @@ function SpanEntity({ span }: { span: Span }) {
               <Header2>Waitpoint</Header2>
               <Paragraph variant="small">
                 A waitpoint pauses your code from continuing until the conditions are met.{" "}
-                <TextLink to={docsPath("wait")}>View docs</TextLink>.
+                <TextLink {...docsLink("wait")}>View docs</TextLink>.
               </Paragraph>
             </div>
             <WaitpointDetailTable waitpoint={span.entity.object} linkToList />
@@ -1872,4 +1947,92 @@ function SpanEntity({ span }: { span: Span }) {
       assertNever(span.entity);
     }
   }
+}
+
+const BUFFER_CLOSE_REASON: Record<string, string> = {
+  count: "closed by count",
+  time: "closed by time",
+  size: "closed by size",
+};
+
+type BufferedWindow = {
+  itemCount: number;
+  closeReason: string;
+  firstItemAt: Date | string;
+  closedAt: Date | string;
+  maxItems?: number;
+  maxDelayMs?: number;
+};
+
+/** "100 items, closed by count 1.2s after the first", with how full each limit got. */
+function BufferedWindowSummary({ buffer }: { buffer: BufferedWindow }) {
+  const openMs = Math.max(
+    0,
+    new Date(buffer.closedAt).getTime() - new Date(buffer.firstItemAt).getTime()
+  );
+  const items = `${buffer.itemCount.toLocaleString()} ${buffer.itemCount === 1 ? "item" : "items"}`;
+  // "direct": a replay of a window that failed before its run existed, so it has no window details.
+  if (buffer.closeReason === "direct") {
+    return <span>{items}, replayed from a window with no details</span>;
+  }
+  const reason = BUFFER_CLOSE_REASON[buffer.closeReason] ?? `closed (${buffer.closeReason})`;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <span>
+        {items}, {reason} {formatDurationMilliseconds(openMs, { style: "short" })} after the first
+      </span>
+      {buffer.maxItems !== undefined && buffer.maxDelayMs !== undefined ? (
+        <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 text-xs">
+          <BufferLimitMeter
+            label="Items"
+            value={buffer.itemCount}
+            limit={buffer.maxItems}
+            reached={buffer.closeReason === "count"}
+            format={(n) => n.toLocaleString()}
+          />
+          <BufferLimitMeter
+            label="Time"
+            value={openMs}
+            limit={buffer.maxDelayMs}
+            reached={buffer.closeReason === "time"}
+            format={(ms) => formatDurationMilliseconds(ms, { style: "short" })}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function BufferLimitMeter({
+  label,
+  value,
+  limit,
+  reached,
+  format,
+}: {
+  label: string;
+  value: number;
+  limit: number;
+  reached: boolean;
+  format: (n: number) => string;
+}) {
+  const fraction = limit > 0 ? Math.min(1, value / limit) : 0;
+  return (
+    <>
+      <span className="text-text-dimmed">{label}</span>
+      <div className="relative h-1 w-full min-w-16 rounded-full bg-background-dimmed">
+        <div
+          className={cn(
+            "absolute left-0 top-0 h-full rounded-full",
+            reached ? "bg-tasks" : "bg-charcoal-500"
+          )}
+          style={{ width: `${Math.max(fraction * 100, 2)}%` }}
+        />
+      </div>
+      <span className={cn("tabular-nums", reached ? "text-text-bright" : "text-text-dimmed")}>
+        {format(value)} of {format(limit)}
+      </span>
+    </>
+  );
 }

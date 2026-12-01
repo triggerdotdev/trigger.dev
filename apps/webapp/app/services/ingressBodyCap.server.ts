@@ -144,6 +144,10 @@ export type RouteBodyLimits = {
 
 export const RUN_METADATA_MAX_BODY_BYTES = 2 * 1024 * 1024;
 
+/** A buffered trigger request, and an API server's forward of buffered items to ingest. */
+const BUFFER_REQUEST_MAX_BODY_BYTES = 10 * 1024 * 1024;
+const BUFFER_FORWARD_MAX_BODY_BYTES = 6 * BUFFER_REQUEST_MAX_BODY_BYTES + 4 * 1024 * 1024;
+
 /** Largest event batch the analytics proxy forwards upstream. */
 const ANALYTICS_PROXY_MAX_BODY_BYTES = 20 * 1024 * 1024;
 
@@ -235,6 +239,11 @@ export function routeIngressCaps(limits: RouteBodyLimits): IngressBodyCap[] {
       ),
       payloadFormBytes
     ),
+    // Up to 1,000 items of up to 128 KiB each; the route refuses over 10 MiB itself.
+    cap("buffer-items", /^\/api\/v1\/tasks\/[^/]+\/buffer$/, BUFFER_REQUEST_MAX_BODY_BYTES),
+    // API servers forwarding buffered items behind a shared secret: each item's data, already JSON,
+    // is escaped again as a string (a character can become six bytes).
+    cap("buffer-forward", /^\/internal\/buffer\/items$/, BUFFER_FORWARD_MAX_BODY_BYTES),
     cap("analytics-proxy", /^\/ph(\/|$)/, ANALYTICS_PROXY_MAX_BODY_BYTES),
     // Streamed to the stream store as it arrives, for as long as the run writes to it.
     cap(

@@ -35,6 +35,7 @@ import { normalizeObjectStoreLogicalKeyPathname } from "~/v3/objectStoreClient.s
 import {
   assertPacketObjectStoreKeyUnderPrefix,
   assertSafePacketRelativePath,
+  copyPacketToEnvironment,
   downloadPacketFromObjectStore,
   formatStorageUri,
   generatePresignedRequest,
@@ -364,6 +365,66 @@ describe("Object Storage", () => {
       );
     });
   });
+
+  // Catches: a run replayed into another environment kept its source environment's relative
+  // store path, so its payload was read from the wrong prefix and was missing.
+  postgresAndMinioTest(
+    "copies a stored packet into another environment of the project",
+    async ({ minioConfig, prisma }) => {
+      env.OBJECT_STORE_BASE_URL = minioConfig.baseUrl;
+      env.OBJECT_STORE_ACCESS_KEY_ID = minioConfig.accessKeyId;
+      env.OBJECT_STORE_SECRET_ACCESS_KEY = minioConfig.secretAccessKey;
+      env.OBJECT_STORE_REGION = minioConfig.region;
+      env.OBJECT_STORE_DEFAULT_PROTOCOL = undefined;
+
+      const source = await createTestEnvironment(prisma);
+      const destination = await prisma.runtimeEnvironment.create({
+        data: {
+          slug: "staging",
+          type: "STAGING",
+          organizationId: source.organizationId,
+          projectId: source.projectId,
+          apiKey: `${source.apiKey}_stg`,
+          pkApiKey: `${source.pkApiKey}_stg`,
+          shortcode: `${source.shortcode}s`,
+        },
+        include: { project: true, organization: true },
+      });
+
+      const data = JSON.stringify({ json: { big: "payload" } });
+      const path = await uploadPacketToObjectStore(
+        "run_copy/payload.json",
+        data,
+        "application/super+json",
+        source as any
+      );
+      const packet: IOPacket = { data: path, dataType: "application/store" };
+      const from = { projectRef: source.project.externalRef, envSlug: source.slug };
+      const to = { projectRef: destination.project.externalRef, envSlug: destination.slug };
+
+      await expect(downloadPacketFromObjectStore(packet, destination as any)).rejects.toThrow();
+      // An object the destination already holds at the same path must survive the copy.
+      const existing = JSON.stringify({ json: { other: "run" } });
+      await uploadPacketToObjectStore(path, existing, "application/json", destination as any);
+
+      const copied = await copyPacketToEnvironment(packet, from, to);
+
+      expect(copied.dataType).toBe("application/store");
+      expect(copied.data).not.toBe(path);
+      expect((await downloadPacketFromObjectStore(copied, destination as any)).data).toBe(data);
+      expect((await downloadPacketFromObjectStore(packet, destination as any)).data).toBe(existing);
+      const keyed = await generatePresignedUrl(to.projectRef, to.envSlug, copied.data!, "GET");
+      expect(keyed.success).toBe(true);
+      if (keyed.success) {
+        expect((await fetch(keyed.url)).headers.get("content-type")).toBe("application/super+json");
+      }
+
+      // Inline packets and packets in the same environment come back unchanged.
+      const inline: IOPacket = { data: "{}", dataType: "application/json" };
+      expect(await copyPacketToEnvironment(inline, from, to)).toBe(inline);
+      expect(await copyPacketToEnvironment(packet, from, from)).toBe(packet);
+    }
+  );
 
   postgresAndMinioTest(
     "should upload and download data without protocol (legacy)",

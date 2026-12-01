@@ -1,5 +1,12 @@
 import { UrlElicitationRequiredError } from "@modelcontextprotocol/server";
-import { buildJwtAbility, CAPLESS_USER_ACTOR_SCOPES, type RbacAbility } from "@trigger.dev/rbac";
+import { RuntimeEnvironmentType } from "@trigger.dev/database";
+import type { RbacResource } from "@trigger.dev/plugins";
+import {
+  buildJwtAbility,
+  CAPLESS_USER_ACTOR_SCOPES,
+  type RbacAbility,
+  withActionAliases,
+} from "@trigger.dev/rbac";
 import { logger } from "~/services/logger.server";
 import { resolveAndRecheckUserActorClaims } from "~/services/personalAccessToken.server";
 import { MCP_SCOPES, mcpResource } from "~/services/oauth/metadata.server";
@@ -13,7 +20,16 @@ import {
   describeMcpSubject,
 } from "../confirm/confirmation.server";
 import type { McpConfirmationStore } from "../confirm/store.server";
-import { requiresApproval } from "./approval.server";
+import {
+  MCP_SESSION_HEADER,
+  sanitizeMcpSessionId,
+  sessionHandling,
+  toolCalledProperties,
+  userAgentOf,
+} from "../sessionTelemetry";
+import { mcpAccessRefusal, type McpAccessDecision } from "./accessRefusal.server";
+import { orgCanSkipConfirmation, requiresApproval } from "./approval.server";
+import { reportToolCall, type ReportToolCall } from "./reportToolCall.server";
 import { fenceUntrusted } from "./fence.server";
 import { resolveMcpSubject } from "./resolveSubject.server";
 import type {
@@ -35,17 +51,41 @@ export type McpToolResult = {
 export type McpGateOptions = {
   confirmations?: () => McpConfirmationStore;
   confirmationErrorMode?: "rpc-error" | "tool-error";
+  confirmationMode?: McpConfirmationModeReader;
+  accessDecision?: McpAccessDecider;
+  report?: ReportToolCall;
 };
+
+export type McpAccessDecider = (
+  organizationId: string,
+  identity: McpIdentity
+) => Promise<McpAccessDecision>;
+
+async function accessDecider(options: McpGateOptions): Promise<McpAccessDecider> {
+  return (
+    options.accessDecision ?? (await import("../confirm/storeInstance.server")).mcpAccessDecision
+  );
+}
+
+export type McpConfirmationModeReader = (
+  organizationId: string,
+  tool: string
+) => Promise<"ask" | "skip">;
 
 // Loaded on first confirm so importing the gate doesn't parse env.
 async function confirmationDefaults(options: McpGateOptions) {
   if (options.confirmations && options.confirmationErrorMode) {
-    return { store: options.confirmations(), mode: options.confirmationErrorMode };
+    return {
+      store: options.confirmations(),
+      mode: options.confirmationErrorMode,
+      readMode: options.confirmationMode,
+    };
   }
   const instance = await import("../confirm/storeInstance.server");
   return {
     store: (options.confirmations ?? instance.getMcpConfirmationStore)(),
     mode: options.confirmationErrorMode ?? instance.mcpConfirmationErrorMode,
+    readMode: options.confirmationMode ?? instance.mcpConfirmationMode,
   };
 }
 
@@ -59,7 +99,9 @@ type Outcome =
   | "stale"
   | "error"
   | "pending"
-  | "confirmed";
+  | "confirmed"
+  | "skipped"
+  | "blocked";
 
 type Denial = "denied" | "insufficient_scope" | "forbidden";
 
@@ -79,21 +121,22 @@ const errorText = (text: string): McpToolResult => ({
   isError: true,
 });
 
-const requiredScopes = (auth: { action: string; subject: string }) => [
-  `${auth.action}:${auth.subject}`,
+const requiredScopes = (auth: { action: string; subject: string; scope?: string }) => [
+  auth.scope ?? `${auth.action}:${auth.subject}`,
 ];
 
 export function missingScopes(
   auth: McpToolAuth,
   identity: McpIdentity,
-  resource?: { type: string; id?: string }
+  resource?: RbacResource | RbacResource[]
 ): string[] {
   if ("public" in auth || identity.kind !== "uat") return [];
   const cap = identity.cap ?? CAPLESS_USER_ACTOR_SCOPES;
   const scope = requiredScopes(auth)[0];
+  const ability = withActionAliases(buildJwtAbility(cap));
   const allowed = resource
-    ? buildJwtAbility(cap).can(auth.action, resource)
-    : buildJwtAbility(cap).can(auth.action, { type: auth.subject }) ||
+    ? ability.can(auth.action, resource)
+    : ability.can(auth.action, { type: auth.subject }) ||
       cap.some((s) => s.startsWith(`${scope}:`));
   return allowed ? [] : [scope];
 }
@@ -201,16 +244,33 @@ async function authorize(
   if (!ability) return { denial: "denied", subject };
 
   const id = auth.resourceId?.(args);
-  const resource = {
-    type: auth.subject,
-    ...(id ? { id } : {}),
-    ...(subject.environmentType ? { envType: subject.environmentType } : {}),
-  };
+  const base = { type: auth.subject, ...(id ? { id } : {}) };
+  const resource =
+    auth.anyEnvType && !subject.environmentType
+      ? Object.values(RuntimeEnvironmentType).map((envType) => ({ ...base, envType }))
+      : { ...base, ...(subject.environmentType ? { envType: subject.environmentType } : {}) };
   if (ability.can(auth.action, resource)) return { denial: null, subject, ability };
   const denial = missingScopes(auth, identity, resource).length
     ? "insufficient_scope"
     : "forbidden";
   return { denial, subject, ability };
+}
+
+async function skipsConfirmation(
+  readMode: McpConfirmationModeReader | undefined,
+  auth: McpToolAuth,
+  identity: McpIdentity,
+  subject: McpSubject | null,
+  tool: string
+): Promise<boolean> {
+  if (!orgCanSkipConfirmation(auth) || identity.kind !== "uat") return false;
+  if (!subject?.organizationId || !readMode) return false;
+  try {
+    return (await readMode(subject.organizationId, tool)) === "skip";
+  } catch (error) {
+    logger.error("mcp.tool confirmation mode read failed", { tool, error });
+    return false;
+  }
 }
 
 async function confirm(
@@ -219,9 +279,12 @@ async function confirm(
   spec: true | McpConfirmSpec,
   args: unknown,
   identity: McpIdentity,
-  subject: McpSubject | null
+  subject: McpSubject | null,
+  ability: RbacAbility | undefined,
+  skip: boolean
 ): Promise<
   | { approved: true; id: string; preview: string }
+  | { approved: true; skipped: true }
   | { approved: false; id: string; url: string; message: string }
   | { approved: false; denied: true; id: string }
   | { approved: false; refused: string }
@@ -236,8 +299,22 @@ async function confirm(
   const consumed = await store.consumeApproved(lookup);
   if (consumed) return { approved: true, id: consumed.id, preview: consumed.preview };
 
-  const preview = await confirmationPreview(tool, spec, args, subject);
+  const preview = await confirmationPreview(
+    tool,
+    spec,
+    args,
+    subject,
+    undefined,
+    ability,
+    identity
+  );
   if ("refuse" in preview) return { approved: false, refused: preview.refuse };
+  if (skip && !preview.truncated) {
+    const closed = await store.closeForSkip(lookup);
+    if (closed && "denied" in closed) return { approved: false, denied: true, id: closed.denied };
+    if (closed && "approved" in closed) return { approved: true, ...closed.approved };
+    if (!closed) return { approved: true, skipped: true };
+  }
 
   const created = await store.createPending({
     ...lookup,
@@ -272,6 +349,9 @@ export function withMcpToolAuth<TArgs>(
     let outcome: Outcome = "error";
     let subject: McpSubject | null = null;
     let confirmationId: string | undefined;
+    let approvalDecision: "org_policy" | undefined;
+    // Set by the organization access check: the refusal reason, or access_check_failed.
+    let blockedReason: string | undefined;
 
     try {
       const authorization = await authorize(auth, args, identity, request);
@@ -281,6 +361,34 @@ export function withMcpToolAuth<TArgs>(
         return denialResult(authorization.denial, auth);
       }
 
+      const organizationOf = "user" in auth ? auth.organizationOf : undefined;
+      if (subject?.organizationId || organizationOf) {
+        let decision: McpAccessDecision | undefined;
+        try {
+          // A non-member's target resolves to null and keeps the tool's own answer.
+          const organizationId =
+            subject?.organizationId ?? (await organizationOf?.(args, identity));
+          decision = organizationId
+            ? await (
+                await accessDecider(options)
+              )(organizationId, identity)
+            : { allowed: true };
+        } catch (error) {
+          logger.error("mcp.tool access check failed", { tool, error });
+        }
+        if (!decision) {
+          blockedReason = "access_check_failed";
+          return errorText(
+            "Couldn't check this organization's MCP access settings. Nothing changed."
+          );
+        }
+        if (!decision.allowed) {
+          outcome = "blocked";
+          blockedReason = decision.reason;
+          return errorText(mcpAccessRefusal(decision));
+        }
+      }
+
       let confirmation: { id: string; preview: string } | undefined;
       const approval = requiresApproval(auth);
       if (approval) {
@@ -288,6 +396,10 @@ export function withMcpToolAuth<TArgs>(
           typeof approval === "object"
             ? await approval.precheck?.(args, authorization.ability, subject)
             : undefined;
+        if (precheck && typeof precheck === "object" && "refuse" in precheck) {
+          outcome = "forbidden";
+          return errorText(precheck.refuse);
+        }
         if (precheck !== undefined) {
           const named = precheck === "forbidden" ? null : namedPermission(precheck);
           if (!named && precheck !== "forbidden") {
@@ -307,13 +419,27 @@ export function withMcpToolAuth<TArgs>(
               : "forbidden";
           return denialResult(outcome, named ?? auth);
         }
-        const { store, mode } = await confirmationDefaults(options);
-        const check = await confirm(store, tool, approval, args, identity, subject);
+        const { store, mode, readMode } = await confirmationDefaults(options);
+        const skip = await skipsConfirmation(readMode, auth, identity, subject, tool);
+        const check = await confirm(
+          store,
+          tool,
+          approval,
+          args,
+          identity,
+          subject,
+          authorization.ability,
+          skip
+        );
         if ("refused" in check) {
           outcome = "refused";
           return errorText(check.refused);
         }
-        confirmationId = check.id;
+        if ("skipped" in check) {
+          approvalDecision = "org_policy";
+        } else {
+          confirmationId = check.id;
+        }
         if ("denied" in check) {
           outcome = "user_denied";
           return {
@@ -336,7 +462,7 @@ export function withMcpToolAuth<TArgs>(
             check.message
           );
         }
-        confirmation = { id: check.id, preview: check.preview };
+        if (!("skipped" in check)) confirmation = { id: check.id, preview: check.preview };
       }
 
       const result = await handler(args, {
@@ -354,14 +480,43 @@ export function withMcpToolAuth<TArgs>(
           ? "error"
           : confirmation
             ? "confirmed"
-            : "ok";
+            : approvalDecision
+              ? "skipped"
+              : "ok";
       return result;
     } catch (error) {
       if (error instanceof UrlElicitationRequiredError) throw error;
       logger.error("mcp.tool failed", { tool, error });
       return failed();
     } finally {
+      const handling = sessionHandling(extra.era, request.headers);
+      const denyReason =
+        blockedReason ?? (outcome in DENY_REASONS ? DENY_REASONS[outcome as Denial] : undefined);
+      const durationMs = Math.round(performance.now() - startedAt);
+      (options.report ?? reportToolCall)({
+        userId: identity.userId,
+        organizationId: subject?.organizationId,
+        projectId: subject?.projectId,
+        properties: toolCalledProperties({
+          mcpSessionId: handling.mcpSessionId,
+          tool,
+          outcome,
+          durationMs,
+          args,
+          environmentType: subject?.environmentType,
+          denyReason,
+          approvalDecision,
+          tokenKind: identity.kind,
+          clientId: identity.kind === "uat" ? identity.clientId : undefined,
+          userAgent: userAgentOf(request.headers),
+          client: extra.client,
+        }),
+        stitch: handling.stitch
+          ? { client: extra.client, userAgent: userAgentOf(request.headers) }
+          : undefined,
+      });
       logger.info("mcp.tool", {
+        mcpSessionId: sanitizeMcpSessionId(request.headers.get(MCP_SESSION_HEADER)),
         userId: identity.userId,
         tokenKind: identity.kind,
         tokenId: identity.kind === "pat" ? identity.tokenId : identity.sourceTokenId,
@@ -371,10 +526,11 @@ export function withMcpToolAuth<TArgs>(
         projectId: subject?.projectId,
         environmentId: subject?.environmentId,
         environmentType: subject?.environmentType,
-        denyReason: outcome in DENY_REASONS ? DENY_REASONS[outcome as Denial] : undefined,
+        denyReason,
         confirmationId,
+        approvalDecision,
         outcome,
-        durationMs: Math.round(performance.now() - startedAt),
+        durationMs,
       });
     }
   };

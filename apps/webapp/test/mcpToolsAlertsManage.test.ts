@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: mocks.dbProxy(),
   prisma: mocks.dbProxy(),
   boundedIn: <T>(values: T[]) => values,
@@ -76,6 +79,7 @@ import {
 } from "~/v3/services/alerts/storage/alertStore.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
 import { approveAll, expectPending, pending, resetConfirmations } from "./helpers/mcpConfirm";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const LS = String.fromCharCode(0x2028);
 const FUTURE = "2099-01-01T00:00:00.000Z";
@@ -434,10 +438,8 @@ const CASES: Case[] = [
   },
 ];
 
-const STALE = JSON.stringify({
-  error:
-    "What this change would do has changed since it was approved. Call the tool again to get a new confirmation.",
-});
+const STALE =
+  "What this change would do has changed since it was approved. Call the tool again to get a new confirmation.";
 
 const alertRows = (prisma: PrismaClient, projectId: string) => () =>
   prisma.alert.findMany({
@@ -1611,7 +1613,7 @@ describe("remote alert management tools", () => {
     });
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/^\{"error":"Invalid arguments: /);
+    expect(textOf(result)).toMatch(/^Invalid arguments/);
     expect(pending()).toEqual([]);
   });
 });

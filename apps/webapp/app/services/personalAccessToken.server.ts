@@ -12,6 +12,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
+import { mcpClientName } from "~/utils/mcpClient";
 import { noteAdminRequest, recordAdminPatCreated } from "./adminAudit/adminAuditContext.server";
 import {
   type CredentialRevocation,
@@ -173,6 +174,7 @@ export async function getValidPersonalAccessTokens(userId: string) {
       lastAccessedAt: true,
       expiresAt: true,
       idleTimeoutSeconds: true,
+      oauthClient: { select: { id: true, displayName: true, selfReportedName: true, kind: true } },
     },
     where: {
       userId,
@@ -191,6 +193,7 @@ export async function getValidPersonalAccessTokens(userId: string) {
       pat.idleTimeoutSeconds === null
         ? null
         : expiryLabel(Math.round(pat.idleTimeoutSeconds / SECONDS_PER_DAY)),
+    mcpClient: pat.oauthClient ? { ...pat.oauthClient, ...mcpClientName(pat.oauthClient) } : null,
     isExpired: personalAccessTokenExpiry(pat) !== undefined,
     isExpiringSoon:
       pat.expiresAt !== null &&

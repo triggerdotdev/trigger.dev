@@ -15,6 +15,7 @@ import { DequeuedMessage, MachineResources } from "./runEngine.js";
 import { QueueTypeName } from "./queues.js";
 import { ScheduleWindow } from "./schemas.js";
 import { BuildRuntime } from "./build.js";
+import { MachineImageDigests, NamedMachines } from "./machines.js";
 
 export const RunEngineVersion = z.union([z.literal("V1"), z.literal("V2")]);
 
@@ -492,6 +493,41 @@ export const TriggerTaskRequestBody = z
 
 export type TriggerTaskRequestBody = z.infer<typeof TriggerTaskRequestBody>;
 
+/**
+ * Items for one buffered task: each joins the open window for its `(bufferKey, region)`. The
+ * server answers 202 with no body once every item is stored. Options are passthrough so the
+ * server can name an option buffered items don't support instead of dropping it.
+ */
+export const BufferRequestBody = z.object({
+  items: z
+    .array(
+      z.object({
+        payload: z.any(),
+        options: z
+          .object({
+            /** A media type: stored with every item, outside the byte caps. */
+            payloadType: z.string().max(128).optional(),
+            /** Items with different keys never share a window. */
+            bufferKey: z.string().min(1).max(128).optional(),
+            /** The SDK's id for this item, the same on every retry of one call. */
+            requestId: z.string().max(128).optional(),
+            idempotencyKey: z.string().max(2048).optional(),
+            idempotencyKeyTTL: z.string().optional(),
+            tags: RunTags.optional(),
+            /** Items for different regions never share a window. Empty means the project default. */
+            region: z.string().max(64).optional(),
+          })
+          .passthrough()
+          .optional(),
+      })
+    )
+    .min(1)
+    // The route answers with this message, so it says what to do; the SDK splits for you.
+    .max(1000, "A buffer request takes up to 1000 items. Split the items over several requests."),
+});
+
+export type BufferRequestBody = z.infer<typeof BufferRequestBody>;
+
 export const TriggerTaskResponse = z.object({
   id: z.string(),
   isCached: z.boolean().optional(),
@@ -779,6 +815,8 @@ export type StartDeploymentIndexingResponseBody = z.infer<
 export const FinalizeDeploymentRequestBody = z.object({
   skipPromotion: z.boolean().optional(),
   imageDigest: z.string().optional(),
+  /** Each named machine's image digest, by machine id. */
+  machineImageDigests: MachineImageDigests.optional(),
   skipPushToRegistry: z.boolean().optional(),
 });
 
@@ -927,6 +965,8 @@ export const InitializeDeploymentResponseBody = z.object({
   isPromoted: z.boolean().optional(),
   externalBuildData: ExternalBuildData.optional().nullable(),
   baseImages: DeployBaseImages.optional(),
+  /** The server stores and runs images of machines from `defineMachine()`. */
+  supportsMachineImages: z.boolean().optional(),
   canceledDeployments: z.array(z.object({ version: z.string(), shortCode: z.string() })).optional(),
   eventStream: z
     .object({
@@ -1117,6 +1157,8 @@ export const GetDeploymentResponseBody = z.object({
   createdAt: z.string().optional(),
   externalBuildData: ExternalBuildData.optional().nullable(),
   baseImages: DeployBaseImages.optional(),
+  /** The server stores and runs images of machines from `defineMachine()`. */
+  supportsMachineImages: z.boolean().optional(),
   errorData: DeploymentErrorData.nullish(),
   canceledReason: z.string().nullish(),
   worker: z
@@ -1131,6 +1173,8 @@ export const GetDeploymentResponseBody = z.object({
           exportName: z.string().optional(),
         })
       ),
+      /** The machines the worker's tasks use, which the CLI builds images for. */
+      machines: NamedMachines.optional(),
     })
     .optional(),
   integrationDeployments: z
@@ -1615,8 +1659,26 @@ const RetrieveRunCommandFields = {
 
 export const RelatedRunDetails = z.object(RetrieveRunCommandFields);
 
+/** A buffered task's window run: how many items it holds, and when and why its window closed. */
+export const RunBufferDetails = z.object({
+  /** The `bufferKey` its items were triggered with, if any. */
+  bufferKey: z.string().optional(),
+  itemCount: z.number(),
+  /**
+   * "count" (reached maxItems), "time" (maxDelay after the first item), "size" (byte cap), or
+   * "direct" (triggered with `tasks.trigger`, not buffered: one item, closed at once).
+   */
+  closeReason: z.enum(["count", "time", "size", "direct"]),
+  firstItemAt: z.coerce.date(),
+  closedAt: z.coerce.date(),
+});
+
+export type RunBufferDetails = z.infer<typeof RunBufferDetails>;
+
 export const RetrieveRunResponse = z.object({
   ...RetrieveRunCommandFields,
+  /** Set when the run is a buffered task's window. Its payload is the array of items. */
+  buffer: RunBufferDetails.optional(),
   payload: z.any().optional(),
   payloadPresignedUrl: z.string().optional(),
   output: z.any().optional(),
@@ -2243,6 +2305,17 @@ export type RetrieveSessionResponseBody = z.infer<typeof RetrieveSessionResponse
  * server triggers a new run, atomically swaps `currentRunId`, and the
  * caller exits.
  */
+/**
+ * A reply handed over mid-turn: the steps the run handing over had finished, the reply's message
+ * id, and the skew protection threshold that asked for the move (absent for `chat.requestUpgrade()`).
+ */
+export const SessionRunHandover = z.object({
+  afterSteps: z.number().int().nonnegative(),
+  messageId: z.string().max(256).optional(),
+  thresholdVersion: z.string().max(64).optional(),
+});
+export type SessionRunHandover = z.infer<typeof SessionRunHandover>;
+
 export const EndAndContinueSessionRequestBody = z.object({
   /** The friendlyId of the run requesting the handoff. */
   callingRunId: z.string(),
@@ -2253,6 +2326,8 @@ export const EndAndContinueSessionRequestBody = z.object({
    * `"upgrade"`. `lockToVersion` is never cleared.
    */
   externalDeploymentId: ExternalDeploymentId,
+  /** Set when the calling run stopped partway through a reply and the new run continues it. */
+  handover: SessionRunHandover.optional(),
 });
 export type EndAndContinueSessionRequestBody = z.infer<typeof EndAndContinueSessionRequestBody>;
 

@@ -2,9 +2,9 @@ import { env } from "~/env.server";
 import { singleton } from "~/utils/singleton";
 import { RedisConcurrencyLimiter } from "./redisConcurrencyLimiter.server";
 
-function initializeQueryConcurrencyLimiter() {
+function initializeQueryConcurrencyLimiter(keyPrefix = "query:concurrency") {
   return new RedisConcurrencyLimiter({
-    keyPrefix: "query:concurrency",
+    keyPrefix,
     redis: {
       port: env.RATE_LIMIT_REDIS_PORT,
       host: env.RATE_LIMIT_REDIS_HOST,
@@ -16,9 +16,13 @@ function initializeQueryConcurrencyLimiter() {
   });
 }
 
-export const queryConcurrencyLimiter = singleton(
-  "queryConcurrencyLimiter",
-  initializeQueryConcurrencyLimiter
+export const queryConcurrencyLimiter = singleton("queryConcurrencyLimiter", () =>
+  initializeQueryConcurrencyLimiter()
+);
+
+/** Live alert readings across all processes; its own prefix keeps them out of the query global count. */
+export const alertReadingLimiter = singleton("alertReadingLimiter", () =>
+  initializeQueryConcurrencyLimiter("alerts:reading")
 );
 
 /** Default per-org concurrency limit from environment */

@@ -49,6 +49,15 @@ export type McpConfirmationStore = {
   approve: (id: string, userId: string) => Promise<boolean>;
   deny: (id: string, userId: string) => Promise<boolean>;
   consumeApproved: (lookup: McpApprovalLookup) => Promise<{ id: string; preview: string } | null>;
+  /**
+   * For a call the organization lets skip: returns a standing denial, or consumes an approval given
+   * meanwhile; otherwise closes the open prompt. `unsettled` means the prompt kept changing: ask.
+   */
+  closeForSkip: (
+    lookup: McpApprovalLookup
+  ) => Promise<
+    { denied: string } | { approved: { id: string; preview: string } } | { unsettled: true } | null
+  >;
 };
 
 const approveScript = `
@@ -99,6 +108,33 @@ redis.call("DEL", KEYS[1])
 return { r.id, r.preview }
 `;
 
+const closeForSkipScript = `
+local id = ARGV[1]
+if redis.call("GET", KEYS[1]) ~= id then return { "moved" } end
+local record = KEYS[3]
+local raw = redis.call("GET", record)
+if raw then
+  local r = cjson.decode(raw)
+  local live = r.expiresAt > tonumber(ARGV[2])
+  if r.deniedAt and live then return { "denied", r.id } end
+  if r.approvedAt and not r.consumedAt and live and redis.call("GET", KEYS[2]) == id then
+    local ttl = redis.call("PTTL", record)
+    if ttl > 0 then
+      r.consumedAt = tonumber(ARGV[2])
+      redis.call("SET", record, cjson.encode(r), "PX", ttl)
+      redis.call("DEL", KEYS[2])
+      return { "approved", r.id, r.preview }
+    end
+  end
+  if not r.consumedAt then redis.call("DEL", record) end
+end
+redis.call("DEL", KEYS[1])
+if redis.call("GET", KEYS[2]) == id then redis.call("DEL", KEYS[2]) end
+return nil
+`;
+
+const CLOSE_ATTEMPTS = 3;
+
 const recordKey = (userId: string, id: string) => `mcp:confirm:{${userId}}:record:${id}`;
 
 const lookupKey =
@@ -122,7 +158,12 @@ function parseRecord(raw: string | null): McpConfirmationRecord | null {
 
 export function createMcpConfirmationStore(
   redis: Pick<RedisClient, "set" | "get" | "eval">,
-  options: { origin: string; now?: () => number }
+  options: {
+    origin: string;
+    now?: () => number;
+    /** Test seam: runs between reading the pending id and the close script. */
+    beforeClose?: () => Promise<void>;
+  }
 ): McpConfirmationStore {
   const now = options.now ?? Date.now;
   const confirmationUrl = (id: string) => `${options.origin}/mcp/confirm/${id}`;
@@ -134,9 +175,12 @@ export function createMcpConfirmationStore(
     return record;
   };
 
+  const pendingFor = async (lookup: McpApprovalLookup) =>
+    get((await redis.get(pendingKey(lookup))) ?? "", lookup.userId);
+
   return {
     async createPending(pending) {
-      const existing = await get((await redis.get(pendingKey(pending))) ?? "", pending.userId);
+      const existing = await pendingFor(pending);
       if (existing?.deniedAt) return { denied: true, id: existing.id };
       if (existing && !existing.approvedAt && !existing.consumedAt && !existing.deniedAt) {
         return { id: existing.id, url: confirmationUrl(existing.id) };
@@ -211,6 +255,29 @@ export function createMcpConfirmationStore(
       return Array.isArray(consumed)
         ? { id: consumed[0] as string, preview: consumed[1] as string }
         : null;
+    },
+
+    async closeForSkip(lookup) {
+      const key = pendingKey(lookup);
+      for (let attempt = 0; attempt < CLOSE_ATTEMPTS; attempt++) {
+        const id = await redis.get(key);
+        if (!id || !ID_PATTERN.test(id)) return null;
+        await options.beforeClose?.();
+        const result = await redis.eval(
+          closeForSkipScript,
+          3,
+          key,
+          approvalKey(lookup),
+          recordKey(lookup.userId, id),
+          id,
+          String(now())
+        );
+        if (!Array.isArray(result)) return null;
+        const [kind, resultId, preview] = result as string[];
+        if (kind === "denied") return { denied: resultId! };
+        if (kind === "approved") return { approved: { id: resultId!, preview: preview! } };
+      }
+      return { unsettled: true };
     },
   };
 }

@@ -13,6 +13,11 @@ import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from 
 import { fenceSetupPrompt, formatDelivery, formatDeliveryList } from "./format/webhooks";
 import { CommonProjectsInput } from "./schemas/common";
 import { DeliveryInput, EndpointInput, ListDeliveriesInput } from "./schemas/webhooks";
+import {
+  ENVIRONMENT_NOT_FOUND,
+  webhookDeliveryNotFound,
+  webhookEndpointNotFound,
+} from "./format/toolErrors";
 
 type ResourceAuth = Parameters<typeof findWebhookDeliveryResource>[0];
 
@@ -28,7 +33,7 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const result = await new ApiWebhookEndpointListPresenter().call(environment, {
         "filter[webhook]": undefined,
@@ -62,13 +67,13 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const endpoint = await findWebhookEndpointResource(
         { environment } as ResourceAuth,
         input.endpointId
       );
-      if (!endpoint) return errorResult("Webhook endpoint not found");
+      if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
       const { setupPrompt, ...details } = endpoint;
       return {
@@ -91,7 +96,7 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const search = ApiWebhookDeliveryListSearchParams.safeParse({
         "filter[endpoint]": input.endpointId,
@@ -100,7 +105,10 @@ export const webhooksTools: McpToolDefinition[] = [
         "page[size]": input.limit ?? 20,
         "page[after]": input.cursor,
       });
-      if (!search.success) return errorResult("Invalid query");
+      if (!search.success)
+        return errorResult(
+          "The endpointId, status, period or cursor argument is not valid. Check them (period such as 7d, cursor from a previous list_webhook_deliveries call) and try again."
+        );
 
       const result = await new ApiWebhookDeliveryListPresenter().call(environment, search.data);
       return textResult(formatDeliveryList(result.data, result.pagination.next));
@@ -115,13 +123,13 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const delivery = await findWebhookDeliveryResource(
         { environment } as ResourceAuth,
         input.deliveryId
       );
-      if (!delivery) return errorResult("Webhook delivery not found");
+      if (!delivery) return errorResult(webhookDeliveryNotFound(input.deliveryId));
 
       return textResult(formatDelivery(delivery));
     },
