@@ -34,6 +34,12 @@ describe("shouldRevalidateRunPage", () => {
     ).toBe(false);
   });
 
+  it("skips the loader when only the Properties view changes", () => {
+    expect(shouldRevalidateRunPage(args(runUrl("?span=a"), runUrl("?span=a&properties=raw")))).toBe(
+      false
+    );
+  });
+
   it("revalidates when another param changes", () => {
     expect(shouldRevalidateRunPage(args(runUrl("?span=a"), runUrl("?span=a&showDebug=true")))).toBe(
       true

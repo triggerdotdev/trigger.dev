@@ -1,17 +1,18 @@
 import type { ShouldRevalidateFunction } from "@remix-run/react";
+import { PROPERTIES_VIEW_PARAM } from "~/components/code/jsonProperties";
 
-/** Selects the span in the inspector, which loads from its own route. */
-const SPAN_SEARCH_PARAM = "span";
+/** The span selected in the inspector (it loads from its own route), and its Properties view. */
+const CLIENT_ONLY_PARAMS = ["span", PROPERTIES_VIEW_PARAM];
 
-function withoutSpanParam(search: string): string {
+function withoutClientOnlyParams(search: string): string {
   const params = new URLSearchParams(search);
-  params.delete(SPAN_SEARCH_PARAM);
+  for (const name of CLIENT_ONLY_PARAMS) params.delete(name);
   params.sort();
   return params.toString();
 }
 
 /**
- * Skip the run loader when only the selected span changes.
+ * Skip the run loader when only the selected span or its Properties view changes.
  * Explicit revalidate() (unchanged URL) and every other param change still revalidate.
  */
 export const shouldRevalidateRunPage: ShouldRevalidateFunction = ({
@@ -28,7 +29,7 @@ export const shouldRevalidateRunPage: ShouldRevalidateFunction = ({
     return defaultShouldRevalidate;
   }
 
-  if (withoutSpanParam(currentUrl.search) === withoutSpanParam(nextUrl.search)) {
+  if (withoutClientOnlyParams(currentUrl.search) === withoutClientOnlyParams(nextUrl.search)) {
     return false;
   }
 

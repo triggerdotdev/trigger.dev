@@ -76,6 +76,9 @@ type CodeBlockProps = {
 
   /** Whether to wrap the code */
   wrap?: boolean;
+
+  /** Rendered instead of the highlighted code. Copy still copies `code`. */
+  children?: ReactNode;
 };
 
 const extraLinesWhenClipping = 0.35;
@@ -215,6 +218,7 @@ export const CodeBlock = forwardRef<HTMLDivElement, CodeBlockProps>(
       rowTitle,
       searchTerm,
       wrap = false,
+      children,
       ...props
     }: CodeBlockProps,
     ref
@@ -345,7 +349,11 @@ export const CodeBlock = forwardRef<HTMLDivElement, CodeBlockProps>(
             )}
           </div>
 
-          {shouldHighlight ? (
+          {children ? (
+            <div className="min-h-0 flex-1 overflow-auto px-3 py-3 text-xs scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
+              {children}
+            </div>
+          ) : shouldHighlight ? (
             <HighlightCode
               theme={theme}
               code={normalizedCode}
@@ -400,7 +408,11 @@ export const CodeBlock = forwardRef<HTMLDivElement, CodeBlockProps>(
               </Button>
             </DialogHeader>
 
-            {shouldHighlight ? (
+            {children ? (
+              <div className="overflow-auto p-4 text-sm scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
+                {children}
+              </div>
+            ) : shouldHighlight ? (
               <HighlightCode
                 theme={theme}
                 code={normalizedCode}

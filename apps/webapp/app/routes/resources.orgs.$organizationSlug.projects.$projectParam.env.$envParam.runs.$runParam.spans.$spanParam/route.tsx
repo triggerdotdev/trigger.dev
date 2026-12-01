@@ -26,6 +26,7 @@ import { ExitIcon } from "~/assets/icons/ExitIcon";
 import { useDocsLink } from "~/components/DocsPanel";
 import { AdminDebugRun } from "~/components/admin/debugRun";
 import { CodeBlock } from "~/components/code/CodeBlock";
+import { JsonPropertiesBlock } from "~/components/code/JsonPropertiesBlock";
 import { RunError } from "~/components/runs/v3/RunError";
 import { EnvironmentCombo } from "~/components/environments/EnvironmentLabel";
 import { MachineLabelCombo } from "~/components/MachineLabelCombo";
@@ -1736,15 +1737,7 @@ function SpanEntity({ span, statusAccessory }: { span: Span; statusAccessory?: R
         </Property.Table>
         {span.events.length > 0 && <SpanEvents spanEvents={span.events} />}
         {span.properties !== undefined ? (
-          <CodeBlock
-            rowTitle="Properties"
-            code={span.properties}
-            maxLines={20}
-            showLineNumbers={false}
-            showCopyButton
-            showTextWrapping
-            showOpenInModal
-          />
+          <JsonPropertiesBlock rowTitle="Properties" code={span.properties} />
         ) : null}
         {span.resourceProperties !== undefined ? (
           <CodeBlock
@@ -1837,15 +1830,7 @@ function SpanEntity({ span, statusAccessory }: { span: Span; statusAccessory?: R
           ) : null}
           {span.events.length > 0 && <SpanEvents spanEvents={span.events} />}
           {span.properties !== undefined ? (
-            <CodeBlock
-              rowTitle="Properties"
-              code={span.properties}
-              maxLines={20}
-              showLineNumbers={false}
-              showCopyButton
-              showTextWrapping
-              showOpenInModal
-            />
+            <JsonPropertiesBlock rowTitle="Properties" code={span.properties} />
           ) : null}
         </div>
       );
