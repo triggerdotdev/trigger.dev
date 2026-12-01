@@ -965,7 +965,7 @@ export const InitializeDeploymentResponseBody = z.object({
   isPromoted: z.boolean().optional(),
   externalBuildData: ExternalBuildData.optional().nullable(),
   baseImages: DeployBaseImages.optional(),
-  /** The server stores and runs images of machines from `defineMachine()`. */
+  /** The server stores and runs images of machines from `machine()`. */
   supportsMachineImages: z.boolean().optional(),
   canceledDeployments: z.array(z.object({ version: z.string(), shortCode: z.string() })).optional(),
   eventStream: z
@@ -1157,7 +1157,7 @@ export const GetDeploymentResponseBody = z.object({
   createdAt: z.string().optional(),
   externalBuildData: ExternalBuildData.optional().nullable(),
   baseImages: DeployBaseImages.optional(),
-  /** The server stores and runs images of machines from `defineMachine()`. */
+  /** The server stores and runs images of machines from `machine()`. */
   supportsMachineImages: z.boolean().optional(),
   errorData: DeploymentErrorData.nullish(),
   canceledReason: z.string().nullish(),

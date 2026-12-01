@@ -207,7 +207,7 @@ export interface ControlPlaneResolver {
    */
   resolveDeploymentStatus(deploymentId: string): Promise<ResolvedDeploymentStatus | null>;
   /**
-   * A deployment's image of a named machine from `defineMachine()`, or `null` when it has none.
+   * A deployment's image of a named machine from `machine()`, or `null` when it has none.
    * Dequeue reads it only for a task on a named machine. `fromPrimary` skips any replica, for a
    * miss that would fail the run.
    */

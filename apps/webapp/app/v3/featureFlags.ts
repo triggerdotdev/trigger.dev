@@ -289,8 +289,7 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.externalOidc]: z.boolean(),
   // Lets tasks be sandboxes. Org override wins over the global value; off by default.
   [FEATURE_FLAG.sandboxTasks]: z.boolean(),
-  // Lets tasks run on a machine from defineMachine(). Org override wins over the global value; off
-  // by default.
+  // Lets tasks run on named machines. Org override wins over the global value; off by default.
   [FEATURE_FLAG.namedMachines]: z.boolean(),
   // Accepts items on the buffer endpoint. Org override wins over the global value, which wins
   // over BUFFERED_TASKS_ENABLED. Off: new items get a 403; items already accepted still run.

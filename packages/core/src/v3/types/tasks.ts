@@ -194,7 +194,7 @@ export type PreviewTaskOptions = {
         network?: SandboxNetwork;
       };
 
-  /** A preset or size, or a machine from `defineMachine()`: the task runs on its image. */
+  /** A preset or size, or a machine from `machine()`: the task runs on its image. */
   machine?: CommonTaskOptions<string>["machine"] | NamedMachine;
 };
 
@@ -311,7 +311,7 @@ type CommonTaskOptions<
 
         /** Preset to use for the machine. Defaults to small-1x */
         preset?: MachinePresetName;
-        /** A machine from `defineMachine()` is set from `@trigger.dev/sdk/preview`. */
+        /** A machine from `machine()` is set from `@trigger.dev/sdk/preview`. */
         id?: never;
       }
     | MachinePresetName;

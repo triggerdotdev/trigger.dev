@@ -105,7 +105,7 @@ export const BackgroundWorkerMetadata = z.object({
   webhookSubscribers: z.array(WebhookSubscriberResource).optional(),
   queues: z.array(QueueManifest).optional(),
   concurrencyLimits: z.array(ConcurrencyLimitManifest).optional(),
-  /** The machines from `defineMachine()` the tasks use; the CLI builds an image for each. */
+  /** The machines from `machine()` the tasks use; the CLI builds an image for each. */
   machines: NamedMachines.optional(),
   sourceFiles: z.array(BackgroundWorkerSourceFileMetadata).optional(),
   runtime: z.string().optional(),

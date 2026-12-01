@@ -2881,14 +2881,14 @@ enum WorkerDeploymentStatus {
   TIMED_OUT
 }
 
-/// The image of a machine from defineMachine() that a deployment built, and its microVM template
+/// A named machine's image built by a deployment, and its microVM template
 model WorkerDeploymentMachine {
   id String @id @default(cuid())
 
   deployment   WorkerDeployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   deploymentId String
 
-  /// The id given to defineMachine(), e.g. "coding-box"
+  /// The id given to machine(), e.g. "coding-box"
   machineId      String
   /// Pinned by digest
   imageReference String
