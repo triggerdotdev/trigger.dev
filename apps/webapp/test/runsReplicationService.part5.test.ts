@@ -497,13 +497,14 @@ describe("RunsReplicationService (part 5/7)", () => {
                 false
               )
             ).toBe(1);
+            // The payload writer inserts async with wait_for_async_insert 0: buffered, not landed.
+            const [payloadError, payloads] = await payloadQuery(clickhouse)({ run_id: r1.id });
+            expect(payloadError).toBeNull();
+            expect(payloads).toEqual([{ run_id: r1.id }]);
           },
           { timeout: 30_000, interval: 250 }
         );
 
-        const [payloadError, payloads] = await payloadQuery(clickhouse)({ run_id: r1.id });
-        expect(payloadError).toBeNull();
-        expect(payloads).toEqual([{ run_id: r1.id }]);
         expect(await isVisible(clickhouse, u1.id)).toBe(false);
         const [u1PayloadError, u1Payloads] = await payloadQuery(clickhouse)({ run_id: u1.id });
         expect(u1PayloadError).toBeNull();
