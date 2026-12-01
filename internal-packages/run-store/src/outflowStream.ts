@@ -25,6 +25,10 @@ const CLEAR_AND_SETTLE = `${OUTFLOW_MARK_LUA}
 outflowClearMark(KEYS[1], KEYS[2], ARGV[1])
 return 1`;
 
+const REMOVE_CONSUMER_IF_EMPTY = `if #redis.call('XPENDING', KEYS[1], ARGV[1], '-', '+', 1, ARGV[2]) > 0 then return 0 end
+redis.call('XGROUP', 'DELCONSUMER', KEYS[1], ARGV[1], ARGV[2])
+return 1`;
+
 /**
  * The outflow's side of the partitions' outflow streams: it creates the consumer group, claims entries
  * and settles them. The active run record adds the entries (`outflowMark.ts`). Every command and
@@ -78,8 +82,79 @@ export class OutflowStream {
       streamKey,
       ">"
     )) as Array<[string, Array<[string, string[] | null]>]> | null;
-    const rows = reply?.find(([key]) => key === streamKey)?.[1] ?? [];
+    return this.#settleMalformed(partition, reply?.find(([key]) => key === streamKey)?.[1] ?? []);
+  }
 
+  /**
+   * Up to `count` entries pending to any consumer for longer than `minIdleMs`, from `cursor` on, in one
+   * `XAUTOCLAIM`; they are then pending to `consumer`. Pass the returned cursor to the next call; `0-0`
+   * means the pending list was walked to its end. Malformed entries are settled as {@link claim}
+   * settles them. Rejects when the group is missing.
+   */
+  async reclaim(
+    partition: number,
+    consumer: string,
+    minIdleMs: number,
+    cursor: string,
+    count: number
+  ): Promise<{ cursor: string } & OutflowClaim> {
+    const reply = (await this.#redis.xautoclaim(
+      outflowStreamKey(partition),
+      OUTFLOW_CONSUMER_GROUP,
+      consumer,
+      minIdleMs,
+      cursor,
+      "COUNT",
+      count
+    )) as unknown[];
+    const nextCursor = typeof reply[0] === "string" ? reply[0] : "0-0";
+    const rows = (reply[1] ?? []) as Array<[string, string[] | null]>;
+    return { cursor: nextCursor, ...(await this.#settleMalformed(partition, rows)) };
+  }
+
+  /**
+   * Removes `consumer` from the group only when it holds no pending entry, checked and removed in one
+   * script, so no entry can be handed to it in between. `true` when it ran the removal (also for a
+   * consumer that did not exist), `false` when the consumer holds an entry; then nothing changes.
+   */
+  async removeConsumerIfEmpty(partition: number, consumer: string): Promise<boolean> {
+    const removed = await this.#redis.eval(
+      REMOVE_CONSUMER_IF_EMPTY,
+      1,
+      outflowStreamKey(partition),
+      OUTFLOW_CONSUMER_GROUP,
+      consumer
+    );
+    return removed === 1;
+  }
+
+  /**
+   * Removes every consumer of the partition that holds no pending entry and has been idle longer than
+   * `minIdleMs`, each through {@link removeConsumerIfEmpty}; the consumer list only picks candidates.
+   * A live consumer removed this way is made again by its next read. Answers how many were removed.
+   */
+  async removeIdleEmptyConsumers(partition: number, minIdleMs: number): Promise<number> {
+    const consumers = (await this.#redis.xinfo(
+      "CONSUMERS",
+      outflowStreamKey(partition),
+      OUTFLOW_CONSUMER_GROUP
+    )) as Array<Array<string | number>>;
+    let removed = 0;
+    for (const flat of consumers) {
+      const info = new Map<string, string | number>();
+      for (let i = 0; i + 1 < flat.length; i += 2) info.set(String(flat[i]), flat[i + 1]);
+      if (Number(info.get("pending")) !== 0 || Number(info.get("idle")) <= minIdleMs) continue;
+      if (await this.removeConsumerIfEmpty(partition, String(info.get("name")))) removed++;
+    }
+    return removed;
+  }
+
+  /** The rows of one read as entries; malformed rows are settled and logged as {@link claim} says. */
+  async #settleMalformed(
+    partition: number,
+    rows: Array<[string, string[] | null]>
+  ): Promise<OutflowClaim> {
+    const streamKey = outflowStreamKey(partition);
     const claim: OutflowClaim = { entries: [], malformed: [] };
     for (const [entryId, flat] of rows) {
       const fields = new Map<string, string>();

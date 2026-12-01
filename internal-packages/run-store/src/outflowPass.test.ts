@@ -32,7 +32,9 @@ import {
   runOutflowPass,
   type ActiveRunOutflowStore,
   type OutflowPassAnswer,
+  type OutflowPassDeps,
   type OutflowSet,
+  type OutflowStep,
 } from "./outflowPass.js";
 import { OutflowStream, type OutflowEntry } from "./outflowStream.js";
 import { runToPartition } from "./snapshotKeys.js";
@@ -381,6 +383,32 @@ async function until(check: () => Promise<boolean>, timeoutMs: number) {
     if (Date.now() > deadline) throw new Error("condition not met in time");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+}
+
+// The deps the harness's pass builds, with a step hook and a logger, passed to the pass directly.
+async function passWithHook(
+  h: Harness,
+  set: OutflowSet,
+  onStep: NonNullable<OutflowPassDeps["onStep"]>,
+  logger?: Logger
+): Promise<OutflowPassAnswer> {
+  const answer = await runOutflowPass(
+    {
+      stream: h.stream,
+      records: h.records,
+      writer: h.writer,
+      logger,
+      onStep,
+      readRunWaitpoint: async (runId) => {
+        const hold = await h.readHold(runId);
+        await h.check();
+        return hold;
+      },
+    },
+    set
+  );
+  await h.check();
+  return answer;
 }
 
 describe("outflow pass", () => {
@@ -1038,6 +1066,425 @@ describe("outflow pass", () => {
             [b.id]: ["moved"],
             [checked.id]: ["copyAgain"],
           });
+          h.expectNoEarlyLifetimes();
+        } finally {
+          await h.writer.close();
+        }
+      });
+    }
+  );
+  // Catches: a step reported before the work it names is done, reported for a run the pass did not
+  // reach, or missing at a point where a crash test stops a process.
+  heteroRunOpsWithRedisTest(
+    "reports each step through onStep, after the work it names",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis });
+        try {
+          const plain = [await h.newRun(), await h.newRun()];
+          const dropped = await h.newRun();
+          const pending = await h.newRun();
+          await h.records.drop(dropped.id);
+          await h.records.setPendingChange(pending.id, true);
+          const entries = await h.claim([...plain, dropped, pending].map((run) => run.id));
+          expect(entries).toHaveLength(4);
+          const order = entries.map((entry) => entry.runId);
+          const held = order.filter((runId) => runId !== dropped.id);
+
+          // Each call with what was done when it came: the archive's sequence for each run, and
+          // the stand-in's operations on it.
+          const steps: { step: OutflowStep; runIds: string[]; archived: unknown[]; ops: Op[][] }[] =
+            [];
+          const onStep = async (step: OutflowStep, runIds: string[]) => {
+            steps.push({
+              step,
+              runIds,
+              archived: await Promise.all(
+                runIds.map(async (runId) => (await readArchiveRow(prisma17, runId))?.changeSequence)
+              ),
+              ops: runIds.map((runId) => h.ops(runId)),
+            });
+          };
+          const answer = await passWithHook(h, { copy: entries, overlapOnly: [] }, onStep);
+
+          expect(steps.slice(0, 2)).toEqual([
+            {
+              step: "read",
+              runIds: order,
+              archived: order.map(() => undefined),
+              ops: order.map(() => ["read"]),
+            },
+            {
+              step: "committed",
+              runIds: held,
+              archived: held.map(() => 1n),
+              ops: held.map(() => ["read"]),
+            },
+          ]);
+          const perRun = steps.slice(2);
+          expect(perRun).toHaveLength(2 * held.length);
+          for (const runId of held) {
+            expect(perRun.filter((call) => call.runIds[0] === runId)).toEqual([
+              {
+                step: "entriesRemoved",
+                runIds: [runId],
+                archived: [1n],
+                ops: [["read", "removeEntries"]],
+              },
+              {
+                step: "overlapStarted",
+                runIds: [runId],
+                archived: [1n],
+                ops: [["read", "removeEntries", "startOverlap"]],
+              },
+            ]);
+          }
+          expect(steps.some((call) => call.step === "claimed")).toBe(false);
+          expect(outcomesByRun(answer)).toEqual({
+            [plain[0]!.id]: ["moved"],
+            [plain[1]!.id]: ["moved"],
+            [dropped.id]: ["notHeld"],
+            [pending.id]: ["overlapAgain"],
+          });
+
+          steps.length = 0;
+          const second = doneOf(await passWithHook(h, doneOf(answer).next, onStep));
+          expect(steps.map(({ step, runIds }) => ({ step, runIds }))).toEqual([
+            { step: "overlapStarted", runIds: [pending.id] },
+          ]);
+          expect(outcomesByRun(second)).toEqual({ [pending.id]: ["overlapAgain"] });
+
+          // A run listed twice reports each step once, after its last overlap request; a run gone
+          // at remove-entries reports neither.
+          const twice = await h.newRun();
+          const goneAtRemove = await h.newRun();
+          const twiceKey = outflowStreamKey(runToPartition(twice.id));
+          await redis.xadd(twiceKey, "*", "runId", twice.id, "organizationId", "org_archive");
+          h.before = async (op, runId) => {
+            if (op === "removeEntries" && runId === goneAtRemove.id) await h.records.drop(runId);
+          };
+          const more = await h.claim([twice.id, goneAtRemove.id]);
+          expect(more).toHaveLength(3);
+          steps.length = 0;
+          const third = await passWithHook(h, { copy: more, overlapOnly: [] }, onStep);
+          h.before = undefined;
+          expect(outcomesByRun(third)).toEqual({
+            [twice.id]: ["moved", "moved"],
+            [goneAtRemove.id]: ["notHeld"],
+          });
+          expect(
+            steps
+              .filter((call) => call.runIds.length === 1)
+              .map(({ step, runIds, ops }) => ({ step, runIds, ops }))
+          ).toEqual([
+            { step: "entriesRemoved", runIds: [twice.id], ops: [["read", "removeEntries"]] },
+            {
+              step: "overlapStarted",
+              runIds: [twice.id],
+              ops: [["read", "removeEntries", "startOverlap", "startOverlap"]],
+            },
+          ]);
+          h.expectNoEarlyLifetimes();
+        } finally {
+          await h.writer.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a rejected step that rejects the pass, or that lets the pass go on to settle or move a
+  // run past the point where a crash test stopped it.
+  heteroRunOpsWithRedisTest(
+    "a rejected step leaves its runs listed",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis });
+        const warned: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+        const errored: string[] = [];
+        const logger = new (class extends Logger {
+          override warn(message: string, ...args: Array<Record<string, unknown> | undefined>) {
+            warned.push({ message, fields: args[0] });
+          }
+          override error(message: string) {
+            errored.push(message);
+          }
+        })("OutflowPassTest", "warn");
+        try {
+          const atRead = [await h.newRun(), await h.newRun()];
+          const readEntries = await h.claim(atRead.map((run) => run.id));
+          const readError = new Error("stopped after the read");
+          const upserts = h.upserts.length;
+          const first = await passWithHook(
+            h,
+            { copy: readEntries, overlapOnly: [] },
+            async (step) => {
+              if (step === "read") throw readError;
+            },
+            logger
+          );
+          expect(doneOf(first).outcomes).toEqual(
+            readEntries.map((entry) => ({ entry, outcome: { kind: "error", error: readError } }))
+          );
+          expect(warned).toEqual(
+            readEntries.map((entry) => ({
+              message: "Outflow pass step failed; the entry stays listed",
+              fields: { runId: entry.runId, entryId: entry.entryId, error: readError },
+            }))
+          );
+          expect(errored).toEqual([]);
+          expect(h.upserts.length).toBe(upserts);
+          for (const entry of readEntries) await h.expectListed(entry);
+
+          const atCommit = [await h.newRun(), await h.newRun()];
+          const commitEntries = await h.claim(atCommit.map((run) => run.id));
+          const commitError = new Error("stopped after the commit");
+          const set: OutflowSet = { copy: commitEntries, overlapOnly: [] };
+          const second = await passWithHook(
+            h,
+            set,
+            async (step) => {
+              if (step === "committed") throw commitError;
+            },
+            logger
+          );
+          expect(second).toEqual({ kind: "failed", error: commitError, set });
+          expect(second.kind === "failed" && second.set).toBe(set);
+          for (const run of atCommit) {
+            expect(h.ops(run.id)).toEqual(["read"]);
+            await h.expectArchived(run.id);
+          }
+          for (const entry of commitEntries) await h.expectListed(entry);
+          expect(errored).toEqual([]);
+
+          for (const entries of [readEntries, commitEntries]) {
+            const answer = doneOf(await h.pass({ copy: entries, overlapOnly: [] }));
+            expect(answer.outcomes.map(({ outcome }) => outcome.kind)).toEqual(["moved", "moved"]);
+          }
+          await h.expectSettled([...readEntries, ...commitEntries]);
+
+          // A failed copy reports no commit.
+          const uncopied = [await h.newRun(), await h.newRun()];
+          const uncopiedEntries = await h.claim(uncopied.map((run) => run.id));
+          const failedSteps: OutflowStep[] = [];
+          h.upsert = async () => {
+            throw new Error("archive unavailable");
+          };
+          const failedCopy = await passWithHook(
+            h,
+            { copy: uncopiedEntries, overlapOnly: [] },
+            async (step) => {
+              failedSteps.push(step);
+            },
+            logger
+          );
+          h.upsert = archiveStandInUpsert;
+          expect(failedCopy.kind).toBe("failed");
+          expect(failedSteps).toEqual(["read"]);
+
+          // A rejection at the commit starts no overlap-only run.
+          const waiting = await h.newRun();
+          await h.records.setPendingChange(waiting.id, true);
+          const [waitingEntry] = await h.claim([waiting.id]);
+          const waited = doneOf(await h.pass({ copy: [waitingEntry!], overlapOnly: [] }));
+          expect(waited.next.overlapOnly).toHaveLength(1);
+          const beside = [await h.newRun(), await h.newRun()];
+          const besideEntries = await h.claim(beside.map((run) => run.id));
+          const waitingOps = h.ops(waiting.id).length;
+          const rejected = await passWithHook(
+            h,
+            { copy: besideEntries, overlapOnly: waited.next.overlapOnly },
+            async (step) => {
+              if (step === "committed") throw commitError;
+            },
+            logger
+          );
+          expect(rejected).toMatchObject({ kind: "failed", error: commitError });
+          expect(h.ops(waiting.id).slice(waitingOps)).toEqual([]);
+
+          await h.records.setPendingChange(waiting.id, false);
+          const last = doneOf(
+            await h.pass({
+              copy: [...uncopiedEntries, ...besideEntries],
+              overlapOnly: waited.next.overlapOnly,
+            })
+          );
+          expect(last.outcomes.map(({ outcome }) => outcome.kind)).toEqual([
+            "moved",
+            "moved",
+            "moved",
+            "moved",
+            "moved",
+          ]);
+          await h.expectSettled([...uncopiedEntries, ...besideEntries, waitingEntry!]);
+          expect(errored).toEqual([]);
+          h.expectNoEarlyLifetimes();
+        } finally {
+          await h.writer.close();
+        }
+      });
+    }
+  );
+  // Catches: a rejection after the entries are removed that does not answer `error`, that lets the
+  // run ask for the overlap, or that reaches another run.
+  heteroRunOpsWithRedisTest(
+    "a rejection after a run's entries are removed answers error for that run only",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis });
+        const warned: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+        const errored: string[] = [];
+        const logger = new (class extends Logger {
+          override warn(message: string, ...args: Array<Record<string, unknown> | undefined>) {
+            warned.push({ message, fields: args[0] });
+          }
+          override error(message: string) {
+            errored.push(message);
+          }
+        })("OutflowPassTest", "warn");
+        try {
+          const [removed, ...others] = [await h.newRun(), await h.newRun(), await h.newRun()];
+          const removedEntries = await h.claim([removed!, ...others].map((run) => run.id));
+          expect(removedEntries).toHaveLength(3);
+          const removedError = new Error("stopped after removing the entries");
+          const first = await passWithHook(
+            h,
+            { copy: removedEntries, overlapOnly: [] },
+            async (step, runIds) => {
+              if (step === "entriesRemoved" && runIds[0] === removed!.id) throw removedError;
+            },
+            logger
+          );
+          const removedEntry = removedEntries.find((entry) => entry.runId === removed!.id)!;
+          expect(doneOf(first).outcomes).toEqual(
+            removedEntries.map((entry) => ({
+              entry,
+              outcome:
+                entry.runId === removed!.id
+                  ? { kind: "error", error: removedError }
+                  : { kind: "moved" },
+            }))
+          );
+          expect(h.ops(removed!.id)).toEqual(["read", "removeEntries"]);
+          for (const run of others) {
+            expect(h.ops(run.id)).toEqual(["read", "removeEntries", "startOverlap"]);
+          }
+          expect(warned).toEqual([
+            {
+              message: "Outflow pass step failed; the entry stays listed",
+              fields: { runId: removed!.id, entryId: removedEntry.entryId, error: removedError },
+            },
+          ]);
+
+          expect(errored).toEqual([]);
+          h.expectNoEarlyLifetimes();
+        } finally {
+          await h.writer.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a rejection after the overlap that hides the outcomes its overlap requests answered,
+  // or that reaches another run.
+  heteroRunOpsWithRedisTest(
+    "a rejection after a run's overlap keeps the outcomes its overlap requests answered",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis });
+        const warned: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+        const errored: string[] = [];
+        const logger = new (class extends Logger {
+          override warn(message: string, ...args: Array<Record<string, unknown> | undefined>) {
+            warned.push({ message, fields: args[0] });
+          }
+          override error(message: string) {
+            errored.push(message);
+          }
+        })("OutflowPassTest", "warn");
+        try {
+          const [started, beside] = [await h.newRun(), await h.newRun()];
+          const pending = await h.newRun();
+          await h.records.setPendingChange(pending.id, true);
+          const startedEntries = await h.claim([started!, beside!, pending].map((run) => run.id));
+          expect(startedEntries).toHaveLength(3);
+          const startedError = new Error("stopped after the overlap");
+          const second = doneOf(
+            await passWithHook(
+              h,
+              { copy: startedEntries, overlapOnly: [] },
+              async (step, runIds) => {
+                if (step === "overlapStarted" && [started!.id, pending.id].includes(runIds[0]!)) {
+                  throw startedError;
+                }
+              },
+              logger
+            )
+          );
+          expect(outcomesByRun(second)).toEqual({
+            [started!.id]: ["moved"],
+            [beside!.id]: ["moved"],
+            [pending.id]: ["overlapAgain"],
+          });
+          expect(second.next.overlapOnly.map(({ entry }) => entry.runId)).toEqual([pending.id]);
+          for (const run of [started!, beside!, pending]) {
+            expect(h.ops(run.id)).toEqual(["read", "removeEntries", "startOverlap"]);
+          }
+          expect(warned).toEqual([]);
+          expect(errored).toEqual([]);
+          h.expectNoEarlyLifetimes();
+        } finally {
+          await h.writer.close();
+        }
+      });
+    }
+  );
+  // Catches: a rejection after an overlap-only run's overlap that rejects the pass, hides the
+  // outcome its overlap request answered, or reaches another run.
+  heteroRunOpsWithRedisTest(
+    "a rejection after an overlap-only run's overlap keeps the outcome its request answered",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis });
+        const warned: string[] = [];
+        const errored: string[] = [];
+        const logger = new (class extends Logger {
+          override warn(message: string) {
+            warned.push(message);
+          }
+          override error(message: string) {
+            errored.push(message);
+          }
+        })("OutflowPassTest", "warn");
+        try {
+          const pending = await h.newRun();
+          await h.records.setPendingChange(pending.id, true);
+          const [pendingEntry] = await h.claim([pending.id]);
+          const first = doneOf(await h.pass({ copy: [pendingEntry!], overlapOnly: [] }));
+          expect(first.next.overlapOnly.map(({ entry }) => entry.runId)).toEqual([pending.id]);
+
+          const beside = await h.newRun();
+          const besideEntries = await h.claim([beside.id]);
+          const pendingOps = h.ops(pending.id).length;
+          const startedError = new Error("stopped after the overlap-only run's overlap");
+          const second = doneOf(
+            await passWithHook(
+              h,
+              { copy: besideEntries, overlapOnly: first.next.overlapOnly },
+              async (step, runIds) => {
+                if (step === "overlapStarted" && runIds[0] === pending.id) throw startedError;
+              },
+              logger
+            )
+          );
+          expect(outcomesByRun(second)).toEqual({
+            [beside.id]: ["moved"],
+            [pending.id]: ["overlapAgain"],
+          });
+          expect(second.next.overlapOnly.map(({ entry }) => entry.runId)).toEqual([pending.id]);
+          expect(h.ops(pending.id).slice(pendingOps)).toEqual(["startOverlap"]);
+          expect(h.ops(beside.id)).toEqual(["read", "removeEntries", "startOverlap"]);
+          expect(warned).toEqual([]);
+          expect(errored).toEqual([]);
           h.expectNoEarlyLifetimes();
         } finally {
           await h.writer.close();

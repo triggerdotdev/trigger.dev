@@ -97,12 +97,25 @@ export type OutflowPassAnswer =
   | { kind: "done"; outcomes: { entry: OutflowEntry; outcome: OutflowOutcome }[]; next: OutflowSet }
   | { kind: "failed"; error: unknown; set: OutflowSet };
 
+/** The points reported through `onStep`. The worker reports `claimed`; the pass never does. */
+export type OutflowStep = "claimed" | "read" | "committed" | "entriesRemoved" | "overlapStarted";
+
 export type OutflowPassDeps = {
   stream: Pick<OutflowStream, "clearAndSettle">;
   records: ActiveRunOutflowStore;
   writer: Pick<OutflowArchiveWriter, "write">;
   readRunWaitpoint: OutflowRunWaitpointRead;
   logger?: Logger;
+  /**
+   * Awaited after the read (`read`, the runs asked for), after the copy commits (`committed`, every
+   * run in the committed write, whatever answer each run got: confirmed, behind or refused), and per
+   * run after its entries are removed (`entriesRemoved`) and after its last overlap request
+   * (`overlapStarted`). A rejection counts as the step's own: at `read` every copy run
+   * gets `error`, at `committed` the pass answers `failed`, at `entriesRemoved` that run gets `error`
+   * and asks for no overlap, and at `overlapStarted` that run keeps the outcomes its overlap requests
+   * answered.
+   */
+  onStep?: (step: OutflowStep, runIds: string[]) => Promise<void>;
 };
 
 // A run's entries, as indexes into the pass's slots, in the set's order.
@@ -200,13 +213,17 @@ export async function runOutflowPass(
           break;
       }
     }
+    await deps.onStep?.("overlapStarted", [group.runId]);
   };
   const overlapOnlyRuns = () => overlapGroups.map((group) => guarded(group, () => overlap(group)));
 
   let reads: Map<string, OutflowRunRead> | undefined;
   if (copyGroups.length > 0) {
     try {
-      reads = await deps.records.readRunsForOutflow(copyGroups.map((group) => group.runId));
+      const runIds = copyGroups.map((group) => group.runId);
+      const answered = await deps.records.readRunsForOutflow(runIds);
+      await deps.onStep?.("read", runIds);
+      reads = answered;
     } catch (error) {
       for (const group of copyGroups) failRun(group, error);
     }
@@ -236,6 +253,15 @@ export async function runOutflowPass(
       await Promise.all(steps);
       return { kind: "failed", error: copied.error, set };
     }
+    try {
+      await deps.onStep?.(
+        "committed",
+        held.map(({ group }) => group.runId)
+      );
+    } catch (error) {
+      await Promise.all(steps);
+      return { kind: "failed", error, set };
+    }
     steps.push(...overlapOnlyRuns());
     for (const { group } of held) {
       steps.push(
@@ -248,6 +274,7 @@ export async function runOutflowPass(
           if ((await deps.records.removeEntries(group.runId)).kind === "notHeld") {
             return settleAll(group);
           }
+          await deps.onStep?.("entriesRemoved", [group.runId]);
           await overlap(group, answer.changeSequence);
         })
       );
