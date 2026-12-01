@@ -39,7 +39,7 @@ export function VaultBanner({
   enabled: boolean;
   disable?: { blocked: boolean } | null;
 }) {
-  const vaultDocs = useDocsLink()("vault");
+  const secretProxyDocs = useDocsLink()("secret-proxy");
   return (
     <Callout
       variant="docs"
@@ -54,10 +54,10 @@ export function VaultBanner({
       }
     >
       <div className="text-sm">
-        <strong>Agent Vault{enabled && " is enabled"}</strong>
+        <strong>Secret Proxy{enabled && " is enabled"}</strong>
         <p className="text-text-dimmed">
           Restrict secrets to specific domains at runtime.{" "}
-          <TextLink {...vaultDocs} target="_blank" rel="noreferrer">
+          <TextLink {...secretProxyDocs} target="_blank" rel="noreferrer">
             Read the docs
           </TextLink>
         </p>
@@ -82,22 +82,22 @@ function EnableVaultButton() {
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
       <DialogTrigger asChild>
         <Button variant="secondary/small" className="shrink-0">
-          Enable Agent Vault
+          Enable Secret Proxy
         </Button>
       </DialogTrigger>
       <DialogContent>
-        <DialogHeader>Enable Agent Vault</DialogHeader>
+        <DialogHeader>Enable Secret Proxy</DialogHeader>
         <div className="mt-3 grid gap-3 text-sm">
-          <Paragraph variant="small">Enabling Agent Vault for this project means:</Paragraph>
+          <Paragraph variant="small">Enabling Secret Proxy for this project means:</Paragraph>
           <ul className="list-disc space-y-1 pl-5 text-text-dimmed">
             <li>
               All new runs in this project's deployed environments will run on our Firecracker
               infrastructure.
             </li>
-            <li>Those runs will be connected to the new Agent Vault system.</li>
+            <li>Those runs can use Secret Proxy.</li>
             <li>
-              Only secrets you explicitly add to the Vault change behavior. Other environment
-              variables work as before.
+              Only secrets you add to Secret Proxy change behavior. Other environment variables work
+              as before.
             </li>
           </ul>
         </div>
@@ -113,7 +113,7 @@ function EnableVaultButton() {
               variant="primary/small"
               disabled={fetcher.state !== "idle"}
             >
-              Enable Agent Vault
+              Enable Secret Proxy
             </Button>
           </fetcher.Form>
         </DialogFooter>
@@ -165,7 +165,7 @@ export function SealedInVault() {
   return (
     <div className="flex items-center gap-x-1">
       <AgentVaultIcon className="size-3 shrink-0 text-indigo-500" />
-      <span className="text-xs text-text-dimmed">Sealed in Agent Vault</span>
+      <span className="text-xs text-text-dimmed">Protected by Secret Proxy</span>
     </div>
   );
 }
@@ -295,11 +295,11 @@ function DisableVaultButton({ blocked }: { blocked: boolean }) {
         tooltip={
           fetcher.data?.error ??
           (blocked
-            ? "Delete this project's Agent Vault values before disabling Agent Vault."
-            : "Admin only. Turns Agent Vault off for this project.")
+            ? "Delete this project's Secret Proxy values before disabling Secret Proxy."
+            : "Admin only. Turns Secret Proxy off for this project.")
         }
       >
-        Disable Agent Vault
+        Disable Secret Proxy
       </Button>
     </fetcher.Form>
   );
@@ -315,7 +315,7 @@ export function EditVaultValueButton({ variable }: { variable: MaskedEnvironment
           LeadingIcon={PencilSquareIcon}
           fullWidth
           textAlignLeft
-          aria-label={`Edit ${variable.key} in Agent Vault`}
+          aria-label={`Edit ${variable.key} in Secret Proxy`}
         />
       }
     />
@@ -349,11 +349,11 @@ function RemoveFromVaultButton({
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
       <DialogTrigger asChild>
         <Button type="button" variant="tertiary/small">
-          Remove from Agent Vault
+          Remove from Secret Proxy
         </Button>
       </DialogTrigger>
       <DialogContent>
-        <DialogHeader>Remove {variable.key} from Agent Vault?</DialogHeader>
+        <DialogHeader>Remove {variable.key} from Secret Proxy?</DialogHeader>
         <div className="mt-3 grid gap-3 text-sm">
           <Callout variant="error">
             <Paragraph variant="small" className="font-normal text-callout-error-text">
@@ -376,7 +376,7 @@ function RemoveFromVaultButton({
         </div>
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="primary/small">Keep in Agent Vault</Button>
+            <Button variant="primary/small">Keep in Secret Proxy</Button>
           </DialogClose>
           <Button
             variant="danger/small"
@@ -392,7 +392,7 @@ function RemoveFromVaultButton({
               )
             }
           >
-            Remove from Agent Vault
+            Remove from Secret Proxy
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -400,7 +400,7 @@ function RemoveFromVaultButton({
   );
 }
 
-/** Moves a value into Agent Vault, or edits a Vault value's domains and value. */
+/** Moves a value into Secret Proxy, or edits a proxied value and its domains. */
 export function VaultValueDialog({
   variable,
   trigger,
@@ -431,7 +431,7 @@ export function VaultValueDialog({
     >
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent closeOnOutsideClick={false}>
-        <DialogHeader>{isVault ? "Edit Agent Vault value" : "Move to Agent Vault"}</DialogHeader>
+        <DialogHeader>{isVault ? "Edit Secret Proxy value" : "Move to Secret Proxy"}</DialogHeader>
         <fetcher.Form className="mt-3 grid gap-4 text-sm" method="post" action={actionPath}>
           <input type="hidden" name="action" value="save-vault" />
           <input type="hidden" name="id" value={variable.id} />
@@ -450,8 +450,8 @@ export function VaultValueDialog({
             </div>
           ) : (
             <p>
-              From now on, <strong>{variable.key}</strong> will only be available via Agent Vault
-              requests to the domains below.
+              Secret Proxy will only send <strong>{variable.key}</strong> in requests to the domains
+              below.
             </p>
           )}
           <DomainInput domains={domains} onChange={setDomains} />
@@ -489,7 +489,7 @@ export function VaultValueDialog({
               variant={isVault ? "primary/small" : "primary/medium"}
               disabled={!domains.length || fetcher.state !== "idle"}
             >
-              {isVault ? "Save" : "Move to Agent Vault"}
+              {isVault ? "Save" : "Move to Secret Proxy"}
             </Button>
           </DialogFooter>
         </fetcher.Form>

@@ -577,7 +577,7 @@ export default function Page() {
             )}
 
             {vaultRows.length > 0 && (
-              <Section title="Agent Vault">
+              <Section title="Secret Proxy">
                 <Property.Table className="px-3">
                   {vaultRows.map((variable) => (
                     <Property.Item key={variable.environment.id}>

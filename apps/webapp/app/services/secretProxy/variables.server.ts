@@ -209,7 +209,7 @@ export async function assertVaultPoliciesValid(
       env.parentEnvironmentId
     ).filter((value) => value.isProxyOnly);
     if (values.length > MAX_PROXY_VARIABLES) {
-      throw new Error("Too many Agent Vault values in one environment.");
+      throw new Error("Too many Secret Proxy values in one environment.");
     }
     const empty = values.find((value) => value.proxyAllowedHosts.length === 0);
     if (empty) {
@@ -247,7 +247,7 @@ export async function isInVault(
 /** The proxy refuses larger credentials, so a Vault value over the limit could never be sent. */
 export function assertVaultValueSize(value: string) {
   if (Buffer.byteLength(value) > SECRET_PROXY_MAX_CREDENTIAL_BYTES) {
-    throw new Error("This value is too large for Agent Vault.");
+    throw new Error("This value is too large for Secret Proxy.");
   }
 }
 

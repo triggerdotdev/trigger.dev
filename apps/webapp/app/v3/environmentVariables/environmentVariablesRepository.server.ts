@@ -1366,11 +1366,11 @@ export class EnvironmentVariablesRepository implements Repository {
           (await isInVault(tx, projectId, variable.id, [environment.parentEnvironmentId]))
         ) {
           throw new Error(
-            "This value is in Agent Vault through its Preview value. Remove that one first."
+            "This value inherits Secret Proxy settings from its Preview value. Remove that value from Secret Proxy first."
           );
         }
         if (!value?.isProxyOnly) {
-          throw new Error("This value isn't in Agent Vault.");
+          throw new Error("Secret Proxy isn't enabled for this value.");
         }
         const affected = await keepBranchVaultPolicies(tx, projectId, [
           { variableId: variable.id, environmentId: environment.id },

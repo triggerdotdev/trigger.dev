@@ -425,7 +425,7 @@ export const action = dashboardAction(
         !ability.can("write", { type: "envvars", envType: env.type }) ||
         !ability.can("read", { type: "envvars", envType: env.type })
       ) {
-        return json({ error: "You can't use Agent Vault for this value." }, { status: 403 });
+        return json({ error: "You can't use Secret Proxy for this value." }, { status: 403 });
       }
       const hosts = proxyConfigHosts({
         allowedHosts: String(formData.get("domains") ?? "")
@@ -1115,7 +1115,7 @@ function EnvironmentVariablesListPage({
                 }
                 side="bottom"
                 className="max-w-sm p-3"
-                content="Agent Vault is a secure way to keep sensitive secrets out of task runs. Instead of inserting them as environment variables, they are inserted at request-time to configured destinations. This lets your tasks and agents reach configured services without having direct access to credentials."
+                content="Secret Proxy keeps secrets out of task code. It adds the real values only to outbound requests to allowed domains."
               />
             ) : undefined
           }
@@ -1725,7 +1725,7 @@ function EnvironmentVariableTableRow({
                   {variable.selectable && variable.canSeal && (
                     <VaultValueDialog
                       variable={variable}
-                      trigger={<Button variant="secondary/small">To Agent Vault…</Button>}
+                      trigger={<Button variant="secondary/small">To Secret Proxy…</Button>}
                     />
                   )}
                   <EditEnvironmentVariablePanel variable={variable} revealAll={revealAll} />

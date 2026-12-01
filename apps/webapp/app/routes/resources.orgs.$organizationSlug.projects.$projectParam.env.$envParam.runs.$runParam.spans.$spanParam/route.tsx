@@ -1495,7 +1495,7 @@ function networkDescription(policy: RunExecutionPolicy): string {
   const network = restrictedNetwork(policy);
   if (!network) return "Unrestricted";
   const allowed = network.allow.length ? `, plus HTTPS to ${network.allow.join(", ")}` : "";
-  return `Restricted: Trigger.dev and Vault variable domains only${allowed}`;
+  return `Restricted: Trigger.dev and Secret Proxy domains only${allowed}`;
 }
 
 function ExternalDeploymentIdValue({

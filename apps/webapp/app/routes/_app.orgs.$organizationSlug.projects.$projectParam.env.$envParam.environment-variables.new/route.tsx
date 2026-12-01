@@ -225,19 +225,19 @@ export const action = dashboardAction(
     if (vault) {
       if (!project.secretProxyEnabled) {
         return json(
-          submission.reply({ formErrors: ["Agent Vault isn't enabled for this project."] })
+          submission.reply({ formErrors: ["Secret Proxy isn't enabled for this project."] })
         );
       }
       if (targetEnvironments.some((env) => env.type === "DEVELOPMENT")) {
         return json(
           submission.reply({
-            fieldErrors: { environmentIds: ["Agent Vault isn't available in Development."] },
+            fieldErrors: { environmentIds: ["Secret Proxy isn't available in Development."] },
           })
         );
       }
       if (createOptions.variables.length !== 1) {
         return json(
-          submission.reply({ formErrors: ["Add one variable at a time to Agent Vault."] })
+          submission.reply({ formErrors: ["Add one variable at a time to Secret Proxy."] })
         );
       }
       vaultHosts = proxyConfigHosts({
@@ -703,11 +703,11 @@ export default function Page() {
                   onCheckedChange={setVault}
                   disabled={!vault && hasSeveralRows}
                   className="-ml-2 inline-flex w-fit"
-                  label={<span className="text-text-bright">Agent Vault</span>}
+                  label={<span className="text-text-bright">Secret Proxy</span>}
                 />
                 <Hint className="-mt-1">
                   {!vault && hasSeveralRows
-                    ? "Agent Vault adds one variable at a time. Remove the other rows to use it."
+                    ? "Secret Proxy adds one variable at a time. Remove the other rows to use it."
                     : "This makes the value secret, only inserted into configured requests, and unavailable at build time."}
                 </Hint>
               </InputGroup>
@@ -822,9 +822,9 @@ function VariableFields({
   formId?: string;
   variablesFields: FieldMetadata<Variable[]>;
   form: FormMetadata<any>;
-  /** Agent Vault values are added one at a time. */
+  /** Secret Proxy values are added one at a time. */
   vault: boolean;
-  /** Shown in place of the paste tip and Add another while Agent Vault is on. */
+  /** Shown in place of the paste tip and Add another while Secret Proxy is on. */
   vaultFields: React.ReactNode;
 }) {
   const {
@@ -886,7 +886,7 @@ function VariableFields({
           />
         );
       })}
-      {/* Both stay laid out in one cell, so toggling Agent Vault doesn't resize the dialog. */}
+      {/* Both stay laid out in one cell, so toggling Secret Proxy doesn't resize the dialog. */}
       <div className="grid">
         <div
           className={cn(
