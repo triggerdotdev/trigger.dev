@@ -1568,6 +1568,9 @@ importers:
       '@trigger.dev/database':
         specifier: workspace:*
         version: link:../database
+      pg:
+        specifier: 8.15.6
+        version: 8.15.6
     devDependencies:
       '@internal/run-ops-database':
         specifier: workspace:*
@@ -1575,6 +1578,9 @@ importers:
       '@internal/testcontainers':
         specifier: workspace:*
         version: link:../testcontainers
+      '@types/pg':
+        specifier: 8.11.14
+        version: 8.11.14
       prom-client:
         specifier: ^15.1.0
         version: 15.1.0
