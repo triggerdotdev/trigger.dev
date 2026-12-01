@@ -3,6 +3,14 @@ import { isIP } from "node:net";
 import { z } from "zod";
 import type { EffectiveEnvironmentVariable } from "./variables.server";
 import type { SecretProxyFailureReason } from "./telemetry.server";
+import {
+  DEFAULT_PROXY_ALLOWED_HEADERS,
+  isAllowedProxyHeader,
+  MAX_PROXY_ALLOWED_HEADERS,
+  MAX_PROXY_ALLOWED_HOSTS,
+} from "./proxyPolicy";
+
+export { DEFAULT_PROXY_ALLOWED_HEADERS } from "./proxyPolicy";
 
 const MAX_KEY_ID_LENGTH = 32;
 const KeyId = z
@@ -75,11 +83,11 @@ export function isCanonicalProxyHostname(hostname: string): boolean {
 }
 
 export function secretProxyExecutionHosts(
-  values: Array<Pick<EffectiveEnvironmentVariable, "proxyAllowedHosts">>
+  values: Array<Pick<EffectiveEnvironmentVariable, "proxyPolicy">>
 ) {
   const destinations = new Set<string>();
   for (const value of values) {
-    const hosts = ProxyAllowedHosts.safeParse(value.proxyAllowedHosts);
+    const hosts = ProxyAllowedHosts.safeParse(value.proxyPolicy.allowedHosts);
     if (!hosts.success)
       throw new SecretProxyDeniedError("Invalid proxy-only destination policy", "policy");
     hosts.data.forEach((host) => destinations.add(host));
@@ -95,15 +103,74 @@ export function secretProxyExecutionHosts(
 const ProxyAllowedHosts = z
   .array(z.string().refine(isCanonicalProxyHostname))
   .min(1)
-  .max(64)
+  .max(MAX_PROXY_ALLOWED_HOSTS)
   .refine((hosts) => new Set(hosts).size === hosts.length);
+
+const ProxyAllowedHeaders = z
+  .array(z.string().refine(isAllowedProxyHeader))
+  .min(1)
+  .max(MAX_PROXY_ALLOWED_HEADERS)
+  .refine((headers) => new Set(headers).size === headers.length);
 
 // Stored as JSONB so later policy (for example paths) can be added. Strict: an unknown field may be
 // a restriction this version cannot enforce, so it must deny rather than be ignored.
-const ProxyConfig = z.object({ allowedHosts: ProxyAllowedHosts }).strict();
+const ProxyConfig = z
+  .object({
+    allowedHosts: ProxyAllowedHosts,
+    allowedHeaders: ProxyAllowedHeaders.default(DEFAULT_PROXY_ALLOWED_HEADERS),
+  })
+  .strict();
 
-/** Allowed hosts of a stored proxy-only value. Invalid config yields none, which denies. */
-export function proxyConfigHosts(config: unknown): string[] {
+/** Where a Vault value may be sent. Stored as the value's `proxyConfig`. */
+export type ProxyPolicy = z.output<typeof ProxyConfig>;
+
+const DENY_ALL: ProxyPolicy = { allowedHosts: [], allowedHeaders: [] };
+
+/** The policy of a stored or submitted config. Invalid config allows nothing, which denies. */
+export function parseProxyConfig(config: unknown): ProxyPolicy {
   const parsed = ProxyConfig.safeParse(config);
-  return parsed.success ? parsed.data.allowedHosts : [];
+  return parsed.success ? parsed.data : DENY_ALL;
+}
+
+const PROXY_DOMAINS_ERROR = "Enter exact domain names without protocols, paths, or wildcards.";
+const PROXY_HEADERS_ERROR = `Enter 1 to ${MAX_PROXY_ALLOWED_HEADERS} header names, like authorization or x-api-key. Routing and proxy headers aren't allowed.`;
+
+/**
+ * Reads the comma-separated domains and headers a dashboard form submits. Each field is checked
+ * on its own so the form can say which one is wrong.
+ */
+export function parseProxyPolicyForm(domains: string, headers: string) {
+  const list = (text: string) =>
+    text
+      .toLowerCase()
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  const allowedHosts = ProxyAllowedHosts.safeParse(list(domains));
+  const allowedHeaders = ProxyAllowedHeaders.safeParse(list(headers));
+  if (!allowedHosts.success) return { error: "domains" as const, message: PROXY_DOMAINS_ERROR };
+  if (!allowedHeaders.success) return { error: "headers" as const, message: PROXY_HEADERS_ERROR };
+  return { policy: { allowedHosts: allowedHosts.data, allowedHeaders: allowedHeaders.data } };
+}
+
+/** A value's own stored policy, before any narrowing by its parent, for editing it. */
+export function configuredVaultPolicy(config: unknown) {
+  const policy = parseProxyConfig(config);
+  return {
+    vaultConfiguredHosts: policy.allowedHosts,
+    vaultConfiguredHeaders: policy.allowedHeaders,
+  };
+}
+
+/** A value under a Vault parent can only narrow what the parent allows. */
+export function intersectProxyPolicy(parent: ProxyPolicy, child: ProxyPolicy): ProxyPolicy {
+  return {
+    allowedHosts: child.allowedHosts.filter((host) => parent.allowedHosts.includes(host)),
+    allowedHeaders: child.allowedHeaders.filter((header) => parent.allowedHeaders.includes(header)),
+  };
+}
+
+/** The rules the proxy enforces itself. Hosts are left out: the resolver already checks them. */
+export function proxyCredentialPolicy(policy: ProxyPolicy) {
+  return { allowedHeaders: policy.allowedHeaders };
 }

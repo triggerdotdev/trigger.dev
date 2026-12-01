@@ -10,7 +10,7 @@ import {
   canDisableProjectVault,
   projectHasVaultValues,
 } from "~/services/secretProxy/projectVault.server";
-import { proxyConfigHosts } from "~/services/secretProxy/placeholder.server";
+import { parseProxyPolicyForm } from "~/services/secretProxy/placeholder.server";
 import { isInVault } from "~/services/secretProxy/variables.server";
 import { QuestionMarkIcon } from "~/assets/icons/QuestionMarkIcon";
 import * as Ariakit from "@ariakit/react";
@@ -427,16 +427,12 @@ export const action = dashboardAction(
       ) {
         return json({ error: "You can't use Secret Proxy for this value." }, { status: 403 });
       }
-      const hosts = proxyConfigHosts({
-        allowedHosts: String(formData.get("domains") ?? "")
-          .toLowerCase()
-          .split(","),
-      });
-      if (!hosts.length)
-        return json(
-          { error: "Enter exact domain names without protocols, paths, or wildcards." },
-          { status: 400 }
-        );
+      const parsed = parseProxyPolicyForm(
+        String(formData.get("domains") ?? ""),
+        String(formData.get("headers") ?? "")
+      );
+      if (!parsed.policy) return json({ error: parsed.message }, { status: 400 });
+      const policy = parsed.policy;
       const submittedValue = formData.get("value");
       const value =
         inVault && typeof submittedValue === "string" && submittedValue !== ""
@@ -445,7 +441,7 @@ export const action = dashboardAction(
       const result = await new EnvironmentVariablesRepository(prisma).saveVaultValue(projectId, {
         environmentId,
         id,
-        allowedHosts: hosts,
+        policy,
         value,
         userId,
       });

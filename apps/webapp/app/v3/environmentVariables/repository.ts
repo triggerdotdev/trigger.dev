@@ -24,8 +24,10 @@ export const CreateEnvironmentVariables = z.object({
   isSecret: z.boolean().optional(),
   /** With `isSecret` unset: the kind of a new value that has no secret parent value. */
   newValueIsSecret: z.boolean().optional(),
-  /** Set to store the values in Agent Vault, only sent to these hosts. */
-  vaultHosts: z.array(z.string()).optional(),
+  /** Set to store the values in Agent Vault, only sent as this policy allows. */
+  vaultPolicy: z
+    .object({ allowedHosts: z.array(z.string()), allowedHeaders: z.array(z.string()) })
+    .optional(),
   parentEnvironmentId: z.string().optional(),
   variables: z.array(z.object({ key: EnvironmentVariableKey, value: z.string() })),
   lastUpdatedBy: EnvironmentVariableUpdaterSchema.optional(),
