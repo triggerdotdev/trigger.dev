@@ -2,24 +2,34 @@ import type { Element, ElementContent, Root } from "hast";
 import type { VFile } from "vfile";
 import { toHtml } from "hast-util-to-html";
 import { visit } from "unist-util-visit";
-import { tokenClass, tokenStyles } from "./shiki-themes";
+import { tokenClasses } from "./shiki-themes";
 
 // Both plugins run after rehype-code. Highlighted code is most of a page's weight, and the page
 // ships it twice (the HTML and the RSC payload), so these keep it small.
 
-const classByStyle = new Map(tokenStyles.map((s, i) => [s, tokenClass(i)]));
-
-/** Token spans get a class (app/global.css imports the rules) instead of a per-span style. */
+/**
+ * Token spans get a class per theme color (app/global.css imports the rules) instead of a
+ * per-span style. Rarer font styles stay inline; `inherit` ones are dropped, as an unset variable
+ * also inherits.
+ */
 export function rehypeTokenClasses() {
   return (tree: Root) => {
     visit(tree, "element", (node) => {
       const style = node.properties.style;
       if (node.tagName !== "span" || typeof style !== "string") return;
-      const cls = classByStyle.get(style);
-      if (!cls) return;
-      delete node.properties.style;
+      const cls: string[] = [];
+      const rest: string[] = [];
+      for (const decl of style.split(";")) {
+        const known = tokenClasses.get(decl);
+        if (known) cls.push(known);
+        else if (!(decl.startsWith("--shiki-") && decl.endsWith(":inherit"))) rest.push(decl);
+      }
+      // Both colors or nothing: a missing class would leave that theme without a color.
+      if (cls.length !== 2) return;
+      if (rest.length) node.properties.style = rest.join(";");
+      else delete node.properties.style;
       const existing = node.properties.className;
-      node.properties.className = Array.isArray(existing) ? [...existing, cls] : [cls];
+      node.properties.className = Array.isArray(existing) ? [...existing, ...cls] : cls;
     });
   };
 }
