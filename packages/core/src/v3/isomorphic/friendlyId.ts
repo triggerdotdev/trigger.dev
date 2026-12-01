@@ -599,3 +599,23 @@ export class IdGenerator {
     return `${this.prefix}${customAlphabet(this.alphabet, this.length)()}`;
   }
 }
+
+/** The name of the runner created to cold start a run's attempt. */
+export function runnerIdForAttempt(runFriendlyId: string, attemptNumber?: number): string {
+  const parts = ["runner", runFriendlyId.replace("run_", "")];
+
+  if (attemptNumber && attemptNumber > 1) {
+    parts.push(`attempt-${attemptNumber}`);
+  }
+
+  return parts.join("-");
+}
+
+/** The name of the runner created to restore a run from a checkpoint. */
+export function runnerIdForRestore(runFriendlyId: string, checkpointId: string): string {
+  return `runner-${runFriendlyId.replace("run_", "")}-${checkpointId.slice(-8)}`;
+}
+
+/** Matches the names `runnerIdForAttempt` and `runnerIdForRestore` give. */
+export const RUNNER_ID_PATTERN =
+  /^runner-[a-z0-9]{1,40}(?:-attempt-[1-9][0-9]{0,5}|-[a-z0-9]{8})?$/;

@@ -7,6 +7,7 @@ import {
   type KubernetesObject,
   type ObjectCache,
 } from "@kubernetes/client-node";
+import { RUNNER_ID_PATTERN } from "@trigger.dev/core/v3/isomorphic";
 import { SimpleStructuredLogger } from "@trigger.dev/core/v3/utils/structuredLogger";
 import type {
   CheckpointType,
@@ -1609,6 +1610,9 @@ export function runnerBodyFor(
               value: tag.values?.[0] ?? "",
             })),
           }
+        : {}),
+      ...(opts.previousRunnerId && RUNNER_ID_PATTERN.test(opts.previousRunnerId)
+        ? { previousRunner: opts.previousRunnerId }
         : {}),
       // Carried, not derived: it decides affinity for every run this runner
       // later serves.

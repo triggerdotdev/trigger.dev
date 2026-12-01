@@ -846,6 +846,7 @@ class ManagedSupervisor {
       snapshotId: message.snapshot.id,
       snapshotFriendlyId: message.snapshot.friendlyId,
       placementTags: message.placementTags,
+      previousRunnerId: message.previousRunnerId,
       traceContext: message.run.traceContext,
       annotations: message.run.annotations,
       hasPrivateLink: message.organization.hasPrivateLink,

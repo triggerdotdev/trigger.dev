@@ -302,6 +302,27 @@ describe("runnerBodyFor", () => {
     );
   });
 
+  it("names the previous attempt's runner only when there was one", () => {
+    expect(
+      runnerBodyFor(createOptions({ previousRunnerId: "runner-previous" }), meta).spec
+        .previousRunner
+    ).toBe("runner-previous");
+    expect(runnerBodyFor(createOptions(), meta).spec).not.toHaveProperty("previousRunner");
+  });
+
+  it("drops a previous runner that is not a runner name", () => {
+    for (const previousRunnerId of [
+      "runner_first",
+      "Runner-abc",
+      "runner-abc/../x",
+      "x".repeat(300),
+    ]) {
+      expect(runnerBodyFor(createOptions({ previousRunnerId }), meta).spec).not.toHaveProperty(
+        "previousRunner"
+      );
+    }
+  });
+
   // It decides node-pool affinity and tolerations for every run this runner
   // later serves, not only the one that started it.
   it("carries the scheduled flag derived from the bootstrap run's source", () => {
@@ -525,6 +546,7 @@ describe("run-crd carries every shared create-option or excludes it on purpose",
     "nextAttemptNumber",
     "dequeuedAt",
     "placementTags",
+    "previousRunnerId",
     "dequeueResponseMs",
     "pollingIntervalMs",
     "warmStartCheckMs",
@@ -582,6 +604,7 @@ describe("run-crd carries every shared create-option or excludes it on purpose",
     nextAttemptNumber: { nextAttemptNumber: 5 },
     dequeuedAt: { dequeuedAt: new Date("2026-01-01T00:00:00.000Z") },
     placementTags: { placementTags: [{ key: "pool", values: ["spot"] }] },
+    previousRunnerId: { previousRunnerId: "runner-previous" },
     dequeueResponseMs: { dequeueResponseMs: 999 },
     pollingIntervalMs: { pollingIntervalMs: 999 },
     warmStartCheckMs: { warmStartCheckMs: 999 },
