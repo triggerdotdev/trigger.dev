@@ -741,6 +741,21 @@ export class StoreWaitpointCoordinator implements WaitpointCoordinator {
     return (await this.#store.probeWaitpointPresence(id)) === "present" ? id : undefined;
   }
 
+  // The state of the run's own store RUN waitpoint, the one every parent waiting on the run waits on:
+  // missing for an unsupported anchor (no store id can exist) or an absent record, completed once it is
+  // completed, pending otherwise. A Redis error throws, so a failure is never read as missing.
+  async readRunWaitpointState(runId: string): Promise<"missing" | "pending" | "completed"> {
+    const id = deriveRunWaitpointId(runId);
+    if (!id) {
+      return "missing";
+    }
+    const described = await this.#store.describeWaitpoint(id);
+    if (described.outcome === "missing") {
+      return "missing";
+    }
+    return described.status === "COMPLETED" ? "completed" : "pending";
+  }
+
   // Read the run's existing store RUN waitpoint as a Waitpoint (for lazy reuse). A Redis error throws, so
   // an availability failure is never seen as "no association" and never triggers a second mint.
   async readAssociatedRunWaitpoint(runId: string): Promise<Waitpoint | undefined> {

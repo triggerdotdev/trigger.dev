@@ -122,6 +122,106 @@ async function captureError(fn: () => Promise<unknown>): Promise<unknown> {
   throw new Error("expected the call to reject");
 }
 
+describe("a finished run whose snapshot state has expired", () => {
+  // The row is read before the first call, so a write by any of them (a late heartbeat included) shows.
+  async function expiredAnswers(
+    engine: RunEngine,
+    env: Env,
+    runId: string,
+    snapshotId: string,
+    lateHeartbeat = false
+  ) {
+    const row = () =>
+      engine.prisma.taskRun.findUniqueOrThrow({
+        where: { id: runId },
+        select: { status: true, updatedAt: true },
+      });
+    const before = await row();
+    const heartbeat = lateHeartbeat
+      ? await captureError(() => engine.heartbeatRun({ runId, snapshotId }))
+      : undefined;
+    const since = await engine.getSnapshotsSince({ runId, snapshotId, environmentId: env.id });
+    const stalled = await captureError(() =>
+      (engine as any).worker.jobs.heartbeatSnapshot({
+        id: `heartbeatSnapshot.${runId}`,
+        payload: { runId, snapshotId },
+        attempt: 0,
+        visibilityTimeoutMs: 30_000,
+      })
+    );
+    return { before, heartbeat, since, stalled, after: await row() };
+  }
+
+  // Catches: a late heartbeat, snapshots-since or stalled-snapshot job on a successful run with
+  // expired state that extends, answers or changes anything instead of failing as it does today.
+  containerTest(
+    "a successful run: a late heartbeat and the stalled-snapshot job reject, snapshots-since is null",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(engine, env, prisma, 4);
+        const attempt = await startRun(engine, env, run.id);
+        const done = await engine.completeRunAttempt({
+          runId: run.id,
+          snapshotId: attempt.snapshot.id,
+          completion: {
+            id: run.id,
+            ok: true,
+            output: '{"done":true}',
+            outputType: "application/json",
+          },
+        });
+        expect(done.snapshot.executionStatus).toBe("FINISHED");
+
+        await snapshotStore.dropRun(run.id);
+        expect(await snapshotStore.getLatest(run.id)).toBeNull();
+
+        const reschedule = vi.spyOn((engine as any).worker, "reschedule");
+        const answers = await expiredAnswers(engine, env, run.id, attempt.snapshot.id, true);
+        expect(answers.heartbeat).toBeInstanceOf(SnapshotStateExpiredError);
+        expect(reschedule).not.toHaveBeenCalled();
+        expect(answers.since).toBeNull();
+        expect(answers.stalled).toBeInstanceOf(SnapshotStateExpiredError);
+        expect(answers.after).toEqual(answers.before);
+        expect(answers.after.status).toBe("COMPLETED_SUCCESSFULLY");
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // Catches: snapshots-since or the stalled-snapshot job on a run cancelled before it started,
+  // with expired state, answering or changing anything instead of failing as it does today.
+  containerTest(
+    "a run cancelled before it started: the stalled-snapshot job rejects, snapshots-since is null",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(engine, env, prisma, 5);
+        const cancelled = await engine.cancelRun({ runId: run.id, reason: "stop" });
+        expect(cancelled.snapshot.executionStatus).toBe("FINISHED");
+
+        await snapshotStore.dropRun(run.id);
+        expect(await snapshotStore.getLatest(run.id)).toBeNull();
+
+        const answers = await expiredAnswers(engine, env, run.id, cancelled.snapshot.id);
+        expect(answers.since).toBeNull();
+        expect(answers.stalled).toBeInstanceOf(SnapshotStateExpiredError);
+        expect(answers.after).toEqual(answers.before);
+        expect(answers.after.status).toBe("CANCELED");
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+});
+
 describe("heartbeatRun with the snapshot store unavailable", () => {
   containerTest(
     "an EXECUTING run's heartbeat job is still extended when MemoryDB is unavailable, and the call still fails",
