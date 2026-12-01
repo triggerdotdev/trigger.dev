@@ -29,4 +29,14 @@ describe("mayWarmStart", () => {
   it("lets a secret proxy run warm start", () => {
     expect(mayWarmStart({ secretProxyRequired: true })).toBe(true);
   });
+
+  // Catches: a retry that must be placed away from its previous runner taken by a warm runner,
+  // which never goes through the placement a new runner gets
+  it("cold starts a retry naming its previous runner only when asked to", () => {
+    expect(mayWarmStart(undefined, "runner_abc", true)).toBe(false);
+    expect(mayWarmStart(undefined, "runner_abc", false)).toBe(true);
+    expect(mayWarmStart(undefined, "runner_abc")).toBe(true);
+    expect(mayWarmStart(undefined, undefined, true)).toBe(true);
+    expect(mayWarmStart({ secretProxyRequired: true }, "runner_abc", true)).toBe(false);
+  });
 });

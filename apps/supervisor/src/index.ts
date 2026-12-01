@@ -1192,7 +1192,11 @@ class ManagedSupervisor {
     if (
       !this.warmStartUrl ||
       dequeuedMessage.machineName ||
-      !mayWarmStart(dequeuedMessage.run.annotations)
+      !mayWarmStart(
+        dequeuedMessage.run.annotations,
+        dequeuedMessage.previousRunnerId,
+        env.TRIGGER_WARM_START_SKIP_RETRIES
+      )
     ) {
       return false;
     }
