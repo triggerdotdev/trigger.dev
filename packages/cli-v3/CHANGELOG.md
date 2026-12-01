@@ -1,5 +1,48 @@
 # trigger.dev
 
+## 4.9.0
+
+### Patch Changes
+
+- Upgrade the CLI's `zod` dependency to 4.6.7. ([`a093664ec1c4f07b2430b497eca1445630f33405`](https://github.com/triggerdotdev/trigger.dev/commit/a093664ec1c4f07b2430b497eca1445630f33405))
+- Deployed Bun 1.4 tasks now see `NODE_ENV=production` when bytecode compilation is enabled. ([#5164](https://github.com/triggerdotdev/trigger.dev/pull/5164))
+- When you use Trigger.dev Cloud, the CLI and its MCP server now report usage analytics tied to your logged-in account: which commands run and which MCP tools are called, never the arguments you pass. Nothing is reported for self-hosted or local instances. Turn it off with `--skip-telemetry` or the `TRIGGER_TELEMETRY_DISABLED` environment variable. ([`9cc017fff59ca645e313c69addfa6264715b38eb`](https://github.com/triggerdotdev/trigger.dev/commit/9cc017fff59ca645e313c69addfa6264715b38eb))
+- The MCP server's `list_runs` tool now accepts `before` to list the page before a given cursor, using the previous cursor it shows. ([`37efe87e254c2d2abba6674ecb201d71cb8943a2`](https://github.com/triggerdotdev/trigger.dev/commit/37efe87e254c2d2abba6674ecb201d71cb8943a2))
+- `trigger mcp --profile <name>` now takes precedence over the profile saved in the project's `.trigger/mcp.json`. Run traces are kept in memory and are no longer written to disk. `--log-file` now gets stricter ownership and file-type checks; if the file fails them or cannot be written, logging is skipped and the server keeps running. ([`5ef5b690b56ac17c7aab3edd63662a0eccc4febb`](https://github.com/triggerdotdev/trigger.dev/commit/5ef5b690b56ac17c7aab3edd63662a0eccc4febb))
+- The MCP server's `trigger_task` tool now accepts `metadata`, `idempotencyKeyTTL`, `concurrencyKey`, `concurrency`, `debounce`, `lockToVersion` and `priority`, matching the options you can pass when triggering from the SDK or the dashboard. Calls without them behave as before. ([`ea9405ed624126adb741eb3667c8f9a7b1219cb8`](https://github.com/triggerdotdev/trigger.dev/commit/ea9405ed624126adb741eb3667c8f9a7b1219cb8))
+
+  `trigger_task` no longer sets a 10 minute ttl on its own when you pass any option, including existing ones such as `tags`. A run now gets the ttl you pass, otherwise the task's ttl, otherwise 10 minutes in dev and the server's maximum ttl elsewhere (14 days on Trigger.dev Cloud; no expiry on a self-hosted server without one), and a ttl longer than the server's maximum is capped at it. Pass `ttl: "10m"` to keep the old behaviour.
+- Runs on a named machine (`machine()`) can warm start again. A runner on a machine's image now only takes runs for that same machine, so warm starts no longer have to be turned off for those runs. ([`d719264aa33c44799deebcf678009a69f6cab0ff`](https://github.com/triggerdotdev/trigger.dev/commit/d719264aa33c44799deebcf678009a69f6cab0ff))
+- Use `machine()` from `@trigger.dev/sdk/preview` to give tasks their own image and default preset. Add apt packages or Containerfile instructions to customize the project image. Pass the result as the task's `machine` option to build its image at deploy time. Available only to early testers. ([`cef33425c683fbd21992996739bea36fdc4040b5`](https://github.com/triggerdotdev/trigger.dev/commit/cef33425c683fbd21992996739bea36fdc4040b5))
+- Resume a deployed task as soon as its run is restored after a wait. A run that was suspended during a wait (`wait.for`, `triggerAndWait`, a waitpoint token or session input) could take up to 5 seconds longer than needed to continue, and the waits it finished after that, or a cancellation, could reach the task with the same delay. ([`27b8200f5d977f9d3a3a78822772c0afdbe2d5a9`](https://github.com/triggerdotdev/trigger.dev/commit/27b8200f5d977f9d3a3a78822772c0afdbe2d5a9))
+- Add `unstable_signals`: send a small message to every executing run in an environment that listens for its name, with `unstable_signals.send(name, payload)`, listen inside a task with `unstable_signals.on(name, handler)`, read the current latest once with `unstable_signals.latest(name)`, and forget the latest with `unstable_signals.clear(name)`. A run that starts listening receives the latest signal of that name first. Unstable: names and behavior may change. ([`7662a2f83274a47f070ac1970b44f6f633e3d177`](https://github.com/triggerdotdev/trigger.dev/commit/7662a2f83274a47f070ac1970b44f6f633e3d177))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.0`
+  - `@trigger.dev/build@4.9.0`
+  - `@trigger.dev/schema-to-json@4.9.0`
+
+## 4.8.10
+
+### Patch Changes
+
+- `trigger deploy` with GitHub OIDC authentication now also warns when deploys from your CLI version will soon stop being supported, with the last day they still work and the command to upgrade. The warning never blocks a deploy. ([`1da6293b9`](https://github.com/triggerdotdev/trigger.dev/commit/1da6293b924c569a390325fa7cf87850288a6290))
+- `trigger deploy` warns when deploys from your CLI version will soon stop being supported, with the last day they still work and the command to upgrade. The warning never blocks a deploy and shows on every build path, including `--native-build`, `--local-build` and `--depot-build`. Deploys that authenticate with GitHub OIDC don't show it. ([`1b3b19c31`](https://github.com/triggerdotdev/trigger.dev/commit/1b3b19c310153a44aec4852303b6728a35a5cc9a))
+- Updated dependencies:
+  - `@trigger.dev/core@4.8.10`
+  - `@trigger.dev/build@4.8.10`
+  - `@trigger.dev/schema-to-json@4.8.10`
+
+## 4.8.9
+
+### Patch Changes
+
+- CLI spinners now print plain text lines in CI and when stdout is piped or redirected. Progress lines such as "Uploading deployment files" no longer start with a spinner frame or carry cursor escape codes, so `trigger deploy` logs in GitHub Actions and other CI systems read cleanly. Output in an interactive terminal is unchanged. ([`c7ec55dc8`](https://github.com/triggerdotdev/trigger.dev/commit/c7ec55dc862dc4cafad558ca3e69308b423d8421))
+- The MCP server's `create_alert` tool can now create alerts on your own TRQL query: pass the `custom.query` capability with a `query` and a `signal`. ([`db49c6169`](https://github.com/triggerdotdev/trigger.dev/commit/db49c61694d2dd45386cfb67a3238a3542552612))
+- Updated dependencies:
+  - `@trigger.dev/core@4.8.9`
+  - `@trigger.dev/build@4.8.9`
+  - `@trigger.dev/schema-to-json@4.8.9`
+
 ## 4.8.8
 
 ### Patch Changes

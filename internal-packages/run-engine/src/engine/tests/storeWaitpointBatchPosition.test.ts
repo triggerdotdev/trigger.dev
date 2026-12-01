@@ -2,6 +2,7 @@ import { containerTestWithIsolatedRedis as containerTest } from "@internal/testc
 import { RunId } from "@trigger.dev/core/v3/isomorphic";
 import { setTimeout } from "node:timers/promises";
 import type { TaskRun } from "@trigger.dev/database";
+import { Logger } from "@trigger.dev/core/logger";
 import { describe, expect, vi } from "vitest";
 import type { RunEngine } from "../index.js";
 import { LockAcquisitionTimeoutError } from "../locking.js";
@@ -62,6 +63,21 @@ function failAfterChildCommits(h: StoreBatchHarness, friendlyId: string) {
     when: async () => (await h.prisma.taskRun.count({ where: { id } })) > 0,
   });
   return id;
+}
+
+/** `outcome:level` of each RunLocker log line for a store block refusal, until `stop()`. */
+function captureRefusalLogs() {
+  const lines: string[] = [];
+  Logger.onLog = (log) => {
+    const error = log.error as { name?: string; message?: string } | undefined;
+    if (log.message !== "[RunLocker] Error locking resources") return;
+    if (error?.name !== "StoreWaitpointBlockRefusedError") return;
+    lines.push(`${/refused as (\w+)/.exec(error.message ?? "")?.[1]}:${log.level}`);
+  };
+  return {
+    distinct: () => [...new Set(lines)],
+    stop: () => (Logger.onLog = undefined),
+  };
 }
 
 async function status(h: StoreBatchHarness, runId: string) {
@@ -144,11 +160,13 @@ describe("store batchTriggerAndWait positions", () => {
     }
   );
 
-  // Catches: a redelivered item adding a second child at a position its first child already holds.
+  // Catches: a redelivered item adding a second child at a position its first child already holds,
+  // or its handled position refusal being logged at error.
   containerTest(
-    "a redelivered item resolves to the child that already holds its position",
+    "a redelivered item resolves to the child that already holds its position, logging the refusal at warn",
     async ({ prisma, redisOptions }) => {
       const h = await storeBatchHarness(prisma, redisOptions, { recoveryDelayMs: 600_000 });
+      const refusals = captureRefusalLogs();
       try {
         const { engine, env } = h;
         const b = await setupBatchParent(h, count);
@@ -164,12 +182,14 @@ describe("store batchTriggerAndWait positions", () => {
         expect(redelivered.id, "the redelivery did not resolve to the position's child").toBe(
           first.id
         );
+        expect(refusals.distinct()).toEqual(["positionOwned:warn"]);
         expect(await status(h, redeliveredId)).toBe("SYSTEM_FAILURE");
         expect(await engine.runQueue.messageExists(env.organization.id, redeliveredId)).toBeFalsy();
         // Catches: a retired child's recovery later admitting it into a position freed by compensation.
         expect(await engine["worker"].getJob(`recoverRunWaitpoint:${redeliveredId}`)).toBeFalsy();
         await expectBatchResolvedOnce(h, b);
       } finally {
+        refusals.stop();
         await h.close();
       }
     }
@@ -544,12 +564,14 @@ describe("store batchTriggerAndWait positions", () => {
 
 describe("store batch item after its batch finished", () => {
   // Catches: an item delivered after its batch completed publishing a second child for a finished
-  // index (store format), or the same through the legacy-format child path under a native header.
+  // index (store format), or the same through the legacy-format child path under a native header,
+  // or its handled refusal being logged at error.
   for (const format of ["store", "legacy"] as const) {
     containerTest(
-      `${format}-format: an item delivered after the parent resumed from its batch does not queue a new child`,
+      `${format}-format: an item delivered after the parent resumed from its batch does not queue a new child, logging the refusal at warn`,
       async ({ prisma, redisOptions }) => {
         const h = await storeBatchHarness(prisma, redisOptions, { recoveryDelayMs: 600_000 });
+        const refusals = captureRefusalLogs();
         try {
           const { engine, env } = h;
           const b = await setupBatchParent(h, count);
@@ -597,6 +619,7 @@ describe("store batch item after its batch finished", () => {
           const lateFriendlyId = newFriendlyId();
           const lateId = RunId.fromFriendlyId(lateFriendlyId);
           const late = await triggerItem(h, engine, b, 1, { friendlyId: lateFriendlyId });
+          expect(refusals.distinct()).toEqual(["ownerGone:warn"]);
           expect(
             await engine.runQueue.messageExists(env.organization.id, lateId),
             "the late child was queued for a finished index"
@@ -625,6 +648,7 @@ describe("store batch item after its batch finished", () => {
           expect(await engine["worker"].getJob(`recoverRunWaitpoint:${lateId}`)).toBeFalsy();
           expect(owners[1].id).not.toBe(lateId);
         } finally {
+          refusals.stop();
           await h.close();
         }
       }

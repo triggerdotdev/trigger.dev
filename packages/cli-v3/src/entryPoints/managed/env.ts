@@ -39,6 +39,8 @@ const Env = z.object({
   TRIGGER_WARM_START_KEEPALIVE_MS: z.coerce.number().default(300_000),
   TRIGGER_MACHINE_CPU: z.string().default("0"),
   TRIGGER_MACHINE_MEMORY: z.string().default("0"),
+  // Set in a named machine's image
+  TRIGGER_NAMED_MACHINE: z.string().optional(),
   TRIGGER_RUNNER_ID: z.string(),
   TRIGGER_METADATA_URL: z.string().optional(),
 
@@ -133,6 +135,9 @@ export class RunnerEnv {
   }
   get TRIGGER_MACHINE_MEMORY() {
     return this.env.TRIGGER_MACHINE_MEMORY;
+  }
+  get TRIGGER_NAMED_MACHINE() {
+    return this.env.TRIGGER_NAMED_MACHINE;
   }
   get TRIGGER_METADATA_URL() {
     return this.env.TRIGGER_METADATA_URL;

@@ -551,6 +551,18 @@ describe("compileTSQL with enforcedWhereClause", () => {
       ).toThrow("Table 'task_runs' requires 'organization_id' in enforcedWhereClause");
     });
 
+    it("should throw when a table condition names a column the table lacks", () => {
+      expect(() =>
+        compileTSQL("SELECT id FROM task_runs", {
+          tableSchema: [taskRunsSchema],
+          enforcedWhereClause: baseEnforcedWhereClause,
+          enforcedTableConditions: {
+            task_runs: { start_time: { op: "gte", value: new Date("2024-01-01") } },
+          },
+        })
+      ).toThrow("Table 'task_runs' has no column 'start_time' for an enforced condition");
+    });
+
     it("should work with non-tenant table and empty enforcedWhereClause", () => {
       const { sql } = compileTSQL("SELECT id FROM reference_data", {
         tableSchema: [nonTenantTableSchema],

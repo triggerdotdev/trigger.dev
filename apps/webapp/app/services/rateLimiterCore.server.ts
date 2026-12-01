@@ -53,8 +53,19 @@ export class RateLimiter {
   }
 
   async limit(identifier: string, rate = 1): Promise<RateLimitResponse> {
-    const result = this.#ratelimit.limit(identifier, { rate });
-    const { success, limit, reset, remaining } = await result;
+    let result: RateLimitResponse;
+    try {
+      result = await this.#ratelimit.limit(identifier, { rate });
+    } catch (error) {
+      // Redis unreachable: answer as the library does on its timeout (allowed), now rather than
+      // after it, unless this limiter turned failing open off.
+      if (this.options.timeoutMs === 0) throw error;
+      logger.debug(`RateLimiter (${this.options.keyPrefix}): Redis error, allowing`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { success: true, limit: 0, remaining: 0, reset: 0, pending: Promise.resolve() };
+    }
+    const { success, limit, reset, remaining } = result;
 
     if (success && this.options.logSuccess) {
       logger.info(`RateLimiter (${this.options.keyPrefix}): under rate limit`, {
@@ -82,7 +93,14 @@ export class RateLimiter {
 export function createRedisRateLimitClient(
   redisOptions: RedisWithClusterOptions
 ): RateLimiterRedisClient {
-  const redis = createRedisClient("trigger:rateLimiter", redisOptions);
+  // Fail fast while Redis is down (RateLimiter.limit then allows) instead of holding every
+  // request through ioredis's default 20 retries. The offline queue stays on so a limiter used at
+  // boot or across a reconnect (MFA among them) still counts rather than allowing.
+  const redis = createRedisClient("trigger:rateLimiter", {
+    maxRetriesPerRequest: 1,
+    commandTimeout: 500,
+    ...redisOptions,
+  });
 
   return {
     sadd: async <TData>(key: string, ...members: TData[]): Promise<number> => {

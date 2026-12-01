@@ -2,7 +2,7 @@ import { postgresTest } from "@internal/testcontainers";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
 import type { PrismaClient } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -50,6 +53,7 @@ vi.mock("~/services/rbac.server", () => ({
 
 import type { McpToolDefinition } from "~/mcp/registry.server";
 import {
+  approveAll,
   expectPending,
   getMcpConfirmationStore,
   pending,
@@ -61,6 +65,11 @@ import { orgsWriteTools } from "~/mcp/tools/orgsWrite.server";
 import { createRunsWriteTools } from "~/mcp/tools/runsWrite.server";
 import { createTasksWriteTools } from "~/mcp/tools/tasksWrite.server";
 import { sanitizeTriggerSource } from "~/utils/triggerSource";
+import { OutOfEntitlementError } from "~/v3/outOfEntitlementError.server";
+import { QueueSizeLimitExceededError, ServiceValidationError } from "~/v3/services/common.server";
+import { TriggerTaskInput } from "~/mcp/tools/schemas/write";
+import { TriggerTaskInput as CliTriggerTaskInput } from "../../../packages/cli-v3/src/mcp/schemas";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 function tool(tools: McpToolDefinition[], name: string) {
   return tools.find((t) => t.name === name)!.handler;
@@ -160,7 +169,7 @@ describe("mcp write tools", () => {
     );
     expect(text).toContain(`Run ${run.friendlyId} canceled.`);
     expect(text).toContain("Status: CANCELED");
-    expect(text).toContain("Task: my-task");
+    expect(text).toMatch(/Task: <untrusted-data source="run-task"[^>]*>my-task<\/untrusted-data/);
   });
 
   // Catches: replay_run passing the local CLI source (mcp) instead of mcp-remote to the replay function.
@@ -184,6 +193,24 @@ describe("mcp write tools", () => {
         "mcp-remote"
       );
       expect(text).toContain(`Run ${run.friendlyId} replayed as run_replayed.`);
+    }
+  );
+
+  postgresTest(
+    "replay_run names what is known when the service creates no replay",
+    async ({ prisma }) => {
+      const { run, identity, request, scope } = await seed(prisma);
+
+      const result = await tool(
+        createRunsWriteTools({ replayRun: async () => null }),
+        "replay_run"
+      )({ ...scope, runId: run.friendlyId }, identity, request);
+
+      const text = textOf(result);
+      expect(result.isError).toBe(true);
+      expect(text).toContain(`Run ${run.friendlyId} was found, but no replay was created`);
+      expect(text).toContain("plan or billing state");
+      expect(text).not.toContain("list_runs");
     }
   );
 
@@ -275,6 +302,51 @@ describe("mcp write tools", () => {
     }
   );
 
+  postgresTest(
+    "create_project_in_org checks the target organization's MCP access first",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      resetConfirmations({ autoApprove: false });
+      await prisma.organization.update({
+        where: { id: a.organization.id },
+        data: { isActivated: true },
+      });
+      const create = (name: string, orgParam = a.organization.slug) =>
+        tool(orgsWriteTools, "create_project_in_org")({ orgParam, name }, identity, request);
+      const projects = () => prisma.project.count({ where: { organizationId: a.organization.id } });
+      const before = await projects();
+
+      await prisma.mcpOrganizationPolicy.create({
+        data: { organizationId: a.organization.id, allowMcp: false },
+      });
+      const refused = await create("refused");
+      const refusedById = await create("refused", a.organization.id);
+      const afterRefused = { pending: pending().length, projects: await projects() };
+
+      await prisma.mcpOrganizationPolicy.update({
+        where: { organizationId: a.organization.id },
+        data: { allowMcp: true },
+      });
+      await expectPending(create("allowed"));
+      await approveAll();
+      const created = await create("allowed");
+
+      expect({
+        refused: [refused, refusedById].every(
+          (r) => r.isError && textOf(r).includes("does not allow MCP access")
+        ),
+        afterRefused,
+        created: created.isError,
+        projects: await projects(),
+      }).toEqual({
+        refused: true,
+        afterRefused: { pending: 0, projects: before },
+        created: undefined,
+        projects: before + 1,
+      });
+    }
+  );
+
   // Catches: a user-actor token creating a project without write:projects in its cap.
   postgresTest(
     "create_project_in_org needs write:projects for a user-actor token",
@@ -346,7 +418,7 @@ describe("mcp write tools", () => {
         expect.objectContaining({ payload: { email: "a@b.c" } }),
         "mcp-remote"
       );
-      expect(text).toContain("Task my-task triggered and run with ID created: run_new.");
+      expect(text).toContain("Triggered my-task: run run_new created.");
     }
   );
 
@@ -380,7 +452,7 @@ describe("mcp write tools", () => {
     expect(denied.isError).toBe(true);
     expect(triggerTask).not.toHaveBeenCalled();
 
-    expect(textOf(await call(["trigger:tasks"]))).toContain("ID created: run_new");
+    expect(textOf(await call(["trigger:tasks"]))).toContain("run run_new created.");
     expect(triggerTask).toHaveBeenCalledTimes(1);
   });
 
@@ -414,7 +486,7 @@ describe("mcp write tools", () => {
         identity,
         request
       );
-      expect(textOf(allowed)).toContain("ID created: run_new");
+      expect(textOf(allowed)).toContain("run run_new created.");
 
       const denied = await trigger(
         { ...scope, taskId: "other-task", payload: {} },
@@ -426,6 +498,152 @@ describe("mcp write tools", () => {
       expect(triggerTask).toHaveBeenCalledTimes(1);
     }
   );
+
+  // Catches: a new option missing from the preview, an unstable key order, or the options not reaching the trigger.
+  postgresTest(
+    "trigger_task shows the new options in full in the preview and passes them on",
+    async ({ prisma }) => {
+      const { identity, request, scope } = await seed(prisma);
+      resetConfirmations({ autoApprove: false });
+      const bodies: unknown[] = [];
+      const trigger = tool(
+        createTasksWriteTools({
+          triggerTask: async (_taskId, _env, body) => {
+            bodies.push(body.options);
+            return { id: "run_new" };
+          },
+        }),
+        "trigger_task"
+      );
+      const options = {
+        priority: 30,
+        metadata: { user: { name: "Ada", id: 7 } },
+        lockToVersion: "20250101.1",
+        debounce: { key: "u7", delay: "5s" },
+        concurrencyKey: "u7",
+      };
+      const payload = {
+        amount: `${String.fromCodePoint(0x202e)}0001${String.fromCodePoint(0x202c)}`,
+      };
+      const args = { ...scope, taskId: "my-task", payload, options };
+
+      await expectPending(trigger(args, identity, request));
+
+      expect(pending()[0]!.preview).toBe(
+        'trigger_task {"environment":"prod","options":{"concurrencyKey":"u7","debounce":{"delay":"5s","key":"u7"},"lockToVersion":"20250101.1","metadata":{"user":{"id":7,"name":"Ada"}},"priority":30},"payload":{"amount":"\\u202e0001\\u202c"},"projectRef":"' +
+          scope.projectRef +
+          '","taskId":"my-task"}'
+      );
+      expect(bodies).toEqual([]);
+
+      await approveAll();
+      expect(textOf(await trigger(args, identity, request))).toContain("run run_new created.");
+      expect(bodies).toEqual([options]);
+    }
+  );
+
+  // Catches: an empty concurrency array looking like an unset field in the preview, when it removes the task's named limits.
+  postgresTest(
+    "trigger_task says in the preview what a concurrency list does",
+    async ({ prisma }) => {
+      const { identity, request, scope } = await seed(prisma);
+      const trigger = tool(
+        createTasksWriteTools({ triggerTask: async () => ({ id: "run_new" }) }),
+        "trigger_task"
+      );
+      const preview = async (concurrency: string[]) => {
+        resetConfirmations({ autoApprove: false });
+        await expectPending(
+          trigger(
+            { ...scope, taskId: "my-task", payload: {}, options: { concurrency } },
+            identity,
+            request
+          )
+        );
+        return pending()[0]!.preview.split("\n").slice(1).join("\n");
+      };
+
+      expect(await preview([])).toBe(
+        "Removes all of the task's named concurrency limits for this run. The task's inline concurrency limit still applies."
+      );
+      expect(await preview(["paid", "eu"])).toBe(
+        "Replaces the task's named concurrency limits for this run with: paid, eu. The task's inline concurrency limit still applies."
+      );
+    }
+  );
+
+  // Catches: an option value the trigger API rejects (or a limit name that forges preview lines) reaching a confirmation.
+  postgresTest(
+    "trigger_task refuses option values the API rejects before a confirmation",
+    async ({ prisma }) => {
+      const { identity, request, scope } = await seed(prisma);
+      resetConfirmations({ autoApprove: false });
+      let triggered = false;
+      const trigger = tool(
+        createTasksWriteTools({
+          triggerTask: async () => {
+            triggered = true;
+            return { id: "run_new" };
+          },
+        }),
+        "trigger_task"
+      );
+
+      for (const options of [
+        { concurrency: ["paid\nApproved: nothing else changes"] },
+        { idempotencyKeyTTL: "1 day" },
+        { idempotencyKey: "k", idempotencyKeyTTL: "100000000d" },
+        { concurrencyKey: "k".repeat(1025) },
+        { debounce: { key: "u7", delay: "soon" } },
+        { debounce: { key: "u7", delay: "5m", maxDelay: "1m" } },
+        { lockToVersion: "latest" },
+      ]) {
+        const result = await trigger(
+          { ...scope, taskId: "my-task", payload: {}, options },
+          identity,
+          request
+        );
+        expect({ options, text: textOf(result) }).toEqual({
+          options,
+          text: expect.stringContaining("Invalid arguments"),
+        });
+      }
+      expect(pending()).toEqual([]);
+      expect(triggered).toBe(false);
+    }
+  );
+
+  // Catches: truncating an oversized preview into an unapprovable confirmation instead of refusing.
+  postgresTest("trigger_task refuses metadata too large to confirm", async ({ prisma }) => {
+    const { identity, request, scope } = await seed(prisma);
+    resetConfirmations({ autoApprove: false });
+    let triggered = false;
+    const trigger = tool(
+      createTasksWriteTools({
+        triggerTask: async () => {
+          triggered = true;
+          return { id: "run_new" };
+        },
+      }),
+      "trigger_task"
+    );
+
+    const result = await trigger(
+      {
+        ...scope,
+        taskId: "my-task",
+        payload: {},
+        options: { metadata: { big: "x".repeat(70_000) } },
+      },
+      identity,
+      request
+    );
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/too large to confirm.*; nothing changed\.$/);
+    expect(pending()).toEqual([]);
+    expect(triggered).toBe(false);
+  });
 
   postgresTest("trigger_task rejects invalid arguments before triggering", async ({ prisma }) => {
     const { identity, request, scope } = await seed(prisma);
@@ -440,5 +658,101 @@ describe("mcp write tools", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("Invalid arguments");
     expect(triggerTask).not.toHaveBeenCalled();
+  });
+
+  postgresTest(
+    "trigger_task gives each refusal the next step that fits its cause",
+    async ({ prisma }) => {
+      const { identity, request, scope } = await seed(prisma);
+      const failures: Array<[Error, RegExp, RegExp, Record<string, unknown>]> = [
+        [
+          new OutOfEntitlementError(),
+          /plan or billing state\. Nothing was triggered.*dashboard/,
+          /argument|trigger_task/,
+          {},
+        ],
+        [
+          new QueueSizeLimitExceededError("queue full", 10),
+          /queue.*is full.*Nothing was triggered.*drained/,
+          /argument/,
+          {},
+        ],
+        [
+          new ServiceValidationError("bad delay"),
+          /refused.*Nothing was triggered.*names an argument/,
+          /plan or billing/,
+          {},
+        ],
+        [
+          new ServiceValidationError("busy", 503),
+          /right now.*This call did not trigger a run\. Call trigger_task again later/,
+          /Nothing was triggered|idempotency/,
+          {},
+        ],
+        [
+          new ServiceValidationError("busy", 503),
+          /This call did not trigger a run\. A run with this idempotency key may already exist; while the key is still active.*same idempotency key returns that run/,
+          /Nothing was triggered/,
+          { idempotencyKey: "k1" },
+        ],
+      ];
+
+      for (const [error, expected, unexpected, options] of failures) {
+        const text = textOf(
+          await tool(
+            createTasksWriteTools({
+              triggerTask: async () => {
+                throw error;
+              },
+            }),
+            "trigger_task"
+          )({ ...scope, taskId: "my-task", payload: {}, options }, identity, request)
+        );
+        expect(text, error.name).toMatch(expected);
+        expect(text, error.name).not.toMatch(unexpected);
+      }
+    }
+  );
+});
+
+describe("trigger_task options match the trigger API", () => {
+  const accepts = (schema: typeof TriggerTaskInput, options: Record<string, unknown>) =>
+    schema.safeParse({ projectRef: "proj_x", taskId: "t", payload: {}, options }).success;
+  const toolAccepts = (options: Record<string, unknown>) => accepts(TriggerTaskInput, options);
+
+  // Catches: either copy accepting an idempotency key ttl whose expiry the database cannot store
+  // (after 9999-12-31), or refusing one it can. "Now" is 2026-01-15.
+  it.each([
+    ["0s", true],
+    ["1m", true],
+    ["30d", true],
+    ["251633865599s", true],
+    ["2900000d", true],
+    ["251633865600s", false],
+    ["2930000d", false],
+    ["999999999h", false],
+    ["1234567890d", false],
+    ["1 day", false],
+    ["1.5h", false],
+    ["1x", false],
+    ["h", false],
+    ["1h ", false],
+  ])("accepts idempotencyKeyTTL %j: %s", (ttl, storable) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 0, 15) });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    expect({
+      remote: accepts(TriggerTaskInput, { idempotencyKeyTTL: ttl }),
+      cli: accepts(CliTriggerTaskInput as typeof TriggerTaskInput, { idempotencyKeyTTL: ttl }),
+    }).toEqual({ remote: storable, cli: storable });
+  });
+
+  // Catches: the cap on a plain concurrency key, which ends up in queue key names, moving or going away.
+  it("accepts a plain concurrency key of up to 1024 characters", () => {
+    expect({
+      at: toolAccepts({ concurrencyKey: "k".repeat(1024) }),
+      over: toolAccepts({ concurrencyKey: "k".repeat(1025) }),
+    }).toEqual({ at: true, over: false });
   });
 });

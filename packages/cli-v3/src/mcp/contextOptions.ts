@@ -13,13 +13,15 @@ import type { FileLogger } from "./logger.js";
  */
 export function toMcpContextOptions(
   options: McpCommandOptions,
-  fileLogger: FileLogger | undefined
+  fileLogger: FileLogger | undefined,
+  profileFromFlag = false
 ): McpContextOptions {
   return {
     projectRef: options.projectRef,
     fileLogger,
     apiUrl: options.apiUrl ?? CLOUD_API_URL,
     profile: options.profile,
+    profileFromFlag,
     readonly: options.readonly,
     devOnly: options.devOnly,
     skipTelemetry: options.skipTelemetry,

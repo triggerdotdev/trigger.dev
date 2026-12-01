@@ -8,6 +8,8 @@ Connect a provider to an [endpoint](/webhooks/overview) by registering the endpo
 
 Deploy the project or start `trigger dev` first. Once the CLI finds the endpoint, it appears on the environment's **Webhooks** page. The **Signing secret** column shows **Ready** when the endpoint can verify deliveries and **Needs secret** until then. Every delivery is rejected while an endpoint needs its secret.
 
+<DashboardFigure name="webhooks" highlight="signing-secret" />
+
 ## Set it up by hand
 
 <Steps>
@@ -18,9 +20,11 @@ Deploy the project or start `trigger dev` first. Once the CLI finds the endpoint
     Add the URL as the webhook destination in your provider's dashboard and select the events your subscribers need.
   </Step>
   <Step title="Set the credential">
-    Choose **Set signing secret** and paste the secret the provider issues, choose **Generate secret** and paste the value into the provider, or choose **Set public key** for a provider that signs with a key pair. The [provider page](/webhooks/providers) says which one it needs; see [Signing secrets](/webhooks/signing-secrets#set-the-credential).
+    On the endpoint's **Settings** tab, choose **Set signing secret** and paste the secret the provider issues, choose **Generate secret** and paste the value into the provider, or choose **Set public key** for a provider that signs with a key pair. The [provider page](/webhooks/providers) says which one it needs; see [Signing secrets](/webhooks/signing-secrets#set-the-credential).
 
     Set the credential before sending a test event or asking the provider to validate the URL.
+
+    <DashboardFigure name="webhook-endpoint-settings" highlight="settings-tab:1, set-secret:2, generate-secret:2" />
   </Step>
 </Steps>
 

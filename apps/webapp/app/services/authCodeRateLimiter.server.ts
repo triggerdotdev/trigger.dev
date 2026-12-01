@@ -40,6 +40,8 @@ const authorizationCodeMintIpRateLimiter = singleton(
       redisClient: getRedisClient(),
       keyPrefix: "auth:authcode:mint:ip",
       limiter: Ratelimit.slidingWindow(30, "1 m"), // 30 code mints / min / IP
+      // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+      timeoutMs: 0,
       logSuccess: false,
       logFailure: true,
     })
@@ -55,6 +57,8 @@ const authorizationCodeTokenPollRateLimiter = singleton(
       redisClient: getRedisClient(),
       keyPrefix: "auth:authcode:token:code",
       limiter: Ratelimit.slidingWindow(100, "1 m"), // 100 polls / min / code (CLI polls ~60/min)
+      // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+      timeoutMs: 0,
       logSuccess: false,
       logFailure: false,
     })

@@ -8,7 +8,7 @@ import { useProject } from "~/hooks/useProject";
 import { useSearchParams } from "~/hooks/useSearchParam";
 import type { NextRunList } from "~/presenters/v3/NextRunListPresenter.server";
 import { useRunsLiveReload } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.runs._index/useRunsLiveReload";
-import { TaskRunsTable } from "./TaskRunsTable";
+import { type RunsTableExtraColumn, TaskRunsTable } from "./TaskRunsTable";
 
 /**
  * Compact "N new runs" button, shown in a task page's header to the left of the
@@ -45,11 +45,13 @@ export function TaskRunsList({
   taskSlug,
   onNewRunsCountChange,
   showNewRunsRef,
+  extraColumns,
 }: {
   list: NextRunList;
   taskSlug: string;
   onNewRunsCountChange: (count: number) => void;
   showNewRunsRef: MutableRefObject<() => void>;
+  extraColumns?: RunsTableExtraColumn[];
 }) {
   const organization = useOrganization();
   const project = useProject();
@@ -109,6 +111,9 @@ export function TaskRunsList({
         variant="dimmed"
         showTopBorder={false}
         stickyHeader
+        extraColumns={extraColumns}
+        // The task is in the page's path, not its search: the inspector's Next and Previous stay in it.
+        additionalTableState={{ tasks: taskSlug }}
       />
     </div>
   );

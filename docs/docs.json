@@ -76,6 +76,7 @@
                 "pages": [
                   "ai-chat/patterns/sub-agents",
                   "ai-chat/patterns/version-upgrades",
+                  "ai-chat/patterns/mid-turn-handover",
                   "ai-chat/patterns/database-persistence",
                   "ai-chat/patterns/persistence-and-replay",
                   "ai-chat/patterns/branching-conversations",
@@ -182,6 +183,7 @@
               "tags",
               "runs/metadata",
               "tasks/streams",
+              "tasks/signals",
               "run-usage",
               "context",
               "runs/priority",
@@ -306,12 +308,12 @@
             "pages": [
               "deployment/overview",
               "deploy-environment-variables",
-              "vault",
               "github-actions",
               "deployment/trusted-publishing",
               "deployment/preview-branches",
               "deployment/dev-branches",
               "deployment/atomic-deployment",
+              "deployment/skew-protection-threshold",
               {
                 "group": "Deployment integrations",
                 "pages": ["github-integration", "vercel-integration"]
@@ -422,6 +424,7 @@
               "self-hosting/overview",
               "self-hosting/docker",
               "self-hosting/kubernetes",
+              "self-hosting/buffered-tasks",
               "self-hosting/security",
               {
                 "group": "Environment variables",
@@ -576,7 +579,10 @@
               "management/deployments/list",
               "management/deployments/retrieve",
               "management/deployments/get-latest",
-              "management/deployments/promote"
+              "management/deployments/promote",
+              "management/deployments/get-skew-protection-threshold",
+              "management/deployments/set-skew-protection-threshold",
+              "management/deployments/clear-skew-protection-threshold"
             ]
           },
           {
@@ -632,6 +638,7 @@
             "pages": [
               "guides/ai-agents/overview",
               "guides/ai-agents/chat-agent",
+              "guides/ai-agents/deploy-a-breaking-change",
               "guides/ai-agents/generate-translate-copy",
               "guides/ai-agents/route-question",
               "guides/ai-agents/respond-and-check-content",
@@ -895,6 +902,10 @@
   },
   "redirects": [
     {
+      "source": "/vault",
+      "destination": "/deploy-environment-variables"
+    },
+    {
       "source": "/webhooks/sources",
       "destination": "/webhooks/verification"
     },
@@ -1088,7 +1099,7 @@
     },
     {
       "source": "/frontend/react-hooks/realtime",
-      "destination": "/realtime/react-hooks/realtime"
+      "destination": "/realtime/react-hooks/subscribe"
     },
     {
       "source": "/frontend/react-hooks/triggering",

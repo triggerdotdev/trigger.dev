@@ -1,6 +1,7 @@
 /** Audited against the server routes, not inferred from method names or HTTP verbs. */
 export const runTokenOperationPolicy = {
   triggerTask: true,
+  buffer: true,
   batchTriggerV3: true,
   createBatch: true,
   streamBatchItems: true,
@@ -46,6 +47,10 @@ export const runTokenOperationPolicy = {
   readSessionStreamRecords: true,
   subscribeToSessionStream: true,
   createSessionStreamWaitpoint: true,
+  subscribeToEnvironmentSignals: true,
+  sendSignal: true,
+  clearSignal: true,
+  getLatestSignal: true,
   resolvePrompt: true,
   createWebhookWaiter: true,
   cancelWebhookWaiter: true,

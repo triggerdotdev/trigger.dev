@@ -9,11 +9,12 @@ import {
 import { MCP_REMOTE_TRIGGER_SOURCE } from "~/utils/triggerSource";
 import { v3BulkActionPath } from "~/utils/pathBuilder";
 import { BulkActionService } from "~/v3/services/bulk/BulkActionV2.server";
-import { ServiceValidationError } from "~/v3/services/common.server";
 import type { McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { defineWriteTool, fencedError } from "./defineWrite.server";
+import { defineWriteTool } from "./defineWrite.server";
+import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
+import { serviceRefusal } from "./triggerRefusal.server";
 import {
   abortBulkActionPreview,
   createBulkActionPreview,
@@ -91,17 +92,23 @@ function findBulkAction(friendlyId: string, environmentId: string) {
   });
 }
 
-function serviceError(error: unknown, source: string) {
-  if (error instanceof ServiceValidationError) return fencedError(error.message, source);
+function serviceError(error: unknown, tool: string) {
+  const refusal = serviceRefusal(error, {
+    tool,
+    what: "The bulk action request",
+    nothing: "Nothing changed.",
+    didNot: "This call did not change any bulk action.",
+  });
+  if (refusal) return refusal;
   throw error;
 }
 
 function invalidCreateArgs(args: Record<string, unknown> | undefined): string | undefined {
   if ((args?.runIds === undefined) === (args?.filter === undefined)) {
-    return "Invalid arguments: pass either runIds or filter";
+    return "Pass either runIds or filter, not both and not neither. Nothing was created.";
   }
   if (args?.region !== undefined && args?.action !== "replay") {
-    return "Invalid arguments: region can only be set for replay";
+    return "The region argument can only be set when action is replay. Remove it or change the action. Nothing was created.";
   }
   return undefined;
 }
@@ -135,15 +142,14 @@ const createBulkAction = defineWriteTool({
   },
   run: async (input, ctx) => {
     const environment = await resolveToolEnvironment(ctx);
-    if (!environment) return fencedError("Environment not found", "bulk-action-error");
+    if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
     if (
       input.action === "replay" &&
       !ctx.ability?.can("trigger", { type: "tasks", envType: environment.type })
     ) {
-      return fencedError(
-        "Bulk replay needs permission to trigger every task in this environment",
-        "bulk-action-error"
+      return errorResult(
+        "Bulk replay needs permission to trigger every task in this environment. Nothing was created."
       );
     }
 
@@ -163,7 +169,7 @@ const createBulkAction = defineWriteTool({
         triggerSource: MCP_REMOTE_TRIGGER_SOURCE,
       }));
     } catch (error) {
-      return serviceError(error, "bulk-action-error");
+      return serviceError(error, "create_bulk_action");
     }
 
     const created = await findBulkAction(bulkActionId, environment.id);
@@ -171,7 +177,7 @@ const createBulkAction = defineWriteTool({
     const id = renderBulkActionId(bulkActionId);
     const lines = [
       runIds
-        ? `Started bulk action ${id} to ${input.action} the ${runIds.length} distinct run ID${runIds.length === 1 ? "" : "s"} given: ${total} found in this environment within the last ${DEFAULT_RUN_PERIOD} when it was created. Runs not indexed yet may still be included; the others are skipped.`
+        ? `Started bulk action ${id} to ${input.action} the ${runIds.length} distinct run ID${runIds.length === 1 ? "" : "s"} given: ${total} found in this environment when it was created. Runs not indexed yet may still be included; the others are skipped.`
         : `Started bulk action ${id} to ${input.action} about ${total} run${total === 1 ? "" : "s"} (counted when it was created; the filter is checked again as each batch is processed).`,
     ];
     lines.push(
@@ -212,12 +218,12 @@ export const bulkActionsWriteTools: McpToolDefinition[] = [
     },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return fencedError("Environment not found", "bulk-action-error");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       try {
         await new BulkActionService().abort(input.bulkActionId, environment.id);
       } catch (error) {
-        return serviceError(error, "bulk-action-error");
+        return serviceError(error, "abort_bulk_action");
       }
 
       return textResult(

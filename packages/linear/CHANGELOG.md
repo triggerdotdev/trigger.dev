@@ -1,5 +1,28 @@
 # @trigger.dev/linear
 
+## 4.9.0
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.0`
+
+## 4.8.10
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@trigger.dev/core@4.8.10`
+  - `@trigger.dev/sdk@4.8.10`
+
+## 4.8.9
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@trigger.dev/core@4.8.9`
+  - `@trigger.dev/sdk@4.8.9`
+
 ## 4.8.8
 
 ### Patch Changes

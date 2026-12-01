@@ -83,6 +83,8 @@ type SegmentedControlProps = {
   onChange?: (value: string) => void;
   /** Override the control's outer styling (e.g. a height that matches an adjacent input). */
   className?: string;
+  /** Accessible name for the group, when no visible label is linked to it. */
+  ariaLabel?: string;
 };
 
 export default function SegmentedControl({
@@ -94,6 +96,7 @@ export default function SegmentedControl({
   fullWidth,
   onChange,
   className,
+  ariaLabel,
 }: SegmentedControlProps) {
   const variantStyle = variants[variant];
   const [uncontrolledValue, setUncontrolledValue] = useState(defaultValue ?? options[0].value);
@@ -161,6 +164,7 @@ export default function SegmentedControl({
         value={value}
         defaultValue={defaultValue ?? options[0].value}
         name={name}
+        aria-label={ariaLabel}
         onChange={(c: string) => {
           setUncontrolledValue(c);
           if (onChange) {

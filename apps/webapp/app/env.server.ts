@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto";
 import { z } from "zod";
 import { resolveEncryptionKeyring, parseEncryptionKeyring } from "./utils/encryptionKeyring.server";
 import { MachinePresetName } from "@trigger.dev/core/v3";
@@ -10,10 +11,28 @@ import { OidcIssuerSchema } from "./utils/oidcIssuer";
 import { isValidDatabaseUrl } from "./utils/db";
 import { parseDeployBaseImages } from "~/v3/deployBaseImages.server";
 import { parseRunOpsShards, validateShardListAgainstNewUrl } from "~/v3/runOpsShards.server";
+import { parseWorkerActionTokenConfig } from "~/v3/services/worker/workerActionTokenVerifier.server";
 import { isValidRegex } from "./utils/regex";
 import { isValidCronExpression } from "./utils/cron";
+import { DEFAULT_EVENT_RETENTION_DAYS } from "~/v3/eventRepository/eventRetention";
 import { isValidDuration } from "./services/realtime/duration.server";
 import { WorkerQueueSubscriptionPolicyEnv } from "./runEngine/concerns/workerQueueSubscriptions.server";
+import { applyBufferRolePreset } from "./v3/buffer/bufferRolePreset";
+
+const isEd25519PrivateKey = (value: string) => {
+  try {
+    const key = createPrivateKey({
+      key: Buffer.from(value, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    return key.asymmetricKeyType === "ed25519";
+  } catch {
+    return false;
+  }
+};
+
+applyBufferRolePreset(process.env);
 
 // `z.string()` constrained to a `parseDuration`-parseable string (e.g.
 // `7d`, `1h`). Validated at boot so a typo'd duration fails fast.
@@ -92,7 +111,7 @@ const GithubAppEnvSchema = z.preprocess(
       z.object({
         GITHUB_APP_ENABLED: z.literal("1"),
         GITHUB_APP_ID: z.string(),
-        GITHUB_APP_PRIVATE_KEY: z.string(),
+        GITHUB_APP_PRIVATE_KEY: z.string().transform((key) => key.replace(/\\n/g, "\n")),
         GITHUB_APP_WEBHOOK_SECRET: z.string(),
         GITHUB_APP_SLUG: z.string(),
         GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
@@ -131,6 +150,12 @@ const S2EnvSchema = z.preprocess(
         S2_ACCESS_TOKEN: z.string(),
         S2_DEPLOYMENT_LOGS_BASIN_NAME: z.string(),
         S2_DEPLOYMENT_STREAMS_LOCAL: z.string().default("0"),
+        // A self-hosted S2 (e.g. s2-lite), instead of s2.dev. The public endpoint is the one
+        // browsers read build logs from, when it differs from the server's.
+        S2_DEPLOYMENT_LOGS_ENDPOINT: z.string().url().optional(),
+        S2_DEPLOYMENT_LOGS_PUBLIC_ENDPOINT: z.string().url().optional(),
+        // s2-lite has no access tokens: read the logs without a scoped token.
+        S2_DEPLOYMENT_LOGS_SKIP_ACCESS_TOKENS: z.enum(["0", "1"]).default("0"),
         S2_DEPLOYMENT_LOGS_TOKEN_VALIDITY_MS: z.coerce
           .number()
           .int()
@@ -434,6 +459,9 @@ const EnvironmentSchema = z
     ENCRYPTION_KEYRING: z.string().transform(parseEncryptionKeyring).optional(),
     SECRET_PROXY_ENABLED: BoolEnv.default(false),
     SECRET_PROXY_RESOLVER_ENABLED: BoolEnv.default(false),
+    // Comma-separated HTTPS hosts every restricted sandbox may reach, beyond those derived from the
+    // platform's own URLs (API, streams, object storage, OTel).
+    SANDBOX_NETWORK_PLATFORM_HOSTS: z.string().optional(),
     SECRET_PROXY_PLACEHOLDER_KEYS: z.preprocess(
       (value) => (value === "" ? undefined : value),
       z.string().optional()
@@ -442,6 +470,24 @@ const EnvironmentSchema = z
       (value) => (value === "" ? undefined : value),
       z.string().min(32).optional()
     ),
+    // The relay's ServiceAccount, checked when WORKLOAD_IDENTITY_ISSUERS is set.
+    SECRET_PROXY_RELAY_SUBJECT: z
+      .string()
+      .min(1)
+      .default("system:serviceaccount:v4-infra:secret-proxy-relay"),
+    // Comma-separated Kubernetes ServiceAccount token issuers (cluster OIDC issuer URLs) whose
+    // workloads may authenticate to internal platform services. When set, those services accept
+    // only workload identity tokens, never their shared tokens.
+    WORKLOAD_IDENTITY_ISSUERS: z
+      .string()
+      .default("")
+      .transform((raw) =>
+        raw
+          .split(",")
+          .map((issuer) => issuer.trim())
+          .filter(Boolean)
+      )
+      .pipe(z.array(z.string().url().startsWith("https://"))),
     ENVIRONMENT_ENCRYPTION_ENABLED: BoolEnv.default(false),
     ENVIRONMENT_ENCRYPTION_KMS_KEY_ARN: z.preprocess(
       (value) => (value === "" ? undefined : value),
@@ -494,6 +540,34 @@ const EnvironmentSchema = z
     MAGIC_LINK_SAME_BROWSER_REQUIRED: BoolEnv.default(true),
     APP_ORIGIN: z.string().default("http://localhost:3030"),
     PUBLIC_APP_ORIGIN: z.url().optional(),
+    // Comma-separated origins of the docs site, the only origins that may read the signed-in
+    // reader (/resources/docs/*) with credentials and that the docs sign-in returns to.
+    DOCS_ORIGINS: z
+      .string()
+      .default("https://trigger.dev")
+      .transform((raw) =>
+        raw
+          .split(",")
+          .map((origin) => origin.trim())
+          .filter(Boolean)
+      )
+      // Each entry is an origin like https://trigger.dev; a bad one fails at startup, not per request.
+      // Normalized to the origin, since browsers send Origin without a trailing slash or path.
+      .pipe(
+        z
+          .array(z.url({ protocol: /^https?$/ }))
+          .transform((origins) => origins.map((o) => new URL(o).origin))
+      ),
+    // Signs the grant that lets a reader fetch docs gated on their orgs' feature flags: an Ed25519
+    // private key, base64 PKCS#8 DER (apps/docs/README.md has the command for a key pair). The docs
+    // site holds only the public key. Unset: no grant, so readers see no gated docs.
+    DOCS_GRANT_PRIVATE_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .refine(isEd25519PrivateKey, "must be an Ed25519 private key, base64 PKCS#8 DER")
+        .optional()
+    ),
     OIDC_ISSUER_URL: z.preprocess(
       (value) => (value === "" ? undefined : value),
       OidcIssuerSchema.optional()
@@ -1052,6 +1126,11 @@ const EnvironmentSchema = z
     // log-only mode before enforcement.
     DEPRECATE_V3_CLI_DEPLOYS_ENABLED: z.string().default("0"),
 
+    // Parsed in cliVersionPolicy.server.ts, where a bad value is logged instead of failing boot.
+    DEPLOY_MIN_CLI_VERSION: z.string().optional(),
+    DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM: z.string().optional(),
+    DEPLOY_CLI_VERSION_WARNING_LOOKBACK_DAYS: z.coerce.number().int().positive().max(365).catch(30),
+
     // Verify the deploy image exists before promoting. Disable for out-of-band/air-gapped push. ECR only.
     DEPLOY_IMAGE_VERIFICATION_ENABLED: BoolEnv.default(true),
 
@@ -1070,6 +1149,35 @@ const EnvironmentSchema = z
       .string()
       .regex(/^[a-z0-9]+$/)
       .optional(),
+
+    // Buffered tasks: items are written to the object store (the provider named by
+    // BUFFERED_TASKS_OBJECT_STORE_PROTOCOL, else the default one) under BUFFERED_TASKS_OBJECT_PREFIX.
+    BUFFERED_TASKS_OBJECT_STORE_PROTOCOL: z
+      .string()
+      .regex(/^[a-z0-9]+$/)
+      .optional(),
+    // For tests. Changing it on a running deployment strands every held item, so
+    // it isn't documented for operators.
+    BUFFERED_TASKS_OBJECT_PREFIX: z.string().default("buffer"),
+    // Whether orgs without their own bufferedTasks flag (and no global one) can buffer items.
+    BUFFERED_TASKS_ENABLED: z.string().default("1"),
+    BUFFERED_TASKS_INGEST_INTERVAL_MS: z.coerce.number().int().default(50),
+    // "all": this process accepts and stores items. "api": forward items to BUFFERED_TASKS_INGEST_ORIGIN
+    // and never write to the buffer store. "ingest": serve only the internal ingest endpoint.
+    // "consumer": only turn windows into runs (no HTTP beyond the health check).
+    BUFFERED_TASKS_ROLE: z.enum(["all", "api", "ingest", "consumer"]).default("all"),
+    BUFFERED_TASKS_INGEST_ORIGIN: z.string().optional(),
+    BUFFERED_TASKS_INGEST_SECRET: z.string().optional(),
+    // Windows are spread over shards by (env, task, bufferKey). It can grow to a multiple of the
+    // current count (at most 4x per change) and never shrink.
+    // Default 1 with BUFFERED_TASKS_ROLE=all (one process does everything), else 16.
+    BUFFERED_TASKS_SHARD_COUNT: z.coerce.number().int().min(1).max(256).optional(),
+    // Buffered items per second per environment (token bucket, separate from the API rate limit).
+    BUFFERED_TASKS_INGEST_RATE_LIMIT_PER_SECOND: z.coerce.number().int().default(1000),
+    BUFFERED_TASKS_INGEST_RATE_LIMIT_BURST: z.coerce.number().int().default(2000),
+    // Per environment, what may wait in buffer windows before new items get a 429.
+    BUFFERED_TASKS_MAX_HELD_WINDOWS_PER_ENV: z.coerce.number().int().min(1).default(100_000),
+    BUFFERED_TASKS_MAX_HELD_ITEMS_PER_ENV: z.coerce.number().int().min(1).default(1_000_000),
 
     ARTIFACTS_OBJECT_STORE_BUCKET: z.string().optional(),
     ARTIFACTS_OBJECT_STORE_BASE_URL: z.string().optional(),
@@ -1113,6 +1221,9 @@ const EnvironmentSchema = z
     // cutoff pass (grandfathered). Default off = no run-row read, byte-for-byte today's behavior.
     WORKLOAD_CREATED_AT_GATE_ENABLED: z.string().default("0"),
     WORKLOAD_TOKEN_CUTOFF: z.string().datetime().optional(),
+    WORKLOAD_TOKEN_PUBLIC_KEYS: z.string().optional(),
+    WORKER_ACTION_TOKEN_MODES: z.string().optional(),
+    WORKER_ACTION_TOKEN_CUTOFF: z.string().datetime().optional(),
     // Free orgs without a verified card can't deploy to cloud. Off by default. With no cutoff, every
     // Free org is gated; with one, only orgs created at or after it.
     CARD_VERIFICATION_GATE_ENABLED: BoolEnv.default(false),
@@ -1605,6 +1716,14 @@ const EnvironmentSchema = z
     RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: z.string().optional(),
     // Infrastructure only; the global/org waitpointStoreEnabled flag owns activation.
     RUN_ENGINE_WAITPOINT_STORE_REDIS_URL: z.string().optional(),
+    // How long completed waitpoints (and finished runs' waitpoint state) stay in the waitpoint
+    // store. Keep it at least RUN_ENGINE_SNAPSHOT_STORE_COMPLETED_TTL_MS, so a run that can
+    // still read its snapshots also finds its waitpoints.
+    RUN_ENGINE_WAITPOINT_STORE_COMPLETED_TTL_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(24 * 60 * 60 * 1_000),
     // How long a fetched org snapshotStoreMode override is reused per process. 0 disables caching.
     RUN_ENGINE_SNAPSHOT_STORE_DIAL_CACHE_MS: z.coerce.number().int().min(0).default(5000),
     // How long a finished run's snapshot state stays in the store. Redis-primary runs fail closed
@@ -2477,6 +2596,10 @@ const EnvironmentSchema = z
     // per-deploy, but DEFAULTS encode the canonical legacy=0 / new=1 contract.
     RUN_REPLICATION_LEGACY_ORIGIN_GENERATION: z.coerce.number().int().default(0),
     RUN_REPLICATION_NEW_ORIGIN_GENERATION: z.coerce.number().int().default(1),
+    // "1" builds the MemoryDB source at a replication process's boot; anything else leaves it off.
+    RUN_REPLICATION_MEMORYDB_ENABLED: z.string().default("0"),
+    // The MemoryDB source's origin generation, the top 8 bits of every version it writes.
+    RUN_REPLICATION_MEMORYDB_ORIGIN_GENERATION: z.coerce.number().int().default(254),
 
     // Run-ops id mint cutover — per-env, canary-first, OFF by default.
     // Even when on, an env mints run-ops ids only if its per-org runOpsMintKind flag is
@@ -2485,8 +2608,9 @@ const EnvironmentSchema = z
     RUN_OPS_MINT_FLAG_CACHE_TTL_MS: z.coerce.number().int().default(30_000),
     RUN_OPS_MINT_FLAG_CACHE_MAX_ENTRIES: z.coerce.number().int().default(10_000),
     // Deterministic wall-clock cutover after a runOpsMintKind flip. Must exceed the sum
-    // of RUN_OPS_MINT_FLAG_CACHE_TTL_MS and the control-plane cache TTL so every process
-    // (stale or fresh) resolves to the same kind for the whole window. See mintFlipGrace.ts.
+    // of RUN_OPS_MINT_FLAG_CACHE_TTL_MS, the control-plane cache TTL and
+    // GLOBAL_FLAGS_RELOAD_INTERVAL_MS so every process (stale or fresh) resolves to the
+    // same kind for the whole window. See mintFlipGrace.ts.
     RUN_OPS_MINT_FLIP_GRACE_MS: z.coerce.number().int().default(90_000),
 
     // Session replication (Postgres → ClickHouse sessions_v1). Shares Redis
@@ -2797,6 +2921,11 @@ const EnvironmentSchema = z
     EVENTS_CLICKHOUSE_MAX_LIVE_RELOADING_SETTING: z.coerce.number().int().default(2000),
     EVENTS_CLICKHOUSE_TRACE_CHUNK_SIZE: z.coerce.number().int().positive().default(1_000),
     EVENTS_CLICKHOUSE_MAX_TRACE_VIEW_COUNT: z.coerce.number().int().positive().default(150_000),
+    EVENTS_CLICKHOUSE_RETENTION_DAYS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_EVENT_RETENTION_DAYS),
 
     // OTLP ingest transform worker pool (opt-in). When enabled, decode/convert/enrich run in a
     // worker_threads pool instead of the request event loop; the single consolidated insert path
@@ -3017,6 +3146,19 @@ const EnvironmentSchema = z
         path: ["RUN_OPS_SHARDS"],
         message:
           "RUN_OPS_SHARDS is non-empty but RUN_OPS_DATABASE_URL is unset; a shard requires the gen-1 new store",
+      });
+    }
+    try {
+      parseWorkerActionTokenConfig({
+        modes: env.WORKER_ACTION_TOKEN_MODES,
+        publicKeys: env.WORKLOAD_TOKEN_PUBLIC_KEYS,
+        cutoff: env.WORKER_ACTION_TOKEN_CUTOFF,
+      });
+    } catch (error) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["WORKER_ACTION_TOKEN_MODES"],
+        message: error instanceof Error ? error.message : String(error),
       });
     }
   });

@@ -15,6 +15,8 @@ import { typedjson, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { PageBody, PageContainer } from "~/components/layout/AppLayout";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
+import { McpClientName } from "~/components/mcp/McpClientName";
+import { Badge } from "~/components/primitives/Badge";
 import { Callout } from "~/components/primitives/Callout";
 import { ClipboardField } from "~/components/primitives/ClipboardField";
 import { DateTime } from "~/components/primitives/DateTime";
@@ -44,6 +46,8 @@ import { SimpleTooltip } from "~/components/primitives/Tooltip";
 import { redirectWithSuccessMessage } from "~/models/message.server";
 import { prisma } from "~/db.server";
 import { extractClientIp } from "~/utils/extractClientIp.server";
+import { mcpBlockingOrganizations } from "~/mcp/policy/mcpAccess.server";
+import { logger } from "~/services/logger.server";
 import { rbac } from "~/services/rbac.server";
 import {
   type CreatedPersonalAccessToken,
@@ -58,6 +62,7 @@ import {
 import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { requireUserId } from "~/services/session.server";
 import { apiKeyExpiryDay, apiKeyExpiryTimestamp } from "~/utils/apiKeyExpiry";
+import { mcpClientKindLabel } from "~/utils/mcpClient";
 import { docsPath, personalAccessTokensPath } from "~/utils/pathBuilder";
 
 import { WhenAgentUnavailable } from "~/components/dashboard-agent/WhenAgentUnavailable";
@@ -145,15 +150,27 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     // has no TokenRole store, so only surface it when a plugin is
     // installed. Tokens without a cap (legacy, or created when no
     // plugin was present) render as "-".
+    const blocking = await mcpBlockingOrganizations(userId, [
+      ...new Set(personalAccessTokens.flatMap((pat) => pat.mcpClient?.id ?? [])),
+    ]).catch((error: unknown) => {
+      logger.warn("Couldn't read where the user's MCP connections are blocked", { userId, error });
+      return new Map<string, string[]>();
+    });
+    const withBlocks = personalAccessTokens.map(({ mcpClient, ...pat }) => {
+      if (!mcpClient) return { ...pat, mcpClient: null, blockedIn: [] };
+      const { id, ...client } = mcpClient;
+      return { ...pat, mcpClient: client, blockedIn: blocking.get(id) ?? [] };
+    });
+
     const showMaxRole = await rbac.isUsingPlugin();
     const tokensWithMaxRole = showMaxRole
       ? await Promise.all(
-          personalAccessTokens.map(async (pat) => ({
+          withBlocks.map(async (pat) => ({
             ...pat,
             maxRole: (await rbac.getTokenRole(pat.id))?.name ?? null,
           }))
         )
-      : personalAccessTokens.map((pat) => ({ ...pat, maxRole: null as string | null }));
+      : withBlocks.map((pat) => ({ ...pat, maxRole: null as string | null }));
 
     return typedjson({
       personalAccessTokens: tokensWithMaxRole,
@@ -330,7 +347,19 @@ export default function Page() {
                 personalAccessTokens.map((personalAccessToken) => {
                   return (
                     <TableRow key={personalAccessToken.id} className="group">
-                      <TableCell>{personalAccessToken.name}</TableCell>
+                      <TableCell>
+                        {personalAccessToken.mcpClient ? (
+                          <div className="flex flex-col gap-1">
+                            <span>{personalAccessToken.name}</span>
+                            <McpClientLabel
+                              client={personalAccessToken.mcpClient}
+                              blockedIn={personalAccessToken.blockedIn}
+                            />
+                          </div>
+                        ) : (
+                          personalAccessToken.name
+                        )}
+                      </TableCell>
                       <TableCell>{personalAccessToken.obfuscatedToken}</TableCell>
                       {showMaxRole && <TableCell>{personalAccessToken.maxRole ?? "-"}</TableCell>}
                       <TableCell>
@@ -398,6 +427,25 @@ export default function Page() {
 }
 
 type SystemRole = { id: string; name: string; description: string };
+
+function McpClientLabel({
+  client,
+  blockedIn,
+}: {
+  client: Omit<NonNullable<ObfuscatedPersonalAccessToken["mcpClient"]>, "id">;
+  blockedIn: string[];
+}) {
+  return (
+    <span className="flex items-center gap-1.5 text-xs text-text-dimmed">
+      <Badge variant="extra-small">MCP connection</Badge>
+      <McpClientName client={client} />
+      <span>· {mcpClientKindLabel(client.kind)}</span>
+      {blockedIn.length > 0 && (
+        <span className="text-warning">· Blocked in {blockedIn.join(", ")}</span>
+      )}
+    </span>
+  );
+}
 
 /** An expired token, styled like an expired API key: dimmed, with a warning icon. */
 function ExpiredLabel({ children }: { children: React.ReactNode }) {
@@ -575,7 +623,11 @@ function CreatePersonalAccessToken({
   );
 }
 
-function RevokePersonalAccessToken({ token }: { token: ObfuscatedPersonalAccessToken }) {
+function RevokePersonalAccessToken({
+  token,
+}: {
+  token: Pick<ObfuscatedPersonalAccessToken, "id" | "name"> & { mcpClient: object | null };
+}) {
   const lastSubmission = useActionData();
 
   const [form, _fields] = useForm({
@@ -603,6 +655,12 @@ function RevokePersonalAccessToken({ token }: { token: ObfuscatedPersonalAccessT
               <Paragraph className="mb-1">
                 Are you sure you want to revoke "{token.name}"? This can't be reversed.
               </Paragraph>
+              {token.mcpClient ? (
+                <Paragraph className="mb-1">
+                  This revokes this connection only. Other connections the same MCP client has on
+                  your account keep working; each is listed separately.
+                </Paragraph>
+              ) : null}
               <FormButtons
                 confirmButton={
                   <Form method="post" {...getFormProps(form)}>

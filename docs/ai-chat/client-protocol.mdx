@@ -278,13 +278,13 @@ Re-calling `POST /api/v1/sessions` with the same `(taskIdentifier, externalId)` 
 
 ### Refreshing the token
 
-The `publicAccessToken` returned by `POST /api/v1/sessions` is valid for 60 minutes. Two ways to keep going past that:
+The `publicAccessToken` returned by `POST /api/v1/sessions` is valid for 60 minutes, and the stream does not carry a replacement. Renew it from your server, after your own check that this user may use the chat, before it expires or when a request returns 401 or 403:
 
-1. **Take refreshed tokens from the stream.** Most `turn-complete` control records on `.out` carry a `public-access-token` header with a refreshed JWT (see [`turn-complete` control record](#turn-complete-control-record)). The header is optional and may be absent on some turns (for example an errored turn), so replace your stored token whenever the header is present rather than expecting it every turn. For active conversations it rolls on its own.
-2. **Re-call `POST /api/v1/sessions`.** Idempotent, returns `isCached: true` and a brand-new 60-minute token. Use this if a chat goes idle long enough that the SSE stream has closed and you need to resume.
+1. **Re-call `POST /api/v1/sessions`.** Idempotent, returns `isCached: true` and a brand-new 60-minute token. This also resumes a chat that went idle long enough for the SSE stream to close.
+2. **Mint a token with `auth.createPublicToken`.** Pass `scopes: { read: { sessions: chatId }, write: { sessions: chatId } }`. This is what the `accessToken` callback of `TriggerChatTransport` does.
 
 <Note>
-  The built-in SDK clients (`TriggerChatTransport` from `@trigger.dev/sdk`, `AgentChat` from `@trigger.dev/sdk/chat`) call this endpoint and persist the refreshed `publicAccessToken` automatically, refreshing on every `turn-complete` control record.
+  `TriggerChatTransport` from `@trigger.dev/sdk` renews its token only through its `accessToken` callback, on a 401 or 403 and when a long-running subscription reconnects after the token expired. It never takes a token from the stream. `AgentChat` from `@trigger.dev/sdk/chat` authenticates with your environment's secret key and has no session token to renew.
 </Note>
 
 ## Step 2: Subscribe to `.out`
@@ -373,7 +373,7 @@ Three kinds of records can arrive on the wire. They all share the `batch` envelo
 | Kind | `headers[0][0]` | `headers` carries | `body` |
 | --- | --- | --- | --- |
 | **Data record** | _empty array or non-empty name_ | (currently none from the agent) | JSON envelope `{"data": UIMessageChunk, "id": <partId>}` |
-| **Trigger control record** | `"trigger-control"` | `["trigger-control", <subtype>]` plus subtype-specific siblings (e.g. `["public-access-token", <jwt>]` and `["session-in-event-id", <seq>]` on `turn-complete`) | empty string |
+| **Trigger control record** | `"trigger-control"` | `["trigger-control", <subtype>]` plus subtype-specific siblings (e.g. `["session-in-event-id", <seq>]` on `turn-complete`) | empty string |
 | **S2 command record** | `""` (empty name) | `["", "<op>"]` (currently `"trim"`) | opaque bytes — S2-interpreted |
 
 **Uniform filter rule for custom readers:**
@@ -389,8 +389,7 @@ if (record.headers?.[0]?.[0] === "") continue;
 // dispatch as a UIMessageChunk.
 const controlValue = record.headers?.find(([name]) => name === "trigger-control")?.[1];
 if (controlValue === "turn-complete") {
-  const token = record.headers.find(([name]) => name === "public-access-token")?.[1];
-  // ...fire your turn-complete handler with the optional refreshed token...
+  // ...fire your turn-complete handler...
   continue;
 }
 if (controlValue === "upgrade-required") {
@@ -398,12 +397,16 @@ if (controlValue === "upgrade-required") {
   // by the time this arrives — subsequent chunks are from the new run...
   continue;
 }
+// Any other control record (`turn-start`, `turn-join`, and subtypes added
+// later): its body is empty, so never parse it. Ignore it, or use it as
+// described under "Which turn a record belongs to".
+if (controlValue) continue;
 
 // Otherwise: data record. Parse the body, dispatch the UIMessageChunk.
 const { data: chunk } = JSON.parse(record.body);
 ```
 
-Built-in SDK transports (`TriggerChatTransport`, `AgentChat`) handle all of this for you — control records surface via `onTurnComplete({ chatId, lastEventId, publicAccessToken })` and the upgrade flow. Custom transports need the routing above.
+Built-in SDK transports (`TriggerChatTransport`, `AgentChat`) handle all of this for you — control records surface through the turn-complete and upgrade flows. Custom transports need the routing above.
 
 <Note>
   **Prior wire shape.** Earlier SDK versions emitted `trigger:turn-complete` and `trigger:upgrade-required` as `UIMessageChunk`-shaped data records with `chunk.type === "trigger:turn-complete"`. Current versions use the header-form control records described above. Built-in SDK transports handle the new shape transparently; custom transports filtering on `chunk.type` need to switch to the `trigger-control` header check.
@@ -516,13 +519,11 @@ async function* readSessionOut(
           // semantics live in headers, body is empty. Route by header.
           const controlValue = record.headers?.find(([n]) => n === "trigger-control")?.[1];
           if (controlValue) {
-            const token = record.headers?.find(([n]) => n === "public-access-token")?.[1];
             yield {
               seqNum: record.seq_num,
               timestamp: record.timestamp,
               kind: "control",
               subtype: controlValue,
-              publicAccessToken: token,
             };
             continue;
           }
@@ -565,7 +566,7 @@ for await (const ev of readSessionOut(sseUrl, publicAccessToken)) {
 
 ### Chunk types
 
-Data records on the stream carry a `UIMessageChunk` from the [AI SDK](https://ai-sdk.dev/docs/ai-sdk-ui/ui-message-stream). Two Trigger.dev-specific control events ride alongside as **header-form control records** (see [Records on session.out](#records-on-session-out)).
+Data records on the stream carry a `UIMessageChunk` from the [AI SDK](https://ai-sdk.dev/docs/ai-sdk-ui/ui-message-stream). Trigger.dev-specific control events ride alongside as **header-form control records** (see [Records on session.out](#records-on-session-out)).
 
 Within a single assistant turn the AI SDK chunk types you'll typically see, in order:
 
@@ -580,7 +581,7 @@ Within a single assistant turn the AI SDK chunk types you'll typically see, in o
 | `data-subagent` | `{ type: "data-subagent", transient: true, data: { toolCallId, seq, chunks } }` | A batch of a sub-agent's chunks written by [`chat.forwardSubAgent`](/ai-chat/patterns/sub-agents). `seq` counts from 0 per `toolCallId`; skip batches you have already applied when you resume. |
 | `finish-step` / `finish` | end markers for the assistant message | Followed by the `turn-complete` control record. |
 
-Refer to the AI SDK docs linked above for the full union — only the two control records below are Trigger.dev-specific.
+Refer to the AI SDK docs linked above for the full union — only the control records below are Trigger.dev-specific.
 
 ### `turn-complete` control record
 
@@ -589,7 +590,6 @@ Signals that the agent's turn is finished — stop reading and wait for user inp
 ```
 headers:
   ["trigger-control", "turn-complete"]
-  ["public-access-token", "eyJ..."]   // optional, refreshed JWT
   ["session-in-event-id", "42"]       // optional, send-correlation + resume cursor
 body: ""
 ```
@@ -597,13 +597,12 @@ body: ""
 | Header | Description |
 | --- | --- |
 | `trigger-control: turn-complete` | Always present on this record. |
-| `public-access-token: <jwt>` (optional) | A refreshed JWT with the same session + run scopes. If present, replace your stored token. |
+| `public-access-token: <jwt>` (legacy) | Written by older agents only. Don't rely on it: renew your token from your server, as described in [Refreshing the token](#refreshing-the-token). Clients of the SDK drop it before you see it. |
 | `session-in-event-id: <seq>` (optional) | The agent's committed `.in` cursor for this turn: the seq of the last user record it had consumed when the turn finished. Compare it to the `seq` from your `.in/append` to tell whether this turn-complete is *yours* (see the warning below). Also used internally to resume `.in` across worker boots without replaying processed messages. |
 
 When you receive this record:
-1. Update `publicAccessToken` if one is included on the headers.
-2. Close the stream reader (unless you want to keep it open across turns — see [Resuming a stream](#resuming-a-stream)).
-3. Wait for the next user message before sending on `.in`.
+1. Close the stream reader (unless you want to keep it open across turns — see [Resuming a stream](#resuming-a-stream)).
+2. Wait for the next user message before sending on `.in`.
 
 <Warning>
   **Correlate turn-completes to your send.** A `turn-complete` on `.out` can belong to an *earlier* turn than the message you just sent, for example a concurrent action (an undo) whose completion lands on the stream first. Only treat a `turn-complete` as terminal for your send if its `session-in-event-id` is greater than or equal to the `seq` returned by that send's `.in/append`; skip any lower one and keep reading. Closing on the wrong turn drops your response until the next reload. The built-in `TriggerChatTransport` does this correlation for you.
@@ -626,6 +625,69 @@ When you receive this record:
 2. Optionally surface a "switched to vN.N+1" indicator in your UI.
 
 The built-in clients handle this transparently.
+
+### Which turn a record belongs to
+
+`session.out` can carry more than one turn: a replacement run answering several unanswered messages in order, a message another client sent just before yours, or the retained tail of an earlier turn when you read without a cursor. Two control records say whose turn the records after them belong to. A custom reader that doesn't need this can ignore both (they have empty bodies, like every control record), as the built-in clients did before them.
+
+```
+headers:
+  ["trigger-control", "turn-start"]
+  ["turn-start-in-seq", "<seq>"]    // optional
+body: ""
+```
+
+`turn-start` is the first record the agent writes for a turn. `turn-start-in-seq` is the `.in` seq of the message that turn answers, the same number your `.in/append` returned for it. It is absent for a turn that answers no `.in` message (one started from the run's start payload, such as a head start), which is nobody's own turn. A reader waiting on its own send keeps the records after a `turn-start` whose seq equals its own and drops the records after any other, up to the next `turn-complete`.
+
+```
+headers:
+  ["trigger-control", "turn-join"]
+  ["turn-start-in-seq", "<seq>,<seq>"]
+  ["turn-join-injection-id", "<id>"]    // optional
+body: ""
+```
+
+`turn-join` is written in the middle of a turn when [pending messages](/ai-chat/pending-messages) are folded into it: those messages get no turn of their own, and what the turn writes from here on answers them. The header lists their `.in` seqs. The previous step's last records can still arrive just after it, `start-step` included, because the record is appended directly while the step's chunks are batched. `turn-join-injection-id` is the `id` of the `data-pending-message-injected` chunk the agent writes into the turn for those messages, between the previous step and the one that follows the injection. When the turn's output goes out through the agent's managed response (a `streamText` result returned from `run`, or from a `chat.createSession` turn), that chunk is ordered with the step's own chunks, so a reader that takes the rest of the turn should start right after it. The agent writes the header only then. With `chat.pipe`, or an agent that pipes the model output itself, the chunk goes out on a separate pipe and can land after the step it should precede, so the header is absent: start at the next `start-step` chunk instead, as you do for an older agent's join. The turn's `turn-complete` is the reader's boundary from then on, even when its `session-in-event-id` is below the joined seqs (an earlier input or a queued action is still owed): the turn answers the joined messages either way.
+
+Only agents on a recent SDK version write these. Against an older agent a reader sees neither, and has to fall back to the `turn-complete` correlation described above.
+
+### `session-closed` control record
+
+Signals that the session was closed by [`chat.close()`](/ai-chat/backend) and accepts no more messages.
+
+```
+headers:
+  ["trigger-control", "session-closed"]
+  ["session-closed-reason", "Monthly budget reached"]   // optional
+body: ""
+```
+
+| Header | Description |
+| --- | --- |
+| `trigger-control: session-closed` | Always present on this record. |
+| `session-closed-reason: <text>` (optional) | The `reason` passed to `chat.close({ reason })`. Omitted when no reason was given. |
+
+This record is written after the turn's `turn-complete`, so a reader that stops on `turn-complete` won't see it; it's there for reconnects and replay. When the close is decided before the turn ends, that `turn-complete` also carries `["session-closed", "true"]` and the optional `session-closed-reason` header.
+
+When you receive this record:
+1. Stop reading and stop sending. Further `.in` appends are refused with `409`, and a closed session can't be reopened.
+2. Optionally show the reason in your UI.
+
+### `pending-version` control record
+
+Signals that the agent handed the chat to a new run (for example after [`chat.requestUpgrade()`](/ai-chat/patterns/version-upgrades)) and that run is parked waiting for its deployment to land.
+
+```
+headers:
+  ["trigger-control", "pending-version"]
+body: ""
+```
+
+When you receive this record:
+1. Treat it as informational and keep the stream open. Messages you send meanwhile are durable and answered once the deployment lands.
+2. Optionally show a "deploy in progress" indicator in your UI.
+
+`TriggerChatTransport` surfaces this as a [`run-pending-version`](/ai-chat/reference#transport-events) event.
 
 ### Resuming a stream
 
@@ -996,7 +1058,7 @@ A run can end for several reasons: idle timeout, max turns reached, `chat.reques
 }
 ```
 
-POST to the same `/realtime/v1/sessions/{sessionId}/in/append` URL with the same `publicAccessToken` you've been using — both stay valid across runs. The server detects the absent run, triggers a new one on the session's `triggerConfig`, and the agent boots, reads the snapshot from the prior run's last turn, replays any tail, and continues. Only `runId` changes — the new run's id is encoded in the next refreshed `publicAccessToken`'s `read:runs:{runId}` scope.
+POST to the same `/realtime/v1/sessions/{sessionId}/in/append` URL with the same `publicAccessToken` you've been using — both stay valid across runs. The server detects the absent run, triggers a new one on the session's `triggerConfig`, and the agent boots, reads the snapshot from the prior run's last turn, replays any tail, and continues. Only `runId` changes — read the new run's id from `GET /api/v1/sessions/{sessionId}` (`currentRunId`).
 
 <Note>
   **You don't need to track `runId` or set `continuation: true` / `previousRunId` yourself.** The server detects continuation when the prior run is in a terminal state and sets those fields on the new run's boot payload automatically. The `continuation` and `previousRunId` fields on `ChatTaskWirePayload` are informational — used internally by the agent's boot path, never required from the client.
@@ -1035,7 +1097,7 @@ A client needs to track per-conversation:
 | `sessionId` | Durable session ID (`session_*`). Stable for the life of the conversation. |
 | `chatId` | Your stable conversation ID (passed as `externalId` on create). |
 | `runId` | Current run ID. Changes when a run ends and a continuation starts. Only needed if you want to display it. |
-| `publicAccessToken` | JWT for session access. Stable across runs; refreshed via the `public-access-token` header on every `turn-complete` control record. |
+| `publicAccessToken` | JWT for session access. Stable across runs; renew it from your server before it expires (see [Refreshing the token](#refreshing-the-token)). |
 | `lastEventId` | Last `record.seq_num` received on `.out`. Use to resume mid-stream. |
 
 `sessionId`, `chatId`, and `publicAccessToken` are durable. `runId` is live-run state that refreshes on each new run. On reload, you only need `sessionId` + `publicAccessToken` + `lastEventId` to resume — `runId` is a hint that can be `null` when no run is active.
@@ -1075,7 +1137,7 @@ You don't need to. There's no `trigger:run-ended` chunk. The protocol is designe
 - A `turn-complete` control record means **the turn finished**, not that the run is gone. The run may still be alive, idle-waiting for the next `.in` record, or it may have suspended / exited shortly after.
 - When you POST the next message to `.in/append`, the server figures out whether the existing run can pick it up or whether to spawn a continuation. Either way you get streamed responses on the same `.out` URL.
 
-If you genuinely need the live `runId` (for displaying the dashboard link, say), read it from the latest `turn-complete` control record's refreshed `public-access-token` header — the JWT's `read:runs:{runId}` scope encodes it. Or call `GET /api/v1/sessions/{sessionId}` (omitted from this page; see the Sessions API reference) to read `currentRunId`.
+If you genuinely need the live `runId` (for displaying the dashboard link, say), call `GET /api/v1/sessions/{sessionId}` (omitted from this page; see the Sessions API reference) and read `currentRunId`.
 </Expandable>
 
 <Expandable title="Does the `seq_num` reset across continuations or runs?">

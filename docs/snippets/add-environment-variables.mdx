@@ -3,9 +3,12 @@
 If you have any environment variables in your tasks, be sure to add them in the dashboard so deployed code runs successfully. In Node.js, these environment variables are accessed in your code using `process.env.MY_ENV_VAR`.
 
 In the sidebar select the "Environment Variables" page, then press the "Add new"
-button. ![Environment variables page](/images/environment-variables-page.jpg)
+button.
 
-Choose the environments the variables apply to (Development, Staging, Production or Preview), then add each key and value. Use **Add another** for more rows. ![Environment variables
-page](/images/environment-variables-panel.jpg)
+<DashboardFigure name="environment-variables" highlight="nav:1, add-new:2" />
+
+Choose the environments the variables apply to (Development, Staging, Production or Preview), then add each key and value. Use **Add another** for more rows.
+
+<DashboardFigure name="environment-variables-new" />
 
 You can also add environment variables in code by following the steps on the [Environment Variables page](/deploy-environment-variables#in-your-code).

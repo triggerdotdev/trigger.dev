@@ -115,6 +115,7 @@ export type AlertDetail = {
   lastEventAt?: Date;
   expiresAt: Date | null;
   unitSuffix: string;
+  unit?: string;
   reading:
     | { kind?: "value"; value: number; threshold?: number }
     | { kind: "lowVolume"; total: number; windowSec?: number }
@@ -211,7 +212,7 @@ function factsSummary(
   return summary.slice(0, MAX_SUMMARY_LENGTH);
 }
 
-function readingFor(
+export function readingFor(
   currentReading: CurrentReading,
   kind?: Condition["kind"],
   windowSec?: number,
@@ -525,6 +526,7 @@ export class AlertDetailPresenter extends BasePresenter {
     projectId: string;
     environmentId: string;
     eventsWindow?: { since: Date; until: Date };
+    skipCurrentReading?: boolean;
   }): Promise<AlertDetail | null> {
     return this.trace("call", async () => {
       const alert = await getAlert(this._alertDb, {
@@ -569,7 +571,9 @@ export class AlertDetailPresenter extends BasePresenter {
               channelIds,
             })
           : { environmentType: null, channels: new Map<string, NotifierChannel>() },
-        getCurrentReading(alert, this._getCurrentReadingDeps),
+        params.skipCurrentReading
+          ? Promise.resolve<CurrentReading>({ status: "unavailable", observedAt: new Date() })
+          : getCurrentReading(alert, this._getCurrentReadingDeps),
       ]);
       const eventTimes = eventTimesById.get(alert.id);
       const notifiers = notifiersFor(notifierRefs, channels);
@@ -690,6 +694,7 @@ export class AlertDetailPresenter extends BasePresenter {
         firstEventAt,
         lastEventAt: latestDate(events[0]?.at, alert.lastOccurrenceAt),
         unitSuffix: unitSuffix(capability?.unit),
+        unit: capability?.unit,
         expiresAt: alert.expiresAt,
         reading: readingFor(
           currentReading,

@@ -359,8 +359,9 @@ When a run with an idempotency key **fails**, the key is automatically cleared. 
 ```ts
 import { idempotencyKeys } from "@trigger.dev/sdk";
 
-// Clear the idempotency key to allow re-triggering
-await idempotencyKeys.reset("my-task", "my-idempotency-key");
+// From your backend: clear the idempotency key to allow re-triggering.
+// Inside a task, omit `scope` to reset a key that the same run created.
+await idempotencyKeys.reset("my-task", "my-idempotency-key", { scope: "global" });
 
 // Now you can trigger the task again
 await myTask.trigger(payload, { idempotencyKey: "my-idempotency-key" });
@@ -510,12 +511,12 @@ If you try to reset a `"run"` or `"attempt"` scoped key from outside a task with
 You can also reset idempotency keys directly from the Trigger.dev dashboard:
 
 1. Navigate to the run that has the idempotency key you want to reset
-2. In the run details panel, find the "Idempotency key" section
-3. Click the "Reset" button
+2. In the run inspector, open the **Detail** tab and find the **Idempotency** section
+3. Click **Reset**
 
 This is useful when you need to manually allow a task to be re-triggered without writing code.
 
-![Idempotency section in the run details pane showing the key, scope, and expiration time](/images/idempotency-key-dashboard.png)
+<DashboardFigure name="run-detail" highlight="idempotency:2, reset:3" />
 
 <Note>
 Resetting an idempotency key only affects runs in the current environment. The reset is scoped to the specific task identifier and idempotency key combination.

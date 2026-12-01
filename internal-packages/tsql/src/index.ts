@@ -28,6 +28,7 @@ import {
   createPrinterContext,
   type QuerySettings,
   type SimpleComparisonCondition,
+  type EnforcedTableConditions,
   type TimeRange,
   type WhereClauseCondition,
   type WindowCondition,
@@ -128,6 +129,7 @@ export {
   type QueryNotice,
   type QuerySettings,
   type SimpleComparisonCondition,
+  type EnforcedTableConditions,
   type TimeRange,
   type WhereClauseCondition,
   type WindowCondition,
@@ -585,6 +587,11 @@ export function injectFallbackConditions(
     };
   }
 
+  // A branch without a table has no column to filter, e.g. `SELECT 'total' UNION ALL ...`.
+  if (!fromTable) {
+    return ast;
+  }
+
   const existingWhere = selectQuery.where;
 
   // Collect fallback expressions for columns not already in WHERE
@@ -711,6 +718,8 @@ export interface CompileTSQLOptions {
   minBucketSeconds?: number;
   /** Per-table [from, to) windows enforced at every reference to the table (JOINs, subqueries, UNIONs). */
   windowConditions?: WindowCondition[];
+  /** Conditions applied only to the named table, at every reference to it. */
+  enforcedTableConditions?: EnforcedTableConditions;
 }
 
 /**
@@ -776,6 +785,7 @@ export function compileTSQL(
     fillGaps: options.fillGaps,
     minBucketSeconds: options.minBucketSeconds,
     windowConditions: options.windowConditions,
+    enforcedTableConditions: options.enforcedTableConditions,
   });
 
   // 6. Print the AST to ClickHouse SQL (enforced conditions applied at printer level)

@@ -1,4 +1,5 @@
-import { WebhookPreviousSecretTtlSeconds } from "@trigger.dev/core/v3";
+import { importPublicKey } from "@internal/webhook-engine";
+import { WebhookPreviousSecretTtlSeconds, WebhookVerifierArtifact } from "@trigger.dev/core/v3";
 import { z } from "zod";
 import { webhookPrisma, webhookReplica } from "~/db.server";
 import { env as serverEnv } from "~/env.server";
@@ -7,13 +8,25 @@ import { webhookDeliveriesRepository } from "~/services/webhookDeliveriesReposit
 import { webhookEndpointLookup } from "~/v3/webhookEndpointLookup";
 import { webhookEngine } from "~/v3/webhookEngine.server";
 import {
+  ASYMMETRIC_GENERATE_REFUSAL,
   generateWebhookSigningSecret,
+  isAsymmetricWebhookEndpoint,
   storeWebhookSigningSecret,
 } from "~/v3/webhookSigningSecret.server";
+import type { McpPreviewRefusal, McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { defineWriteTool, fencedError } from "./defineWrite.server";
+import { defineWriteTool } from "./defineWrite.server";
+import { maskSecretForPreview, quoteForPreview } from "./format/webhooks";
 import { DeliveryInput, EndpointInput } from "./schemas/webhooks";
+import { WEBHOOKS_NOT_ENABLED } from "./webhooksRead.server";
+import {
+  ENVIRONMENT_NOT_FOUND,
+  echo,
+  fence,
+  webhookDeliveryNotFound,
+  webhookEndpointNotFound,
+} from "./format/toolErrors";
 
 const auth = { action: "write", subject: "webhooks" } as const;
 
@@ -43,6 +56,85 @@ function previousSecretNote(expiresAt: string | undefined): string {
   return expiresAt ? ` The previous secret keeps verifying deliveries until ${expiresAt}.` : "";
 }
 
+const IMMEDIATE_REPLACEMENT = "Any other secret stops verifying deliveries immediately.";
+
+const ENDPOINT_NOT_FOUND = "Webhook endpoint not found";
+
+const findPreviewEndpoint = async (subject: McpSubject | null, endpointId: string) =>
+  subject?.environmentId
+    ? webhookPrisma.webhookEndpoint.findFirst({
+        where: webhookEndpointLookup(subject.environmentId, endpointId),
+        select: { id: true, verifierArtifact: true },
+      })
+    : null;
+
+async function generateSecretPreview(
+  args: z.infer<typeof GenerateSecretInput>,
+  subject: McpSubject | null
+): Promise<string | McpPreviewRefusal> {
+  const endpoint = await findPreviewEndpoint(subject, args.endpointId);
+  if (!endpoint) return { refuse: ENDPOINT_NOT_FOUND };
+  if (isAsymmetricWebhookEndpoint(endpoint)) return { refuse: ASYMMETRIC_GENERATE_REFUSAL };
+  const ttl = args.previousSecretTtlSeconds;
+  return [
+    `Generate a new random signing secret on the server for webhook endpoint ${quoteForPreview(args.endpointId)} and show it once in the result.`,
+    "Nothing in the request chooses the secret.",
+    ttl
+      ? `The current secret, if any, keeps verifying deliveries for ${ttl} seconds and any older one stops now.`
+      : IMMEDIATE_REPLACEMENT,
+  ].join(" ");
+}
+
+const PUBLIC_KEY_PEM =
+  /^\s*-----BEGIN PUBLIC KEY-----([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----\s*$/;
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function spkiBase64(secret: string, encoding: string): string | undefined {
+  const body =
+    encoding === "spki-der-base64"
+      ? secret
+      : encoding === "pem"
+        ? PUBLIC_KEY_PEM.exec(secret)?.[1]?.replace(/\s/g, "")
+        : undefined;
+  return body && BASE64.test(body) ? body.replace(/=+$/, "") : undefined;
+}
+
+// Shown whole only when the engine imports it as a public key and nothing else is in it.
+// Raw bytes stay masked: they could be a private seed.
+function isPublicKeyFor(secret: string, verifierArtifact: unknown): boolean {
+  const artifact = WebhookVerifierArtifact.safeParse(verifierArtifact);
+  if (!artifact.success || !("config" in artifact.data)) return false;
+  const config = artifact.data.config;
+  if (config.scheme !== "asymmetric") return false;
+  const body = spkiBase64(secret, config.publicKeyEncoding ?? "pem");
+  if (!body) return false;
+  try {
+    const key = importPublicKey(secret, config.publicKeyEncoding, config.algorithm);
+    const canonical = key.export({ type: "spki", format: "der" }).toString("base64");
+    return key.type === "public" && canonical.replace(/=+$/, "") === body;
+  } catch {
+    return false;
+  }
+}
+
+async function setSecretPreview(
+  args: z.infer<typeof SetSecretInput>,
+  subject: McpSubject | null
+): Promise<string | McpPreviewRefusal> {
+  const endpoint = await findPreviewEndpoint(subject, args.endpointId);
+  if (!endpoint) return { refuse: ENDPOINT_NOT_FOUND };
+  const name = quoteForPreview(args.endpointId);
+  const ttl = args.previousSecretTtlSeconds;
+  const change = isPublicKeyFor(args.secret, endpoint.verifierArtifact)
+    ? `Set the public key of webhook endpoint ${name} to ${quoteForPreview(args.secret)}. Check it matches the public key your provider shows.`
+    : `Set the signing secret of webhook endpoint ${name} to ${maskSecretForPreview(args.secret)} Check it matches the secret your provider shows for this endpoint.`;
+  const replacement = ttl
+    ? `If this differs from the current secret, the current one keeps verifying deliveries for ${ttl} seconds and any older one stops now.`
+    : IMMEDIATE_REPLACEMENT;
+  return `${change} ${replacement}`;
+}
+
 const findEndpoint = (environmentId: string, endpointId: string) =>
   webhookPrisma.webhookEndpoint.findFirst({
     where: webhookEndpointLookup(environmentId, endpointId),
@@ -59,11 +151,13 @@ export const webhooksWriteTools: McpToolDefinition[] = [
     approval: "required",
     auth,
     run: async (input, ctx) => {
-      if (serverEnv.WEBHOOK_ENABLED !== "1") return errorResult("Not found");
+      if (serverEnv.WEBHOOK_ENABLED !== "1") return errorResult(WEBHOOKS_NOT_ENABLED);
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
       const { ability } = ctx;
-      if (!ability) return fencedError("Not authorized", "webhook-replay-error");
+      if (!ability) {
+        return errorResult("This connection is not allowed to replay webhook deliveries.");
+      }
       const envType = environment.type;
 
       const clickhouse = await clickhouseFactory.getClickhouseForOrganization(
@@ -79,7 +173,7 @@ export const webhooksWriteTools: McpToolDefinition[] = [
         environmentId: environment.id,
         friendlyId: input.deliveryId,
       });
-      if (!original) return errorResult("Webhook delivery not found");
+      if (!original) return errorResult(webhookDeliveryNotFound(input.deliveryId));
 
       const result = await webhookEngine.replayDelivery({
         id: original.id,
@@ -103,20 +197,22 @@ export const webhooksWriteTools: McpToolDefinition[] = [
       switch (result.outcome) {
         case "forbidden":
           return errorResult(
-            `Replaying this delivery needs permissions you don't have: ${[...new Set(result.denied)].join(", ")}`
+            `Replaying this delivery needs permissions this connection does not have: ${fence([...new Set(result.denied)].join(", "), "denied-permissions")}. Nothing was replayed.`
           );
         case "replayed":
           return textResult(
             `Replayed ${input.deliveryId}${input.targetId ? ` to ${input.targetId}` : ""} as ${result.deliveryFriendlyId}. Call get_webhook_delivery with ${result.deliveryFriendlyId} once it has processed to see where it went.`
           );
         case "target_not_found":
-          return errorResult(`The endpoint has no subscriber "${input.targetId}".`);
+          return errorResult(
+            `The endpoint has no subscriber ${echo(input.targetId ?? "", "webhook-target-id")}. Use get_webhook_endpoint_details to list the subscribers the endpoint has now. Nothing was replayed.`
+          );
         case "queue_full":
           return errorResult(
-            "This environment has too many webhook deliveries waiting. Try again later."
+            "This environment has too many webhook deliveries waiting. Nothing was replayed; call replay_webhook_delivery again later."
           );
         default:
-          return errorResult("Webhook delivery not found");
+          return errorResult(webhookDeliveryNotFound(input.deliveryId));
       }
     },
   }),
@@ -128,17 +224,18 @@ export const webhooksWriteTools: McpToolDefinition[] = [
     shape: GenerateSecretInput.shape,
     approval: "required",
     auth,
+    confirm: { preview: generateSecretPreview },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const endpoint = await findEndpoint(environment.id, input.endpointId);
-      if (!endpoint) return errorResult("Webhook endpoint not found");
+      if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
       const result = await generateWebhookSigningSecret(endpoint, {
         previousSecretTtlSeconds: input.previousSecretTtlSeconds,
       });
-      if (!result.ok) return errorResult(result.error);
+      if (!result.ok) return errorResult(`${result.error} Nothing was changed.`);
 
       return textResult(
         `Generated a new signing secret for ${endpoint.friendlyId}. It is shown once; give it to the provider and don't print, log or commit it.${previousSecretNote(result.previousSecretExpiresAt)}\n\n${result.secret}`
@@ -155,16 +252,16 @@ export const webhooksWriteTools: McpToolDefinition[] = [
       auth: {
         ...auth,
         confirm: {
-          preview: (args) =>
-            `set_webhook_secret ${JSON.stringify({ ...(args as object), secret: "[redacted]" })}`,
+          preview: (args, subject) =>
+            setSecretPreview(args as z.infer<typeof SetSecretInput>, subject),
         },
       },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Not authorized");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const endpoint = await findEndpoint(environment.id, input.endpointId);
-        if (!endpoint) return errorResult("Webhook endpoint not found");
+        if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
         const { previousSecretExpiresAt } = await storeWebhookSigningSecret(
           endpoint,

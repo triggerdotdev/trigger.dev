@@ -1,7 +1,4 @@
 import type { AnyRunShape } from "@trigger.dev/core/v3";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { toolsMetadata } from "../config.js";
 import {
   formatRun,
@@ -20,31 +17,15 @@ import {
 } from "../schemas.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
-// Cache formatted traces in temp files keyed by runId.
-// Each entry stores the file path and total line count.
-const traceCache = new Map<string, { filePath: string; totalLines: number; expiresAt: number }>();
-const TRACE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-
-function getTraceCacheDir(): string {
-  const dir = path.join(os.tmpdir(), "trigger-mcp-traces");
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-}
-
-/** Read a page of lines from a file. Returns the lines and whether there are more. */
+/** Read a page of lines. Returns the lines and whether there are more. */
 function readLinesPage(
-  filePath: string,
+  allLines: string[],
   offset: number,
-  limit: number,
-  totalLines: number
+  limit: number
 ): { lines: string[]; hasMore: boolean; nextCursor: string | null } {
-  const content = fs.readFileSync(filePath, "utf-8");
-  const allLines = content.split("\n");
   const pageLines = allLines.slice(offset, offset + limit);
   const end = offset + limit;
-  const hasMore = end < totalLines;
+  const hasMore = end < allLines.length;
 
   return {
     lines: pageLines,
@@ -67,6 +48,9 @@ export const getRunDetailsTool = {
       );
     }
 
+    // A profile switch during the awaits below replaces ctx.traceCache; then skip the cache.
+    const traceCache = ctx.traceCache;
+
     const projectRef = await ctx.getProjectRef({
       projectRef: input.projectRef,
       cwd: input.configPath,
@@ -82,21 +66,13 @@ export const getRunDetailsTool = {
     const limit = input.maxTraceLines;
     const offset = input.cursor ? parseInt(input.cursor, 10) : 0;
 
-    // Check if we have a cached trace file for this run
-    let cached = traceCache.get(input.runId);
-    if (cached && Date.now() >= cached.expiresAt) {
-      // Expired — clean up
-      try {
-        fs.unlinkSync(cached.filePath);
-      } catch {}
-      traceCache.delete(input.runId);
-      cached = undefined;
-    }
+    const cacheKey = JSON.stringify([projectRef, input.environment, input.branch, input.runId]);
+    let fullTrace = ctx.traceCache === traceCache ? traceCache.read(cacheKey) : undefined;
 
     let formattedRun: string | undefined;
     let runUrl: string | undefined;
 
-    if (!cached) {
+    if (fullTrace === undefined) {
       // Fetch and cache the full trace
       const [runResult, traceResult] = await Promise.all([
         apiClient.retrieveRun(input.runId),
@@ -106,38 +82,13 @@ export const getRunDetailsTool = {
       formattedRun = formatRun(runResult);
       runUrl = await ctx.getDashboardUrl(`/projects/v3/${projectRef}/runs/${runResult.id}`);
 
-      // Format the full trace (no line limit — we're writing to a file)
-      const fullTrace = formatRunTrace(traceResult.trace, Infinity);
-      const traceLines = fullTrace.split("\n");
-
-      // Write to temp file
-      const filePath = path.join(getTraceCacheDir(), `${input.runId}.txt`);
-      fs.writeFileSync(filePath, fullTrace, "utf-8");
-
-      // Only cache runs in terminal states — active runs need fresh traces
-      const terminalStatuses = new Set([
-        "COMPLETED",
-        "CANCELED",
-        "FAILED",
-        "CRASHED",
-        "SYSTEM_FAILURE",
-        "EXPIRED",
-        "TIMED_OUT",
-      ]);
-
-      cached = {
-        filePath,
-        totalLines: traceLines.length,
-        expiresAt: Date.now() + TRACE_CACHE_TTL_MS,
-      };
-
-      if (terminalStatuses.has(runResult.status)) {
-        traceCache.set(input.runId, cached);
-      }
+      // Format the full trace (no line limit — pages are cut below)
+      fullTrace = formatRunTrace(traceResult.trace, Infinity);
+      traceCache.store(cacheKey, runResult.status, fullTrace);
     }
 
-    // Read the requested page
-    const page = readLinesPage(cached.filePath, offset, limit, cached.totalLines);
+    const traceLines = fullTrace.split("\n");
+    const page = readLinesPage(traceLines, offset, limit);
 
     const content: string[] = [];
 
@@ -156,14 +107,22 @@ export const getRunDetailsTool = {
     }
 
     content.push(
-      `## Run Trace (lines ${offset + 1}-${offset + page.lines.length} of ${cached.totalLines})`
+      `## Run Trace (lines ${offset + 1}-${offset + page.lines.length} of ${traceLines.length})`
     );
     content.push(page.lines.join("\n"));
 
     if (page.hasMore) {
+      const nextArgs = {
+        runId: input.runId,
+        cursor: page.nextCursor,
+        projectRef,
+        environment: input.environment,
+        branch: input.branch,
+        maxTraceLines: input.maxTraceLines,
+      };
       content.push("");
       content.push(
-        `**More trace available.** Call \`get_run_details\` again with \`cursor: "${page.nextCursor}"\` and \`runId: "${input.runId}"\` to see the next page.`
+        `**More trace available.** Call \`get_run_details\` again with \`${JSON.stringify(nextArgs)}\` to see the next page.`
       );
     }
 
@@ -426,6 +385,10 @@ export const listRunsTool = {
       );
     }
 
+    if (input.cursor !== undefined && input.before !== undefined) {
+      return respondWithError("Invalid arguments: pass cursor or before, not both");
+    }
+
     const projectRef = await ctx.getProjectRef({
       projectRef: input.projectRef,
       cwd: input.configPath,
@@ -443,6 +406,7 @@ export const listRunsTool = {
 
     const result = await apiClient.listRuns({
       after: input.cursor,
+      before: input.before,
       limit: input.limit,
       status: input.status,
       taskIdentifier: input.taskIdentifier,
@@ -459,7 +423,10 @@ export const listRunsTool = {
       bulkAction: input.bulkAction,
     });
 
-    const formattedRuns = formatRunList(result);
+    // A previous page comes back oldest first; show it newest first like every other page.
+    const formattedRuns = formatRunList(
+      input.before ? { ...result, data: [...result.data].reverse() } : result
+    );
 
     return {
       content: [{ type: "text", text: formattedRuns }],

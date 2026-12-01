@@ -1,3 +1,4 @@
+import { DEV_VERSION_HINT } from "~/utils/versionLabel";
 import { getFormProps, getInputProps, getSelectProps, useForm } from "@conform-to/react";
 import { parseWithZod } from "~/utils/conform";
 import { RectangleStackIcon } from "@heroicons/react/20/solid";
@@ -7,7 +8,7 @@ import { MachinePresetName } from "@trigger.dev/core/v3";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type UseDataFunctionReturn, useTypedFetcher } from "remix-typedjson";
 import { TaskIcon } from "~/assets/icons/TaskIcon";
-import { JSONEditor } from "~/components/code/JSONEditor";
+import { LazyJSONEditor } from "~/components/code/LazyJSONEditor";
 import { EnvironmentCombo } from "~/components/environments/EnvironmentLabel";
 import { Badge } from "~/components/primitives/Badge";
 import { Button } from "~/components/primitives/Buttons";
@@ -35,6 +36,7 @@ import { type loader } from "~/routes/resources.taskruns.$runParam.replay";
 import { docsPath } from "~/utils/pathBuilder";
 import { ReplayRunData } from "~/v3/replayTask";
 import { RunTagInput } from "./RunTagInput";
+import { replayVersionChoices } from "./replayVersions";
 
 type ReplayRunDialogProps = {
   runFriendlyId: string;
@@ -181,9 +183,15 @@ function ReplayForm({
 
   const isSubmitting = navigation.formAction === formAction;
 
-  const editablePayload =
-    replayData.payloadType === "application/json" ||
-    replayData.payloadType === "application/super+json";
+  // A buffered task's run: its payload is the array of the window's items (one item for a direct
+  // trigger), and the replay runs once with them.
+  const bufferWindow = replayData.bufferWindow;
+  const editablePayload = bufferWindow
+    ? bufferWindow.editable
+    : replayData.payloadType === "application/json" ||
+      replayData.payloadType === "application/super+json";
+  const versionChoices = replayVersionChoices(replayData.latestVersions, replayData.currentVersion);
+  const offerCurrent = replayData.disableVersionSelection || replayData.taskInCurrentVersion;
 
   const [tab, setTab] = useState<"payload" | "metadata">(editablePayload ? "payload" : "metadata");
 
@@ -207,7 +215,10 @@ function ReplayForm({
     lastResult: lastSubmission as any,
     onSubmit(event, { formData }) {
       event.preventDefault();
-      if (editablePayload) {
+      // An unchanged window replays its stored envelope as is, without re-encoding the items.
+      const unchangedWindow =
+        bufferWindow !== undefined && currentPayloadJson.current === replayData.payload;
+      if (editablePayload && !unchangedWindow) {
         formData.set(fields.payload.name, currentPayloadJson.current);
       }
       formData.set(fields.metadata.name, currentMetadataJson.current);
@@ -256,7 +267,7 @@ function ReplayForm({
       >
         <ResizablePanel id="payload" min="300px">
           <div className="mb-3 h-full min-h-40 overflow-y-auto rounded-sm bg-background-deep scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
-            <JSONEditor
+            <LazyJSONEditor
               className="h-full"
               autoFocus
               defaultValue={tab === "payload" ? defaultPayloadJson : defaultMetadataJson}
@@ -288,15 +299,33 @@ function ReplayForm({
                       >
                         Payload
                       </TabButton>
-                      {!editablePayload && (
+                      {bufferWindow?.editable && (
                         <InfoIconTooltip
                           content={
                             <span className="text-sm">
-                              Payload is not editable for runs with{" "}
-                              <TextLink to={docsPath("triggering#large-payloads")}>
-                                large payloads.
-                              </TextLink>
+                              An unedited replay keeps every item exactly. Any edit sends every item
+                              as plain JSON, so types like Date arrive as strings.
                             </span>
+                          }
+                        />
+                      )}
+                      {!editablePayload && (
+                        <InfoIconTooltip
+                          content={
+                            bufferWindow ? (
+                              <span className="text-sm">
+                                These items are too large to edit here. Replay them unchanged or use
+                                the <TextLink to={docsPath("management/runs/replay")}>API</TextLink>
+                                .
+                              </span>
+                            ) : (
+                              <span className="text-sm">
+                                Payload is not editable for runs with{" "}
+                                <TextLink to={docsPath("triggering#large-payloads")}>
+                                  large payloads.
+                                </TextLink>
+                              </span>
+                            )
                           }
                         />
                       )}
@@ -311,6 +340,11 @@ function ReplayForm({
                       Metadata
                     </TabButton>
                   </div>
+                  {bufferWindow && (
+                    <Hint className="pr-2">
+                      {bufferWindowNote(bufferWindow.itemCount, bufferWindow.editable)}
+                    </Hint>
+                  )}
                 </TabContainer>
               }
             />
@@ -349,28 +383,42 @@ function ReplayForm({
                 <Label htmlFor={version.id} variant="small">
                   Version
                 </Label>
+                {/* Keyed by environment so changing it goes back to the current version. */}
                 <Select
                   {...getSelectProps(version)}
-                  defaultValue="latest"
+                  key={`${version.key ?? "version"}-${replayData.environment.id}`}
+                  defaultValue={offerCurrent ? "latest" : versionChoices.others[0]?.value}
                   variant="tertiary/small"
                   placeholder="Select version"
                   dropdownIcon
                   disabled={replayData.disableVersionSelection}
+                  text={(value) =>
+                    value === "latest"
+                      ? versionChoices.currentLabel
+                      : (versionChoices.others.find((v) => v.value === value)?.label ?? value)
+                  }
                 >
-                  {replayData.latestVersions.length === 0 ? (
-                    <SelectItem disabled>No versions available</SelectItem>
-                  ) : (
-                    replayData.latestVersions.map((version, i) => (
-                      <SelectItem key={version} value={i === 0 ? "latest" : version}>
-                        {version} {i === 0 && "(latest)"}
-                      </SelectItem>
-                    ))
-                  )}
+                  {offerCurrent ? (
+                    <SelectItem value="latest">{versionChoices.currentLabel}</SelectItem>
+                  ) : null}
+                  {versionChoices.others.map((v) => (
+                    <SelectItem key={v.value} value={v.value}>
+                      {v.label}
+                    </SelectItem>
+                  ))}
                 </Select>
                 {replayData.disableVersionSelection ? (
-                  <Hint>Only the latest version is available in the development environment.</Hint>
-                ) : (
+                  <Hint>{DEV_VERSION_HINT}</Hint>
+                ) : offerCurrent ? (
                   <Hint>Runs task on a specific version.</Hint>
+                ) : (
+                  <Hint>
+                    {versionChoices.others.length === 0
+                      ? "No version in this environment has this task yet, so the replay will wait for a deploy that includes it."
+                      : replayData.currentVersion
+                        ? `This task isn't in the current version (${replayData.currentVersion}). Pick a version that has it.`
+                        : "No version is promoted yet. Pick a version to run."}
+                  </Hint>
                 )}
                 <FormError id={version.errorId}>{version.errors}</FormError>
               </InputGroup>
@@ -615,4 +663,11 @@ function ReplayForm({
       </div>
     </Form>
   );
+}
+
+function bufferWindowNote(itemCount: number | undefined, editable: boolean): string {
+  if (editable) return "The replay runs once with the items in this array";
+  const items =
+    itemCount === undefined ? "items" : itemCount === 1 ? "1 item" : `${itemCount} items`;
+  return `Replays the same ${items} unchanged (too large to edit here)`;
 }

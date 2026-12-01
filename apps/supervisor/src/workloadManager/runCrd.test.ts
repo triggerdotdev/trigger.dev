@@ -1,6 +1,7 @@
 import { setTimeout } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { generateFriendlyId } from "@trigger.dev/core/v3/isomorphic";
+import type { RunExecutionPolicy } from "@trigger.dev/core/v3";
+import { generateFriendlyId, generateRunOpsIdV2 } from "@trigger.dev/core/v3/isomorphic";
 import {
   RESTORE_LABEL,
   RunCrdWorkloadManager,
@@ -21,11 +22,11 @@ import {
   restoreOutcome,
   runnerBodyFor,
   runnerStartFailure,
-  runnerTokenSecretName,
   settleRestoreFailure,
   suspendOutcome,
   type RestoreOutcomeReport,
 } from "./runCrd.js";
+import { runnerTokenSecretName } from "./tokenSecret.js";
 import {
   ListWatch,
   type KubernetesObject,
@@ -244,6 +245,30 @@ describe("runnerBodyFor", () => {
     }
   );
 
+  // Catches: a restricted sandbox's VM created without the CNI label and interceptor restriction, or
+  // keeping a PrivateLink punchthrough it must not have.
+  it.each<[RunExecutionPolicy["network"], boolean]>([
+    [{ allow: [] }, true],
+    ["unrestricted", false],
+  ])("restricts the VM only for a restricted policy (%j)", (network, restricted) => {
+    const opts = createOptions({
+      workloadNetwork: "proxy",
+      hasPrivateLink: true,
+      annotations: {
+        triggerSource: "api",
+        triggerAction: "trigger",
+        rootTriggerSource: "api",
+        executionMode: "SANDBOX",
+        executionPolicy: { version: 1, rootKey: false, scopes: [], envVars: [], network },
+      },
+    });
+    for (const restore of [undefined, { snapshotID: "snap-abc", node: "node-a" }]) {
+      const spec = runnerBodyFor(opts, { ...meta, runtime: "microvm", restore }).spec;
+      expect(spec.restrictedNetwork).toBe(restricted ? true : undefined);
+      expect(spec.hasPrivateLink).toBe(restricted ? undefined : true);
+    }
+  });
+
   it("omits the token reference when no token was issued", () => {
     expect(runnerBodyFor(createOptions(), meta).spec.deployment).not.toHaveProperty("token");
   });
@@ -275,6 +300,27 @@ describe("runnerBodyFor", () => {
     expect(runnerBodyFor(createOptions({ placementTags: [] }), meta).spec).not.toHaveProperty(
       "placementTags"
     );
+  });
+
+  it("names the previous attempt's runner only when there was one", () => {
+    expect(
+      runnerBodyFor(createOptions({ previousRunnerId: "runner-previous" }), meta).spec
+        .previousRunner
+    ).toBe("runner-previous");
+    expect(runnerBodyFor(createOptions(), meta).spec).not.toHaveProperty("previousRunner");
+  });
+
+  it("drops a previous runner that is not a runner name", () => {
+    for (const previousRunnerId of [
+      "runner_first",
+      "Runner-abc",
+      "runner-abc/../x",
+      "x".repeat(300),
+    ]) {
+      expect(runnerBodyFor(createOptions({ previousRunnerId }), meta).spec).not.toHaveProperty(
+        "previousRunner"
+      );
+    }
   });
 
   // It decides node-pool affinity and tolerations for every run this runner
@@ -420,6 +466,21 @@ describe("runnerBodyFor builds a resume", () => {
     expect(name).toMatch(DNS1123);
     expect(runnerTokenSecretName(name, "tok")).toMatch(DNS1123);
   });
+
+  // Catches: a runner or restore name built from a shard-m version-2 run id that is not a legal pod name.
+  it("names runners and restores of a shard-m version-2 run legally for a pod", () => {
+    const POD_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+    const run = `run_${generateRunOpsIdV2("m")}`;
+
+    for (const name of [
+      getRunnerId(run, 1),
+      getRunnerId(run, 3),
+      getRestoreRunnerId(run, generateFriendlyId("checkpoint")),
+    ]) {
+      expect(name).toMatch(POD_NAME);
+      expect(name.length).toBeLessThanOrEqual(63);
+    }
+  });
 });
 
 describe("runnerTokenSecretName", () => {
@@ -485,6 +546,7 @@ describe("run-crd carries every shared create-option or excludes it on purpose",
     "nextAttemptNumber",
     "dequeuedAt",
     "placementTags",
+    "previousRunnerId",
     "dequeueResponseMs",
     "pollingIntervalMs",
     "warmStartCheckMs",
@@ -542,6 +604,7 @@ describe("run-crd carries every shared create-option or excludes it on purpose",
     nextAttemptNumber: { nextAttemptNumber: 5 },
     dequeuedAt: { dequeuedAt: new Date("2026-01-01T00:00:00.000Z") },
     placementTags: { placementTags: [{ key: "pool", values: ["spot"] }] },
+    previousRunnerId: { previousRunnerId: "runner-previous" },
     dequeueResponseMs: { dequeueResponseMs: 999 },
     pollingIntervalMs: { pollingIntervalMs: 999 },
     warmStartCheckMs: { warmStartCheckMs: 999 },
@@ -765,6 +828,20 @@ describe("RunCrdWorkloadManager.create", () => {
 
       await vi.waitFor(() => expect(deleteSecret).toHaveBeenCalled());
       expect(patchObject).not.toHaveBeenCalled();
+    });
+
+    it("is adopted later when an unclear error first shows a Runner of another Secret", async () => {
+      const lost = new Error("socket hang up");
+      createRunner.mockRejectedValue(lost);
+      getRunner
+        .mockResolvedValueOnce(taken("runner-abc123-token-other"))
+        .mockResolvedValue(taken(SECRET));
+
+      await expect(manager().create(withToken())).rejects.toBe(lost);
+
+      expect(deleteSecret).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(patchObject).toHaveBeenCalled());
+      expect(deleteSecret).not.toHaveBeenCalled();
     });
 
     it("is looked at again when its Runner cannot be read at first, and adopted then", async () => {
@@ -3039,6 +3116,12 @@ describe("runnerStartFailure", () => {
         uid: "uid-a",
       },
     });
+  });
+
+  it("names a cold start whose node takes no new VMs", () => {
+    expect(runnerStartFailure(failedRunner("NodeTakesNoNewVMs"))?.outcome.reason).toBe(
+      "NodeTakesNoNewVMs"
+    );
   });
 
   // The restore watch settles a resume; reporting it here as well would requeue it twice.

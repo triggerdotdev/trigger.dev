@@ -16,17 +16,19 @@
   "dependencies": {
     "@internal/redis": "workspace:*",
     "@trigger.dev/core": "workspace:*",
-    "@trigger.dev/database": "workspace:*"
+    "@trigger.dev/database": "workspace:*",
+    "pg": "8.15.6"
   },
   "devDependencies": {
     "@internal/run-ops-database": "workspace:*",
     "@internal/testcontainers": "workspace:*",
+    "@types/pg": "8.11.14",
     "prom-client": "^15.1.0",
     "rimraf": "6.0.1"
   },
   "scripts": {
     "clean": "rimraf dist",
-    "typecheck": "tsc --noEmit -p tsconfig.build.json",
+    "typecheck": "tsrs --fast --noEmit -p tsconfig.build.json",
     "test": "vitest --sequence.concurrent=false --no-file-parallelism",
     "build": "pnpm run clean && tsc -p tsconfig.build.json",
     "dev": "tsc --watch -p tsconfig.build.json"

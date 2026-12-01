@@ -243,7 +243,7 @@ By default, no one can connect to your endpoint service. You need to explicitly 
 <Steps>
   <Step title="Open the dashboard">
     In Trigger.dev, go to **Organization Settings → Private Connections** and click **Add
-    connection**.
+    Connection**.
   </Step>
   <Step title="Pick the I have my details card">
     Then fill in:
@@ -251,6 +251,8 @@ By default, no one can connect to your endpoint service. You need to explicitly 
     - **Friendly name**: a short, human-readable label for this connection.
     - **VPC Endpoint Service name**: paste the `com.amazonaws.vpce.<region>.vpce-svc-...` value from Step 4.
     - **Target region**: the Trigger.dev region where the VPC Endpoint is created (pick one from the list, such as `us-east-1` or `eu-central-1`), normally the region your tasks run in. If it differs from the region your endpoint service lives in, enable cross-region access in Step 3.
+
+    <DashboardFigure name="private-connections-new" highlight="details-card:1, service-name:2, target-region:3, create:4" />
 
   </Step>
   <Step title="Submit">
@@ -262,6 +264,8 @@ By default, no one can connect to your endpoint service. You need to explicitly 
     connection-string environment variable your task already uses (for example, `DATABASE_URL` set
     on the **Environment Variables** page) and your tasks will reach the resource over
     PrivateLink.
+
+    <DashboardFigure name="private-connections" highlight="status:1, assigned-ip:2" />
   </Step>
 </Steps>
 

@@ -39,7 +39,7 @@ import { sanitizeQueueName } from "~/models/taskQueue.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { organizationHasWebhooksAccess } from "~/v3/webhooksAccess.server";
-import { sandboxTasksEnabled } from "~/v3/sandboxTasksFlag.server";
+import { namedMachinesEnabled, sandboxTasksEnabled } from "~/v3/sandboxTasksFlag.server";
 import { safeEnvironmentLogFields } from "~/services/safeEnvironmentLog";
 import { syncTaskIdentifiers } from "~/services/taskIdentifierRegistry.server";
 import {
@@ -303,7 +303,11 @@ export class CreateBackgroundWorkerService extends BaseService {
           environment.id,
           project.id,
           backgroundWorker.id,
-          body.metadata.tasks.map((t) => ({ id: t.id, triggerSource: t.triggerSource }))
+          body.metadata.tasks.map((task) => ({
+            id: task.id,
+            triggerSource: taskTriggerSource(task),
+          })),
+          "$transaction" in this._prisma ? this._prisma : undefined
         )
       );
 
@@ -583,7 +587,13 @@ async function createWorkerTask(
 ): Promise<TaskMetadataEntry | null> {
   let queue: TaskQueue | undefined;
   let compiledGates: Array<{ queue: string; concurrencyKey?: string }> = [];
-  let resolvedTriggerSource: "SCHEDULED" | "AGENT" | "WEBHOOK" | "STANDARD" | undefined;
+  let resolvedTriggerSource:
+    | "SCHEDULED"
+    | "AGENT"
+    | "WEBHOOK"
+    | "BUFFERED"
+    | "STANDARD"
+    | undefined;
   let resolvedTtl: string | null | undefined;
 
   try {
@@ -661,14 +671,17 @@ async function createWorkerTask(
       );
     }
 
+    const triggerSource = taskTriggerSource(task);
     resolvedTriggerSource =
-      task.triggerSource === "schedule"
+      triggerSource === "schedule"
         ? ("SCHEDULED" as const)
-        : task.triggerSource === "agent"
+        : triggerSource === "agent"
           ? ("AGENT" as const)
-          : task.triggerSource === "webhook"
+          : triggerSource === "webhook"
             ? ("WEBHOOK" as const)
-            : ("STANDARD" as const);
+            : task.triggerSource === "buffer"
+              ? ("BUFFERED" as const)
+              : ("STANDARD" as const);
 
     resolvedTtl =
       typeof task.ttl === "number" ? (stringifyDuration(task.ttl) ?? null) : (task.ttl ?? null);
@@ -693,7 +706,11 @@ async function createWorkerTask(
           gates: compiledGates.length > 0 ? compiledGates : task.gates,
           machineConfig: task.machine,
           triggerSource: resolvedTriggerSource,
-          config: task.agentConfig ? (task.agentConfig as any) : undefined,
+          config: task.agentConfig
+            ? (task.agentConfig as any)
+            : task.buffer
+              ? (task.buffer as any)
+              : undefined,
           ...(executionPolicy ? { executionMode: "SANDBOX" as const, executionPolicy } : {}),
           fileId: tasksToBackgroundFiles?.get(task.id) ?? null,
           maxDurationInSeconds: task.maxDuration ? clampMaxDuration(task.maxDuration) : null,
@@ -732,6 +749,7 @@ async function createWorkerTask(
       queueId: queue.id,
       queueName: queue.name,
       gates: compiledGates.length > 0 ? compiledGates : (task.gates ?? null),
+      buffer: resolvedTriggerSource === "BUFFERED" ? (task.buffer ?? null) : null,
     };
   } catch (error) {
     if (error instanceof ServiceValidationError) {
@@ -792,11 +810,17 @@ async function createWorkerQueues(
   return allQueues;
 }
 
-/** Rejects a sandbox whose config an older CLI dropped, or whose organization lacks the flag. */
-export function validateSandboxTask(
-  task: Pick<TaskResource, "id" | "triggerSource" | "sandbox">,
-  environment: AuthenticatedEnvironment
-): void {
+function taskTriggerSource(task: TaskResource): string | undefined {
+  return task.triggerSource === SANDBOX_TRIGGER_SOURCE
+    ? task.sandbox?.triggerSource
+    : task.triggerSource;
+}
+
+/**
+ * Rejects a sandbox whose config was dropped, or a sandbox or named machine whose organization
+ * lacks the flag.
+ */
+export function validateSandboxTask(task: TaskResource, environment: AuthenticatedEnvironment) {
   if (task.triggerSource === SANDBOX_TRIGGER_SOURCE && !task.sandbox) {
     throw new ServiceValidationError(
       `Task "${task.id}" is a sandbox, but this CLI version dropped its sandbox configuration. Update the trigger.dev CLI and deploy again.`
@@ -805,6 +829,11 @@ export function validateSandboxTask(
   if (task.sandbox && !sandboxTasksEnabled(environment.organization.featureFlags)) {
     throw new ServiceValidationError(
       `Task "${task.id}" is a sandbox, but sandbox tasks are not enabled for this organization.`
+    );
+  }
+  if (task.machine?.name && !namedMachinesEnabled(environment.organization.featureFlags)) {
+    throw new ServiceValidationError(
+      `Task "${task.id}" uses machine "${task.machine.name}" from machine(), but named machines are not enabled for this organization.`
     );
   }
 }

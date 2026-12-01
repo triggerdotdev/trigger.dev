@@ -23,8 +23,22 @@ import type { StreamWriteResult } from "./types.js";
 
 type IO = "out" | "in";
 
-async function getS2Stream(apiClient: ApiClient, sessionId: string, io: IO, channel?: string) {
-  const response = await apiClient.initializeSessionStream(sessionId, io, undefined, channel);
+/**
+ * The channel's already-initialized S2 credentials, when the caller holds them
+ * (the SDK's output channel caches one per channel), so a one-shot write is a
+ * single S2 append rather than a server round trip plus the append.
+ */
+export type SessionStreamInit = Promise<{ headers?: Record<string, string> }>;
+
+async function getS2Stream(
+  apiClient: ApiClient,
+  sessionId: string,
+  io: IO,
+  channel?: string,
+  init?: SessionStreamInit
+) {
+  const response = await (init ??
+    apiClient.initializeSessionStream(sessionId, io, undefined, channel));
   const headers = response.headers ?? {};
   const accessToken = headers["x-s2-access-token"];
   const basin = headers["x-s2-basin"];
@@ -55,7 +69,7 @@ async function getS2Stream(apiClient: ApiClient, sessionId: string, io: IO, chan
 /**
  * Append a single Trigger control record to a Session channel. The record
  * carries a `trigger-control` header valued with `subtype`, plus any
- * sibling headers (e.g. `public-access-token` on `turn-complete`). Body is
+ * sibling headers (e.g. `session-in-event-id` on `turn-complete`). Body is
  * always empty — control semantics live in the headers.
  *
  * Returns the ack's last seq_num as `lastEventId`, useful for trim chains.
@@ -66,9 +80,10 @@ export async function writeSessionControlRecord(
   io: IO,
   subtype: TriggerControlSubtype | string,
   extraHeaders?: ReadonlyArray<readonly [string, string]>,
-  channel?: string
+  channel?: string,
+  init?: SessionStreamInit
 ): Promise<StreamWriteResult> {
-  const stream = await getS2Stream(apiClient, sessionId, io, channel);
+  const stream = await getS2Stream(apiClient, sessionId, io, channel, init);
   const headers: ReadonlyArray<readonly [string, string]> = [
     [TRIGGER_CONTROL_HEADER, subtype],
     ...(extraHeaders ?? []),
@@ -95,30 +110,39 @@ export async function trimSessionStream(
   apiClient: ApiClient,
   sessionId: string,
   earliestSeqNum: number,
-  channel?: string
+  channel?: string,
+  init?: SessionStreamInit
 ): Promise<void> {
-  const stream = await getS2Stream(apiClient, sessionId, "out", channel);
+  const stream = await getS2Stream(apiClient, sessionId, "out", channel, init);
   await stream.append(AppendInput.create([AppendRecord.trim(earliestSeqNum)]));
 }
 
 /**
- * Convenience: append a `turn-complete` control record. Carries an
- * optional refreshed `publicAccessToken` in a sibling header.
+ * Convenience: append a `turn-complete` control record. Records carry no token;
+ * clients renew theirs from their own server.
+ */
+export async function writeTurnCompleteRecord(
+  apiClient: ApiClient,
+  sessionId: string
+): Promise<StreamWriteResult>;
+/**
+ * @deprecated The token argument is ignored. Records carry no token; clients
+ * renew theirs from their own server. Call without it.
  */
 export async function writeTurnCompleteRecord(
   apiClient: ApiClient,
   sessionId: string,
   publicAccessToken?: string
+): Promise<StreamWriteResult>;
+export async function writeTurnCompleteRecord(
+  apiClient: ApiClient,
+  sessionId: string
 ): Promise<StreamWriteResult> {
-  const extra: ReadonlyArray<readonly [string, string]> = publicAccessToken
-    ? [["public-access-token", publicAccessToken]]
-    : [];
   return writeSessionControlRecord(
     apiClient,
     sessionId,
     "out",
-    TRIGGER_CONTROL_SUBTYPE.TURN_COMPLETE,
-    extra
+    TRIGGER_CONTROL_SUBTYPE.TURN_COMPLETE
   );
 }
 

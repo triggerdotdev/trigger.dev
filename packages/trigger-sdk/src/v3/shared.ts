@@ -12,6 +12,7 @@ import {
   apiClientManager,
   ApiError,
   conditionallyExportPacket,
+  taskMachineMetadata,
   conditionallyImportPacket,
   convertToolParametersToSchema,
   createErrorFromCauses,
@@ -28,6 +29,9 @@ import {
   RateLimitError,
   resourceCatalog,
   runtime,
+  RUN_SCOPE_PLACEHOLDER,
+  SANDBOX_TRIGGER_SOURCE,
+  SESSION_SCOPE_PLACEHOLDER,
   SemanticInternalAttributes,
   stringifyIO,
   SubtaskUnwrapError,
@@ -74,6 +78,8 @@ import {
   type SchemaParseFn,
   type Task,
   type TaskIdentifier,
+  type TaskMetadata,
+  type PreviewTaskOptions,
   type TaskOptions,
   type TaskOptionsWithSchema,
   type TaskOutput,
@@ -96,8 +102,26 @@ import {
 } from "@trigger.dev/core/v3";
 import { resolveTriggerExternalDeploymentId, scopedEnvVar } from "./externalDeploymentId.js";
 import { tracer } from "./tracer.js";
+import type { BufferedTask } from "./buffer.js";
+
+/** Any buffered task (`trigger` takes `never` so every item type is assignable). */
+type AnyBufferedTask = {
+  id: string;
+  trigger: (payload: never, ...rest: never[]) => Promise<void>;
+};
+
+/**
+ * Triggering a buffered task by id skips the buffer and runs a window of one item, so it types as
+ * a task that takes one item and returns the window's output.
+ */
+type TriggerableTask<TTask> = TTask extends AnyTask
+  ? TTask
+  : TTask extends BufferedTask<infer TIdentifier, infer TSchema, infer TOutput>
+    ? Task<TIdentifier, inferSchemaIn<TSchema>, TOutput>
+    : never;
 import { triggerConcurrencyKeyBody } from "@trigger.dev/core/v3/isomorphic";
 import { triggerConcurrencyBody, validateConcurrencyLimitName } from "./concurrency-shared.js";
+import { randomUUID } from "../imports/uncrypto.js";
 
 export type {
   AnyRunHandle,
@@ -111,6 +135,7 @@ export type {
   Task,
   TaskFromIdentifier,
   TaskIdentifier,
+  PreviewTaskOptions,
   TaskOptions,
   TaskOptionsWithSchema,
   TaskOutput,
@@ -239,6 +264,42 @@ export function concurrencyLimit(options: ConcurrencyLimitOptions): ConcurrencyL
   return options;
 }
 
+function sandboxTaskMetadata({
+  sandbox,
+  triggerSource,
+}: PreviewTaskOptions & Pick<TaskOptions<string>, "triggerSource">): Pick<
+  TaskMetadata,
+  "sandbox" | "triggerSource"
+> {
+  if (sandbox === undefined || sandbox === false) return { triggerSource };
+
+  const { envVars, scopes, network } = sandbox === true ? {} : sandbox;
+  const requestedScopes = typeof scopes === "string" ? [scopes] : (scopes ?? []);
+  return {
+    triggerSource: SANDBOX_TRIGGER_SOURCE,
+    sandbox: {
+      triggerSource,
+      envVars,
+      network,
+      scopes: requestedScopes.flatMap((scope) => {
+        switch (scope) {
+          case "basic":
+            return [
+              `read:runs:${RUN_SCOPE_PLACEHOLDER}`,
+              `write:runs:${RUN_SCOPE_PLACEHOLDER}`,
+              `read:sessions:${SESSION_SCOPE_PLACEHOLDER}:in`,
+              `write:sessions:${SESSION_SCOPE_PLACEHOLDER}:out`,
+            ];
+          case "oidc":
+            return ["write:oidc"];
+          default:
+            return [scope];
+        }
+      }),
+    },
+  };
+}
+
 // Overload: when payloadSchema is provided, payload type should be any
 export function createTask<
   TIdentifier extends string,
@@ -264,9 +325,11 @@ export function createTask<
   TOutput = unknown,
   TInitOutput extends InitOutput = any,
 >(
-  params:
+  params: (
     | TaskOptions<TIdentifier, TInput, TOutput, TInitOutput>
     | TaskOptionsWithSchema<TIdentifier, TOutput, TInitOutput>
+  ) &
+    PreviewTaskOptions
 ): Task<TIdentifier, TInput, TOutput> | Task<TIdentifier, any, TOutput> {
   const normalizedQueue = normalizeTaskQueue(params.queue);
 
@@ -359,8 +422,8 @@ export function createTask<
     queue: normalizedQueue.queue,
     concurrency: normalizeTaskConcurrency(params.id, params.concurrency),
     retry: params.retry ? { ...defaultRetryOptions, ...params.retry } : undefined,
-    machine: typeof params.machine === "string" ? { preset: params.machine } : params.machine,
-    triggerSource: params.triggerSource,
+    ...taskMachineMetadata(params.id, params.machine),
+    ...sandboxTaskMetadata(params),
     agentConfig: params.agentConfig,
     maxDuration: params.maxDuration,
     ttl: params.ttl,
@@ -427,6 +490,15 @@ export function createSchemaTask<
   TInitOutput extends InitOutput = any,
 >(
   params: TaskWithSchemaOptions<TIdentifier, TSchema, TOutput, TInitOutput>
+): TaskWithSchema<TIdentifier, TSchema, TOutput>;
+// The preview entry point passes its options through here.
+export function createSchemaTask<
+  TIdentifier extends string,
+  TSchema extends TaskSchema | undefined = undefined,
+  TOutput = unknown,
+  TInitOutput extends InitOutput = any,
+>(
+  params: TaskWithSchemaOptions<TIdentifier, TSchema, TOutput, TInitOutput> & PreviewTaskOptions
 ): TaskWithSchema<TIdentifier, TSchema, TOutput> {
   const parsePayload = params.schema
     ? getSchemaParseFn<inferSchemaIn<TSchema>>(params.schema)
@@ -523,8 +595,8 @@ export function createSchemaTask<
     queue: normalizedQueue.queue,
     concurrency: normalizeTaskConcurrency(params.id, params.concurrency),
     retry: params.retry ? { ...defaultRetryOptions, ...params.retry } : undefined,
-    machine: typeof params.machine === "string" ? { preset: params.machine } : params.machine,
-    triggerSource: params.triggerSource,
+    ...taskMachineMetadata(params.id, params.machine),
+    ...sandboxTaskMetadata(params),
     agentConfig: params.agentConfig,
     maxDuration: params.maxDuration,
     ttl: params.ttl,
@@ -573,13 +645,13 @@ export function createSchemaTask<
  *
  * @returns {RunHandle} An object with the `id` of the run. Can be used to retrieve the completed run output in a typesafe manner.
  */
-export async function trigger<TTask extends AnyTask>(
-  id: TaskIdentifier<TTask>,
-  payload: TaskPayload<TTask>,
+export async function trigger<TTask extends AnyTask | AnyBufferedTask>(
+  id: TaskIdentifier<TriggerableTask<TTask>>,
+  payload: TaskPayload<TriggerableTask<TTask>>,
   options?: TriggerOptions,
   requestOptions?: TriggerApiRequestOptions
-): Promise<RunHandleFromTypes<InferRunTypes<TTask>>> {
-  return await trigger_internal<InferRunTypes<TTask>>(
+): Promise<RunHandleFromTypes<InferRunTypes<TriggerableTask<TTask>>>> {
+  return await trigger_internal<InferRunTypes<TriggerableTask<TTask>>>(
     "tasks.trigger()",
     id,
     payload,
@@ -607,21 +679,21 @@ export async function trigger<TTask extends AnyTask>(
  * }
  * ```
  */
-export function triggerAndWait<TTask extends AnyTask>(
-  id: TaskIdentifier<TTask>,
-  payload: TaskPayload<TTask>,
+export function triggerAndWait<TTask extends AnyTask | AnyBufferedTask>(
+  id: TaskIdentifier<TriggerableTask<TTask>>,
+  payload: TaskPayload<TriggerableTask<TTask>>,
   options?: TriggerAndWaitOptions,
   requestOptions?: ApiRequestOptions
-): TaskRunPromise<TaskIdentifier<TTask>, TaskOutput<TTask>> {
-  return new TaskRunPromise<TaskIdentifier<TTask>, TaskOutput<TTask>>((resolve, reject) => {
-    triggerAndWait_internal<TaskIdentifier<TTask>, TaskPayload<TTask>, TaskOutput<TTask>>(
-      "tasks.triggerAndWait()",
-      id,
-      payload,
-      undefined,
-      options,
-      requestOptions
-    )
+): TaskRunPromise<TaskIdentifier<TriggerableTask<TTask>>, TaskOutput<TriggerableTask<TTask>>> {
+  return new TaskRunPromise<
+    TaskIdentifier<TriggerableTask<TTask>>,
+    TaskOutput<TriggerableTask<TTask>>
+  >((resolve, reject) => {
+    triggerAndWait_internal<
+      TaskIdentifier<TriggerableTask<TTask>>,
+      TaskPayload<TriggerableTask<TTask>>,
+      TaskOutput<TriggerableTask<TTask>>
+    >("tasks.triggerAndWait()", id, payload, undefined, options, requestOptions)
       .then((result) => {
         resolve(result);
       })
@@ -700,26 +772,28 @@ export function triggerAndSubscribe<TTask extends AnyTask>(
  * }
  * ```
  */
-export async function batchTriggerAndWait<TTask extends AnyTask>(
-  id: TaskIdentifier<TTask>,
-  items: Array<BatchItem<TaskPayload<TTask>>>,
+export async function batchTriggerAndWait<TTask extends AnyTask | AnyBufferedTask>(
+  id: TaskIdentifier<TriggerableTask<TTask>>,
+  items: Array<BatchItem<TaskPayload<TriggerableTask<TTask>>>>,
   options?: BatchTriggerAndWaitOptions,
   requestOptions?: ApiRequestOptions
-): Promise<BatchResult<TaskIdentifier<TTask>, TaskOutput<TTask>>> {
+): Promise<
+  BatchResult<TaskIdentifier<TriggerableTask<TTask>>, TaskOutput<TriggerableTask<TTask>>>
+> {
   return await batchTriggerAndWait_internal<
-    TaskIdentifier<TTask>,
-    TaskPayload<TTask>,
-    TaskOutput<TTask>
+    TaskIdentifier<TriggerableTask<TTask>>,
+    TaskPayload<TriggerableTask<TTask>>,
+    TaskOutput<TriggerableTask<TTask>>
   >("tasks.batchTriggerAndWait()", id, items, undefined, options, requestOptions);
 }
 
-export async function batchTrigger<TTask extends AnyTask>(
-  id: TaskIdentifier<TTask>,
-  items: Array<BatchItem<TaskPayload<TTask>>>,
+export async function batchTrigger<TTask extends AnyTask | AnyBufferedTask>(
+  id: TaskIdentifier<TriggerableTask<TTask>>,
+  items: Array<BatchItem<TaskPayload<TriggerableTask<TTask>>>>,
   options?: BatchTriggerOptions,
   requestOptions?: TriggerApiRequestOptions
-): Promise<BatchRunHandleFromTypes<InferRunTypes<TTask>>> {
-  return await batchTrigger_internal<InferRunTypes<TTask>>(
+): Promise<BatchRunHandleFromTypes<InferRunTypes<TriggerableTask<TTask>>>> {
+  return await batchTrigger_internal<InferRunTypes<TriggerableTask<TTask>>>(
     "tasks.batchTrigger()",
     id,
     items,
@@ -739,7 +813,7 @@ export async function batchTrigger<TTask extends AnyTask>(
  * @param {TriggerApiRequestOptions} [requestOptions] - Optional API request configuration
  *
  * @returns {Promise<BatchRunHandleFromTypes<InferRunTypes<TTask>>>} A promise that resolves with the batch run handle
- * containing batch ID, cached status, idempotency info, runs, and public access token
+ * containing the batch ID, run count, and public access token
  *
  * @example
  * ```ts
@@ -1433,7 +1507,7 @@ export async function batchTriggerTasks<TTasks extends readonly AnyTask[]>(
       publicAccessToken: response.publicAccessToken,
     };
 
-    return handle as unknown as BatchTasksRunHandleFromTypes<TTasks>;
+    return handle as BatchTasksRunHandleFromTypes<TTasks>;
   } else {
     // Stream path: convert to AsyncIterable and transform
     const streamItems = items as
@@ -1476,7 +1550,7 @@ export async function batchTriggerTasks<TTasks extends readonly AnyTask[]>(
       publicAccessToken: response.publicAccessToken,
     };
 
-    return handle as unknown as BatchTasksRunHandleFromTypes<TTasks>;
+    return handle as BatchTasksRunHandleFromTypes<TTasks>;
   }
 }
 
@@ -2492,6 +2566,132 @@ async function trigger_internal<TRunTypes extends AnyRunTypes>(
   );
 
   return handle as RunHandleFromTypes<TRunTypes>;
+}
+
+/** Options for one trigger of a buffered task. Run-level options are set on the task instead. */
+export type BufferTriggerOptions = {
+  /** Items with different keys never share a window (1 to 128 characters). */
+  bufferKey?: string;
+  idempotencyKey?: TriggerOptions["idempotencyKey"];
+  /** How long the idempotency key holds, at most and by default "1h". */
+  idempotencyKeyTTL?: string;
+  /** Merged across the window's items, up to 10 per run. */
+  tags?: TriggerOptions["tags"];
+  /**
+   * Items with different regions never share a window, and the window's run goes to that region.
+   * Without it, the window runs in the project's default region as of when it closes.
+   */
+  region?: TriggerOptions["region"];
+};
+
+/** The most items one buffer request takes. */
+const BUFFER_REQUEST_ITEMS = 1000;
+/** The most encoded bytes one buffer request carries; the server takes up to 10MB. */
+const BUFFER_REQUEST_BYTES = 4 * 1024 * 1024;
+
+/**
+ * SuperJSON's encoding of `undefined`: an item always needs packet data, or the request drops its
+ * `payload` and the server refuses it, so a schema default never gets the chance to apply.
+ */
+const UNDEFINED_ITEM_PACKET = {
+  data: '{"json":null,"meta":{"values":["undefined"]}}',
+  dataType: "application/super+json",
+};
+
+/** An item's packet, with SuperJSON's plain JSON fallback already in the form the server stores. */
+async function itemPacket(payload: unknown): Promise<IOPacket> {
+  if (payload === undefined) return UNDEFINED_ITEM_PACKET;
+  const packet = await stringifyIO(payload);
+  if (packet.dataType !== "application/json") return packet;
+  // The fallback sends the object itself. Serialize it once as the request will (as `payload`,
+  // so a key-aware toJSON sees the same key), then validate and send that value.
+  const { payload: data } = JSON.parse(JSON.stringify({ payload: packet.data }));
+  return { data, dataType: packet.dataType };
+}
+
+/** The item as the worker will see it, after the server stores the packet as it was sent. */
+async function decodeAsWorker(packet: IOPacket): Promise<unknown> {
+  if (packet.data === "" && packet.dataType === "text/plain") return "";
+  // The server stringifies a plain JSON value before storing it. Decoding that string also gives
+  // the schema its own copy, so a schema that mutates its input can't change the request.
+  if (packet.dataType === "application/json")
+    return parsePacket({ data: JSON.stringify(packet.data), dataType: packet.dataType });
+  return parsePacket(packet);
+}
+
+/** @internal Adds items to a buffered task's open windows. Resolves once all are stored. */
+export async function bufferItems_internal(
+  id: string,
+  items: Array<{ payload: unknown; options?: BufferTriggerOptions }>,
+  parsePayload: SchemaParseFn<unknown> | undefined,
+  spanName: string,
+  requestOptions?: TriggerApiRequestOptions
+): Promise<void> {
+  const apiClient = apiClientManager.clientOrThrow(requestOptions?.clientConfig);
+
+  const prepared = await Promise.all(
+    items.map(async (item) => {
+      // Send the input, not the schema's output: the worker parses every item with the schema
+      // again. Never offloaded: items over 128KB are refused by the server.
+      const packet = await itemPacket(item.payload);
+      if (parsePayload) {
+        // Validate what the worker will decode, so an input that doesn't survive serialization
+        // (FormData, class instances) fails here instead of failing its whole window later.
+        await parsePayload(await decodeAsWorker(packet));
+      }
+      const idempotencyKey = await makeIdempotencyKey(item.options?.idempotencyKey);
+      // Options this call doesn't know (delay, queue... from JavaScript or a wider type) go to the
+      // server, which refuses them by name instead of the SDK dropping them silently.
+      const {
+        bufferKey,
+        idempotencyKey: _key,
+        idempotencyKeyTTL,
+        tags,
+        region,
+        ...rest
+      } = (item.options ?? {}) as BufferTriggerOptions & Record<string, unknown>;
+      return {
+        payload: packet.data,
+        options: {
+          ...rest,
+          test: taskContext.ctx?.run.isTest,
+          payloadType: packet.dataType,
+          bufferKey,
+          // The body is serialized once, so every retry of a request repeats the id. Not
+          // globalThis.crypto: Node 18 only has it behind a flag.
+          requestId: randomUUID() as string,
+          idempotencyKey: idempotencyKey?.toString(),
+          idempotencyKeyTTL,
+          tags,
+          region,
+        },
+      };
+    })
+  );
+
+  // Requests are sent one after another, so items keep their order.
+  let chunk: typeof prepared = [];
+  let chunkBytes = 0;
+  const send = async () => {
+    if (chunk.length === 0) return;
+    await apiClient.buffer(
+      id,
+      { items: chunk },
+      { name: spanName, tracer, icon: "trigger", ...requestOptions }
+    );
+    chunk = [];
+    chunkBytes = 0;
+  };
+
+  for (const item of prepared) {
+    const bytes = new TextEncoder().encode(JSON.stringify(item)).byteLength;
+    if (chunk.length >= BUFFER_REQUEST_ITEMS || chunkBytes + bytes > BUFFER_REQUEST_BYTES) {
+      await send();
+    }
+    chunk.push(item);
+    chunkBytes += bytes;
+  }
+  await send();
 }
 
 async function batchTrigger_internal<TRunTypes extends AnyRunTypes>(

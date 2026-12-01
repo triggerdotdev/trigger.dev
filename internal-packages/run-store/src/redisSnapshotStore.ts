@@ -181,6 +181,8 @@ export type SnapshotEntryInput = {
   projectId: string;
   organizationId: string;
   checkpointId?: string;
+  // Set only for a state-held checkpoint of a MemoryDB-only run; absent means Postgres. No Postgres column: mirrored runs never carry it.
+  checkpointStore?: "state";
   workerId?: string;
   runnerId?: string;
   metadata?: unknown;
@@ -491,14 +493,18 @@ export class RedisSnapshotStore {
 
   /**
    * Whether a pending unit exists and whether a quarantine record exists, in one round trip. A
-   * quarantine record means the run fails closed and must not resolve to Postgres.
+   * quarantine record means the run fails closed and must not resolve to Postgres. `token` is the
+   * pending unit's transition token, so a caller can tell a new unit from the one it saw.
    */
-  async readPendingState(runId: string): Promise<{ prepared: boolean; quarantined: boolean }> {
+  async readPendingState(
+    runId: string
+  ): Promise<{ prepared: boolean; quarantined: boolean; token?: string }> {
     return this.#timed("readPendingState", async () => {
       const reply = (await this.#retryingRead("readPendingState", () =>
-        this.redis.readPendingState(preparedUnitKey(runId), quarantineKey(runId))
-      )) as [number, number];
-      return { prepared: reply[0] === 1, quarantined: reply[1] === 1 };
+        this.redis.readPendingStateWithToken(preparedUnitKey(runId), quarantineKey(runId))
+      )) as [number, number, string | null];
+      const state = { prepared: reply[0] === 1, quarantined: reply[1] === 1 };
+      return reply[2] ? { ...state, token: reply[2] } : state;
     });
   }
 
@@ -670,6 +676,35 @@ export class RedisSnapshotStore {
   async dropRun(runId: string): Promise<void> {
     const keys = snapshotKeys(runId);
     await this.redis.dropSnapshotRun(keys.e, keys.idx, keys.cur, keys.seq);
+  }
+
+  /**
+   * Writes a state-held checkpoint into the run's `:e` hash as the `<checkpointId>#cp` field, only
+   * when the run's keyspace is alive, and reports whether it was. The field expires and is removed
+   * with `:e`. Not retried: a timed-out write may have applied.
+   */
+  async writeCheckpoint(runId: string, checkpointId: string, raw: string): Promise<boolean> {
+    const k = snapshotKeys(runId);
+    return this.#timed("writeCheckpoint", async () => {
+      const written = await this.redis.writeSnapshotCheckpoint(
+        k.e,
+        k.idx,
+        k.cur,
+        k.seq,
+        checkpointId,
+        raw
+      );
+      return written === 1;
+    });
+  }
+
+  // Reads the state-held checkpoint writeCheckpoint stores; null when the field is absent.
+  async readCheckpoint(runId: string, checkpointId: string): Promise<string | null> {
+    return this.#timed("readCheckpoint", () =>
+      this.#retryingRead("readCheckpoint", () =>
+        this.redis.hget(snapshotKeys(runId).e, `${checkpointId}#cp`)
+      )
+    );
   }
 
   async append(args: {
@@ -1011,11 +1046,27 @@ export class RedisSnapshotStore {
     snapshotId: string,
     opts?: { environmentId?: string; retry?: boolean }
   ): Promise<SnapshotRead | null> {
+    const read = await this.findById(runId, snapshotId, opts);
+    return read === "absent" ? null : read;
+  }
+
+  /**
+   * Like getById, but tells a snapshot the run does not have ("absent") from a keyspace that
+   * cannot answer (null: expired, evicted or gapped).
+   */
+  async findById(
+    runId: string,
+    snapshotId: string,
+    opts?: { environmentId?: string; retry?: boolean }
+  ): Promise<SnapshotRead | "absent" | null> {
     return this.#timed("getById", async () => {
       const k = snapshotKeys(runId);
-      const read = () => this.redis.readSnapshotById(k.e, k.idx, k.cur, k.seq, snapshotId);
+      const read = () => this.redis.readSnapshotByIdOrAbsent(k.e, k.idx, k.cur, k.seq, snapshotId);
       const reply = await (opts?.retry === false ? read() : this.#retryingRead("getById", read));
-      return this.#decode(reply, opts?.environmentId, runId, true);
+      if (!reply) return null;
+      // A live keyspace with no gaps never drops an entry, so a miss there is authoritative. So
+      // is another environment's entry, as the Postgres read scopes by environment.
+      return this.#decode(reply, opts?.environmentId, runId, true) ?? "absent";
     });
   }
 
@@ -1649,10 +1700,10 @@ export class RedisSnapshotStore {
       `,
     });
 
-    this.redis.defineCommand("readPendingState", {
+    this.redis.defineCommand("readPendingStateWithToken", {
       numberOfKeys: 2,
       lua: `
-        return { redis.call('EXISTS', KEYS[1]), redis.call('EXISTS', KEYS[2]) }
+        return { redis.call('EXISTS', KEYS[1]), redis.call('EXISTS', KEYS[2]), redis.call('HGET', KEYS[1], 'token') }
       `,
     });
 
@@ -1675,16 +1726,28 @@ export class RedisSnapshotStore {
       `,
     });
 
-    this.redis.defineCommand("readSnapshotById", {
+    this.redis.defineCommand("readSnapshotByIdOrAbsent", {
       numberOfKeys: 4,
       lua: `
         ${PRELUDE}
         if not keyspaceAlive() or gapped() then return nil end
         local id = ARGV[1]
         local vals = redis.call('HMGET', eKey, id, id .. '#s', id .. '#c')
-        if not vals[1] then return nil end
+        -- Empty, not nil: the keyspace can answer and does not hold this id.
+        if not vals[1] then return {} end
         -- Coerce every element: a Lua false truncates the returned array.
         return { id, vals[1], vals[2] or '', vals[3] or '', orderFor(vals[3]), distinctFor(vals[3]), danglingFor(vals[3]) }
+      `,
+    });
+
+    this.redis.defineCommand("writeSnapshotCheckpoint", {
+      numberOfKeys: 4,
+      lua: `
+        ${PRELUDE}
+        -- The liveness check stops HSET creating :e anew without its expiry.
+        if not keyspaceAlive() then return 0 end
+        redis.call('HSET', eKey, ARGV[1] .. '#cp', ARGV[2])
+        return 1
       `,
     });
 
@@ -1909,7 +1972,7 @@ declare module "@internal/redis" {
       birthMode: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
-    readSnapshotById(
+    readSnapshotByIdOrAbsent(
       eKey: string,
       idxKey: string,
       curKey: string,
@@ -1917,6 +1980,15 @@ declare module "@internal/redis" {
       id: string,
       callback?: Callback<string[] | null>
     ): Result<string[] | null, Context>;
+    writeSnapshotCheckpoint(
+      eKey: string,
+      idxKey: string,
+      curKey: string,
+      seqKey: string,
+      checkpointId: string,
+      raw: string,
+      callback?: Callback<number>
+    ): Result<number, Context>;
     readLatestSnapshot(
       eKey: string,
       idxKey: string,
@@ -2011,10 +2083,10 @@ declare module "@internal/redis" {
       rawValue: string,
       callback?: Callback<number>
     ): Result<number, Context>;
-    readPendingState(
+    readPendingStateWithToken(
       prepKey: string,
       quarantineKey: string,
-      callback?: Callback<[number, number]>
-    ): Result<[number, number], Context>;
+      callback?: Callback<[number, number, string | null]>
+    ): Result<[number, number, string | null], Context>;
   }
 }

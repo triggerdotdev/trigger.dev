@@ -1,9 +1,16 @@
 import { env } from "~/env.server";
 import { createRedisClient } from "~/redis.server";
 import { singleton } from "~/utils/singleton";
+import type { McpAccessDecider, McpConfirmationModeReader } from "../gate/withMcpToolAuth.server";
+import { decideMcpAccess } from "../policy/mcpAccess.server";
+import { getToolConfirmationMode } from "../policy/toolPolicy.server";
 import { createMcpConfirmationStore, type McpConfirmationStore } from "./store.server";
 
 export const mcpConfirmationErrorMode = env.MCP_CONFIRMATION_ERROR_MODE;
+export const mcpConfirmationMode: McpConfirmationModeReader | undefined = (organizationId, tool) =>
+  getToolConfirmationMode(organizationId, tool);
+export const mcpAccessDecision: McpAccessDecider = (organizationId, identity) =>
+  decideMcpAccess(organizationId, identity);
 
 export function getMcpConfirmationStore(): McpConfirmationStore {
   return singleton("mcpConfirmationStore", () =>

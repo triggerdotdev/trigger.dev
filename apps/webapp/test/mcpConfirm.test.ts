@@ -5,7 +5,11 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { Redis, type RedisOptions } from "ioredis";
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createTestOrgProjectWithMember, uniqueId } from "./fixtures/environmentVariablesFixtures";
+import {
+  createRuntimeEnvironment,
+  createTestOrgProjectWithMember,
+  uniqueId,
+} from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -19,6 +23,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("~/db.server", () => ({
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
   $replica: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
   prisma: new Proxy({}, { get: (_, prop) => mocks.db[prop] }),
 }));
@@ -31,8 +38,9 @@ vi.mock("~/services/logger.server", () => ({
 vi.mock("~/services/session.server", () => ({
   requireUser: async () => ({ id: mocks.userId, isImpersonating: mocks.impersonating }),
 }));
-vi.mock("~/mcp/confirm/storeInstance.server", () => ({
+vi.mock("~/mcp/confirm/storeInstance.server", async () => ({
   getMcpConfirmationStore: () => mocks.store,
+  mcpAccessDecision: (await import("~/mcp/policy/mcpAccess.server")).decideMcpAccess,
 }));
 vi.mock("~/services/sessionStorage.server", async () => {
   const { createCookieSessionStorage } = await import("@remix-run/node");
@@ -47,8 +55,10 @@ import {
   canonicalJson,
   confirmationDigest,
   confirmationPreview,
+  describeMcpSubject,
   PREVIEW_LIMIT,
 } from "~/mcp/confirm/confirmation.server";
+import { environmentLabel } from "~/mcp/tools/format/environments";
 import { createMcpConfirmationStore } from "~/mcp/confirm/store.server";
 import type { McpConfirmSpec, McpIdentity, McpPrecheckDenial, McpSubject } from "~/mcp/gate/types";
 import {
@@ -57,7 +67,12 @@ import {
   type McpToolResult,
 } from "~/mcp/gate/withMcpToolAuth.server";
 import { staleApproval } from "~/mcp/tools/defineWrite.server";
+import { quoted, quotedJson } from "~/mcp/tools/format/alertPreviews";
+import { escapeLayout, escapeText, formatValue } from "~/mcp/tools/format/runsEditPreview";
+import { previewJson } from "~/mcp/tools/format/sessions";
+import { quoteForPreview } from "~/mcp/tools/format/webhooks";
 import { action, headers, loader } from "~/routes/mcp.confirm.$confirmationId/route";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const ok: McpToolResult = { content: [{ type: "text", text: "ok" }] };
 
@@ -239,6 +254,146 @@ describe("MCP write confirmation", () => {
 
       t.clock.now += 61 * 1000;
       expect((await t.pending(t.call(t.argsA))).elicitationId).not.toBe(first.elicitationId);
+    }
+  );
+
+  containerTest(
+    "closeForSkip keeps a live denial, uses an approval once and closes an open prompt",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const first = await t.pending(t.call(t.argsA));
+      const other = await t.pending(t.call(t.argsB));
+      const approved = await t.pending(t.call({ ...t.argsA, payload: { n: 3 } }));
+      const lookupOf = async (id: string) => {
+        const {
+          id: _id,
+          expiresAt: _expiresAt,
+          ...lookup
+        } = (await t.store.get(id, t.identity.userId))!;
+        return lookup;
+      };
+      const lookup = await lookupOf(first.elicitationId);
+      const otherLookup = await lookupOf(other.elicitationId);
+      const approvedLookup = await lookupOf(approved.elicitationId);
+      await t.store.deny(first.elicitationId, t.identity.userId);
+      await t.store.approve(approved.elicitationId, t.identity.userId);
+
+      const denied = await t.store.closeForSkip(lookup);
+      const deniedKept = !!(await t.store.get(first.elicitationId, t.identity.userId))?.deniedAt;
+      const otherCall = await t.store.closeForSkip(otherLookup);
+      const otherApprovable = await t.store.approve(other.elicitationId, t.identity.userId);
+      const usedApproval = await t.store.closeForSkip(approvedLookup);
+      const approvalsLeft = (await t.keys()).filter((k) => k.includes(":approved:"));
+      const usedAgain = await t.store.closeForSkip(approvedLookup);
+      t.clock.now += 61 * 1000;
+      const expired = await t.store.closeForSkip(lookup);
+
+      expect({
+        denied,
+        deniedKept,
+        otherCall,
+        otherApprovable,
+        usedApproval,
+        approvalsLeft,
+        usedAgain,
+        expired,
+      }).toEqual({
+        denied: { denied: first.elicitationId },
+        deniedKept: true,
+        otherCall: null,
+        otherApprovable: false,
+        usedApproval: { approved: { id: approved.elicitationId, preview: expect.any(String) } },
+        approvalsLeft: [],
+        usedAgain: null,
+        expired: null,
+      });
+    }
+  );
+
+  containerTest(
+    "closeForSkip uses only a live approval the call's approval key names",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const lookupOf = async (id: string) => {
+        const {
+          id: _id,
+          expiresAt: _expiresAt,
+          ...lookup
+        } = (await t.store.get(id, t.identity.userId))!;
+        return lookup;
+      };
+      const expiring = await t.pending(t.call(t.argsA));
+      const repointed = await t.pending(t.call(t.argsB));
+      const expiringLookup = await lookupOf(expiring.elicitationId);
+      const repointedLookup = await lookupOf(repointed.elicitationId);
+      await t.store.approve(expiring.elicitationId, t.identity.userId);
+      await t.store.approve(repointed.elicitationId, t.identity.userId);
+
+      const redis = new Redis(redisOptions);
+      try {
+        for (const key of await t.keys()) {
+          if (key.includes(":approved:") && (await redis.get(key)) === repointed.elicitationId) {
+            await redis.set(key, "mcpc_someoneelse", "KEEPTTL");
+          }
+        }
+      } finally {
+        await redis.quit();
+      }
+      const notPointedTo = await t.store.closeForSkip(repointedLookup);
+      t.clock.now += 11 * 60 * 1000;
+      const expired = await t.store.closeForSkip(expiringLookup);
+
+      expect({ notPointedTo, expired }).toEqual({ notPointedTo: null, expired: null });
+    }
+  );
+
+  containerTest(
+    "closeForSkip settles the prompt that replaced the one it read",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const settle = async (args: unknown, denyReplacement: boolean) => {
+        const first = await t.pending(t.call(args));
+        const {
+          id: _id,
+          expiresAt: _expiresAt,
+          ...record
+        } = (await t.store.get(first.elicitationId, t.identity.userId))!;
+        let replacement: string | undefined;
+        let replace: (() => Promise<void>) | undefined = async () => {
+          await t.store.approve(first.elicitationId, t.identity.userId);
+          await t.store.consumeApproved(record);
+          replacement = ((await t.store.createPending(record)) as { id: string }).id;
+          if (denyReplacement) await t.store.deny(replacement, t.identity.userId);
+        };
+        const racing = createMcpConfirmationStore(redis, {
+          origin: "https://cloud.test",
+          now: () => t.clock.now,
+          beforeClose: async () => {
+            const run = replace;
+            replace = undefined;
+            await run?.();
+          },
+        });
+
+        const result = await racing.closeForSkip(record);
+        await t.store.approve(replacement!, t.identity.userId);
+        return {
+          result: result && "denied" in result ? result.denied === replacement : result,
+          usable: !!(await t.store.consumeApproved(record)),
+        };
+      };
+      const redis = new Redis(redisOptions);
+      try {
+        expect({
+          closed: await settle(t.argsA, false),
+          denied: await settle(t.argsB, true),
+        }).toEqual({
+          closed: { result: null, usable: false },
+          denied: { result: true, usable: false },
+        });
+      } finally {
+        await redis.quit();
+      }
     }
   );
 
@@ -435,6 +590,56 @@ describe("confirmation preview", () => {
       (await confirmationPreview("t", true, { secret: "s3cr3t" }, null, key)).preview;
 
     expect(await hidden("key-1")).not.toBe(await hidden("key-2"));
+  });
+
+  const helpers: Array<[string, (text: string) => string | Promise<string>]> = [
+    ["escapeText", escapeText],
+    ["escapeLayout", escapeLayout],
+    ["formatValue", formatValue],
+    ["quoteForPreview", quoteForPreview],
+    ["previewJson", previewJson],
+    ["quoted", quoted],
+    ["quotedJson", quotedJson],
+    [
+      "confirmationPreview",
+      async (text) => (await confirmationPreview("t", true, { v: text }, null, "k")).preview,
+    ],
+  ];
+  it.each(helpers)("%s shows every invisible character as an escape", async (_name, show) => {
+    const samples: Array<[number, string]> = [
+      [0x202e, "\\u202e"],
+      [0x2066, "\\u2066"],
+      [0x200b, "\\u200b"],
+      [0xfeff, "\\ufeff"],
+      [0x2060, "\\u2060"],
+      [0x00ad, "\\u00ad"],
+      [0xfe0f, "\\ufe0f"],
+      [0xe0041, "\\u{e0041}"],
+      [0x0085, "\\u0085"],
+      [0x2028, "\\u2028"],
+      [0x2029, "\\u2029"],
+      [0x00a0, "\\u00a0"],
+      [0x2800, "\\u2800"],
+    ];
+    for (const [code, escaped] of samples) {
+      const shown = await show(`a${String.fromCodePoint(code)}b`);
+      expect(shown, escaped).not.toContain(String.fromCodePoint(code));
+      expect(shown, escaped).toContain(escaped);
+    }
+  });
+
+  it.each(helpers)("%s keeps text, CJK and emoji but escapes a ZWJ", async (_name, show) => {
+    const [cjk, thumbs, woman, laptop] = [[0x4e16, 0x754c], [0x1f44d], [0x1f469], [0x1f4bb]].map(
+      (codes) => String.fromCodePoint(...codes)
+    );
+    const shown = await show(
+      `Hello ${cjk} ${thumbs} ${woman}${String.fromCodePoint(0x200d)}${laptop}`
+    );
+    expect(shown).toContain(`Hello ${cjk} ${thumbs} ${woman}\\u200d${laptop}`);
+  });
+
+  it("escapeLayout keeps newlines and tabs and escapes a carriage return", () => {
+    expect(escapeLayout("a\nb\tc\rd")).toBe("a\nb\tc\\u000dd");
   });
 });
 
@@ -798,18 +1003,12 @@ describe("stale approval", () => {
 
       const result = await call();
 
-      expect(result).toEqual({
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              error:
-                "What this change would do has changed since it was approved. Call the tool again to get a new confirmation.",
-            }),
-          },
-        ],
-        isError: true,
-      });
+      expect(result.isError).toBe(true);
+      expect(result.content).toHaveLength(1);
+      expect(result.content[0]).toMatchObject({ type: "text" });
+      expect((result.content[0] as { text: string }).text).toMatch(
+        /^What this change would do has changed since it was approved\. Call the tool again/
+      );
       expect(effects).toEqual([]);
       const logged = JSON.stringify(mocks.info.mock.calls);
       expect(mocks.info.mock.calls.find(([name]) => name === "mcp.tool")?.[1]).toMatchObject({
@@ -1002,4 +1201,132 @@ describe("MCP confirm route", () => {
     await t.pending(t.call(args));
     expect(t.calls).toHaveLength(0);
   });
+});
+
+describe("confirmation environment text", () => {
+  containerTest("names the environment type and labels branches", async ({ prisma }) => {
+    mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+    const { organization, project } = await createTestOrgProjectWithMember(prisma);
+    const base = { projectId: project.id, organizationId: organization.id };
+    const root = (type: "PRODUCTION" | "STAGING" | "PREVIEW" | "DEVELOPMENT", slug?: string) =>
+      createRuntimeEnvironment(prisma, { ...base, type, slug });
+    const branchOf = async (
+      parent: { id: string },
+      type: "PREVIEW" | "DEVELOPMENT",
+      name: string
+    ) =>
+      prisma.runtimeEnvironment.create({
+        data: {
+          slug: uniqueId("br"),
+          type,
+          ...base,
+          parentEnvironmentId: parent.id,
+          branchName: name,
+          apiKey: uniqueId("api"),
+          pkApiKey: uniqueId("pk"),
+          shortcode: uniqueId("sc"),
+        },
+      });
+    const text = async (environment: { id: string }) =>
+      (await describeMcpSubject({ ...base, environmentId: environment.id })).split(" / ")[2];
+
+    const preview = await root("PREVIEW", "preview");
+    const development = await root("DEVELOPMENT", "dev");
+
+    expect(await text(await root("PRODUCTION", "prod"))).toBe('production ("prod")');
+    expect(await text(await root("STAGING", "stage"))).toBe('staging ("stage")');
+    expect(await text(preview)).toBe('preview ("preview")');
+    expect(await text(await branchOf(preview, "PREVIEW", "prod"))).toBe('preview branch "prod"');
+    expect(await text(await branchOf(development, "DEVELOPMENT", "feat"))).toBe(
+      'development branch "feat"'
+    );
+    expect(await text(await branchOf(preview, "PREVIEW", "a\u202Eb"))).toBe(
+      'preview branch "a\\u202eb"'
+    );
+
+    const long = "b".repeat(254);
+    const [one, two] = [
+      await text(await branchOf(preview, "PREVIEW", `${long}1`)),
+      await text(await branchOf(preview, "PREVIEW", `${long}2`)),
+    ];
+    expect(one).not.toBe(two);
+
+    const invisible = [
+      [0x200b, "\\u200b"],
+      [0x2060, "\\u2060"],
+      [0xad, "\\u00ad"],
+      [0xfe0f, "\\ufe0f"],
+      [0xe0041, "\\u{e0041}"],
+      [0x202e, "\\u202e"],
+    ] as const;
+    for (const [code, escaped] of invisible) {
+      const name = `a${String.fromCodePoint(code)}b`;
+      await prisma.organization.update({ where: { id: organization.id }, data: { title: name } });
+      await prisma.project.update({ where: { id: project.id }, data: { name } });
+      const branch = await branchOf(preview, "PREVIEW", name);
+      const want = `"a${escaped}b"`;
+      expect(await describeMcpSubject({ ...base, environmentId: branch.id })).toBe(
+        `${want} / ${want} / preview branch ${want}`
+      );
+    }
+
+    const target = async (name: string) => {
+      await prisma.project.update({ where: { id: project.id }, data: { name } });
+      return describeMcpSubject({ ...base, environmentId: preview.id });
+    };
+    expect(await target("Payments")).not.toBe(await target(`Pay${"\u200B"}ments`));
+    expect(await target("Payments")).toContain('/ "Payments" /');
+  });
+});
+
+describe("schedule environment label", () => {
+  it("shows invisible characters in a branch name as escapes", () => {
+    const environment = {
+      type: "PREVIEW",
+      slug: "preview",
+      branchName: "a\u{200B}b\u{202E}c\u{E0041}",
+    };
+
+    expect(environmentLabel(environment)).toBe('preview branch "a\\u200bb\\u202ec\\u{e0041}"');
+  });
+});
+
+describe("confirmation page environment", () => {
+  containerTest(
+    "shows a preview branch named prod differently from production",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const base = { projectId: t.a.project.id, organizationId: t.a.organization.id };
+      const production = await createRuntimeEnvironment(prisma, {
+        ...base,
+        type: "PRODUCTION",
+        slug: "prod",
+      });
+      const preview = await createRuntimeEnvironment(prisma, { ...base, type: "PREVIEW" });
+      const branch = await prisma.runtimeEnvironment.create({
+        data: {
+          slug: uniqueId("br"),
+          type: "PREVIEW",
+          ...base,
+          parentEnvironmentId: preview.id,
+          branchName: "prod",
+          apiKey: uniqueId("api"),
+          pkApiKey: uniqueId("pk"),
+          shortcode: uniqueId("sc"),
+        },
+      });
+      const targetFor = async (environmentId: string) => {
+        const gate = t.gate("trigger_task", async () => ({ ...base, environmentId }));
+        const { elicitationId } = await t.pending(gate(t.argsA));
+        return (await openPage(t.identity.userId, elicitationId)).body.target;
+      };
+
+      const real = await targetFor(production.id);
+      const fake = await targetFor(branch.id);
+
+      expect(real).toContain('production ("prod")');
+      expect(fake).toContain('preview branch "prod"');
+      expect(fake).not.toBe(real);
+    }
+  );
 });

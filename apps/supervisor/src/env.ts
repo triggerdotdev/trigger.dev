@@ -228,6 +228,8 @@ export const Env = z
     // Optional services
     TRIGGER_WARM_START_URL: z.string().optional(),
     TRIGGER_WARM_START_DISPATCH_URL: z.string().optional(),
+    // Retries that name their previous attempt's runner skip the warm path and always cold start.
+    TRIGGER_WARM_START_SKIP_RETRIES: BoolEnv.default(false),
     TRIGGER_CHECKPOINT_URL: z.string().optional(),
     // Where the microVM lane sends snapshot deletes. Separate from TRIGGER_CHECKPOINT_URL, which
     // would also route restores there.
@@ -328,6 +330,7 @@ export const Env = z
       .default(21 * 60_000),
     // At least the API server's default request timeout, within which a lost create can still commit.
     KUBERNETES_RUNNER_TOKEN_SECRET_SETTLE_MS: z.coerce.number().int().min(60_000).default(120_000),
+    KUBERNETES_POD_TOKEN_SECRET_ENABLED: BoolEnv.default(false),
     KUBERNETES_NAMESPACE: z.string().default("default"),
     KUBERNETES_WORKER_NODETYPE_LABEL: NodeLabelValue.default("v4-worker"),
     KUBERNETES_IMAGE_PULL_SECRETS: z.string().optional(), // csv

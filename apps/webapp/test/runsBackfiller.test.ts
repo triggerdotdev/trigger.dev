@@ -137,6 +137,9 @@ describe("RunsBackfillerService", () => {
         tracer,
       });
 
+      const settlements: unknown[] = [];
+      runsReplicationService.events.on("flushSettled", (s) => settlements.push(s));
+
       const from = new Date(Date.now() - 10000);
       const to = new Date(Date.now() + 1000);
 
@@ -167,6 +170,7 @@ describe("RunsBackfillerService", () => {
       });
 
       expect(backfillResult3).toBeUndefined();
+      expect(settlements).toEqual([]);
 
       // Check that the row was replicated to clickhouse
       const queryRuns = clickhouse.reader.query({

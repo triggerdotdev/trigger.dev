@@ -9,6 +9,7 @@ import {
 } from "./format/bulkActions";
 import { renderCursor } from "./format/logFields";
 import { BulkActionIdInput, ListBulkActionsInput } from "./schemas/bulkActions";
+import { ENVIRONMENT_NOT_FOUND, invalidCursor } from "./format/toolErrors";
 
 export const bulkActionsTools: McpToolDefinition[] = [
   defineReadTool({
@@ -20,7 +21,7 @@ export const bulkActionsTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "runs" },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       let result;
       try {
@@ -30,7 +31,7 @@ export const bulkActionsTools: McpToolDefinition[] = [
         });
       } catch (error) {
         if (error instanceof Error && error.message === "Invalid cursor") {
-          return errorResult("Invalid cursor");
+          return errorResult(invalidCursor("list_bulk_actions"));
         }
         throw error;
       }
@@ -57,19 +58,16 @@ export const bulkActionsTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "runs" },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Environment not found");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
-      let detail;
-      try {
-        detail = await new BulkActionPresenter().call({
-          environmentId: environment.id,
-          bulkActionId: input.bulkActionId,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.message === "Bulk action not found") {
-          return errorResult(`Bulk action ${renderBulkActionId(input.bulkActionId)} not found`);
-        }
-        throw error;
+      const detail = await new BulkActionPresenter().call({
+        environmentId: environment.id,
+        bulkActionId: input.bulkActionId,
+      });
+      if (!detail) {
+        return errorResult(
+          `Bulk action ${renderBulkActionId(input.bulkActionId)} was not found in this environment. Use list_bulk_actions to find it.`
+        );
       }
 
       return textResult(renderBulkActionDetail(detail));

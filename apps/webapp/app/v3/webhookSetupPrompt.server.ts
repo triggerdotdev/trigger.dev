@@ -2,7 +2,11 @@ import type { Prisma } from "@trigger.dev/database";
 import { env } from "~/env.server";
 import { v3WebhookEndpointPath } from "~/utils/pathBuilder";
 import { webhookIngressUrl } from "~/utils/webhookIngressUrl.server";
-import { mcpEnvironmentName, renderWebhookSetupPrompt } from "./webhookSetupPrompt";
+import {
+  mcpEnvironmentName,
+  renderWebhookSetupPrompt,
+  type WebhookSetupPromptField,
+} from "./webhookSetupPrompt";
 
 export const webhookSetupPromptSelect = {
   friendlyId: true,
@@ -29,7 +33,8 @@ type SetupPromptEnvironment = {
 
 export function buildWebhookSetupPrompt(
   endpoint: SetupPromptRow,
-  environment: SetupPromptEnvironment
+  environment: SetupPromptEnvironment,
+  field?: WebhookSetupPromptField
 ): string {
   return renderWebhookSetupPrompt(
     {
@@ -55,6 +60,7 @@ export function buildWebhookSetupPrompt(
       projectRef: environment.project.externalRef,
       environment: mcpEnvironmentName(environment.type),
       branch: environment.branchName ?? undefined,
-    }
+    },
+    field
   );
 }

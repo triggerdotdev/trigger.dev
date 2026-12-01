@@ -1,4 +1,5 @@
 import { json } from "@remix-run/server-runtime";
+import { randomUUID } from "node:crypto";
 import { type IOPacket } from "@trigger.dev/core/v3";
 import { env } from "~/env.server";
 import { type AuthenticatedEnvironment } from "~/services/apiAuth.server";
@@ -180,7 +181,7 @@ export function jsonPacketPresignFailure(failure: PacketPresignFailure) {
  * in that case the AWS credential chain (ECS task role, EC2 IMDS, etc.) is used,
  * and OBJECT_STORE_BUCKET must also be set.
  */
-function getObjectStoreConfig(protocol?: string): ObjectStoreClientConfig | undefined {
+export function getObjectStoreConfig(protocol?: string): ObjectStoreClientConfig | undefined {
   if (protocol) {
     // Named provider (e.g., OBJECT_STORE_S3_*)
     const prefix = `OBJECT_STORE_${protocol.toUpperCase()}_`;
@@ -334,6 +335,39 @@ export async function downloadObjectResponseFromObjectStore(
     throw new Error(`Object store is not configured for protocol: ${protocol || "default"}`);
   }
   return client.getObjectResponse(key);
+}
+
+/**
+ * Copy a stored packet into another environment's prefix and return the packet that points at the
+ * copy. A stored packet's path is relative to its environment, so a run replayed into another
+ * environment would otherwise point at an object that isn't there. The copy gets a fresh path, so
+ * it can't overwrite an object the destination already holds. Inline packets and packets in the
+ * same environment are returned unchanged.
+ */
+export async function copyPacketToEnvironment(
+  packet: IOPacket,
+  from: { projectRef: string; envSlug: string },
+  to: { projectRef: string; envSlug: string }
+): Promise<IOPacket> {
+  if (packet.dataType !== "application/store" || !packet.data) return packet;
+  if (from.projectRef === to.projectRef && from.envSlug === to.envSlug) return packet;
+
+  const { protocol, path } = parseStorageUri(packet.data);
+  const client = getObjectStoreClient(protocol);
+  if (!client) {
+    throw new Error(`Object store is not configured for protocol: ${protocol || "default"}`);
+  }
+
+  const source = await client.getObjectResponse(
+    buildPacketObjectStoreKey(from.projectRef, from.envSlug, path)
+  );
+  const copyPath = `replays/${randomUUID()}/${path.split("/").pop()}`;
+  await client.putObject(
+    buildPacketObjectStoreKey(to.projectRef, to.envSlug, copyPath),
+    await source.text(),
+    source.headers.get("content-type") ?? "application/json"
+  );
+  return { ...packet, data: formatStorageUri(copyPath, protocol) };
 }
 
 export async function downloadPacketFromObjectStore(

@@ -47,6 +47,7 @@ export interface EnhancedExecutionSnapshot extends TaskRunExecutionSnapshot {
   friendlyId: string;
   runFriendlyId: string;
   checkpoint: TaskRunCheckpoint | null;
+  checkpointStore?: "state";
   completedWaitpoints: CompletedWaitpoint[];
 }
 
@@ -357,6 +358,37 @@ export function executionDataFromSnapshot(snapshot: EnhancedExecutionSnapshot): 
 }
 
 /**
+ * The FINISHED execution data of a final run whose snapshot state expired. Its real last snapshot
+ * expired with the state, so the run id stands in as a stable snapshot id that no live snapshot has,
+ * letting a runner that outlived the state see the run finish instead of polling forever.
+ */
+export function executionDataFromFinishedRun(run: {
+  id: string;
+  status: TaskRunStatus;
+  attemptNumber: number | null;
+  completedAt: Date | null;
+  updatedAt: Date;
+}): RunExecutionData {
+  return {
+    version: "1" as const,
+    snapshot: {
+      id: run.id,
+      friendlyId: SnapshotId.toFriendlyId(run.id),
+      executionStatus: "FINISHED",
+      description: "Run finished; its snapshot state has expired",
+      createdAt: run.completedAt ?? run.updatedAt,
+    },
+    run: {
+      id: run.id,
+      friendlyId: RunId.toFriendlyId(run.id),
+      status: run.status,
+      attemptNumber: run.attemptNumber ?? undefined,
+    },
+    completedWaitpoints: [],
+  };
+}
+
+/**
  * Returns at most the 50 newest valid snapshots after `sinceSnapshotId`, oldest first. Only the
  * latest one carries its completed waitpoints. The runner ignores them on older snapshots, and
  * loading them for every snapshot (N×M) exceeds the NAPI string limit.
@@ -617,6 +649,7 @@ export class ExecutionSnapshotSystem {
       projectId,
       organizationId,
       checkpointId,
+      checkpointStore,
       workerId,
       runnerId,
       completedWaitpoints,
@@ -643,6 +676,7 @@ export class ExecutionSnapshotSystem {
       projectId: string;
       organizationId: string;
       checkpointId?: string;
+      checkpointStore?: "state";
       workerId?: string;
       runnerId?: string;
       completedWaitpoints?: {
@@ -678,6 +712,7 @@ export class ExecutionSnapshotSystem {
         projectId,
         organizationId,
         checkpointId,
+        checkpointStore,
         workerId,
         runnerId,
         completedWaitpoints,
@@ -721,6 +756,7 @@ export class ExecutionSnapshotSystem {
     runId,
     snapshotId,
     organizationId,
+    environmentId,
     workerId,
     runnerId,
     tx,
@@ -728,6 +764,7 @@ export class ExecutionSnapshotSystem {
     runId: string;
     snapshotId: string;
     organizationId?: string;
+    environmentId?: string;
     workerId?: string;
     runnerId?: string;
     tx?: PrismaClientOrTransaction;
@@ -770,6 +807,9 @@ export class ExecutionSnapshotSystem {
         );
       }
       throw error;
+    }
+    if (environmentId !== undefined && latestSnapshot.environmentId !== environmentId) {
+      throw new LatestExecutionSnapshotNotFoundError(runId);
     }
     if (latestSnapshot.id !== snapshotId) {
       this.$.logger.log("heartbeatRun: no longer the latest snapshot, stopping the heartbeat.", {

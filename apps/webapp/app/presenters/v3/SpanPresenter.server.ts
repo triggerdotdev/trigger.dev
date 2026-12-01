@@ -1,6 +1,8 @@
+import { runBufferDetails } from "./ApiRetrieveRunPresenter.server";
 import { readExternalDeploymentIdAnnotation } from "@internal/run-engine";
 import {
   type MachinePreset,
+  BUFFER_ENVELOPE_PACKET_TYPE,
   prettyPrintPacket,
   RunAnnotations,
   SemanticInternalAttributes,
@@ -30,8 +32,10 @@ import {
   extractAIToolCallData,
 } from "~/components/runs/v3/ai";
 import { RUNNING_STATUSES } from "~/components/runs/v3/TaskRunStatus";
+import { findRunHandovers } from "./runHandovers.server";
 import { baseWorkerQueue } from "~/runEngine/concerns/workerQueueSplit.server";
 import { logger } from "~/services/logger.server";
+import { organizationContext } from "~/services/organizationContext.server";
 import { safeJsonParse } from "~/utils/json";
 import { rehydrateAttribute } from "~/v3/eventRepository/eventRepository.server";
 import type { IEventRepository } from "~/v3/eventRepository/eventRepository.types";
@@ -39,6 +43,7 @@ import { getEventRepositoryForStore } from "~/v3/eventRepository/index.server";
 import { machinePresetFromRun } from "~/v3/machinePresets.server";
 import { findRunByIdWithMollifierFallback } from "~/v3/mollifier/readFallback.server";
 import { buildSyntheticSpanRun } from "~/v3/mollifier/syntheticSpanRun.server";
+import { isBufferedWindowRun } from "~/v3/buffer/replayWindowPayload";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
 import { runTriggeredAt } from "~/v3/runTimestamps";
@@ -207,56 +212,60 @@ export class SpanPresenter extends BasePresenter {
       return { type: "run" as const, run: synth };
     }
 
-    const { traceId } = parentRun;
+    // The span panel is its own resource request with an empty organisation context; the reads
+    // below by spanId and parentSpanId carry no run id, so they need the environment to reach MemoryDB.
+    return organizationContext.withEnvironment(parentRun.runtimeEnvironmentId, async () => {
+      const { traceId } = parentRun;
 
-    const repository = await getEventRepositoryForStore(
-      parentRun.taskEventStore,
-      project.organizationId
-    );
+      const repository = await getEventRepositoryForStore(
+        parentRun.taskEventStore,
+        project.organizationId
+      );
 
-    const eventStore = getTaskEventStoreTableForRun(parentRun);
+      const eventStore = getTaskEventStoreTableForRun(parentRun);
 
-    const run = await this.getRun({
-      eventStore,
-      traceId,
-      eventRepository: repository,
-      spanId,
-      linkedRunId,
-      createdAt: parentRun.createdAt,
-      completedAt: parentRun.completedAt,
-      environmentId: parentRun.runtimeEnvironmentId,
-    });
-    if (run) {
+      const run = await this.getRun({
+        eventStore,
+        traceId,
+        eventRepository: repository,
+        spanId,
+        linkedRunId,
+        createdAt: parentRun.createdAt,
+        completedAt: parentRun.completedAt,
+        environmentId: parentRun.runtimeEnvironmentId,
+      });
+      if (run) {
+        return {
+          type: "run" as const,
+          run,
+        };
+      }
+
+      const span = await this.#getSpan({
+        eventStore,
+        spanId,
+        traceId,
+        environmentId: parentRun.runtimeEnvironmentId,
+        projectId: parentRun.projectId,
+        createdAt: parentRun.createdAt,
+        endCreatedAt: getTraceStartTimeEnd(parentRun),
+        insertedAtEnd: getTraceInsertedAtEnd(parentRun),
+        eventRepository: repository,
+        organizationId: project.organizationId,
+        showDebug,
+        rootRunId: traceRootRunId(parentRun),
+        userId,
+      });
+
+      if (!span) {
+        throw new Error("Span not found");
+      }
+
       return {
-        type: "run" as const,
-        run,
+        type: "span" as const,
+        span,
       };
-    }
-
-    const span = await this.#getSpan({
-      eventStore,
-      spanId,
-      traceId,
-      environmentId: parentRun.runtimeEnvironmentId,
-      projectId: parentRun.projectId,
-      createdAt: parentRun.createdAt,
-      endCreatedAt: getTraceStartTimeEnd(parentRun),
-      insertedAtEnd: getTraceInsertedAtEnd(parentRun),
-      eventRepository: repository,
-      organizationId: project.organizationId,
-      showDebug,
-      rootRunId: traceRootRunId(parentRun),
-      userId,
     });
-
-    if (!span) {
-      throw new Error("Span not found");
-    }
-
-    return {
-      type: "span" as const,
-      span,
-    };
   }
 
   async getRun({
@@ -345,11 +354,13 @@ export class SpanPresenter extends BasePresenter {
 
     const externalTraceId = this.#getExternalTraceId(run.traceContext);
 
-    const taskKind = RunAnnotations.safeParse(run.annotations).data?.taskKind;
+    const runAnnotations = RunAnnotations.safeParse(run.annotations).data;
+    const taskKind = runAnnotations?.taskKind;
     const workerStamp = WorkerStampAnnotations.safeParse(run.annotations).data;
     const isAgentRun = taskKind === "AGENT";
     const isScheduled = taskKind === "SCHEDULED";
     const isWebhook = taskKind === "WEBHOOK";
+    const isBufferedTask = isBufferedWindowRun(runAnnotations);
 
     let region: { name: string; location: string | null } | null = null;
 
@@ -387,8 +398,11 @@ export class SpanPresenter extends BasePresenter {
       ? await this._replica.sessionRun.findFirst({
           where: { runId: run.id },
           select: {
+            id: true,
+            sessionId: true,
             reason: true,
             triggeredAt: true,
+            handover: true,
             session: {
               select: {
                 friendlyId: true,
@@ -418,6 +432,10 @@ export class SpanPresenter extends BasePresenter {
                 : ("ACTIVE" as const),
           reason: sessionRun.reason,
           triggeredAt: sessionRun.triggeredAt,
+          ...(await findRunHandovers(this._replica, sessionRun, {
+            friendlyId: run.friendlyId,
+            version: lockedWorker?.lockedToVersion?.version ?? null,
+          })),
         }
       : undefined;
 
@@ -431,6 +449,7 @@ export class SpanPresenter extends BasePresenter {
       executedAt: run.executedAt,
       updatedAt: run.updatedAt,
       delayUntil: run.delayUntil,
+      queuedAt: run.queuedAt,
       expiredAt: run.expiredAt,
       completedAt: run.completedAt,
       logsDeletedAt: run.logsDeletedAt,
@@ -448,14 +467,22 @@ export class SpanPresenter extends BasePresenter {
       idempotencyKeyExpiresAt: run.idempotencyKeyExpiresAt,
       idempotencyKeyScope: extractIdempotencyKeyScope(run),
       idempotencyKeyStatus: this.getIdempotencyKeyStatus(run),
-      debounce: run.debounce as { key: string; delay: string; createdAt: Date } | null,
+      debounce: run.debounce as {
+        key: string;
+        delay: string;
+        maxDelay?: string;
+        createdAt: Date;
+      } | null,
       schedule: await this.resolveSchedule(run.scheduleId ?? undefined),
       webhook: await this.resolveWebhook(run.annotations, environment.id),
+      buffer: runBufferDetails(run.annotations, { withLimits: true }),
       queue: {
         name: run.queue,
         isCustomQueue: !run.queue.startsWith("task/"),
         concurrencyKey: run.concurrencyKey,
       },
+      /** The named concurrency limits the run also holds; read for the not-started card. */
+      gates: run.gates,
       tags: run.runTags,
       baseCostInCents: run.baseCostInCents,
       costInCents: run.costInCents,
@@ -467,9 +494,12 @@ export class SpanPresenter extends BasePresenter {
       isAgentRun,
       isScheduled,
       isWebhook,
-      executionPolicy: RunAnnotations.safeParse(run.annotations).data?.executionPolicy,
+      isBufferedTask,
+      executionPolicy: runAnnotations?.executionPolicy,
       payload,
-      payloadType: run.payloadType,
+      // A buffered window's envelope is shown as the JSON array of its items.
+      payloadType:
+        run.payloadType === BUFFER_ENVELOPE_PACKET_TYPE ? "application/json" : run.payloadType,
       output,
       outputType: run?.outputType ?? "application/json",
       error,
@@ -649,6 +679,7 @@ export class SpanPresenter extends BasePresenter {
           //queue
           queue: true,
           concurrencyKey: true,
+          gates: true,
           //schedule
           scheduleId: true,
           //usage
@@ -751,8 +782,10 @@ export class SpanPresenter extends BasePresenter {
     const [triggeredRuns, startedSession] = await Promise.all([
       runStore.findRuns(
         {
+          // Span ids are not tenant identifiers: list only child runs in the run's environment.
           where: {
             parentSpanId: spanId,
+            runtimeEnvironmentId: environmentId,
           },
           select: {
             friendlyId: true,

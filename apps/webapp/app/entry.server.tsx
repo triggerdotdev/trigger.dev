@@ -3,6 +3,7 @@ import { RemixServer } from "@remix-run/react";
 import * as Sentry from "@sentry/remix";
 import { wrapHandleErrorWithSentry } from "@sentry/remix";
 import { addTenantContextToEvent } from "~/utils/sentryTenantContext.server";
+import { settleDeferredLoaderData } from "~/utils/deferredLoaderData.server";
 import { parseAcceptLanguage } from "intl-parse-accept-language";
 import isbot from "isbot";
 import { renderToPipeableStream } from "react-dom/server";
@@ -15,6 +16,8 @@ import { initAlertEngineWorker } from "~/v3/alertEngineWorker.server";
 import { initQueueMetricsConsumer, initQueueMetricsEmitter } from "~/v3/queueMetrics.server";
 import { initApiRateLimitMetrics } from "~/services/apiRateLimitMetrics.server";
 import { initWebhookMetrics } from "~/services/webhookMetrics.server";
+import { initBufferConsumer } from "~/v3/buffer/bufferConsumer.server";
+import { initBufferIngestShutdown } from "~/v3/buffer/bufferIngest.server";
 import { bootstrap } from "./bootstrap";
 import { LocaleContextProvider } from "./components/primitives/LocaleProvider";
 import type { OperatingSystemPlatform } from "./components/primitives/OperatingSystemProvider";
@@ -27,6 +30,9 @@ import { createMcpBearerAuthenticator } from "./mcp/auth/bearer.server";
 import { MCP_SCOPES, mcpResource } from "./services/oauth/metadata.server";
 import { createMcpProtectedResourceHandler } from "./mcp/protectedResource.server";
 import { createMcpRouter } from "./mcp/server.server";
+import { telemetrySessionStore } from "./mcp/telemetrySessionStore.server";
+import { warmTelemetrySessionStore } from "./mcp/telemetrySessionStore";
+import { telemetry } from "./services/telemetry.server";
 import {
   personalAccessTokenAuthFailureBody,
   resolveAndRecheckUserActorClaims,
@@ -73,9 +79,11 @@ import { webhookEngine } from "./v3/webhookEngine.server";
 import { globalFlagsRegistry } from "./v3/globalFlagsRegistry.server";
 (globalThis as Record<string, unknown>).__globalFlagsRegistry = globalFlagsRegistry;
 import { workerRegionRegistry } from "./v3/workerRegions.server";
+import { redactRunLogDownloadToken } from "./utils/sanitizeHttpUrl";
 (globalThis as Record<string, unknown>).__workerRegionRegistry = workerRegionRegistry;
 
 const ABORT_DELAY = 30000;
+const BOT_RENDER_MIN_MS = 1000;
 
 /**
  * Where a document may load images from. The markdown renderer that strips images
@@ -181,7 +189,7 @@ export default function handleRequest(
   );
 }
 
-function handleBotRequest(
+async function handleBotRequest(
   request: Request,
   responseStatusCode: number,
   responseHeaders: Headers,
@@ -189,6 +197,11 @@ function handleBotRequest(
   locales: string[],
   platform: OperatingSystemPlatform
 ) {
+  // This page goes out in one piece, so its deferred data settles before it renders. The wait
+  // and the render share one time limit.
+  const startedAt = Date.now();
+  await settleDeferredLoaderData(remixContext, ABORT_DELAY);
+
   return new Promise((resolve, reject) => {
     let shellRendered = false;
     // Timer handle is cleared in every terminal callback so the abort closure
@@ -235,7 +248,11 @@ function handleBotRequest(
       }
     );
 
-    abortTimer = setTimeout(abort, ABORT_DELAY);
+    // After a wait that used up the limit, the page still gets time to render before the abort.
+    abortTimer = setTimeout(
+      abort,
+      Math.max(ABORT_DELAY - (Date.now() - startedAt), BOT_RENDER_MIN_MS)
+    );
   });
 }
 
@@ -302,7 +319,7 @@ export const handleError = wrapHandleErrorWithSentry((error, { request }) => {
     logger.debug("Error in handleError", {
       error,
       request: {
-        url: request.url,
+        url: redactRunLogDownloadToken(request.url),
         method: request.method,
       },
     });
@@ -322,6 +339,8 @@ initQueueMetricsEmitter();
 initQueueMetricsConsumer();
 initApiRateLimitMetrics();
 initWebhookMetrics();
+initBufferConsumer();
+initBufferIngestShutdown();
 
 bootstrap().catch((error) => {
   logError(error);
@@ -399,6 +418,8 @@ singleton("SentryTenantContextProcessor", () => {
 
 export { apiRateLimiter } from "./services/apiRateLimit.server";
 export { flushAuditLogs } from "./services/auditLogs/auditLogs.server";
+export { shutdownManager } from "@trigger.dev/core/v3/serverOnly";
+export { bufferRefusalMiddleware } from "./v3/buffer/bufferRefusals.server";
 export { ignoreRefusedBodyErrors } from "./services/ingressBodyCap.server";
 export { createIngressBodyCapMiddleware } from "./services/ingressBodyCapMiddleware.server";
 export { deploymentRateLimiter } from "./services/deploymentRateLimit.server";
@@ -432,6 +453,12 @@ export const mcpRouter = env.MCP_SERVER_ENABLED
       }),
     })
   : undefined;
+if (env.MCP_SERVER_ENABLED) {
+  warmTelemetrySessionStore({
+    enabled: () => telemetry.mcp.isEnabled(),
+    open: telemetrySessionStore,
+  });
+}
 export const mcpProtectedResource = env.MCP_SERVER_ENABLED
   ? createMcpProtectedResourceHandler({
       origin: env.MCP_ORIGIN,

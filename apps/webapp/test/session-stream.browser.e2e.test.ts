@@ -130,4 +130,100 @@ describe("session stream browser e2e", () => {
       await page.close();
     }
   });
+  // Catches: the SSE redaction buffering or breaking a live stream (a record appended after the
+  // browser connected must still arrive promptly), and the dashboard's `.out`-only browser token
+  // carrying the turn refresh header.
+  it("EB2: a cross-origin browser with an .out-only token streams a live turn-complete without the refresh header", async (ctx) => {
+    if (!browser) {
+      ctx.skip();
+      return;
+    }
+    const { organization, environment, apiKey } = await seedTestEnvironment(server.prisma);
+    const addressingKey = `sess-${randomBytes(6).toString("hex")}`;
+    const mint = await fetch(`${server.webapp.baseUrl}/api/v1/auth/public-tokens`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scopes: [`read:sessions:${addressingKey}:out`],
+        expirationTime: "1h",
+      }),
+    });
+    expect(mint.status).toBe(200);
+    const token = ((await mint.json()) as { token: string }).token;
+    const turnToken = "dummy-turn-credential-value";
+    const producer = new SessionStreamProducer({
+      endpoint: server.s2.endpoint,
+      basin: server.s2.basin,
+      streamName: sessionStreamName({
+        orgId: organization.id,
+        envSlug: environment.slug,
+        envId: environment.id,
+        addressingKey,
+      }),
+    });
+    await producer.appendData({ n: 0 }, "p0");
+
+    const sseUrl = `${server.webapp.baseUrl}/realtime/v1/sessions/${encodeURIComponent(
+      addressingKey
+    )}/out`;
+
+    const page = await browser.newPage();
+    try {
+      await page.goto(originUrl);
+      // Resolves once the first batch has arrived, then the reader keeps going in the page.
+      await page.evaluate(
+        async ({ url, token }) => {
+          const w = window as unknown as {
+            __sse: { text: string; done: boolean; error?: string };
+          };
+          w.__sse = { text: "", done: false };
+          const res = await fetch(url, {
+            headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+          });
+          const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+          const decoder = new TextDecoder();
+          void (async () => {
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                w.__sse.text += decoder.decode(value, { stream: true });
+                if (w.__sse.text.includes("turn-complete")) break;
+              }
+            } catch (error) {
+              w.__sse.error = String(error);
+            }
+            w.__sse.done = true;
+            await reader.cancel().catch(() => {});
+          })();
+          // A stream that closes or errors before its first batch ends the wait at once.
+          while (!w.__sse.text.includes('"records"')) {
+            if (w.__sse.error) throw new Error(`stream errored before a batch: ${w.__sse.error}`);
+            if (w.__sse.done) {
+              throw new Error(`stream closed before a batch (status ${res.status})`);
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+        },
+        { url: sseUrl, token }
+      );
+
+      await producer.appendTurnComplete(turnToken);
+
+      await page.waitForFunction(
+        () => (window as unknown as { __sse: { done: boolean } }).__sse.done,
+        undefined,
+        { timeout: 15_000 }
+      );
+      const text = await page.evaluate(
+        () => (window as unknown as { __sse: { text: string } }).__sse.text
+      );
+
+      expect(text).toContain("turn-complete");
+      expect(text).not.toContain("public-access-token");
+      expect(text).not.toContain(turnToken);
+    } finally {
+      await page.close();
+    }
+  });
 });

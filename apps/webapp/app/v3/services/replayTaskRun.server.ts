@@ -5,10 +5,13 @@ import {
   stringifyIO,
 } from "@trigger.dev/core/v3";
 import { EngineServiceValidationError } from "@internal/run-engine";
+import { tryCatch } from "@trigger.dev/core";
 import { type TaskRun } from "@trigger.dev/database";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import { baseWorkerQueue } from "~/runEngine/concerns/workerQueueSplit.server";
 import { logger } from "~/services/logger.server";
+import { copyPacketToEnvironment } from "~/v3/objectStore.server";
+import { windowReplay } from "~/v3/buffer/replayWindowPayload";
 import { BaseService, ServiceValidationError } from "./baseService.server";
 import { OutOfEntitlementError, TriggerTaskService } from "./triggerTask.server";
 import { type RunOptionsData } from "../testTask";
@@ -33,6 +36,16 @@ type OverrideOptions = {
   // zod v4 types `.optional().transform()` fields as required-with-undefined in the
   // output; Partial keeps them omittable for callers passing a subset of overrides.
 } & Partial<RunOptionsData>;
+
+const REGION_UNAVAILABLE_MESSAGES = [
+  "The region you specified doesn't exist",
+  "The region you specified isn't available to you",
+  "You don't have access to this region",
+];
+
+function isRegionUnavailableError(error: Error) {
+  return REGION_UNAVAILABLE_MESSAGES.some((message) => error.message.startsWith(message));
+}
 
 export class ReplayTaskRunService extends BaseService {
   public async call(existingTaskRun: TaskRun, overrideOptions: OverrideOptions = {}) {
@@ -68,7 +81,9 @@ export class ReplayTaskRunService extends BaseService {
           overrideEnvironmentId: overrideOptions.environmentId,
           overrideProjectId: overrideEnvironment?.projectId ?? null,
         });
-        throw new Error("Cannot replay a run into an environment outside its project");
+        throw new ServiceValidationError(
+          "Cannot replay a run into an environment outside its project"
+        );
       }
     }
 
@@ -80,7 +95,7 @@ export class ReplayTaskRunService extends BaseService {
     }
 
     if (authenticatedEnvironment.archivedAt) {
-      throw new Error("Can't replay a run on an archived environment");
+      throw new ServiceValidationError("Can't replay a run on an archived environment");
     }
 
     logger.info("Replaying task run", {
@@ -95,14 +110,60 @@ export class ReplayTaskRunService extends BaseService {
       select: {
         id: true,
         type: true,
+        slug: true,
+        project: { select: { externalRef: true } },
       },
     });
 
-    const payloadPacket = await this.overrideExistingPayloadPacket(
-      existingTaskRun,
-      overrideOptions.payload,
-      overrideOptions.payloadType
+    // A buffered task's window run replays with its items as one envelope.
+    const window = await windowReplay(existingTaskRun, overrideOptions);
+    const sourcePacket =
+      window?.payload ??
+      (await this.overrideExistingPayloadPacket(
+        existingTaskRun,
+        overrideOptions.payload,
+        overrideOptions.payloadType
+      ));
+    // Checked before the payload copy, so a refused replay leaves no copy behind.
+    const [queueError, taskQueue] = await tryCatch(
+      this._prisma.taskQueue.findFirst({
+        where: {
+          runtimeEnvironmentId: authenticatedEnvironment.id,
+          name: overrideOptions.queue ?? existingTaskRun.queue,
+        },
+      })
     );
+    if (queueError) {
+      // Like any other unexpected failure below: no run.
+      logger.error("Failed to replay a run", { error: queueError.message });
+      return;
+    }
+
+    if (overrideOptions.queue && !taskQueue) {
+      throw new ServiceValidationError(
+        `Queue "${overrideOptions.queue}" was not found in this environment`
+      );
+    }
+
+    // A stored payload's path is relative to its environment: a replay into another environment
+    // needs its own copy.
+    const [copyError, payloadPacket] = await tryCatch(
+      copyPacketToEnvironment(
+        sourcePacket,
+        { projectRef: existingEnvironment.project.externalRef, envSlug: existingEnvironment.slug },
+        {
+          projectRef: authenticatedEnvironment.project.externalRef,
+          envSlug: authenticatedEnvironment.slug,
+        }
+      )
+    );
+    if (copyError) {
+      logger.error("Failed to copy a replayed run's payload to the new environment", {
+        taskRunId: existingTaskRun.id,
+        error: copyError.message,
+      });
+      throw new ServiceValidationError("The run's payload couldn't be copied to that environment");
+    }
     const parsedPayload =
       payloadPacket.dataType === "application/json"
         ? await parsePacket(payloadPacket)
@@ -122,86 +183,95 @@ export class ReplayTaskRunService extends BaseService {
         baseWorkerQueue(existingTaskRun.workerQueue);
 
     try {
-      const taskQueue = await this._prisma.taskQueue.findFirst({
-        where: {
-          runtimeEnvironmentId: authenticatedEnvironment.id,
-          name: overrideOptions.queue ?? existingTaskRun.queue,
-        },
-      });
-
-      if (overrideOptions.queue && !taskQueue) {
-        throw new ServiceValidationError(
-          `Queue "${overrideOptions.queue}" was not found in this environment`
-        );
-      }
-
       const triggerTaskService = new TriggerTaskService();
-      const result = await triggerTaskService.call(
-        existingTaskRun.taskIdentifier,
-        authenticatedEnvironment,
-        {
-          payload: parsedPayload,
-          options: {
-            payloadType,
-            queue: taskQueue
-              ? {
-                  name: taskQueue.name,
-                }
-              : undefined,
-            test: existingTaskRun.isTest,
-            tags,
-            metadata: metadata,
-            delay:
-              overrideOptions.delay ??
-              (overrideOptions.delaySeconds
-                ? new Date(Date.now() + overrideOptions.delaySeconds * 1000)
-                : undefined),
-            ttl: overrideOptions.ttl ?? overrideOptions.ttlSeconds,
-            idempotencyKey: overrideOptions.idempotencyKey,
-            idempotencyKeyTTL:
-              overrideOptions.idempotencyKeyTTL ??
-              (overrideOptions.idempotencyKeyTTLSeconds
-                ? `${overrideOptions.idempotencyKeyTTLSeconds}s`
-                : undefined),
-            concurrencyKey:
-              overrideOptions.concurrencyKey ?? existingTaskRun.concurrencyKey ?? undefined,
-            /**
-             * A run that held gates replays with those same gates. A run with none
-             * stored passes undefined (never a fabricated empty array, which reads
-             * as "clear the named limits") so the replay honors whatever limits the
-             * task declares now, like it honors the current queue and retry config.
-             */
-            gates: Array.isArray(existingTaskRun.gates)
-              ? (existingTaskRun.gates as Array<{ queue: string; concurrencyKey?: string }>)
-              : undefined,
-            maxAttempts: overrideOptions.maxAttempts,
-            maxDuration: overrideOptions.maxDurationSeconds,
-            machine:
-              overrideOptions.machine ??
-              (existingTaskRun.machinePreset as MachinePresetName) ??
-              undefined,
-            lockToVersion:
-              overrideOptions.version === "latest" ? undefined : overrideOptions.version,
-            bulkActionId: overrideOptions?.bulkActionId,
+      const triggerInRegion = (region: string | undefined) =>
+        triggerTaskService.call(
+          existingTaskRun.taskIdentifier,
+          authenticatedEnvironment,
+          {
+            payload: parsedPayload,
+            options: {
+              payloadType,
+              queue: taskQueue
+                ? {
+                    name: taskQueue.name,
+                  }
+                : undefined,
+              test: existingTaskRun.isTest,
+              tags,
+              metadata: metadata,
+              delay:
+                overrideOptions.delay ??
+                (overrideOptions.delaySeconds
+                  ? new Date(Date.now() + overrideOptions.delaySeconds * 1000)
+                  : undefined),
+              ttl: overrideOptions.ttl ?? overrideOptions.ttlSeconds ?? (window ? 0 : undefined),
+              idempotencyKey: overrideOptions.idempotencyKey,
+              idempotencyKeyTTL:
+                overrideOptions.idempotencyKeyTTL ??
+                (overrideOptions.idempotencyKeyTTLSeconds
+                  ? `${overrideOptions.idempotencyKeyTTLSeconds}s`
+                  : undefined),
+              concurrencyKey:
+                overrideOptions.concurrencyKey ?? existingTaskRun.concurrencyKey ?? undefined,
+              /**
+               * A run that held gates replays with those same gates. A run with none
+               * stored passes undefined (never a fabricated empty array, which reads
+               * as "clear the named limits") so the replay honors whatever limits the
+               * task declares now, like it honors the current queue and retry config.
+               */
+              gates: Array.isArray(existingTaskRun.gates)
+                ? (existingTaskRun.gates as Array<{ queue: string; concurrencyKey?: string }>)
+                : undefined,
+              maxAttempts: overrideOptions.maxAttempts,
+              maxDuration: overrideOptions.maxDurationSeconds,
+              machine:
+                overrideOptions.machine ??
+                (existingTaskRun.machinePreset as MachinePresetName) ??
+                undefined,
+              lockToVersion:
+                overrideOptions.version === "latest" ? undefined : overrideOptions.version,
+              bulkActionId: overrideOptions?.bulkActionId,
+              region,
+              priority: overrideOptions.prioritySeconds,
+            },
+          },
+          {
+            spanParentAsLink: true,
+            parentAsLinkType: "replay",
+            replayedFromTaskRunFriendlyId: existingTaskRun.friendlyId,
+            traceContext: {
+              traceparent: `00-${existingTaskRun.traceId}-${existingTaskRun.spanId}-01`,
+            },
+            realtimeStreamsVersion: determineRealtimeStreamsVersion(
+              existingTaskRun.realtimeStreamsVersion,
+              authenticatedEnvironment.organization.streamBasinName
+            ),
+            triggerSource: overrideOptions.triggerSource ?? "api",
+            triggerAction: "replay",
+            ...(window && { customIcon: "buffered", bufferAnnotation: window.annotation }),
+          }
+        );
+
+      const [triggerError, result] = await tryCatch(triggerInRegion(region));
+      if (triggerError) {
+        // The original run's region was removed or is no longer available to the project:
+        // replay on the project's default region instead. An explicit region still fails.
+        if (
+          region &&
+          !overrideOptions.region &&
+          triggerError instanceof ServiceValidationError &&
+          isRegionUnavailableError(triggerError)
+        ) {
+          logger.warn("Replay region unavailable, using the project's default region", {
+            taskRunId: existingTaskRun.id,
             region,
-            priority: overrideOptions.prioritySeconds,
-          },
-        },
-        {
-          spanParentAsLink: true,
-          parentAsLinkType: "replay",
-          replayedFromTaskRunFriendlyId: existingTaskRun.friendlyId,
-          traceContext: {
-            traceparent: `00-${existingTaskRun.traceId}-${existingTaskRun.spanId}-01`,
-          },
-          realtimeStreamsVersion: determineRealtimeStreamsVersion(
-            existingTaskRun.realtimeStreamsVersion,
-            authenticatedEnvironment.organization.streamBasinName
-          ),
-          triggerSource: overrideOptions.triggerSource ?? "api",
-          triggerAction: "replay",
+            reason: triggerError.message,
+          });
+          return (await triggerInRegion(undefined))?.run;
         }
-      );
+        throw triggerError;
+      }
 
       return result?.run;
     } catch (error) {

@@ -20,6 +20,7 @@ import {
   type WebhookWaiterList,
 } from "./format/webhooks";
 import { ListWaitersInput, SearchEndpointsInput, TaskWebhookInput } from "./schemas/webhooks";
+import { ENVIRONMENT_NOT_FOUND, echo, webhookEndpointNotFound } from "./format/toolErrors";
 
 export type WebhooksReadDeps = {
   clickhouse: (organizationId: string) => Promise<ClickHouse>;
@@ -72,7 +73,7 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
       auth,
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Not authorized");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
         if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
 
         const clickhouse = await deps.clickhouse(environment.organizationId);
@@ -110,7 +111,7 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
       auth,
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Not authorized");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
         if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
 
         const clickhouse = await deps.clickhouse(environment.organizationId);
@@ -119,7 +120,10 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
           environmentType: environment.type,
           webhookSlug: input.taskId,
         });
-        if (!webhook) return errorResult("Webhook task not found");
+        if (!webhook)
+          return errorResult(
+            `Webhook task ${echo(input.taskId, "webhook-task-id")} was not found in the current version of this environment. Use list_tasks to find it.`
+          );
 
         return textResult(formatTaskWebhook(webhook));
       },
@@ -133,7 +137,7 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
       auth,
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return errorResult("Not authorized");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
         if (!deps.enabled()) return errorResult(WEBHOOKS_NOT_ENABLED);
         if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
 
@@ -148,7 +152,7 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
             environmentId: environment.id,
             endpointFriendlyId: friendlyId,
           }));
-        if (!endpoint) return errorResult("Webhook endpoint not found");
+        if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
         const offset = Number(input.cursor ?? 0);
         const limit = input.limit ?? 20;
@@ -158,7 +162,10 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
             logWebhookToolError("list_webhook_waiters", error);
             return null;
           });
-        if (!list) return errorResult("Could not list waiters. Try again later.");
+        if (!list)
+          return errorResult(
+            "Could not list the waiters of this endpoint. Call list_webhook_waiters again later."
+          );
 
         return textResult(formatWaiters(list, offset, limit));
       },

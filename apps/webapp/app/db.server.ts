@@ -20,6 +20,7 @@ import {
 } from "@internal/run-store";
 import { registerWaitpointKeyWriter } from "./v3/waitpointKeyTransactionLane.server";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { sqlSchemaIdentifier } from "./utils/sqlSchemaIdentifier.server";
 import { Pool } from "pg";
 import invariant from "tiny-invariant";
 import { env } from "./env.server";
@@ -777,10 +778,14 @@ export async function assertRunOpsSplitSentinel(): Promise<void> {
   await assertControlPlaneCoresidencyAdvisory();
 }
 
+// Control-plane datasource repoint: prefer the dedicated control-plane DSN, falling back to
+// DATABASE_URL so self-host / single-DB installs boot byte-identical when CONTROL_PLANE_DATABASE_URL is unset.
+function controlPlaneDatabaseUrl() {
+  return env.CONTROL_PLANE_DATABASE_URL ?? env.DATABASE_URL;
+}
+
 function getClient() {
-  // Control-plane datasource repoint: prefer the dedicated control-plane DSN, falling back to
-  // DATABASE_URL so self-host / single-DB installs boot byte-identical when CONTROL_PLANE_DATABASE_URL is unset.
-  const url = env.CONTROL_PLANE_DATABASE_URL ?? env.DATABASE_URL;
+  const url = controlPlaneDatabaseUrl();
   invariant(typeof url === "string", "neither CONTROL_PLANE_DATABASE_URL nor DATABASE_URL is set");
 
   return buildWriterClient({
@@ -1370,11 +1375,12 @@ function redactUrlSecrets(hrefOrUrl: string | URL) {
 export type { PrismaClient } from "@trigger.dev/database";
 
 function getDatabaseSchema() {
-  if (!isValidDatabaseUrl(env.DATABASE_URL)) {
+  const url = controlPlaneDatabaseUrl();
+  if (!isValidDatabaseUrl(url)) {
     throw new Error("Invalid Database URL");
   }
 
-  const databaseUrl = new URL(env.DATABASE_URL);
+  const databaseUrl = new URL(url);
   const schemaFromSearchParam = databaseUrl.searchParams.get("schema");
 
   if (!schemaFromSearchParam) {
@@ -1387,4 +1393,4 @@ function getDatabaseSchema() {
 
 const DATABASE_SCHEMA = singleton("DATABASE_SCHEMA", getDatabaseSchema);
 
-export const sqlDatabaseSchema = Prisma.sql([`${DATABASE_SCHEMA}`]);
+export const sqlDatabaseSchema = sqlSchemaIdentifier(DATABASE_SCHEMA);

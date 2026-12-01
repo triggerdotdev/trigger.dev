@@ -37,6 +37,8 @@ This eliminates the need to manually run the `trigger.dev deploy` command or set
   - **Trigger config file**: Auto-detected by default — we find your `trigger.config.ts` anywhere in your repository. Set a path relative to the root of your repository to override it, e.g., `apps/tasks/trigger.config.ts`. If your repository contains more than one config file, set the path of the one to use.
   - **Install command**: Auto-detected by default, but you can override it if necessary. The command will be run from the root of your repository.
   - **Pre-build command**: Run any commands before building and deploying your project, e.g., `pnpm run prisma:generate`. The command will be run from the root of your repository.
+
+  <DashboardFigure name="project-settings-build" />
 </Step>
 
 </Steps>
@@ -45,7 +47,7 @@ This eliminates the need to manually run the `trigger.dev deploy` command or set
 
 Our GitHub integration uses branch tracking to determine when and where to deploy your code.
 
-![Trigger.dev project git settings](/deployment/git-settings.png)
+<DashboardFigure name="project-settings-git" />
 
 ### Production and staging branches
 
@@ -144,7 +146,7 @@ You can disconnect a repository at any time from your project git settings. This
 
 To add or remove repository access for the Trigger.dev GitHub app, follow the link in the `Connect GitHub repository` modal:
 
-![Trigger.dev prompt to connect a GitHub repository](/deployment/connect-repo.png)
+<DashboardFigure name="github-connect-repo" highlight="github" />
 
 Alternatively, you can follow these steps on GitHub:
 

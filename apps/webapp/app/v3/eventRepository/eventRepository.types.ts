@@ -357,6 +357,14 @@ export type SpanDetailedSummary = {
 // so hierarchy is reconstructable downstream without ever building a tree. Used
 // by `streamTraceEvents`, which yields these one at a time so an arbitrarily
 // large trace is never fully resident in memory.
+export type StreamTraceEventsOptions = {
+  includeDebugLogs?: boolean;
+  limit?: number;
+  /** Only events this run emitted, not the rest of a shared trace. */
+  runId?: string;
+  signal?: AbortSignal;
+};
+
 export type StreamedTraceEvent = {
   spanId: string;
   parentSpanId: string;
@@ -517,7 +525,7 @@ export interface IEventRepository {
     traceId: string,
     startCreatedAt: Date,
     endCreatedAt?: Date,
-    options?: { includeDebugLogs?: boolean }
+    options?: StreamTraceEventsOptions
   ): AsyncIterable<StreamedTraceEvent>;
 
   getRunEvents(

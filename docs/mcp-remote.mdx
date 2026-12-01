@@ -3,6 +3,7 @@ title: "Remote MCP server"
 sidebarTitle: "Remote server"
 description: "Connect AI assistants to your Trigger.dev projects over HTTP with OAuth, with no local install."
 hidden: true
+noindex: true
 ---
 
 **The remote MCP server exposes Trigger.dev tools over HTTP at `https://mcp.trigger.dev/mcp`, so an assistant can read runs, trigger tasks, and manage resources without running the CLI.**
@@ -89,5 +90,7 @@ The remote server is off by default. Set these environment variables on the weba
 | `MCP_CONFIRMATION_ERROR_MODE` | How a pending confirmation is reported: `rpc-error` (default) or `tool-error`.                    |
 | `OAUTH_GRANT_IDLE_DAYS`       | Days without use before an OAuth grant stops working. Default `30`.                  |
 | `OAUTH_GRANT_ABSOLUTE_DAYS`   | Maximum lifetime in days of an OAuth grant. Default `90`.                            |
+
+After setting `MCP_SERVER_ENABLED`, turn on the `hasRemoteMcp` feature flag, either globally on the admin Feature flags page or for each organization.
 
 Confirmations are stored in the cache Redis, so the webapp needs the `CACHE_REDIS_*` variables.

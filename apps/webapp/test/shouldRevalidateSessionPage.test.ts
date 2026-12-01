@@ -47,6 +47,11 @@ describe("shouldRevalidateSessionPage", () => {
       false
     );
     expect(
+      shouldRevalidateSessionPage(
+        args(sessionUrl("?span=s1"), sessionUrl("?span=s1&properties=raw"))
+      )
+    ).toBe(false);
+    expect(
       shouldRevalidateSessionPage(args(sessionUrl("?view=trace"), sessionUrl("?view=conversation")))
     ).toBe(false);
   });

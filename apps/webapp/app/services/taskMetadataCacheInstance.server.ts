@@ -27,6 +27,11 @@ function initializeTaskMetadataCache(): TaskMetadataCache {
     keyPrefix: "tr:",
     enableAutoPipelining: true,
     reconnectOnError: defaultReconnectOnError,
+    // A cache: with Redis down, fail fast and read the database rather than hold every trigger
+    // through ioredis's default 20 retries (about 40s per command) or a reconnect.
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+    commandTimeout: 500,
     ...(env.TASK_META_CACHE_REDIS_TLS_DISABLED === "true" ? {} : { tls: {} }),
   });
 

@@ -33,6 +33,8 @@ function initializeMagicLinkEmailRateLimiter() {
     redisClient: getRedisClient(),
     keyPrefix: "auth:magiclink:email",
     limiter: Ratelimit.slidingWindow(3, "1 m"), // 3 requests per minute per email
+    // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+    timeoutMs: 0,
     logSuccess: false,
     logFailure: true,
   });
@@ -48,6 +50,8 @@ function initializeMagicLinkEmailDailyRateLimiter() {
     redisClient: getRedisClient(),
     keyPrefix: "auth:magiclink:email:daily",
     limiter: Ratelimit.slidingWindow(30, "1 d"), // 30 requests per day per email
+    // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+    timeoutMs: 0,
     logSuccess: false,
     logFailure: true,
   });
@@ -63,6 +67,8 @@ function initializeMagicLinkIpRateLimiter() {
     redisClient: getRedisClient(),
     keyPrefix: "auth:magiclink:ip",
     limiter: Ratelimit.slidingWindow(10, "1 m"), // 10 requests per minute per IP
+    // Fails closed: with Redis down, refuse rather than allow unlimited attempts.
+    timeoutMs: 0,
     logSuccess: false,
     logFailure: true,
   });

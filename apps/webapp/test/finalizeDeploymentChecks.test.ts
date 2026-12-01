@@ -86,7 +86,7 @@ describe("finalize and deployment checks", () => {
         const queued = (async () => {
           const row = await prisma.workerDeployment.findFirst({ where: { id: deploymentId } });
           calls.push({ deploymentId, status: row?.status });
-          await loaded.enqueueDeploymentCheck(queue, deploymentId, () => true);
+          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], () => true);
         })();
         pending.push(queued);
         return queued;
@@ -138,7 +138,7 @@ describe("finalize and deployment checks", () => {
         const queued = (async () => {
           const row = await prisma.workerDeployment.findFirst({ where: { id: deploymentId } });
           calls.push({ deploymentId, status: row?.status });
-          await loaded.enqueueDeploymentCheck(queue, deploymentId, () => true);
+          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], () => true);
         })();
         pending.push(queued);
         return queued;
@@ -165,6 +165,121 @@ describe("finalize and deployment checks", () => {
       } finally {
         await queue.stop();
       }
+    }
+  );
+
+  containerTestWithIsolatedRedis(
+    "refuses a keyless deployment when the primary shows computeOnly and the env's flags don't",
+    async ({ prisma, redisOptions }) => {
+      // Catches: finalize trusting replica-loaded flags, so an org's first compute-only deploy
+      // finalizes and promotes a deployment with no compute template.
+      const loaded = await load(redisOptions);
+      const queued: string[] = [];
+      const service = new loaded.FinalizeDeploymentService(prisma, async (deploymentId) => {
+        queued.push(deploymentId);
+      });
+
+      const target = await seed(prisma, loaded, "DEPLOYING");
+      expect(target.authenticated.organization.featureFlags).not.toHaveProperty("computeOnly");
+      await prisma.organization.update({
+        where: { id: target.authenticated.organizationId },
+        data: { featureFlags: { computeOnly: true } },
+      });
+
+      await expect(
+        service.call(target.authenticated, target.deployment.friendlyId, { imageDigest: DIGEST })
+      ).rejects.toThrow("This deploy couldn't be completed. Try deploying again");
+
+      const row = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: target.deployment.id },
+        include: { promotions: true },
+      });
+      expect(row.status).toBe("FAILED");
+      expect(row.promotions).toEqual([]);
+      expect(queued).toEqual([]);
+    }
+  );
+
+  containerTestWithIsolatedRedis(
+    "fails a refused deployment, and keeps the resolved digest when it goes on",
+    async ({ prisma, redisOptions }) => {
+      // Catches: a refused deployment marked DEPLOYED or given a follow-up check, the client's
+      // digest stored in place of the resolved one, or a follow-up queued when it already ran.
+      const loaded = await load(redisOptions);
+      const CHECKED = `sha256:${"e".repeat(64)}`;
+      const message = "This deployment could not be completed.";
+      const queued: string[] = [];
+      const serviceWith = (gate: Loaded["gateDeployment"]) =>
+        new loaded.FinalizeDeploymentService(
+          prisma,
+          async (deploymentId) => {
+            queued.push(deploymentId);
+          },
+          gate
+        );
+
+      const refused = await seed(prisma, loaded, "DEPLOYING");
+      await expect(
+        serviceWith(async () => ({
+          kind: "refuse",
+          error: { name: "DeploymentFailed", message },
+        })).call(refused.authenticated, refused.deployment.friendlyId, {
+          imageDigest: DIGEST,
+        })
+      ).rejects.toThrow(message);
+      const failedRow = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: refused.deployment.id },
+        include: { promotions: true },
+      });
+      expect(failedRow.status).toBe("FAILED");
+      expect(failedRow.errorData).toMatchObject({ name: "DeploymentFailed", message });
+      expect(failedRow.promotions).toEqual([]);
+
+      const checked = await seed(prisma, loaded, "DEPLOYING");
+      await serviceWith(async () => ({
+        kind: "proceed",
+        checked: true,
+        imageDigest: CHECKED,
+        machineImageReferences: [],
+      })).call(checked.authenticated, checked.deployment.friendlyId, {
+        skipPromotion: true,
+        imageDigest: DIGEST,
+      });
+      const deployedRow = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: checked.deployment.id },
+      });
+      expect(deployedRow.status).toBe("DEPLOYED");
+      expect(deployedRow.imageReference).toBe(
+        `registry.example.com/deployments/proj_test:20260101.1.prod@${CHECKED}`
+      );
+
+      expect(queued).toEqual([]);
+
+      // A machine image stored after the gate ran (an overlapping finalize) was never checked.
+      const unchecked = await seed(prisma, loaded, "DEPLOYING");
+      await prisma.workerDeploymentMachine.create({
+        data: {
+          deploymentId: unchecked.deployment.id,
+          machineId: "gpu",
+          imageReference: `registry.example.com/deployments/proj_test:20260101.1.prod.gpu@${CHECKED}`,
+        },
+      });
+      await expect(
+        serviceWith(async () => ({
+          kind: "proceed",
+          checked: true,
+          imageDigest: CHECKED,
+          machineImageReferences: [],
+        })).call(unchecked.authenticated, unchecked.deployment.friendlyId, {
+          skipPromotion: true,
+          imageDigest: DIGEST,
+        })
+      ).rejects.toThrow(loaded.DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE);
+      const uncheckedRow = await prisma.workerDeploymentMachine.findFirstOrThrow({
+        where: { deploymentId: unchecked.deployment.id },
+        include: { deployment: true },
+      });
+      expect(uncheckedRow.deployment.status).toBe("FAILED");
     }
   );
 });

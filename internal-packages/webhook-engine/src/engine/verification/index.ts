@@ -65,4 +65,5 @@ export function verifyWithSecrets(
   return first;
 }
 
+export { importPublicKey } from "./asymmetric.js";
 export { type VerifyInput, type VerifierResult } from "./types.js";

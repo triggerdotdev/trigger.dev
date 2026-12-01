@@ -17,7 +17,14 @@ export class RedisCacheStore<TNamespace extends string, TValue = any> implements
   private readonly redis: RedisClient;
 
   constructor(config: RedisCacheStoreConfig) {
-    this.redis = createRedisClient(config.name ?? "trigger:cacheStore", config.connection);
+    // A cache: with Redis down a lookup fails fast and counts as a miss, instead of holding the
+    // request through ioredis's default 20 retries (about 40s per command) or a reconnect.
+    this.redis = createRedisClient(config.name ?? "trigger:cacheStore", {
+      maxRetriesPerRequest: 1,
+      enableOfflineQueue: false,
+      commandTimeout: 500,
+      ...config.connection,
+    });
   }
 
   private buildCacheKey(namespace: TNamespace, key: string): string {

@@ -6,6 +6,7 @@ import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { GetReportInput } from "./schemas/report";
+import { ENVIRONMENT_NOT_FOUND, fence } from "./format/toolErrors";
 
 function fenceReportViewModel(vm: ReportViewModel): ReportViewModel {
   return {
@@ -40,18 +41,24 @@ export const reportTools: McpToolDefinition[] = [
     auth: { action: "read", subject: "query" },
     run: async (input, ctx) => {
       if (!isReportKey(input.key)) {
-        return errorResult(`Unknown report "${input.key}". Available: ${REPORT_KEYS.join(", ")}.`);
+        return errorResult(
+          `Unknown report ${fence(input.key, "report-key")}. Use one of: ${REPORT_KEYS.join(", ")}.`
+        );
       }
 
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const vm = await new ReportPresenter().call({
         environment,
         key: input.key,
         period: input.period,
       });
-      if (!vm) return errorResult(`Unknown report "${input.key}".`);
+      if (!vm) {
+        return errorResult(
+          `The ${input.key} report is not available for this environment. Use one of: ${REPORT_KEYS.join(", ")}.`
+        );
+      }
 
       return textResult(renderReport(vm, input.color));
     },

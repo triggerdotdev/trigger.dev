@@ -70,6 +70,7 @@ export function toAuthenticated(
     // doing arithmetic. Lossless at this scale (Decimal(4,2)).
     concurrencyLimitBurstFactor: env.concurrencyLimitBurstFactor.toNumber(),
     builtInEnvironmentVariableOverrides: env.builtInEnvironmentVariableOverrides,
+    skewProtectionThresholds: env.skewProtectionThresholds,
     createdAt: env.createdAt,
     updatedAt: env.updatedAt,
     project: {
@@ -98,6 +99,7 @@ export function toAuthenticated(
       apiRateLimiterConfig: env.organization.apiRateLimiterConfig,
       batchRateLimitConfig: env.organization.batchRateLimitConfig,
       batchQueueConcurrencyConfig: env.organization.batchQueueConcurrencyConfig,
+      bufferRateLimitConfig: env.organization.bufferRateLimitConfig,
     },
     orgMember: env.orgMember,
     parentEnvironment: "parentEnvironment" in env ? env.parentEnvironment : null,
@@ -455,8 +457,11 @@ export async function findEnvironmentByPublicApiKey(
   return toAuthenticated(environment);
 }
 
-export async function findEnvironmentById(id: string): Promise<AuthenticatedEnvironment | null> {
-  const environment = await $replica.runtimeEnvironment.findFirst({
+export async function findEnvironmentById(
+  id: string,
+  db: PrismaClientOrTransaction = $replica
+): Promise<AuthenticatedEnvironment | null> {
+  const environment = await db.runtimeEnvironment.findFirst({
     where: {
       id,
     },

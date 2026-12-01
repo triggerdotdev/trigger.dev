@@ -346,7 +346,7 @@ describe("TaskRunExecutionSnapshotStore (crash after commit, before finalize) ->
             await indexRaw.hset(preparedUnitKey(runId), "unit", raw);
             await expect(advance()).rejects.toThrow("snapshot prepare rejected: busy");
             expect(await store.readPreparedUnitRaw(runId)).toBe(raw);
-            expect(await store.readPendingState(runId)).toEqual({
+            expect(await store.readPendingState(runId)).toMatchObject({
               prepared: true,
               quarantined: false,
             });

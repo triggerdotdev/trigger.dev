@@ -22,8 +22,8 @@ import { canonicalJson } from "../confirm/confirmation.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpPreviewRefusal, McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
-import { dashboardUrl, resolveToolEnvironment, textResult } from "./define.server";
-import { defineWriteTool, fencedError, staleApproval } from "./defineWrite.server";
+import { dashboardUrl, errorResult, resolveToolEnvironment, textResult } from "./define.server";
+import { defineWriteTool, staleApproval } from "./defineWrite.server";
 import {
   describeOperations,
   describeRemovedKeys,
@@ -31,6 +31,8 @@ import {
   escapeText,
   quote,
 } from "./format/runsEditPreview";
+import { runNotFound } from "./format/runs";
+import { ENVIRONMENT_NOT_FOUND, echo, fence, refused } from "./format/toolErrors";
 import {
   AddRunTagsInput,
   RescheduleRunInput,
@@ -181,7 +183,11 @@ function ignoredEntries(given: string[], kept: string[]): string[] {
 }
 
 function serviceError(error: unknown, source: string) {
-  if (error instanceof ServiceValidationError) return fencedError(error.message, source);
+  if (error instanceof ServiceValidationError) {
+    return errorResult(
+      refused("The change", error.message, source, "Fix the arguments and call the tool again.")
+    );
+  }
   throw error;
 }
 
@@ -201,7 +207,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
   ): Promise<
     { run: T; buffered?: undefined } | { run: null; buffered: BufferedRun } | McpPreviewRefusal
   > {
-    if (!subject?.environmentId) return { refuse: "Environment not found" };
+    if (!subject?.environmentId) return { refuse: ENVIRONMENT_NOT_FOUND };
     const run = await find(subject.environmentId);
     if (run) return { run };
     const buffered = await findBuffered({
@@ -209,7 +215,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       environmentId: subject.environmentId,
       organizationId: subject.organizationId,
     });
-    return buffered ? { run: null, buffered } : { refuse: "Run not found" };
+    return buffered ? { run: null, buffered } : { refuse: runNotFound(runId) };
   }
 
   async function currentMetadata(runId: string, subject: McpSubject | null) {
@@ -237,10 +243,10 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       ? describeOperations(args.operations)
       : describeReplacement(args.metadata ?? {});
     const current = await currentMetadata(args.runId, subject);
-    if (current === null) return { refuse: "Run not found" };
+    if (current === null) return { refuse: runNotFound(args.runId) };
     if (current === "completed") {
       return {
-        refuse: `Run ${quote(args.runId)}: Cannot update metadata for a completed run; nothing changed.`,
+        refuse: `Run ${echo(args.runId, "run-id")}: Cannot update metadata for a completed run; nothing changed.`,
       };
     }
     if (current) {
@@ -249,7 +255,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
         : (args.metadata ?? {});
       if (canonicalJson(result) === canonicalJson(current)) {
         return {
-          refuse: `The metadata of run ${quote(args.runId)} already matches; nothing changed.`,
+          refuse: `The metadata of run ${echo(args.runId, "run-id")} already matches; nothing changed.`,
         };
       }
       lines.push(describeRemovedKeys(current, result));
@@ -294,7 +300,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
           if (!run) return { refuse: JUST_TRIGGERED };
           if (!run.idempotencyKey) {
             return {
-              refuse: `Run ${quote(args.runId)} has no idempotency key to reset; nothing changed.`,
+              refuse: `Run ${echo(args.runId, "run-id")} has no idempotency key to reset; nothing changed.`,
             };
           }
           return idempotencyPreview(args.runId, args.environment, {
@@ -305,15 +311,19 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return fencedError("Environment not found", "idempotency-error");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const taskRun = await findRunInEnvironment(input.runId, environment);
         if (!taskRun) {
           const buffered = await findBuffered(scopeOf(input.runId, environment));
-          return fencedError(buffered ? JUST_TRIGGERED : "Run not found", "idempotency-error");
+          return errorResult(
+            buffered ? JUST_TRIGGERED : `${runNotFound(input.runId)} Nothing changed.`
+          );
         }
         if (!taskRun.idempotencyKey) {
-          return fencedError("This run does not have an idempotency key", "idempotency-error");
+          return errorResult(
+            `Run ${echo(input.runId, "run-id")} has no idempotency key, so there is nothing to reset.`
+          );
         }
         const stale = staleApproval(
           ctx,
@@ -351,21 +361,20 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       },
       run: async (input, ctx) => {
         if ((input.metadata === undefined) === (input.operations === undefined)) {
-          return fencedError(
-            "Invalid arguments: pass either metadata or operations",
-            "metadata-error"
+          return errorResult(
+            "Pass either metadata or operations, not both and not neither. Nothing changed."
           );
         }
 
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return fencedError("Environment not found", "metadata-error");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const body: UpdateMetadataRequestBody = input.operations
           ? { operations: input.operations }
           : { metadata: input.metadata };
 
         const rebuilt = await metadataPreview(input, ctx.subject);
-        if (typeof rebuilt !== "string") return fencedError(rebuilt.refuse, "metadata-error");
+        if (typeof rebuilt !== "string") return errorResult(rebuilt.refuse);
         const stale = staleApproval(ctx, rebuilt);
         if (stale) return stale;
 
@@ -374,7 +383,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
           const taskRun = await findRunInEnvironment(input.runId, environment);
           if (taskRun) {
             const result = await updateMetadata(input.runId, body, environment, ctx.ability);
-            if (!result) return fencedError("Run not found", "metadata-error");
+            if (!result) return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
             metadata = result.metadata;
           } else {
             const outcome = await applyMetadataMutationToBufferedRun({
@@ -387,14 +396,14 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
               ability: ctx.ability,
               buffer: getBuffer(),
             });
-            if (outcome.kind === "not_found") return fencedError("Run not found", "metadata-error");
+            if (outcome.kind === "not_found")
+              return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
             if (outcome.kind === "metadata_too_large") {
-              return fencedError(
-                `Metadata exceeds maximum size of ${outcome.maximumSize} bytes`,
-                "metadata-error"
+              return errorResult(
+                `Metadata exceeds the maximum size of ${outcome.maximumSize} bytes. Send less metadata. Nothing changed.`
               );
             }
-            if (outcome.kind !== "applied") return fencedError(JUST_TRIGGERED, "metadata-error");
+            if (outcome.kind !== "applied") return errorResult(JUST_TRIGGERED);
             metadata = outcome.newMetadata;
           }
         } catch (error) {
@@ -433,12 +442,12 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
           const newTags = tags.filter((t) => !existing.includes(t));
           if (newTags.length === 0) {
             return {
-              refuse: `Run ${quote(args.runId)} already has every tag given; nothing changed.`,
+              refuse: `Run ${echo(args.runId, "run-id")} already has every tag given; nothing changed.`,
             };
           }
           if (existing.length + newTags.length > MAX_TAGS_PER_RUN) {
             return {
-              refuse: `Run ${quote(args.runId)}: ${tooManyTags(existing.length + newTags.length)}; nothing changed.`,
+              refuse: `Run ${echo(args.runId, "run-id")}: ${tooManyTags(existing.length + newTags.length)}; nothing changed.`,
             };
           }
           return [
@@ -450,7 +459,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return fencedError("Environment not found", "tags-error");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const tags = normalizeTags(input.tags);
         const ignored = ignoredEntries(input.tags, tags);
@@ -473,7 +482,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
               runLink(environment, input.runId),
             ].join("\n")
           );
-        const tooMany = (total?: number) => fencedError(`${tooManyTags(total)}.`, "tags-error");
+        const tooMany = (total?: number) => errorResult(`${tooManyTags(total)}.`);
 
         const outcome = await mutateWithFallback({
           ...scopeOf(input.runId, environment),
@@ -502,8 +511,9 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
           getBuffer,
         });
 
-        if (outcome.kind === "not_found") return fencedError("Run not found", "tags-error");
-        if (outcome.kind === "timed_out") return fencedError(JUST_TRIGGERED, "tags-error");
+        if (outcome.kind === "not_found")
+          return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
+        if (outcome.kind === "timed_out") return errorResult(JUST_TRIGGERED);
         return outcome.response;
       },
     }),
@@ -518,7 +528,9 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       confirm: {
         preview: async (args, subject) => {
           if (!(await parseDelay(args.delay))) {
-            return { refuse: `Invalid delay: ${quote(args.delay)}` };
+            return {
+              refuse: `The delay argument ${echo(args.delay, "reschedule-delay")} is not a valid delay; nothing changed.`,
+            };
           }
           const found = await previewRun(args.runId, subject, (environmentId) =>
             runStore.findRun(
@@ -529,7 +541,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
           );
           if ("refuse" in found) return found;
           if (found.run ? found.run.status !== "DELAYED" : !found.buffered.delayUntil) {
-            return { refuse: `Run ${quote(args.runId)} is not delayed; nothing changed.` };
+            return { refuse: `Run ${echo(args.runId, "run-id")} is not delayed; nothing changed.` };
           }
           const at = new Date(args.delay);
           const when = Number.isNaN(at.getTime())
@@ -540,13 +552,16 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (!environment) return fencedError("Environment not found", "reschedule-error");
+        if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const delayUntil = await parseDelay(input.delay);
-        if (!delayUntil) return fencedError(`Invalid delay: ${input.delay}`, "reschedule-error");
+        if (!delayUntil)
+          return errorResult(
+            `The delay argument ${fence(input.delay, "reschedule-delay")} is not a valid delay. Use a duration such as 1h or a future date. Nothing changed.`
+          );
 
         const notDelayed = () =>
-          fencedError("Cannot reschedule a run that is not delayed", "reschedule-error");
+          errorResult("This run is not delayed, so it cannot be rescheduled. Nothing changed.");
         const rescheduled = async () => {
           const updated = await findRunInEnvironment(input.runId, environment);
           const startsAt = updated?.delayUntil ?? delayUntil;
@@ -583,8 +598,9 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
             getBuffer,
           });
 
-          if (outcome.kind === "not_found") return fencedError("Run not found", "reschedule-error");
-          if (outcome.kind === "timed_out") return fencedError(JUST_TRIGGERED, "reschedule-error");
+          if (outcome.kind === "not_found")
+            return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
+          if (outcome.kind === "timed_out") return errorResult(JUST_TRIGGERED);
           return outcome.response;
         } catch (error) {
           return serviceError(error, "reschedule-error");

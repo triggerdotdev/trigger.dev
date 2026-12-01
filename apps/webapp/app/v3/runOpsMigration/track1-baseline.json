@@ -201,14 +201,14 @@
     },
     {
       "file": "apps/webapp/app/v3/services/cancelTaskRun.server.ts",
-      "line": 47,
+      "line": 52,
       "owner": "legacy-teardown",
       "reason": "cancel of a historical engine V1 run, on the legacy database",
       "findings": ["i/write TaskRun.taskRun"]
     },
     {
       "file": "apps/webapp/app/v3/services/cancelTaskRun.server.ts",
-      "line": 56,
+      "line": 61,
       "owner": "legacy-teardown",
       "reason": "cancel of a historical engine V1 run, on the legacy database",
       "findings": ["i/write TaskRun.taskRun"]
@@ -222,14 +222,14 @@
     },
     {
       "file": "internal-packages/run-engine/src/engine/systems/executionSnapshotSystem.ts",
-      "line": 148,
+      "line": 149,
       "owner": "legacy-teardown",
       "reason": "fallback when no run store is passed; only tests reach it",
       "findings": ["iv/read _completedWaitpoints.$queryRaw"]
     },
     {
       "file": "internal-packages/run-engine/src/engine/systems/executionSnapshotSystem.ts",
-      "line": 173,
+      "line": 174,
       "owner": "legacy-teardown",
       "reason": "fallback when no run store is passed; only tests reach it",
       "findings": [
@@ -239,28 +239,28 @@
     },
     {
       "file": "internal-packages/run-engine/src/engine/systems/executionSnapshotSystem.ts",
-      "line": 198,
+      "line": 199,
       "owner": "legacy-teardown",
       "reason": "fallback when no run store is passed; only tests reach it",
       "findings": ["i/read Waitpoint.waitpoint"]
     },
     {
       "file": "internal-packages/run-engine/src/engine/systems/executionSnapshotSystem.ts",
-      "line": 282,
+      "line": 283,
       "owner": "legacy-teardown",
       "reason": "fallback when no run store is passed; only tests reach it",
       "findings": ["i/read TaskRunExecutionSnapshot.taskRunExecutionSnapshot"]
     },
     {
       "file": "internal-packages/run-engine/src/engine/systems/executionSnapshotSystem.ts",
-      "line": 378,
+      "line": 379,
       "owner": "legacy-teardown",
       "reason": "fallback when no run store is passed; only tests reach it",
       "findings": ["i/read TaskRunExecutionSnapshot.taskRunExecutionSnapshot"]
     },
     {
       "file": "internal-packages/run-engine/src/engine/systems/executionSnapshotSystem.ts",
-      "line": 399,
+      "line": 400,
       "owner": "legacy-teardown",
       "reason": "fallback when no run store is passed; only tests reach it",
       "findings": ["i/read TaskRunExecutionSnapshot.taskRunExecutionSnapshot"]

@@ -18,12 +18,11 @@ import {
   type WorkloadSuspendRunResponseBody,
 } from "@trigger.dev/core/v3/workers";
 import EventEmitter from "node:events";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { type Namespace, Server, type Socket } from "socket.io";
 import { z } from "zod";
 import { tryCatch } from "@trigger.dev/core/utils";
-import { Counter, Histogram } from "prom-client";
+import { Counter } from "prom-client";
 import { env } from "../env.js";
 import { register } from "../metrics.js";
 import {
@@ -36,14 +35,13 @@ import {
   workloadTokenEnforced,
   workloadTokensEnabled,
 } from "../workloadToken.js";
-import type { WorkloadDeploymentTokenClaims } from "@trigger.dev/core/v3";
+import {
+  looksLikeWorkloadDeploymentToken,
+  type WorkloadDeploymentTokenClaims,
+} from "@trigger.dev/core/v3";
 import {
   SecretProxyAllocationBusyError,
-  SecretProxyPlacementPendingError,
-  SecretProxyPlacementSaturatedError,
   type SecretProxyBindings,
-  type SecretProxyCaller,
-  type SecretProxyPlacement,
 } from "../services/secretProxyBindings.js";
 import {
   ComputeSnapshotService,
@@ -64,21 +62,9 @@ interface DefaultEventsMap {
 }
 
 const SECRET_PROXY_ATTACH_RETRY_DELAY_MS = 1_000;
-// A guest can call start or continue before kubelet publishes its Pod status.
-const SECRET_PROXY_PLACEMENT_WAIT_MS = 5_000;
-const SECRET_PROXY_PLACEMENT_RETRY_MS = 250;
-
-const secretProxyPlacementWait = new Histogram({
-  name: "supervisor_secret_proxy_placement_wait_seconds",
-  help: "Time spent waiting for placement after an incomplete Pod status lookup",
-  labelNames: ["route", "outcome"],
-  buckets: [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8],
-  registers: [register],
-});
-
 const unplacedSecretProxyContinues = new Counter({
   name: "supervisor_secret_proxy_unplaced_continues_total",
-  help: "Continues forwarded without proxy capability on a proxy-configured supervisor",
+  help: "Proxy continues refused because neither placement nor a tracked binding was available",
   registers: [register],
 });
 
@@ -333,11 +319,14 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         sandboxRunId?: string;
         workloadNetwork?: WorkloadDeploymentTokenClaims["workload_network"];
         claims?: WorkloadDeploymentTokenClaims;
+        workloadToken?: string;
       }
     | { ok: false }
   > {
+    const workloadToken = this.workloadTokenToForward(req);
+
     if (!workloadTokensEnabled) {
-      return this.secretProxy ? { ok: false } : { ok: true };
+      return this.secretProxy ? { ok: false } : { ok: true, workloadToken };
     }
 
     const result = await verifyDeploymentIdHeader(this.deploymentIdFromRequest(req), "http");
@@ -392,7 +381,13 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
       environmentId: verified?.environment_id,
       sandboxRunId: verified?.execution_mode === "SANDBOX" ? verified.run : undefined,
       claims: result.outcome === "jwt_valid" ? result.claims : undefined,
+      workloadToken,
     };
+  }
+
+  private workloadTokenToForward(req: IncomingMessage): string | undefined {
+    const raw = this.deploymentIdFromRequest(req);
+    return raw && looksLikeWorkloadDeploymentToken(raw) ? raw : undefined;
   }
 
   private previousKeyRunAllowed(runFriendlyId: string, caller: PreviousKeyCaller): boolean {
@@ -673,8 +668,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 };
                 try {
                   const proxy = this.secretProxyFor(auth.workloadNetwork);
-                  const placement =
-                    proxy && (await this.waitForSecretProxyPlacement(proxy, caller));
+                  const placement = await proxy?.prepareStart(caller);
                   const supportsSecretProxy = !!placement;
                   if (proxy && !supportsSecretProxy) {
                     unsupportedSecretProxyStarts.inc({ reason: "unavailable" });
@@ -688,12 +682,15 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                         ...body,
                         isWarmStart: placement?.isWarmStart ?? body.isWarmStart,
                         supportsSecretProxy,
+                        // The trusted Runner's interceptor and CNI policy restrict this VM.
+                        supportsNetworkPolicy: !!placement?.restrictedNetwork,
                         workerCell: this.workerStamp.workerCell,
                         workerLane: this.workerStamp.workerLane,
                       },
                       caller.runnerId,
                       auth.environmentId,
-                      auth.sandboxRunId
+                      auth.sandboxRunId,
+                      auth.workloadToken
                     );
                     if (startResponse.success && (placement || startResponse.data.secretProxy)) {
                       const response = startResponse;
@@ -723,7 +720,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                               forceRequeue: true,
                             },
                             caller.runnerId,
-                            auth.environmentId
+                            auth.environmentId,
+                            auth.workloadToken
                           );
                         if (proxy && placement) {
                           await proxy.failStart(caller, placement.bindingId, complete);
@@ -825,7 +823,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     params.snapshotFriendlyId,
                     proxy ? body : completion,
                     runnerId,
-                    auth.environmentId
+                    auth.environmentId,
+                    auth.workloadToken
                   );
                 const completeResponse = proxy
                   ? await proxy.complete(
@@ -890,7 +889,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     body,
                     runnerId,
                     auth.environmentId,
-                    auth.sandboxRunId
+                    auth.sandboxRunId,
+                    auth.workloadToken
                   );
                   if (response.success) {
                     await proxy?.refresh(params.runFriendlyId, response.data.runToken);
@@ -1068,12 +1068,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const tracked = proxy?.tracks(params.runFriendlyId);
                 const placement =
                   proxy && !tracked
-                    ? await this.waitForSecretProxyPlacement(proxy, caller, {
-                        continuing: true,
-                      })
+                    ? await proxy.prepareStart(caller, { continuing: true }).catch(() => undefined)
                     : undefined;
                 // Fail closed: a proxy VM that continued unbound would run without its secrets.
                 if (auth.workloadNetwork === "proxy" && !placement && !tracked) {
+                  unplacedSecretProxyContinues.inc();
                   this.logger.error("Not continuing a proxy run without secret proxy placement", {
                     params,
                   });
@@ -1092,7 +1091,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   {
                     retryBudget: this.continueRetryBudget,
                     supportsSecretProxy: !!placement || !!tracked,
+                    supportsNetworkPolicy: tracked
+                      ? !!proxy?.restrictsNetwork(params.runFriendlyId)
+                      : !!placement?.restrictedNetwork,
                     sandboxRunId: auth.sandboxRunId,
+                    workloadToken: auth.workloadToken,
                   }
                 );
 
@@ -1130,13 +1133,27 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                       secretProxy,
                     });
                   } catch (error) {
+                    // Fail closed: the VM waits for this reply, so it stays paused rather than
+                    // running unbound. The runner retries a 5xx, and the platform answers a repeated
+                    // continue from the same snapshot with the same result.
                     this.logger.error("Failed to bind continued secret proxy execution", {
                       params,
                       error,
                     });
+                    reply.json(
+                      { ok: false, error: "Secret proxy binding unavailable" },
+                      false,
+                      503
+                    );
+                    return;
                   }
                 }
-                reply.json(continuation as WorkloadContinueRunExecutionResponseBody);
+                const { executionData } = continuation;
+                reply.json({
+                  ...continuation,
+                  // Same form as `snapshots/since` returns, so the runner can use it instead.
+                  executionData: executionData && legacifyCheckpointType(executionData),
+                } satisfies WorkloadContinueRunExecutionResponseBody);
 
                 await this.cancelCheckpointsAfterReply(params.runFriendlyId);
               }
@@ -1165,7 +1182,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   params.runFriendlyId,
                   params.snapshotFriendlyId,
                   this.runnerIdFromRequest(req),
-                  auth.environmentId
+                  auth.environmentId,
+                  auth.workloadToken
                 );
 
                 if (!sinceSnapshotResponse.success) {
@@ -1312,6 +1330,10 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
             : result.outcome === "legacy_bare"
               ? socket.data.deploymentId
               : undefined;
+      } else {
+        const raw = socket.data.deploymentId;
+        socket.data.deploymentFriendlyId =
+          raw && !looksLikeWorkloadDeploymentToken(raw) ? raw : undefined;
       }
 
       this.logger.debug("[WS] handshake complete", {
@@ -1322,14 +1344,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
       next();
     });
     websocketServer.on("connection", (socket) => {
-      const socketLogger = this.logger.child({
-        socketId: socket.id,
-        socketData: socket.data,
-      });
+      const socketLogger = this.logger.child({ socketId: socket.id });
 
       const getSocketMetadata = () => {
         return {
-          deploymentId: socket.data.deploymentFriendlyId ?? socket.data.deploymentId,
+          deploymentId: socket.data.deploymentFriendlyId,
           runId: socket.data.runFriendlyId,
           snapshotId: socket.data.snapshotId,
           runnerId: socket.data.runnerId,
@@ -1348,7 +1367,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
           populate: (state) => {
             state.extras.event = event;
             setMeta(state, "run_id", friendlyId);
-            const deploymentId = socket.data.deploymentFriendlyId ?? socket.data.deploymentId;
+            const deploymentId = socket.data.deploymentFriendlyId;
             if (deploymentId) {
               setMeta(state, "deployment_id", deploymentId);
             }
@@ -1528,50 +1547,6 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
     });
 
     return websocketServer;
-  }
-
-  private async waitForSecretProxyPlacement(
-    secretProxy: SecretProxyBindings,
-    caller: SecretProxyCaller,
-    { continuing = false } = {}
-  ): Promise<SecretProxyPlacement | undefined> {
-    const deadline = performance.now() + SECRET_PROXY_PLACEMENT_WAIT_MS;
-    let endWait: ReturnType<typeof secretProxyPlacementWait.startTimer> | undefined;
-    let outcome = "unavailable";
-    let retrying = false;
-    let saturated = false;
-    try {
-      for (;;) {
-        try {
-          const placement = await secretProxy.prepareStart(caller, { continuing, retrying });
-          if (placement) {
-            outcome = "placed";
-            return placement;
-          }
-          break;
-        } catch (error) {
-          if (!(error instanceof SecretProxyPlacementPendingError)) {
-            if (!continuing) throw error;
-            break;
-          }
-          saturated = error instanceof SecretProxyPlacementSaturatedError;
-        }
-        if (performance.now() + SECRET_PROXY_PLACEMENT_RETRY_MS >= deadline) {
-          // "saturated": the wait ended on a full lookup queue, not on kubelet.
-          outcome = saturated ? "saturated" : "timeout";
-          break;
-        }
-        retrying = true;
-        endWait ??= secretProxyPlacementWait.startTimer({
-          route: continuing ? "continue" : "start",
-        });
-        await sleep(SECRET_PROXY_PLACEMENT_RETRY_MS);
-      }
-      if (continuing) unplacedSecretProxyContinues.inc();
-      return;
-    } finally {
-      endWait?.({ outcome });
-    }
   }
 
   private async revokeRunner(

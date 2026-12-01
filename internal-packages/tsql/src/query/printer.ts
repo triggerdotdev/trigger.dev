@@ -2421,6 +2421,16 @@ export class ClickHousePrinter {
       );
     }
 
+    const tableConditions = this.context.enforcedTableConditions[tableSchema.name] ?? {};
+    for (const [column, condition] of Object.entries(tableConditions)) {
+      if (!validColumns.has(column)) {
+        throw new QueryError(
+          `Table '${tableSchema.name}' has no column '${column}' for an enforced condition`
+        );
+      }
+      guards.push(this.createConditionExpression(column, condition, tableAlias));
+    }
+
     // Add required filters from the table schema (e.g., engine = 'V2')
     // Also qualified with table alias to ensure correct binding in multi-join queries
     if (requiredFilters && requiredFilters.length > 0) {

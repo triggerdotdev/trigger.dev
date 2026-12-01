@@ -2,6 +2,8 @@ import type { OAuthClient } from "@trigger.dev/database";
 import { $replica, prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { getCsrfToken, verifyCsrfToken } from "~/services/csrf.server";
+import { escapeName } from "~/mcp/tools/format/previewEscape";
+import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { AUTHORIZATION_CODE_TTL_MS } from "~/services/personalAccessToken.server";
 import {
   authorizationRedirectUrl,
@@ -9,6 +11,7 @@ import {
   findOAuthCode,
   oauthCodeKey,
 } from "./authorize.server";
+import { isAllowedRedirectUri } from "./clients.server";
 
 type ClientIdentity = {
   primary: string;
@@ -37,6 +40,15 @@ function originOf(value: string) {
 
 /** Identity comes only from the OAuthClient row, never from the request. */
 function describeOAuthClient(client: ClientRow, redirectUri?: string): ClientIdentity {
+  const { primary, unverified, selfReported } = rawOAuthClientIdentity(client, redirectUri);
+  return {
+    primary: escapeName(primary),
+    unverified,
+    selfReported: selfReported === undefined ? undefined : escapeName(selfReported),
+  };
+}
+
+function rawOAuthClientIdentity(client: ClientRow, redirectUri?: string): ClientIdentity {
   switch (client.kind) {
     case "PREREGISTERED":
       return { primary: client.displayName ?? client.clientId, unverified: false };
@@ -75,13 +87,13 @@ export async function describeOAuthClientName(clientId: string): Promise<string>
 }
 
 const SCOPE_LABEL_OVERRIDES: Record<string, string> = {
-  "manage:project": "Manage project settings",
+  "manage:project": "Manage project settings, and rename and delete projects",
   "read:batch": "Read batches",
   "read:envvars": "Read environment variable names",
   "read:query": "Run read-only queries",
   "trigger:tasks": "Trigger tasks",
   "update:prompts": "Update prompts",
-  "write:alerts": "Create and resolve alerts",
+  "write:alerts": "Create, change, stop, resolve, group and delete alerts",
   "write:batch": "Manage batches",
   "write:branches": "Manage preview branches",
   "write:deployments": "Manage deployments",
@@ -89,7 +101,8 @@ const SCOPE_LABEL_OVERRIDES: Record<string, string> = {
   "write:projects": "Create projects",
   "write:query": "Run queries",
   "write:runs": "Cancel and replay runs",
-  "write:sessions": "Send to and end agent sessions",
+  "write:sessions":
+    "Send to and end agent sessions, change their tags and metadata, and delete your playground conversations",
   "write:tasks": "Manage tasks",
   "write:waitpoints": "Complete waitpoints",
   "write:webhooks": "Manage webhooks",
@@ -146,6 +159,10 @@ function startedBy(row: { requestedByUserId: string | null }, userId: string) {
   return row.requestedByUserId === userId;
 }
 
+function redirectStillAllowed(client: { kind: OAuthClient["kind"] }, redirectUri: string) {
+  return client.kind === "PREREGISTERED" || isAllowedRedirectUri(redirectUri);
+}
+
 function mintableWhere(code: string, userId: string) {
   return {
     code: oauthCodeKey(code),
@@ -157,6 +174,33 @@ function mintableWhere(code: string, userId: string) {
   };
 }
 
+/** Whether the code still waits for this user's decision. */
+function isPending(
+  row: {
+    createdAt: Date;
+    requestedByUserId: string | null;
+    approvedByUserId: string | null;
+    personalAccessTokenId: string | null;
+  },
+  userId: string
+) {
+  const expired = row.createdAt.getTime() < Date.now() - AUTHORIZATION_CODE_TTL_MS;
+  return !expired && startedBy(row, userId) && !row.approvedByUserId && !row.personalAccessTokenId;
+}
+
+/** Granting env var access needs the same recent MFA as the env var pages. */
+export async function requireEnvVarConsentMfa(
+  request: Request,
+  params: { scope: string[]; userId: string; returnTo?: string }
+): Promise<void> {
+  if (!params.scope.includes("read:envvars")) return;
+  await requireRecentMfa(request, {
+    userId: params.userId,
+    action: "environmentVariables",
+    returnTo: params.returnTo,
+  });
+}
+
 export type OAuthConsentView =
   | { status: "not_oauth" }
   | { status: "invalid" }
@@ -165,6 +209,7 @@ export type OAuthConsentView =
       status: "consent";
       client: ClientIdentity;
       scopes: string[];
+      requestedScope: string[];
       reauthorizePath: string;
       csrfToken: string;
       setCookie?: string;
@@ -184,14 +229,11 @@ export async function loadOAuthConsent(
   if (!env.MCP_SERVER_ENABLED) return { status: "invalid" };
   if (isImpersonating) return { status: "impersonating" };
 
-  const expired = row.createdAt.getTime() < Date.now() - AUTHORIZATION_CODE_TTL_MS;
   if (
     !row.oauthClient ||
     !row.redirectUri ||
-    expired ||
-    !startedBy(row, userId) ||
-    row.approvedByUserId ||
-    row.personalAccessTokenId
+    !isPending(row, userId) ||
+    !redirectStillAllowed(row.oauthClient, row.redirectUri)
   ) {
     return { status: "invalid" };
   }
@@ -201,6 +243,7 @@ export async function loadOAuthConsent(
     status: "consent",
     client: describeOAuthClient(row.oauthClient, row.redirectUri),
     scopes: describeScopes(row.scope),
+    requestedScope: row.scope,
     reauthorizePath: buildReauthorizePath(
       { ...row, redirectUri: row.redirectUri, oauthClient: row.oauthClient },
       new URL(request.url).searchParams.get("state")
@@ -226,6 +269,8 @@ export async function decideOAuthConsent(
     formData: FormData;
     state?: string | null;
     isImpersonating?: boolean;
+    /** Runs before a pending code is approved; may throw a redirect, e.g. to MFA. */
+    beforeApprove: (grant: { scope: string[] }) => Promise<void>;
   },
   prismaClient = prisma
 ): Promise<OAuthConsentDecision> {
@@ -237,7 +282,14 @@ export async function decideOAuthConsent(
   if (!(await verifyCsrfToken(request, params.formData.get("csrfToken")))) {
     return { status: "csrf" };
   }
-  if (!row.redirectUri || !startedBy(row, params.userId)) return { status: "invalid" };
+  if (
+    !row.oauthClient ||
+    !row.redirectUri ||
+    !startedBy(row, params.userId) ||
+    !redirectStillAllowed(row.oauthClient, row.redirectUri)
+  ) {
+    return { status: "invalid" };
+  }
 
   const decision = params.formData.get("decision");
   if (decision !== "approve" && decision !== "deny") return { status: "bad_request" };
@@ -253,6 +305,9 @@ export async function decideOAuthConsent(
       url: authorizationRedirectUrl(row.redirectUri, { error: "access_denied" }, state),
     };
   }
+
+  if (!isPending(row, params.userId)) return { status: "invalid" };
+  await params.beforeApprove({ scope: row.scope });
 
   const { count } = await prismaClient.authorizationCode.updateMany({
     where,

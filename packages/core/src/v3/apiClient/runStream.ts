@@ -11,6 +11,7 @@ import type { AnyRunTypes, AnyTask, InferRunTypes } from "../types/tasks.js";
 import { getEnvVar } from "../utils/getEnv.js";
 import type { IOPacket } from "../utils/ioSerialization.js";
 import { conditionallyImportAndParsePacket, parsePacket } from "../utils/ioSerialization.js";
+import { isPublicAccessTokenHeader } from "../sessionStreams/wireProtocol.js";
 import { ApiError, isTriggerRealtimeAuthError } from "./errors.js";
 import type { ApiClient } from "./index.js";
 import { zodShapeStream } from "./stream.js";
@@ -193,6 +194,20 @@ export interface StreamSubscriptionFactory {
     streamKey: string,
     options?: CreateStreamSubscriptionOptions
   ): StreamSubscription;
+}
+
+/**
+ * Record headers as consumers see them. A token header written by an older
+ * agent is dropped here, so no consumer (`onControl`, `lastControl`, a
+ * transport) is handed one: clients renew their token from their own server.
+ */
+export function withoutCredentialHeaders(
+  headers: Array<[string, string]> | undefined
+): Array<[string, string]> {
+  if (!headers) return [];
+  return headers.some(([name]) => isPublicAccessTokenHeader(name))
+    ? headers.filter(([name]) => !isPublicAccessTokenHeader(name))
+    : headers;
 }
 
 export type SSEStreamPart<TChunk = unknown> = {
@@ -473,6 +488,12 @@ export class SSEStreamSubscription implements StreamSubscription {
         throw error;
       }
 
+      // An accepted connection ends the run of consecutive auth rejections, even
+      // if it delivers nothing before it drops, so a quiet long-lived watch can
+      // renew its token again on a later expiry. Reconnect pacing is the backoff
+      // cap's: the retry counter only resets when a record is decoded.
+      this.authRefreshed = false;
+
       const streamVersion = response.headers.get("X-Stream-Version") ?? "v1";
       this.sessionSettled = response.headers.get("X-Session-Settled") === "true";
       armStall();
@@ -561,7 +582,7 @@ export class SSEStreamSubscription implements StreamSubscription {
                         id: record.seq_num.toString(),
                         chunk: parsedBody?.data,
                         timestamp: record.timestamp,
-                        headers: record.headers ?? [],
+                        headers: withoutCredentialHeaders(record.headers),
                       },
                     });
                   }
@@ -593,7 +614,6 @@ export class SSEStreamSubscription implements StreamSubscription {
           }
 
           armStall(); // Each decoded record resets the silence timer.
-          this.authRefreshed = false;
           // Headers alone do not establish stream recovery.
           this.retryCount = 0;
           this.stallCount = 0;
@@ -632,8 +652,9 @@ export class SSEStreamSubscription implements StreamSubscription {
 
   /**
    * Re-resolve the headers after a 401/403 so the retry carries a fresh token.
-   * At most once per live connection: if the refreshed token is rejected too,
-   * the auth error stays terminal. A refresher that can't mint leaves the
+   * At most once per run of consecutive rejections (an accepted connection
+   * resets it): if the refreshed token is rejected too, the auth error stays
+   * terminal. A refresher that can't mint leaves the
    * rejected token in place so the auth error stays terminal too. Returns true
    * when a retry should follow.
    */

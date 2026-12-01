@@ -54,6 +54,8 @@ const BufferedReplayInputSchema = z.object({
   // PG-source replay carries over.
   seedMetadata: z.string().nullable().optional(),
   seedMetadataType: z.string().nullable().optional(),
+  // A buffered task's window run replays as a window, read from its buffer annotation.
+  annotations: z.unknown().optional(),
 });
 
 async function parseReplayOverrides(

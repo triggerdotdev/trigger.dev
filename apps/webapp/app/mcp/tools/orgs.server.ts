@@ -1,8 +1,33 @@
-import { $replica } from "~/db.server";
+import { prisma } from "~/db.server";
+import { mcpRefusedOrganizationIds } from "../policy/mcpAccess.server";
+import type { McpIdentity } from "../types";
 import type { McpToolDefinition } from "../registry.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import { defineReadTool, textResult } from "./define.server";
 import { ListOrgsInput, ListProjectsInput } from "./schemas/orgs";
+
+// Membership is read from the primary: the result now decides what this connection may see.
+async function withoutRefused<T>(
+  items: T[],
+  organizationIdOf: (item: T) => string,
+  identity: McpIdentity
+): Promise<{ items: T[]; hidden: number }> {
+  const ids = [...new Set(items.map(organizationIdOf))];
+  const refused = await mcpRefusedOrganizationIds(ids, identity);
+  return {
+    items: items.filter((item) => !refused.has(organizationIdOf(item))),
+    hidden: refused.size,
+  };
+}
+
+const notAvailableText = (count: number) =>
+  count === 1
+    ? "1 organization is not available to this connection: remote MCP is not enabled for it yet, or its MCP access settings refuse this connection."
+    : `${count} organizations are not available to this connection: remote MCP is not enabled for them yet, or their MCP access settings refuse this connection.`;
+
+// A partial list says how many organizations were left out, never which.
+const withHidden = (text: string, hidden: number) =>
+  hidden === 0 ? text : [text, notAvailableText(hidden)].filter(Boolean).join("\n\n");
 
 const listOrgs = defineReadTool({
   name: "list_orgs",
@@ -12,20 +37,23 @@ const listOrgs = defineReadTool({
   shape: ListOrgsInput.shape,
   auth: { user: true, action: "read", subject: "organizations" },
   run: async (_input, { identity }) => {
-    const orgs = await $replica.organization.findMany({
+    const member = await prisma.organization.findMany({
       where: {
         deletedAt: null,
         members: { some: { userId: identity.userId } },
       },
     });
-
+    const { items: orgs, hidden } = await withoutRefused(member, (org) => org.id, identity);
     return textResult(
-      orgs
-        .map(
-          (org) =>
-            `- ${fenceUntrusted(org.title, "org-title")} (id=${org.id}) (slug=${org.slug}) (createdAt=${org.createdAt.toISOString()})`
-        )
-        .join("\n")
+      withHidden(
+        orgs
+          .map(
+            (org) =>
+              `- ${fenceUntrusted(org.title, "org-title")} (id=${org.id}) (slug=${org.slug}) (createdAt=${org.createdAt.toISOString()})`
+          )
+          .join("\n"),
+        hidden
+      )
     );
   },
 });
@@ -38,7 +66,7 @@ const listProjects = defineReadTool({
   shape: ListProjectsInput.shape,
   auth: { user: true, action: "read", subject: "projects" },
   run: async (_input, { identity }) => {
-    const projects = await $replica.project.findMany({
+    const memberProjects = await prisma.project.findMany({
       where: {
         organization: {
           deletedAt: null,
@@ -49,6 +77,11 @@ const listProjects = defineReadTool({
       },
       include: { organization: true },
     });
+    const { items: projects, hidden } = await withoutRefused(
+      memberProjects,
+      (project) => project.organizationId,
+      identity
+    );
 
     const groupedByOrg = new Map<
       string,
@@ -79,7 +112,7 @@ const listProjects = defineReadTool({
       })
       .join("\n");
 
-    return textResult(contents);
+    return textResult(withHidden(contents, hidden));
   },
 });
 

@@ -543,4 +543,134 @@ describe("RunsReplicationService (part 6/7)", () => {
       await runsReplicationService.stop();
     }
   );
+
+  // Catches: a row without an organisation or an environment type landing (or failing the batch),
+  // or the skip dropping the valid row written in the same transaction.
+  replicationContainerTest(
+    "skips a run without an environment type or organisation id and lands the one with both",
+    async ({ clickhouseContainer, redisOptions, postgresContainer, prisma }) => {
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+
+      const clickhouse = new ClickHouse({
+        url: clickhouseContainer.getConnectionUrl(),
+        name: "runs-replication-skip",
+        logLevel: "warn",
+      });
+
+      const runsReplicationService = new RunsReplicationService({
+        clickhouseFactory: new TestReplicationClickhouseFactory(clickhouse),
+        pgConnectionUrl: postgresContainer.getConnectionUri(),
+        serviceName: "runs-replication-skip",
+        slotName: "task_runs_skip_v1",
+        publicationName: "task_runs_skip_v1_publication",
+        redisOptions,
+        maxFlushConcurrency: 1,
+        flushIntervalMs: 100,
+        flushBatchSize: 10,
+        leaderLockTimeoutMs: 5000,
+        leaderLockExtendIntervalMs: 1000,
+        ackIntervalSeconds: 5,
+        logLevel: "warn",
+      });
+
+      try {
+        await runsReplicationService.start();
+
+        const organization = await prisma.organization.create({
+          data: { title: "skip-org", slug: "skip-org" },
+        });
+        const project = await prisma.project.create({
+          data: {
+            name: "skip-project",
+            slug: "skip-project",
+            organizationId: organization.id,
+            externalRef: "skip-project",
+          },
+        });
+        const runtimeEnvironment = await prisma.runtimeEnvironment.create({
+          data: {
+            slug: "skip-env",
+            type: "PRODUCTION",
+            projectId: project.id,
+            organizationId: organization.id,
+            apiKey: "skip-env",
+            pkApiKey: "skip-env",
+            shortcode: "skip-env",
+          },
+        });
+
+        const base = (name: string) => ({
+          friendlyId: `run_skip_${name}_${Date.now()}`,
+          taskIdentifier: "my-task-skip",
+          payload: JSON.stringify({ name }),
+          payloadType: "application/json",
+          traceId: `skip-${name}`,
+          spanId: `skip-${name}`,
+          queue: "test-skip",
+          runtimeEnvironmentId: runtimeEnvironment.id,
+          projectId: project.id,
+          engine: "V2" as const,
+          status: "PENDING" as const,
+        });
+
+        const [noEnvironmentType, noOrganization, both] = await prisma.$transaction(async (tx) => [
+          await tx.taskRun.create({
+            data: { ...base("no-env-type"), organizationId: organization.id },
+          }),
+          await tx.taskRun.create({
+            data: { ...base("no-org"), environmentType: "PRODUCTION" },
+          }),
+          await tx.taskRun.create({
+            data: {
+              ...base("both"),
+              organizationId: organization.id,
+              environmentType: "PRODUCTION",
+            },
+          }),
+        ]);
+        expect(noEnvironmentType.environmentType).toBeNull();
+        expect(noOrganization.organizationId).toBeNull();
+
+        const ids = [noEnvironmentType.id, noOrganization.id, both.id];
+        const visibleRuns = clickhouse.reader.query({
+          name: "runs-replication-skip-visible",
+          query:
+            "SELECT run_id FROM trigger_dev.task_runs_v2 FINAL WHERE run_id IN {run_ids:Array(String)} AND _is_deleted = 0",
+          schema: z.object({ run_id: z.string() }),
+          params: z.object({ run_ids: z.array(z.string()) }),
+        });
+        const payloadRows = clickhouse.reader.query({
+          name: "runs-replication-skip-payloads",
+          query:
+            "SELECT run_id FROM trigger_dev.raw_task_runs_payload_v1 WHERE run_id IN {run_ids:Array(String)}",
+          schema: z.object({ run_id: z.string() }),
+          params: z.object({ run_ids: z.array(z.string()) }),
+        });
+
+        await vi.waitFor(
+          async () => {
+            const [runsError, runs] = await visibleRuns({ run_ids: ids });
+            expect(runsError).toBeNull();
+            expect(runs).toEqual([{ run_id: both.id }]);
+            const [payloadsError, payloads] = await payloadRows({ run_ids: ids });
+            expect(payloadsError).toBeNull();
+            expect(payloads).toEqual([{ run_id: both.id }]);
+          },
+          { timeout: 30_000, interval: 250 }
+        );
+
+        const [rawError, raw] = await clickhouse.reader.query({
+          name: "runs-replication-skip-raw",
+          query:
+            "SELECT run_id FROM trigger_dev.task_runs_v2 WHERE run_id IN {run_ids:Array(String)}",
+          schema: z.object({ run_id: z.string() }),
+          params: z.object({ run_ids: z.array(z.string()) }),
+        })({ run_ids: ids });
+        expect(rawError).toBeNull();
+        expect(raw).toEqual([{ run_id: both.id }]);
+      } finally {
+        await runsReplicationService.stop();
+      }
+    }
+  );
 });

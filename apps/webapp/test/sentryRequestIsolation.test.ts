@@ -1,4 +1,9 @@
-import { context } from "@opentelemetry/api";
+import { context, propagation } from "@opentelemetry/api";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import * as Sentry from "@sentry/remix";
 import sentryRemix from "@sentry/remix";
@@ -23,6 +28,31 @@ async function raceTwoRequests(): Promise<Record<string, unknown>> {
 
   return observed;
 }
+
+describe("Sentry init with skipOpenTelemetrySetup", () => {
+  afterEach(() => {
+    propagation.disable();
+  });
+
+  it("registers no propagator of its own and lets ours register afterwards", () => {
+    expect(Sentry.isInitialized()).toBe(false);
+    expect(propagation.fields()).toEqual([]);
+
+    Sentry.init({ dsn: undefined, defaultIntegrations: false, skipOpenTelemetrySetup: true });
+
+    expect(Sentry.isInitialized()).toBe(true);
+    expect(propagation.fields()).toEqual([]);
+
+    const registered = propagation.setGlobalPropagator(
+      new CompositePropagator({
+        propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+      })
+    );
+
+    expect(registered).toBe(true);
+    expect(propagation.fields()).toEqual(["traceparent", "tracestate", "baggage"]);
+  });
+});
 
 describe("Sentry request isolation", () => {
   beforeAll(() => {

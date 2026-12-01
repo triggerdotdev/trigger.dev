@@ -1,5 +1,47 @@
 import { describe, expect, it } from "vitest";
-import { getRouterPath, pathHasPrefix, sanitizeHttpUrl } from "../app/utils/sanitizeHttpUrl.js";
+import {
+  getRouterPath,
+  pathHasPrefix,
+  redactRunLogDownloadEventRequest,
+  redactRunLogDownloadToken,
+  sanitizeHttpUrl,
+} from "../app/utils/sanitizeHttpUrl.js";
+
+describe("redactRunLogDownloadToken", () => {
+  const redacted = "token=%5Bredacted%5D";
+  const path = "/api/v1/runs/run_1/logs/download";
+  it.each([
+    [`${path}?token=abc&x=1`, `${path}?${redacted}&x=1`],
+    [`https://app.test${path}?token=abc`, `https://app.test${path}?${redacted}`],
+    ["/API/V1/runs/run_1/LOGS/download?token=abc", `/API/V1/runs/run_1/LOGS/download?${redacted}`],
+    [`${path}/?token=abc`, `${path}/?${redacted}`],
+    [`${path}?%74oken=abc`, `${path}?${redacted}`],
+    [`${path}?token=abc&token=def`, `${path}?${redacted}`],
+    [
+      "/%61pi/v1/runs/run_1/logs/download?token=abc",
+      `/%61pi/v1/runs/run_1/logs/download?${redacted}`,
+    ],
+    ["/account/email/confirm?token=abc", "/account/email/confirm?token=abc"],
+    ["/api/v1/runs/run_1/trace?token=abc", "/api/v1/runs/run_1/trace?token=abc"],
+  ])("redacts %s", (value, expected) => {
+    expect(redactRunLogDownloadToken(value)).toBe(expected);
+  });
+
+  it.each([
+    [
+      { url: `https://app.test${path}`, query_string: "token=abc" },
+      { url: `https://app.test${path}` },
+    ],
+    [{ url: `https://app.test${path}?token=abc` }, { url: `https://app.test${path}?${redacted}` }],
+    [
+      { url: "https://app.test/account/email/confirm", query_string: "token=abc" },
+      { url: "https://app.test/account/email/confirm", query_string: "token=abc" },
+    ],
+  ])("redacts a Sentry event request %o", (request, expected) => {
+    redactRunLogDownloadEventRequest(request);
+    expect(request).toEqual(expected);
+  });
+});
 
 describe("sanitizeHttpUrl", () => {
   it.each([

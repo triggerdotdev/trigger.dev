@@ -1,5 +1,6 @@
 import { tryCatch } from "@trigger.dev/core/v3";
 import { env } from "~/env.server";
+import { BUFFER_INGEST_API_PATH } from "~/v3/buffer/bufferRateLimit.server";
 import { bearerTokenFromAuthorizationHeader } from "~/utils/bearerToken";
 import { resolvePrivateApiKeyRateLimitScope } from "~/models/runtimeEnvironment.server";
 import { resolveRunToken } from "~/services/oidc/runTokenAuth.server";
@@ -200,6 +201,11 @@ export const apiRateLimiter = authorizationRateLimitMiddleware({
     /^\/api\/v1\/packets\//,
     /^\/api\/v2\/packets\//,
     /^\/api\/v1\/sessions\/[^/]+\/snapshot-url$/,
+    // Authenticated by the link's token and rate limited per environment by the route.
+    /^\/api\/v1\/runs\/[^/]+\/logs\/download$/,
+    // Buffered triggers spend the per-environment buffer ingest limit (one token per item), so
+    // they don't also count against the API budget. The route authenticates the request itself.
+    BUFFER_INGEST_API_PATH,
   ],
   bypass: async (req) => {
     const match = BATCH_STREAM_ITEMS_PATH.exec(req.path);

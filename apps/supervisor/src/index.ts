@@ -11,7 +11,7 @@ import type {
 } from "./workloadManager/types.js";
 import Docker from "dockerode";
 import { z } from "zod";
-import { type DequeuedMessage, isSandboxRun } from "@trigger.dev/core/v3";
+import { type DequeuedMessage, hasRestrictedNetwork, isSandboxRun } from "@trigger.dev/core/v3";
 import {
   DockerResourceMonitor,
   KubernetesResourceMonitor,
@@ -27,7 +27,7 @@ import {
   settleRestoreFailure,
   type RunnerStartFailure,
 } from "./workloadManager/runCrd.js";
-import { workerLaneFor, type WorkloadManagerBackend } from "./workerLane.js";
+import { mayWarmStart, workerLaneFor, type WorkloadManagerBackend } from "./workerLane.js";
 import { RestoreWatcher, type RestoreFailure } from "./services/restoreWatcher.js";
 import {
   ColdStartHeartbeats,
@@ -331,7 +331,11 @@ class ManagedSupervisor {
         });
       }
     } else if (this.isKubernetes) {
-      this.workloadManager = new KubernetesWorkloadManager(workloadManagerOptions);
+      this.workloadManager = new KubernetesWorkloadManager({
+        ...workloadManagerOptions,
+        podTokenSecretEnabled: env.KUBERNETES_POD_TOKEN_SECRET_ENABLED,
+        tokenSecretSettleMs: env.KUBERNETES_RUNNER_TOKEN_SECRET_SETTLE_MS,
+      });
       this.workloadManagerBackend = "kubernetes";
     } else {
       this.workloadManager = new DockerWorkloadManager(workloadManagerOptions);
@@ -623,7 +627,7 @@ class ManagedSupervisor {
             const { checkpoint, ...rest } = message;
 
             if (
-              message.run.annotations?.secretProxyRequired &&
+              this.workloadNetworkFor(message) === "proxy" &&
               (!this.runCrdManager ||
                 env.KUBERNETES_RUNNER_RUNTIME !== "microvm" ||
                 env.WORKLOAD_TOKEN_ENFORCEMENT !== "enforce" ||
@@ -842,6 +846,7 @@ class ManagedSupervisor {
       snapshotId: message.snapshot.id,
       snapshotFriendlyId: message.snapshot.friendlyId,
       placementTags: message.placementTags,
+      previousRunnerId: message.previousRunnerId,
       traceContext: message.run.traceContext,
       annotations: message.run.annotations,
       hasPrivateLink: message.organization.hasPrivateLink,
@@ -1155,8 +1160,12 @@ class ManagedSupervisor {
     }
   }
 
+  /** Restricted networks are enforced by the secret proxy's interceptor, so they need it too. */
   private workloadNetworkFor(message: DequeuedMessage) {
-    return message.run.annotations?.secretProxyRequired ? ("proxy" as const) : undefined;
+    return message.run.annotations?.secretProxyRequired ||
+      hasRestrictedNetwork(message.run.annotations)
+      ? ("proxy" as const)
+      : undefined;
   }
 
   /** Gives back a run that needs the secret proxy, which this worker cannot provide. */
@@ -1179,8 +1188,14 @@ class ManagedSupervisor {
     dequeuedMessage: DequeuedMessage,
     traceparent: string | undefined
   ): Promise<boolean> {
-    // A sandbox never reuses a process or VM another run has used.
-    if (!this.warmStartUrl || dequeuedMessage.run.annotations?.executionMode === "SANDBOX") {
+    if (
+      !this.warmStartUrl ||
+      !mayWarmStart(
+        dequeuedMessage.run.annotations,
+        dequeuedMessage.previousRunnerId,
+        env.TRIGGER_WARM_START_SKIP_RETRIES
+      )
+    ) {
       return false;
     }
 

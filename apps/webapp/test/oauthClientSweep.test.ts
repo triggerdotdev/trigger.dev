@@ -47,3 +47,46 @@ postgresTest("deletes only expired DCR clients without a grant", async ({ prisma
     "preregistered",
   ]);
 });
+
+postgresTest("keeps sweeping in batches until no candidate remains", async ({ prisma }) => {
+  await prisma.oAuthClient.createMany({
+    data: Array.from({ length: 5 }, (_, i) => ({
+      kind: "DCR" as const,
+      clientId: `bulk-${i}`,
+      redirectUris: [],
+      createdAt: old,
+      updatedAt: old,
+    })),
+  });
+
+  expect(await sweepOAuthClients(prisma, NOW, { batchSize: 2 })).toEqual({
+    deleted: 5,
+    failedChunks: 0,
+  });
+  expect(await prisma.oAuthClient.count()).toBe(0);
+});
+
+postgresTest("moves past candidates it cannot delete within one run", async ({ prisma }) => {
+  const ids = ["a-stuck-1", "a-stuck-2", "b-free-1", "b-free-2", "b-free-3"];
+  await prisma.oAuthClient.createMany({
+    data: ids.map((id) => ({
+      id,
+      kind: "DCR" as const,
+      clientId: id,
+      redirectUris: [],
+      createdAt: old,
+      updatedAt: old,
+    })),
+  });
+  await prisma.$executeRawUnsafe(
+    `CREATE TABLE "ClientHold" ("clientId" text REFERENCES "OAuthClient"(id) ON DELETE RESTRICT)`
+  );
+  await prisma.$executeRawUnsafe(`INSERT INTO "ClientHold" VALUES ('a-stuck-1'), ('a-stuck-2')`);
+
+  expect(await sweepOAuthClients(prisma, NOW, { batchSize: 2, maxBatches: 3 })).toEqual({
+    deleted: 3,
+    failedChunks: 1,
+  });
+  const left = await prisma.oAuthClient.findMany({ select: { id: true }, orderBy: { id: "asc" } });
+  expect(left.map((c) => c.id)).toEqual(["a-stuck-1", "a-stuck-2"]);
+});

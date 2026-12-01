@@ -10,9 +10,14 @@ import {
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { fenceSetupPrompt, formatDelivery, formatDeliveryList } from "./format/webhooks";
+import { formatDelivery, formatDeliveryList, setupPromptField } from "./format/webhooks";
 import { CommonProjectsInput } from "./schemas/common";
 import { DeliveryInput, EndpointInput, ListDeliveriesInput } from "./schemas/webhooks";
+import {
+  ENVIRONMENT_NOT_FOUND,
+  webhookDeliveryNotFound,
+  webhookEndpointNotFound,
+} from "./format/toolErrors";
 
 type ResourceAuth = Parameters<typeof findWebhookDeliveryResource>[0];
 
@@ -28,7 +33,7 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const result = await new ApiWebhookEndpointListPresenter().call(environment, {
         "filter[webhook]": undefined,
@@ -44,7 +49,9 @@ export const webhooksTools: McpToolDefinition[] = [
         const tenant = endpoint.tenantId
           ? ` · tenant ${fenceUntrusted(endpoint.tenantId, "webhook-endpoint")}`
           : "";
-        lines.push(`- **${endpoint.declaredId}** (${endpoint.id}) · ${endpoint.source}${tenant}`);
+        lines.push(
+          `- **${fenceUntrusted(endpoint.declaredId, "webhook-endpoint")}** (${endpoint.id}) · ${fenceUntrusted(endpoint.source, "webhook-source")}${tenant}`
+        );
         lines.push(
           `  Status: ${endpoint.status} · secret ${endpoint.secretSet ? "set" : "not set"}`
         );
@@ -62,13 +69,14 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const endpoint = await findWebhookEndpointResource(
         { environment } as ResourceAuth,
-        input.endpointId
+        input.endpointId,
+        setupPromptField
       );
-      if (!endpoint) return errorResult("Webhook endpoint not found");
+      if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
       const { setupPrompt, ...details } = endpoint;
       return {
@@ -77,7 +85,7 @@ export const webhooksTools: McpToolDefinition[] = [
             type: "text",
             text: fenceUntrusted(JSON.stringify(details, null, 2), "webhook-endpoint"),
           },
-          { type: "text", text: fenceSetupPrompt(setupPrompt, endpoint) },
+          { type: "text", text: setupPrompt },
         ],
       };
     },
@@ -91,7 +99,7 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const search = ApiWebhookDeliveryListSearchParams.safeParse({
         "filter[endpoint]": input.endpointId,
@@ -100,7 +108,10 @@ export const webhooksTools: McpToolDefinition[] = [
         "page[size]": input.limit ?? 20,
         "page[after]": input.cursor,
       });
-      if (!search.success) return errorResult("Invalid query");
+      if (!search.success)
+        return errorResult(
+          "The endpointId, status, period or cursor argument is not valid. Check them (period such as 7d, cursor from a previous list_webhook_deliveries call) and try again."
+        );
 
       const result = await new ApiWebhookDeliveryListPresenter().call(environment, search.data);
       return textResult(formatDeliveryList(result.data, result.pagination.next));
@@ -115,13 +126,13 @@ export const webhooksTools: McpToolDefinition[] = [
     auth,
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return errorResult("Not authorized");
+      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
       const delivery = await findWebhookDeliveryResource(
         { environment } as ResourceAuth,
         input.deliveryId
       );
-      if (!delivery) return errorResult("Webhook delivery not found");
+      if (!delivery) return errorResult(webhookDeliveryNotFound(input.deliveryId));
 
       return textResult(formatDelivery(delivery));
     },

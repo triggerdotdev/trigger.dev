@@ -44,6 +44,11 @@ export type ZodFetchOptions<TData = any> = {
   icon?: string;
   onResponseBody?: (body: TData, span: Span) => void;
   prepareData?: (data: TData, response: Response) => Promise<TData> | TData;
+  /**
+   * Retry 503s that carry `Retry-After` at the server's pace until this long after the first
+   * attempt, past `retry.maxAttempts`. Only for requests that are safe to repeat.
+   */
+  retryAfterBudgetMs?: number;
 };
 
 export type AnyZodFetchOptions = ZodFetchOptions<any>;
@@ -257,7 +262,8 @@ async function _doZodFetchWithRetries<TResponseBodySchema extends AnyZodSchema>(
   url: string,
   requestInit?: RequestInit,
   options?: ZodFetchOptions,
-  attempt = 1
+  attempt = 1,
+  startedAt = Date.now()
 ): Promise<ZodFetchResult<inferZodSchemaOutput<TResponseBodySchema>>> {
   try {
     let attemptRequestInit = requestInit;
@@ -281,12 +287,25 @@ async function _doZodFetchWithRetries<TResponseBodySchema extends AnyZodSchema>(
     const responseHeaders = createResponseHeaders(response.headers);
 
     if (!response.ok) {
-      const retryResult = shouldRetry(response, attempt, options?.retry);
+      const retryResult = shouldRetry(
+        response,
+        attempt,
+        options?.retry,
+        startedAt,
+        options?.retryAfterBudgetMs
+      );
 
       if (retryResult.retry) {
         await waitForRetry(url, attempt + 1, retryResult.delay, options, requestInit, response);
 
-        return await _doZodFetchWithRetries(schema, url, requestInit, options, attempt + 1);
+        return await _doZodFetchWithRetries(
+          schema,
+          url,
+          requestInit,
+          options,
+          attempt + 1,
+          startedAt
+        );
       } else {
         const errText = await response.text().catch((e) => castToError(e).message);
         const errJSON = safeJsonParse(errText);
@@ -325,7 +344,14 @@ async function _doZodFetchWithRetries<TResponseBodySchema extends AnyZodSchema>(
       if (delay) {
         await waitForRetry(url, attempt + 1, delay, options, requestInit);
 
-        return await _doZodFetchWithRetries(schema, url, requestInit, options, attempt + 1);
+        return await _doZodFetchWithRetries(
+          schema,
+          url,
+          requestInit,
+          options,
+          attempt + 1,
+          startedAt
+        );
       }
     }
 
@@ -358,7 +384,9 @@ type ShouldRetryResult =
 function shouldRetry(
   response: Response,
   attempt: number,
-  retryOptions?: RetryOptions
+  retryOptions?: RetryOptions,
+  startedAt = Date.now(),
+  retryAfterBudgetMs?: number
 ): ShouldRetryResult {
   function shouldRetryForOptions(): ShouldRetryResult {
     const retry = { ...defaultRetryOptions, ...retryOptions };
@@ -406,6 +434,18 @@ function shouldRetry(
     }
 
     return shouldRetryForOptions();
+  }
+
+  // A 503 with Retry-After on a request that opted in (buffered triggers while the store is
+  // unavailable) is retried at the server's pace within the budget instead of the usual attempts.
+  if (response.status === 503 && retryAfterBudgetMs && retryOptions?.maxAttempts !== 1) {
+    const retryAfterSeconds = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+      const delay =
+        Math.min(retryAfterSeconds * 1000, retryAfterBudgetMs) + Math.floor(Math.random() * 1000);
+      if (Date.now() + delay - startedAt > retryAfterBudgetMs) return { retry: false };
+      return { retry: true, delay };
+    }
   }
 
   // Retry internal errors.

@@ -9,6 +9,7 @@ import {
   type McpToolResult,
 } from "../gate/withMcpToolAuth.server";
 import type { McpToolDefinition } from "../registry.server";
+import { invalidArguments, plainError } from "./format/toolErrors";
 
 export const dashboardUrl = (path: string) => `${env.APP_ORIGIN}${path}`;
 
@@ -16,9 +17,7 @@ export function textResult(text: string): McpToolResult {
   return { content: [{ type: "text", text }] };
 }
 
-export function errorResult(error: string): McpToolResult {
-  return { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
-}
+export const errorResult = plainError;
 
 /** Parses args first so schema defaults (environment) reach the auth gate. */
 export function defineReadTool<S extends z.ZodRawShape>(tool: {
@@ -46,7 +45,7 @@ export function defineReadTool<S extends z.ZodRawShape>(tool: {
     auth: tool.auth,
     handler: async (args, identity, request, extra) => {
       const parsed = schema.safeParse(args ?? {});
-      if (!parsed.success) return errorResult(`Invalid arguments: ${parsed.error.message}`);
+      if (!parsed.success) return errorResult(invalidArguments(parsed.error.issues));
       return gated(parsed.data, identity, request, extra);
     },
   };
