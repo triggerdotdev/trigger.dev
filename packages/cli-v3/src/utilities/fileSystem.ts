@@ -161,8 +161,16 @@ export async function writeJSONFile(path: string, json: any, pretty = false) {
  * @param json - The JSON object to write
  * @param pretty - Whether to pretty print the JSON
  */
-export async function writeJSONFilePreserveOrder(path: string, json: any, pretty = false) {
-  await safeWriteFile(path, JSON.stringify(json, undefined, pretty ? 2 : undefined));
+export async function writeJSONFilePreserveOrder(
+  path: string,
+  json: any,
+  pretty = false,
+  trailingNewline = ""
+) {
+  await safeWriteFile(
+    path,
+    `${JSON.stringify(json, undefined, pretty ? 2 : undefined)}${trailingNewline}`
+  );
 }
 
 // Will create the directory if it doesn't exist

@@ -4,7 +4,6 @@ import { detectPackageManager, installDependencies } from "nypm";
 import { dirname, join, resolve } from "path";
 import {
   type PackageJson,
-  readPackageJSON,
   type ResolveOptions,
   resolvePackageJSON,
 } from "pkg-types";
@@ -12,7 +11,7 @@ import type { z } from "zod";
 import { CommonCommandOptions, OutroCommandError, wrapCommandAction } from "../cli/common.js";
 import { isAgent } from "../utilities/agent.js";
 import { chalkError, prettyError, prettyWarning } from "../utilities/cliOutput.js";
-import { removeFile, writeJSONFilePreserveOrder } from "../utilities/fileSystem.js";
+import { readFile, removeFile, writeJSONFilePreserveOrder } from "../utilities/fileSystem.js";
 import { printStandloneInitialBanner, updateCheck } from "../utilities/initialBanner.js";
 import { logger } from "../utilities/logger.js";
 import { spinner } from "../utilities/windows.js";
@@ -99,7 +98,7 @@ export async function updateTriggerPackages(
     return false;
   }
 
-  const { packageJson, readonlyPackageJson, packageJsonPath } = packageJsonResult;
+  const { packageJson, readonlyPackageJson, packageJsonPath, trailingNewline } = packageJsonResult;
 
   const newCliVersion = await updateCheck();
 
@@ -271,7 +270,7 @@ Set them to ${cliVersion} in package.json and reinstall, or run the CLI version 
 
   // Backup package.json
   const packageJsonBackupPath = `${packageJsonPath}.bak`;
-  await writeJSONFilePreserveOrder(packageJsonBackupPath, readonlyPackageJson, true);
+  await writeJSONFilePreserveOrder(packageJsonBackupPath, readonlyPackageJson, true, trailingNewline);
 
   const exitHandler = async (sig: any) => {
     log.warn(
@@ -285,10 +284,10 @@ Set them to ${cliVersion} in package.json and reinstall, or run the CLI version 
 
   // Update package.json
   mutatePackageJsonWithUpdatedPackages(packageJson, mismatches, cliVersion);
-  await writeJSONFilePreserveOrder(packageJsonPath, packageJson, true);
+  await writeJSONFilePreserveOrder(packageJsonPath, packageJson, true, trailingNewline);
 
   async function revertPackageJsonChanges() {
-    await writeJSONFilePreserveOrder(packageJsonPath, readonlyPackageJson, true);
+    await writeJSONFilePreserveOrder(packageJsonPath, readonlyPackageJson, true, trailingNewline);
     await removeFile(packageJsonBackupPath);
   }
 
@@ -456,9 +455,15 @@ async function updateConfirmation(depsToUpdate: Dependency[], targetVersion: str
 
 export async function getPackageJson(absoluteProjectPath: string, options?: ResolveOptions) {
   const packageJsonPath = await resolvePackageJSON(absoluteProjectPath, options);
-  const readonlyPackageJson = await readPackageJSON(packageJsonPath);
+  const rawContents = await readFile(packageJsonPath);
+  const trailingNewline = rawContents.endsWith("\r\n")
+    ? "\r\n"
+    : rawContents.endsWith("\n")
+      ? "\n"
+      : "";
+  const readonlyPackageJson = JSON.parse(rawContents) as PackageJson;
 
   const packageJson = structuredClone(readonlyPackageJson);
 
-  return { packageJson, readonlyPackageJson, packageJsonPath };
+  return { packageJson, readonlyPackageJson, packageJsonPath, trailingNewline };
 }
