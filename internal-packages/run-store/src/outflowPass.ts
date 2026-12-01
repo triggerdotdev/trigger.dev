@@ -92,13 +92,43 @@ export type OutflowOutcome =
   | { kind: "refused"; reason: string }
   | { kind: "error"; error: unknown };
 
-/** One outcome per entry of the set, in its order (`copy`, then `overlapOnly`). */
+/**
+ * One outcome per entry of the set, in its order (`copy`, then `overlapOnly`). `archived` is whether
+ * the archive answered the copy; it is false when no copy run was held, so no archive call was made.
+ */
 export type OutflowPassAnswer =
-  | { kind: "done"; outcomes: { entry: OutflowEntry; outcome: OutflowOutcome }[]; next: OutflowSet }
+  | {
+      kind: "done";
+      outcomes: { entry: OutflowEntry; outcome: OutflowOutcome }[];
+      next: OutflowSet;
+      archived: boolean;
+    }
   | { kind: "failed"; error: unknown; set: OutflowSet };
 
 /** The points reported through `onStep`. The worker reports `claimed`; the pass never does. */
 export type OutflowStep = "claimed" | "read" | "committed" | "entriesRemoved" | "overlapStarted";
+
+/** The kinds of error the outflow counts. */
+export type OutflowErrorKind = "archive" | "stream" | "run" | "behind" | "malformed";
+
+/**
+ * Where the outflow reports its metrics. No method takes an organisation, a run, a partition, a
+ * consumer or any value that grows with them, so no series can carry one.
+ */
+export interface OutflowMetrics {
+  /**
+   * The entries listed over every partition and the age of the oldest. Each worker reports the whole
+   * stream, so a dashboard takes the maximum across processes, not the sum.
+   */
+  recordListed(count: number, oldestAgeMs: number): void;
+  recordCopies(count: number): void;
+  recordConfirms(count: number): void;
+  recordOverlapRefused(reason: "changed" | "pending"): void;
+  recordRowRefused(): void;
+  /** Per confirmed run: from its first listing to the archive confirming its copy. */
+  recordLag(ms: number): void;
+  recordError(kind: OutflowErrorKind): void;
+}
 
 export type OutflowPassDeps = {
   stream: Pick<OutflowStream, "clearAndSettle">;
@@ -116,6 +146,7 @@ export type OutflowPassDeps = {
    * answered.
    */
   onStep?: (step: OutflowStep, runIds: string[]) => Promise<void>;
+  metrics?: OutflowMetrics;
 };
 
 // A run's entries, as indexes into the pass's slots, in the set's order.
@@ -174,6 +205,7 @@ export async function runOutflowPass(
     for (const index of group.slots) {
       if (slots[index].outcome) continue;
       slots[index].outcome = { kind: "error", error };
+      deps.metrics?.recordError("run");
       logger.warn("Outflow pass step failed; the entry stays listed", {
         runId: group.runId,
         entryId: slots[index].entry.entryId,
@@ -204,10 +236,12 @@ export async function runOutflowPass(
           slots[index].outcome = { kind: "notHeld" };
           break;
         case "changed":
+          deps.metrics?.recordOverlapRefused("changed");
           slots[index].outcome = { kind: "copyAgain" };
           next.copy.push(entry);
           break;
         case "pending":
+          deps.metrics?.recordOverlapRefused("pending");
           slots[index].outcome = { kind: "overlapAgain", changeSequence };
           next.overlapOnly.push({ entry, changeSequence });
           break;
@@ -250,9 +284,33 @@ export async function runOutflowPass(
       held.map(({ record }) => record)
     );
     if (copied.kind === "failed") {
+      deps.metrics?.recordError("archive");
       await Promise.all(steps);
       return { kind: "failed", error: copied.error, set };
     }
+    let confirms = 0;
+    for (const { group } of held) {
+      const answer = copied.runs.get(group.runId)!;
+      if (answer.kind === "confirmed") {
+        confirms++;
+        // The entry id's millisecond part is when the run was listed.
+        const listedMs = Math.min(
+          ...group.slots.map((index) => Number(slots[index].entry.entryId.split("-")[0]))
+        );
+        deps.metrics?.recordLag(Math.max(0, Date.now() - listedMs));
+      } else if (answer.kind === "refused") {
+        deps.metrics?.recordRowRefused();
+        logger.warn("Outflow archive refused a run's row; the entry stays listed", {
+          runId: group.runId,
+          entryId: slots[group.slots[0]].entry.entryId,
+          reason: answer.reason,
+        });
+      } else {
+        deps.metrics?.recordError("behind");
+      }
+    }
+    deps.metrics?.recordCopies(held.length);
+    deps.metrics?.recordConfirms(confirms);
     try {
       await deps.onStep?.(
         "committed",
@@ -286,5 +344,6 @@ export async function runOutflowPass(
     kind: "done",
     outcomes: slots.map(({ entry, outcome }) => ({ entry, outcome: outcome! })),
     next,
+    archived: held.length > 0,
   };
 }

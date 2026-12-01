@@ -20,6 +20,7 @@ import {
 } from "@internal/testcontainers";
 import { Logger } from "@trigger.dev/core/logger";
 import type { TaskRun } from "@trigger.dev/database";
+import { Registry } from "prom-client";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import {
   OutflowArchiveWriter,
@@ -31,6 +32,7 @@ import { outflowMarkKey, outflowStreamKey } from "./outflowMark.js";
 import {
   runOutflowPass,
   type ActiveRunOutflowStore,
+  type OutflowMetrics,
   type OutflowPassAnswer,
   type OutflowPassDeps,
   type OutflowSet,
@@ -50,6 +52,7 @@ import {
   standInRunKey,
   type OutflowRunRecordStandIn,
 } from "./testFixtures/outflowRunRecordStandIn.js";
+import { metricValue, outflowMetrics } from "./testFixtures/promMetrics.js";
 import { callsBetween, commandCalls } from "./testFixtures/redisCommandStats.js";
 
 type RunData = Parameters<RunOpsPrismaClient["taskRun"]["create"]>[0]["data"];
@@ -207,6 +210,7 @@ type Harness = {
   records: OutflowRunRecordStandIn;
   writer: OutflowArchiveWriter;
   logger?: Logger;
+  metrics?: OutflowMetrics;
   check(records?: OutflowRunRecordStandIn): Promise<void>;
   makeRecords(ms: number): OutflowRunRecordStandIn;
   newRun(data?: Partial<RunData>): Promise<TaskRun>;
@@ -291,6 +295,7 @@ async function harness(
           records: counted,
           writer: h.writer,
           logger: h.logger,
+          metrics: h.metrics,
           readRunWaitpoint: async (runId) => {
             const hold = await h.readHold(runId);
             await h.check(records);
@@ -377,11 +382,40 @@ function doneOf(answer: OutflowPassAnswer) {
   return answer;
 }
 
+const elapsed = (ms: number) => {
+  const from = performance.now();
+  return async () => performance.now() - from >= ms;
+};
+
 async function until(check: () => Promise<boolean>, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error("condition not met in time");
     await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+const OUTFLOW_METRIC_NAMES = [
+  "outflow_confirms_total",
+  "outflow_copies_total",
+  "outflow_entries_listed",
+  "outflow_errors_total",
+  "outflow_lag_seconds",
+  "outflow_oldest_entry_age_seconds",
+  "outflow_overlap_refused_total",
+  "outflow_rows_refused_total",
+];
+
+// The registry holds exactly the outflow's series, labelled by nothing but reason, kind and le.
+async function expectOnlyOutflowLabels(register: Registry) {
+  const metrics = await register.getMetricsAsJSON();
+  expect(metrics.map((metric) => metric.name).sort()).toEqual(OUTFLOW_METRIC_NAMES);
+  for (const metric of metrics) {
+    for (const series of metric.values) {
+      for (const label of Object.keys(series.labels)) {
+        expect(["reason", "kind", "le"], `${metric.name} label ${label}`).toContain(label);
+      }
+    }
   }
 }
 
@@ -1485,6 +1519,221 @@ describe("outflow pass", () => {
           expect(h.ops(beside.id)).toEqual(["read", "removeEntries", "startOverlap"]);
           expect(warned).toEqual([]);
           expect(errored).toEqual([]);
+          h.expectNoEarlyLifetimes();
+        } finally {
+          await h.writer.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a metric counted from the wrong answer (confirms from the runs sent, a lag from the
+  // pass's start, a refusal or error not counted), or a refused row that is not logged.
+  heteroRunOpsWithRedisTest(
+    "records copies, confirms, lag, refusals and errors, and logs a refused row",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis });
+        const warned: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+        h.logger = new (class extends Logger {
+          override warn(message: string, ...args: Array<Record<string, unknown> | undefined>) {
+            warned.push({ message, fields: args[0] });
+          }
+        })("OutflowPassTest", "warn");
+        try {
+          const register = new Registry();
+          h.metrics = outflowMetrics(register);
+          const m = await h.newRun();
+          const c = await h.newRun();
+          const p = await h.newRun();
+          const r = await h.newRun({ taskIdentifier: ARCHIVE_STAND_IN_REFUSED_TASK });
+          const b = await h.newRun();
+          const x = await h.newRun();
+          const listedAt = Date.now();
+          await h.records.setPendingChange(p.id, true);
+          h.upsert = async (session, inputs) => {
+            const answers = await archiveStandInUpsert(session, inputs);
+            if (answers.has(b.id)) answers.set(b.id, { kind: "held", changeSequence: 0n });
+            return answers;
+          };
+          h.readHold = async (runId) => {
+            if (runId === x.id) throw new Error("waitpoint store unavailable");
+            return "missing";
+          };
+          let changed = false;
+          h.before = async (op, runId) => {
+            if (op !== "startOverlap" || runId !== c.id || changed) return;
+            changed = true;
+            await h.records.change(runId, CHANGE_KINDS[0]!((await h.records.current(runId))!.run));
+          };
+          await until(async () => Date.now() - listedAt >= 300, 2_000);
+          const entries = await h.claim([m, c, p, r, b, x].map((run) => run.id));
+          expect(entries).toHaveLength(6);
+
+          const answer = await h.pass({ copy: entries, overlapOnly: [] });
+          expect(outcomesByRun(answer)).toEqual({
+            [m.id]: ["moved"],
+            [c.id]: ["copyAgain"],
+            [p.id]: ["overlapAgain"],
+            [r.id]: ["refused"],
+            [b.id]: ["behind"],
+            [x.id]: ["error"],
+          });
+          const value = (name: string, labels?: Record<string, string>) =>
+            metricValue(register, name, labels);
+          expect(await value("outflow_copies_total")).toBe(6);
+          expect(await value("outflow_confirms_total")).toBe(4);
+          expect(await value("outflow_overlap_refused_total", { reason: "changed" })).toBe(1);
+          expect(await value("outflow_overlap_refused_total", { reason: "pending" })).toBe(1);
+          expect(await value("outflow_rows_refused_total")).toBe(1);
+          expect(await value("outflow_errors_total", { kind: "behind" })).toBe(1);
+          expect(await value("outflow_errors_total", { kind: "run" })).toBe(1);
+          expect(await value("outflow_errors_total", { kind: "archive" })).toBeUndefined();
+          expect(await value("outflow_lag_seconds_count")).toBe(4);
+          expect(await value("outflow_lag_seconds_bucket", { le: "0.1" })).toBe(0);
+          expect(await value("outflow_lag_seconds_bucket", { le: "30" })).toBe(4);
+          expect(await value("outflow_lag_seconds_sum")).toBeGreaterThanOrEqual(1.2);
+          const refusedEntry = entries.find((entry) => entry.runId === r.id)!;
+          expect(
+            warned.filter(
+              ({ message }) =>
+                message === "Outflow archive refused a run's row; the entry stays listed"
+            )
+          ).toEqual([
+            {
+              message: "Outflow archive refused a run's row; the entry stays listed",
+              fields: {
+                runId: r.id,
+                entryId: refusedEntry.entryId,
+                reason: expect.stringMatching(/23514/),
+              },
+            },
+          ]);
+          await expectOnlyOutflowLabels(register);
+
+          const failedRegister = new Registry();
+          h.metrics = outflowMetrics(failedRegister);
+          const failing = [await h.newRun(), await h.newRun()];
+          const failingEntries = await h.claim(failing.map((run) => run.id));
+          h.upsert = async () => {
+            throw new Error("archive unavailable");
+          };
+          const failed = await h.pass({ copy: failingEntries, overlapOnly: [] });
+          expect(failed.kind).toBe("failed");
+          const above: Array<{ name: string; labels: Record<string, unknown> }> = [];
+          for (const metric of await failedRegister.getMetricsAsJSON()) {
+            for (const series of metric.values) {
+              if (series.value > 0) {
+                const name = (series as { metricName?: string }).metricName ?? metric.name;
+                above.push({ name, labels: { ...series.labels } });
+              }
+            }
+          }
+          expect(above).toEqual([{ name: "outflow_errors_total", labels: { kind: "archive" } }]);
+          await expectOnlyOutflowLabels(failedRegister);
+          h.expectNoEarlyLifetimes();
+        } finally {
+          await h.writer.close();
+        }
+      });
+    }
+  );
+
+  // Catches: copies counted from runs not held, a run listed twice timed from its later entry or
+  // timed twice, a refused row logged under its later entry or only when metrics are given, and
+  // the copies recorded after the commit step or a rejected commit step counted as an archive error.
+  heteroRunOpsWithRedisTest(
+    "records a run listed twice once, from its first listing, and counts the copy before its commit",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis });
+        const warned: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+        h.logger = new (class extends Logger {
+          override warn(message: string, ...args: Array<Record<string, unknown> | undefined>) {
+            warned.push({ message, fields: args[0] });
+          }
+        })("OutflowPassTest", "warn");
+        const refusedWarns = () =>
+          warned.filter(
+            ({ message }) =>
+              message === "Outflow archive refused a run's row; the entry stays listed"
+          );
+        try {
+          const register = new Registry();
+          h.metrics = outflowMetrics(register);
+          const value = (name: string, labels?: Record<string, string>) =>
+            metricValue(register, name, labels);
+          const gone = await h.newRun();
+          const twice = await h.newRun();
+          const refused = await h.newRun({ taskIdentifier: ARCHIVE_STAND_IN_REFUSED_TASK });
+          await until(elapsed(1_500), 3_000);
+          for (const run of [twice, refused]) {
+            const key = outflowStreamKey(runToPartition(run.id));
+            await redis.xadd(key, "*", "runId", run.id, "organizationId", "org_archive");
+          }
+          await h.records.drop(gone.id);
+          const entries = await h.claim([gone, twice, refused].map((run) => run.id));
+          expect(entries).toHaveLength(5);
+
+          const answer = await h.pass({ copy: entries, overlapOnly: [] });
+          expect(outcomesByRun(answer)).toEqual({
+            [gone.id]: ["notHeld"],
+            [twice.id]: ["moved", "moved"],
+            [refused.id]: ["refused", "refused"],
+          });
+          expect(await value("outflow_copies_total")).toBe(2);
+          expect(await value("outflow_confirms_total")).toBe(1);
+          expect(await value("outflow_lag_seconds_count")).toBe(1);
+          expect(await value("outflow_lag_seconds_bucket", { le: "1" })).toBe(0);
+          expect(await value("outflow_lag_seconds_sum")).toBeGreaterThanOrEqual(1.5);
+          const refusedEntries = entries.filter((entry) => entry.runId === refused.id);
+          expect(refusedWarns()).toEqual([
+            {
+              message: "Outflow archive refused a run's row; the entry stays listed",
+              fields: {
+                runId: refused.id,
+                entryId: refusedEntries[0]!.entryId,
+                reason: expect.stringMatching(/23514/),
+              },
+            },
+          ]);
+
+          h.metrics = undefined;
+          const unmeasured = await h.newRun({ taskIdentifier: ARCHIVE_STAND_IN_REFUSED_TASK });
+          const [unmeasuredEntry] = await h.claim([unmeasured.id]);
+          expect(
+            outcomesByRun(await h.pass({ copy: [unmeasuredEntry!], overlapOnly: [] }))
+          ).toEqual({ [unmeasured.id]: ["refused"] });
+          expect(refusedWarns().map(({ fields }) => fields?.entryId)).toEqual([
+            refusedEntries[0]!.entryId,
+            unmeasuredEntry!.entryId,
+          ]);
+
+          const committedRegister = new Registry();
+          const committed = [await h.newRun(), await h.newRun()];
+          const committedEntries = await h.claim(committed.map((run) => run.id));
+          const failed = await runOutflowPass(
+            {
+              stream: h.stream,
+              records: h.records,
+              writer: h.writer,
+              readRunWaitpoint: h.readHold,
+              metrics: outflowMetrics(committedRegister),
+              onStep: async (step) => {
+                if (step === "committed") throw new Error("stopped after the commit");
+              },
+            },
+            { copy: committedEntries, overlapOnly: [] }
+          );
+          expect(failed.kind).toBe("failed");
+          expect(await metricValue(committedRegister, "outflow_copies_total")).toBe(2);
+          expect(await metricValue(committedRegister, "outflow_confirms_total")).toBe(2);
+          expect(
+            await metricValue(committedRegister, "outflow_errors_total", { kind: "archive" })
+          ).toBeUndefined();
+          await expectOnlyOutflowLabels(register);
+          await expectOnlyOutflowLabels(committedRegister);
+          await h.check();
           h.expectNoEarlyLifetimes();
         } finally {
           await h.writer.close();

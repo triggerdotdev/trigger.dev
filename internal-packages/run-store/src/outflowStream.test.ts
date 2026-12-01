@@ -429,6 +429,41 @@ return id`,
       expect(await names()).toEqual(["busy"]);
     });
   });
+
+  // Catches: a summary that reads the newest entry as the oldest, leaves out pending entries, or
+  // costs more than two commands.
+  redisTest("summarises a partition with two commands", async ({ redisOptions }) => {
+    await withRedis(redisOptions, async (redis) => {
+      const stream = new OutflowStream(redis);
+      const partition = 17;
+      expect(await stream.summary(partition)).toEqual({ count: 0, oldestMs: undefined });
+
+      // Each entry in a later millisecond of the server's clock, so the oldest differs from the newest.
+      const ms = (id: string) => Number(id.split("-")[0]);
+      for (const runId of idsInPartition(partition, 3, "run_summary")) {
+        await setMark(redis, runId, "org_1");
+        const last = ms((await streamIds(redis, partition)).pop()!);
+        await until(async () => {
+          const [seconds, micros] = await redis.time();
+          return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000) > last;
+        }, 1_000);
+      }
+      expect(new Set((await streamIds(redis, partition)).map(ms)).size).toBe(3);
+      await stream.ensureGroup(partition);
+      expect((await stream.claim(partition, "c1", 1)).entries).toHaveLength(1);
+      const [first] = await streamIds(redis, partition);
+      const before = await commandCalls(redis);
+      expect(await stream.summary(partition)).toEqual({
+        count: 3,
+        oldestMs: ms(first!),
+      });
+      expect(commandsBetween(before, await commandCalls(redis))).toEqual({
+        xlen: 1,
+        xrange: 1,
+        info: 1,
+      });
+    });
+  });
 });
 
 describe.skipIf(!hasLocalRedisServer() || process.env.RUN_REDIS_CLUSTER_TEST !== "1")(

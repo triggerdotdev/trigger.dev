@@ -4,6 +4,7 @@ import { OutflowArchiveWriter, type ArchiveSetUpsert } from "./outflowArchive.js
 import {
   runOutflowPass,
   type ActiveRunOutflowStore,
+  type OutflowMetrics,
   type OutflowPassAnswer,
   type OutflowPassDeps,
   type OutflowRunWaitpointRead,
@@ -26,8 +27,13 @@ export type OutflowWorkerOptions = {
   flushIntervalMs: number;
   concurrency: number;
   reclaimIdleMs: number;
+  /** The wait after the first of consecutive failures; it doubles per failure up to `maxBackoffMs`. */
+  backoffFloorMs: number;
+  maxBackoffMs: number;
   partitionCount?: number;
   onStep?: OutflowPassDeps["onStep"];
+  /** Passed to every pass; the stream's depth and age are read only when it is given. */
+  metrics?: OutflowMetrics;
   logger?: Logger;
 };
 
@@ -56,9 +62,18 @@ const heldKey = (entry: OutflowEntry) => `${entry.partition}:${entry.entryId}`;
  * such a set are both due, they take turns at the pass slots.
  *
  * An entry whose organisation `decide` refuses stays pending, takes no room and comes back by
- * reclaim. Entries of a failed pass, of a round that threw and of a stopped worker also stay pending
- * and come back by reclaim. A consumer is removed only when it holds no pending entry: this worker's
- * own at {@link stop}, and any consumer idle past `reclaimIdleMs` in the maintenance step.
+ * reclaim, as do the entries of a stopped worker.
+ *
+ * A pass that fails as a whole (the archive is down or too slow) keeps its set, unchanged and still
+ * held, on a list of held sets, and the worker is failing: it claims and reclaims nothing and sends
+ * no other set, and probes by sending the oldest held set again, one probe at a time, no sooner than
+ * the backoff after the last failure. When the archive answers a probe it sends the other held sets,
+ * then claims again. A probe that made no archive call (no run of its set was held) ends nothing: the
+ * next held set is probed a backoff later, and when none is left, the probe is the archive writer's
+ * `ping`. A round that throws waits the backoff for its own count of consecutive failures.
+ *
+ * A consumer is removed only when it holds no pending entry: this worker's own at {@link stop}, and
+ * any consumer idle past `reclaimIdleMs` in the maintenance step.
  *
  * Constructing it issues no command, opens no connection and starts no timer; nothing runs until
  * {@link start}.
@@ -77,8 +92,13 @@ export class OutflowWorker {
   #retrying: Retry[] = [];
   // Overlap-only entries handed back to be copied again, waiting for a copy place.
   #converted: Waiting[] = [];
-  // Overlap-only entries held: retrying, converted, or in a pass in flight.
+  // Overlap-only entries held: retrying, converted, in a pass in flight, or in a held set.
   #retryHeld = 0;
+  #heldSets: OutflowSet[] = [];
+  #archiveFailures = 0;
+  #lastFailureAt = 0;
+  #probing = false;
+  #roundFailures = 0;
   // Copy places the partition visit in progress may still fill.
   #claiming = 0;
   #copyFirst = false;
@@ -148,6 +168,7 @@ export class OutflowWorker {
         }
         this.#waiting = [];
         this.#retrying = [];
+        this.#heldSets = [];
         this.#converted = [];
         // The removals get only what is left of the same deadline.
         const removals = await Promise.race([
@@ -188,19 +209,22 @@ export class OutflowWorker {
     while (this.#state === "running") {
       try {
         const busy = await this.#round();
+        this.#roundFailures = 0;
         if (!busy) await this.#wait(this.#idleWaitMs(), true);
       } catch (error) {
         this.#logger.error("OutflowWorker round failed", { error });
+        this.#options.metrics?.recordError("stream");
         this.#groupsEnsured = false;
         this.#claiming = 0;
-        await this.#wait(this.#options.flushIntervalMs, false);
+        this.#roundFailures++;
+        await this.#wait(this.#backoffMs(this.#roundFailures), false);
       }
     }
   }
 
   // One round; answers whether the next round starts at once.
   async #round(): Promise<boolean> {
-    const { consumer, reclaimIdleMs } = this.#options;
+    const { consumer, reclaimIdleMs, metrics } = this.#options;
     const partitions = Array.from({ length: this.#partitionCount }, (_, partition) => partition);
     if (!this.#groupsEnsured) {
       await Promise.all(partitions.map((partition) => this.#stream.ensureGroup(partition)));
@@ -212,6 +236,16 @@ export class OutflowWorker {
           this.#stream.removeIdleEmptyConsumers(partition, reclaimIdleMs)
         )
       );
+      if (metrics) {
+        const summaries = await Promise.all(
+          partitions.map((partition) => this.#stream.summary(partition))
+        );
+        const oldest = Math.min(...summaries.map((summary) => summary.oldestMs ?? Infinity));
+        metrics.recordListed(
+          summaries.reduce((sum, summary) => sum + summary.count, 0),
+          oldest === Infinity ? 0 : Math.max(0, Date.now() - oldest)
+        );
+      }
       this.#lastMaintenance = performance.now();
     }
 
@@ -219,22 +253,24 @@ export class OutflowWorker {
     let kept = 0;
     const first = this.#nextPartition;
     for (let visited = 0; visited < this.#partitionCount; visited++) {
-      if (this.#state !== "running" || this.#room() <= 0) break;
+      // Held sets go first; while failing, nothing new is claimed.
+      if (this.#state !== "running" || this.#room() <= 0 || this.#holding()) break;
       const partition = (first + visited) % this.#partitionCount;
       this.#nextPartition = (partition + 1) % this.#partitionCount;
 
       const room = this.#room();
       this.#claiming = room;
       const entries: OutflowEntry[] = [];
-      // A stop during the visit's first call stops its second.
+      // A stop, or a pass that failed, while the first of the two was awaited: what it took is kept,
+      // and the second is skipped.
       const claim = async () => {
-        if (this.#state !== "running" || entries.length >= room) return;
-        entries.push(
-          ...(await this.#stream.claim(partition, consumer, room - entries.length)).entries
-        );
+        if (this.#state !== "running" || entries.length >= room || this.#holding()) return;
+        const claimed = await this.#stream.claim(partition, consumer, room - entries.length);
+        for (const _ of claimed.malformed) metrics?.recordError("malformed");
+        entries.push(...claimed.entries);
       };
       const reclaim = async () => {
-        if (this.#state !== "running" || entries.length >= room) return;
+        if (this.#state !== "running" || entries.length >= room || this.#holding()) return;
         const reclaimed = await this.#stream.reclaim(
           partition,
           consumer,
@@ -243,6 +279,7 @@ export class OutflowWorker {
           room - entries.length
         );
         this.#cursors.set(partition, reclaimed.cursor);
+        for (const _ of reclaimed.malformed) metrics?.recordError("malformed");
         // XAUTOCLAIM also hands back entries this worker already holds; they stay held once.
         entries.push(...reclaimed.entries.filter((entry) => !this.#held.has(heldKey(entry))));
       };
@@ -281,6 +318,10 @@ export class OutflowWorker {
     return roomAtStart > 0 && kept > 0;
   }
 
+  #holding(): boolean {
+    return this.#archiveFailures > 0 || this.#heldSets.length > 0;
+  }
+
   #room(): number {
     return Math.min(this.#options.setSize - this.#waiting.length, this.#copyRoom());
   }
@@ -314,11 +355,23 @@ export class OutflowWorker {
     return this.#waiting.length > 0 && performance.now() - this.#oldestWait() >= flushIntervalMs;
   }
 
-  // Until the next flush interval ends, or sooner when the waiting entries or a retry become due.
-  // What is due already waits for a pass to finish, which ends the wait.
+  #backoffMs(failures: number): number {
+    const { backoffFloorMs, maxBackoffMs } = this.#options;
+    return Math.min(backoffFloorMs * 2 ** (failures - 1), maxBackoffMs);
+  }
+
+  #probeAt(): number {
+    return this.#lastFailureAt + this.#backoffMs(this.#archiveFailures);
+  }
+
+  // Until the next flush interval ends, or sooner when the next probe, the waiting entries or a retry
+  // become due. What is due already waits for a pass to finish, which ends the wait.
   #idleWaitMs(): number {
     const { flushIntervalMs } = this.#options;
     const now = performance.now();
+    if (this.#archiveFailures > 0 && !this.#probing) {
+      return Math.max(1, Math.min(flushIntervalMs, this.#probeAt() - now));
+    }
     const waits = [
       this.#waiting.length > 0 && !this.#due() ? this.#oldestWait() : undefined,
       this.#retrying[0]?.since,
@@ -329,10 +382,23 @@ export class OutflowWorker {
     return Math.max(1, Math.min(flushIntervalMs, ...waits));
   }
 
-  // When both are due, copy sets and retry sets take turns, so neither shuts the other out.
+  // Held sets first. Then, when both are due, copy sets and retry sets take turns, so neither shuts
+  // the other out.
   #sendDue(): void {
     this.#admitConverted();
-    while (this.#state === "running" && this.#inFlight.size < this.#options.concurrency) {
+    const free = () => this.#state === "running" && this.#inFlight.size < this.#options.concurrency;
+    if (this.#archiveFailures > 0) {
+      // The probe stays first on the list until it succeeds. With no set held (probes that made no
+      // archive call took them off), the probe asks the archive itself.
+      if (free() && !this.#probing && performance.now() >= this.#probeAt()) {
+        this.#probing = true;
+        if (this.#heldSets.length > 0) this.#send(this.#heldSets[0]!, true);
+        else this.#ping();
+      }
+      return;
+    }
+    while (free() && this.#heldSets.length > 0) this.#send(this.#heldSets.shift()!, false);
+    while (free()) {
       const set: OutflowSet = { copy: [], overlapOnly: [] };
       const retries = this.#retriesDue();
       if (this.#due() && (retries === 0 || this.#copyFirst)) {
@@ -346,12 +412,41 @@ export class OutflowWorker {
       } else {
         return;
       }
-      const pass = this.#pass(set).finally(() => this.#inFlight.delete(pass));
-      this.#inFlight.add(pass);
+      this.#send(set, false);
     }
   }
 
-  async #pass(set: OutflowSet): Promise<void> {
+  #ping(): void {
+    const ping = this.#pingArchive().finally(() => this.#inFlight.delete(ping));
+    this.#inFlight.add(ping);
+  }
+
+  async #pingArchive(): Promise<void> {
+    let answered = false;
+    try {
+      await this.#writer.ping();
+      answered = true;
+    } catch (error) {
+      this.#logger.warn("Outflow archive probe failed", { error });
+    }
+    this.#probing = false;
+    if (this.#state !== "running") return;
+    if (answered) {
+      this.#archiveFailures = 0;
+    } else {
+      this.#options.metrics?.recordError("archive");
+      this.#archiveFailures++;
+      this.#lastFailureAt = performance.now();
+    }
+    if (this.#idle) this.#wake?.();
+  }
+
+  #send(set: OutflowSet, probe: boolean): void {
+    const pass = this.#pass(set, probe).finally(() => this.#inFlight.delete(pass));
+    this.#inFlight.add(pass);
+  }
+
+  async #pass(set: OutflowSet, probe: boolean): Promise<void> {
     let answer: OutflowPassAnswer;
     try {
       answer = await runOutflowPass(
@@ -362,6 +457,7 @@ export class OutflowWorker {
           readRunWaitpoint: this.#options.readRunWaitpoint,
           logger: this.#logger,
           onStep: this.#options.onStep,
+          metrics: this.#options.metrics,
         },
         set
       );
@@ -369,10 +465,24 @@ export class OutflowWorker {
       this.#logger.error("OutflowWorker pass rejected; its entries stay listed", { error });
       answer = { kind: "failed", error, set };
     }
-    for (const entry of set.copy) this.#held.delete(heldKey(entry));
-    for (const { entry } of set.overlapOnly) this.#held.delete(heldKey(entry));
-    this.#retryHeld -= set.overlapOnly.length;
-    // A failed pass's entries stay pending and come back by reclaim.
+    if (probe) this.#probing = false;
+    if (answer.kind === "failed" && this.#state === "running") {
+      // Its entries stay held, overlap-only ones still counted in `#retryHeld`; a probe's set is
+      // already first on the list.
+      if (!probe) this.#heldSets.push(set);
+      this.#archiveFailures++;
+      this.#lastFailureAt = performance.now();
+    } else {
+      for (const entry of set.copy) this.#held.delete(heldKey(entry));
+      for (const { entry } of set.overlapOnly) this.#held.delete(heldKey(entry));
+      this.#retryHeld -= set.overlapOnly.length;
+    }
+    if (probe && answer.kind === "done") {
+      this.#heldSets = this.#heldSets.filter((held) => held !== set);
+      // Only an answer from the archive ends the failing state; else the next probe waits its interval.
+      if (answer.archived) this.#archiveFailures = 0;
+      else this.#lastFailureAt = performance.now();
+    }
     if (answer.kind === "done" && this.#state === "running") {
       const since = performance.now();
       // A copy entry refills the place it just freed. An overlap-only entry stays counted as one, in

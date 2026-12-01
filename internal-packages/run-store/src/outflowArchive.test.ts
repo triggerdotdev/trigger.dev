@@ -11,9 +11,11 @@ import {
   type ArchiveCopyRecord,
   type ArchiveSetUpsert,
 } from "./outflowArchive.js";
+import { startArchiveProxy } from "./testFixtures/archiveProxy.js";
 import {
   ARCHIVE_STAND_IN_REFUSED_TASK,
   archiveStandInUpsert,
+  createArchiveRole,
   createArchiveStandIn,
   readArchiveRow,
 } from "./testFixtures/archiveStandIn.js";
@@ -628,6 +630,101 @@ describe("outflow archive copy", () => {
       } finally {
         vi.useRealTimers();
         await writer.close();
+      }
+    }
+  );
+
+  // Catches: a ping that fails while the archive answers, or that waits past the write timeout while
+  // it does not.
+  heteroRunOpsPostgresTest(
+    "answers a ping while the archive is up and rejects within the write timeout while it is down",
+    async ({ uri17 }) => {
+      const proxy = await startArchiveProxy(uri17);
+      const writer = new OutflowArchiveWriter({
+        connectionString: proxy.connectionString,
+        poolSize: 1,
+        writeTimeoutMs: 300,
+        reclaimIdleMs: 60_000,
+        upsert: archiveStandInUpsert,
+      });
+      try {
+        await writer.ping();
+        proxy.setUp(false);
+        // The first ping may take the pooled connection the outage ended; the second opens a new
+        // one that gets no answer.
+        for (let i = 0; i < 2; i++) {
+          const started = performance.now();
+          await expect(writer.ping()).rejects.toThrow();
+          expect(performance.now() - started).toBeLessThan(300 + 200);
+        }
+        proxy.setUp(true);
+        await writer.ping();
+        expect(proxy.accepts.some((accept) => !accept.up)).toBe(true);
+      } finally {
+        await writer.close();
+        await proxy.close();
+      }
+    }
+  );
+
+  // Catches: a ping that waits on a connection that stops answering after it was established, which
+  // only the ping's own deadline ends (the pool's connect timeout covers connecting only).
+  heteroRunOpsPostgresTest(
+    "rejects a ping within the write timeout when an established connection goes silent",
+    async ({ uri17 }) => {
+      const proxy = await startArchiveProxy(uri17);
+      const writer = new OutflowArchiveWriter({
+        connectionString: proxy.connectionString,
+        poolSize: 1,
+        writeTimeoutMs: 300,
+        reclaimIdleMs: 60_000,
+        upsert: archiveStandInUpsert,
+      });
+      try {
+        // The pool keeps this connection, and the next ping is sent on it.
+        await writer.ping();
+        proxy.setSilent(true);
+        const outcome = await Promise.race([
+          writer.ping().then(
+            () => "answered",
+            () => "rejected"
+          ),
+          new Promise((resolve) => setTimeout(() => resolve("pending"), 300 + 200)),
+        ]);
+        expect(outcome).toBe("rejected");
+        expect(proxy.accepts).toHaveLength(1);
+        proxy.setSilent(false);
+        await writer.ping();
+      } finally {
+        // The proxy first: a ping still waiting holds its connection, and closing the pool waits for it.
+        await proxy.close();
+        await writer.close();
+      }
+    }
+  );
+
+  // Catches: a ping that answers on a session that cannot write, so a failing worker resumes claims
+  // while every upsert is still rejected.
+  heteroRunOpsPostgresTest(
+    "rejects a ping on a read-only session and answers once the archive is writable",
+    async ({ uri17 }) => {
+      const role = await createArchiveRole(uri17);
+      await role.setReadOnly(true);
+      const writer = new OutflowArchiveWriter({
+        connectionString: role.connectionString,
+        poolSize: 1,
+        writeTimeoutMs: 10_000,
+        reclaimIdleMs: 60_000,
+        upsert: archiveStandInUpsert,
+      });
+      try {
+        await expect(writer.ping()).rejects.toThrow(/read-only/);
+        // The rejected ping destroyed its session, so the next opens one in the new mode.
+        await role.setReadOnly(false);
+        await writer.ping();
+      } finally {
+        await writer.close();
+        await role.drop();
       }
     }
   );

@@ -19,6 +19,7 @@ import {
 } from "@internal/testcontainers";
 import { Logger } from "@trigger.dev/core/logger";
 import type { TaskRun } from "@trigger.dev/database";
+import { Registry } from "prom-client";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import type { ArchiveSetUpsert } from "./outflowArchive.js";
 import { outflowMarkKey, outflowStreamKey } from "./outflowMark.js";
@@ -27,7 +28,9 @@ import { OutflowStream } from "./outflowStream.js";
 import { OutflowWorker, type OutflowWorkerOptions } from "./outflowWorker.js";
 import { PENDING_PARTITION_COUNT, runToPartition } from "./snapshotKeys.js";
 import {
+  ARCHIVE_STAND_IN_REFUSED_TASK,
   archiveStandInUpsert,
+  createArchiveRole,
   createArchiveStandIn,
   readArchiveRow,
 } from "./testFixtures/archiveStandIn.js";
@@ -35,13 +38,29 @@ import {
   createOutflowRunRecordStandIn,
   standInRunKey,
 } from "./testFixtures/outflowRunRecordStandIn.js";
+import { startArchiveProxy } from "./testFixtures/archiveProxy.js";
+import { metricValue, outflowMetrics } from "./testFixtures/promMetrics.js";
 import { callsBetween, commandCalls, type CommandCalls } from "./testFixtures/redisCommandStats.js";
 
 type RunData = Parameters<RunOpsPrismaClient["taskRun"]["create"]>[0]["data"];
 type Hold = "missing" | "pending" | "completed";
 type Op = "read" | "removeEntries" | "startOverlap";
 
-const SETTINGS = { setSize: 10, flushIntervalMs: 200, concurrency: 2, reclaimIdleMs: 1_000 };
+const SETTINGS = {
+  setSize: 10,
+  flushIntervalMs: 200,
+  concurrency: 2,
+  reclaimIdleMs: 1_000,
+  backoffFloorMs: 200,
+  maxBackoffMs: 200,
+};
+// The backoff of the cases on the archive's and the rounds' failures.
+const BACKOFF = { backoffFloorMs: 20, maxBackoffMs: 160 };
+const backoffMs = (failures: number, maxBackoffMs = BACKOFF.maxBackoffMs) =>
+  Math.min(BACKOFF.backoffFloorMs * 2 ** (failures - 1), maxBackoffMs);
+// How late a probe, or the round after a failed round, may come after its backoff.
+const GAP_MARGIN_MS = 60;
+const ROUND_MARGIN_MS = 100;
 const WRITE_TIMEOUT_MS = 500;
 const PARTITIONS = Array.from({ length: PENDING_PARTITION_COUNT }, (_, partition) => partition);
 
@@ -134,6 +153,44 @@ function capturingLogger() {
   return { logger, logged };
 }
 
+// capturingLogger with each line's time.
+function timedLogger() {
+  const logged: { message: string; at: number }[] = [];
+  const logger = new (class extends Logger {
+    override warn(message: string) {
+      logged.push({ message, at: performance.now() });
+    }
+    override error(message: string) {
+      logged.push({ message, at: performance.now() });
+    }
+  })("OutflowWorkerTest", "warn");
+  return { logger, logged };
+}
+
+const OUTFLOW_METRIC_NAMES = [
+  "outflow_confirms_total",
+  "outflow_copies_total",
+  "outflow_entries_listed",
+  "outflow_errors_total",
+  "outflow_lag_seconds",
+  "outflow_oldest_entry_age_seconds",
+  "outflow_overlap_refused_total",
+  "outflow_rows_refused_total",
+];
+
+// The registry holds exactly the outflow's series, labelled by nothing but reason, kind and le.
+async function expectOnlyOutflowLabels(register: Registry) {
+  const metrics = await register.getMetricsAsJSON();
+  expect(metrics.map((metric) => metric.name).sort()).toEqual(OUTFLOW_METRIC_NAMES);
+  for (const metric of metrics) {
+    for (const series of metric.values) {
+      for (const label of Object.keys(series.labels)) {
+        expect(["reason", "kind", "le"], `${metric.name} label ${label}`).toContain(label);
+      }
+    }
+  }
+}
+
 // Every single-node case: the worker finds runs only through the streams, never by SCAN or KEYS.
 async function withRedis(redisOptions: RedisOptions, body: (redis: RedisClient) => Promise<void>) {
   const redis = createRedisClient(redisOptions, { onError: () => {} });
@@ -170,7 +227,7 @@ async function harness({
   const holds = new Map<string, Hold>();
   const early = new Set<string>();
   const entryIds = new Map<string, Set<string>>();
-  const upserts: { at: number; runIds: string[] }[] = [];
+  const upserts: { at: number; runIds: string[]; end?: number; threw: boolean }[] = [];
   const workers: OutflowWorker[] = [];
   const clients: RedisClient[] = [];
   const readHold = async (runId: string): Promise<Hold> => holds.get(runId) ?? "missing";
@@ -222,9 +279,21 @@ async function harness({
         archive: {
           connectionString,
           writeTimeoutMs,
-          upsert: (session, inputs) => {
-            upserts.push({ at: performance.now(), runIds: inputs.map((input) => input.row.id) });
-            return h.upsert(session, inputs);
+          upsert: async (session, inputs) => {
+            const call: (typeof upserts)[number] = {
+              at: performance.now(),
+              runIds: inputs.map((input) => input.row.id),
+              threw: false,
+            };
+            upserts.push(call);
+            try {
+              return await h.upsert(session, inputs);
+            } catch (error) {
+              call.threw = true;
+              throw error;
+            } finally {
+              call.end = performance.now();
+            }
           },
         },
         consumer: `worker-${randomBytes(4).toString("hex")}`,
@@ -324,6 +393,96 @@ const singleNode = (redisOptions: RedisOptions) => async () => {
   await client.ping();
   return client;
 };
+
+// Copied from outflowPass.test.ts.
+const CHANGE_KINDS: Array<(run: TaskRun) => Partial<TaskRun>> = [
+  (run) => ({ runTags: [...run.runTags, "added"] }),
+  (run) => ({ bulkActionGroupIds: [...run.bulkActionGroupIds, "bulk_added"] }),
+  () => ({ idempotencyKey: null, idempotencyKeyExpiresAt: null }),
+  () => ({ idempotencyKey: null, idempotencyKeyExpiresAt: null }),
+  () => ({ idempotencyKey: null }),
+  (run) => ({ metadata: '{"v":2}', metadataVersion: run.metadataVersion + 1 }),
+  () => ({ metadata: '{"fromChild":true}' }),
+];
+
+type StepRecord = { step: OutflowStep; runIds: string[]; at: number };
+type RunRequest =
+  | { op: "removeEntries"; answer: string }
+  | { op: "startOverlap"; changeSequence: bigint; entryId: string; answer: string };
+
+// Worker A reads run R and is held there past the reclaim idle time while worker B reclaims R, copies
+// its newer state (sequence 2) and starts its overlap; B is stopped, `beforeRelease` runs, A is
+// released, and A runs until `done` holds for its requests for R, then is stopped.
+async function stalledAfterRead(
+  h: Awaited<ReturnType<typeof harness>>,
+  { redis, prisma17 }: { redis: RedisClient; prisma17: RunOpsPrismaClient },
+  beforeRelease: (runId: string) => Promise<void>,
+  done: (requests: RunRequest[]) => boolean
+) {
+  const runId = await h.newRun();
+  const firstEntry = (await redis.get(outflowMarkKey(runId)))!;
+  const requests: RunRequest[] = [];
+  const records: ActiveRunOutflowStore = {
+    readRunsForOutflow: (runIds) => h.records.readRunsForOutflow(runIds),
+    removeEntries: async (id) => {
+      const answer = await h.records.removeEntries(id);
+      if (id === runId) requests.push({ op: "removeEntries", answer: answer.kind });
+      return answer;
+    },
+    startOverlap: async (request) => {
+      const answer = await h.records.startOverlap(request);
+      if (request.runId === runId) {
+        const { changeSequence, entryId } = request;
+        requests.push({ op: "startOverlap", changeSequence, entryId, answer: answer.kind });
+      }
+      return answer;
+    },
+  };
+  const gate = latch();
+  const stepsA: StepRecord[] = [];
+  const stepsB: StepRecord[] = [];
+  const recordSteps =
+    (steps: StepRecord[], hold: boolean) => async (step: OutflowStep, runIds: string[]) => {
+      steps.push({ step, runIds, at: performance.now() });
+      await h.check();
+      if (hold && step === "read" && runIds.includes(runId)) await gate.released;
+    };
+  const stepsFor = (steps: StepRecord[]) => steps.filter((s) => s.runIds.includes(runId));
+  try {
+    // With one entry in a pass, A has no room: it claims and reclaims nothing until it is released.
+    const a = await h.worker({
+      setSize: 1,
+      concurrency: 1,
+      records,
+      onStep: recordSteps(stepsA, true),
+    });
+    a.start();
+    await until(() => stepsFor(stepsA).some((s) => s.step === "read"), 5_000);
+    const read = (await h.records.current(runId))!;
+    expect(await h.change(runId, CHANGE_KINDS[0]!(read.run))).toBe(2n);
+    const b = await h.worker({ onStep: recordSteps(stepsB, false) });
+    b.start();
+    await until(() => stepsFor(stepsB).some((s) => s.step === "overlapStarted"), 5_000);
+    await b.stop({ timeoutMs: 5_000 });
+    await beforeRelease(runId);
+    const archivedAtRelease = (await readArchiveRow(prisma17, runId))?.changeSequence;
+    const releasedAt = performance.now();
+    gate.release();
+    await until(() => done(requests), 5_000);
+    await a.stop({ timeoutMs: 5_000 });
+    return {
+      runId,
+      firstEntry,
+      requests,
+      stepsA: stepsFor(stepsA),
+      stepsB: stepsFor(stepsB),
+      archivedAtRelease,
+      releasedAt,
+    };
+  } finally {
+    gate.release();
+  }
+}
 
 describe("outflow worker", () => {
   // Catches: groups not made before the first claim, sets sent before they are full or due, an entry
@@ -994,11 +1153,11 @@ describe("outflow worker", () => {
             const worker = await h.worker({ connectionString, reclaimIdleMs: 5_000 });
             const before = await commandCalls(redis);
             worker.start();
-            const done = elapsed(4 * 200);
+            // Three rounds of reads, counted rather than timed, so a busy machine only takes longer.
             await until(async () => {
               expect(await sessions()).toEqual([]);
-              return done();
-            }, 2_000);
+              return callsBetween(before, await commandCalls(redis), "xreadgroup") >= 3 * 256;
+            }, 4_000);
             await worker.stop({ timeoutMs: 1_000 });
             const calls = commandsBetween(before, await commandCalls(redis));
             expect(await sessions()).toEqual([]);
@@ -1018,7 +1177,8 @@ describe("outflow worker", () => {
           }
           const rest = (calls: Record<string, number>) =>
             Object.entries(calls).filter(
-              ([name]) => name !== "xreadgroup" && name !== "xautoclaim"
+              // The polls above add their own INFO.
+              ([name]) => name !== "xreadgroup" && name !== "xautoclaim" && name !== "info"
             );
           expect(rest(large)).toEqual(rest(small));
           await h.finish();
@@ -1028,6 +1188,1040 @@ describe("outflow worker", () => {
       });
     }
   );
+
+  // Catches: gauges from one partition rather than the whole stream, an age that does not grow, the
+  // pass not given the metrics, or malformed entries not counted.
+  heteroRunOpsWithRedisTest(
+    "reports the streams' depth and age, the copies, and malformed entries",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const register = new Registry();
+          const value = (name: string, labels?: Record<string, string>) =>
+            metricValue(register, name, labels);
+          const runs: TaskRun[] = [];
+          for (let i = 0; i < 40; i++) {
+            const id = idInPartition((partition) => partition === i * 5);
+            runs.push(await h.record({ id, organizationId: "org_a" }));
+          }
+          const a = runs.map((run) => run.id);
+          expect(new Set(a.map(runToPartition)).size).toBeGreaterThanOrEqual(20);
+          const t0 = Date.now();
+          await h.complete(runs[0]!);
+          // The rest listed 3 s later, so an age taken from the newest entry falls short.
+          await until(elapsed(3_000), 5_000);
+          for (const run of runs.slice(1)) await h.complete(run);
+          let allowed = false;
+          const worker = await h.worker({
+            decide: async () => allowed,
+            metrics: outflowMetrics(register),
+          });
+          worker.start();
+
+          await until(async () => (await value("outflow_entries_listed")) === 40, 5_000);
+          const age = (await value("outflow_oldest_entry_age_seconds"))!;
+          expect(age).toBeGreaterThanOrEqual(1);
+          expect(age).toBeLessThanOrEqual((Date.now() - t0) / 1000 + 1);
+          expect(age).toBeGreaterThanOrEqual((Date.now() - t0) / 1000 - 1.5);
+          await until(elapsed(1_500), 3_000);
+          expect(await value("outflow_oldest_entry_age_seconds")).toBeGreaterThanOrEqual(age + 0.5);
+
+          allowed = true;
+          await until(() => h.settled(a), 15_000);
+          await h.expectMoved(a);
+          expect(await value("outflow_copies_total")).toBe(40);
+          expect(await value("outflow_confirms_total")).toBe(40);
+          expect(await value("outflow_lag_seconds_count")).toBe(40);
+          await until(
+            async () =>
+              (await value("outflow_entries_listed")) === 0 &&
+              (await value("outflow_oldest_entry_age_seconds")) === 0,
+            5_000
+          );
+
+          await redis.xadd(outflowStreamKey(3), "*", "foo", "bar");
+          await until(
+            async () => (await value("outflow_errors_total", { kind: "malformed" })) === 1,
+            3_000
+          );
+          // Read by a consumer that stops, in one transaction, so it reaches the worker by reclaim.
+          const key = outflowStreamKey(5);
+          await redis
+            .multi()
+            .xadd(key, "*", "foo", "bar")
+            .xreadgroup("GROUP", "outflow", "dead", "COUNT", 1, "STREAMS", key, ">")
+            .exec();
+          await until(
+            async () => (await value("outflow_errors_total", { kind: "malformed" })) === 2,
+            5_000
+          );
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: the streams' depth and age read in the maintenance step when nothing records them.
+  heteroRunOpsWithRedisTest(
+    "reads the streams' depth and age only when given metrics",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const stream = new OutflowStream(redis);
+          for (const partition of PARTITIONS) await stream.ensureGroup(partition);
+          const window = async (overrides: WorkerOverrides) => {
+            const worker = await h.worker(overrides);
+            const before = await commandCalls(redis);
+            worker.start();
+            await until(elapsed(2_500), 5_000);
+            await worker.stop({ timeoutMs: 1_000 });
+            return commandsBetween(before, await commandCalls(redis));
+          };
+
+          const without = await window({});
+          expect(without.xlen).toBeUndefined();
+          expect(without.xrange).toBeUndefined();
+
+          const withMetrics = await window({ metrics: outflowMetrics(new Registry()) });
+          expect(withMetrics.xlen).toBe(withMetrics.xrange);
+          expect(withMetrics.xlen).toBeGreaterThanOrEqual(256);
+          expect(withMetrics.xlen! % 256).toBe(0);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+  // Catches: a failed set left for reclaim, claims while failing, a probe sooner than the backoff or
+  // with no ceiling, two probes at once, or the other held sets dropped when a probe succeeds.
+  heteroRunOpsWithRedisTest(
+    "holds failed sets and probes with one per backoff interval until the archive returns",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({
+          uri17,
+          prisma17,
+          redis,
+          newClient: singleNode(redisOptions),
+          hookCheck: true,
+        });
+        try {
+          const register = new Registry();
+          const value = (name: string, labels?: Record<string, string>) =>
+            metricValue(register, name, labels);
+          const first: string[] = [];
+          for (let i = 0; i < 15; i++) first.push(await h.newRun());
+          const second = latch();
+          let failing = true;
+          let atProbe: CommandCalls | undefined;
+          const atSent = new Map<number, CommandCalls>();
+          h.upsert = async (session, inputs) => {
+            const call = h.upserts.length;
+            if (call === 1) await second.released;
+            if (call === 2) second.release();
+            if (call === 3) atProbe = await commandCalls(redis);
+            if (!failing) {
+              atSent.set(call, await commandCalls(redis));
+              return archiveStandInUpsert(session, inputs);
+            }
+            // A probe outlasts the flush interval, so a round comes while it is in flight.
+            if (call >= 3) await session.query("SELECT pg_sleep(0.25)");
+            throw new Error("archive unavailable");
+          };
+          const claimed: { at: number; runIds: string[] }[] = [];
+          const worker = await h.worker({
+            ...BACKOFF,
+            consumer: "probing",
+            metrics: outflowMetrics(register),
+            onStep: async (step, runIds) => {
+              if (step === "claimed") claimed.push({ at: performance.now(), runIds });
+            },
+          });
+          worker.start();
+          await until(() => atProbe !== undefined, 5_000);
+          const late: string[] = [];
+          for (let i = 0; i < 5; i++) late.push(await h.newRun());
+          const changed = first[0]!;
+          const sequence = await h.change(changed, { runTags: ["changed"] });
+          const failedAt = Math.min(...h.upserts.filter((c) => c.threw).map((c) => c.end!));
+          await until(
+            () =>
+              h.upserts.filter((call) => call.threw).length >= 10 &&
+              performance.now() - failedAt >= 1_500,
+            10_000
+          );
+
+          expect(await h.pendingTo("probing")).toBe(15);
+          for (const runId of [...first, ...late]) {
+            const entryId = await redis.get(outflowMarkKey(runId));
+            expect(entryId, runId).not.toBeNull();
+            const stream = outflowStreamKey(runToPartition(runId));
+            expect(await redis.xrange(stream, entryId!, entryId!), runId).toHaveLength(1);
+            expect(await redis.pttl(standInRunKey(runId)), runId).toBe(-1);
+          }
+          expect((await value("outflow_rows_refused_total")) ?? 0).toBe(0);
+          const atSwitch = await commandCalls(redis);
+          failing = false;
+          const switchedAt = performance.now();
+          await until(() => h.settled([...first, ...late]), 10_000);
+          await h.expectMoved([...first, ...late]);
+          expect((await readArchiveRow(prisma17, changed))?.changeSequence).toBe(sequence);
+
+          expect(callsBetween(atProbe!, atSwitch, "xreadgroup")).toBe(0);
+          expect(callsBetween(atProbe!, atSwitch, "xautoclaim")).toBe(0);
+          const calls = h.upserts;
+          const ok = calls.findIndex((call) => !call.threw);
+          const failed = calls.slice(0, ok);
+          const ids = (call: (typeof calls)[number]) => [...call.runIds].sort();
+          expect(calls.filter((call) => call.threw)).toHaveLength(ok);
+          expect([calls[0]!.runIds.length, calls[1]!.runIds.length]).toEqual([10, 5]);
+          const probed = ids(calls[2]!);
+          // The probe is the set that failed first, the oldest held set.
+          expect(probed).toEqual(ids(calls[0]!.end! <= calls[1]!.end! ? calls[0]! : calls[1]!));
+          for (let i = 2; i < failed.length; i++) {
+            const call = failed[i]!;
+            const lastEnd = Math.max(...failed.slice(0, i).map((c) => c.end!));
+            const m = failed.slice(0, i).filter((c) => c.threw && c.end! <= call.at).length;
+            expect(ids(call), `call ${i + 1}`).toEqual(probed);
+            const gap = `call ${i + 1} after ${m} failures`;
+            expect(call.at - lastEnd, gap).toBeGreaterThanOrEqual(backoffMs(m) - 2);
+            expect(call.at - lastEnd, gap).toBeLessThanOrEqual(backoffMs(m) + GAP_MARGIN_MS);
+          }
+          expect(ids(calls[ok]!)).toEqual(probed);
+          const other = ids(calls[0]!).join() === probed.join() ? calls[1]! : calls[0]!;
+          const otherSent = calls.findIndex(
+            (call, i) => i > ok && other.runIds.every((runId) => call.runIds.includes(runId))
+          );
+          const lateSent = calls.findIndex((call) => call.runIds.some((r) => late.includes(r)));
+          expect(otherSent).toBeGreaterThan(ok);
+          expect(calls[otherSent]!.at).toBeLessThan(calls[lateSent]!.at);
+          // Nothing is claimed until the other held set is sent.
+          const atOther = atSent.get(otherSent + 1)!;
+          expect(callsBetween(atSwitch, atOther, "xreadgroup")).toBe(0);
+          expect(callsBetween(atSwitch, atOther, "xautoclaim")).toBe(0);
+          const reclaimed = claimed
+            .filter((report) => report.at >= switchedAt)
+            .flatMap((report) => report.runIds)
+            .filter((runId) => first.includes(runId));
+          expect(reclaimed).toEqual([]);
+
+          expect(await value("outflow_errors_total", { kind: "archive" })).toBe(ok);
+          expect(await value("outflow_copies_total")).toBe(20);
+          expect(await value("outflow_confirms_total")).toBe(20);
+          expect(await value("outflow_lag_seconds_count")).toBe(20);
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a set with a refused row held or sent again without a claim, a refused run tried again
+  // sooner than the reclaim idle time, or the other runs held up behind it.
+  heteroRunOpsWithRedisTest(
+    "moves the other runs of a set with a refused row and tries that row again by reclaim",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({
+          uri17,
+          prisma17,
+          redis,
+          newClient: singleNode(redisOptions),
+          hookCheck: true,
+        });
+        try {
+          const register = new Registry();
+          const value = (name: string, labels?: Record<string, string>) =>
+            metricValue(register, name, labels);
+          const refused: string[] = [];
+          for (let i = 0; i < 20; i++) {
+            refused.push(await h.newRun({ taskIdentifier: ARCHIVE_STAND_IN_REFUSED_TASK }));
+          }
+          const claimed: { at: number; runIds: string[] }[] = [];
+          const { logger, logged } = capturingLogger();
+          const worker = await h.worker({
+            ...BACKOFF,
+            logger,
+            metrics: outflowMetrics(register),
+            onStep: async (step, runIds) => {
+              if (step === "claimed") claimed.push({ at: performance.now(), runIds });
+            },
+          });
+          worker.start();
+          const completedAt = new Map<string, number>();
+          const settledAt = new Map<string, number>();
+          const fed = (async () => {
+            for (let i = 0; i < 10; i++) {
+              const next = elapsed(100);
+              for (let j = 0; j < 6; j++) {
+                const run = await h.record();
+                await h.complete(run);
+                completedAt.set(run.id, performance.now());
+              }
+              await until(next, 1_000);
+            }
+          })();
+          await until(async () => {
+            for (const runId of completedAt.keys()) {
+              if (!settledAt.has(runId) && (await h.settled([runId]))) {
+                settledAt.set(runId, performance.now());
+              }
+            }
+            return settledAt.size === 60;
+          }, 15_000);
+          await fed;
+          for (const [runId, at] of completedAt) {
+            expect(settledAt.get(runId)! - at, runId).toBeLessThanOrEqual(3_000);
+          }
+          await until(() => refused.every((runId) => h.upsertsHolding(runId).length >= 2), 6_000);
+          await worker.stop({ timeoutMs: 1_000 });
+
+          for (const runId of refused) {
+            const reports = claimed.filter((c) => c.runIds.includes(runId)).map((c) => c.at);
+            for (let i = 1; i < reports.length; i++) {
+              expect(reports[i]! - reports[i - 1]!, runId).toBeGreaterThanOrEqual(900);
+            }
+            expect(h.upsertsHolding(runId).length, runId).toBeLessThanOrEqual(reports.length);
+            await h.expectListed(runId);
+          }
+          const pairs = h.upserts.flatMap((call) => call.runIds.filter((r) => refused.includes(r)));
+          expect(await value("outflow_rows_refused_total")).toBe(pairs.length);
+          expect((await value("outflow_errors_total", { kind: "archive" })) ?? 0).toBe(0);
+          const warned = logged.filter(
+            ({ message }) =>
+              message === "Outflow archive refused a run's row; the entry stays listed"
+          );
+          expect(warned.map(({ fields }) => fields?.runId).sort()).toEqual([...pairs].sort());
+          for (const { fields } of warned) expect(String(fields?.reason)).toMatch(/23514/);
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a held set's entries left out of the room, or more archive calls at once than the
+  // concurrency, while failed sets are held and sent again.
+  heteroRunOpsWithRedisTest(
+    "keeps the archive calls and the entries held within the caps through a failure",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const register = new Registry();
+          const ids: string[] = [];
+          for (let i = 0; i < 100; i++) ids.push(await h.newRun());
+          // The 3rd call fails once the 4th has started, so two failed sets are held.
+          const fourth = latch();
+          h.upsert = async (session, inputs) => {
+            const call = h.upserts.length;
+            if (call === 3) await fourth.released;
+            if (call === 4) fourth.release();
+            if (call >= 3 && call <= 5) throw new Error("archive unavailable");
+            await session.query("SELECT pg_sleep(0.2)");
+            return archiveStandInUpsert(session, inputs);
+          };
+          const failedRuns = () => h.upserts.filter((call) => call.threw).flatMap((c) => c.runIds);
+          const worker = await h.worker({
+            ...BACKOFF,
+            consumer: "capped",
+            metrics: outflowMetrics(register),
+            // A failed set sent again stays in flight past the next round's claims.
+            onStep: async (step, runIds) => {
+              if (step === "read" && failedRuns().includes(runIds[0]!)) {
+                await until(elapsed(300), 1_000);
+              }
+            },
+          });
+          const samples: { calls: number; pending: number }[] = [];
+          worker.start();
+          const deadline = performance.now() + 30_000;
+          while (!(await h.settled(ids))) {
+            if (performance.now() > deadline) throw new Error("runs not moved in time");
+            const calls = h.upserts.filter((call) => call.end === undefined).length;
+            samples.push({ calls, pending: await h.pendingTo("capped") });
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          expect(Math.max(...samples.map((sample) => sample.calls))).toBe(2);
+          expect(Math.max(...samples.map((sample) => sample.pending))).toBe(20);
+          expect(await metricValue(register, "outflow_errors_total", { kind: "archive" })).toBe(3);
+          await h.expectMoved(ids);
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: the maintenance step skipped while failing (the gauges stop), a stop that waits out
+  // the backoff, or a consumer removed while it holds a failed set's entries.
+  heteroRunOpsWithRedisTest(
+    "keeps the gauges current while failing, and stops within its deadline",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const register = new Registry();
+          const value = (name: string) => metricValue(register, name);
+          const metrics = outflowMetrics(register);
+          const ids: string[] = [];
+          for (let i = 0; i < 40; i++) {
+            ids.push(await h.newRun({ id: idInPartition((partition) => partition === i * 5) }));
+          }
+          expect(new Set(ids.map(runToPartition)).size).toBeGreaterThanOrEqual(20);
+          h.upsert = async () => {
+            throw new Error("archive unavailable");
+          };
+          const a = await h.worker({ ...BACKOFF, consumer: "a", metrics });
+          a.start();
+          await until(async () => (await value("outflow_entries_listed")) === 40, 5_000);
+          expect(h.upserts.filter((call) => call.threw).length).toBeGreaterThan(0);
+          const age = (await value("outflow_oldest_entry_age_seconds"))!;
+          await until(elapsed(1_500), 3_000);
+          expect(await value("outflow_oldest_entry_age_seconds")).toBeGreaterThanOrEqual(age + 0.5);
+
+          const stopAt = performance.now();
+          await a.stop({ timeoutMs: 1_000 });
+          expect(performance.now() - stopAt).toBeLessThanOrEqual(1_200);
+          const holding = PARTITIONS.filter((partition) =>
+            ids.some((id) => runToPartition(id) === partition)
+          );
+          let held = 0;
+          for (const partition of holding) {
+            if ((await h.pendingIds(partition)).length === 0) continue;
+            held++;
+            expect(await consumerNames(redis, partition), `${partition}`).toContain("a");
+          }
+          expect(held).toBeGreaterThan(0);
+
+          h.upsert = archiveStandInUpsert;
+          const b = await h.worker({ ...BACKOFF, consumer: "b", metrics });
+          b.start();
+          await until(() => h.settled(ids), 15_000);
+          await h.expectMoved(ids);
+          await until(
+            async () =>
+              (await value("outflow_entries_listed")) === 0 &&
+              (await value("outflow_oldest_entry_age_seconds")) === 0,
+            5_000
+          );
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a flat wait after a failed round rather than the backoff, a count of failed rounds
+  // never set back to zero, or a failed round not counted as a stream error.
+  heteroRunOpsWithRedisTest(
+    "backs off after each failed round and starts from the floor again once a round completes",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        const broken = outflowStreamKey(7);
+        try {
+          const register = new Registry();
+          const { logger, logged } = timedLogger();
+          const worker = await h.worker({
+            ...BACKOFF,
+            maxBackoffMs: 1_000,
+            flushIntervalMs: 1_000,
+            logger,
+            consumer: "rounds",
+            metrics: outflowMetrics(register),
+          });
+          worker.start();
+          await until(
+            async () =>
+              (await consumerNames(redis, 255).catch((): string[] => [])).includes("rounds"),
+            10_000
+          );
+          const failures = () =>
+            logged.filter(({ message }) => message === "OutflowWorker round failed");
+          const streamErrors = () =>
+            metricValue(register, "outflow_errors_total", { kind: "stream" });
+          // The first failed round's line, and every line while the key stays a string for 1 s more.
+          const episode = async () => {
+            const from = failures().length;
+            await redis.del(broken);
+            await redis.set(broken, "not a stream");
+            await until(() => failures().length > from, 2_000);
+            const firstAt = failures()[from]!.at;
+            const runs: string[] = [];
+            for (let i = 0; i < 5; i++) {
+              runs.push(await h.newRun({ id: idInPartition((partition) => partition !== 7) }));
+            }
+            await until(() => performance.now() - firstAt >= 1_000, 2_000);
+            const lines = failures()
+              .slice(from)
+              .map(({ at }) => at);
+            await redis.del(broken);
+            await until(() => h.settled(runs), 5_000);
+            await h.expectMoved(runs);
+            return lines;
+          };
+
+          const lines = await episode();
+          expect(lines.length).toBeGreaterThanOrEqual(4);
+          for (let k = 1; k < lines.length; k++) {
+            expect(lines[k]! - lines[k - 1]!, `line ${k}`).toBeGreaterThanOrEqual(
+              backoffMs(k, 1_000) - 2
+            );
+            expect(lines[k]! - lines[k - 1]!, `line ${k}`).toBeLessThanOrEqual(
+              backoffMs(k, 1_000) + ROUND_MARGIN_MS
+            );
+          }
+          expect(await streamErrors()).toBe(failures().length);
+          const again = await episode();
+          expect(again.length).toBeGreaterThanOrEqual(4);
+          expect(again[3]! - again[0]!).toBeLessThanOrEqual(
+            backoffMs(1, 1_000) + backoffMs(2, 1_000) + backoffMs(3, 1_000) + 250
+          );
+          expect(await streamErrors()).toBe(failures().length);
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await redis.del(broken);
+          await h.close();
+        }
+      });
+    }
+  );
+  // Catches: a pass sent before the failure that then succeeds taken as the archive's return, so
+  // the held set is sent again at once rather than as a probe after the backoff.
+  heteroRunOpsWithRedisTest(
+    "stays failing when a pass sent before the failure succeeds",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const register = new Registry();
+          const ids: string[] = [];
+          for (let i = 0; i < 20; i++) ids.push(await h.newRun());
+          const second = latch();
+          h.upsert = async (session, inputs) => {
+            const call = h.upserts.length;
+            if (call === 1) {
+              await second.released;
+              throw new Error("archive unavailable");
+            }
+            if (call === 2) {
+              second.release();
+              // It succeeds once the first call's failure has been answered.
+              await until(() => h.upserts[0]!.end !== undefined, 1_000);
+              await until(elapsed(20), 1_000);
+            }
+            return archiveStandInUpsert(session, inputs);
+          };
+          const worker = await h.worker({
+            backoffFloorMs: 400,
+            maxBackoffMs: 400,
+            metrics: outflowMetrics(register),
+          });
+          worker.start();
+          await until(() => h.settled(ids), 10_000);
+          await h.expectMoved(ids);
+          const [failed, succeeded, probe] = h.upserts;
+          const sorted = (call: (typeof h.upserts)[number]) => [...call.runIds].sort();
+          expect([failed!.threw, succeeded!.threw, probe!.threw]).toEqual([true, false, false]);
+          expect(sorted(probe!)).toEqual(sorted(failed!));
+          expect(probe!.at - failed!.end!).toBeGreaterThanOrEqual(400 - 2);
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a round under way when the first failure comes going on to claim further partitions.
+  heteroRunOpsWithRedisTest(
+    "claims no further partition in a round under way once a pass fails",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const register = new Registry();
+          const set: string[] = [];
+          for (let i = 0; i < 10; i++) {
+            set.push(await h.newRun({ id: idInPartition((partition) => partition === 10) }));
+          }
+          const middle = await h.newRun({ id: idInPartition((partition) => partition === 20) });
+          const last = await h.newRun({ id: idInPartition((partition) => partition === 30) });
+          let failing = true;
+          h.upsert = async (session, inputs) => {
+            if (failing) throw new Error("archive unavailable");
+            return archiveStandInUpsert(session, inputs);
+          };
+          const archiveErrors = () =>
+            metricValue(register, "outflow_errors_total", { kind: "archive" });
+          const claimed: string[] = [];
+          const worker = await h.worker({
+            ...BACKOFF,
+            metrics: outflowMetrics(register),
+            onStep: async (step, runIds) => {
+              if (step !== "claimed") return;
+              claimed.push(...runIds);
+              // The first round waits at partition 20 until the set from partition 10 has failed.
+              if (runIds.includes(middle)) {
+                await until(async () => ((await archiveErrors()) ?? 0) > 0, 5_000);
+                await until(elapsed(20), 1_000);
+              }
+            },
+          });
+          worker.start();
+          await until(() => claimed.includes(middle), 5_000);
+          await until(elapsed(500), 1_000);
+          expect(claimed).not.toContain(last);
+          failing = false;
+          await until(() => h.settled([...set, middle, last]), 10_000);
+          await h.expectMoved([...set, middle, last]);
+          await expectOnlyOutflowLabels(register);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a probe that made no archive call (its read failed) taken as the archive's return, so
+  // the other held set is sent at once and claims resume while the archive still fails.
+  heteroRunOpsWithRedisTest(
+    "stays failing when a probe makes no archive call and probes the next held set a backoff later",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const ids: string[] = [];
+          for (let i = 0; i < 15; i++) ids.push(await h.newRun());
+          const second = latch();
+          let failing = true;
+          h.upsert = async (session, inputs) => {
+            const call = h.upserts.length;
+            if (call === 1) await second.released;
+            if (call === 2) second.release();
+            if (failing) throw new Error("archive unavailable");
+            return archiveStandInUpsert(session, inputs);
+          };
+          // The first probe's read fails, so it answers `done` with no archive call. The probe holds
+          // the set whose call failed first.
+          let readFailed: Promise<{ at: number; calls: CommandCalls }> | undefined;
+          h.before = async (op, runId) => {
+            const [a, b] = h.upserts;
+            if (op !== "read" || h.upserts.length !== 2 || !a!.end || !b!.end) return;
+            if (!(a!.end <= b!.end ? a! : b!).runIds.includes(runId)) return;
+            readFailed ??= commandCalls(redis).then((calls) => ({ at: performance.now(), calls }));
+            await readFailed;
+            throw new Error("active record store unavailable");
+          };
+          const claimed: number[] = [];
+          const worker = await h.worker({
+            backoffFloorMs: 200,
+            maxBackoffMs: 200,
+            onStep: async (step) => {
+              if (step === "claimed") claimed.push(performance.now());
+            },
+          });
+          worker.start();
+          await until(() => h.upserts.length >= 4 && h.upserts.every((c) => c.end), 10_000);
+          const atSwitch = await commandCalls(redis);
+          const switchedAt = performance.now();
+          failing = false;
+          await until(() => h.settled(ids), 10_000);
+          await h.expectMoved(ids);
+
+          const failedRead = await readFailed!;
+          const [a, b, probe] = h.upserts;
+          const sorted = (call: (typeof h.upserts)[number]) => [...call.runIds].sort();
+          // The held set whose call failed last is the one still held after the first probe.
+          expect(sorted(probe!)).toEqual(sorted(a!.end! <= b!.end! ? b! : a!));
+          expect(probe!.threw).toBe(true);
+          expect(probe!.at - failedRead.at).toBeGreaterThanOrEqual(200 - 2);
+          expect(callsBetween(failedRead.calls, atSwitch, "xreadgroup")).toBe(0);
+          expect(callsBetween(failedRead.calls, atSwitch, "xautoclaim")).toBe(0);
+          expect(claimed.filter((at) => at >= failedRead.at && at < switchedAt)).toEqual([]);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a worker left with no held set by a probe that made no archive call ending the failing
+  // state or claiming a set to probe with, rather than asking the archive itself on the backoff.
+  heteroRunOpsWithRedisTest(
+    "asks the archive itself on the backoff and claims nothing when a probe without an archive call leaves no set held",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        const proxy = await startArchiveProxy(uri17);
+        try {
+          const first: string[] = [];
+          for (let i = 0; i < 5; i++) first.push(await h.newRun());
+          let failing = true;
+          h.upsert = async (session, inputs) => {
+            if (failing) throw new Error("archive unavailable");
+            return archiveStandInUpsert(session, inputs);
+          };
+          // The probe lists new runs and takes the archive down, then its read fails.
+          const fresh: string[] = [];
+          let readFailed: Promise<{ at: number; calls: CommandCalls }> | undefined;
+          h.before = async (op, runId) => {
+            if (op !== "read" || h.upserts.length !== 1 || !first.includes(runId)) return;
+            readFailed ??= (async () => {
+              for (let i = 0; i < 10; i++) fresh.push(await h.newRun());
+              proxy.setUp(false);
+              return { at: performance.now(), calls: await commandCalls(redis) };
+            })();
+            await readFailed;
+            throw new Error("active record store unavailable");
+          };
+          const writeTimeoutMs = 150;
+          const worker = await h.worker({
+            backoffFloorMs: 200,
+            maxBackoffMs: 200,
+            reclaimIdleMs: 3_000,
+            writeTimeoutMs,
+            connectionString: proxy.connectionString,
+          });
+          worker.start();
+          const pings = () => proxy.accepts.filter((accept) => !accept.up);
+          await until(
+            () =>
+              pings().length >= 3 &&
+              performance.now() - pings()[pings().length - 1]!.at > writeTimeoutMs + 50,
+            10_000
+          );
+          const atSwitch = await commandCalls(redis);
+          const upserts = h.upserts.length;
+          failing = false;
+          proxy.setUp(true);
+          await until(() => h.settled([...first, ...fresh]), 15_000);
+          await h.expectMoved([...first, ...fresh]);
+
+          const failedRead = await readFailed!;
+          expect(upserts).toBe(1);
+          expect(callsBetween(failedRead.calls, atSwitch, "xreadgroup")).toBe(0);
+          expect(callsBetween(failedRead.calls, atSwitch, "xautoclaim")).toBe(0);
+          const [firstPing, ...laterPings] = pings();
+          expect(firstPing!.at - failedRead.at).toBeGreaterThanOrEqual(200 - 2);
+          expect(firstPing!.at - failedRead.at).toBeLessThanOrEqual(200 + GAP_MARGIN_MS);
+          let previous = firstPing!.at;
+          for (const ping of laterPings) {
+            // Each ping fails after the write timeout; the next waits the backoff after that.
+            expect(ping.at - previous).toBeGreaterThanOrEqual(200 - 2);
+            expect(ping.at - previous).toBeLessThanOrEqual(writeTimeoutMs + 200 + GAP_MARGIN_MS);
+            previous = ping.at;
+          }
+          await h.finish();
+        } finally {
+          await h.close();
+          await proxy.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a probe that ends the failing state on an archive that answers reads but rejects every
+  // write (a read-only session), so claims resume and their passes fail.
+  heteroRunOpsWithRedisTest(
+    "claims nothing and probes on the backoff while the archive is read-only",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        const role = await createArchiveRole(uri17);
+        await role.setReadOnly(true);
+        // Each probe that fails destroys its connection, so each opens one through the proxy.
+        const proxy = await startArchiveProxy(role.connectionString);
+        try {
+          const first: string[] = [];
+          for (let i = 0; i < 5; i++) first.push(await h.newRun());
+          // The first set's write is rejected by the read-only session. The probe lists new runs,
+          // then its read fails, so it makes no archive call and leaves no set held.
+          const fresh: string[] = [];
+          let readFailed: Promise<{ at: number; calls: CommandCalls }> | undefined;
+          h.before = async (op, runId) => {
+            if (op !== "read" || h.upserts.length !== 1 || !first.includes(runId)) return;
+            readFailed ??= (async () => {
+              for (let i = 0; i < 10; i++) fresh.push(await h.newRun());
+              return { at: performance.now(), calls: await commandCalls(redis) };
+            })();
+            await readFailed;
+            throw new Error("active record store unavailable");
+          };
+          const claimed: number[] = [];
+          const writeTimeoutMs = 300;
+          const worker = await h.worker({
+            backoffFloorMs: 200,
+            maxBackoffMs: 200,
+            reclaimIdleMs: 3_000,
+            writeTimeoutMs,
+            connectionString: proxy.connectionString,
+            onStep: async (step) => {
+              if (step === "claimed") claimed.push(performance.now());
+            },
+          });
+          worker.start();
+          const pings = async () => {
+            const failedRead = await readFailed;
+            return failedRead ? proxy.accepts.filter((accept) => accept.at > failedRead.at) : [];
+          };
+          await until(async () => (await pings()).length >= 3, 10_000);
+          const atSwitch = await commandCalls(redis);
+          const switchedAt = performance.now();
+          const upserts = h.upserts.length;
+          const readOnlyPings = await pings();
+          await role.setReadOnly(false);
+          await until(() => h.settled([...first, ...fresh]), 15_000);
+          await h.expectMoved([...first, ...fresh]);
+
+          const failedRead = (await readFailed)!;
+          expect(h.upserts[0]!.threw).toBe(true);
+          expect(upserts).toBe(1);
+          expect(callsBetween(failedRead.calls, atSwitch, "xreadgroup")).toBe(0);
+          expect(callsBetween(failedRead.calls, atSwitch, "xautoclaim")).toBe(0);
+          expect(claimed.filter((at) => at >= failedRead.at && at < switchedAt)).toEqual([]);
+          const [firstPing, ...laterPings] = readOnlyPings;
+          expect(firstPing!.at - failedRead.at).toBeGreaterThanOrEqual(200 - 2);
+          expect(firstPing!.at - failedRead.at).toBeLessThanOrEqual(200 + GAP_MARGIN_MS);
+          let previous = firstPing!.at;
+          for (const ping of laterPings) {
+            // Each ping is answered read-only within the write timeout; the next waits the backoff.
+            expect(ping.at - previous).toBeGreaterThanOrEqual(200 - 2);
+            expect(ping.at - previous).toBeLessThanOrEqual(writeTimeoutMs + 200 + GAP_MARGIN_MS);
+            previous = ping.at;
+          }
+          await h.finish();
+        } finally {
+          await h.close();
+          await proxy.close();
+          await role.drop();
+        }
+      });
+    }
+  );
+
+  // Catches: the reclaim issued for a partition whose claim was awaited when a pass failed.
+  heteroRunOpsWithRedisTest(
+    "reclaims nothing once a pass fails while a claim is awaited",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({ uri17, prisma17, redis, newClient: singleNode(redisOptions) });
+        try {
+          const register = new Registry();
+          const set: string[] = [];
+          for (let i = 0; i < 10; i++) {
+            set.push(await h.newRun({ id: idInPartition((partition) => partition === 10) }));
+          }
+          let failing = true;
+          h.upsert = async (session, inputs) => {
+            if (failing) throw new Error("archive unavailable");
+            return archiveStandInUpsert(session, inputs);
+          };
+          const archiveErrors = async () =>
+            (await metricValue(register, "outflow_errors_total", { kind: "archive" })) ?? 0;
+          let paused = false;
+          const worker = await h.worker({
+            ...BACKOFF,
+            metrics: outflowMetrics(register),
+            onStep: async (step, runIds) => {
+              // Write commands wait from here, so the next partition's claim is awaited while the
+              // set's pass fails.
+              if (step !== "claimed" || paused || !runIds.includes(set[0]!)) return;
+              paused = true;
+              await redis.call("CLIENT", "PAUSE", "5000", "WRITE");
+            },
+          });
+          let atFailure: CommandCalls;
+          try {
+            worker.start();
+            await until(async () => (await archiveErrors()) > 0, 5_000);
+            atFailure = await commandCalls(redis);
+          } finally {
+            await redis.call("CLIENT", "UNPAUSE");
+          }
+          // The claim that waited runs now; a reclaim would follow it at once.
+          await until(
+            async () => callsBetween(atFailure, await commandCalls(redis), "xreadgroup") >= 1,
+            2_000
+          );
+          await until(elapsed(100), 1_000);
+          expect(callsBetween(atFailure, await commandCalls(redis), "xautoclaim")).toBe(0);
+          failing = false;
+          await until(() => h.settled(set), 10_000);
+          await h.expectMoved(set);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a late worker's copy of an older state overwriting the archive, or its overlap asked for
+  // at the sequence it read rather than the one the archive holds.
+  heteroRunOpsWithRedisTest(
+    "a worker held after its read starts the overlap at the archive's sequence once another moved a newer state",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({
+          uri17,
+          prisma17,
+          redis,
+          newClient: singleNode(redisOptions),
+          hookCheck: true,
+        });
+        try {
+          const stall = await stalledAfterRead(
+            h,
+            { redis, prisma17 },
+            async () => {},
+            (requests) => requests.some((r) => r.op === "startOverlap")
+          );
+          const { runId } = stall;
+          expect(stall.stepsB.map((s) => s.step)).toEqual([
+            "claimed",
+            "read",
+            "committed",
+            "entriesRemoved",
+            "overlapStarted",
+          ]);
+          const claimedA = stall.stepsA.find((s) => s.step === "claimed")!;
+          expect(stall.stepsB[0]!.at - claimedA.at).toBeGreaterThanOrEqual(900);
+          expect(stall.archivedAtRelease).toBe(2n);
+          expect(stall.requests).toEqual([
+            { op: "removeEntries", answer: "removed" },
+            {
+              op: "startOverlap",
+              changeSequence: 2n,
+              entryId: stall.firstEntry,
+              answer: "started",
+            },
+          ]);
+          const lateUpserts = h.upsertsHolding(runId).filter((call) => call.at > stall.releasedAt);
+          expect(lateUpserts).toHaveLength(1);
+          expect(lateUpserts[0]!.end).toBeDefined();
+          const current = (await h.records.current(runId))!;
+          expect(current.changeSequence).toBe(2n);
+          expect((await readArchiveRow(prisma17, runId))?.run).toEqual(current.run);
+          await h.expectMoved([runId]);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a late worker's overlap started on a state the archive does not hold, or the entry a
+  // refused overlap hands back dropped so that the run's new entry is claimed in its place.
+  heteroRunOpsWithRedisTest(
+    "a worker held after its read is refused as changed, then moves the run's newest state through the same entry",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({
+          uri17,
+          prisma17,
+          redis,
+          newClient: singleNode(redisOptions),
+          hookCheck: true,
+        });
+        try {
+          const stall = await stalledAfterRead(
+            h,
+            { redis, prisma17 },
+            async (runId) => {
+              const current = (await h.records.current(runId))!;
+              expect(await h.change(runId, CHANGE_KINDS[1]!(current.run))).toBe(3n);
+            },
+            (requests) => requests.filter((r) => r.op === "startOverlap").length === 2
+          );
+          expect(stall.requests.filter((r) => r.op === "startOverlap")).toEqual([
+            {
+              op: "startOverlap",
+              changeSequence: 2n,
+              entryId: stall.firstEntry,
+              answer: "changed",
+            },
+            {
+              op: "startOverlap",
+              changeSequence: 3n,
+              entryId: stall.firstEntry,
+              answer: "started",
+            },
+          ]);
+          expect((await h.records.current(stall.runId))?.changeSequence).toBe(3n);
+          await h.expectMoved([stall.runId]);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
+  // Catches: a late worker asking for the overlap of a run whose record has expired, or reporting its
+  // entries removed.
+  heteroRunOpsWithRedisTest(
+    "a worker held after its read settles a run whose overlap expired meanwhile as not held",
+    async ({ uri17, prisma17, redisOptions }) => {
+      await withRedis(redisOptions, async (redis) => {
+        const h = await harness({
+          uri17,
+          prisma17,
+          redis,
+          newClient: singleNode(redisOptions),
+          hookCheck: true,
+        });
+        try {
+          let last: { run: TaskRun; changeSequence: bigint } | undefined;
+          const stall = await stalledAfterRead(
+            h,
+            { redis, prisma17 },
+            async (runId) => {
+              last = await h.records.current(runId);
+              await h.records.drop(runId);
+            },
+            (requests) => requests.some((r) => r.op === "removeEntries")
+          );
+          const { runId } = stall;
+          expect(stall.requests).toEqual([{ op: "removeEntries", answer: "notHeld" }]);
+          expect(stall.stepsA.filter((s) => s.step === "entriesRemoved")).toEqual([]);
+          const archived = await readArchiveRow(prisma17, runId);
+          expect(last?.changeSequence).toBe(2n);
+          expect(archived?.changeSequence).toBe(2n);
+          expect(archived?.run).toEqual(last?.run);
+          expect(await redis.exists(outflowMarkKey(runId))).toBe(0);
+          const partition = runToPartition(runId);
+          const rows = await redis.xrange(outflowStreamKey(partition), "-", "+");
+          expect(rows.filter(([, fields]) => fields.includes(runId))).toEqual([]);
+          expect(await h.pendingIds(partition)).not.toContain(stall.firstEntry);
+          await h.finish();
+        } finally {
+          await h.close();
+        }
+      });
+    }
+  );
+
   // Catches: overlap-only entries handed back taking the room, so no other run is claimed while the
   // feed lags.
   heteroRunOpsWithRedisTest(

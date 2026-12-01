@@ -172,6 +172,52 @@ export class OutflowArchiveWriter {
     }
   }
 
+  /**
+   * Asks a connection from the pool whether its session can write. Resolves when the archive answers
+   * that it can; rejects when the session is read-only, on any error, or once `writeTimeoutMs` has
+   * passed, and then destroys the connection it used.
+   */
+  async ping(): Promise<void> {
+    if (this.#closed) throw new Error("OutflowArchiveWriter is closed");
+    let timedOut = false;
+    let connection: PoolClient | undefined;
+    const onConnectionError = (error: Error) =>
+      this.#logger.error("Outflow archive connection lost during a ping", { error });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new Error(`Outflow archive ping timed out after ${this.#writeTimeoutMs}ms`));
+      }, this.#writeTimeoutMs);
+    });
+    const work = (async () => {
+      const client = await this.#pool.connect();
+      // A connection handed over after the timeout is destroyed unused.
+      if (timedOut) return client.release(new Error("Outflow archive ping timed out"));
+      connection = client;
+      client.on("error", onConnectionError);
+      // A read-only session (a standby, or `default_transaction_read_only`) answers reads but
+      // rejects every upsert.
+      const { rows } = await client.query("SHOW transaction_read_only");
+      if (rows[0]?.transaction_read_only !== "off") {
+        throw new Error("Outflow archive session is read-only");
+      }
+    })();
+    // A late rejection of an abandoned ping is ignored.
+    work.catch(() => {});
+    try {
+      await Promise.race([work, deadline]);
+      connection?.removeListener("error", onConnectionError);
+      connection?.release();
+    } catch (error) {
+      connection?.removeListener("error", onConnectionError);
+      connection?.release(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async close(): Promise<void> {
     this.#closed = true;
     await this.#pool.end();

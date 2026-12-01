@@ -149,6 +149,18 @@ export class OutflowStream {
     return removed;
   }
 
+  /** The entry count (pending entries included) and the oldest entry's time. Never a full scan. */
+  async summary(partition: number): Promise<{ count: number; oldestMs?: number }> {
+    const key = outflowStreamKey(partition);
+    const [len, first] = await Promise.all([
+      this.#redis.xlen(key),
+      this.#redis.xrange(key, "-", "+", "COUNT", 1) as Promise<Array<[string, string[]]>>,
+    ]);
+    const oldestId = first[0]?.[0];
+    const oldestMs = oldestId ? Number(oldestId.split("-")[0]) : undefined;
+    return { count: len as number, oldestMs };
+  }
+
   /** The rows of one read as entries; malformed rows are settled and logged as {@link claim} says. */
   async #settleMalformed(
     partition: number,
