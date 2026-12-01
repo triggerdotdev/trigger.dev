@@ -86,7 +86,7 @@ describe("finalize and deployment checks", () => {
         const queued = (async () => {
           const row = await prisma.workerDeployment.findFirst({ where: { id: deploymentId } });
           calls.push({ deploymentId, status: row?.status });
-          await loaded.enqueueDeploymentCheck(queue, deploymentId, () => true);
+          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], () => true);
         })();
         pending.push(queued);
         return queued;
@@ -138,7 +138,7 @@ describe("finalize and deployment checks", () => {
         const queued = (async () => {
           const row = await prisma.workerDeployment.findFirst({ where: { id: deploymentId } });
           calls.push({ deploymentId, status: row?.status });
-          await loaded.enqueueDeploymentCheck(queue, deploymentId, () => true);
+          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], () => true);
         })();
         pending.push(queued);
         return queued;
@@ -240,6 +240,7 @@ describe("finalize and deployment checks", () => {
         kind: "proceed",
         checked: true,
         imageDigest: CHECKED,
+        machineImageReferences: [],
       })).call(checked.authenticated, checked.deployment.friendlyId, {
         skipPromotion: true,
         imageDigest: DIGEST,
@@ -253,6 +254,32 @@ describe("finalize and deployment checks", () => {
       );
 
       expect(queued).toEqual([]);
+
+      // A machine image stored after the gate ran (an overlapping finalize) was never checked.
+      const unchecked = await seed(prisma, loaded, "DEPLOYING");
+      await prisma.workerDeploymentMachine.create({
+        data: {
+          deploymentId: unchecked.deployment.id,
+          machineId: "gpu",
+          imageReference: `registry.example.com/deployments/proj_test:20260101.1.prod.gpu@${CHECKED}`,
+        },
+      });
+      await expect(
+        serviceWith(async () => ({
+          kind: "proceed",
+          checked: true,
+          imageDigest: CHECKED,
+          machineImageReferences: [],
+        })).call(unchecked.authenticated, unchecked.deployment.friendlyId, {
+          skipPromotion: true,
+          imageDigest: DIGEST,
+        })
+      ).rejects.toThrow(loaded.DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE);
+      const uncheckedRow = await prisma.workerDeploymentMachine.findFirstOrThrow({
+        where: { deploymentId: unchecked.deployment.id },
+        include: { deployment: true },
+      });
+      expect(uncheckedRow.deployment.status).toBe("FAILED");
     }
   );
 });

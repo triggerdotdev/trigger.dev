@@ -15,7 +15,11 @@ import { tryCatch } from "@trigger.dev/core";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
 import type { PrismaClientOrTransaction } from "~/db.server";
 import { queueDeploymentCheck } from "../deploymentChecksWorker.server";
-import { gateDeployment, type DeploymentGateResult } from "../deploymentChecks.server";
+import {
+  DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
+  gateDeployment,
+  type DeploymentGateResult,
+} from "../deploymentChecks.server";
 import { computeOnlyEnabled, loadOrgFeatureFlags } from "~/v3/computeOnlyFlag.server";
 
 const COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE =
@@ -24,7 +28,10 @@ const COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE =
 export class FinalizeDeploymentService extends BaseService {
   constructor(
     prisma?: PrismaClientOrTransaction,
-    private readonly queueCheck: (deploymentId: string) => Promise<void> = queueDeploymentCheck,
+    private readonly queueCheck: (
+      deploymentId: string,
+      machineIds: string[]
+    ) => Promise<void> = queueDeploymentCheck,
     private readonly gate: typeof gateDeployment = gateDeployment
   ) {
     super(prisma);
@@ -56,7 +63,7 @@ export class FinalizeDeploymentService extends BaseService {
             project: { select: { secretProxyEnabled: true } },
           },
         },
-        machines: { select: { machineId: true, templateKey: true } },
+        machines: { select: { machineId: true, imageReference: true, templateKey: true } },
       },
     });
 
@@ -149,6 +156,7 @@ export class FinalizeDeploymentService extends BaseService {
           type: deployment.type,
           organizationId: authenticatedEnv.organizationId,
           projectRef: authenticatedEnv.project.externalRef,
+          machineImages: deployment.machines,
         },
         body.imageDigest
       ));
@@ -159,6 +167,23 @@ export class FinalizeDeploymentService extends BaseService {
         deployment.friendlyId,
         gate.error
       );
+    }
+    // An overlapping finalize may have stored machine images after the gate ran.
+    if (
+      gate.kind === "proceed" &&
+      gate.checked &&
+      !sameReferences(
+        gate.machineImageReferences,
+        deployment.machines.map((machine) => machine.imageReference)
+      )
+    ) {
+      logger.warn("Finalize refused: machine images changed after the deployment check", {
+        deploymentId: deployment.id,
+      });
+      await failRefusedDeployment(this._prisma, authenticatedEnv, deployment.friendlyId, {
+        name: "DeploymentFailed",
+        message: DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
+      });
     }
 
     // Use the resolved digest when there is one.
@@ -193,7 +218,12 @@ export class FinalizeDeploymentService extends BaseService {
     }
 
     // Queue the follow-up check unless it already ran.
-    if (!(gate.kind === "proceed" && gate.checked)) void this.queueCheck(deployment.id);
+    if (!(gate.kind === "proceed" && gate.checked)) {
+      void this.queueCheck(
+        deployment.id,
+        deployment.machines.map((machine) => machine.machineId)
+      );
+    }
 
     const finalizedDeployment = {
       ...deployment,
@@ -301,6 +331,10 @@ export async function failRefusedDeployment(
 ): Promise<never> {
   await new FailDeploymentService(prisma).call(authenticatedEnv, deploymentFriendlyId, { error });
   throw new ServiceValidationError(error.message);
+}
+
+function sameReferences(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((reference) => b.includes(reference));
 }
 
 /** Why a task on a named machine could not run on this deployment, if it could not. */

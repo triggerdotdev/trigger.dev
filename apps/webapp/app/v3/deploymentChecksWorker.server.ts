@@ -31,7 +31,7 @@ function initializeWorker() {
 
 const deploymentChecksWorker = singleton("deploymentChecksWorker", initializeWorker);
 
-/** Queues the check for a finished deployment. Never throws. */
-export function queueDeploymentCheck(deploymentId: string): Promise<void> {
-  return enqueueDeploymentCheck(deploymentChecksWorker, deploymentId);
+/** Queues the checks for a finished deployment and its named machines' images. Never throws. */
+export function queueDeploymentCheck(deploymentId: string, machineIds: string[]): Promise<void> {
+  return enqueueDeploymentCheck(deploymentChecksWorker, deploymentId, machineIds);
 }

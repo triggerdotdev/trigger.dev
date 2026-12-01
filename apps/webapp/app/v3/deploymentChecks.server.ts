@@ -46,7 +46,8 @@ const DURATION_BUCKETS_MS = [
 ];
 
 export const deploymentCheckJob = {
-  schema: z.object({ deploymentId: z.string() }),
+  // machineId: the check is for that named machine's image, not the deployment's own.
+  schema: z.object({ deploymentId: z.string(), machineId: z.string().optional() }),
   visibilityTimeoutMs: 10 * 60_000,
   retry: {
     maxAttempts: MAX_ATTEMPTS,
@@ -184,7 +185,7 @@ type DeploymentCheckQueue = {
   enqueueOnce(options: {
     id: string;
     job: typeof JOB;
-    payload: { deploymentId: string };
+    payload: { deploymentId: string; machineId?: string };
   }): Promise<unknown>;
 };
 
@@ -200,28 +201,46 @@ function deploymentChecksCanRun({
 }
 
 /**
- * Queues one check per deployment: the job id is stable. Queues a check wherever checks are
- * enabled. Never throws.
+ * Queues one check per deployment image: the deployment's own, and each named machine's. Job ids
+ * are stable. Queues checks wherever checks are enabled. Never throws.
  */
 export async function enqueueDeploymentCheck(
   queue: DeploymentCheckQueue,
   deploymentId: string,
+  machineIds: string[] = [],
   canRun: () => boolean = () =>
     deploymentChecksCanRun({ requirePlugins: env.REQUIRE_PLUGINS === "1", cloud: isCloud() })
 ): Promise<void> {
+  let enabled: boolean;
   try {
-    if (!canRun()) return;
-    await queue.enqueueOnce({
-      id: `deploymentCheck:${deploymentId}`,
-      job: JOB,
-      payload: { deploymentId },
-    });
+    enabled = canRun();
   } catch (error) {
     logger.error("Failed to queue the deployment check", {
       deploymentId,
       error: errorMessage(error),
     });
+    return;
   }
+  if (!enabled) return;
+  const jobs = [
+    { id: `deploymentCheck:${deploymentId}`, payload: { deploymentId } },
+    ...machineIds.map((machineId) => ({
+      id: `deploymentCheck:${deploymentId}:${machineId}`,
+      payload: { deploymentId, machineId },
+    })),
+  ];
+  await Promise.all(
+    jobs.map(async ({ id, payload }) => {
+      try {
+        await queue.enqueueOnce({ id, job: JOB, payload });
+      } catch (error) {
+        logger.error("Failed to queue the deployment check", {
+          ...payload,
+          error: errorMessage(error),
+        });
+      }
+    })
+  );
 }
 
 export function createDeploymentChecksWorker({
@@ -245,7 +264,10 @@ export function createDeploymentChecksWorker({
     catalog: { [JOB]: deploymentCheckJob },
     jobs: {
       [JOB]: async ({ payload, attempt }) => {
-        await runDeploymentCheck({ deploymentId: payload.deploymentId, attempt }, dependencies);
+        await runDeploymentCheck(
+          { deploymentId: payload.deploymentId, machineId: payload.machineId, attempt },
+          dependencies
+        );
       },
     },
     concurrency,
@@ -316,14 +338,18 @@ function lookupTagInRegistry(input: DeploymentCheckTagInput): Promise<Deployment
 }
 
 /**
- * Runs the check for one deployment: it compares the stored digest with what the tag points to,
- * then checks the image. It reads the deployment and never writes it: the outcome goes to a log
- * line and a metric. An unavailable answer that may change, a lookup or image read worth
+ * Runs the check for one deployment image, the deployment's own or a named machine's: it compares
+ * the stored digest with what the tag points to, then checks the image. It reads the deployment and
+ * never writes it: the outcome goes to a log line and a metric. An unavailable answer that may change, a lookup or image read worth
  * retrying, or a failed decision, throws, so the worker retries later; the last attempt records it
  * instead.
  */
 export async function runDeploymentCheck(
-  { deploymentId, attempt }: { deploymentId: string; attempt: number },
+  {
+    deploymentId,
+    machineId,
+    attempt,
+  }: { deploymentId: string; machineId?: string; attempt: number },
   {
     prisma = defaultPrisma,
     controller: injectedController,
@@ -348,12 +374,17 @@ export async function runDeploymentCheck(
       imageReference: true,
       type: true,
       project: { select: { externalRef: true, organizationId: true } },
+      machines: machineId ? { where: { machineId }, select: { imageReference: true } } : undefined,
     },
   });
-  if (!deployment) {
-    logger.warn("Deployment check skipped: deployment not found", { deploymentId });
+  const machine = deployment?.machines?.[0];
+  if (!deployment || (machineId && !machine)) {
+    logger.warn("Deployment check skipped: deployment not found", { deploymentId, machineId });
     return "not_found";
   }
+  // A machine's image is always pinned by digest; the deployment's is once finalize knows one.
+  const imageReference = machine ? machine.imageReference : deployment.imageReference;
+  const imageLabel = machineId ? { machineId } : {};
 
   const organizationId = deployment.project.organizationId;
   let decision: DeploymentCheckDecision;
@@ -373,6 +404,7 @@ export async function runDeploymentCheck(
     logger.error("deploymentChecks.result", {
       deploymentId: deployment.id,
       deploymentFriendlyId: deployment.friendlyId,
+      ...imageLabel,
       organizationId,
       projectRef: deployment.project.externalRef,
       mode: "skip",
@@ -387,6 +419,7 @@ export async function runDeploymentCheck(
   const log = {
     deploymentId: deployment.id,
     deploymentFriendlyId: deployment.friendlyId,
+    ...imageLabel,
     organizationId,
     projectRef: deployment.project.externalRef,
     mode: decision.plan,
@@ -414,11 +447,10 @@ export async function runDeploymentCheck(
   };
 
   if (decision.plan === "skip") return finish("skipped");
-  if (!deployment.imageReference) return finish("skipped");
+  if (!imageReference) return finish("skipped");
   // Taken here, where the plan is known not to be skip; the checks below run in callbacks.
   const checkDecision = { plan: decision.plan, selectedBy: decision.selectedBy };
 
-  const imageReference = deployment.imageReference;
   const target = {
     imageReference,
     projectRef: deployment.project.externalRef,
@@ -573,8 +605,8 @@ const REFUSED_ERROR_NAME = "DeploymentFailed";
 export type DeploymentGateResult =
   /** The deploy goes on. */
   | { kind: "proceed"; checked: false }
-  /** The deploy goes on with the resolved digest. */
-  | { kind: "proceed"; checked: true; imageDigest: string }
+  /** The deploy goes on with the resolved digest, and exactly these machine images. */
+  | { kind: "proceed"; checked: true; imageDigest: string; machineImageReferences: string[] }
   | { kind: "refuse"; error: { name: string; message: string } };
 
 export type DeploymentGateDependencies = {
@@ -638,6 +670,8 @@ export async function gateDeployment(
     type: string | null;
     organizationId: string;
     projectRef: string;
+    /** Each named machine's image, pinned by digest, as finalize stored it. */
+    machineImages?: { machineId: string; imageReference: string }[];
   },
   clientImageDigest: string | undefined,
   {
@@ -785,75 +819,194 @@ export async function gateDeployment(
 
     // A check is only asked for with the image. Read fresh for every check: the download URLs are
     // short-lived.
-    const check = async (): Promise<DeploymentCheckResult | ImageNotRead> => {
-      const read = await readImage({
-        imageReference,
-        imageDigest: resolved.digest,
-        projectRef: deployment.projectRef,
-        isV4Deployment,
-      });
-      if (read.kind !== "read") return read;
-      return checks.check({
-        organizationId: deployment.organizationId,
-        projectRef: deployment.projectRef,
-        deploymentId: deployment.id,
-        imageDigest: resolved.digest,
-        image: read.image,
-        decision: { plan: "gate", selectedBy: decision.selectedBy },
-      });
+    const checkImage = async (image: {
+      imageReference: string;
+      imageDigest: string;
+      machineId?: string;
+    }): Promise<GateImageAnswer> => {
+      const imageLog = image.machineId ? { ...gateLog, machineId: image.machineId } : gateLog;
+      const check = async (): Promise<DeploymentCheckResult | ImageNotRead> => {
+        const read = await readImage({
+          imageReference: image.imageReference,
+          imageDigest: image.imageDigest,
+          projectRef: deployment.projectRef,
+          isV4Deployment,
+        });
+        if (read.kind !== "read") return read;
+        return checks.check({
+          organizationId: deployment.organizationId,
+          projectRef: deployment.projectRef,
+          deploymentId: deployment.id,
+          imageDigest: image.imageDigest,
+          image: read.image,
+          decision: { plan: "gate", selectedBy: decision.selectedBy },
+        });
+      };
+      const worthAnotherTry = (answer: DeploymentCheckResult | ImageNotRead) =>
+        "outcome" in answer
+          ? answer.outcome === "unavailable" && answer.retryable
+          : answer.kind === "retry";
+
+      const startedAt = performance.now();
+      let answer = await check();
+      // A check that ran before a second read failed, kept for the log line.
+      let earlierCheckId: string | undefined;
+      if (worthAnotherTry(answer) && performance.now() - startedAt < GATE_RECHECK_WITHIN_MS) {
+        logger.info("deploymentChecks.gateRecheck", {
+          ...imageLog,
+          ...("outcome" in answer
+            ? { checkId: answer.id }
+            : { reason: IMAGE_NOT_READ_REASONS[answer.kind], detail: answer.reason }),
+        });
+        if ("outcome" in answer) earlierCheckId = answer.id;
+        answer = await check();
+      }
+      const durationMs = Math.round(performance.now() - startedAt);
+      // The last answer is an image read, not a check, so no check duration is recorded.
+      if (!("outcome" in answer)) {
+        const [outcome, details] = imageNotRead(answer);
+        return {
+          outcome,
+          deployAgain: answer.kind !== "unreadable",
+          details: {
+            ...details,
+            durationMs,
+            ...(earlierCheckId ? { checkId: earlierCheckId } : {}),
+          },
+        };
+      }
+      telemetry.duration.record(durationMs, { mode: "gate", outcome: answer.outcome });
+      return {
+        outcome: answer.outcome,
+        deployAgain: answer.retryable,
+        details: { checkId: answer.id, durationMs },
+      };
     };
-    const worthAnotherTry = (answer: DeploymentCheckResult | ImageNotRead) =>
-      "outcome" in answer
-        ? answer.outcome === "unavailable" && answer.retryable
-        : answer.kind === "retry";
 
-    const startedAt = performance.now();
-    let answer = await check();
-    // A check that ran before a second read failed, kept for the log line.
-    let earlierCheckId: string | undefined;
-    if (worthAnotherTry(answer) && performance.now() - startedAt < GATE_RECHECK_WITHIN_MS) {
-      logger.info("deploymentChecks.gateRecheck", {
-        ...gateLog,
-        ...("outcome" in answer
-          ? { checkId: answer.id }
-          : { reason: IMAGE_NOT_READ_REASONS[answer.kind], detail: answer.reason }),
-      });
-      if ("outcome" in answer) earlierCheckId = answer.id;
-      answer = await check();
+    const machineImages = (deployment.machineImages ?? []).map((machine) => ({
+      machineId: machine.machineId,
+      ...splitPinnedReference(machine.imageReference),
+    }));
+    // Like the deployment's image: some runs pull by tag, so each tag must point to the digest
+    // that is checked.
+    const machineTags = await Promise.all(
+      machineImages.map((machine) => resolveImage({ ...machine, isV4Deployment }))
+    );
+    const tagRefusals = machineTags.flatMap((tag, i): GateImageRefusal[] => {
+      const machine = machineImages[i]!;
+      const machineLog = { machineId: machine.machineId, imageDigest: machine.imageDigest };
+      if (tag.kind !== "found") {
+        return [
+          {
+            outcome: "unavailable",
+            deployAgain: true,
+            details: { ...machineLog, reason: `image_${tag.kind}` },
+          },
+        ];
+      }
+      if (!ACCEPTED_MANIFEST_TYPES.has(tag.mediaType ?? "")) {
+        return [
+          {
+            outcome: "fail",
+            deployAgain: false,
+            details: { ...machineLog, reason: "not_a_single_image", mediaType: tag.mediaType },
+          },
+        ];
+      }
+      if (tag.digest !== machine.imageDigest) {
+        return [
+          {
+            outcome: "fail",
+            deployAgain: false,
+            details: { ...machineLog, reason: "digest_mismatch", tagDigest: tag.digest },
+          },
+        ];
+      }
+      return [];
+    });
+    if (tagRefusals.length > 0) {
+      const worst = mostFinalRefusal(tagRefusals);
+      return refuse(worst.outcome, worst.deployAgain, worst.details);
     }
-    const durationMs = Math.round(performance.now() - startedAt);
-    // The last answer is an image read, not a check, so no check duration is recorded.
-    if (!("outcome" in answer)) {
-      const [outcome, details] = imageNotRead(answer);
-      return refuse(outcome, answer.kind !== "unreadable", {
-        ...details,
-        durationMs,
-        ...(earlierCheckId ? { checkId: earlierCheckId } : {}),
-      });
-    }
-    const result = answer;
-    telemetry.duration.record(durationMs, { mode: "gate", outcome: result.outcome });
 
-    if (result.outcome === "pass" || result.outcome === "flagged") {
-      telemetry.decisions.add(1, {
-        mode: "gate",
-        selected_by: decision.selectedBy,
-        outcome: result.outcome,
-        stage: "finalize",
-      });
-      logger.info("deploymentChecks.result", {
-        ...gateLog,
-        outcome: result.outcome,
-        checkId: result.id,
-        durationMs,
-      });
-      return { kind: "proceed", checked: true, imageDigest: resolved.digest };
+    const [deploymentAnswer, ...machineAnswers] = await Promise.all([
+      checkImage({ imageReference, imageDigest: resolved.digest }),
+      ...machineImages.map(checkImage),
+    ]);
+    const answers = [deploymentAnswer!, ...machineAnswers];
+    // The deployment image's details stay at the top level; each machine image's go in a list.
+    const details = {
+      ...deploymentAnswer!.details,
+      ...(machineImages.length > 0
+        ? {
+            machines: machineAnswers.map((answer, i) => ({
+              machineId: machineImages[i]!.machineId,
+              imageDigest: machineImages[i]!.imageDigest,
+              outcome: answer.outcome,
+              ...answer.details,
+            })),
+          }
+        : {}),
+    };
+
+    // Any image that doesn't pass refuses the deploy, with the most final answer among them.
+    const refusals = answers.filter(isRefusal);
+    if (refusals.length > 0) {
+      const worst = mostFinalRefusal(refusals);
+      // The message depends on whether retrying may help.
+      return refuse(worst.outcome, worst.deployAgain, details);
     }
-    // The message depends on whether retrying may help.
-    return refuse(result.outcome, result.retryable, { checkId: result.id, durationMs });
+
+    const outcome = answers.some((answer) => answer.outcome === "flagged") ? "flagged" : "pass";
+    telemetry.decisions.add(1, {
+      mode: "gate",
+      selected_by: decision.selectedBy,
+      outcome,
+      stage: "finalize",
+    });
+    logger.info("deploymentChecks.result", { ...gateLog, outcome, ...details });
+    return {
+      kind: "proceed",
+      checked: true,
+      imageDigest: resolved.digest,
+      machineImageReferences: (deployment.machineImages ?? []).map(
+        (machine) => machine.imageReference
+      ),
+    };
   } catch (error) {
     return refuse("unavailable", true, { reason: "error", error: errorMessage(error) });
   }
+}
+
+type GateImageAnswer = {
+  outcome: DeploymentCheckOutcome;
+  /** Only for unavailable: deploying again may get an answer. */
+  deployAgain: boolean;
+  details: Record<string, unknown>;
+};
+
+type GateImageRefusal = GateImageAnswer & { outcome: "fail" | "unavailable" };
+
+function isRefusal(answer: GateImageAnswer): answer is GateImageRefusal {
+  return answer.outcome === "fail" || answer.outcome === "unavailable";
+}
+
+/** How final a refusal is: a fail, then no answer that won't change, then one that may. */
+function refusalRank({ outcome, deployAgain }: GateImageRefusal): number {
+  if (outcome === "fail") return 2;
+  return deployAgain ? 0 : 1;
+}
+
+function mostFinalRefusal(refusals: GateImageRefusal[]): GateImageRefusal {
+  return refusals.reduce((a, b) => (refusalRank(b) > refusalRank(a) ? b : a));
+}
+
+/** A `tag@digest` reference as its tag and digest. The digest is empty when there is none. */
+function splitPinnedReference(pinned: string): { imageReference: string; imageDigest: string } {
+  const at = pinned.lastIndexOf("@");
+  return at < 0
+    ? { imageReference: pinned, imageDigest: "" }
+    : { imageReference: pinned.slice(0, at), imageDigest: pinned.slice(at + 1) };
 }
 
 const PLANS: ReadonlySet<string> = new Set(["gate", "shadow", "skip"]);
