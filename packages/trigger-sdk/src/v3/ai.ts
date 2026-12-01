@@ -208,6 +208,9 @@ import {
   HandoverHeldSignal,
   HandoverStepReplayError,
   holdHandoverPartial,
+  heldApprovalChunks,
+  isRouteSynthesizedApprovalId,
+  type SettledCall,
   holdHandoverStep,
   readHandoverApprovals,
   routeAskedRequestId,
@@ -2951,9 +2954,9 @@ const chatHandoverIsFinalKey = locals.create<boolean>("chat.handoverIsFinal");
  * what the agent asks the user for the step's other calls.
  * @internal
  */
-const chatHandoverHeldKey = locals.create<{ asked: AskedApproval[] } | undefined>(
-  "chat.handoverHeld"
-);
+const chatHandoverHeldKey = locals.create<
+  { asked: AskedApproval[]; settled?: SettledCall[] } | undefined
+>("chat.handoverHeld");
 
 /**
  * Set by the bound `streamText` when it held a Head Start first turn instead of calling the AI SDK:
@@ -2962,6 +2965,49 @@ const chatHandoverHeldKey = locals.create<{ asked: AskedApproval[] } | undefined
  * @internal
  */
 const chatHandoverBoundHoldKey = locals.create<boolean>("chat.handoverBoundHold");
+
+/**
+ * A Head Start step a custom agent holds for the user: the message the browser holds, and the
+ * requests the agent asks for the calls the route did not ask about itself.
+ */
+export type HeldHandover = {
+  messageId: string;
+  asked: AskedApproval[];
+  /** Calls a stored copy of the reply already finished: sent to the browser as finished. */
+  settled?: SettledCall[];
+};
+
+/**
+ * The approval rules your own `streamText` gets, for a custom agent to hold a Head Start first turn
+ * that needs the user. Pass the same ones: rules given only to your `streamText` are not covered.
+ * A function rule (`toolApproval`, or a tool's `needsApproval`) holds the step without being
+ * evaluated, so no context is passed here.
+ */
+export type HandoverApprovalRules = {
+  /** The tool set your `streamText` gets: a tool's `needsApproval` gates its calls. */
+  tools?: ToolSet;
+  /** AI SDK 7's `toolApproval` option: a status per tool, or a function. */
+  toolApproval?: unknown;
+};
+
+/**
+ * Writes the approval requests of a held Head Start step to the chat stream, on the handed-over
+ * message, so the browser can ask the user. `consumeHandover({ tools })` and `chat.createSession`
+ * do this for you; call it after `accumulator.applyHandover(signal, { tools })` returns `held`. A
+ * call the route asked about already has its request in the browser, so it is not written again.
+ */
+async function writeHandoverApprovals(held: HeldHandover): Promise<void> {
+  const chunks = heldApprovalChunks(held.messageId, held.asked, held.settled);
+  if (chunks.length === 0) return;
+  const { waitUntilComplete } = chatStream.writer({
+    spanName: "handover approval requests",
+    collapsed: true,
+    execute: ({ write }) => {
+      for (const chunk of chunks) write(chunk);
+    },
+  });
+  await waitUntilComplete();
+}
 
 /**
  * The partial of a Head Start step that a bound `streamText` already ran in this `run`: its identity,
@@ -3076,6 +3122,112 @@ function synthesizeHandoverUIMessage(
 }
 
 /**
+ * Bring a held handover step's tool calls into the copy of its message that a hydrated chain
+ * already stores: the stored copy keeps its parts and its id, a call it lacks is added, a call
+ * still pending takes the held form (so the user's answer finds its approval request), and a call
+ * that already finished keeps its result. A step that holds nothing for the user (none of its
+ * calls carries an approval state) leaves the stored message as it is. While the step is held, a
+ * call with a stored decision and no result is asked again.
+ */
+function reconcileHeldHandover(stored: UIMessage, held: UIMessage): UIMessage {
+  const heldCalls = new Map<string, any>();
+  for (const part of held.parts as any[]) {
+    if (isToolUIPart(part) && typeof part.toolCallId === "string") {
+      heldCalls.set(part.toolCallId, part);
+    }
+  }
+  const holdsForUser = [...heldCalls.values()].some(
+    (part) => part.state === "approval-requested" || part.state === "approval-responded"
+  );
+  if (!holdsForUser) return stored;
+  const seen = new Set<string>();
+  const parts = (stored.parts as any[]).map((part) => {
+    if (!isToolUIPart(part) || typeof part.toolCallId !== "string") return part;
+    const heldPart = heldCalls.get(part.toolCallId);
+    if (!heldPart) return part;
+    seen.add(part.toolCallId);
+    // A call that finished, or that the user already answered, keeps what the stored copy has.
+    // An approval the route gave on the user's behalf (its id is the route's) is no answer.
+    return (isResolvedToolState(part.state) &&
+      (part as { preliminary?: boolean }).preliminary !== true) ||
+      part.state === "output-denied" ||
+      (part.state === "approval-responded" && !isRouteSynthesizedApprovalId(part.approval?.id))
+      ? part
+      : heldPart;
+  });
+  for (const [toolCallId, part] of heldCalls) {
+    if (!seen.has(toolCallId)) parts.push(part);
+  }
+  // While the step is held, a call the stored copy has a decision for but no result (an approval, or
+  // a denial) is asked again: no chunk can move the browser's call to a decided state, and the
+  // browser submits only once every call is answered. It runs only after the new answer.
+  const stillHeld = parts.some(
+    (part) =>
+      isToolUIPart(part) && heldCalls.has(part.toolCallId) && part.state === "approval-requested"
+  );
+  if (stillHeld) {
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (
+        !isToolUIPart(part) ||
+        (part.state !== "approval-responded" && part.state !== "output-denied")
+      ) {
+        continue;
+      }
+      const heldPart = heldCalls.get(part.toolCallId);
+      if (heldPart?.state === "approval-requested") parts[i] = heldPart;
+    }
+  }
+  return { ...stored, parts } as UIMessage;
+}
+
+/**
+ * Where a held step stands against the stored copy of its reply (a hydrated chain may carry it):
+ * whether a call of the step is still awaiting the user, the requests to send (those whose call is
+ * awaiting that same approval id), and the calls the stored copy finished, which the browser holds
+ * as pending and has to be told about. Only finished, non-preliminary results count as settled.
+ * While the step is held, a stored decision with no result (an approval, or a denial) is asked
+ * again. With nothing awaiting the user the step is not held, and the turn goes on as it does for
+ * any reply a hydrated chain already carries.
+ */
+function heldReplyStatus(
+  uiMessages: readonly UIMessage[],
+  messageId: string | undefined,
+  heldPartial: readonly ModelMessage[],
+  asked: AskedApproval[]
+): { waiting: boolean; asked: AskedApproval[]; settled: SettledCall[] } {
+  const stored = messageId === undefined ? undefined : uiMessages.find((m) => m.id === messageId);
+  if (!stored) return { waiting: true, asked, settled: [] };
+  const toolParts = (stored.parts as any[]).filter(
+    (part) => isToolUIPart(part) && typeof part.toolCallId === "string"
+  );
+  const heldCalls = new Set(readHandoverApprovals(heldPartial).requests.keys());
+  const callsOfStep = toolParts.filter((part) => heldCalls.has(part.toolCallId));
+  const waiting = callsOfStep.some((part) => part.state === "approval-requested");
+  const stillAsked = asked.filter((ask) =>
+    toolParts.some(
+      (part) =>
+        part.toolCallId === ask.toolCallId &&
+        part.state === "approval-requested" &&
+        part.approval?.id === ask.approvalId
+    )
+  );
+  // Every call of the step, including the ones the route asked about itself: the browser holds each
+  // as pending until it is told the stored copy finished it. Only a final output counts.
+  const settled: SettledCall[] = [];
+  for (const part of callsOfStep) {
+    // `reconcileHeldHandover` already puts a preliminary output back to its held form; the check is
+    // defensive.
+    if (part.state === "output-available" && part.preliminary !== true) {
+      settled.push({ toolCallId: part.toolCallId, output: part.output });
+    } else if (part.state === "output-error") {
+      settled.push({ toolCallId: part.toolCallId, errorText: part.errorText ?? "" });
+    }
+  }
+  return { waiting, asked: stillAsked, settled };
+}
+
+/**
  * Splice a head-start handover partial into an accumulating message pair
  * (model + UI). Dedups by `messageId` against the UI chain (so a hydrated
  * history that already persisted the partial isn't doubled), then pushes the
@@ -3091,10 +3243,18 @@ function spliceHandoverPartial(
   if (!signal.partialAssistantMessage || signal.partialAssistantMessage.length === 0) {
     return undefined;
   }
-  // Skip if the hydrated chain already persisted the partial under this id.
-  const alreadyInChain =
-    signal.messageId !== undefined && uiMessages.some((m) => m.id === signal.messageId);
-  if (alreadyInChain) return undefined;
+  // Skip if the hydrated chain already persisted the partial under this id. A step the user has
+  // to answer for is reconciled into that message first: the user's answers merge onto a stored
+  // call that is awaiting the approval they answer, and the stored copy may not have it yet. The
+  // model lane is rebuilt from the UI lane when the answers arrive.
+  const storedIndex =
+    signal.messageId === undefined ? -1 : uiMessages.findIndex((m) => m.id === signal.messageId);
+  if (storedIndex >= 0) {
+    const stored = uiMessages[storedIndex]!;
+    const held = synthesizeHandoverUIMessage(signal.partialAssistantMessage, signal.messageId);
+    if (held) uiMessages[storedIndex] = reconcileHeldHandover(stored, held);
+    return undefined;
+  }
   const run = [...signal.partialAssistantMessage];
   modelMessages.push(...run);
   const partialUI = synthesizeHandoverUIMessage(signal.partialAssistantMessage, signal.messageId);
@@ -12639,17 +12799,9 @@ function chatAgent<
                       // When `run` never calls the bound `streamText`, nothing runs the approved
                       // calls either: only an AI SDK call that receives these messages executes
                       // approved calls from history.
-                      const step = await holdHandoverPartial(
-                        pendingHandoverPartial,
-                        accumulatedMessages,
-                        { tools: locals.get(chatResolvedToolsKey) }
-                      );
-                      if (step.holds) {
-                        locals.set(chatHandoverIsFinalKey, true);
-                        locals.set(chatHandoverHeldKey, { asked: step.asked });
-                      } else {
-                        splicedHandoverPartialAsHandedOver = pendingHandoverPartial;
-                      }
+                      const step = holdHandoverPartial(pendingHandoverPartial, {
+                        tools: locals.get(chatResolvedToolsKey),
+                      });
                       const spliced = spliceHandoverPartial(
                         accumulatedMessages,
                         accumulatedUIMessages,
@@ -12659,6 +12811,28 @@ function chatAgent<
                         }
                       );
                       if (spliced) locals.set(chatHandoverSplicedRunKey, spliced);
+                      // Judged after the splice: a hydrated chain's copy of the message may already
+                      // have finished or answered some of the calls. While a call still awaits the
+                      // user the step is held, and a stored decision with no result is asked again.
+                      // With none awaiting, the step is not held and `run` goes on from the history,
+                      // where the AI SDK runs an approved call that has no result.
+                      const status = step.holds
+                        ? heldReplyStatus(
+                            accumulatedUIMessages,
+                            spliced?.id ?? locals.get(chatHandoverMessageIdKey),
+                            step.partial,
+                            step.asked
+                          )
+                        : undefined;
+                      if (status?.waiting) {
+                        locals.set(chatHandoverIsFinalKey, true);
+                        locals.set(chatHandoverHeldKey, {
+                          asked: status.asked,
+                          settled: status.settled,
+                        });
+                      } else {
+                        splicedHandoverPartialAsHandedOver = pendingHandoverPartial;
+                      }
                       locals.set(chatHandoverPartialKey, []); // consume once
                       splicedHandoverPartial = true;
                     }
@@ -13005,14 +13179,16 @@ function chatAgent<
                         : "stop";
                     }
                     managedResponse().seed(accumulatedUIMessages);
-                    const heldAsks = locals.get(chatHandoverHeldKey)?.asked;
-                    if (heldAsks && heldAsks.length > 0 && lastUI?.role === "assistant") {
+                    const heldStep = locals.get(chatHandoverHeldKey);
+                    if (heldStep && lastUI?.role === "assistant") {
                       const response = managedResponse();
-                      response.write({ type: "start", messageId: lastUI.id }, false);
-                      for (const ask of heldAsks) {
-                        response.write({ type: "tool-approval-request", ...ask }, false);
+                      for (const chunk of heldApprovalChunks(
+                        lastUI.id,
+                        heldStep.asked,
+                        heldStep.settled
+                      )) {
+                        response.write(chunk, false);
                       }
-                      response.write({ type: "finish" }, false);
                     }
                   };
 
@@ -13026,6 +13202,19 @@ function chatAgent<
                     if (!partial) return false;
                     const step = holdHandoverStep(partial, true);
                     const spliced = locals.get(chatHandoverSplicedRunKey);
+                    const replyId = spliced?.id ?? locals.get(chatHandoverMessageIdKey);
+                    if (!spliced && replyId !== undefined) {
+                      // The hydrated chain already had the reply, so nothing was spliced: its copy
+                      // takes the held form, keeping what it finished and answered.
+                      const at = accumulatedUIMessages.map((m) => m.id).lastIndexOf(replyId);
+                      const held = synthesizeHandoverUIMessage(step.partial, replyId);
+                      if (at !== -1 && held) {
+                        accumulatedUIMessages[at] = reconcileHeldHandover(
+                          accumulatedUIMessages[at]!,
+                          held
+                        ) as TUIMessage;
+                      }
+                    }
                     if (spliced) {
                       // When something replaced the lane's entries before `run`, they are left as
                       // they are and this lane keeps the route's approvals. That stays closed: the
@@ -13046,7 +13235,16 @@ function chatAgent<
                       const held = synthesizeHandoverUIMessage(step.partial, spliced.id);
                       if (at !== -1 && held) accumulatedUIMessages[at] = held as TUIMessage;
                     }
-                    locals.set(chatHandoverHeldKey, { asked: step.asked });
+                    const status = heldReplyStatus(
+                      accumulatedUIMessages,
+                      replyId,
+                      step.partial,
+                      step.asked
+                    );
+                    locals.set(chatHandoverHeldKey, {
+                      asked: status.asked,
+                      settled: status.settled,
+                    });
                     endTurnOnHandedOverMessage();
                     return true;
                   };
@@ -16364,9 +16562,43 @@ class ChatMessageAccumulator {
    * already carries the partial isn't doubled. Seed any prior history first
    * (e.g. `setMessages(payload.headStartMessages)`). Low-level — see
    * `consumeHandover` for the wait+seed+apply convenience.
+   *
+   * A step the user has to answer for is spliced in its held form, and the result says
+   * what to ask: when the route's own step 1 asked about a call (nothing to pass for
+   * that), or the rules you pass gate it. Pass the same rules your own `streamText`
+   * gets: `tools`, and AI SDK 7's `toolApproval`. A `toolApproval` function or a
+   * `needsApproval` function holds without being evaluated, a `toolApproval` status
+   * holds unless it is `approved`, `denied` or `not-applicable`, and `needsApproval: true` holds.
+   * Rules that only your own `streamText` has are not covered. Write the asks with
+   * `chat.writeHandoverApprovals(held)`, end the turn without calling `streamText`, and
+   * the AI SDK runs the approved calls on the next turn. Without `tools` or
+   * `toolApproval`, only a call the route asked about holds. It returns `undefined`, as for a
+   * step that is not held, when a hydrated copy of the reply has already answered every call
+   * awaiting the user: continue with `streamText`, which runs an approved call that has no result.
    */
-  applyHandover(signal: { partialAssistantMessage: ModelMessage[]; messageId?: string }): void {
-    this._handoverRun = spliceHandoverPartial(this.modelMessages, this.uiMessages, signal);
+  applyHandover(
+    signal: { partialAssistantMessage: ModelMessage[]; messageId?: string },
+    rules?: HandoverApprovalRules
+  ): HeldHandover | undefined {
+    const step = holdHandoverPartial(signal.partialAssistantMessage, rules ?? {});
+    const held = step.holds ? step : undefined;
+    this._handoverRun = spliceHandoverPartial(this.modelMessages, this.uiMessages, {
+      ...signal,
+      partialAssistantMessage: held ? held.partial : signal.partialAssistantMessage,
+    });
+    if (!held) return undefined;
+    // A partial the hydrated chain already carries is not spliced again, but the step still holds:
+    // the turn must not call `streamText` on a step the user has to answer for.
+    const messageId = this._handoverRun?.id ?? signal.messageId;
+    if (messageId === undefined) return undefined;
+    // A step with nothing left awaiting the user (a hydrated copy already answered it) is not held.
+    const status = heldReplyStatus(this.uiMessages, messageId, held.partial, held.asked);
+    if (!status.waiting) return undefined;
+    return {
+      messageId,
+      asked: status.asked,
+      ...(status.settled.length > 0 ? { settled: status.settled } : {}),
+    };
   }
 
   /**
@@ -16374,23 +16606,37 @@ class ChatMessageAccumulator {
    * handover signal, seeds prior history from `payload.headStartMessages`,
    * applies the warm step-1 partial, and reports what to do next.
    *
-   * Returns `{ isFinal, skipped }`:
+   * Returns `{ isFinal, skipped, held }`:
    * - `skipped: true` — not a `handover-prepare` run, the wait idled out, or the
    *   warm handler aborted. Exit the run without a turn.
-   * - `isFinal: true` — step 1 IS the response (pure text). Write turn-complete
-   *   and continue; do not call `streamText`.
+   * - `isFinal: true` — step 1 IS the response (pure text), or the step is held for
+   *   the user (`held` is `true`). Write turn-complete and continue; do not call
+   *   `streamText`.
+   * - `held: true` — the step needs the user. The requests are already written to the
+   *   chat stream; the user's answers arrive as the next message, and `streamText` runs
+   *   the approved calls then. Absent otherwise. `chat.createSession` reports the same
+   *   `held` on `turn.handover`.
    * - `isFinal: false` — fall through to `streamText`, which runs the pending
    *   tool round handed over from step 1.
+   *
+   * A step the user has to answer for is held: when the route's own step 1 asked about
+   * a call, or the rules you pass gate it. Pass the same rules your own `streamText`
+   * gets, `tools` and AI SDK 7's `toolApproval` (see {@link HandoverApprovalRules}):
+   * a function rule holds without being evaluated, and rules that only your own
+   * `streamText` has are not covered. Without them, only a call the route asked about
+   * holds.
    */
-  async consumeHandover(options: {
-    payload: {
-      trigger?: string;
+  async consumeHandover(
+    options: {
+      payload: {
+        trigger?: string;
+        idleTimeoutInSeconds?: number;
+        headStartMessages?: UIMessage[];
+      };
       idleTimeoutInSeconds?: number;
-      headStartMessages?: UIMessage[];
-    };
-    idleTimeoutInSeconds?: number;
-    timeout?: string;
-  }): Promise<{ isFinal: boolean; skipped: boolean }> {
+      timeout?: string;
+    } & HandoverApprovalRules
+  ): Promise<{ isFinal: boolean; skipped: boolean; held?: boolean }> {
     const signal = await waitForHandover({
       payload: options.payload,
       idleTimeoutInSeconds: options.idleTimeoutInSeconds,
@@ -16402,7 +16648,14 @@ class ChatMessageAccumulator {
     if (options.payload.headStartMessages && options.payload.headStartMessages.length > 0) {
       await this.setMessages(options.payload.headStartMessages);
     }
-    this.applyHandover(signal);
+    const held = this.applyHandover(signal, {
+      tools: options.tools,
+      toolApproval: options.toolApproval,
+    });
+    if (held) {
+      await writeHandoverApprovals(held);
+      return { isFinal: true, skipped: false, held: true };
+    }
     return { isFinal: signal.isFinal, skipped: false };
   }
 
@@ -16674,6 +16927,18 @@ export type ChatSessionOptions = {
   compaction?: ChatAgentCompactionOptions;
   /** Configure mid-execution message injection — same options as `chat.agent({ pendingMessages })`. */
   pendingMessages?: PendingMessagesOptions;
+  /**
+   * The tool set your `streamText` gets, to hold a Head Start first turn that needs the user: a
+   * tool's `needsApproval` (`true`, or a function, which is held without being evaluated) gates its
+   * calls. Pass the same rules your own `streamText` gets; rules only it has are not covered. When
+   * the route's own step 1 asked about a call, or these rules gate one, the first turn is held:
+   * `turn.handover` is `{ isFinal: true, held: true }`, `turn.complete()` with no source writes
+   * the approval requests and ends the turn, and the AI SDK runs the approved calls on the next
+   * turn. Without `tools` or `toolApproval`, only a call the route asked about holds.
+   */
+  tools?: ToolSet;
+  /** AI SDK 7's `toolApproval` option, as for `tools`: a function or a non-skipping status holds. */
+  toolApproval?: unknown;
 };
 
 export type ChatTurn<TClientData = unknown> = {
@@ -16703,9 +16968,12 @@ export type ChatTurn<TClientData = unknown> = {
    * Set on the first turn of a `chat.headStart` handover; `null` otherwise.
    * When `isFinal` is true the warm step-1 IS the response — call
    * `turn.complete()` with no argument (don't call `streamText`). When false,
-   * call `streamText` as usual; it runs the handed-over tool round.
+   * call `streamText` as usual; it runs the handed-over tool round. `held: true`
+   * comes with `isFinal: true` when the step needs the user's approval: the
+   * requests are written for you, and `streamText` runs the approved calls on the
+   * next turn. `consumeHandover` reports the same `held`.
    */
-  handover: { isFinal: boolean } | null;
+  handover: { isFinal: boolean; held?: boolean } | null;
   /**
    * True once `turn.complete()` handed this turn to a run on a newer version at a step boundary
    * (`versionSkew: "follow-mid-turn"` below a skew protection threshold, or `chat.requestUpgrade()`
@@ -16979,7 +17247,8 @@ function createChatSession<TClientData = unknown>(
           // `session.in`. Wait for it BEFORE any `messagesInput.waitWithIdleTimeout`
           // (that facade consumes-and-discards non-message chunks and would swallow
           // the signal). Turn-0 only — continuation boots never carry this trigger.
-          let handoverThisTurn: { isFinal: boolean } | null = null;
+          let handoverThisTurn: { isFinal: boolean; held?: boolean } | null = null;
+          let heldHandover: HeldHandover | undefined;
           let pendingHandoverSignal: HandoverSignal | null = null;
           if (turn === 0 && currentPayload.trigger === "handover-prepare") {
             const signal = await waitForHandover({
@@ -17164,11 +17433,23 @@ function createChatSession<TClientData = unknown>(
           const incomingForAccumulator: UIMessage[] = currentPayload.message
             ? [currentPayload.message]
             : [];
+          const trailingBeforeIncoming = accumulator.uiMessages.at(-1);
           const _messages = await accumulator.addIncoming(
             incomingForAccumulator,
             currentPayload.trigger,
             turn
           );
+          // A tool answer from the client (an approval, or a tool result) merges onto the
+          // assistant message that holds the call, which becomes a new object under the same id.
+          // That holds for any pending call, not only a held head start step, so when that message
+          // is the last one, this turn's stream continues it.
+          const trailingAfterIncoming = accumulator.uiMessages.at(-1);
+          const continuedAssistantId =
+            trailingBeforeIncoming?.role === "assistant" &&
+            trailingAfterIncoming !== trailingBeforeIncoming &&
+            trailingAfterIncoming?.id === trailingBeforeIncoming.id
+              ? trailingAfterIncoming.id
+              : undefined;
 
           // Apply the head-start handover AFTER addIncoming — turn-0 addIncoming
           // replaces accumulator state, which would wipe a pre-applied splice.
@@ -17178,7 +17459,12 @@ function createChatSession<TClientData = unknown>(
             if (priorHistory && priorHistory.length > 0) {
               await accumulator.setMessages(priorHistory);
             }
-            accumulator.applyHandover(pendingHandoverSignal);
+            heldHandover = accumulator.applyHandover(pendingHandoverSignal, {
+              tools: options.tools,
+              toolApproval: options.toolApproval,
+            });
+            // A held step ends the turn on the handed-over message, like a final reply.
+            if (heldHandover) handoverThisTurn = { isFinal: true, held: true };
           }
           if (resumingTurn) {
             // The injected messages sit before the reply, where its markers render them.
@@ -17254,6 +17540,7 @@ function createChatSession<TClientData = unknown>(
                   throw new Error("turn.complete() could not find the spliced handover response");
                 }
                 sessionMsgSub?.off();
+                if (heldHandover) await writeHandoverApprovals(heldHandover);
                 await chatWriteTurnComplete();
                 return response;
               }
@@ -17271,11 +17558,24 @@ function createChatSession<TClientData = unknown>(
                   signal: armedHandover.signal,
                   // On a non-final handover turn, or a turn continued from a previous run,
                   // thread the spliced partial so the new chunks merge into the same message.
-                  // A normal turn must not pass originalMessages (it would merge the fresh
-                  // response into the prior assistant message).
+                  // A turn carrying the user's answers to a held step continues that message
+                  // too, so its tool outputs attach to the calls it holds. A normal turn must
+                  // not pass originalMessages (it would merge the fresh response into the prior
+                  // assistant message).
                   ...(handoverThisTurn || resumingTurn
                     ? { originalMessages: accumulator.uiMessages }
-                    : {}),
+                    : continuedAssistantId !== undefined
+                      ? // Up to the continued message, which the AI SDK reads as the last one. Found
+                        // by id here: `turn.setMessages` may have moved it since the answer arrived.
+                        {
+                          originalMessages: accumulator.uiMessages.slice(
+                            0,
+                            accumulator.uiMessages
+                              .map((m) => m.id)
+                              .lastIndexOf(continuedAssistantId) + 1
+                          ),
+                        }
+                      : {}),
                 });
                 turnHandover.handOver = undefined;
                 if (runSignal.aborted) {
@@ -18310,6 +18610,11 @@ export const chat = {
    * `payload.headStartMessages` and applies the partial.
    */
   waitForHandover,
+  /**
+   * Write the approval requests of a held Head Start step. See {@link writeHandoverApprovals}.
+   * `consumeHandover({ tools })` and `chat.createSession({ tools })` call it for you.
+   */
+  writeHandoverApprovals,
   /**
    * Store and retrieve a resolved prompt for the current run.
    *

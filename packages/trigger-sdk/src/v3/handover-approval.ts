@@ -1,4 +1,4 @@
-import type { ModelMessage } from "ai";
+import type { ModelMessage, UIMessageChunk } from "ai";
 
 /**
  * Tool approvals on a Head Start first turn.
@@ -30,6 +30,11 @@ import type { ModelMessage } from "ai";
 
 /** The id prefix the route gives the approval requests it synthesizes (`reshapeForHandoverResume`). */
 const HANDOVER_APPROVAL_ID_PREFIX = "handover-approval-";
+
+/** Whether an approval id is one the route synthesized, which is no answer from the user. */
+export function isRouteSynthesizedApprovalId(id: unknown): id is string {
+  return typeof id === "string" && id.startsWith(HANDOVER_APPROVAL_ID_PREFIX);
+}
 
 type Part = {
   type?: string;
@@ -125,7 +130,7 @@ export function routeAskedRequestId(
 ): string | undefined {
   return approvals.requests
     .get(toolCallId)
-    ?.find((id) => !id.startsWith(HANDOVER_APPROVAL_ID_PREFIX) && !approvals.answers.has(id));
+    ?.find((id) => !isRouteSynthesizedApprovalId(id) && !approvals.answers.has(id));
 }
 
 /**
@@ -211,7 +216,7 @@ export function holdHandoverStep(partial: ModelMessage[], ask: boolean): HeldSte
     const kept: Part[] = [];
     let changed = false;
     for (const part of message.content as unknown as Part[]) {
-      const synthesized = part.approvalId?.startsWith(HANDOVER_APPROVAL_ID_PREFIX) === true;
+      const synthesized = isRouteSynthesizedApprovalId(part.approvalId);
       if (!synthesized) {
         kept.push(part);
       } else if (part.type === "tool-approval-request" && part.toolCallId) {
@@ -268,7 +273,7 @@ function preApprovedCalls(messages: unknown): { calls: PendingCall[]; before: Mo
     if (
       part.type === "tool-approval-response" &&
       part.approved === true &&
-      part.approvalId?.startsWith(HANDOVER_APPROVAL_ID_PREFIX)
+      isRouteSynthesizedApprovalId(part.approvalId)
     ) {
       wanted.add(part.approvalId);
     }
@@ -490,29 +495,80 @@ export function decideHandoverReplay(
 }
 
 /**
- * Hold a step that has a call the route asked about, or that a tool on `chat.agent({ tools })`
- * declares `needsApproval` for as `true` or as a function. A function is not evaluated: what `run`
- * will pass it (a context, other messages) cannot be known before `run`, so it holds whatever the
- * function would answer. The hold is committed before `run`. A `false` or absent `needsApproval` is
- * not held here, and what only the bound `streamText` gates is decided at that call.
- *
- * `_before`, the conversation the partial joins, is not read here; the signature keeps it.
+ * The rules a hold before `run` can read: the tools, and AI SDK 7's `toolApproval` option. They are
+ * what a custom agent gives its own `streamText`.
  */
-export async function holdHandoverPartial(
-  partial: ModelMessage[],
-  _before: readonly ModelMessage[],
-  rules: Pick<HandoverRules, "tools">
-): Promise<HeldStep> {
+export type HandoverHoldRules = Pick<HandoverRules, "tools" | "toolApproval">;
+
+/**
+ * Whether a handed-over call's rules send it to the user, read without evaluating a function. A
+ * `toolApproval` function, or a tool's `needsApproval` function, asks whatever it would answer: what
+ * the agent's `streamText` will pass it (a context, other messages) cannot be known here, and a
+ * `streamText` that is not the bound one has no hook, so the AI SDK would run an approved call from
+ * history without checking again. It fails closed, and can over-ask. A `toolApproval` status asks
+ * unless it is `approved`, `not-applicable` or `denied`; a denial is the AI SDK's to apply when the
+ * call runs.
+ * A `needsApproval` of `true` asks, `false` or absent does not.
+ */
+function callGatedBeforeRun(call: PendingCall, rules: HandoverHoldRules): boolean {
+  const toolApproval = rules.toolApproval;
+  if (typeof toolApproval === "function") return true;
+  const perTool = own(toolApproval, call.toolName);
+  if (perTool !== undefined) return typeof perTool === "function" || statusAsks(perTool);
+  const needsApproval = (own(rules.tools, call.toolName) as { needsApproval?: unknown } | undefined)
+    ?.needsApproval;
+  return needsApproval !== undefined && needsApproval !== null && needsApproval !== false;
+}
+
+/**
+ * Hold a step that has a call the route asked about, or that the agent's rules gate (see
+ * {@link callGatedBeforeRun}): the tools on `chat.agent({ tools })`, or, for a custom agent, the
+ * `tools` and `toolApproval` it passes. The hold is committed before `run`. With no rules, only a
+ * call the route asked about holds. What only the bound `streamText` gates is decided at that call.
+ */
+export function holdHandoverPartial(partial: ModelMessage[], rules: HandoverHoldRules): HeldStep {
   const routeAsked = holdHandoverStep(partial, false);
   if (routeAsked.holds) return routeAsked;
   const { calls } = preApprovedCalls(partial);
-  const ask = calls.some((call) => {
-    const needsApproval = (
-      own(rules.tools, call.toolName) as { needsApproval?: unknown } | undefined
-    )?.needsApproval;
-    return needsApproval !== undefined && needsApproval !== null && needsApproval !== false;
-  });
-  return holdHandoverStep(partial, ask);
+  return holdHandoverStep(
+    partial,
+    calls.some((call) => callGatedBeforeRun(call, rules))
+  );
+}
+
+/** A call of a held step that a stored copy of the reply already finished, with what it ended on. */
+export type SettledCall = { toolCallId: string } & ({ output: unknown } | { errorText: string });
+
+/**
+ * The chunks that ask the user about a held step's calls the route did not ask about, on the message
+ * the browser holds. None when there is nothing to ask: the route's own requests are already there.
+ * A call the stored copy of the reply already finished is sent as finished, since the browser holds
+ * it as pending and would never send the answer to the others.
+ */
+export function heldApprovalChunks(
+  messageId: string,
+  asked: readonly AskedApproval[],
+  settled: readonly SettledCall[] = []
+): UIMessageChunk[] {
+  if (asked.length === 0 && settled.length === 0) return [];
+  return [
+    { type: "start", messageId },
+    ...settled.map((call) =>
+      "errorText" in call
+        ? {
+            type: "tool-output-error" as const,
+            toolCallId: call.toolCallId,
+            errorText: call.errorText,
+          }
+        : {
+            type: "tool-output-available" as const,
+            toolCallId: call.toolCallId,
+            output: call.output,
+          }
+    ),
+    ...asked.map((ask) => ({ type: "tool-approval-request" as const, ...ask })),
+    { type: "finish" },
+  ];
 }
 
 /**

@@ -24,7 +24,11 @@ import { z } from "zod";
 import { chat } from "../src/v3/ai.js";
 import { slimSubmitMessageForWire } from "../src/v3/ai-shared.js";
 import { chat as chatServer } from "../src/v3/chat-server.js";
-import { handoverApprovalState, readHandoverApprovals } from "../src/v3/handover-approval.js";
+import {
+  handoverApprovalState,
+  heldApprovalChunks,
+  readHandoverApprovals,
+} from "../src/v3/handover-approval.js";
 
 // A Head Start first turn whose route step ends on tool calls hands those calls to the agent. A
 // tool that needs approval must not run until the user approved it. When the route's own step 1
@@ -3027,6 +3031,1234 @@ describe("Head Start first turn and tool approval", () => {
       // 4.
       expect(after.executed.lookup).toEqual([]);
       expect(outputsOf(after.chunks, RAN_CALL.id)).toEqual([]);
+    });
+  });
+
+  describe("custom agents (chat.customAgent and chat.createSession) consume the handover", () => {
+    const calls = [LOOKUP_CALL, DELETE_CALL];
+    type Backend = "customAgent" | "createSession" | "applyHandover";
+    type CustomOptions = {
+      /** `needsApproval` on the agent's `deleteFile` tool. */
+      gate?: unknown;
+      /** AI SDK 7's `toolApproval`, given to the agent's `streamText` and to the handover. */
+      toolApproval?: unknown;
+      /** Whether the loop passes its rules to the handover (`consumeHandover({ tools })`). */
+      holdOnApproval?: boolean;
+      /** The history the loop seeds itself (an app's store), instead of the payload's. */
+      history?: UIMessage[];
+    };
+
+    /** A hand-rolled backend with the loops the docs show, over one tool set. */
+    function buildCustom(id: string, backend: Backend, o: CustomOptions = {}) {
+      const deleteCalls: unknown[] = [];
+      const lookupCalls: unknown[] = [];
+      const saved: UIMessage[][] = [];
+      /** What the loop was told about the handover: `turn.handover`, or `held` from the accumulator. */
+      const handovers: unknown[] = [];
+      let modelCalls = 0;
+      const tools = {
+        deleteFile: tool({
+          ...deleteFileSchema(o.gate),
+          execute: async (input) => {
+            deleteCalls.push(input);
+            return { deleted: true };
+          },
+        }),
+        lookup: tool({
+          ...lookupSchema,
+          execute: async (input) => {
+            lookupCalls.push(input);
+            return { found: true };
+          },
+        }),
+      };
+      const model = new MockLanguageModelV3({
+        doStream: async () => {
+          modelCalls++;
+          return { stream: simulateReadableStream({ chunks: textStep("Done.") }) };
+        },
+      });
+      const run = (messages: unknown, abortSignal: AbortSignal) =>
+        aiStreamText({
+          model,
+          messages,
+          tools,
+          stopWhen: stepCountIs(10),
+          abortSignal,
+          ...(o.toolApproval === undefined ? {} : { toolApproval: o.toolApproval as never }),
+        } as never);
+      const handoverOptions =
+        o.holdOnApproval === false
+          ? {}
+          : {
+              tools: tools as never,
+              ...(o.toolApproval === undefined ? {} : { toolApproval: o.toolApproval }),
+            };
+
+      const agent =
+        backend === "createSession"
+          ? chat.customAgent({
+              id,
+              run: async (payload, { signal }) => {
+                const session = chat.createSession(payload, { signal, ...handoverOptions });
+                for await (const turn of session) {
+                  handovers.push(turn.handover);
+                  const result = turn.handover?.isFinal
+                    ? undefined
+                    : run(turn.messages, turn.signal);
+                  await turn.complete(result);
+                  saved.push([...turn.uiMessages]);
+                }
+              },
+            })
+          : chat.customAgent({
+              id,
+              run: async (payload, { signal }) => {
+                const conversation = new chat.MessageAccumulator();
+                let current = payload;
+                for (let turn = 0; turn < 10; turn++) {
+                  if (turn === 0 && current.trigger === "handover-prepare") {
+                    let isFinal: boolean;
+                    if (backend === "applyHandover") {
+                      const handover = await chat.waitForHandover({ payload: current });
+                      if (!handover || handover.kind === "handover-skip") return;
+                      await conversation.setMessages(
+                        o.history ?? (current.headStartMessages as UIMessage[])
+                      );
+                      const held = conversation.applyHandover(handover, handoverOptions);
+                      handovers.push(held);
+                      if (held) await chat.writeHandoverApprovals(held);
+                      isFinal = handover.isFinal || held !== undefined;
+                    } else {
+                      const consumed = await conversation.consumeHandover({
+                        payload: current,
+                        ...handoverOptions,
+                      });
+                      if (consumed.skipped) return;
+                      handovers.push(consumed);
+                      isFinal = consumed.isFinal;
+                    }
+                    if (!isFinal) {
+                      const { message } = await chat.pipeAndCapture(
+                        run(conversation.modelMessages, signal),
+                        { originalMessages: conversation.uiMessages }
+                      );
+                      if (message) await conversation.addResponse(message);
+                    }
+                  } else {
+                    const messages = await conversation.addIncoming(
+                      current.message ? [current.message] : [],
+                      current.trigger,
+                      turn
+                    );
+                    const { message } = await chat.pipeAndCapture(run(messages, signal), {
+                      originalMessages: conversation.uiMessages,
+                    });
+                    if (message) await conversation.addResponse(message);
+                  }
+                  saved.push([...conversation.uiMessages]);
+                  await chat.writeTurnComplete();
+                  const next = await chat.messages.waitWithIdleTimeout({
+                    idleTimeoutInSeconds: 60,
+                    timeout: "1h",
+                    spanName: "waiting for next message",
+                  });
+                  if (!next.ok) break;
+                  current = next.output;
+                }
+              },
+            });
+      return {
+        agent,
+        deleteCalls,
+        lookupCalls,
+        saved,
+        handovers,
+        modelCalls: () => modelCalls,
+      };
+    }
+
+    /** A case name as an id part, so two cases never share a chat. */
+    const slug = (name: string) => name.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+
+    /** Runs the real route for the first message, then hands its partial to the custom agent. */
+    async function handOverCustom(
+      name: string,
+      backend: Backend,
+      setup: {
+        routeGate?: unknown;
+        routeCalls?: RouteCall[];
+        /** Replaces the route's schema-only tools, for a route whose own tool runs. */
+        routeTools?: ToolSet;
+        routeToolApproval?: unknown;
+        agent?: CustomOptions;
+        /** The reply the app's history already holds under the handover id (a retried run). */
+        storedParts?: unknown[];
+      }
+    ) {
+      const chatId = `head-start-approval-custom-${name}`;
+      const routeCalls = setup.routeCalls ?? calls;
+      const { browserChunks, handover } = await runHeadStartRoute({
+        chatId,
+        routeTools: setup.routeTools ?? routeSchemaTools(routeCalls, setup.routeGate),
+        routeCalls,
+        routeToolApproval: setup.routeToolApproval,
+      });
+      global.fetch = originalFetch;
+      const built = buildCustom(`head-start-approval.custom.${name}`, backend, {
+        ...setup.agent,
+        ...(setup.storedParts
+          ? {
+              history: [
+                userMessage,
+                { id: handover.messageId, role: "assistant", parts: setup.storedParts },
+              ] as UIMessage[],
+            }
+          : {}),
+      });
+      const harness = mockChatAgent(built.agent, {
+        chatId,
+        mode: "handover-prepare",
+        headStartMessages: [userMessage],
+      });
+      const turn = await harness.sendHandover({
+        partialAssistantMessage: handover.partialAssistantMessage,
+        messageId: handover.messageId,
+        isFinal: handover.isFinal,
+      });
+      return { ...built, harness, turn, handover, browserChunks };
+    }
+
+    /** Answers the held message the way the browser does, and sends what `useChat` would send. */
+    const answerHeld = async (
+      run: Awaited<ReturnType<typeof handOverCustom>>,
+      decisions: Record<string, boolean>
+    ) => {
+      const answered = answerInBrowser(
+        await foldBrowserMessage(run.browserChunks, run.turn.chunks),
+        decisions
+      );
+      expect(answered.autoSends).toBe(true);
+      return run.harness.sendMessage(answered.wire);
+    };
+
+    /** A stored reply whose calls the user approved, with no results yet. */
+    const ANSWERED_PARTS = [
+      { type: "text", text: "Looking." },
+      ...[LOOKUP_CALL, DELETE_CALL].map((c, i) => ({
+        type: `tool-${c.name}`,
+        toolCallId: c.id,
+        state: "approval-responded",
+        input: c.input,
+        approval: { id: `user-approval-${i}`, approved: true },
+      })),
+    ] as unknown[];
+
+    describe.each(["customAgent", "createSession", "applyHandover"] as const)("%s", (backend) => {
+      // Catches: a custom agent running a handed-over call its own tool gates as soon as it takes
+      // over (the route approved it on the user's behalf), because only chat.agent held the step.
+      it("holds the step and asks about every call, running nothing", async () => {
+        const run = await handOverCustom("hold", backend, {
+          agent: { gate: true },
+        });
+        try {
+          expect(errorChunks(run.turn.chunks)).toEqual([]);
+          expect(toolErrors(run.turn.chunks)).toEqual([]);
+          const asked = approvalRequests(run.turn.chunks);
+          expect(asked.map((r) => r.toolCallId).sort()).toEqual(calls.map((c) => c.id).sort());
+          for (const request of asked) expect(request.approvalId).toMatch(/^handover-asked-/);
+          expect(run.deleteCalls).toEqual([]);
+          expect(run.lookupCalls).toEqual([]);
+          expect(run.modelCalls()).toBe(0);
+          // The loop is told the step is held, in the shape each entry point documents.
+          if (backend === "createSession") {
+            expect(run.handovers).toEqual([{ isFinal: true, held: true }]);
+          } else if (backend === "customAgent") {
+            expect(run.handovers).toEqual([{ isFinal: true, skipped: false, held: true }]);
+          } else {
+            expect(run.handovers).toEqual([
+              {
+                messageId: run.handover.messageId,
+                asked: calls.map((c) => ({
+                  toolCallId: c.id,
+                  approvalId: expect.stringMatching(/^handover-asked-/),
+                })),
+              },
+            ]);
+          }
+          // createSession saves after `complete()` returns, which is after the turn-complete.
+          await vi.waitFor(() => expect(run.saved).toHaveLength(1));
+          for (const call of calls) {
+            expect(toolPartsOf(run.saved[0], `tool-${call.name}`)).toMatchObject([
+              { state: "approval-requested" },
+            ]);
+          }
+        } finally {
+          await run.harness.close();
+        }
+      });
+
+      // Catches: the approved calls not running on the next turn (or a denied one running).
+      it.each([
+        ["approving both runs each exactly once", { lookup: true, delete: true }, 1, 1],
+        ["denying the gated call runs only the other", { lookup: true, delete: false }, 1, 0],
+        ["denying both runs nothing", { lookup: false, delete: false }, 0, 0],
+      ] as const)("%s", async (_name, answers, lookups, deletes) => {
+        const run = await handOverCustom(`answer-${answers.lookup}-${answers.delete}`, backend, {
+          agent: { gate: true },
+        });
+        try {
+          const answer = await answerHeld(run, {
+            [LOOKUP_CALL.id]: answers.lookup,
+            [DELETE_CALL.id]: answers.delete,
+          });
+          expect(errorChunks(answer.chunks)).toEqual([]);
+          expect(run.lookupCalls).toHaveLength(lookups);
+          expect(run.deleteCalls).toHaveLength(deletes);
+          expect(run.modelCalls()).toBe(1);
+          // Step 2 joins the held message: one assistant message under the handover id.
+          const assistants = run.saved.at(-1)!.filter((m) => m.role === "assistant");
+          expect(assistants.map((m) => m.id)).toEqual([run.handover.messageId]);
+        } finally {
+          await run.harness.close();
+        }
+      });
+
+      // Catches: the turn carrying the user's answers streaming into a fresh assistant message
+      // that holds no tool calls, so the approved tool's output has nothing to attach to (AI SDK
+      // 6.0.116 throws "No tool invocation found") and the reply lands under a new id, not the
+      // held message's.
+      it.each([
+        [
+          "approving both",
+          { lookup: true, delete: true },
+          ["output-available", "output-available"],
+        ],
+        [
+          "denying the gated call",
+          { lookup: true, delete: false },
+          ["output-available", "output-denied"],
+        ],
+      ] as const)(
+        "%s continues the held message with its output and step 2",
+        async (_n, answers, states) => {
+          const run = await handOverCustom(
+            `continue-${answers.lookup}-${answers.delete}`,
+            backend,
+            {
+              agent: { gate: true },
+            }
+          );
+          try {
+            const answered = answerInBrowser(
+              await foldBrowserMessage(run.browserChunks, run.turn.chunks),
+              { [LOOKUP_CALL.id]: answers.lookup, [DELETE_CALL.id]: answers.delete }
+            );
+            const answer = await run.harness.sendMessage(answered.wire);
+            expect(reportedErrors(answer.chunks)).toEqual([]);
+            if (answers.lookup) expect(outputsOf(answer.chunks, LOOKUP_CALL.id)).toHaveLength(1);
+            if (answers.delete) expect(outputsOf(answer.chunks, DELETE_CALL.id)).toHaveLength(1);
+            expect(answer.chunks.some((c) => c.type === "text-delta")).toBe(true);
+            // The second saved snapshot is the approval turn's; the first already has the held id.
+            await vi.waitFor(() => expect(run.saved).toHaveLength(2));
+            const saved = run.saved[1]!;
+            expect(saved.filter((m) => m.role === "assistant").map((m) => m.id)).toEqual([
+              run.handover.messageId,
+            ]);
+            expect(saved.at(-1)!.parts.some((p) => p.type === "text" && p.text === "Done.")).toBe(
+              true
+            );
+            // Folded in the browser over the answered message, the states land on the original one.
+            const folded = await foldBrowserMessage(
+              run.browserChunks,
+              run.turn.chunks,
+              answer.chunks
+            );
+            expect(folded.id).toBe(run.handover.messageId);
+            expect(
+              [LOOKUP_CALL, DELETE_CALL].map(
+                (c) => toolPartsOf([folded], `tool-${c.name}`)[0]?.state
+              )
+            ).toEqual(states);
+          } finally {
+            await run.harness.close();
+          }
+        }
+      );
+
+      // Catches: a custom agent asking again, or running nothing, for a call the route's own step 1
+      // already asked about (the route's request must stand, with no second request from the agent).
+      it("holds on the route's own request and adds none", async () => {
+        const run = await handOverCustom("route-asked", backend, {
+          routeGate: true,
+          routeCalls: [DELETE_CALL],
+          agent: { gate: true },
+        });
+        try {
+          expect(approvalRequests(run.browserChunks)).toHaveLength(1);
+          expect(approvalRequests(run.turn.chunks)).toHaveLength(0);
+          expect(run.deleteCalls).toEqual([]);
+          expect(run.modelCalls()).toBe(0);
+          const answer = await answerHeld(run, { [DELETE_CALL.id]: true });
+          expect(errorChunks(answer.chunks)).toEqual([]);
+          expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+        } finally {
+          await run.harness.close();
+        }
+      });
+
+      // Catches: the hold leaking onto a step no tool gates, or a function rule being evaluated
+      // here, where the context it reads is not known. A function holds whatever it would answer.
+      it.each([
+        ["an ungated step runs", undefined, false],
+        ["needsApproval false runs", false, false],
+        ["a function that answers no holds", () => false, true],
+        ["a function that answers no later holds", async () => false, true],
+        ["a function that answers yes later holds", async () => true, true],
+        [
+          "a function that gates only other input holds",
+          ({ path }: { path: string }) => path !== DELETE_INPUT.path,
+          true,
+        ],
+        // Catches: a rule that reads a context only the agent's own streamText has being run
+        // without it and answering no, so the call ran unasked. It answers no without a context.
+        [
+          "a function that reads a context the splice does not have holds",
+          (_input: unknown, options: { experimental_context?: { gated?: boolean } }) =>
+            options.experimental_context?.gated === true,
+          true,
+        ],
+      ] as const)("%s", async (name, gate, holds) => {
+        const run = await handOverCustom(`rule-${slug(name)}`, backend, {
+          agent: { gate },
+        });
+        try {
+          expect(run.deleteCalls).toHaveLength(holds ? 0 : 1);
+          expect(run.modelCalls()).toBe(holds ? 0 : 1);
+          expect(approvalRequests(run.turn.chunks)).toHaveLength(holds ? 2 : 0);
+        } finally {
+          await run.harness.close();
+        }
+      });
+
+      // Catches: a toolApproval the custom agent gives its own streamText (AI SDK 7) not being
+      // read, so a call it gates ran as soon as the agent took over.
+      describe.skipIf(!AI_SDK_7)("with AI SDK 7's toolApproval", () => {
+        // No tool gates the call itself, except where the status has to win over the tool's own gate.
+        it.each([
+          ["a user-approval status holds", { deleteFile: "user-approval" }, undefined, true, 0],
+          ["a function over every call holds", () => "approved", undefined, true, 0],
+          ["a per-tool function holds", { deleteFile: () => "approved" }, undefined, true, 0],
+          ["an unknown status holds", { deleteFile: "something-new" }, undefined, true, 0],
+          [
+            "a not-applicable status lets the call run",
+            { deleteFile: "not-applicable" },
+            true,
+            false,
+            1,
+          ],
+          ["an approved status lets the call run", { deleteFile: "approved" }, true, false, 1],
+          // Catches: a denied status being held, which would ask the user about a call the rule already refused.
+          ["a denied status runs nothing", { deleteFile: "denied" }, undefined, false, 0],
+        ] as const)("%s", async (name, toolApproval, gate, holds, deletes) => {
+          const run = await handOverCustom(`approval-${slug(name)}`, backend, {
+            agent: { gate, toolApproval },
+          });
+          try {
+            expect(run.deleteCalls).toHaveLength(deletes);
+            expect(run.modelCalls()).toBe(holds ? 0 : 1);
+            expect(approvalRequests(run.turn.chunks)).toHaveLength(holds ? 2 : 0);
+          } finally {
+            await run.harness.close();
+          }
+        });
+      });
+
+      // Catches: a custom agent saving a call the route already ran (its `toolApproval` approved it,
+      // and the partial carries the result) as an approved response with no result, so the call ran
+      // a second time on the agent once the held call was answered. It is saved `input-available`.
+      it.skipIf(!AI_SDK_7)("saves a call the route already ran as input-available", async () => {
+        const routeRan: unknown[] = [];
+        const run = await handOverCustom("route-ran", backend, {
+          routeTools: {
+            lookup: tool({
+              ...lookupSchema,
+              execute: async (input: unknown) => {
+                routeRan.push(input);
+                return { found: "route" };
+              },
+            }),
+            deleteFile: tool(deleteFileSchema(undefined) as never),
+          } as ToolSet,
+          routeToolApproval: { lookup: "approved" },
+          agent: { gate: true },
+        });
+        try {
+          expect(routeRan).toEqual([LOOKUP_CALL.input]);
+          await vi.waitFor(() => expect(run.saved).toHaveLength(1));
+          const savedLookup = toolPartsOf(run.saved[0], "tool-lookup");
+          expect(savedLookup).toMatchObject([{ state: "input-available" }]);
+          expect(savedLookup[0]).not.toHaveProperty("output");
+          expect(toolPartsOf(run.saved[0], "tool-deleteFile")).toMatchObject([
+            { state: "approval-requested" },
+          ]);
+          expect(run.lookupCalls).toEqual([]);
+          expect(run.deleteCalls).toEqual([]);
+        } finally {
+          await run.harness.close();
+        }
+      });
+
+      // Catches: a Head Start route that asked about a call leaving it with no result and no
+      // response when the loop passes nothing to the handover, since holding it needs no tool.
+      it("holds on the route's own request when the loop passes no rules", async () => {
+        const run = await handOverCustom("route-asked-no-rules", backend, {
+          routeGate: true,
+          routeCalls: [DELETE_CALL],
+          agent: { holdOnApproval: false },
+        });
+        try {
+          expect(approvalRequests(run.turn.chunks)).toHaveLength(0);
+          expect(run.deleteCalls).toEqual([]);
+          expect(run.modelCalls()).toBe(0);
+          const answer = await answerHeld(run, { [DELETE_CALL.id]: true });
+          expect(errorChunks(answer.chunks)).toEqual([]);
+          expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+        } finally {
+          await run.harness.close();
+        }
+      });
+
+      // Catches: a replay whose stored reply already holds the user's approvals stalling: the step
+      // was marked held with nothing left to ask, so the loop never ran the approved calls.
+      // Only a loop that seeds its own history carries tool parts: the client's `headStartMessages` are
+      // reduced to text.
+      it.skipIf(backend !== "applyHandover")(
+        "runs the approved calls of a stored reply the user already answered",
+        async () => {
+          const run = await handOverCustom("answered-" + backend, backend, {
+            agent: { gate: true },
+            storedParts: ANSWERED_PARTS,
+          });
+          try {
+            expect(errorChunks(run.turn.chunks)).toEqual([]);
+            expect(approvalRequests(run.turn.chunks)).toEqual([]);
+            expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+            expect(run.lookupCalls).toHaveLength(1);
+            expect(run.modelCalls()).toBe(1);
+          } finally {
+            await run.harness.close();
+          }
+        }
+      );
+
+      // Catches: a loop that is not continued when its stored reply stops at the last tool result
+      // with no follow-up step: the model has to run once and no tool may run again.
+      it.skipIf(backend !== "applyHandover")(
+        "continues a stored reply that stops at the last tool result",
+        async () => {
+          const run = await handOverCustom("stopped-" + backend, backend, {
+            agent: { gate: true },
+            storedParts: [
+              { type: "text", text: "Looking." },
+              {
+                type: "tool-lookup",
+                toolCallId: LOOKUP_CALL.id,
+                state: "output-available",
+                input: LOOKUP_CALL.input,
+                output: { found: "stored" },
+              },
+              {
+                type: "tool-deleteFile",
+                toolCallId: DELETE_CALL.id,
+                state: "output-available",
+                input: DELETE_INPUT,
+                output: { deleted: "stored" },
+              },
+            ],
+          });
+          try {
+            expect(errorChunks(run.turn.chunks)).toEqual([]);
+            expect(approvalRequests(run.turn.chunks)).toEqual([]);
+            expect(run.modelCalls()).toBe(1);
+            expect(run.deleteCalls).toEqual([]);
+            expect(run.lookupCalls).toEqual([]);
+          } finally {
+            await run.harness.close();
+          }
+        }
+      );
+
+      // Catches: existing custom-agent code changing behaviour. Without `tools` the handover is
+      // consumed as before: the pre-approved calls run.
+      it("leaves a loop that passes no tools as it was", async () => {
+        const run = await handOverCustom("no-tools", backend, {
+          agent: { gate: true, holdOnApproval: false },
+        });
+        try {
+          expect(approvalRequests(run.turn.chunks)).toHaveLength(0);
+          expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+          expect(run.modelCalls()).toBe(1);
+        } finally {
+          await run.harness.close();
+        }
+      });
+    });
+
+    // Catches: a step the user has to answer for being let through when the hydrated chain already
+    // carries the handed-over message (a retried run), because only a freshly spliced step held.
+    it("holds a step whose partial the hydrated chain already carries", async () => {
+      const accumulator = new chat.MessageAccumulator();
+      await accumulator.setMessages([
+        userMessage,
+        { id: "msg-handed-over", role: "assistant", parts: [{ type: "text", text: "Looking." }] },
+      ] as UIMessage[]);
+      const partial = [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: DELETE_CALL.id,
+              toolName: "deleteFile",
+              input: DELETE_INPUT,
+            },
+            {
+              type: "tool-approval-request",
+              toolCallId: DELETE_CALL.id,
+              approvalId: "handover-approval-0",
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            { type: "tool-approval-response", approvalId: "handover-approval-0", approved: true },
+          ],
+        },
+      ] as ModelMessage[];
+      const held = accumulator.applyHandover(
+        { partialAssistantMessage: partial, messageId: "msg-handed-over" },
+        { tools: { deleteFile: tool({ ...deleteFileSchema(true) }) } as never }
+      );
+      expect(held).toEqual({
+        messageId: "msg-handed-over",
+        asked: [
+          { toolCallId: DELETE_CALL.id, approvalId: expect.stringMatching(/^handover-asked-/) },
+        ],
+      });
+    });
+
+    // Catches: the held requests being returned for a message the hydrated chain already carries
+    // while the stored message never got the pending call, so the user's answer matched no stored
+    // approval request and addIncoming dropped it (the held call then never ran).
+    it.each([
+      [
+        "text only",
+        [{ type: "text", text: "Looking." }],
+        ["approval-requested", "approval-requested"],
+      ],
+      [
+        "the calls stored as pending",
+        [
+          { type: "text", text: "Looking." },
+          {
+            type: "tool-lookup",
+            toolCallId: LOOKUP_CALL.id,
+            state: "input-available",
+            input: LOOKUP_CALL.input,
+          },
+          {
+            type: "tool-deleteFile",
+            toolCallId: DELETE_CALL.id,
+            state: "input-available",
+            input: DELETE_INPUT,
+          },
+        ],
+        ["approval-requested", "approval-requested"],
+      ],
+      // A result the stored message already carries is not regressed, and the held call asks once.
+      [
+        "a call already finished",
+        [
+          {
+            type: "tool-lookup",
+            toolCallId: LOOKUP_CALL.id,
+            state: "output-available",
+            input: LOOKUP_CALL.input,
+            output: { found: true },
+          },
+          {
+            type: "tool-deleteFile",
+            toolCallId: DELETE_CALL.id,
+            state: "approval-requested",
+            input: DELETE_INPUT,
+            approval: { id: "handover-asked-stale" },
+          },
+        ],
+        ["output-available", "approval-requested"],
+      ],
+    ] as const)(
+      "keeps the held call answerable when the hydrated chain has it (%s)",
+      async (_name, storedParts, expectedStates) => {
+        const accumulator = new chat.MessageAccumulator();
+        await accumulator.setMessages([
+          userMessage,
+          { id: "msg-handed-over", role: "assistant", parts: storedParts },
+        ] as unknown as UIMessage[]);
+        // The route's step 1 as it hands it over: each call approved on the user's behalf.
+        const partial = [
+          {
+            role: "assistant",
+            content: [
+              { type: "text", text: "Looking." },
+              ...[LOOKUP_CALL, DELETE_CALL].flatMap((c, i) => [
+                { type: "tool-call", toolCallId: c.id, toolName: c.name, input: c.input },
+                {
+                  type: "tool-approval-request",
+                  toolCallId: c.id,
+                  approvalId: `handover-approval-${i}`,
+                },
+              ]),
+            ],
+          },
+          {
+            role: "tool",
+            content: [0, 1].map((i) => ({
+              type: "tool-approval-response",
+              approvalId: `handover-approval-${i}`,
+              approved: true,
+            })),
+          },
+        ] as ModelMessage[];
+        const held = accumulator.applyHandover(
+          { partialAssistantMessage: partial, messageId: "msg-handed-over" },
+          {
+            tools: {
+              deleteFile: tool({ ...deleteFileSchema(true) }),
+              lookup: tool({ ...lookupSchema }),
+            } as never,
+          }
+        );
+        const asked = held!.asked.find((a) => a.toolCallId === DELETE_CALL.id)!;
+        const stored = accumulator.uiMessages.filter((m) => m.role === "assistant");
+        expect(stored.map((m) => m.id)).toEqual(["msg-handed-over"]);
+        // One part per call, and a result the stored message already has is not regressed.
+        expect(
+          [LOOKUP_CALL, DELETE_CALL].map((c) =>
+            toolPartsOf(stored, `tool-${c.name}`).map((p) => p.state)
+          )
+        ).toEqual(expectedStates.map((state) => [state]));
+
+        // What the browser sends for the user's answer, slimmed the way the transport slims it.
+        const model = await accumulator.addIncoming(
+          [
+            {
+              id: "msg-handed-over",
+              role: "assistant",
+              parts: [
+                {
+                  type: "tool-deleteFile",
+                  toolCallId: DELETE_CALL.id,
+                  state: "approval-responded",
+                  approval: { id: asked.approvalId, approved: true },
+                },
+              ],
+            },
+          ] as unknown as UIMessage[],
+          "submit-message",
+          1
+        );
+        const answered = toolPartsOf(accumulator.uiMessages, "tool-deleteFile");
+        expect(answered).toMatchObject([
+          { state: "approval-responded", approval: { id: asked.approvalId, approved: true } },
+        ]);
+        const responses = model
+          .flatMap((m) => (Array.isArray(m.content) ? (m.content as { type: string }[]) : []))
+          .filter((p) => p.type === "tool-approval-response");
+        expect(responses).toMatchObject([{ approvalId: asked.approvalId, approved: true }]);
+      }
+    );
+
+    describe("a hydrated chain that already stores some of the held step", () => {
+      const finishedLookup = {
+        type: "tool-lookup",
+        toolCallId: LOOKUP_CALL.id,
+        state: "output-available",
+        input: LOOKUP_CALL.input,
+        output: { found: true },
+      };
+      const gatedTools = () =>
+        ({
+          deleteFile: tool({ ...deleteFileSchema(true) }),
+          lookup: tool({ ...lookupSchema }),
+        }) as never;
+
+      /**
+       * Runs the real route, then applies its handover over a stored copy of the reply, and folds
+       * what the held turn writes onto what the route streamed: the browser never has the stored
+       * copy, only the route's stream and the held turn's chunks.
+       */
+      async function applyOverStored(storedParts: unknown[]) {
+        const { browserChunks, handover } = await runHeadStartRoute({
+          chatId: "head-start-approval-stored-fold",
+          routeTools: routeSchemaTools(calls),
+          routeCalls: calls,
+        });
+        global.fetch = originalFetch;
+        const stored = {
+          id: handover.messageId,
+          role: "assistant",
+          parts: storedParts,
+        } as unknown as UIMessage;
+        const accumulator = new chat.MessageAccumulator();
+        await accumulator.setMessages([userMessage, stored]);
+        const held = accumulator.applyHandover(
+          {
+            partialAssistantMessage: handover.partialAssistantMessage as ModelMessage[],
+            messageId: handover.messageId,
+          },
+          { tools: gatedTools() }
+        );
+        const browser = await foldBrowserMessage(
+          browserChunks,
+          held ? (heldApprovalChunks(held.messageId, held.asked, held.settled) as Chunk[]) : []
+        );
+        return { held, browser, accumulator };
+      }
+
+      // Catches: the held step asking the user about a call the stored message already finished,
+      // which put the browser's finished call back to awaiting approval (and re-asked the user).
+      it("asks only about the call that is still waiting", async () => {
+        const { held, browser } = await applyOverStored([
+          finishedLookup,
+          {
+            type: "tool-deleteFile",
+            toolCallId: DELETE_CALL.id,
+            state: "approval-requested",
+            input: DELETE_INPUT,
+            approval: { id: "handover-asked-1" },
+          },
+        ]);
+        expect(held!.asked.map((a) => a.toolCallId)).toEqual([DELETE_CALL.id]);
+        expect(
+          [LOOKUP_CALL, DELETE_CALL].map((c) => toolPartsOf([browser], `tool-${c.name}`)[0]?.state)
+        ).toEqual(["output-available", "approval-requested"]);
+      });
+
+      // Catches: a stored output that was only preliminary (the tool was still streaming) being sent
+      // to the browser as the call's final result, without its flag, and the call never run again.
+      it("does not send a preliminary stored output as final", async () => {
+        const { held, browser } = await applyOverStored([
+          { ...finishedLookup, preliminary: true },
+          {
+            type: "tool-deleteFile",
+            toolCallId: DELETE_CALL.id,
+            state: "input-available",
+            input: DELETE_INPUT,
+          },
+        ]);
+        expect(held!.settled ?? []).toEqual([]);
+        // Still waiting: the call is asked about again.
+        expect(held!.asked.map((a) => a.toolCallId).sort()).toEqual(
+          [LOOKUP_CALL.id, DELETE_CALL.id].sort()
+        );
+        expect(toolPartsOf([browser], "tool-lookup")).toMatchObject([
+          { state: "approval-requested" },
+        ]);
+      });
+
+      // Catches: a call the user already answered being put back to awaiting approval by the held
+      // step (the user was asked a second time for a call they had approved or denied).
+      it.each([true, false])(
+        "keeps a call the user already answered (approved: %s) and does not ask again",
+        async (approved) => {
+          const { held, accumulator } = await applyOverStored([
+            finishedLookup,
+            {
+              type: "tool-deleteFile",
+              toolCallId: DELETE_CALL.id,
+              state: "approval-responded",
+              input: DELETE_INPUT,
+              approval: { id: "handover-asked-1", approved },
+            },
+          ]);
+          // Nothing is left awaiting the user, so the step is not held: the approved call runs.
+          expect(held).toBeUndefined();
+          expect(toolPartsOf(accumulator.uiMessages, "tool-deleteFile")).toMatchObject([
+            { state: "approval-responded", approval: { id: "handover-asked-1", approved } },
+          ]);
+        }
+      );
+    });
+  });
+
+  describe("chat.agent with a hydrated chain that already has the warm reply's message", () => {
+    const calls = [LOOKUP_CALL, DELETE_CALL];
+
+    /** Runs the route, then hands its partial to a chat.agent whose history already stores the reply. */
+    async function handOverStored(
+      name: string,
+      storedParts: (reply: { messageId: string; partial: ModelMessage[] }) => unknown[],
+      toolsVia: "option" | "streamText" = "option",
+      /** `needsApproval` on the route's `deleteFile`, so the route asks about it itself. */
+      routeGate?: unknown,
+      /** `needsApproval` on the agent's `lookup`. */
+      lookupGate?: unknown
+    ) {
+      const chatId = `head-start-approval-stored-${name}`;
+      const { browserChunks, handover } = await runHeadStartRoute({
+        chatId,
+        routeTools: routeSchemaTools(calls, routeGate),
+        routeCalls: calls,
+      });
+      global.fetch = originalFetch;
+      // The app's store: what `hydrateMessages` reads. It is updated once the held turn is saved.
+      const history = [
+        userMessage,
+        {
+          id: handover.messageId,
+          role: "assistant",
+          parts: storedParts({
+            messageId: handover.messageId!,
+            partial: handover.partialAssistantMessage as ModelMessage[],
+          }),
+        },
+      ] as unknown as UIMessage[];
+      const built = buildAgent(`head-start-approval.stored.${name}`, {
+        agentGate: true,
+        ...(lookupGate === undefined ? {} : { lookupGate }),
+        toolsVia,
+        history,
+      });
+      const harness = mockChatAgent(built.agent, {
+        chatId,
+        mode: "handover-prepare",
+        headStartMessages: [userMessage],
+      });
+      const turn = await harness.sendHandover({
+        partialAssistantMessage: handover.partialAssistantMessage,
+        messageId: handover.messageId,
+        isFinal: handover.isFinal,
+      });
+      const saveHeldTurn = () => history.splice(0, history.length, ...built.uiMessages[0]!);
+      return { ...built, harness, turn, handover, browserChunks, saveHeldTurn };
+    }
+
+    // Catches: a hydrated chain that already has the reply keeping its copy without the held calls,
+    // so the requests the agent wrote could not be answered (the stored message had no pending
+    // call for the answer, which was dropped and the held call never ran).
+    it("keeps the held calls answerable when the stored copy has only text", async () => {
+      const run = await handOverStored("text", () => [{ type: "text", text: "Looking." }]);
+      try {
+        expect(errorChunks(run.turn.chunks)).toEqual([]);
+        const asked = approvalRequests(run.turn.chunks);
+        expect(asked.map((r) => r.toolCallId).sort()).toEqual(calls.map((c) => c.id).sort());
+        const answered = answerInBrowser(
+          await foldBrowserMessage(run.browserChunks, run.turn.chunks),
+          { [LOOKUP_CALL.id]: true, [DELETE_CALL.id]: true }
+        );
+        run.saveHeldTurn();
+        const answer = await run.harness.sendMessage(answered.wire);
+        expect(errorChunks(answer.chunks)).toEqual([]);
+        expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+        expect(run.lookupCalls).toHaveLength(1);
+      } finally {
+        await run.harness.close();
+      }
+    });
+
+    // Catches: a bound streamText holding the step (it carries the route's approvals) while the
+    // hydrated chain's copy of the reply stays as the route approved it, so the requests the agent
+    // wrote could not be answered: the copy was not awaiting them, and the user's answer was dropped.
+    it("holds in the bound streamText and keeps the held calls answerable", async () => {
+      const run = await handOverStored(
+        "bound",
+        ({ partial }) => {
+          const approvals = readHandoverApprovals(partial);
+          return [
+            { type: "text", text: "Looking." },
+            ...calls.map((c) => ({
+              type: `tool-${c.name}`,
+              toolCallId: c.id,
+              state: "approval-responded",
+              input: c.input,
+              approval: { id: approvals.requests.get(c.id)![0], approved: true },
+            })),
+          ];
+        },
+        "streamText"
+      );
+      try {
+        expect(run.modelCalls()).toBe(0);
+        const asked = approvalRequests(run.turn.chunks);
+        expect(asked.map((r) => r.toolCallId).sort()).toEqual(calls.map((c) => c.id).sort());
+        // The saved reply takes the held form under the one id, the requests it asks about.
+        const saved = run.uiMessages[0]!.filter((m) => m.role === "assistant");
+        expect(saved.map((m) => m.id)).toEqual([run.handover.messageId]);
+        for (const request of asked) {
+          const part = toolPartsOf(
+            saved,
+            `tool-${calls.find((c) => c.id === request.toolCallId)!.name}`
+          );
+          expect(part).toMatchObject([
+            { state: "approval-requested", approval: { id: request.approvalId } },
+          ]);
+        }
+        const answered = answerInBrowser(
+          await foldBrowserMessage(run.browserChunks, run.turn.chunks),
+          { [LOOKUP_CALL.id]: true, [DELETE_CALL.id]: true }
+        );
+        run.saveHeldTurn();
+        const answer = await run.harness.sendMessage(answered.wire);
+        expect(errorChunks(answer.chunks)).toEqual([]);
+        expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+        expect(run.lookupCalls).toHaveLength(1);
+      } finally {
+        await run.harness.close();
+      }
+    });
+
+    // Catches: a replay whose stored reply already holds the user's approvals stalling: the step
+    // was marked held with nothing left to ask, so `run` was skipped and nothing progressed.
+    it("runs the approved calls of a stored reply the user already answered", async () => {
+      const run = await handOverStored("answered", () => [
+        { type: "text", text: "Looking." },
+        ...[LOOKUP_CALL, DELETE_CALL].map((c, i) => ({
+          type: `tool-${c.name}`,
+          toolCallId: c.id,
+          state: "approval-responded",
+          input: c.input,
+          approval: { id: `user-approval-${i}`, approved: true },
+        })),
+      ]);
+      try {
+        expect(errorChunks(run.turn.chunks)).toEqual([]);
+        expect(approvalRequests(run.turn.chunks)).toEqual([]);
+        expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+        expect(run.lookupCalls).toHaveLength(1);
+        expect(run.modelCalls()).toBe(1);
+        expect(run.uiMessages[0]!.filter((m) => m.role === "assistant").map((m) => m.id)).toEqual([
+          run.handover.messageId,
+        ]);
+      } finally {
+        await run.harness.close();
+      }
+    });
+
+    // Catches: a stored reply that stops at the last tool result (no follow-up step) ending the turn
+    // with no answer: the model has to run once, the reply gets its follow-up under the same id,
+    // and no tool runs again.
+    it("continues a stored reply that stops at the last tool result", async () => {
+      const run = await handOverStored("stopped", () => [
+        { type: "text", text: "Looking." },
+        {
+          type: "tool-lookup",
+          toolCallId: LOOKUP_CALL.id,
+          state: "output-available",
+          input: LOOKUP_CALL.input,
+          output: { found: "stored" },
+        },
+        {
+          type: "tool-deleteFile",
+          toolCallId: DELETE_CALL.id,
+          state: "output-available",
+          input: DELETE_INPUT,
+          output: { deleted: "stored" },
+        },
+      ]);
+      try {
+        expect(errorChunks(run.turn.chunks)).toEqual([]);
+        expect(approvalRequests(run.turn.chunks)).toEqual([]);
+        expect(run.modelCalls()).toBe(1);
+        expect(run.deleteCalls).toEqual([]);
+        expect(run.lookupCalls).toEqual([]);
+        const saved = run.uiMessages[0]!.filter((m) => m.role === "assistant");
+        expect(saved.map((m) => m.id)).toEqual([run.handover.messageId]);
+        expect(
+          saved[0]!.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text)
+        ).toEqual(["Looking.", "Done."]);
+      } finally {
+        await run.harness.close();
+      }
+    });
+
+    // Catches: a stored decision (an approval, or a denial) with no result, beside a call still
+    // waiting, never reaching the browser: no server chunk can move the browser's call to
+    // `approval-responded` (and AI SDK 6's predicate rejects `output-denied`), so answering the
+    // waiting call never auto-submitted. While the step is held, the decided call is asked again
+    // and runs only after the new answer.
+    it.each([
+      [
+        "an approved call",
+        { state: "approval-responded", approval: { id: "user-1", approved: true } },
+        true,
+      ],
+      [
+        "a denied call",
+        { state: "output-denied", approval: { id: "user-1", approved: false } },
+        false,
+      ],
+    ] as const)(
+      "asks again about %s the stored copy has a decision for, while another call is waiting",
+      async (_name, decided, answer) => {
+        const run = await handOverStored("decided-sibling-" + decided.state, () => [
+          { type: "text", text: "Looking." },
+          { type: "tool-lookup", toolCallId: LOOKUP_CALL.id, input: LOOKUP_CALL.input, ...decided },
+          {
+            type: "tool-deleteFile",
+            toolCallId: DELETE_CALL.id,
+            state: "input-available",
+            input: DELETE_INPUT,
+          },
+        ]);
+        try {
+          expect(
+            approvalRequests(run.turn.chunks)
+              .map((r) => r.toolCallId)
+              .sort()
+          ).toEqual([LOOKUP_CALL.id, DELETE_CALL.id].sort());
+          const browser = await foldBrowserMessage(run.browserChunks, run.turn.chunks);
+          expect(
+            [LOOKUP_CALL, DELETE_CALL].map(
+              (c) => toolPartsOf([browser], `tool-${c.name}`)[0]?.state
+            )
+          ).toEqual(["approval-requested", "approval-requested"]);
+          // Nothing ran on the stored decision.
+          expect(run.lookupCalls).toEqual([]);
+          expect(run.deleteCalls).toEqual([]);
+          const answered = answerInBrowser(browser, {
+            [LOOKUP_CALL.id]: answer,
+            [DELETE_CALL.id]: true,
+          });
+          expect(answered.autoSends).toBe(true);
+          run.saveHeldTurn();
+          const reply = await run.harness.sendMessage(answered.wire);
+          expect(errorChunks(reply.chunks)).toEqual([]);
+          expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+          expect(run.lookupCalls).toHaveLength(answer ? 1 : 0);
+        } finally {
+          await run.harness.close();
+        }
+      }
+    );
+
+    // Catches: a call the route already asked about, whose stored copy finished it, staying
+    // `approval-requested` in the browser (only the agent's own requests were checked), so the
+    // answer to the call still waiting was never sent and the finished call could run again.
+    it("sends a finished call the route asked about as finished", async () => {
+      const run = await handOverStored(
+        "route-asked-finished",
+        () => [
+          {
+            type: "tool-deleteFile",
+            toolCallId: DELETE_CALL.id,
+            state: "output-available",
+            input: DELETE_INPUT,
+            output: { deleted: "stored" },
+          },
+          {
+            type: "tool-lookup",
+            toolCallId: LOOKUP_CALL.id,
+            state: "input-available",
+            input: LOOKUP_CALL.input,
+          },
+        ],
+        "option",
+        true,
+        true
+      );
+      try {
+        // The agent asks about `lookup` only; the route's own request for `deleteFile` is stale.
+        expect(approvalRequests(run.turn.chunks).map((r) => r.toolCallId)).toEqual([
+          LOOKUP_CALL.id,
+        ]);
+        const browser = await foldBrowserMessage(run.browserChunks, run.turn.chunks);
+        expect(toolPartsOf([browser], "tool-deleteFile")).toMatchObject([
+          { state: "output-available", output: { deleted: "stored" } },
+        ]);
+        const answered = answerInBrowser(browser, { [LOOKUP_CALL.id]: true });
+        expect(answered.autoSends).toBe(true);
+        run.saveHeldTurn();
+        const answer = await run.harness.sendMessage(answered.wire);
+        expect(errorChunks(answer.chunks)).toEqual([]);
+        expect(run.lookupCalls).toHaveLength(1);
+        expect(run.deleteCalls).toEqual([]);
+      } finally {
+        await run.harness.close();
+      }
+    });
+
+    // Catches: a stored call that ended in an error reaching the browser as pending, or as finished
+    // without its error text.
+    it("sends a stored call that ended in an error as failed, with its error text", async () => {
+      const run = await handOverStored("finished-error", () => [
+        {
+          type: "tool-lookup",
+          toolCallId: LOOKUP_CALL.id,
+          state: "output-error",
+          input: LOOKUP_CALL.input,
+          errorText: "lookup failed",
+        },
+        {
+          type: "tool-deleteFile",
+          toolCallId: DELETE_CALL.id,
+          state: "input-available",
+          input: DELETE_INPUT,
+        },
+      ]);
+      try {
+        const browser = await foldBrowserMessage(run.browserChunks, run.turn.chunks);
+        expect(toolPartsOf([browser], "tool-lookup")).toMatchObject([
+          { state: "output-error", errorText: "lookup failed" },
+        ]);
+        expect(answerInBrowser(browser, { [DELETE_CALL.id]: true }).autoSends).toBe(true);
+      } finally {
+        await run.harness.close();
+      }
+    });
+
+    // Catches: a call the stored copy finished never reaching the browser. The route streamed it as
+    // pending and only the stored copy has its result, so the browser kept it pending and the
+    // documented `sendAutomaticallyWhen` never sent the answer to the call still waiting.
+    it("asks only about the call that is still waiting when the stored copy finished one", async () => {
+      const run = await handOverStored("finished", () => [
+        {
+          type: "tool-lookup",
+          toolCallId: LOOKUP_CALL.id,
+          state: "output-available",
+          input: LOOKUP_CALL.input,
+          output: { found: "stored" },
+        },
+        {
+          type: "tool-deleteFile",
+          toolCallId: DELETE_CALL.id,
+          state: "input-available",
+          input: DELETE_INPUT,
+        },
+      ]);
+      try {
+        const asked = approvalRequests(run.turn.chunks);
+        expect(asked.map((r) => r.toolCallId)).toEqual([DELETE_CALL.id]);
+        // The route plus the held turn, as `useChat` folds them: the finished call is finished.
+        const browser = await foldBrowserMessage(run.browserChunks, run.turn.chunks);
+        expect(toolPartsOf([browser], "tool-lookup")).toMatchObject([
+          { state: "output-available", output: { found: "stored" } },
+        ]);
+        expect(toolPartsOf([browser], "tool-deleteFile")).toMatchObject([
+          { state: "approval-requested" },
+        ]);
+        // Answering the one request makes the documented predicate send.
+        const answered = answerInBrowser(browser, { [DELETE_CALL.id]: true });
+        expect(answered.autoSends).toBe(true);
+        run.saveHeldTurn();
+        const answer = await run.harness.sendMessage(answered.wire);
+        expect(errorChunks(answer.chunks)).toEqual([]);
+        expect(run.deleteCalls).toEqual([DELETE_INPUT]);
+        expect(run.lookupCalls).toEqual([]);
+      } finally {
+        await run.harness.close();
+      }
     });
   });
 });
