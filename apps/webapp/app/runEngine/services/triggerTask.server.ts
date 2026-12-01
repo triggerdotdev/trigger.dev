@@ -569,11 +569,14 @@ export class RunEngineTriggerTaskService {
             environmentId: environment.id,
             environmentType: environment.type,
           });
-          // Deployed runs of a compute-only org run only on microVMs, like sandboxes, whatever
-          // the env or org worker queue overrides say.
+          // Deployed runs of a compute-only org or a secret proxy project run only on microVMs, like
+          // sandboxes, whatever the env or org worker queue overrides say. Only microVM cells
+          // provide the secret proxy.
           const computeOnly =
             environment.type !== "DEVELOPMENT" && computeOnlyEnabled(orgFeatureFlags);
-          const pinnedToCompute = !!executionPolicy || computeOnly;
+          const secretProxyRequired =
+            environment.type !== "DEVELOPMENT" && environment.project.secretProxyEnabled;
+          const pinnedToCompute = !!executionPolicy || computeOnly || secretProxyRequired;
           const migrated = resolveComputeMigration({
             baseWorkerQueue,
             baseEnableFastPath: enableFastPath,
@@ -640,9 +643,7 @@ export class RunEngineTriggerTaskService {
             ...(options.sessionInFirstSeq !== undefined
               ? { sessionInFirstSeq: options.sessionInFirstSeq }
               : {}),
-            ...(environment.type !== "DEVELOPMENT" && environment.project.secretProxyEnabled
-              ? { secretProxyRequired: true as const }
-              : {}),
+            ...(secretProxyRequired && { secretProxyRequired: true as const }),
             ...(executionPolicy
               ? { executionMode: "SANDBOX" as const, executionPolicy, sessionId: options.sessionId }
               : {}),

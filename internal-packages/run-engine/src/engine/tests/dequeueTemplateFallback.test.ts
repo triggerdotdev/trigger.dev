@@ -47,7 +47,7 @@ async function trigger(
   prisma: PrismaClientOrTransaction,
   environment: MinimalAuthenticatedEnvironment,
   taskIdentifier: string,
-  annotations?: { computeOnly?: true; executionMode?: "SANDBOX" }
+  annotations?: { computeOnly?: true; executionMode?: "SANDBOX"; secretProxyRequired?: true }
 ) {
   const run = await engine.trigger(
     {
@@ -162,10 +162,11 @@ describe("RunEngine dequeue on a worker queue that needs a template", () => {
     }
   );
 
-  // Catches: a compute-only or sandbox run moved to a container lane for lack of a template.
+  // Catches: a compute-only, sandbox or secret proxy run moved to a container lane for lack of a template.
   containerTest.for([
     { name: "compute-only", annotations: { computeOnly: true as const } },
     { name: "sandbox", annotations: { executionMode: "SANDBOX" as const } },
+    { name: "secret proxy", annotations: { secretProxyRequired: true as const } },
   ])(
     "keeps a $name run without a template on compute",
     async ({ annotations }, { prisma, redisOptions }) => {

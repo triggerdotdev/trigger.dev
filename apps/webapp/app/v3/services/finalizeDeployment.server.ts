@@ -53,6 +53,7 @@ export class FinalizeDeploymentService extends BaseService {
         worker: {
           include: {
             tasks: true,
+            project: { select: { secretProxyEnabled: true } },
           },
         },
         machines: { select: { machineId: true, templateKey: true } },
@@ -94,17 +95,25 @@ export class FinalizeDeploymentService extends BaseService {
         ? await loadOrgFeatureFlags(this._prisma, authenticatedEnv.organizationId)
         : primaryOrgFeatureFlags;
 
-    // Sandbox tasks and compute-only orgs run only on microVMs, so a deployment without a
-    // template cannot serve them.
+    // Sandbox tasks, compute-only orgs and secret proxy projects run only on microVMs, so a deployment
+    // without a template cannot serve them.
     const sandboxTask = deployment.worker.tasks.find((task) => task.executionMode === "SANDBOX");
-    if (!deployment.templateKey && (sandboxTask || computeOnlyEnabled(orgFeatureFlags))) {
+    const secretProxyProject = deployment.worker.project.secretProxyEnabled;
+    const computeOnly = computeOnlyEnabled(orgFeatureFlags) || secretProxyProject;
+    if (!deployment.templateKey && (sandboxTask || computeOnly)) {
       const error = sandboxTask
         ? {
             name: "MissingComputeTemplate",
             message: `Sandbox task "${sandboxTask.slug}" needs microVM compute, but this deployment has no compute template.`,
           }
-        : { name: "DeploymentFailed", message: COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE };
-      if (!sandboxTask) {
+        : secretProxyProject
+          ? {
+              name: "MissingComputeTemplate",
+              message:
+                "This project uses the secret proxy, which needs microVM compute, but this deployment has no compute template.",
+            }
+          : { name: "DeploymentFailed", message: COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE };
+      if (!sandboxTask && !secretProxyProject) {
         // The reason stays in the log: the user only learns what to do next.
         logger.warn("Finalize refused: compute-only org's deployment has no template", {
           organizationId: authenticatedEnv.organizationId,
@@ -120,7 +129,7 @@ export class FinalizeDeploymentService extends BaseService {
     const machineImageError = missingMachineImage(
       deployment.machines,
       deployment.worker.tasks,
-      computeOnlyEnabled(orgFeatureFlags)
+      computeOnly
     );
     if (machineImageError) {
       await failRefusedDeployment(this._prisma, authenticatedEnv, deployment.friendlyId, {

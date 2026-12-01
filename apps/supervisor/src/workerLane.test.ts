@@ -24,4 +24,9 @@ describe("mayWarmStart", () => {
     expect(mayWarmStart({ executionMode: "SANDBOX" })).toBe(false);
     expect(mayWarmStart({ computeOnly: true })).toBe(false);
   });
+
+  // Catches: pinning secret proxy runs to compute also turning off their warm reuse
+  it("lets a secret proxy run warm start", () => {
+    expect(mayWarmStart({ secretProxyRequired: true })).toBe(true);
+  });
 });

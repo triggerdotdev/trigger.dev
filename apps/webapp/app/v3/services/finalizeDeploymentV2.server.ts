@@ -279,7 +279,11 @@ export class FinalizeDeploymentV2Service extends BaseService {
     deployment: {
       id: string;
       imageReference: string | null;
-      worker: { id: string; project: { id: string }; metadata: unknown } | null;
+      worker: {
+        id: string;
+        project: { id: string; secretProxyEnabled: boolean };
+        metadata: unknown;
+      } | null;
     },
     deploymentFriendlyId: string,
     body: FinalizeDeploymentRequestBody,
@@ -304,7 +308,8 @@ export class FinalizeDeploymentV2Service extends BaseService {
       imageDigest: body.imageDigest,
       workerMetadata: deployment.worker.metadata,
       writer,
-      requireTemplate: sandboxTask !== null || computeOnly,
+      requireTemplate:
+        sandboxTask !== null || computeOnly || deployment.worker.project.secretProxyEnabled,
       workerId: deployment.worker.id,
       machineImages,
     });

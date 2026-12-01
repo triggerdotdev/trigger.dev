@@ -31,7 +31,12 @@ beforeAll(async () => {
     // The engine worker is what requeues a run once its waitpoint completes.
     overrideEnv: { RUN_ENGINE_WORKER_ENABLED: "1" },
   });
-  fixtures = await seedEngineFixtures(server.prisma, { taskCount: 1 });
+  // A microVM group and a deployment with a template, so a run pinned to compute can be placed.
+  fixtures = await seedEngineFixtures(server.prisma, {
+    taskCount: 1,
+    workloadType: "MICROVM",
+    templateKey: "continue-e2e-template",
+  });
   api = new ApiClient(server.webapp.baseUrl, fixtures.environmentApiKey);
   supervisor = new SupervisorHttpClient({
     apiUrl: server.webapp.baseUrl,
@@ -74,7 +79,9 @@ describe("secret proxy requirement", () => {
     await setProjectFlag(true);
     let runId: string;
     try {
-      ({ id: runId } = await trigger());
+      // The webapp reloads its worker group snapshot on an interval. Until it has the seeded microVM
+      // group, a run pinned to compute is refused at trigger.
+      ({ id: runId } = await vi.waitFor(trigger, { timeout: 15_000, interval: 250 }));
     } finally {
       await setProjectFlag(false);
     }
