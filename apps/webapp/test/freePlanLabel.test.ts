@@ -55,7 +55,7 @@ describe("planButton", () => {
     }
   });
 
-  it("upgrades at once and downgrades with a confirmation", () => {
+  it("confirms both upgrades and downgrades", () => {
     expect(buttons(on("hobby"))).toEqual({
       free: { label: "Downgrade to Free", disabled: false, confirm: "downgrade" },
       hobby: { label: "Current plan", disabled: true },
@@ -63,8 +63,8 @@ describe("planButton", () => {
     });
     expect(buttons(on("free"))).toEqual({
       free: { label: "Current plan", disabled: true },
-      hobby: { label: "Upgrade to Hobby", disabled: false },
-      pro: { label: "Upgrade to Pro", disabled: false },
+      hobby: { label: "Upgrade to Hobby", disabled: false, confirm: "upgrade" },
+      pro: { label: "Upgrade to Pro", disabled: false, confirm: "upgrade" },
     });
   });
 });

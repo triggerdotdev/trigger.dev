@@ -66,6 +66,7 @@ export function OrgBanner() {
     showEnvironmentWarning: isPaused || isArchived,
     deploysAwaitCardVerification,
     showSelfServe,
+    isFreePlan: currentPlan?.v3Subscription?.isPaying === false,
   });
 
   const hideConcurrencyButton = location.pathname.endsWith("/concurrency");
