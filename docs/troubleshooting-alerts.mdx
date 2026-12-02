@@ -1,6 +1,6 @@
 ---
 title: "Alerts"
-description: "Get alerted when runs or deployments fail, or when deployments succeed."
+description: "Get alerted when runs or deployments fail, when deployments succeed, or when you hit a limit."
 ---
 
 import { PrivateBeta } from "/snippets/feature-status.jsx";
@@ -10,8 +10,9 @@ We support receiving alerts for the following events:
 - Deployment fails
 - Deployment succeeds
 - A new error group appears, regresses, or is unignored
+- A limit is reached or approached
 
-The first three are created from the **Alerts** page. The fourth — an **Error group** alert — is created from the **Errors** page instead, but appears in the same Alerts table once created. It behaves quite differently from a run failure alert; see [Error group alerts](#error-group-alerts) below.
+The first three are created from the **Alerts** page. The fourth — an **Error group** alert — is created from the **Errors** page instead, but appears in the same Alerts table once created. It behaves quite differently from a run failure alert; see [Error group alerts](#error-group-alerts) below. The last one is a [Limits alert](#limits-alerts).
 
 <Note>
   If you want to be told about **every** run that fails, choose a **run fails** alert. An Error group
@@ -151,6 +152,13 @@ export async function action({ request }: ActionFunctionArgs) {
         console.log("[Webhook Internal Test] Error group alert webhook received", { event });
         break;
       }
+      case "alert.raised": {
+        console.log("[Webhook Internal Test] Alert raised webhook received", {
+          capabilityKey: event.object.alert.capabilityKey,
+          facts: event.object.event.facts,
+        });
+        break;
+      }
       default: {
         console.log("[Webhook Internal Test] Unhandled webhook type", { event });
       }
@@ -194,7 +202,7 @@ When you create a webhook alert, you'll receive different payloads depending on 
 </ParamField>
 
 <ParamField path="type" type="string">
-  The type of alert webhook. One of: `alert.run.failed`, `alert.deployment.success`, `alert.deployment.failed`, or `alert.error`
+  The type of alert webhook. One of: `alert.run.failed`, `alert.deployment.success`, `alert.deployment.failed`, `alert.error`, or `alert.raised`
 </ParamField>
 
 ### Run Failed Alert
@@ -643,4 +651,54 @@ This webhook is sent for an [error group alert](#error-group-alerts). The payloa
 
 <ParamField path="object.dashboardUrl" type="string">
   URL to view the error in the dashboard
+</ParamField>
+
+### Alert Raised
+
+This webhook is sent when a [Limits alert](#limits-alerts) raises. The payload is available on the `object` property.
+
+Use `@trigger.dev/sdk` 4.9.2 or later. Older versions don't have the `alert.raised` type, and `webhooks.constructEvent` throws a `WebhookError` for this webhook.
+
+<ParamField path="object.alert.id" type="string">
+  Alert ID
+</ParamField>
+
+<ParamField path="object.alert.name" type="string | null">
+  Alert name. `null` if the alert has no name.
+</ParamField>
+
+<ParamField path="object.alert.capabilityKey" type="string">
+  What the alert watches, for example `limits.api` or `limits.all`
+</ParamField>
+
+<ParamField path="object.event.id" type="string">
+  Event ID
+</ParamField>
+
+<ParamField path="object.event.type" type="string">
+  Event type. This is `raised`.
+</ParamField>
+
+<ParamField path="object.event.at" type="datetime">
+  When the alert raised
+</ParamField>
+
+<ParamField path="object.event.facts" type="object">
+  Details about what raised the alert. The keys vary by alert, so treat this as free-form data.
+</ParamField>
+
+<ParamField path="object.event.summary" type="string">
+  One-line summary of the event. Only set for some alerts.
+</ParamField>
+
+<ParamField path="object.environment.id" type="string">
+  Environment ID
+</ParamField>
+
+<ParamField path="object.organization.id" type="string">
+  Organization ID
+</ParamField>
+
+<ParamField path="object.project.id" type="string">
+  Project ID
 </ParamField>
