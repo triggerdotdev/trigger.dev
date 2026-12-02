@@ -76,7 +76,17 @@ Pick one check, or several for one combined alert. Each check has thresholds you
 
 ### Queues alerts
 
-Queues alerts watch queue depth, how long the oldest run has been waiting, concurrency usage, scheduling delay, or a queue stalling. They watch one queue, queues matching a pattern such as `worker-*`, or all queues. They are offered only when queue metrics are enabled on the Trigger.dev instance.
+| Alert                        | Raises when                                                                        |
+| :--------------------------- | :--------------------------------------------------------------------------------- |
+| Depth getting too high       | The peak number of runs waiting in a queue crosses your threshold.                 |
+| Oldest run waiting too long  | The oldest run still waiting in a queue has waited longer than your threshold.     |
+| Concurrency usage spiking    | The share of a queue's concurrency limit in use crosses your threshold.            |
+| A queue stalling             | A queue has runs waiting but none started.                                         |
+| Scheduling delay climbing    | The p95 time between a run being queued and starting crosses your threshold.       |
+
+Queues alerts watch one queue, queues matching a pattern such as `worker-*`, or all queues. To start one for a specific queue, click **Watch** on the queue's page, or select **Watch…** from the queue's menu in the queue list.
+
+If you self-host Trigger.dev, Queues alerts need queue metrics enabled on your instance.
 
 ### Limits alerts
 
@@ -96,7 +106,7 @@ Queue size and Webhook processing only have the approaching signal.
 
 When you watch more than one limit, choose **Raise when any** to raise when at least one selected limit fires, or **Raise when all** to raise only when every selected limit fires at the same time.
 
-Environment concurrency and Queue size are offered only when queue metrics are enabled on the Trigger.dev instance.
+If you self-host Trigger.dev, Environment concurrency and Queue size need queue metrics enabled on your instance.
 
 A limit shows "No data" until its metrics exist, for example before your environment has made any API requests or received any webhooks. You can query these metrics yourself, see [Platform limit metrics](/observability/query#platform-limit-metrics).
 
