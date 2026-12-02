@@ -37,6 +37,8 @@ After the turn finishes, the run stays active for `idleTimeoutInSeconds` (30 sec
 
 [`turnTimeout`](/ai-chat/backend#chat-agent) controls how long a run waits for the next message (default `"1h"`). When it expires, the run ends. A later answer starts a continuation run that restores the conversation from [transcript storage](/ai-chat/transcript-storage). Raising `maxDuration` isn't necessary for time spent suspended.
 
+See [agent compute costs](/ai-chat/agent-compute-costs) for what you're billed for while an agent waits.
+
 ## Backend: define the tool
 
 Define an `inputSchema` for the question and omit `execute` so the frontend can supply the answer. When the model calls `askUser`, `streamText` returns control to your agent.
