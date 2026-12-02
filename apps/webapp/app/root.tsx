@@ -26,7 +26,8 @@ import { resolveThemePreference, useSystemThemeSync } from "./hooks/useSystemThe
 import { clearImpersonation } from "./models/admin.server";
 import { getImpersonationState, getRawImpersonationId } from "./services/impersonation.server";
 import { getUser } from "./services/session.server";
-import { adminOriginForRequest } from "./services/adminOrigin.server";
+import { adminEnvForRequest, adminOriginForRequest } from "./services/adminOrigin.server";
+import { ADMIN_ENV_FAVICON } from "./utils/adminEnv";
 import { docsHintCookie } from "./services/docsReader.server";
 import { signupConversionsForPage } from "./services/signupConversions.server";
 import {
@@ -66,7 +67,7 @@ export const meta: MetaFunction = ({ data }) => {
   const typedData = data as UseDataFunctionReturn<typeof loader>;
   return [
     // Pages declare their own title with `pageMeta`; this is the fallback.
-    { title: appTitle(typedData?.appEnv) },
+    { title: appTitle(typedData?.appEnv, typedData?.adminEnv) },
     {
       name: "viewport",
       content: "width=1024, initial-scale=1",
@@ -155,6 +156,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       posthogUiHost,
       features,
       appEnv: env.APP_ENV,
+      adminEnv: adminEnvForRequest(request),
       appOrigin,
       publicAppOrigin: env.PUBLIC_APP_ORIGIN,
       apiOrigin: env.API_ORIGIN ?? appOrigin,
@@ -227,6 +229,7 @@ export default function App() {
     iconContrast,
     underlineLinks,
     systemThemes,
+    adminEnv,
   } = useTypedLoaderData<typeof loader>();
   usePostHog(posthogProjectKey, posthogUiHost);
   useSystemThemeSync(themePreference, systemThemes);
@@ -260,6 +263,7 @@ export default function App() {
         <StaleAssetRecovery isProduction={isProduction} />
         <Meta />
         <Links />
+        {adminEnv && <link rel="icon" type="image/svg+xml" href={ADMIN_ENV_FAVICON[adminEnv]} />}
       </head>
       <body className="h-full overflow-hidden bg-background-dimmed antialiased">
         <ShortcutsProvider>

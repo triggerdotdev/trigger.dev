@@ -1,6 +1,7 @@
 import type { MetaDescriptor, MetaFunction } from "@remix-run/node";
 import type { UseDataFunctionReturn } from "remix-typedjson";
 import { appEnvTitleTag } from "~/utils";
+import { type AdminEnv, withAdminEnvPrefix } from "~/utils/adminEnv";
 
 /**
  * Tab titles. Every page exports `export const meta = pageMeta(...)` and only says what the page
@@ -37,8 +38,13 @@ type PageInput<TLoader> =
     }) => TitleSegments | undefined);
 
 /** The title used when no page declares one. */
-export function appTitle(appEnv?: string): string {
-  return `${APP_NAME}${appEnvTitleTag(appEnv)}`;
+export function appTitle(appEnv?: string, adminEnv?: AdminEnv): string {
+  return withAdminEnvPrefix(appName(appEnv, adminEnv), adminEnv);
+}
+
+/** On the admin origin the env leads the title instead, so drop the trailing tag. */
+function appName(appEnv: string | undefined, adminEnv: AdminEnv | undefined): string {
+  return adminEnv ? APP_NAME : `${APP_NAME}${appEnvTitleTag(appEnv)}`;
 }
 
 /**
@@ -58,9 +64,11 @@ export function pageMeta<TLoader = unknown>(page: PageInput<TLoader>): MetaFunct
 
 /** Builds the full title from the page segments, the org scope and the app title. */
 function composePageTitle(segments: string[], matches: Matches): string {
-  return [...segments, scopeFromMatches(matches), appTitle(appEnvFromMatches(matches))]
+  const { appEnv, adminEnv } = rootDataFromMatches(matches);
+  const title = [...segments, scopeFromMatches(matches), appName(appEnv, adminEnv)]
     .filter((segment): segment is string => Boolean(segment))
     .join(" | ");
+  return withAdminEnvPrefix(title, adminEnv);
 }
 
 /**
@@ -74,9 +82,8 @@ function scopeFromMatches(matches: Matches): string | undefined {
   return data?.organization?.title ?? undefined;
 }
 
-function appEnvFromMatches(matches: Matches): string | undefined {
-  const rootData = matches[0]?.data as { appEnv?: string } | undefined;
-  return rootData?.appEnv;
+function rootDataFromMatches(matches: Matches): { appEnv?: string; adminEnv?: AdminEnv } {
+  return (matches[0]?.data as { appEnv?: string; adminEnv?: AdminEnv } | undefined) ?? {};
 }
 
 /** Non-title tags (viewport, robots) from the nearest ancestor, which Remix would otherwise drop. */
