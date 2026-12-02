@@ -110,3 +110,7 @@ A waiter only matches deliveries that arrive after it is created. Create it befo
 
    Use `orgs/ORG/hooks` for an organization webhook. For a GitHub App, set the webhook URL and secret in the app's settings. If you configure an App's webhook through the API, set `content_type` to `json`.
 4. Trigger an event in the repository, or use the endpoint's **Test** tab, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+
+## Example project
+
+The [API change notifier example](/guides/example-projects/api-change-notifier) starts an AI agent when a merged pull request changes an OpenAPI spec, then uses a [waiter](/webhooks/waiters) to pause the run until a second GitHub event, the docs PR being closed, arrives.

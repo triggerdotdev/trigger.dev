@@ -696,6 +696,7 @@
             "group": "Example projects",
             "pages": [
               "guides/example-projects/anchor-browser-web-scraper",
+              "guides/example-projects/api-change-notifier",
               "guides/example-projects/ask-trigger-chat-agent",
               "guides/example-projects/attio-lead-agent",
               "guides/example-projects/batch-llm-evaluator",
