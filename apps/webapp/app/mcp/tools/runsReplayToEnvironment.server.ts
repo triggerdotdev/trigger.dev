@@ -18,6 +18,7 @@ import type { McpIdentity, McpSubject } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, textResult } from "./define.server";
 import { defineWriteTool, fencedError, staleApproval } from "./defineWrite.server";
+import { runNotFound } from "./format/runs";
 import { escapeLayout, escapeText } from "./format/runsEditPreview";
 import { defaultReplayRun, type RunsWriteOptions } from "./runsWrite.server";
 import { ReplayRunToEnvironmentInput } from "./schemas/write";
@@ -34,7 +35,6 @@ type Plan = Authorized & { preview: string; version: string | undefined };
 const SOURCE_ARGS = new Set([
   "runId",
   "projectRef",
-  "configPath",
   "environment",
   "branch",
   "targetEnvironment",
@@ -73,7 +73,7 @@ async function authorizeReplay(
     { friendlyId: input.runId, runtimeEnvironmentId: subject.environmentId },
     prisma
   );
-  if (!taskRun) return { refuse: "Run not found" };
+  if (!taskRun) return { refuse: runNotFound(input.runId, input) };
 
   if (input.targetEnvironment === "preview" && input.targetBranch === undefined) {
     return { refuse: "Pass targetBranch to replay into a preview branch." };
@@ -266,7 +266,6 @@ export function createReplayToEnvironmentTools(
         const {
           runId,
           projectRef,
-          configPath,
           environment: _env,
           branch,
           targetEnvironment,

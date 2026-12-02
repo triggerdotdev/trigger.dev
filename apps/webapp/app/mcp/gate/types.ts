@@ -15,11 +15,30 @@ export type McpSubject = {
 
 export type McpApprovalClass = "required" | "configurable" | "none";
 
-export type McpPreviewRefusal = { refuse: string };
+export type McpRefusalKind =
+  | "missing_project"
+  | "missing_environment"
+  | "missing_branch"
+  | "not_authorized"
+  | "insufficient_scope"
+  | "forbidden"
+  | "remote_mcp_not_enabled"
+  | "policy_blocked"
+  | "access_check_failed"
+  | "refused"
+  | "user_denied"
+  | "not_found"
+  | "run_elsewhere";
+
+export type McpFoundBy = "run_id_project" | "run_id_environment";
+
+export type McpPreviewRefusal = { refuse: string; kind?: McpRefusalKind };
 
 export type McpPrecheckDenial =
   | "forbidden"
   | { action: RbacScopeAction; subject: RbacScopeResourceType; id?: string };
+
+export type McpAuthorizeFor = (args: unknown) => Promise<McpSubject | null>;
 
 export type McpConfirmSpec<A = unknown> = {
   /**
@@ -41,7 +60,8 @@ export type McpConfirmSpec<A = unknown> = {
     args: A,
     subject: McpSubject | null,
     ability?: RbacAbility,
-    identity?: McpIdentity
+    identity?: McpIdentity,
+    authorizeFor?: McpAuthorizeFor
   ) => string | McpPreviewRefusal | Promise<string | McpPreviewRefusal>;
 };
 
@@ -75,6 +95,8 @@ export type McpRequestExtra = {
   requestId: string | number;
   era?: "legacy" | "modern";
   client?: McpClientIdentity;
+  /** The caller left out `environment`, so the schema default was used. */
+  environmentDefaulted?: true;
 };
 
 export type McpToolContext = {
@@ -86,4 +108,5 @@ export type McpToolContext = {
   signal: AbortSignal;
   requestId: string | number;
   confirmation?: { id: string; preview: string };
+  authorizeFor?: McpAuthorizeFor;
 };

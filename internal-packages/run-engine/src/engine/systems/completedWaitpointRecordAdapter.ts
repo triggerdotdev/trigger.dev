@@ -1,7 +1,7 @@
 // Resolves completed waitpoint ids to CompletedWaitpointRecords, one per distinct id. Legacy ids
 // resolve through Postgres, and store-format ids through the waitpoint store.
-import { parseWaitpointId } from "@trigger.dev/core/v3/isomorphic";
-import type { CompletedWaitpointRecord } from "@internal/run-store";
+import { parseWaitpointId, resolveShard } from "@trigger.dev/core/v3/isomorphic";
+import { type CompletedWaitpointRecord, MEMORYDB_SHARD_KEY } from "@internal/run-store";
 import type {
   WaitpointCompletion,
   WaitpointRecordInput,
@@ -87,8 +87,14 @@ function storeRecordOutput(
   completion: WaitpointCompletion
 ): CompletedWaitpointRecord["output"] {
   // Before the null check: the store can hold a RUN success's output as null because it is derived
-  // from TaskRun.output. Null must still give deriveFromRun here, unlike the Postgres write side.
-  if (record.type === "RUN" && !completion.outputIsError && record.completedByTaskRunId) {
+  // from TaskRun.output. Null must still give deriveFromRun here, unlike the Postgres write side. A
+  // child born in MemoryDB keeps its stored output, so its parent never reads the child's run record.
+  if (
+    record.type === "RUN" &&
+    !completion.outputIsError &&
+    record.completedByTaskRunId &&
+    resolveShard(record.completedByTaskRunId) !== MEMORYDB_SHARD_KEY
+  ) {
     return { deriveFromRun: true };
   }
   const output = completion.output;

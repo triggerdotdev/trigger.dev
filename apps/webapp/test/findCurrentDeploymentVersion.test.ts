@@ -63,7 +63,11 @@ describe("findCurrentDeployment", () => {
     expect(calls).toEqual([
       {
         where: { environmentId: "env_1", label: "current" },
-        select: { deployment: { select: { version: true, workerId: true, createdAt: true } } },
+        select: {
+          deployment: {
+            select: { version: true, workerId: true, createdAt: true, deployedAt: true },
+          },
+        },
       },
     ]);
   });

@@ -24,6 +24,12 @@ import {
 } from "~/components/primitives/Dialog";
 import { cn } from "~/utils/cn";
 import {
+  DEFAULT_PROXY_ALLOWED_HEADERS,
+  isAllowedProxyHeader,
+  MAX_PROXY_ALLOWED_HEADERS,
+  MAX_PROXY_ALLOWED_HOSTS,
+} from "~/services/secretProxy/proxyPolicy";
+import {
   useEnvironmentVariablesActionPath,
   type MaskedEnvironmentVariable,
 } from "./EnvironmentVariableControls";
@@ -122,7 +128,6 @@ function EnableVaultButton() {
   );
 }
 
-const MAX_DOMAINS = 64;
 const vaultPillClassName =
   "inline-flex h-6 items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2 font-mono text-xs text-indigo-300";
 
@@ -177,15 +182,81 @@ export function DomainInput({
   domains: string[];
   onChange: (domains: string[]) => void;
 }) {
+  return (
+    <PillListInput
+      id="vault-domains"
+      name="domains"
+      label="Allowed domains"
+      placeholder="api.example.com"
+      max={MAX_PROXY_ALLOWED_HOSTS}
+      values={domains}
+      onChange={onChange}
+    />
+  );
+}
+
+/** The request headers a Secret Proxy value may be placed in. */
+export function HeaderInput({
+  headers,
+  onChange,
+}: {
+  headers: string[];
+  onChange: (headers: string[]) => void;
+}) {
+  const invalid = headers.filter((header) => !isAllowedProxyHeader(header));
+  return (
+    <div className="grid gap-1">
+      <PillListInput
+        id="vault-headers"
+        name="headers"
+        label="Allowed headers"
+        placeholder="authorization"
+        max={MAX_PROXY_ALLOWED_HEADERS}
+        values={headers}
+        onChange={onChange}
+      />
+      {invalid.length > 0 && (
+        <p role="alert" className="text-xs text-error">
+          Can't use {invalid.join(", ")}. Enter header names like <code>authorization</code> or{" "}
+          <code>x-api-key</code>. Routing and proxy headers such as <code>host</code> aren't
+          allowed.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A list of lowercase names entered as pills, submitted comma-separated in a hidden `name` field.
+ * Space, comma, Enter and Tab end a name. Names aren't checked here: the server refuses an invalid
+ * list, so nothing entered is silently dropped.
+ */
+function PillListInput({
+  id,
+  name,
+  label,
+  placeholder,
+  max,
+  values,
+  onChange,
+}: {
+  id: string;
+  name: string;
+  label: string;
+  placeholder: string;
+  max: number;
+  values: string[];
+  onChange: (values: string[]) => void;
+}) {
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   const add = (text: string) => {
-    const added = text
+    const entered = text
       .toLowerCase()
       .split(/[\s,]+/)
-      .filter((domain) => domain && !domains.includes(domain));
-    if (added.length) onChange([...new Set([...domains, ...added])].slice(0, MAX_DOMAINS));
+      .filter((value) => value && !values.includes(value));
+    if (entered.length) onChange([...new Set([...values, ...entered])].slice(0, max));
     setDraft("");
   };
 
@@ -196,16 +267,16 @@ export function DomainInput({
       add(draft);
     } else if (event.key === "Enter") {
       event.preventDefault();
-    } else if (event.key === "Backspace" && draft === "" && domains.length) {
+    } else if (event.key === "Backspace" && draft === "" && values.length) {
       event.preventDefault();
-      onChange(domains.slice(0, -1));
+      onChange(values.slice(0, -1));
     }
   };
 
   return (
     <div className="grid gap-1">
       <div className="flex items-center justify-between gap-2">
-        <Label htmlFor="vault-domains">Allowed domains</Label>
+        <Label htmlFor={id}>{label}</Label>
         <span className="hidden items-center whitespace-nowrap text-xs text-text-dimmed sm:flex">
           <span className="sr-only">Press Enter or Tab to add</span>
           <span aria-hidden="true" className="flex items-center">
@@ -217,7 +288,7 @@ export function DomainInput({
           </span>
         </span>
       </div>
-      <input type="hidden" name="domains" value={domains.join(",")} />
+      <input type="hidden" name={name} value={values.join(",")} />
       {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- Clicking the empty space focuses the input; keyboard users tab to it. */}
       <div
         className="flex min-h-9 cursor-text flex-wrap items-center gap-1 rounded border border-border-bright/50 bg-input-bg p-1 shadow-xs transition has-[input:focus]:ring-1 has-[input:focus]:ring-border-bright"
@@ -225,17 +296,17 @@ export function DomainInput({
           if (event.target === event.currentTarget) inputRef.current?.focus();
         }}
       >
-        {domains.map((domain) => (
+        {values.map((value) => (
           <span
-            key={domain}
+            key={value}
             className={cn(vaultPillClassName, "h-7 min-w-0 max-w-full gap-0.5 pr-0.5 text-sm")}
           >
-            <span className="min-w-0 truncate">{domain}</span>
+            <span className="min-w-0 truncate">{value}</span>
             <button
               type="button"
-              aria-label={`Remove ${domain}`}
+              aria-label={`Remove ${value}`}
               onClick={() => {
-                onChange(domains.filter((item) => item !== domain));
+                onChange(values.filter((item) => item !== value));
                 inputRef.current?.focus();
               }}
               className="flex size-6 flex-none items-center justify-center rounded-full outline-none transition hover:bg-indigo-500/20 focus-visible:ring-1 focus-visible:ring-indigo-500"
@@ -246,11 +317,11 @@ export function DomainInput({
         ))}
         <input
           ref={inputRef}
-          id="vault-domains"
+          id={id}
           value={draft}
           onChange={(event) => {
             const value = event.target.value;
-            // A space or comma ends a domain; whatever follows it stays in the input.
+            // A space or comma ends a name; whatever follows it stays in the input.
             if (!/[\s,]/.test(value)) return setDraft(value);
             const parts = value.split(/[\s,]+/);
             const rest = parts.pop() ?? "";
@@ -265,10 +336,10 @@ export function DomainInput({
             add(`${draft} ${text}`);
           }}
           onBlur={() => add(draft)}
-          placeholder={domains.length ? undefined : "api.example.com"}
+          placeholder={values.length ? undefined : placeholder}
           spellCheck={false}
           autoComplete="off"
-          disabled={domains.length >= MAX_DOMAINS}
+          disabled={values.length >= max}
           className="h-7 min-w-[10rem] flex-1 border-none bg-transparent px-1 py-0 font-mono text-sm text-text-bright outline-none placeholder:text-text-dimmed focus:ring-0"
         />
       </div>
@@ -400,7 +471,7 @@ function RemoveFromVaultButton({
   );
 }
 
-/** Moves a value into Secret Proxy, or edits a proxied value and its domains. */
+/** Moves a value into Secret Proxy, or edits a proxied value and its domains and headers. */
 export function VaultValueDialog({
   variable,
   trigger,
@@ -413,6 +484,7 @@ export function VaultValueDialog({
   const fetcher = useFetcher<{ success?: boolean; error?: string }>();
   const [isOpen, setIsOpen] = useState(false);
   const [domains, setDomains] = useState<string[]>([]);
+  const [headers, setHeaders] = useState<string[]>([]);
 
   useEffect(() => {
     if (fetcher.state === "idle" && fetcher.data?.success) {
@@ -426,7 +498,14 @@ export function VaultValueDialog({
       open={isOpen}
       onOpenChange={(open) => {
         setIsOpen(open);
-        if (open) setDomains(variable.vaultConfiguredHosts ?? variable.vaultHosts ?? []);
+        if (open) {
+          setDomains(variable.vaultConfiguredHosts ?? variable.vaultHosts ?? []);
+          setHeaders(
+            variable.vaultConfiguredHeaders ??
+              variable.vaultHeaders ??
+              DEFAULT_PROXY_ALLOWED_HEADERS
+          );
+        }
       }}
     >
       <DialogTrigger asChild>{trigger}</DialogTrigger>
@@ -450,11 +529,12 @@ export function VaultValueDialog({
             </div>
           ) : (
             <p>
-              Secret Proxy will only send <strong>{variable.key}</strong> in requests to the domains
-              below.
+              Secret Proxy will only send <strong>{variable.key}</strong> in the headers below, in
+              requests to the domains below.
             </p>
           )}
           <DomainInput domains={domains} onChange={setDomains} />
+          <HeaderInput headers={headers} onChange={setHeaders} />
           {!isVault && (
             <Callout variant="warning">
               <Paragraph variant="small" className="font-normal text-callout-warning-text">
@@ -487,7 +567,7 @@ export function VaultValueDialog({
             <Button
               type="submit"
               variant={isVault ? "primary/small" : "primary/medium"}
-              disabled={!domains.length || fetcher.state !== "idle"}
+              disabled={!domains.length || !headers.length || fetcher.state !== "idle"}
             >
               {isVault ? "Save" : "Move to Secret Proxy"}
             </Button>

@@ -1874,6 +1874,18 @@ export type ImportEnvironmentVariablesRequestBody = z.infer<
   typeof ImportEnvironmentVariablesRequestBody
 >;
 
+/**
+ * Creates or updates a Secret Proxy value, or moves an existing value into Secret Proxy.
+ * A policy field left out keeps the value's current setting, or the default for a new one.
+ */
+export const SetSecretProxyVariableRequestBody = z.object({
+  value: z.string().min(1).optional(),
+  allowedHosts: z.array(z.string()).optional(),
+  allowedHeaders: z.array(z.string()).optional(),
+});
+
+export type SetSecretProxyVariableRequestBody = z.infer<typeof SetSecretProxyVariableRequestBody>;
+
 export const EnvironmentVariableResponseBody = z.object({
   success: z.boolean(),
 });

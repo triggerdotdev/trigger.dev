@@ -8,7 +8,6 @@ import { CommonProjectsInput } from "./common";
 
 export const ListDashboardsInput = CommonProjectsInput.pick({
   projectRef: true,
-  configPath: true,
   environment: true,
   branch: true,
 });

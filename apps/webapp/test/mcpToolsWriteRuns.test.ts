@@ -210,7 +210,7 @@ describe("run edit tools", () => {
       const foreign = await createRun(staging.id, run);
       const result = await call(tools, tool, { ...args, runId: foreign.friendlyId });
       expect(textOf(result), tool).toContain(
-        `Run ${foreign.friendlyId} was not found in this environment. Use list_runs`
+        `Run ${foreign.friendlyId} was not found in the prod environment. Use list_runs`
       );
       expect(services[service], tool).not.toHaveBeenCalled();
     }
@@ -918,7 +918,7 @@ describe("run edit tools on a buffered run", () => {
           ["reset_run_idempotency_key", {}],
         ] as const) {
           expect(await call(tool, { runId: foreign, ...args }), tool).toContain(
-            "was not found in this environment. Use list_runs"
+            "was not found in the prod environment. Use list_runs"
           );
         }
         const untouched = await snapshotOf(buffer, foreign);

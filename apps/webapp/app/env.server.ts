@@ -1063,6 +1063,33 @@ const EnvironmentSchema = z
       .optional()
       .transform((v) => v ?? process.env.DEPLOY_REGISTRY_ECR_DEFAULT_REPOSITORY_POLICY),
 
+    // Tags the last suspend snapshot of a finished microVM run for the snapshot cleaner.
+    RUN_SNAPSHOT_TAG_ENABLED: BoolEnv.default(false),
+    // JSON object keyed by worker group region: {"<region>": {"awsRegion", "bucket", "roleArn",
+    // "keyPrefix", "keyTemplate"}}: the region's snapshot bucket, the tagger role the webapp assumes
+    // to tag in it, the nodes' snapshot store root with `{cell}` for the cell (`snapshots/{cell}/v1`)
+    // and their FCRUN_STORE_S3_SNAPSHOT_KEY_TEMPLATE (unset for the default layout).
+    RUN_SNAPSHOT_TAG_REGIONS: z.preprocess(
+      (v) => {
+        if (typeof v !== "string" || v.trim() === "") return {};
+        try {
+          return JSON.parse(v);
+        } catch {
+          return v;
+        }
+      },
+      z.record(
+        z.string(),
+        z.object({
+          awsRegion: z.string().min(1),
+          bucket: z.string().min(1),
+          roleArn: z.string().min(1),
+          keyPrefix: z.string().min(1),
+          keyTemplate: z.string().default(""),
+        })
+      )
+    ),
+
     // MicroVM template builder, called at deploy finalisation to prebuild the
     // deployment image's template. Unset URL skips it.
     TEMPLATE_BUILDER_URL: z.string().optional(),

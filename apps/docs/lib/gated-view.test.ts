@@ -96,6 +96,43 @@ describe("withGatedPages", () => {
     ]);
   });
 
+  it("groups gated pages under a sidebar separator after ungrouped pages", () => {
+    const merged = withGatedPages(tree(), [
+      item("/beta/inline", "/pn/troubleshooting"),
+      {
+        url: "/beta/overview",
+        title: "Overview",
+        after: "/pn/troubleshooting",
+        group: "Beta section",
+      },
+      {
+        url: "/beta/network",
+        title: "Network",
+        after: "/pn/troubleshooting",
+        group: "Beta section",
+      },
+    ]);
+    const docFolder = merged.children[0];
+    expect(docFolder?.type).toBe("folder");
+    if (docFolder?.type !== "folder") return;
+    const afterIdx = docFolder.children.findIndex(
+      (n) => n.type === "page" && n.url === "/pn/troubleshooting"
+    );
+    expect(
+      docFolder.children.slice(afterIdx, afterIdx + 5).map((n) => ({
+        type: n.type,
+        name: n.name,
+        url: n.type === "page" ? n.url : undefined,
+      }))
+    ).toEqual([
+      { type: "page", name: "Troubleshooting", url: "/pn/troubleshooting" },
+      { type: "page", name: "/beta/inline", url: "/beta/inline" },
+      { type: "separator", name: "Beta section", url: undefined },
+      { type: "page", name: "Overview", url: "/beta/overview" },
+      { type: "page", name: "Network", url: "/beta/network" },
+    ]);
+  });
+
   // Catches: the sidebar never showing the pages (fumadocs re-reads the tree only on a new $id),
   // or the shared public tree being changed for the next reader.
   it("returns a new tree with a new $id and leaves the public tree alone", () => {

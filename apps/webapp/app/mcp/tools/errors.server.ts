@@ -1,4 +1,5 @@
 import { parseDate } from "@trigger.dev/core/v3/isomorphic";
+import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import type { z } from "zod";
 import { $replica } from "~/db.server";
 import {
@@ -7,12 +8,21 @@ import {
 } from "~/presenters/v3/ApiErrorListPresenter.server";
 import { ErrorGroupPresenter } from "~/presenters/v3/ErrorGroupPresenter.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
+import { logger } from "~/services/logger.server";
 import { v3ErrorPath } from "~/utils/pathBuilder";
+import { findCurrentDeployment } from "~/v3/models/workerDeployment.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
+import type { McpToolContext } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, defineReadTool, resolveToolEnvironment, textResult } from "./define.server";
 import { chooseErrorTask, fingerprintOf } from "./errorTask.server";
-import { errorNotFound, formatErrorDetail, formatErrorList, appliedPeriod } from "./format/errors";
+import {
+  errorNotFound,
+  formatErrorDetail,
+  formatErrorList,
+  appliedPeriod,
+  type CurrentDeploy,
+} from "./format/errors";
 import { plainError } from "./format/insights";
 import { untrusted } from "./format/logFields";
 import { startReadBudget } from "./readBudget.server";
@@ -35,6 +45,23 @@ const stopped = (read: { reason: "aborted" | "timeout" }) =>
 function parseTime(value: string | undefined): Date | undefined | null {
   if (value === undefined) return undefined;
   return parseDate(value) ?? null;
+}
+
+async function currentDeploy(
+  environment: { id: string; type: RuntimeEnvironmentType },
+  ability: McpToolContext["ability"]
+): Promise<CurrentDeploy | undefined> {
+  if (environment.type === "DEVELOPMENT") return undefined;
+  if (!ability?.can("read", { type: "deployments", envType: environment.type })) return undefined;
+  try {
+    const current = await findCurrentDeployment(environment.id, $replica);
+    return current?.deployedAt
+      ? { version: current.version, deployedAt: current.deployedAt }
+      : undefined;
+  } catch (error) {
+    logger.warn("MCP errors: current deployment lookup failed", { error });
+    return undefined;
+  }
 }
 
 const serviceError = (error: unknown) => {
@@ -89,7 +116,12 @@ export function createErrorsTools({
           new ApiErrorListPresenter().callWithWindow(environment.project, environment, searchParams)
         );
         if (!page.ok) return stopped(page);
-        return textResult(formatErrorList(page.value, appliedPeriod(input)));
+        const current = page.value.data.length
+          ? await budget.read(() => currentDeploy(environment, ctx.ability))
+          : undefined;
+        return textResult(
+          formatErrorList(page.value, appliedPeriod(input), current?.ok ? current.value : undefined)
+        );
       } catch (error) {
         return serviceError(error);
       }
@@ -162,7 +194,16 @@ export function createErrorsTools({
           v3ErrorPath(environment.organization, environment.project, environment, { fingerprint })
         );
         const { errorGroup, runList, filters } = result.value;
-        return textResult(formatErrorDetail(errorGroup, runList, filters, url));
+        const current = await budget.read(() => currentDeploy(environment, ctx.ability));
+        return textResult(
+          formatErrorDetail(
+            errorGroup,
+            runList,
+            filters,
+            url,
+            current.ok ? current.value : undefined
+          )
+        );
       } catch (error) {
         return serviceError(error);
       }

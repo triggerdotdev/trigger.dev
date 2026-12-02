@@ -1,5 +1,6 @@
 // A test-only stand-in for the archive: its run table and set upsert in a local Postgres database.
 // Never shipped; the archive's real table and upsert are built separately.
+import { randomBytes } from "node:crypto";
 import type { TaskRun } from "@trigger.dev/database";
 import { Client } from "pg";
 import type { ArchiveSetUpsert, ArchiveUpsertAnswer } from "../outflowArchive.js";
@@ -106,6 +107,41 @@ export async function createArchiveStandIn(
   } finally {
     await client.end();
   }
+}
+
+/**
+ * A login role with the rights of the user in `connectionString`, for an archive a test can make
+ * read-only and writable again. The setting applies to sessions opened after it changes; a session
+ * keeps the mode it opened with. `drop` removes the role once its sessions are closed.
+ */
+export async function createArchiveRole(connectionString: string) {
+  const name = `archive_${randomBytes(6).toString("hex")}`;
+  const password = randomBytes(12).toString("hex");
+  const admin = async (sql: string) => {
+    const client = new Client({ connectionString });
+    await client.connect();
+    try {
+      await client.query(sql);
+    } finally {
+      await client.end();
+    }
+  };
+  const owner = decodeURIComponent(new URL(connectionString).username);
+  await admin(`CREATE ROLE "${name}" LOGIN PASSWORD '${password}'`);
+  await admin(`GRANT "${owner}" TO "${name}"`);
+  const url = new URL(connectionString);
+  url.username = name;
+  url.password = password;
+  return {
+    connectionString: url.toString(),
+    setReadOnly: (readOnly: boolean) =>
+      admin(
+        readOnly
+          ? `ALTER ROLE "${name}" SET default_transaction_read_only = on`
+          : `ALTER ROLE "${name}" RESET default_transaction_read_only`
+      ),
+    drop: () => admin(`DROP ROLE IF EXISTS "${name}"`),
+  };
 }
 
 /** Sends one statement, with the inputs as one JSON value and each sequence as a decimal. */

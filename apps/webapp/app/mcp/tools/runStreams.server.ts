@@ -104,7 +104,7 @@ export function createRunStreamsTools({
         const run =
           (await runStore.findRun(where, args, $replica)) ??
           (await runStore.findRunOnPrimary(where, args));
-        if (!run) return errorResult(runNotFound(input.runId));
+        if (!run) return errorResult(runNotFound(input.runId, input));
 
         if (run.realtimeStreamsVersion === "v1") return errorResult(FIRST_GENERATION);
         const stream = getRealtimeStreamInstance(environment, run.realtimeStreamsVersion, { run });

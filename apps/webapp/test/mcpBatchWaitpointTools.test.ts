@@ -626,7 +626,7 @@ describe("list_batches and get_batch_details", () => {
         const batch = await createBatch(e);
         outcomes[where] = errorOf(await call("get_batch_details", { batchId: batch.friendlyId }));
         expected[where] =
-          `Batch ${batch.friendlyId} was not found in this environment. Use list_batches to see the batches in this environment.`;
+          `Batch ${batch.friendlyId} was not found in the prod environment. Use list_batches to see the batches in this environment. It may be in another environment: pass environment (list them with list_environments).`;
       }
       expect(outcomes).toEqual(expected);
     }
@@ -904,7 +904,7 @@ describe("list_waitpoint_tokens and get_waitpoint_token", () => {
         const id = await createWaitpoint(e);
         outcomes[where] = errorOf(await call("get_waitpoint_token", { waitpointId: id }));
         expected[where] =
-          `Waitpoint ${id} was not found in this environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment.`;
+          `Waitpoint ${id} was not found in the prod environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment. It may be in another environment: pass environment (list them with list_environments).`;
       }
       expect(outcomes).toEqual(expected);
     }
@@ -1315,7 +1315,7 @@ describe("complete_waitpoint_token on the waitpoint store", () => {
       ];
 
       expect(foreignOutcome).toBe(
-        `Waitpoint ${elsewhere.friendlyId} was not found in this environment; nothing changed.`
+        `Waitpoint ${elsewhere.friendlyId} was not found in the prod environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment. It may be in another environment: pass environment (list them with list_environments). Nothing changed.`
       );
       expect(results).toEqual([
         `Completed waitpoint token ${token.friendlyId} with the output given. Any run waiting on it resumes with that output.`,
@@ -1511,7 +1511,7 @@ describe("complete_waitpoint_token", () => {
         [
           "run in another environment",
           { waitpointId: foreignWaiter, action: "timeout" },
-          `Waitpoint ${foreignWaiter} was not found in this environment; nothing changed.`,
+          `Waitpoint ${foreignWaiter} was not found in the prod environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment. It may be in another environment: pass environment (list them with list_environments). Nothing changed.`,
         ],
         [
           "infinite number",
@@ -1549,7 +1549,7 @@ describe("complete_waitpoint_token", () => {
         cases.push([
           where,
           { waitpointId: id, action: "complete" },
-          `Waitpoint ${id} was not found in this environment; nothing changed.`,
+          `Waitpoint ${id} was not found in the prod environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment. It may be in another environment: pass environment (list them with list_environments). Nothing changed.`,
         ]);
       }
 

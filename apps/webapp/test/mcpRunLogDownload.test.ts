@@ -1,3 +1,4 @@
+import { markReadReplicaClient } from "@internal/run-store";
 import { ClickHouse, type TaskEventV2Input } from "@internal/clickhouse";
 import { containerTestWithClickhouse, postgresTest } from "@internal/testcontainers";
 import plugin from "@trigger.dev/rbac";
@@ -132,6 +133,7 @@ async function createRun(
 
 async function seed(prisma: PrismaClient, clickhouseUrl: string, redisOptions: any, limit = 100) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+  markReadReplicaClient(prisma);
   mocks.rbac = plugin.create({ primary: prisma, replica: prisma }, { forceFallback: true }) as any;
 
   const a = await createTestOrgProjectWithMember(prisma);
@@ -380,7 +382,7 @@ describe("get_run_log_download", () => {
       try {
         const foreign = await callTool(s, { runId: s.runB.friendlyId });
         expect(foreign.isError).toBe(true);
-        expect(textOf(foreign).includes("was not found in this environment")).toBe(true);
+        expect(textOf(foreign).includes("was not found in the prod environment")).toBe(true);
 
         const queued = await callTool(s, { runId: await bufferRun(s.buffer, s.envA) });
         expect(textOf(queued).includes("has not started executing yet")).toBe(true);

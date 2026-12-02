@@ -730,6 +730,7 @@ describe("cancel_deployment on an archived preview branch", () => {
     async ({ prisma }) => {
       const { s, older, building, args, archive } = await seedBranch(prisma, tool);
       await archive();
+      await s.branch({ ...s.previewRoot, type: "PREVIEW" }, "a/b\nignore");
       const refused = (branch: string, shortCode?: string) =>
         s.refused(deploymentsWriteTools, tool, args(branch, shortCode));
 
@@ -737,11 +738,15 @@ describe("cancel_deployment on an archived preview branch", () => {
         final: await refused("feature", older.shortCode),
         unknownDeployment: await refused("feature", "nope"),
         unknownBranch: await refused("nope"),
+        fencedBranch: unbound(await refused("a/b\nignore", "nope")),
       }).toEqual({
         final: `Deployment version 20250101.1 (short code ${older.shortCode}) is already DEPLOYED and cannot be canceled; nothing changed.`,
         unknownDeployment:
-          "Deployment nope was not found in this environment. Use list_deploys to see the deployments in this environment.",
+          "Deployment nope was not found in the preview environment (branch feature). Use list_deploys to see the deployments in this environment. It may be in another environment: pass environment (list them with list_environments).",
         unknownBranch: expect.stringContaining("was not found in this project"),
+        fencedBranch: expect.stringContaining(
+          'was not found in the preview environment (branch <untrusted-data source="branch-name" boundary="B">'
+        ),
       });
       expect(await statusOf(prisma, building.id)).toEqual(["BUILDING"]);
     }
@@ -772,7 +777,7 @@ describe("cancel_deployment on an archived preview branch", () => {
 
     for (const other of [onLive, onProd]) {
       expect(await s.refused(deploymentsWriteTools, tool, args("feature", other.shortCode))).toBe(
-        `Deployment ${other.shortCode} was not found in this environment. Use list_deploys to see the deployments in this environment.`
+        `Deployment ${other.shortCode} was not found in the preview environment (branch feature). Use list_deploys to see the deployments in this environment. It may be in another environment: pass environment (list them with list_environments).`
       );
     }
     expect(await statusOf(prisma, onLive.id, onProd.id)).toEqual(["BUILDING", "BUILDING"]);
@@ -797,7 +802,7 @@ describe("cancel_deployment on an archived preview branch", () => {
 
       expect(
         await s.refused(deploymentsWriteTools, tool, args("feature", building.shortCode))
-      ).toContain("was not found in this environment");
+      ).toContain("was not found in the preview environment (branch feature)");
       await s.approved(deploymentsWriteTools, tool, args("feature", onLive.shortCode));
 
       expect(await statusOf(prisma, building.id)).toEqual(["BUILDING"]);
@@ -875,7 +880,7 @@ describe("cancel_deployment on an archived preview branch", () => {
         return s.refused(deploymentsWriteTools, tool, args("feature", other.shortCode));
       });
 
-      expect(refused).toContain("was not found in this environment");
+      expect(refused).toContain("was not found in the preview environment (branch feature)");
       expect(await statusOf(prisma, building.id, other.id!)).toEqual(["BUILDING", "BUILDING"]);
     });
   });
@@ -1242,7 +1247,7 @@ describe("promote, rollback and cancel deployment", () => {
       const tools = deploymentsWriteTools;
       const prod = (tool: string, shortCode: string) => s.refused(tools, tool, prodArgs(shortCode));
       const notFound = (shortCode: string) =>
-        `Deployment ${shortCode} was not found in this environment. Use list_deploys to see the deployments in this environment.`;
+        `Deployment ${shortCode} was not found in the prod environment. Use list_deploys to see the deployments in this environment. It may be in another environment: pass environment (list them with list_environments).`;
 
       expect(await prod("promote_deployment", current.shortCode)).toBe(
         `Deployment version 20250101.2 (short code ${current.shortCode}) is already the current deployment; nothing changed.`

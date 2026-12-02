@@ -6,3 +6,16 @@ export function buildEnvSetImportBody(name: string, value: string, secret: boole
     ...(secret ? { isSecret: true as const } : {}),
   };
 }
+
+/** Policy fields left out keep the value's current setting on the server. */
+export function buildSecretProxyBody(options: {
+  value?: string;
+  allowedDomain?: string[];
+  allowedHeader?: string[];
+}) {
+  return {
+    ...(options.value !== undefined ? { value: options.value } : {}),
+    ...(options.allowedDomain ? { allowedHosts: options.allowedDomain } : {}),
+    ...(options.allowedHeader ? { allowedHeaders: options.allowedHeader } : {}),
+  };
+}

@@ -94,8 +94,12 @@ import { findTargetEnvironments } from "~/v3/environmentVariables/targetEnvironm
 import { viewAfterCreate } from "~/v3/environmentVariables/viewAfterCreate.server";
 import { findUnauthorizedEnvironmentId } from "~/v3/writableEnvironments";
 import { pageMeta } from "~/utils/pageTitle";
-import { DomainInput } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/SecretProxy";
-import { proxyConfigHosts } from "~/services/secretProxy/placeholder.server";
+import {
+  DomainInput,
+  HeaderInput,
+} from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/SecretProxy";
+import { DEFAULT_PROXY_ALLOWED_HEADERS } from "~/services/secretProxy/proxyPolicy";
+import { parseProxyPolicyForm, type ProxyPolicy } from "~/services/secretProxy/placeholder.server";
 
 export const meta = pageMeta("New environment variable");
 
@@ -120,6 +124,7 @@ const schema = z.object({
   secretTouched: z.preprocess((i) => i === "true", z.boolean()),
   vault: z.preprocess((i) => i === "true", z.boolean()),
   domains: z.string().optional(),
+  headers: z.string().optional(),
   environmentIds: z.preprocess(
     (i) => {
       if (typeof i === "string") return [i];
@@ -217,11 +222,11 @@ export const action = dashboardAction(
       return json(submission.reply({ formErrors: ["Project not found"] }));
     }
 
-    const { vault, domains, secretTouched, isSecret, ...rest } = submission.value;
+    const { vault, domains, headers, secretTouched, isSecret, ...rest } = submission.value;
     // An untouched switch only sets new values: replaced values keep their kind.
     const createOptions =
       secretTouched || vault ? { ...rest, isSecret } : { ...rest, newValueIsSecret: isSecret };
-    let vaultHosts: string[] | undefined;
+    let vaultPolicy: ProxyPolicy | undefined;
     if (vault) {
       if (!project.secretProxyEnabled) {
         return json(
@@ -240,18 +245,11 @@ export const action = dashboardAction(
           submission.reply({ formErrors: ["Add one variable at a time to Secret Proxy."] })
         );
       }
-      vaultHosts = proxyConfigHosts({
-        allowedHosts: (domains ?? "").toLowerCase().split(",").filter(Boolean),
-      });
-      if (!vaultHosts.length) {
-        return json(
-          submission.reply({
-            fieldErrors: {
-              domains: ["Enter exact domain names without protocols, paths, or wildcards."],
-            },
-          })
-        );
+      const parsed = parseProxyPolicyForm(domains ?? "", headers ?? "");
+      if (!parsed.policy) {
+        return json(submission.reply({ fieldErrors: { [parsed.error]: [parsed.message] } }));
       }
+      vaultPolicy = parsed.policy;
     }
 
     // The submitted `environmentIds` are user-supplied. Shared env types are
@@ -283,7 +281,7 @@ export const action = dashboardAction(
     const repository = new EnvironmentVariablesRepository(prisma);
     const result = await repository.create(project.id, {
       ...createOptions,
-      ...(vaultHosts && { isSecret: true, vaultHosts }),
+      ...(vaultPolicy && { isSecret: true, vaultPolicy }),
       lastUpdatedBy: {
         type: "user",
         userId,
@@ -364,6 +362,7 @@ export default function Page() {
   } = parentData;
   const [vault, setVault] = useState(false);
   const [domains, setDomains] = useState<string[]>([]);
+  const [headers, setHeaders] = useState<string[]>(DEFAULT_PROXY_ALLOWED_HEADERS);
   // Creating a variable is a write, so gate the targets on write access.
   const writableEnvironmentIdSet = new Set(writableEnvironmentIds);
   const lastSubmission = useActionData();
@@ -471,7 +470,7 @@ export default function Page() {
       variables: [{ key: initialKey, value: "" }],
     },
   });
-  const { environmentIds, variables, domains: domainsField } = fields;
+  const { environmentIds, variables, domains: domainsField, headers: headersField } = fields;
   // Every row counts, blank ones too: the server takes one variable at a time into Vault.
   const hasSeveralRows = variables.getFieldList().length > 1;
 
@@ -757,6 +756,8 @@ export default function Page() {
                   <InputGroup fullWidth className="pt-3.5">
                     <DomainInput domains={domains} onChange={setDomains} />
                     <FormError id={domainsField.errorId}>{domainsField.errors}</FormError>
+                    <HeaderInput headers={headers} onChange={setHeaders} />
+                    <FormError id={headersField.errorId}>{headersField.errors}</FormError>
                   </InputGroup>
                 }
               />

@@ -1,5 +1,5 @@
-import { effectiveVaultHosts } from "~/services/secretProxy/variables.server";
-import { proxyConfigHosts } from "~/services/secretProxy/placeholder.server";
+import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
+import { configuredVaultPolicy } from "~/services/secretProxy/placeholder.server";
 import { boundedIn } from "@trigger.dev/database";
 import type { PrismaClient, PrismaReplicaClient } from "~/db.server";
 import { $replica, prisma } from "~/db.server";
@@ -202,7 +202,7 @@ export class EnvironmentVariableKeyPresenter {
             take: branchPageSize,
           });
 
-    const vaultHosts = await effectiveVaultHosts(
+    const vaultPolicies = await effectiveVaultPolicies(
       this.#replicaClient,
       [...environmentValues, ...branchValues].map((value) => ({
         ...value,
@@ -212,7 +212,9 @@ export class EnvironmentVariableKeyPresenter {
     );
     // A value in Vault through its parent is as unreadable as one in Vault itself.
     const values: ValueRecord[] = [...environmentValues, ...branchValues].map((value) =>
-      vaultHosts.has(`${variable.id}:${value.environmentId}`) ? { ...value, isSecret: true } : value
+      vaultPolicies.has(`${variable.id}:${value.environmentId}`)
+        ? { ...value, isSecret: true }
+        : value
     );
 
     const repository = new EnvironmentVariablesRepository(this.#prismaClient, this.#replicaClient);
@@ -249,6 +251,7 @@ export class EnvironmentVariableKeyPresenter {
       const lastUpdatedBy = value.lastUpdatedBy as EnvironmentVariableUpdater | null;
       const user = lastUpdatedBy?.type === "user" ? usersById.get(lastUpdatedBy.userId) : undefined;
 
+      const vault = vaultPolicies.get(`${variable.id}:${value.environmentId}`);
       return {
         id: variable.id,
         key: variable.key,
@@ -256,13 +259,14 @@ export class EnvironmentVariableKeyPresenter {
         value: plainValue,
         ...(valueUnavailable ? { valueUnavailable: true } : {}),
         isSecret: value.isSecret,
-        ...(vaultHosts.has(`${variable.id}:${value.environmentId}`)
+        ...(vault
           ? {
-              vaultHosts: vaultHosts.get(`${variable.id}:${value.environmentId}`)!.hosts,
-              vaultInherited: vaultHosts.get(`${variable.id}:${value.environmentId}`)!.inherited,
+              vaultHosts: vault.policy.allowedHosts,
+              vaultHeaders: vault.policy.allowedHeaders,
+              vaultInherited: vault.inherited,
             }
           : {}),
-        ...(value.isProxyOnly ? { vaultConfiguredHosts: proxyConfigHosts(value.proxyConfig) } : {}),
+        ...(value.isProxyOnly ? configuredVaultPolicy(value.proxyConfig) : {}),
         version: value.version,
         lastUpdatedBy,
         updatedByUser: user

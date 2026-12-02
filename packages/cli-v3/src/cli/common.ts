@@ -57,6 +57,13 @@ export async function exitAfterTracking(code: number): Promise<never> {
   return process.exit(code);
 }
 
+/** `env set` takes a value, which may be a secret, so it is never logged. */
+function redactValue(options: unknown) {
+  return options && typeof options === "object" && "value" in options
+    ? { ...options, value: "[redacted]" }
+    : options;
+}
+
 export async function wrapCommandAction<T extends z.ZodObject<any>, TResult>(
   name: string,
   schema: T,
@@ -75,7 +82,7 @@ export async function wrapCommandAction<T extends z.ZodObject<any>, TResult>(
     logger.loggerLevel = parsedOptions.data.logLevel as typeof logger.loggerLevel;
 
     logger.debug(`Running "${name}" with the following options`, {
-      options: options,
+      options: redactValue(options),
     });
 
     tracker = trackCommand(name, {

@@ -69,10 +69,15 @@ export const gated = defineCollections({
   async: lazyBodies,
   schema: z.object({
     title: z.string().optional(),
+    sidebarTitle: z.string().optional(),
     description: z.string().optional(),
     flag: z.enum(DOCS_FLAGS),
     // The sidebar page (a docs.json path) a gated page is listed right after.
     after: z.string().optional(),
+    // Optional sidebar section heading grouping gated pages placed after the same `after` page.
+    group: z.string().optional(),
+    // Optional sort order among gated pages sharing the same `after` page.
+    order: z.number().optional(),
   }),
 });
 

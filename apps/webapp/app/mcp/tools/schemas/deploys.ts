@@ -16,7 +16,6 @@ export type ListDeploysInput = z.output<typeof ListDeploysInput>;
 
 export const ListPreviewBranchesInput = CommonProjectsInput.pick({
   projectRef: true,
-  configPath: true,
 });
 
 export type ListPreviewBranchesInput = z.output<typeof ListPreviewBranchesInput>;

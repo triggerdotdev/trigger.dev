@@ -4,7 +4,9 @@ import { type RedisOptions } from "@internal/redis";
 import { redisTest } from "@internal/testcontainers";
 import {
   deriveWaitpointIdFromAnchor,
+  generateFriendlyId,
   generateRunOpsId,
+  generateRunOpsIdV2,
   parseWaitpointId,
   WaitpointId,
 } from "@trigger.dev/core/v3/isomorphic";
@@ -150,6 +152,53 @@ describe("StoreWaitpointCoordinator association discovery: absence vs failure", 
         await okStore.quit();
         await unavailableStore.quit();
       }
+    }
+  );
+});
+
+describe("StoreWaitpointCoordinator run waitpoint state", () => {
+  // Catches: a run's own waitpoint read as released while it is pending, or a run id shape whose derived
+  // waitpoint id the store does not record under.
+  redisTest(
+    "reads missing, then pending once made, then completed, for each run id shape",
+    async ({ redisOptions }) => {
+      const { store, adapter } = makeAdapter(redisOptions);
+      try {
+        const anchors = [
+          `run_${generateRunOpsId()}`,
+          `run_${generateRunOpsIdV2("a")}`,
+          // "m": the MemoryDB store's shard key (the residency project's constant is not here yet).
+          `run_${generateRunOpsIdV2("m")}`,
+        ];
+        for (const anchorRunId of anchors) {
+          expect(await adapter.readRunWaitpointState(anchorRunId), anchorRunId).toBe("missing");
+          const data = adapter.mintAssociatedWaitpointData({
+            projectId: "proj_1",
+            environmentId: "env_1",
+            anchorRunId,
+          });
+          await adapter.createAssociatedWaitpoint({ runId: anchorRunId, data });
+          expect(await adapter.readRunWaitpointState(anchorRunId), anchorRunId).toBe("pending");
+          await adapter.complete({ waitpointId: data.id, output: { value: "{}", isError: false } });
+          expect(await adapter.readRunWaitpointState(anchorRunId), anchorRunId).toBe("completed");
+        }
+      } finally {
+        await store.quit();
+      }
+    }
+  );
+
+  // Catches: a store failure read as a missing waitpoint, which would release a held run, or a command
+  // sent for an id that can have no store waitpoint.
+  redisTest(
+    "a store error rejects; an id with no store waitpoint sends no command",
+    async ({ redisOptions }) => {
+      const { store, adapter } = makeAdapter(redisOptions);
+      await store.quit();
+      expect(await adapter.readRunWaitpointState(generateFriendlyId("run"))).toBe("missing");
+      await expect(adapter.readRunWaitpointState(`run_${generateRunOpsId()}`)).rejects.toThrow(
+        /closed|ended/i
+      );
     }
   );
 });

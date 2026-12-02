@@ -1,6 +1,7 @@
 // Metric sinks backed by a real prom-client Registry, so a test asserts what the registry exports
 // rather than how often a sink was called.
 import { Counter, Gauge, Histogram, type Registry } from "prom-client";
+import type { OutflowMetrics } from "../outflowPass.js";
 import type { RecoveryMetrics } from "../pendingRecoveryWorker.js";
 import type { SnapshotDecoratorMetrics } from "../taskRunExecutionSnapshotStore.js";
 
@@ -61,6 +62,66 @@ export function recoveryMetrics(register: Registry): RecoveryMetrics {
       oldestPendingAge.set(oldestAgeMs / 1000);
       pendingCount.set(count);
     },
+  };
+}
+
+// The outflow's sink, with the series the webapp will register for it.
+export function outflowMetrics(register: Registry): OutflowMetrics {
+  const registers = [register];
+  const listed = new Gauge({
+    name: "outflow_entries_listed",
+    help: "Entries listed in the outflow streams, over every partition.",
+    registers,
+  });
+  const oldestAge = new Gauge({
+    name: "outflow_oldest_entry_age_seconds",
+    help: "Age of the oldest entry listed in the outflow streams.",
+    registers,
+  });
+  const copies = new Counter({
+    name: "outflow_copies_total",
+    help: "Runs sent to the archive.",
+    registers,
+  });
+  const confirms = new Counter({
+    name: "outflow_confirms_total",
+    help: "Runs whose copy the archive confirmed.",
+    registers,
+  });
+  const rowsRefused = new Counter({
+    name: "outflow_rows_refused_total",
+    help: "Runs whose row the archive refused.",
+    registers,
+  });
+  const overlapRefused = new Counter({
+    name: "outflow_overlap_refused_total",
+    help: "Overlap requests refused, by reason.",
+    labelNames: ["reason"],
+    registers,
+  });
+  const errors = new Counter({
+    name: "outflow_errors_total",
+    help: "Outflow errors, by kind.",
+    labelNames: ["kind"],
+    registers,
+  });
+  const lag = new Histogram({
+    name: "outflow_lag_seconds",
+    help: "From a run being listed to the archive confirming its copy.",
+    buckets: [0.1, 0.5, 1, 2, 5, 10, 30, 60, 300, 1800],
+    registers,
+  });
+  return {
+    recordListed: (count, oldestAgeMs) => {
+      listed.set(count);
+      oldestAge.set(oldestAgeMs / 1000);
+    },
+    recordCopies: (count) => copies.inc(count),
+    recordConfirms: (count) => confirms.inc(count),
+    recordOverlapRefused: (reason) => overlapRefused.inc({ reason }),
+    recordRowRefused: () => rowsRefused.inc(),
+    recordLag: (ms) => lag.observe(ms / 1000),
+    recordError: (kind) => errors.inc({ kind }),
   };
 }
 

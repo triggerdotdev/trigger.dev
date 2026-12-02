@@ -1,7 +1,13 @@
 import { createHash, createHmac } from "node:crypto";
 import type { RbacAbility } from "@trigger.dev/rbac";
 import { $replica } from "~/db.server";
-import type { McpConfirmSpec, McpIdentity, McpPreviewRefusal, McpSubject } from "../gate/types";
+import type {
+  McpAuthorizeFor,
+  McpConfirmSpec,
+  McpIdentity,
+  McpPreviewRefusal,
+  McpSubject,
+} from "../gate/types";
 import { escapeInvisible } from "../tools/format/previewEscape";
 import { environmentTarget, quoteFull } from "../tools/format/environments";
 
@@ -68,7 +74,8 @@ export async function confirmationPreview(
   subject: McpSubject | null,
   fingerprintKey?: string,
   ability?: RbacAbility,
-  identity?: McpIdentity
+  identity?: McpIdentity,
+  authorizeFor?: McpAuthorizeFor
 ): Promise<{ preview: string; truncated: boolean } | McpPreviewRefusal>;
 export async function confirmationPreview(
   tool: string,
@@ -77,10 +84,11 @@ export async function confirmationPreview(
   subject: McpSubject | null,
   fingerprintKey?: string,
   ability?: RbacAbility,
-  identity?: McpIdentity
+  identity?: McpIdentity,
+  authorizeFor?: McpAuthorizeFor
 ): Promise<{ preview: string; truncated: boolean } | McpPreviewRefusal> {
   if (spec !== true) {
-    const preview = await spec.preview(args, subject, ability, identity);
+    const preview = await spec.preview(args, subject, ability, identity, authorizeFor);
     if (typeof preview !== "string") return preview;
     if (preview.length > PREVIEW_LIMIT) {
       return {

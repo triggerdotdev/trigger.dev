@@ -11,11 +11,6 @@ export function environmentSecretPrefix(projectId: string, environmentId: string
   return `environmentvariable:${projectId}:${environmentId}:`;
 }
 
-export function environmentSecretPrefixEnd(projectId: string, environmentId: string) {
-  // The prefix ends in ":"; ";" is its exclusive upper bound under byte ordering.
-  return `${environmentSecretPrefix(projectId, environmentId).slice(0, -1)};`;
-}
-
 export async function protectedSecretKeys(
   db: PrismaClientOrTransaction,
   projectId: string,
