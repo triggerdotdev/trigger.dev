@@ -29,6 +29,12 @@ import {
   SessionRunCompletionPayloadSchema,
 } from "~/services/realtime/sessionRunCompletion.server";
 import { singleton } from "~/utils/singleton";
+import {
+  RUN_SNAPSHOT_TAG_JOB,
+  RUN_SNAPSHOT_TAG_RETRY,
+  RunSnapshotTagPayloadSchema,
+} from "./services/runSnapshotTag.server";
+import { runSnapshotTagJob } from "./services/runSnapshotTagInstance.server";
 import { DeliverAlertService } from "./services/alerts/deliverAlert.server";
 import { PerformDeploymentAlertsService } from "./services/alerts/performDeploymentAlerts.server";
 import { PerformTaskRunAlertsService } from "./services/alerts/performTaskRunAlerts.server";
@@ -326,6 +332,12 @@ function initializeWorker() {
           maxAttempts: SESSION_RUN_COMPLETION_MAX_ATTEMPTS,
         },
       },
+      // A finished microVM run: tag its last suspend snapshot for the cleaner. Safe to repeat.
+      [RUN_SNAPSHOT_TAG_JOB]: {
+        schema: RunSnapshotTagPayloadSchema,
+        visibilityTimeoutMs: 60_000,
+        retry: RUN_SNAPSHOT_TAG_RETRY,
+      },
       "org.convergeRunsEnabled": {
         schema: OrgProvisioningPayloadSchema,
         visibilityTimeoutMs: ORG_PROVISIONING_VISIBILITY_TIMEOUT_MS,
@@ -406,6 +418,9 @@ function initializeWorker() {
           { findEnvironment: findEnvironmentById },
           attempt
         );
+      },
+      [RUN_SNAPSHOT_TAG_JOB]: async ({ payload, attempt }) => {
+        await runSnapshotTagJob(payload, attempt);
       },
       "attio.syncMember": async ({ payload }) => {
         await runAttioMemberSync(payload);
