@@ -57,6 +57,8 @@ await wait.completeToken<ApprovalToken>(tokenId, {
 });
 ```
 
+Outside a task, the SDK authenticates with the secret key in `TRIGGER_SECRET_KEY` by default. A key with [custom access](/apikeys/custom-access) needs **Waitpoints: Read & write** to create and complete tokens. The **Waitpoints only** [preset](/apikeys#access-presets) is the narrowest key that works.
+
 ## Completing from the browser
 
 The `publicAccessToken` returned by `wait.createToken()` is scoped to that specific waitpoint and intended for client-side completion. The completion endpoint has CORS enabled, so you can call it directly from client-side code without proxying through your backend.
