@@ -10,6 +10,8 @@ import ProjectRefOptions from "/snippets/cli-options-project-ref.mdx";
 
 These commands manage environment variables on a project environment. They default to `prod`. Use `--env staging` or `--env preview` (with `--branch`) for the other environments. There is no `dev` target: local `trigger dev` reads your local `.env`.
 
+Unlike `trigger dev` and `trigger deploy`, these commands don't read `TRIGGER_PROJECT_REF` from `.env` files. If your config sets `project: process.env.TRIGGER_PROJECT_REF`, pass `--project-ref`, or export the variable in your shell.
+
 <CodeGroup>
 
 ```bash npm
