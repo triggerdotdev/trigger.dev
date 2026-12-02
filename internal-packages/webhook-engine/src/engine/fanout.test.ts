@@ -725,3 +725,64 @@ containerTestWithIsolatedRedis(
   },
   30_000
 );
+
+containerTestWithIsolatedRedis(
+  "a task gets the full event and headers on the first run, and a re-run that finds the row routes the stored event",
+  async ({ prisma, redisOptions }) => {
+    const endpoint = await createSharedEndpoint(prisma, [
+      { type: "task", id: "orders", taskId: "orders" },
+    ]);
+    // The first trigger fails transiently, so the deliver job runs again and its insert hits the
+    // existing row. Before failing it changes the stored event, so the re-run proves it routes the
+    // row's copy rather than the job's (a provider retry can queue a different request).
+    const storedEvent = { id: "evt_full_1", type: "order.created", stored: true };
+    const task = makeTaskPort((_params, call) =>
+      call === 1
+        ? prisma.webhookDelivery
+            .updateMany({
+              where: { webhookEndpointId: endpoint.id },
+              data: { parsedEvent: storedEvent },
+            })
+            .then(() => ({ success: false, errorType: "SYSTEM_ERROR", error: "busy" }))
+        : undefined
+    );
+    const engine = buildEngine(prisma, redisOptions, task.triggerTask);
+
+    try {
+      const event = {
+        id: "evt_full_1",
+        type: "order.created",
+        data: {
+          customer: { id: "cus_9", name: "Zoë", tags: ["a", "b"] },
+          lines: Array.from({ length: 200 }, (_, i) => ({ sku: `sku_${i}`, qty: i, price: 1.5 })),
+          note: null,
+          paid: true,
+        },
+      };
+      const input = signedInput(endpoint.opaqueId, event);
+      const result = await engine.ingest({
+        ...input,
+        headers: { ...input.headers, "x-custom": "kept", "user-agent": "provider/1.0" },
+      });
+      if (result.outcome !== "accepted") throw new Error(`ingest ${result.outcome}`);
+      const delivery = await waitForStatus(
+        prisma,
+        result.deliveryId,
+        ["SUCCEEDED", "FAILED"],
+        25_000
+      );
+
+      expect(delivery.status).toBe("SUCCEEDED");
+      expect(task.calls).toHaveLength(2);
+      const storedHeaders = delivery.headers as Record<string, string>;
+      expect(storedHeaders).toMatchObject({ "x-custom": "kept", "user-agent": "provider/1.0" });
+      expect(delivery.parsedEvent).toEqual(storedEvent);
+      expect(task.calls[0].payload).toEqual(event);
+      expect(task.calls[1].payload).toEqual(storedEvent);
+      for (const call of task.calls) expect(call.headers).toEqual(storedHeaders);
+    } finally {
+      await engine.quit();
+    }
+  },
+  30_000
+);
