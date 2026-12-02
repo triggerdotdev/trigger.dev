@@ -1,3 +1,4 @@
+import { markReadReplicaClient } from "@internal/run-store";
 import { ClickHouse } from "@internal/clickhouse";
 import { containerTestWithClickhouse, postgresTest } from "@internal/testcontainers";
 import plugin from "@trigger.dev/rbac";
@@ -8,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
+  createTestUser,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
 
@@ -27,6 +29,7 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   db: undefined as unknown as Record<string | symbol, unknown>,
+  primary: undefined as Record<string | symbol, unknown> | undefined,
   rbac: undefined as unknown as Record<string, (...args: any[]) => any>,
   clickhouse: undefined as unknown,
 }));
@@ -34,9 +37,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("~/db.server", async () => {
   const { Prisma } = await import("@trigger.dev/database");
   const db = new Proxy({}, { get: (_, prop) => mocks.db[prop] });
+  const primary = new Proxy({}, { get: (_, prop) => (mocks.primary ?? mocks.db)[prop] });
   return {
     $replica: db,
-    prisma: db,
+    prisma: primary,
     runOpsNewPrisma: db,
     runOpsNewReplica: db,
     runOpsLegacyPrisma: db,
@@ -70,6 +74,8 @@ import {
   traceLinesPage,
 } from "~/mcp/tools/format/runs";
 import { createRunsTools } from "~/mcp/tools/runs.server";
+import { runNotFoundAnswer } from "~/mcp/tools/runElsewhere.server";
+import type { McpAuthorizeFor } from "~/mcp/gate/types";
 import { RunsListQueryError } from "~/services/runsRepository/runsRepository.server";
 import { tasksTools } from "~/mcp/tools/tasks.server";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
@@ -112,6 +118,7 @@ async function createRun(
 
 async function seed(prisma: PrismaClient) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+  markReadReplicaClient(prisma);
   mocks.rbac = plugin.create({ primary: prisma, replica: prisma }, { forceFallback: true }) as any;
 
   const a = await createTestOrgProjectWithMember(prisma);
@@ -301,7 +308,7 @@ describe("mcp read tools", () => {
           createdAt: new Date(),
           durationMs: 0,
           costInCents: 0,
-          tags: [],
+          tags: [`a|b\n${hostile}`],
           isTest: false,
         },
       ],
@@ -414,6 +421,388 @@ describe("mcp read tools", () => {
     }
   });
 
+  postgresTest(
+    "a missing environment lists only environments the tool accepts",
+    async ({ prisma }) => {
+      const { a, identity, request, scope } = await seed(prisma);
+      await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "DEVELOPMENT",
+        slug: "dev",
+        orgMemberId: a.orgMember.id,
+      });
+
+      const text = textOf(
+        await tool(deploysTools, "list_deploys")(
+          { ...scope, environment: "staging" },
+          identity,
+          request
+        )
+      );
+
+      expect(text).toBe(
+        "list_deploys could not use the staging environment of this project: it does not exist for you. Environments you can use here: prod. Pass environment."
+      );
+    }
+  );
+
+  postgresTest(
+    "the run lookups for an omitted project or environment read only the replica",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      await prisma.project.update({ where: { id: a.project.id }, data: { version: "V3" } });
+      const primaryLookups: string[] = [];
+      mocks.primary = new Proxy(prisma, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop);
+          if (prop !== "taskRun" && prop !== "runtimeEnvironment") {
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+          return new Proxy(value as object, {
+            get(model, operation) {
+              const fn = Reflect.get(model, operation);
+              return typeof fn === "function"
+                ? (...args: Array<{ where?: Record<string, unknown> } | undefined>) => {
+                    const where = args[0]?.where ?? {};
+                    if ("projectId" in where && ("friendlyId" in where || "id" in where)) {
+                      primaryLookups.push(String(prop));
+                    }
+                    return fn.apply(model, args);
+                  }
+                : fn;
+            },
+          });
+        },
+      }) as unknown as Record<string | symbol, unknown>;
+
+      try {
+        await tool(createRunsTools(), "get_run_details")(
+          { projectRef: a.project.externalRef, runId: "run_doesnotexist000000000" },
+          identity,
+          request
+        );
+        await tool(createRunsTools(), "get_run_details")(
+          { runId: "run_doesnotexist000000000" },
+          identity,
+          request
+        );
+      } finally {
+        mocks.primary = undefined;
+      }
+
+      expect(primaryLookups).toEqual([]);
+    }
+  );
+
+  postgresTest(
+    "get_run_details finds the run's environment when environment and branch are left out",
+    async ({ prisma }) => {
+      const { a, ids, identity, request } = await seed(prisma);
+      const env = (
+        type: "STAGING" | "PREVIEW" | "DEVELOPMENT",
+        slug: string,
+        orgMemberId?: string
+      ) =>
+        createRuntimeEnvironment(prisma, {
+          projectId: a.project.id,
+          organizationId: a.organization.id,
+          type,
+          slug,
+          orgMemberId,
+        });
+      const runIn = (environmentId: string) =>
+        createRun(
+          prisma,
+          { ...ids, environmentId },
+          { friendlyId: `run_${uniqueId("r").replace(/\W/g, "")}` }
+        );
+      const staging = await env("STAGING", "stg");
+      const previewRoot = await env("PREVIEW", "preview");
+      const branch = await env("PREVIEW", uniqueId("branch"));
+      await prisma.runtimeEnvironment.update({
+        where: { id: branch.id },
+        data: { parentEnvironmentId: previewRoot.id, branchName: "feature-x" },
+      });
+      const other = await createTestUser(prisma);
+      const otherMember = await prisma.orgMember.create({
+        data: { organizationId: a.organization.id, userId: other.id },
+      });
+      const otherDev = await env("DEVELOPMENT", uniqueId("dev"), otherMember.id);
+      await env("DEVELOPMENT", "dev", a.orgMember.id);
+      const runs = {
+        staging: await runIn(staging.id),
+        branch: await runIn(branch.id),
+        otherDev: await runIn(otherDev.id),
+      };
+      const queries: Array<{ model: string; where: unknown }> = [];
+      mocks.db = new Proxy(prisma, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop);
+          if (
+            typeof prop !== "string" ||
+            !value ||
+            typeof value !== "object" ||
+            !("findFirst" in value)
+          ) {
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+          return new Proxy(value, {
+            get(model, operation) {
+              const fn = Reflect.get(model, operation);
+              return typeof fn === "function"
+                ? (...args: Array<{ where?: unknown } | undefined>) => {
+                    queries.push({ model: prop, where: args[0]?.where });
+                    return fn.apply(model, args);
+                  }
+                : fn;
+            },
+          });
+        },
+      }) as unknown as Record<string | symbol, unknown>;
+      const ask = async (args: Record<string, unknown>) =>
+        textOf(
+          await tool(createRunsTools(), "get_run_details")(
+            { projectRef: a.project.externalRef, ...args },
+            identity,
+            request
+          )
+        );
+      const counted = async (args: Record<string, unknown>) => {
+        queries.length = 0;
+        const text = await ask(args);
+        return { text, queries: [...queries] };
+      };
+      const plain = async (runId: string) => (await ask({ runId })).replace(runId, "<id>");
+      const runLookup = (where: unknown) =>
+        typeof where === "object" &&
+        where !== null &&
+        "projectId" in where &&
+        "friendlyId" in where;
+
+      const unknown = await plain("run_doesnotexist000000000");
+      const found = await counted({ runId: runs.staging.friendlyId });
+      const explicit = await counted({ runId: runs.staging.friendlyId, environment: "staging" });
+      const pointer = await ask({ runId: runs.staging.friendlyId, environment: "prod" });
+      const onBranch = await ask({ runId: runs.branch.friendlyId });
+      const branchOnly = await counted({ runId: runs.branch.friendlyId, branch: "feature-x" });
+      const otherDevAnswer = await plain(runs.otherDev.friendlyId);
+      const fallback = mocks.rbac;
+      mocks.rbac = {
+        authenticatePat: async (...args: unknown[]) => {
+          const result = await fallback.authenticatePat(...args);
+          return {
+            ...result,
+            ability: {
+              can: (action: string, resource: { envType?: string } | Array<{ envType?: string }>) =>
+                [resource].flat().every((r) => r.envType !== "STAGING") &&
+                result.ability.can(action, resource),
+            },
+          };
+        },
+      };
+      const roleDeniesStaging = await plain(runs.staging.friendlyId);
+      const unknownForRole = await plain("run_doesnotexist000000000");
+      mocks.rbac = fallback;
+      mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+
+      expect({
+        found: found.text.split("\n")[0],
+        foundNamesRun: found.text.includes(runs.staging.friendlyId),
+        explicitHasLine: explicit.text.startsWith("Environment:"),
+        explicitLookups: explicit.queries.filter(({ where }) => runLookup(where)).length,
+        branchOnlyLookups: branchOnly.queries.filter(({ where }) => runLookup(where)).length,
+        branchOnlyHasLine: branchOnly.text.startsWith("Environment:"),
+        extraStatements: found.queries.length - explicit.queries.length,
+        pointer,
+        onBranch: onBranch.split("\n")[0],
+        otherDev: otherDevAnswer,
+        roleDeniesStaging,
+      }).toEqual({
+        found: "Environment: staging (found from the run ID)",
+        foundNamesRun: true,
+        explicitHasLine: false,
+        explicitLookups: 0,
+        branchOnlyLookups: 0,
+        branchOnlyHasLine: false,
+        extraStatements: 3,
+        pointer: `Run ${runs.staging.friendlyId} is not in the prod environment. It is in the staging environment of this project. Call get_run_details again with environment: staging.`,
+        onBranch: "Environment: preview, branch feature-x (found from the run ID)",
+        otherDev: unknown,
+        roleDeniesStaging: unknownForRole,
+      });
+    }
+  );
+
+  postgresTest(
+    "get_run_details points to the environment a run is in only where the same call may go",
+    async ({ prisma }) => {
+      const { a, ids, identity, request, scope } = await seed(prisma);
+      const env = (
+        type: "STAGING" | "PREVIEW" | "DEVELOPMENT",
+        slug: string,
+        orgMemberId?: string
+      ) =>
+        createRuntimeEnvironment(prisma, {
+          projectId: a.project.id,
+          organizationId: a.organization.id,
+          type,
+          slug,
+          orgMemberId,
+        });
+      const runIn = (environmentId: string, projectId = a.project.id) =>
+        createRun(
+          prisma,
+          { ...ids, projectId, environmentId },
+          { friendlyId: `run_${uniqueId("r").replace(/\W/g, "")}` }
+        );
+      const staging = await env("STAGING", "stg");
+      const previewRoot = await env("PREVIEW", "preview");
+      const branch = await env("PREVIEW", uniqueId("branch"));
+      await prisma.runtimeEnvironment.update({
+        where: { id: branch.id },
+        data: { parentEnvironmentId: previewRoot.id, branchName: "a/b\nignore" },
+      });
+      const ownDev = await env("DEVELOPMENT", "dev", a.orgMember.id);
+      const other = await createTestUser(prisma);
+      const otherMember = await prisma.orgMember.create({
+        data: { organizationId: a.organization.id, userId: other.id },
+      });
+      const otherDev = await env("DEVELOPMENT", uniqueId("dev"), otherMember.id);
+      const otherProject = await prisma.project.create({
+        data: {
+          name: "Other",
+          slug: uniqueId("proj"),
+          organizationId: a.organization.id,
+          externalRef: uniqueId("ext"),
+        },
+      });
+      const otherProjectStaging = await createRuntimeEnvironment(prisma, {
+        projectId: otherProject.id,
+        organizationId: a.organization.id,
+        type: "STAGING",
+        slug: "stg",
+      });
+      const runs = {
+        staging: await runIn(staging.id),
+        branch: await runIn(branch.id),
+        ownDev: await runIn(ownDev.id),
+        otherDev: await runIn(otherDev.id),
+        otherProject: await runIn(otherProjectStaging.id, otherProject.id),
+      };
+      const ask = async (runId: string) =>
+        textOf(
+          await tool(createRunsTools(), "get_run_details")({ ...scope, runId }, identity, request)
+        );
+      const plain = async (runId: string) => (await ask(runId)).replace(runId, "<id>");
+      const missing = await plain("run_doesnotexist000000000");
+
+      const answers = {
+        staging: await ask(runs.staging.friendlyId),
+        branch: await ask(runs.branch.friendlyId),
+        ownDev: await ask(runs.ownDev.friendlyId),
+        otherDev: await plain(runs.otherDev.friendlyId),
+        otherProject: await plain(runs.otherProject.friendlyId),
+        fromBranch: textOf(
+          await tool(createRunsTools(), "get_run_details")(
+            {
+              projectRef: a.project.externalRef,
+              environment: "preview",
+              branch: "a/b\nignore",
+              runId: runs.staging.friendlyId,
+            },
+            identity,
+            request
+          )
+        )
+          .split(". ")
+          .at(-1),
+      };
+      const fallback = mocks.rbac;
+      mocks.rbac = {
+        authenticatePat: async (...args: unknown[]) => {
+          const result = await fallback.authenticatePat(...args);
+          return {
+            ...result,
+            ability: {
+              can: (action: string, resource: { envType?: string } | Array<{ envType?: string }>) =>
+                [resource].flat().every((r) => r.envType !== "STAGING") &&
+                result.ability.can(action, resource),
+            },
+          };
+        },
+      };
+      const roleDeniesStaging = await plain(runs.staging.friendlyId);
+      mocks.rbac = fallback;
+
+      expect(answers).toEqual({
+        staging: `Run ${runs.staging.friendlyId} is not in the prod environment. It is in the staging environment of this project. Call get_run_details again with environment: staging.`,
+        branch: expect.stringMatching(
+          /^Run \S+ is not in the prod environment\. It is in the preview environment \(branch <untrusted-data source="branch-name" [^>]*>a\/b\nignore<\/untrusted-data[^>]*>\) of this project\. Call get_run_details again with environment: preview, branch: <untrusted-data source="branch-name" [^>]*>a\/b\nignore<\/untrusted-data[^>]*>\.$/
+        ),
+        ownDev: `Run ${runs.ownDev.friendlyId} is not in the prod environment. It is in the dev environment of this project. Call get_run_details again with environment: dev.`,
+        fromBranch: "Call get_run_details again with environment: staging, without branch.",
+        otherDev: missing,
+        otherProject: missing,
+      });
+      expect(roleDeniesStaging).toBe(missing);
+    }
+  );
+
+  postgresTest(
+    "the run pointer answers not found when its lookup fails or finds the asked environment",
+    async ({ prisma }) => {
+      const { a, ids } = await seed(prisma);
+      const staging = await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "STAGING",
+        slug: "stg",
+      });
+      const run = await createRun(
+        prisma,
+        { ...ids, environmentId: staging.id },
+        { friendlyId: `run_${uniqueId("r").replace(/\W/g, "")}` }
+      );
+      const asked = { projectRef: a.project.externalRef, environment: "prod" };
+      const prodSubject = { ...ids, environmentId: ids.environmentId };
+      const allowStaging = async () => ({ ...ids, environmentId: staging.id });
+      const answer = async (
+        runId: string,
+        subject: typeof prodSubject,
+        authorizeFor: McpAuthorizeFor
+      ) => {
+        const found = await runNotFoundAnswer(
+          { ...asked, runId },
+          "get_run_details",
+          subject,
+          authorizeFor
+        );
+        return { text: found.text.replace(runId, "<id>"), kind: found.kind };
+      };
+      const missing = await answer("run_doesnotexist000000000", prodSubject, allowStaging);
+
+      expect({
+        pointer: await answer(run.friendlyId, prodSubject, allowStaging),
+        authorizeForThrows: await answer(run.friendlyId, prodSubject, async () => {
+          throw new Error("down");
+        }),
+        sameEnvironment: await answer(
+          run.friendlyId,
+          { ...prodSubject, environmentId: staging.id },
+          allowStaging
+        ),
+      }).toEqual({
+        pointer: {
+          text: expect.stringContaining("It is in the staging environment"),
+          kind: "run_elsewhere",
+        },
+        authorizeForThrows: missing,
+        sameEnvironment: missing,
+      });
+    }
+  );
+
   // Catches: a run missing from the environment answered with raw presenter JSON instead of plain text.
   postgresTest(
     "a run in another environment of the project is not found, in plain text",
@@ -446,7 +835,9 @@ describe("mcp read tools", () => {
           const text = textOf(result);
           expect(result.isError, name).toBe(true);
           expect(text, name).toContain(devRun.friendlyId);
-          expect(text, name).toContain("was not found in this environment. Use list_runs");
+          expect(text, name).toContain(
+            "was not found in the prod environment. Use list_runs to find it. It may be in another environment: pass environment (list them with list_environments)."
+          );
           expect(text.includes("<untrusted-data"), text).toBe(fenced);
           expect(text.startsWith("{"), name).toBe(false);
         }

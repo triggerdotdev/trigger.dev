@@ -1,3 +1,4 @@
+import { markReadReplicaClient } from "@internal/run-store";
 import { postgresTest } from "@internal/testcontainers";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
 import type { PrismaClient } from "@trigger.dev/database";
@@ -81,6 +82,7 @@ function textOf(result: { content: Array<{ type: string; text?: string }> }) {
 
 async function seed(prisma: PrismaClient) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+  markReadReplicaClient(prisma);
   mocks.rbac = plugin.create(
     { primary: prisma, replica: prisma },
     { forceFallback: true, userActorSecret: SECRET }
@@ -102,22 +104,24 @@ async function seed(prisma: PrismaClient) {
     slug: "prod",
   });
 
-  const run = await prisma.taskRun.create({
-    data: {
-      friendlyId: uniqueId("run"),
-      taskIdentifier: "my-task",
-      payload: "{}",
-      payloadType: "application/json",
-      traceId: uniqueId("trace"),
-      spanId: uniqueId("span"),
-      queue: "task/my-task",
-      runtimeEnvironmentId: environment.id,
-      environmentType: "PRODUCTION",
-      projectId: a.project.id,
-      organizationId: a.organization.id,
-      status: "EXECUTING",
-    },
-  });
+  const runIn = (runtimeEnvironmentId: string) =>
+    prisma.taskRun.create({
+      data: {
+        friendlyId: `run_${uniqueId("r").replace(/\W/g, "")}`,
+        taskIdentifier: "my-task",
+        payload: "{}",
+        payloadType: "application/json",
+        traceId: uniqueId("trace"),
+        spanId: uniqueId("span"),
+        queue: "task/my-task",
+        runtimeEnvironmentId,
+        environmentType: "PRODUCTION",
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        status: "EXECUTING",
+      },
+    });
+  const run = await runIn(environment.id);
 
   const pat = `tr_pat_${uniqueId("tok")}`;
   const token = await prisma.personalAccessToken.create({
@@ -136,7 +140,7 @@ async function seed(prisma: PrismaClient) {
   });
   const scope = { projectRef: a.project.externalRef, environment: "prod" };
 
-  return { a, b, environment, run, identity, request, scope };
+  return { a, b, environment, run, runIn, identity, request, scope };
 }
 
 describe("mcp write tools", () => {
@@ -253,7 +257,8 @@ describe("mcp write tools", () => {
 
   // Catches: a write running before approval, or an approval unlocking different args.
   postgresTest("cancel_run waits for approval of the exact call", async ({ prisma }) => {
-    const { run, identity, request, scope } = await seed(prisma);
+    const { run, runIn, environment, identity, request, scope } = await seed(prisma);
+    const other = await runIn(environment.id);
     resetConfirmations({ autoApprove: false });
     const cancelRun = vi.fn(async () => "canceled" as const);
     const cancel = tool(createRunsWriteTools({ cancelRun }), "cancel_run");
@@ -263,11 +268,188 @@ describe("mcp write tools", () => {
     expect(cancelRun).not.toHaveBeenCalled();
     expect(await getMcpConfirmationStore().approve(id, identity.userId)).toBe(true);
 
-    await expectPending(cancel({ ...args, runId: "run_other" }, identity, request));
+    await expectPending(cancel({ ...args, runId: other.friendlyId }, identity, request));
     expect((await cancel(args, identity, request)).isError).toBeUndefined();
     expect(cancelRun).toHaveBeenCalledTimes(1);
     expect(pending()).toHaveLength(1);
   });
+
+  postgresTest(
+    "cancel_run points to the environment of a run before asking for approval",
+    async ({ prisma }) => {
+      const { a, runIn, identity, request, scope } = await seed(prisma);
+      const staging = await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "STAGING",
+        slug: "stg",
+      });
+      const run = await runIn(staging.id);
+      resetConfirmations({ autoApprove: false });
+      const cancelRun = vi.fn(async () => "canceled" as const);
+
+      const result = await tool(createRunsWriteTools({ cancelRun }), "cancel_run")(
+        { ...scope, runId: run.friendlyId },
+        identity,
+        request
+      );
+
+      const fallback = mocks.rbac;
+      mocks.rbac = {
+        authenticatePat: async (...args: unknown[]) => {
+          const found = await fallback.authenticatePat(...args);
+          return {
+            ...found,
+            ability: {
+              can: (action: string, resource: { envType?: string } | Array<{ envType?: string }>) =>
+                !(action === "write" && [resource].flat().some((r) => r.envType === "STAGING")) &&
+                found.ability.can(action, resource),
+            },
+          };
+        },
+      };
+      const readOnlyInStaging = await tool(createRunsWriteTools({ cancelRun }), "cancel_run")(
+        { ...scope, runId: run.friendlyId },
+        identity,
+        request
+      );
+      mocks.rbac = fallback;
+
+      expect(textOf(result)).toBe(
+        `Run ${run.friendlyId} is not in the prod environment. It is in the staging environment of this project. Call cancel_run again with environment: staging. Nothing changed.`
+      );
+      expect(textOf(readOnlyInStaging)).toBe(
+        `Run ${run.friendlyId} was not found in the prod environment. Use list_runs to find it. It may be in another environment: pass environment (list them with list_environments). Nothing changed.`
+      );
+      expect(pending()).toEqual([]);
+      expect(cancelRun).not.toHaveBeenCalled();
+    }
+  );
+
+  postgresTest(
+    "cancel_run without an environment confirms and cancels in the run's environment",
+    async ({ prisma }) => {
+      const { a, runIn, identity, request } = await seed(prisma);
+      const staging = await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "STAGING",
+        slug: "stg",
+      });
+      const run = await runIn(staging.id);
+      resetConfirmations({ autoApprove: false });
+      const canceledIn: string[] = [];
+      const cancelRun = vi.fn(async (environment: { id: string }) => {
+        canceledIn.push(environment.id);
+        return "canceled" as const;
+      });
+      const cancel = tool(createRunsWriteTools({ cancelRun }), "cancel_run");
+      const omitted = { projectRef: a.project.externalRef, runId: run.friendlyId };
+
+      const first = await expectPending(cancel(omitted, identity, request));
+      const record = await getMcpConfirmationStore().get(first, identity.userId);
+      await getMcpConfirmationStore().approve(first, identity.userId);
+      const retried = textOf(await cancel(omitted, identity, request));
+      const second = await expectPending(cancel(omitted, identity, request));
+      await getMcpConfirmationStore().approve(second, identity.userId);
+      const explicit = await cancel({ ...omitted, environment: "staging" }, identity, request);
+
+      expect({
+        preview: record?.preview.includes('"environment":"staging"'),
+        target: record?.subject?.environmentId,
+        retried: retried.split("\n")[0],
+        explicitError: explicit.isError,
+        canceledIn,
+        pending: pending(),
+      }).toEqual({
+        preview: true,
+        target: staging.id,
+        retried: "Environment: staging (found from the run ID)",
+        explicitError: undefined,
+        canceledIn: [staging.id, staging.id],
+        pending: [],
+      });
+    }
+  );
+
+  postgresTest(
+    "cancel_run with only a run ID confirms and cancels in the run's project and environment",
+    async ({ prisma }) => {
+      const { a, runIn, identity, request } = await seed(prisma);
+      await prisma.project.update({ where: { id: a.project.id }, data: { version: "V3" } });
+      const staging = await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "STAGING",
+        slug: "stg",
+      });
+      const run = await runIn(staging.id);
+      resetConfirmations({ autoApprove: false });
+      const canceledIn: string[] = [];
+      const cancelRun = vi.fn(async (environment: { id: string }) => {
+        canceledIn.push(environment.id);
+        return "canceled" as const;
+      });
+      const cancel = tool(createRunsWriteTools({ cancelRun }), "cancel_run");
+      const onlyRunId = { runId: run.friendlyId };
+
+      const first = await expectPending(cancel(onlyRunId, identity, request));
+      const record = await getMcpConfirmationStore().get(first, identity.userId);
+      await getMcpConfirmationStore().approve(first, identity.userId);
+      const retried = textOf(await cancel(onlyRunId, identity, request));
+      const second = await expectPending(cancel(onlyRunId, identity, request));
+      await getMcpConfirmationStore().approve(second, identity.userId);
+      const explicit = await cancel(
+        { ...onlyRunId, projectRef: a.project.externalRef, environment: "staging" },
+        identity,
+        request
+      );
+
+      const cap = ["write:runs", "read:projects"];
+      const token = await signUserActorToken(SECRET, {
+        userId: a.user.id,
+        client: "mcp",
+        pat: "pat_src",
+        cap,
+        audience: mcpResource(),
+      });
+      resetConfirmations({ autoApprove: false, confirmationMode: async () => "skip" });
+      const skipped = textOf(
+        await cancel(
+          onlyRunId,
+          { kind: "uat", userId: a.user.id, sourceTokenId: "pat_src", cap },
+          new Request("https://api.trigger.dev/mcp", {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+        )
+      );
+
+      expect({
+        preview: [
+          record?.preview.includes(`"projectRef":"${a.project.externalRef}"`),
+          record?.preview.includes('"environment":"staging"'),
+        ],
+        target: record?.subject?.environmentId,
+        retried: retried.split("\n")[0],
+        explicitError: explicit.isError,
+        skipped: skipped.split("\n")[0],
+        canceledIn,
+      }).toEqual({
+        preview: [true, true],
+        target: staging.id,
+        retried: expect.stringMatching(
+          new RegExp(
+            `^Project: .+ \\(${a.project.externalRef}\\) · Environment: staging \\(found from the run ID\\)$`
+          )
+        ),
+        explicitError: undefined,
+        skipped: expect.stringMatching(
+          /^Project: .+ · Environment: staging \(found from the run ID\)$/
+        ),
+        canceledIn: [staging.id, staging.id, staging.id],
+      });
+    }
+  );
 
   postgresTest("cancel_run denies a project the user is not a member of", async ({ prisma }) => {
     const { b, run, identity, request, scope } = await seed(prisma);

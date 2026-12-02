@@ -253,6 +253,17 @@ function classifyHostedTools(hosted: string[], cli: string[], remoteOnly: string
 
 const toJson = (shape: z.ZodRawShape) => z.toJSONSchema(z.object(shape), { io: "input" });
 
+const REMOTE_DESCRIBED = ["projectRef", "environment", "branch"];
+const twinSchema = (shape: z.ZodRawShape) => {
+  const { configPath: _configPath, ...rest } = shape;
+  const json = toJson(rest) as {
+    properties?: Record<string, { description?: string; default?: unknown }>;
+  };
+  for (const name of REMOTE_DESCRIBED) delete json.properties?.[name]?.description;
+  if ("runId" in rest) delete json.properties?.environment?.default;
+  return json;
+};
+
 // The formats JSON Schema 2020-12 defines. Anything else is a custom format a client may not know.
 const STANDARD_FORMATS = new Set([
   "date-time",
@@ -312,7 +323,7 @@ describe("MCP remote/CLI contract", () => {
     expect(remote.annotations?.title).toBe(cli.annotations?.title);
     expect(remote.annotations?.readOnlyHint).toBe(cli.annotations?.readOnlyHint);
     expect(remote.annotations?.destructiveHint).toBe(cli.annotations?.destructiveHint);
-    expect(toJson(remote.inputSchema)).toEqual(toJson(cli.inputSchema));
+    expect(twinSchema(remote.inputSchema)).toEqual(twinSchema(cli.inputSchema));
   });
 
   // Catches: a CLI or remote-only write tool advertised as read-only.

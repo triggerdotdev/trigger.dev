@@ -212,10 +212,14 @@ export async function findCurrentWorkerFromEnvironment(
 export async function findCurrentDeployment(
   environmentId: string,
   prismaClient?: PrismaClientOrTransaction
-): Promise<{ version: string; workerId: string | null; createdAt: Date } | undefined> {
+): Promise<
+  { version: string; workerId: string | null; createdAt: Date; deployedAt: Date | null } | undefined
+> {
   const promotion = await (prismaClient ?? prisma).workerDeploymentPromotion.findFirst({
     where: { environmentId, label: CURRENT_DEPLOYMENT_LABEL },
-    select: { deployment: { select: { version: true, workerId: true, createdAt: true } } },
+    select: {
+      deployment: { select: { version: true, workerId: true, createdAt: true, deployedAt: true } },
+    },
   });
   return promotion?.deployment;
 }

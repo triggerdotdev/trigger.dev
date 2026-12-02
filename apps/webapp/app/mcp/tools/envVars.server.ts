@@ -35,7 +35,6 @@ const TYPE_LABELS: Record<RuntimeEnvironmentType, string> = {
 
 const ListEnvironmentVariablesInput = CommonProjectsInput.pick({
   projectRef: true,
-  configPath: true,
 }).extend({
   offset: z
     .number()

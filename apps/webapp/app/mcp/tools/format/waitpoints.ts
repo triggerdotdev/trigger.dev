@@ -1,6 +1,7 @@
 import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
 import { WAITPOINT_ID, WAITPOINT_LIST_CURSOR } from "../schemas/waitpoints";
 import { untrusted } from "./logFields";
+import { notFoundIn, type SearchedEnvironment } from "./toolErrors";
 
 const ID_CHARS = 128;
 const KEY_CHARS = 512;
@@ -14,12 +15,13 @@ const RUN_STATUS = /^[A-Z_]{1,32}$/;
 const waitpointId = (id: string) =>
   WAITPOINT_ID.test(id) ? id : untrusted(id, "waitpoint-id", ID_CHARS);
 
-export const waitpointMissing = (id: string) =>
-  `Waitpoint ${waitpointId(id)} was not found in this environment`;
-
 /** Names the waitpoint asked for and where to find the right id, only in this environment. */
-export const waitpointNotFound = (id: string) =>
-  `${waitpointMissing(id)}. Use list_waitpoint_tokens to see the waitpoint tokens in this environment.`;
+export const waitpointNotFound = (id: string, where?: SearchedEnvironment) =>
+  notFoundIn(
+    `Waitpoint ${waitpointId(id)}`,
+    where,
+    "Use list_waitpoint_tokens to see the waitpoint tokens in this environment."
+  );
 const status = (value: string) =>
   STATUSES.has(value) ? value : untrusted(value, "waitpoint-status", ID_CHARS);
 const iso = (date: Date) => date.toISOString();

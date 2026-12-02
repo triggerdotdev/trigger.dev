@@ -22,6 +22,7 @@ import {
   waitpointNotFound,
 } from "./format/waitpoints";
 import { plainError } from "./format/insights";
+import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
 import { READ_BUDGET_MS, startReadBudget, stoppedText } from "./readBudget.server";
 import { GetWaitpointTokenInput, ListWaitpointTokensInput } from "./schemas/waitpoints";
 
@@ -150,7 +151,7 @@ export function createWaitpointsTools({
         const resolved = await budget.read(() => resolveToolEnvironment(ctx));
         if (!resolved.ok) return plainError(stoppedText(resolved));
         const environment = resolved.value;
-        if (!environment) return plainError("Environment not found");
+        if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
         const presenter = new WaitpointListPresenter(
           undefined,
@@ -219,7 +220,7 @@ export function createWaitpointsTools({
         const resolved = await budget.read(() => resolveToolEnvironment(ctx));
         if (!resolved.ok) return plainError(stoppedText(resolved, "lookup"));
         const environment = resolved.value;
-        if (!environment) return plainError("Environment not found");
+        if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
         const id = WaitpointId.toId(input.waitpointId);
         const scope = {
@@ -261,7 +262,7 @@ export function createWaitpointsTools({
         }
         if (!read.ok) return plainError(stoppedText(read, "lookup"));
         const found = read.value;
-        if (!found || found.foreign) return plainError(waitpointNotFound(input.waitpointId));
+        if (!found || found.foreign) return plainError(waitpointNotFound(input.waitpointId, input));
 
         const { url: _url, ...token } = found.token;
         const output = await shownOutput(token.output, token.outputType);

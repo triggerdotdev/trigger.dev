@@ -57,14 +57,42 @@ export const appliedPeriod = (input: { period?: string; from?: string; to?: stri
       ? undefined
       : "the default period 1d";
 
+export type CurrentDeploy = { version: string; deployedAt: Date };
+
+const deployVersion = (current: CurrentDeploy) =>
+  plain(`v${current.version}`, VERSION, "error-version");
+
+const relationToDeploy = (firstSeen: Date, current: CurrentDeploy) =>
+  Number.isNaN(firstSeen.getTime())
+    ? undefined
+    : `first seen ${firstSeen >= current.deployedAt ? "after" : "before"} ${deployVersion(current)} was deployed`;
+
+const deployLabel = (current: CurrentDeploy) =>
+  `Current deploy: ${deployVersion(current)}, first deployed ${time(current.deployedAt)}.`;
+
 export function formatErrorList(
   page: {
     data: ErrorGroupListItem[];
     pagination: { next?: string; previous?: string };
     window: ErrorListWindow;
+    undatedFingerprints?: string[];
+    taskFirstSeen?: Array<Date | undefined>;
+    taskLastSeen?: Array<Date | undefined>;
   },
-  period: string | undefined
+  period: string | undefined,
+  current?: CurrentDeploy
 ): string {
+  const undated = new Set(page.undatedFingerprints);
+  const firstSeenOf = (group: ErrorGroupListItem, i: number) =>
+    page.taskFirstSeen ? page.taskFirstSeen[i] : group.firstSeen;
+  const lastSeenOf = (group: ErrorGroupListItem, i: number) =>
+    page.taskLastSeen ? page.taskLastSeen[i] : group.lastSeen;
+  const relationOf = (group: ErrorGroupListItem, i: number) => {
+    const firstSeen = firstSeenOf(group, i);
+    return current && firstSeen && !undated.has(group.fingerprint)
+      ? relationToDeploy(firstSeen, current)
+      : undefined;
+  };
   const { from, to, retentionDays, clampedByRetention } = page.window;
   const range = `from ${time(from)} to ${time(to)}${period ? ` (${period})` : ""}`;
   const clamp = clampedByRetention
@@ -85,9 +113,18 @@ export function formatErrorList(
     }
   } else {
     lines.push(
-      `Showing ${page.data.length} error group${page.data.length === 1 ? "" : "s"} ${range}, most occurrences first. A group is one error id in one task, so ${idCount === 1 ? "this is" : "these are"} ${plural(idCount, "error id")}:`,
-      ...clamp
+      `Showing ${page.data.length} error group${page.data.length === 1 ? "" : "s"} ${range}, most occurrences first. A group is one error id in one task, so ${idCount === 1 ? "this is" : "these are"} ${plural(idCount, "error id")}:`
     );
+    if (current) {
+      const since = page.data.filter((group, i) =>
+        relationOf(group, i)?.startsWith("first seen after")
+      ).length;
+      const undatedCount = page.data.filter((group, i) => !relationOf(group, i)).length;
+      lines.push(
+        `${deployLabel(current)} ${since === 0 ? "None of the shown groups" : `${since} of ${page.data.length} shown groups`} first appeared after that time${undatedCount ? `; ${undatedCount} could not be dated` : ""}.`
+      );
+    }
+    lines.push(...clamp);
     page.data.forEach((group, i) => {
       const shared =
         (tasksPerId.get(group.fingerprint) ?? 0) > 1 ? " | also listed for another task" : "";
@@ -97,8 +134,9 @@ export function formatErrorList(
           : group.status === "ignored" && group.ignoredUntil
             ? `ignored until ${time(group.ignoredUntil)}`
             : group.status;
+      const relation = relationOf(group, i);
       lines.push(
-        `${i + 1}. ${errorIdOf(group.fingerprint)} | ${status} | ${plural(group.count, "occurrence")} | task ${untrusted(group.taskIdentifier, "error-task", NAME_CHARS)} | first seen ${time(group.firstSeen)} | last seen ${time(group.lastSeen)}${shared}`
+        `${i + 1}. ${errorIdOf(group.fingerprint)} | ${status} | ${plural(group.count, "occurrence")} | task ${untrusted(group.taskIdentifier, "error-task", NAME_CHARS)} | first seen ${time(firstSeenOf(group, i))} | last seen ${time(lastSeenOf(group, i))}${shared}${relation ? ` | ${relation}` : ""}`
       );
       lines.push(`   ${errorText(group.errorType, group.errorMessage, LIST_MESSAGE_CHARS)}`);
     });
@@ -148,7 +186,8 @@ export function formatErrorDetail(
   group: ErrorGroupSummary,
   runList: NextRunList | undefined,
   range: { from: Date; to: Date },
-  url: string | undefined
+  url: string | undefined,
+  current?: CurrentDeploy
 ): string {
   const { state } = group;
   const lines = [
@@ -164,6 +203,11 @@ export function formatErrorDetail(
         : "none recorded"
     }`,
   ];
+
+  const relation = current ? relationToDeploy(group.firstSeen, current) : undefined;
+  if (current && relation) {
+    lines.push(`${deployLabel(current)} This group, in this task: ${relation}.`);
+  }
 
   if (state.status === "RESOLVED") {
     const version = state.resolvedInVersion

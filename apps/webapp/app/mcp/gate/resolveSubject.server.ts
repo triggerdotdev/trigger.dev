@@ -53,30 +53,45 @@ async function findEnvironment(
     : await prisma.runtimeEnvironment.findFirst({ where, orderBy, select: environmentSelect });
 }
 
+/** Why a subject did not resolve: `environment` and `branch` only once the caller's project was found. */
+export type McpSubjectResolution =
+  | { subject: McpSubject }
+  | { failed: "project" }
+  | { failed: "environment" | "branch"; organizationId: string; projectId: string };
+
 export async function resolveMcpSubject(
   args: unknown,
   identity: McpIdentity
 ): Promise<McpSubject | null> {
-  if (!args || typeof args !== "object") return null;
+  const resolution = await resolveMcpSubjectWithReason(args, identity);
+  return "subject" in resolution ? resolution.subject : null;
+}
+
+export async function resolveMcpSubjectWithReason(
+  args: unknown,
+  identity: McpIdentity
+): Promise<McpSubjectResolution> {
+  const noProject = { failed: "project" } as const;
+  if (!args || typeof args !== "object") return noProject;
   const { projectRef, environment, branch } = args as {
     projectRef?: unknown;
     environment?: unknown;
     branch?: unknown;
   };
-  if (typeof projectRef !== "string" || projectRef.length === 0) return null;
+  if (typeof projectRef !== "string" || projectRef.length === 0) return noProject;
 
   const project = await findProject({
     externalRef: projectRef,
     deletedAt: null,
     organization: { deletedAt: null, members: { some: { userId: identity.userId } } },
   });
-  if (!project) return null;
+  if (!project) return noProject;
 
   const scope = { organizationId: project.organizationId, projectId: project.id };
-  if (environment === undefined && branch === undefined) return scope;
+  if (environment === undefined && branch === undefined) return { subject: scope };
 
   const slug = typeof environment === "string" ? ENVIRONMENT_SLUGS[environment] : undefined;
-  if (!slug) return null;
+  if (!slug) return { failed: "environment", ...scope };
 
   let runtimeEnvironment = await findEnvironment({
     projectId: project.id,
@@ -86,9 +101,10 @@ export async function resolveMcpSubject(
 
   const branchName = typeof branch === "string" ? sanitizeBranchName(branch) : null;
   const isDefaultBranch = slug === "dev" && !!branchName && isDefaultDevBranch(branchName);
-  if (runtimeEnvironment && branch !== undefined && !isDefaultBranch) {
+  if (!runtimeEnvironment) return { failed: "environment", ...scope };
+  if (branch !== undefined && !isDefaultBranch) {
     if ((slug !== "preview" && slug !== "dev") || typeof branch !== "string" || !branch) {
-      return null;
+      return { failed: "branch", ...scope };
     }
     const parentEnvironmentId = runtimeEnvironment.id;
     // The first name that exists decides, even when archived, so a listed name never falls through.
@@ -100,11 +116,13 @@ export async function resolveMcpSubject(
     );
     runtimeEnvironment = found?.archivedAt ? null : found;
   }
-  if (!runtimeEnvironment) return null;
+  if (!runtimeEnvironment) return { failed: "branch", ...scope };
 
   return {
-    ...scope,
-    environmentId: runtimeEnvironment.id,
-    environmentType: runtimeEnvironment.type,
+    subject: {
+      ...scope,
+      environmentId: runtimeEnvironment.id,
+      environmentType: runtimeEnvironment.type,
+    },
   };
 }

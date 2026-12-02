@@ -137,7 +137,8 @@ async function locateArchivedBranch(
   });
   if (!rows || rows.some((row) => !row.archivedAt)) {
     return {
-      refuse: (await previewBranchRefusal(root, branch)) ?? deploymentNotFoundText(args.shortCode),
+      refuse:
+        (await previewBranchRefusal(root, branch)) ?? deploymentNotFoundText(args.shortCode, args),
     };
   }
   const deployment = await prisma.workerDeployment.findFirst({
@@ -145,7 +146,7 @@ async function locateArchivedBranch(
   });
   const reachable = subjectBranchId ? rows.filter((row) => row.id === subjectBranchId) : rows;
   const environment = reachable.find((row) => row.id === deployment?.environmentId);
-  if (!deployment || !environment) return { refuse: deploymentNotFoundText(args.shortCode) };
+  if (!deployment || !environment) return { refuse: deploymentNotFoundText(args.shortCode, args) };
   return { environment, deployment };
 }
 
@@ -157,9 +158,9 @@ async function locate(
   { allowArchived = false }: LocateOptions = {}
 ): Promise<Located | { refuse: string }> {
   if (!subject?.environmentId || !subject.projectId)
-    return { refuse: deploymentNotFoundText(args.shortCode) };
+    return { refuse: deploymentNotFoundText(args.shortCode, args) };
   const environment = await findEnvironmentRow(subject.environmentId, subject.projectId);
-  if (!environment) return { refuse: deploymentNotFoundText(args.shortCode) };
+  if (!environment) return { refuse: deploymentNotFoundText(args.shortCode, args) };
   // The root is the fallback subject; an archived branch here is a replica that lagged behind.
   if (
     allowArchived &&
@@ -188,7 +189,7 @@ async function locate(
   const deployment = await prisma.workerDeployment.findFirst({
     where: { environmentId: environment.id, shortCode: args.shortCode },
   });
-  if (!deployment) return { refuse: deploymentNotFoundText(args.shortCode) };
+  if (!deployment) return { refuse: deploymentNotFoundText(args.shortCode, args) };
   return { environment, deployment };
 }
 
@@ -847,7 +848,7 @@ export const createDeploymentsWriteTools = (
         );
       }
       if (outcome === "not_found")
-        return plainError(deploymentNotFoundText(plan.deployment.shortCode));
+        return plainError(deploymentNotFoundText(plan.deployment.shortCode, input));
       return textResult(`Canceled deployment ${target}.`);
     },
   }),

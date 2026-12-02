@@ -12,6 +12,7 @@ import type { McpToolContext } from "../gate/types";
 import type { McpIdentity } from "../types";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, textResult } from "./define.server";
+import { LIST_ENVIRONMENTS_AUTH, listedEnvironmentsWhere } from "./environmentsList.server";
 import { agentFence, describeDeploymentForAgent } from "./format/environments";
 import { plainError } from "./format/insights";
 import { startReadBudget } from "./readBudget.server";
@@ -80,15 +81,7 @@ async function readEnvironments(ctx: McpToolContext, deps: EnvironmentsReadDeps,
   const canReadBranches = !!ctx.ability?.can("read", { type: "branches", envType: "PREVIEW" });
   const found = await budget.read(() =>
     $replica.runtimeEnvironment.findMany({
-      where: {
-        projectId,
-        archivedAt: null,
-        parentEnvironmentId: null,
-        OR: [
-          { type: { in: ["STAGING", "PRODUCTION", "PREVIEW"] } },
-          { type: "DEVELOPMENT", orgMember: { userId: ctx.identity.userId } },
-        ],
-      },
+      where: listedEnvironmentsWhere(projectId, ctx.identity.userId),
       select: {
         id: true,
         slug: true,
@@ -280,7 +273,7 @@ export function createEnvironmentsTools(
       description:
         "List a project's environments (prod, staging, preview and your dev environment) with whether each is paused, its current deployment, the preview branch auto-archive policy and whether your dev CLI is connected. Branches are listed by list_branches.",
       shape: ListEnvironmentsInput.shape,
-      auth: { action: "read", subject: "environments" },
+      auth: LIST_ENVIRONMENTS_AUTH,
       run: async (_input, ctx) => {
         if (!ctx.subject?.projectId) return plainError(PROJECT_NOT_FOUND);
         const read = await readEnvironments(

@@ -115,7 +115,7 @@ vi.mock("~/services/rbac.server", () => ({
 import { PostgresRunStore } from "@internal/run-store";
 import { pending, resetConfirmations } from "./helpers/mcpConfirm";
 import { mcpTools } from "~/mcp/registry.server";
-import { mcpResource } from "~/services/oauth/metadata.server";
+import { MCP_SCOPES, mcpResource } from "~/services/oauth/metadata.server";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const project = { environment: "prod" };
@@ -128,7 +128,7 @@ const queue = { ...project, queueId: "queue_1" };
 const notBranchable =
   "This environment has no branches. Use preview (with preview branches enabled in the dashboard) or dev; nothing changed.";
 const deploymentNotFound =
-  "Deployment abc was not found in this environment. Use list_deploys to see the deployments in this environment.";
+  "Deployment abc was not found in the prod environment. Use list_deploys to see the deployments in this environment. It may be in another environment: pass environment (list them with list_environments).";
 const regionsOff = "Regions are not available on this server.";
 // autoApprove consumes a placeholder preview, so a tool that rebuilds its preview answers stale and changes nothing.
 const stale =
@@ -500,7 +500,7 @@ const TOOLS: Array<{
     args: { ...project, batchId: "batch_1" },
     scope: "read:batch",
     ownText:
-      "Batch batch_1 was not found in this environment. Use list_batches to see the batches in this environment.",
+      "Batch batch_1 was not found in the prod environment. Use list_batches to see the batches in this environment. It may be in another environment: pass environment (list them with list_environments).",
   },
   {
     tool: "list_waitpoint_tokens",
@@ -513,13 +513,14 @@ const TOOLS: Array<{
     args: { ...project, waitpointId: "waitpoint_1" },
     scope: "read:waitpoints",
     ownText:
-      "Waitpoint waitpoint_1 was not found in this environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment.",
+      "Waitpoint waitpoint_1 was not found in the prod environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment. It may be in another environment: pass environment (list them with list_environments).",
   },
   {
     tool: "complete_waitpoint_token",
     args: { ...project, waitpointId: "waitpoint_1", action: "timeout" },
     scope: "write:waitpoints",
-    ownText: "Waitpoint waitpoint_1 was not found in this environment; nothing changed.",
+    ownText:
+      "Waitpoint waitpoint_1 was not found in the prod environment. Use list_waitpoint_tokens to see the waitpoint tokens in this environment. It may be in another environment: pass environment (list them with list_environments). Nothing changed.",
   },
 ];
 
@@ -793,12 +794,7 @@ async function seed(prisma: PrismaClient) {
       bearer(outsiderPat.token)
     );
 
-  const uatCall = async (
-    tool: string,
-    args: Record<string, unknown>,
-    cap: string[],
-    scoped = true
-  ) => {
+  const bareCall = async (tool: string, args: Record<string, unknown>, cap: string[]) => {
     const token = await signUserActorToken(SECRET, {
       userId: a.user.id,
       client: "mcp",
@@ -807,16 +803,17 @@ async function seed(prisma: PrismaClient) {
       cap,
     });
     return call(tool)(
-      scoped ? withProject(args) : args,
+      args,
       { kind: "uat", userId: a.user.id, sourceTokenId: memberPat.id, cap },
       bearer(token)
     );
   };
-
+  const uatCall = (tool: string, args: Record<string, unknown>, cap: string[], scoped = true) =>
+    bareCall(tool, scoped ? withProject(args) : args, cap);
   const setRemoteMcp = (featureFlags: object) =>
     prisma.organization.update({ where: { id: a.organization.id }, data: { featureFlags } });
 
-  return { outsiderCall, uatCall, setRemoteMcp, organization: a.organization };
+  return { outsiderCall, uatCall, bareCall, setRemoteMcp, organization: a.organization };
 }
 
 describe("mcp tools authorization matrix", () => {
@@ -905,6 +902,89 @@ describe("mcp tools authorization matrix", () => {
       else expect(served[tool], tool).toMatch(expected);
     }
   });
+
+  postgresTest(
+    "every project tool called without projectRef names it, tools without a project do not",
+    async ({ prisma }) => {
+      const { bareCall } = await seed(prisma);
+      resetConfirmations({ autoApprove: false });
+      const projectScoped = new Set(
+        mcpTools
+          .filter(({ auth }) => auth && !("public" in auth) && !("user" in auth))
+          .filter(({ inputSchema }) => inputSchema.projectRef?.isOptional())
+          .map(({ name }) => name)
+      );
+      const calls = [
+        ...TOOLS,
+        ...MISSING_ARGS.filter(({ tool }) => tool === "get_run_details" || tool === "cancel_run"),
+      ].filter(({ tool }) => projectScoped.has(tool));
+
+      const outcomes: Record<string, string> = {};
+      for (const { tool, args } of calls) {
+        outcomes[tool] = textOf(await bareCall(tool, args, [...MCP_SCOPES]));
+      }
+      const withoutProject: Record<string, boolean> = {};
+      for (const name of ["list_projects", "list_orgs"]) {
+        withoutProject[name] = !!(await bareCall(name, {}, [...MCP_SCOPES])).isError;
+      }
+
+      expect(Object.keys(outcomes)).toEqual(
+        expect.arrayContaining([
+          "get_run_details",
+          "cancel_run",
+          "get_batch_details",
+          "get_waitpoint_token",
+        ])
+      );
+      expect(outcomes).toEqual(
+        Object.fromEntries(
+          calls.map(({ tool }) => [
+            tool,
+            `${tool} needs projectRef. Call list_projects to find the project, then call ${tool} again with ${
+              "environment" in mcpTools.find(({ name }) => name === tool)!.inputSchema
+                ? "projectRef and the environment you want"
+                : "projectRef"
+            }.`,
+          ])
+        )
+      );
+      expect(outcomes.list_environments).toBe(
+        "list_environments needs projectRef. Call list_projects to find the project, then call list_environments again with projectRef."
+      );
+      expect(pending()).toEqual([]);
+      expect(withoutProject).toEqual({ list_projects: false, list_orgs: false });
+    }
+  );
+
+  postgresTest(
+    "a member's call to a missing environment names it, an outsider's does not",
+    async ({ prisma }) => {
+      const { uatCall, outsiderCall } = await seed(prisma);
+      resetConfirmations({ autoApprove: false });
+      const args = { runId: "run_1" };
+
+      const outcomes = {
+        defaulted: textOf(await uatCall("cancel_run", args, ["write:runs"])),
+        explicit: textOf(
+          await uatCall("get_run_details", { ...args, environment: "staging" }, ["read:runs"])
+        ),
+        outsiderDefaulted: textOf(await outsiderCall("cancel_run", args)),
+        outsiderExplicit: textOf(
+          await outsiderCall("get_run_details", { ...args, environment: "staging" })
+        ),
+      };
+
+      expect(outcomes).toEqual({
+        defaulted:
+          "cancel_run could not use the dev environment of this project: environment was not given, so dev was used, and it does not exist for you. Pass environment (list them with list_environments).",
+        explicit:
+          "get_run_details could not use the staging environment of this project: it does not exist for you. Pass environment (list them with list_environments).",
+        outsiderDefaulted: "Not authorized",
+        outsiderExplicit: "Not authorized",
+      });
+      expect(pending()).toEqual([]);
+    }
+  );
 
   postgresTest(
     "get_limits and list_regions refuse a token with only read:projects",

@@ -343,7 +343,7 @@ describe("read_run_stream negatives", () => {
       await append(run.friendlyId, "progress", ["foreign"]);
       for (const runId of [run.friendlyId, run.id]) {
         const text = await s.read({ runId, key: "progress" });
-        expect(text, runId).toContain("was not found in this environment. Use list_runs");
+        expect(text, runId).toContain("was not found in the prod environment. Use list_runs");
         expect(text, runId).not.toContain("foreign");
       }
     }

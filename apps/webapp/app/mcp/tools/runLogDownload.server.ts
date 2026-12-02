@@ -14,7 +14,8 @@ import {
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, defineReadTool, resolveToolEnvironment, textResult } from "./define.server";
 import { plainError } from "./format/insights";
-import { runNotFound } from "./format/runs";
+import { runNotFoundAnswer } from "./runElsewhere.server";
+import { markRefusal } from "../gate/withMcpToolAuth.server";
 import { GetRunLogDownloadInput } from "./schemas/runs";
 
 const defaultMintLimiter = () =>
@@ -36,7 +37,15 @@ export function createRunLogDownloadTools(
       if (!environment) return plainError("Environment not found");
 
       const found = await findRunForLogDownload(input.runId, environment, options.getBuffer);
-      if (!found) return plainError(runNotFound(input.runId));
+      if (!found) {
+        const answer = await runNotFoundAnswer(
+          input,
+          "get_run_log_download",
+          ctx.subject,
+          ctx.authorizeFor
+        );
+        return markRefusal(plainError(answer.text), answer.kind);
+      }
       if (found.source === "buffer") return plainError(runQueuedMessage(input.runId));
 
       const limiter = options.mintLimiter ?? defaultMintLimiter();

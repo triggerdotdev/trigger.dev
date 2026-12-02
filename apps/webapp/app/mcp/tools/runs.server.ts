@@ -41,12 +41,14 @@ import {
   formatSpanDetail,
   invalidTraceCursor,
   RUN_DETAILS_RESULT_CHARS,
-  runNotFound,
   spanNotFound,
   traceLinesPage,
   traceNotFound,
 } from "./format/runs";
 import { plainError } from "./format/insights";
+import { runNotFoundAnswer } from "./runElsewhere.server";
+import { markRefusal } from "../gate/withMcpToolAuth.server";
+import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
 import { untrusted } from "./format/logFields";
 import { friendlyIdPattern } from "./schemas/bulkActions";
 import {
@@ -258,7 +260,7 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
     auth: { action: "read", subject: "runs" },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
       if (input.cursor !== undefined && input.before !== undefined) {
         return plainError("Invalid arguments: pass cursor or before, not both");
       }
@@ -328,13 +330,21 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
     auth: { action: "read", subject: "runs" },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
       const offset = input.cursor ? decodeTraceCursor(input.cursor, input.runId) : 0;
       if (offset === null) return plainError(invalidTraceCursor(input.runId));
 
       const found = await ApiRetrieveRunPresenter.findRun(input.runId, environment);
-      if (!found) return plainError(runNotFound(input.runId));
+      if (!found) {
+        const answer = await runNotFoundAnswer(
+          input,
+          "get_run_details",
+          ctx.subject,
+          ctx.authorizeFor
+        );
+        return markRefusal(plainError(answer.text), answer.kind);
+      }
 
       const trace = await loadTrace(input.runId, environment);
       if (!trace && offset > 0) return plainError(traceNotFound(input.runId));
@@ -397,7 +407,7 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
     auth: { action: "read", subject: "runs" },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
       const span = await loadSpan(input.runId, input.spanId, environment);
       if (!span) return plainError(spanNotFound(input.spanId, input.runId));
@@ -421,7 +431,7 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
     auth: { action: "read", subject: "runs" },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
       const boundMs = Math.min(Math.max(input.timeoutInSeconds, 0) * 1000, maxWaitMs);
       const deadline = Date.now() + boundMs;
@@ -446,7 +456,15 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
         found = await ApiRetrieveRunPresenter.findRun(input.runId, environment);
       }
 
-      if (!found) return plainError(runNotFound(input.runId));
+      if (!found) {
+        const answer = await runNotFoundAnswer(
+          input,
+          "wait_for_run_to_complete",
+          ctx.subject,
+          ctx.authorizeFor
+        );
+        return markRefusal(plainError(answer.text), answer.kind);
+      }
 
       const run = await new ApiRetrieveRunPresenter(CURRENT_API_VERSION).call(found, environment);
       const prefix = completed
@@ -472,7 +490,7 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
     auth: { action: "read", subject: "runs" },
     run: async (input, ctx) => {
       const environment = await resolveToolEnvironment(ctx);
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
       if (!parseDuration(input.period, "ms")) {
         return plainError("Invalid arguments: period must be a duration such as 7d, 12h or 30m");

@@ -2,9 +2,10 @@ import { ClickHouse } from "@internal/clickhouse";
 import { containerTestWithClickhouse } from "@internal/testcontainers";
 import plugin from "@trigger.dev/rbac";
 import type { PrismaClient } from "@trigger.dev/database";
+import type { ErrorGroupListItem } from "@trigger.dev/core/v3";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { describe, expect, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -65,6 +66,7 @@ vi.mock("~/services/rbac.server", () => ({
 
 import type { McpIdentity } from "~/mcp/types";
 import { createErrorsTools } from "~/mcp/tools/errors.server";
+import { formatErrorList } from "~/mcp/tools/format/errors";
 import { createErrorsWriteTools, errorsWriteTools } from "~/mcp/tools/errorsWrite.server";
 import { ErrorGroupActions } from "~/v3/services/errorGroupActions.server";
 import { approveAll, expectPending, pending, resetConfirmations } from "./helpers/mcpConfirm";
@@ -244,6 +246,33 @@ async function seed(prisma: PrismaClient, clickhouseUrl: string) {
   return { a, prod, foreign, call, state, groupOf };
 }
 
+/** A deployment of the environment, promoted to current or not. */
+async function deploy(
+  prisma: PrismaClient,
+  scope: Scope,
+  version: string,
+  deployedAt: Date,
+  promote: boolean
+) {
+  const deployment = await prisma.workerDeployment.create({
+    data: {
+      friendlyId: uniqueId("deployment"),
+      shortCode: uniqueId("sc"),
+      contentHash: uniqueId("hash"),
+      version,
+      projectId: scope.projectId,
+      environmentId: scope.environmentId,
+      status: "DEPLOYED",
+      deployedAt,
+    },
+  });
+  if (promote) {
+    await prisma.workerDeploymentPromotion.create({
+      data: { label: "current", deploymentId: deployment.id, environmentId: scope.environmentId },
+    });
+  }
+}
+
 /** What a not-found answer shows: plain text, an error, the id asked for and the listing tool. */
 const notFound = (
   result: { content: Array<{ type: string; text?: string }>; isError?: boolean },
@@ -332,6 +361,233 @@ describe("error read tools", () => {
       expect(listedIds(list)).toEqual(["error_fpBravo", "error_fpAlpha", "error_fpBeta"]);
       expect(list).toMatch(/2\. error_fpAlpha \| unresolved \| 2 occurrences/);
       expect(details).toEqual(Array(3).fill(NOT_FOUND));
+    }
+  );
+
+  containerTestWithClickhouse(
+    "list and details say whether a group first appeared before or after the promoted deploy",
+    async ({ prisma, clickhouseContainer }) => {
+      const { call, prod } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+      const deployedAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 3_600_000);
+      await deploy(prisma, prod, "20260101.7", deployedAt, true);
+      await deploy(prisma, prod, "20260101.8", new Date(deployedAt.getTime() + 3_000_000), false);
+      const group = (fingerprint: string, offsetMs: number, times = 1) =>
+        Array(times).fill({
+          fingerprint,
+          task: "dep-task",
+          at: deployedAt.getTime() + offsetMs,
+        });
+      await seedFailedRuns(mocks.clickhouse as ClickHouse, prisma, prod, [
+        ...group("fpDepOld", -1_800_000, 3),
+        ...group("fpDepNew", 1_800_000, 2),
+        ...group("fpDepExact", 0),
+      ]);
+
+      const list = textOf(await call("list_errors", { tasks: ["dep-task"] }));
+      const firstPage = textOf(await call("list_errors", { tasks: ["dep-task"], limit: 2 }));
+      const labelOf = (text: string, id: string) =>
+        text
+          .split("\n")
+          .find((line) => line.includes(id))!
+          .split(" | ")
+          .at(-1);
+      const detail = async (id: string) =>
+        textOf(await call("get_error_details", { errorId: id, taskIdentifier: "dep-task" }));
+
+      expect(list).toContain(
+        `Current deploy: v20260101.7, first deployed ${deployedAt.toISOString()}. 2 of 3 shown groups first appeared after that time.`
+      );
+      expect(firstPage).toContain("1 of 2 shown groups first appeared after that time.");
+      expect(
+        ["fpDepOld", "fpDepNew", "fpDepExact"].map((id) => labelOf(list, `error_${id}`))
+      ).toEqual([
+        "first seen before v20260101.7 was deployed",
+        "first seen after v20260101.7 was deployed",
+        "first seen after v20260101.7 was deployed",
+      ]);
+      expect(await detail("error_fpDepOld")).toContain(
+        "This group, in this task: first seen before v20260101.7 was deployed."
+      );
+      expect(await detail("error_fpDepExact")).toContain(
+        "This group, in this task: first seen after v20260101.7 was deployed."
+      );
+    }
+  );
+
+  containerTestWithClickhouse(
+    "list and details are unchanged without a current deployment and in a dev environment",
+    async ({ prisma, clickhouseContainer }) => {
+      const { a, call } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+      const dev = await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "DEVELOPMENT",
+        slug: "dev",
+        orgMemberId: a.orgMember.id,
+      });
+      const devScope = {
+        organizationId: a.organization.id,
+        projectId: a.project.id,
+        environmentId: dev.id,
+      };
+      await deploy(prisma, devScope, "20260101.9", new Date(Date.now() - 3_600_000), true);
+      await seedFailedRuns(mocks.clickhouse as ClickHouse, prisma, devScope, [
+        { fingerprint: "fpDev" },
+      ]);
+
+      const texts = [
+        textOf(await call("list_errors", {})),
+        textOf(await call("get_error_details", { errorId: "error_fpAlpha" })),
+        textOf(await call("list_errors", { environment: "dev" })),
+        textOf(await call("get_error_details", { environment: "dev", errorId: "error_fpDev" })),
+      ];
+
+      expect(texts[2]).toContain("error_fpDev");
+      expect(texts.map((t) => /current deploy|was deployed/i.test(t))).toEqual([
+        false,
+        false,
+        false,
+        false,
+      ]);
+    }
+  );
+
+  containerTestWithClickhouse(
+    "the list dates a group by its own task, not by another task with the same error",
+    async ({ prisma, clickhouseContainer }) => {
+      const { call, prod } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+      const deployedAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 3_600_000);
+      await deploy(prisma, prod, "20260101.7", deployedAt, true);
+      await seedFailedRuns(mocks.clickhouse as ClickHouse, prisma, prod, [
+        { fingerprint: "fpShared", task: "early-task", at: deployedAt.getTime() - 1_800_000 },
+        { fingerprint: "fpShared", task: "late-task", at: deployedAt.getTime() + 1_800_000 },
+      ]);
+
+      const list = textOf(await call("list_errors", { tasks: ["late-task"] }));
+      const earlyRow = textOf(await call("list_errors", { tasks: ["early-task"] }))
+        .split("\n")
+        .find((line) => line.includes("error_fpShared"));
+      const detail = textOf(
+        await call("get_error_details", { errorId: "error_fpShared", taskIdentifier: "late-task" })
+      );
+
+      expect({
+        list: list
+          .split("\n")
+          .find((line) => line.includes("error_fpShared"))
+          ?.split(" | ")
+          .at(-1),
+        detail: detail.includes(
+          "This group, in this task: first seen after v20260101.7 was deployed."
+        ),
+        earlyLastSeen: earlyRow?.split(" | ").find((part) => part.startsWith("last seen")),
+      }).toEqual({
+        list: "first seen after v20260101.7 was deployed",
+        detail: true,
+        earlyLastSeen: `last seen ${new Date(deployedAt.getTime() - 1_800_000).toISOString()}`,
+      });
+    }
+  );
+
+  containerTestWithClickhouse(
+    "list and details leave the deploy out for a caller who may not read deployments",
+    async ({ prisma, clickhouseContainer }) => {
+      const { call, prod } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+      await deploy(prisma, prod, "20260101.7", new Date(Date.now() - 3_600_000), true);
+      const fallback = mocks.rbac;
+      mocks.rbac = {
+        authenticatePat: async (...args: unknown[]) => {
+          const result = await fallback.authenticatePat(...args);
+          return {
+            ...result,
+            ability: {
+              can: (action: string, resource: { type?: string }) =>
+                resource.type !== "deployments" && result.ability.can(action, resource),
+            },
+          };
+        },
+      };
+      const db = mocks.db;
+      let deployReads = 0;
+      mocks.db = new Proxy(db, {
+        get: (target, prop) => {
+          if (prop === "workerDeploymentPromotion") deployReads++;
+          return target[prop];
+        },
+      });
+      const texts = [
+        textOf(await call("list_errors", {})),
+        textOf(await call("get_error_details", { errorId: "error_fpAlpha" })),
+      ];
+      mocks.db = db;
+      mocks.rbac = fallback;
+
+      expect({
+        relation: texts.map((t) => /Current deploy|was deployed|20260101\.7/.test(t)),
+        deployReads,
+        listed: listedIds(texts[0]!),
+        detail: texts[1]!.includes("Error error_fpAlpha"),
+      }).toEqual({
+        relation: [false, false],
+        deployReads: 0,
+        listed: ["error_fpAlpha", "error_fpBeta"],
+        detail: true,
+      });
+    }
+  );
+
+  containerTestWithClickhouse(
+    "list and details drop the deploy relation when the first seen time or the deploy cannot be read",
+    async ({ prisma, clickhouseContainer }) => {
+      const { call, prod } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+      await deploy(prisma, prod, "20260101.7", new Date(Date.now() - 3_600_000), true);
+      const relation = /Current deploy|was deployed/;
+
+      const real = mocks.clickhouse as ClickHouse;
+      mocks.clickhouse = new Proxy(real, {
+        get: (target, prop) =>
+          prop === "errors"
+            ? new Proxy(target.errors, {
+                get: (errors, name) =>
+                  name === "listQueryBuilder"
+                    ? () => ({
+                        where() {},
+                        groupBy() {},
+                        execute: async () => [new Error("summary down"), null],
+                      })
+                    : Reflect.get(errors, name, errors),
+              })
+            : Reflect.get(target, prop, target),
+      });
+      const undated = textOf(await call("list_errors", {}));
+      mocks.clickhouse = real;
+
+      const db = mocks.db;
+      mocks.db = new Proxy(db, {
+        get: (target, prop) =>
+          prop === "workerDeploymentPromotion"
+            ? {
+                findFirst: async () => {
+                  throw new Error("deploy lookup down");
+                },
+              }
+            : target[prop],
+      });
+      const texts = [
+        textOf(await call("list_errors", {})),
+        textOf(await call("get_error_details", { errorId: "error_fpAlpha" })),
+      ];
+      mocks.db = db;
+
+      expect(undated).toContain(
+        "None of the shown groups first appeared after that time; 2 could not be dated."
+      );
+      expect(
+        undated.split("\n").filter((line) => /^\d+\. /.test(line) && relation.test(line))
+      ).toEqual([]);
+      expect(texts.map((t) => relation.test(t))).toEqual([false, false]);
+      expect(listedIds(texts[0]!)).toEqual(["error_fpAlpha", "error_fpBeta"]);
+      expect(texts[1]).toContain("Error error_fpAlpha");
     }
   );
 
@@ -630,6 +886,53 @@ describe("groups per task", () => {
       });
     }
   );
+});
+
+describe("list per-task dating", () => {
+  const sibling = new Date("2026-02-01T00:00:00Z");
+  const group = (taskIdentifier: string): ErrorGroupListItem => ({
+    id: "g1",
+    errorType: "Error",
+    errorMessage: "boom",
+    fingerprint: "fp1",
+    taskIdentifier,
+    firstSeen: sibling,
+    lastSeen: sibling,
+    count: 1,
+    status: "unresolved",
+    resolvedAt: null,
+    ignoredUntil: null,
+  });
+  const render = (withTaskArrays: boolean) =>
+    formatErrorList(
+      {
+        data: [group("listed")],
+        pagination: {},
+        window: {
+          from: new Date("2026-01-01T00:00:00Z"),
+          to: new Date("2026-03-01T00:00:00Z"),
+          retentionDays: 30,
+          clampedByRetention: false,
+        },
+        ...(withTaskArrays ? { taskFirstSeen: [undefined], taskLastSeen: [undefined] } : {}),
+      },
+      undefined,
+      { version: "20260115.1", deployedAt: new Date("2026-01-15T00:00:00Z") }
+    );
+
+  it("shows an unknown time, no deploy relation and an undated count when the task has no summary", () => {
+    const text = render(true);
+    expect(text).toContain("first seen unknown | last seen unknown");
+    expect(text).not.toContain(sibling.toISOString());
+    expect(text).not.toMatch(/\| first seen (after|before) v/);
+    expect(text).toContain("1 could not be dated");
+  });
+
+  it("falls back to the fingerprint times when the caller sent no per-task arrays", () => {
+    expect(render(false)).toContain(
+      `first seen ${sibling.toISOString()} | last seen ${sibling.toISOString()}`
+    );
+  });
 });
 
 describe("list counts", () => {

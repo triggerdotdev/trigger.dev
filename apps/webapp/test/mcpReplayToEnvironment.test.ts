@@ -320,6 +320,35 @@ describe("replay_run_to_environment", () => {
     }
   );
 
+  postgresTest(
+    "finds the source environment from the run ID, never the target",
+    async ({ prisma }) => {
+      const { a, staging, prod, calls, replay, caller } = await seed(prisma);
+      const run = await createRun(prisma, staging);
+      const omitted = (target: Record<string, unknown>) =>
+        replay(
+          { projectRef: a.project.externalRef, runId: run.friendlyId, ...target },
+          caller.identity,
+          caller.request
+        );
+
+      const withoutTarget = textOf(await omitted({}));
+      await expectPending(omitted({ targetEnvironment: "prod" }));
+      await approveAll();
+      const replayed = textOf(await omitted({ targetEnvironment: "prod" }));
+
+      expect({
+        withoutTarget: withoutTarget.includes("targetEnvironment"),
+        replayed: replayed.split("\n")[0],
+        calls: calls.map(({ runId, environmentId }) => ({ runId, environmentId })),
+      }).toEqual({
+        withoutTarget: true,
+        replayed: "Environment: staging (found from the run ID)",
+        calls: [{ runId: run.id, environmentId: prod.id }],
+      });
+    }
+  );
+
   postgresTest("shows every override in the confirmation", async ({ prisma }) => {
     const { call } = await seed(prisma);
 
@@ -410,7 +439,7 @@ describe("replay_run_to_environment", () => {
 
     const result = await call({ runId: prodRun.friendlyId, targetEnvironment: "staging" });
 
-    expect(textOf(result)).toContain("Run not found");
+    expect(textOf(result)).toContain("was not found in the dev environment. Use list_runs");
     expect(calls).toEqual([]);
   });
 

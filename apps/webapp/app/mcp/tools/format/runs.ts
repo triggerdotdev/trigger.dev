@@ -9,6 +9,7 @@ import type {
 import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
 import { escapeUntrusted, fenceUntrusted } from "../../gate/fence.server";
 import { capText, untrusted } from "./logFields";
+import { echo, notFoundIn, searchedEnvironment, type SearchedEnvironment } from "./toolErrors";
 
 const METADATA_CHARS = 4_000;
 const ERROR_CHARS = 4_000;
@@ -215,8 +216,16 @@ const fencedRunId = (id: string) =>
   id.length <= 128 && isRunFriendlyId(id) ? id : untrusted(id, "run-id", 128);
 
 /** Names the run asked for and where to find the right id, only in this environment. */
-export const runNotFound = (id: string) =>
-  `Run ${fencedRunId(id)} was not found in this environment. Use list_runs to find it.`;
+export const runNotFound = (id: string, where?: SearchedEnvironment) =>
+  notFoundIn(`Run ${fencedRunId(id)}`, where, "Use list_runs to find it.");
+
+export const runElsewhere = (
+  id: string,
+  tool: string,
+  requested: SearchedEnvironment,
+  actual: { environment: string; branch?: string }
+) =>
+  `Run ${fencedRunId(id)} is not in ${searchedEnvironment(requested)}. It is in ${searchedEnvironment(actual)} of this project. Call ${tool} again with environment: ${actual.environment}${actual.branch !== undefined ? `, branch: ${echo(actual.branch, "branch-name")}` : requested.branch !== undefined ? ", without branch" : ""}.`;
 
 export const invalidTraceCursor = (id: string) =>
   `The cursor is not valid for run ${fencedRunId(id)}. Call get_run_details without a cursor to start from the first page.`;
@@ -428,7 +437,10 @@ export function formatRunList(runsPage: RunsPage): string {
   const lines: string[] = [];
 
   const totalRuns = runsPage.data.length;
-  lines.push(`Found ${totalRuns} run${totalRuns === 1 ? "" : "s"}`);
+  const environment = runsPage.data[0]?.env.name;
+  lines.push(
+    `Found ${totalRuns} run${totalRuns === 1 ? "" : "s"}${environment === undefined ? "" : ` in ${echo(environment, "run-env")}`}`
+  );
   lines.push("");
 
   if (totalRuns === 0) {
@@ -466,10 +478,8 @@ function formatRunSummary(run: ListRunResponseItem): string {
   const parts: string[] = [];
 
   parts.push(`${run.id}`);
-  parts.push(fenceUntrusted(run.taskIdentifier, "run-task"));
+  parts.push(echo(run.taskIdentifier, "run-task"));
   parts.push(`${formatStatus(run.status)}`);
-
-  parts.push(`env:${fenceUntrusted(run.env.name, "run-env")}`);
 
   let timeInfo = "";
   if (run.finishedAt) {
@@ -492,11 +502,9 @@ function formatRunSummary(run: ListRunResponseItem): string {
   }
 
   if (run.tags && run.tags.length > 0) {
-    const tagStr =
-      run.tags.length > 2
-        ? `${run.tags.slice(0, 2).join(", ")}+${run.tags.length - 2}`
-        : run.tags.join(", ");
-    parts.push(`tags:[${fenceUntrusted(tagStr, "run-tags")}]`);
+    const shown = run.tags.slice(0, 2).map((tag) => echo(tag, "run-tags"));
+    const more = run.tags.length > 2 ? `+${run.tags.length - 2}` : "";
+    parts.push(`tags:[${shown.join(", ")}${more}]`);
   }
 
   if (run.isTest) {
