@@ -43,6 +43,8 @@ These are the same namespaces [filter](/webhooks/filters) expressions use. Every
 
 `{a || b}` falls back to `b` when `a` is missing or empty. Compose several placeholders into one key: `"{webhook.externalRef}-{event.issue.id}"`. Each placeholder is checked against the event type at build time, so a bad field is a type error at build time.
 
+For example, the [Resend Inboxes chat agent](/guides/example-projects/resend-inboxes-agent) uses `"{event.data.thread_id}"` as its key, so every email in a thread reaches the same session.
+
 A key with no placeholders is a constant, so every delivery goes to the same session. Give two descriptors the same constant key to route events from different endpoints into one session.
 
 ### The `type` label

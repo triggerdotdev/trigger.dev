@@ -36,3 +36,7 @@ export const attioEvents = webhook({
 2. In Attio's developer settings, open your integration and add a webhook with the webhook URL and the events your subscribers need. You can also create it with Attio's webhooks API.
 3. Attio generates the signing secret and returns it when the webhook is created; it's also shown in the developer settings. Copy it, then choose **Set signing secret** on the Trigger.dev endpoint.
 4. Send a test event from Attio, or use the endpoint's **Test** tab, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+
+## Example project
+
+The [Attio lead research agent](/guides/example-projects/attio-lead-agent) runs an AI research agent every time a new lead is added in Attio, starting from a `record.created` webhook, and writes its findings back to the record.
