@@ -116,7 +116,7 @@ export default {
     },
     "packages/trigger-sdk": {
       ignoreFiles: ["src/**/*-cjs.cts", "src/v3/index-browser.mts"],
-      ignoreDependencies: ["ai-v7", "react", "stripe"],
+      ignoreDependencies: ["@ai-sdk/react-v4", "ai-v7", "stripe"],
     },
     docs: {
       entry: ["snippets/**/*.jsx"],

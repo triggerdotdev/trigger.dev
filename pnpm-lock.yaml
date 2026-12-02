@@ -2453,9 +2453,6 @@ importers:
       '@trigger.dev/core':
         specifier: workspace:4.9.1
         version: link:../core
-      react:
-        specifier: 18.3.1
-        version: 18.3.1
       uncrypto:
         specifier: ^0.1.3
         version: 0.1.3
@@ -2463,6 +2460,12 @@ importers:
       '@ai-sdk/provider':
         specifier: 3.0.8
         version: 3.0.8
+      '@ai-sdk/react':
+        specifier: 3.0.118
+        version: 3.0.118(react@18.3.1)(zod@4.6.7)
+      '@ai-sdk/react-v4':
+        specifier: npm:@ai-sdk/react@4.0.137
+        version: '@ai-sdk/react@4.0.137(react@18.3.1)(zod@4.6.7)'
       '@arethetypeswrong/cli':
         specifier: ^0.18.5
         version: 0.18.5
@@ -2475,12 +2478,24 @@ importers:
       '@types/react':
         specifier: ^19.2.14
         version: 19.2.14
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.14)
       ai:
         specifier: 6.0.116
         version: 6.0.116(zod@4.6.7)
       ai-v7:
         specifier: npm:ai@7.0.134
         version: ai@7.0.134(zod@4.6.7)
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
+      react:
+        specifier: 18.3.1
+        version: 18.3.1
+      react-dom:
+        specifier: 18.3.1
+        version: 18.3.1(react@18.3.1)
       rimraf:
         specifier: ^6.0.1
         version: 6.0.1
@@ -2534,6 +2549,12 @@ packages:
 
   '@ai-sdk/gateway@4.0.108':
     resolution: {integrity: sha512-UgtnyyuIpMSzhha89MAK6c2pTeQW8s9jLSmDeYI92NzqDsoyEYFZ/lYAXTXLUQxA25j5iTWPEnzGVl5adIy+8w==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      zod: 4.6.7
+
+  '@ai-sdk/mcp@2.0.71':
+    resolution: {integrity: sha512-xJ0owCCL0yKhWakQNm1QP9NH+v/G/J7IZF5Td5bbc4cpfvicOwg/1VbmHGQS04lm7/OeH2qNlm5G7NiwoeJqmw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: 4.6.7
@@ -2608,9 +2629,21 @@ packages:
     resolution: {integrity: sha512-vG0l7MUavfhn6c5+Z0y1/E6lKUrzecsLtFkuIknnHjAGAIiuwFDucafzebJuFVTZcLyhf8qhYYU2zeKP55Mymw==}
     engines: {node: '>=22'}
 
+  '@ai-sdk/react@3.0.118':
+    resolution: {integrity: sha512-fBAix8Jftxse6/2YJnOFkwW1/O6EQK4DK68M9DlFmZGAzBmsaHXEPVS77sVIlkaOWCy11bE7434NAVXRY+3OsQ==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      react: 18.3.1
+
   '@ai-sdk/react@3.0.170':
     resolution: {integrity: sha512-YUDn+mK0c8iUz14rCBf1A0zg6SV5b5aSVUz+azF1bdBd1SFXVI19dKYR+PQSpZY+0+z+zs252AAsacUqiO98Kw==}
     engines: {node: '>=18'}
+    peerDependencies:
+      react: 18.3.1
+
+  '@ai-sdk/react@4.0.137':
+    resolution: {integrity: sha512-QiMR8JkXoBa4jF5WzL2ML5fErn7zUDSzPgbbfR/HOtesT0oemPmh5nxs7MCYz113AuWViWZxXg7HmJ0KFvtdWQ==}
+    engines: {node: '>=22'}
     peerDependencies:
       react: 18.3.1
 
@@ -14749,6 +14782,10 @@ packages:
     resolution: {integrity: sha512-ueGLflrrnvwB3xuo/uGob5pd5FN7l0MsLf0Z87o/UQmRtwjvfylfc9MurIxRAWywCYTgrvpXBcqjV4OfCYGCIQ==}
     engines: {node: '>=16.20.0'}
 
+  pkce-challenge@5.0.2:
+    resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
+    engines: {node: '>=16.20.0'}
+
   pkg-pr-new@0.0.75:
     resolution: {integrity: sha512-u9mdErTewKSMsr+ceCt8VcNuNP0ro5AXiPXhUVApuEyqr2Zlvt+DdCFBcm+yGWN8mhOdZJ27meIDbnoZgfzpOw==}
     hasBin: true
@@ -16093,6 +16130,11 @@ packages:
     peerDependencies:
       react: 18.3.1
 
+  swr@2.5.1:
+    resolution: {integrity: sha512-BRw55e8r0B7SpDN20CAzoQAHl7y1yP7/Zt7oqUjMv0vSt2u2Xnkm88Ws+VypbV9BXHQVuSuyVq7zMjO16wSExw==}
+    peerDependencies:
+      react: 18.3.1
+
   symbol-tree@3.2.4:
     resolution: {integrity: sha512-9QNk5KwDF+Bvz+PyObkmSYjI5ksVUYtjW7AU22r2NKcfLJcXp96hkDWU3+XndOsUb+AQ9QhfzfCT2O+CNWT5Tw==}
 
@@ -17181,6 +17223,14 @@ snapshots:
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
+  '@ai-sdk/mcp@2.0.71(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.25
+      '@ai-sdk/provider-utils': 5.0.57(zod@4.6.7)
+      cross-spawn: 7.1.2
+      pkce-challenge: 5.0.2
+      zod: 4.6.7
+
   '@ai-sdk/openai@3.0.120(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.18
@@ -17264,6 +17314,16 @@ snapshots:
     dependencies:
       json-schema: 0.4.0
 
+  '@ai-sdk/react@3.0.118(react@18.3.1)(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider-utils': 4.0.29(zod@4.6.7)
+      ai: 6.0.116(zod@4.6.7)
+      react: 18.3.1
+      swr: 2.2.5(react@18.3.1)
+      throttleit: 2.1.0
+    transitivePeerDependencies:
+      - zod
+
   '@ai-sdk/react@3.0.170(react@18.3.1)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider-utils': 4.0.29(zod@4.6.7)
@@ -17280,6 +17340,18 @@ snapshots:
       ai: 6.0.116(zod@4.6.7)
       react: 19.2.9
       swr: 2.2.5(react@19.2.9)
+      throttleit: 2.1.0
+    transitivePeerDependencies:
+      - zod
+
+  '@ai-sdk/react@4.0.137(react@18.3.1)(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/mcp': 2.0.71(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.25
+      '@ai-sdk/provider-utils': 5.0.57(zod@4.6.7)
+      ai: 7.0.134(zod@4.6.7)
+      react: 18.3.1
+      swr: 2.5.1(react@18.3.1)
       throttleit: 2.1.0
     transitivePeerDependencies:
       - zod
@@ -31003,6 +31075,8 @@ snapshots:
 
   pkce-challenge@5.0.0: {}
 
+  pkce-challenge@5.0.2: {}
+
   pkg-pr-new@0.0.75: {}
 
   pkg-types@1.1.3:
@@ -32633,6 +32707,12 @@ snapshots:
       client-only: 0.0.1
       react: 19.2.9
       use-sync-external-store: 1.2.2(react@19.2.9)
+
+  swr@2.5.1(react@18.3.1):
+    dependencies:
+      dequal: 2.0.3
+      react: 18.3.1
+      use-sync-external-store: 1.7.0(react@18.3.1)
 
   symbol-tree@3.2.4: {}
 
