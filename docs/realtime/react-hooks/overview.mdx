@@ -51,6 +51,46 @@ export function MyComponent({
 }
 ```
 
+### Set the token once for many hooks
+
+To share one token across many hooks, wrap them in `TriggerAuthContext.Provider`. Hooks under the provider can leave out `accessToken`:
+
+```tsx
+"use client";
+
+import { TriggerAuthContext, useRealtimeRunsWithTag } from "@trigger.dev/react-hooks";
+
+export function TriggerProvider({
+  publicAccessToken,
+  children,
+}: {
+  publicAccessToken: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <TriggerAuthContext.Provider value={{ accessToken: publicAccessToken }}>
+      {children}
+    </TriggerAuthContext.Provider>
+  );
+}
+
+function Runs({ tag }: { tag: string }) {
+  const { runs } = useRealtimeRunsWithTag(tag); // Uses the provider's token
+
+  return <div>{runs.length} runs</div>;
+}
+
+export function Page({ publicAccessToken }: { publicAccessToken: string }) {
+  return (
+    <TriggerProvider publicAccessToken={publicAccessToken}>
+      <Runs tag="user:123" />
+    </TriggerProvider>
+  );
+}
+```
+
+An `accessToken` passed to a hook overrides the provider's. A hook that gets no token from either throws when it renders. Every hook that calls the Trigger.dev API, except `useRun`, accepts `enabled`, and doesn't throw while you pass `enabled: false`.
+
 Learn more about [generating and managing tokens in our authentication guide](/realtime/auth).
 
 ## Available hooks

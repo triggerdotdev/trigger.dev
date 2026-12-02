@@ -151,7 +151,7 @@ const { parts } = useRealtimeStream<{ url: string }>(runId, "frames", {
 });
 ```
 
-`refreshAccessToken` is available on every realtime hook, and on `useApiClient` and `TriggerAuthContext` so hooks under a provider share one refresher.
+`refreshAccessToken` is available on every realtime hook, and on `useApiClient` and [`TriggerAuthContext`](/realtime/react-hooks/overview#set-the-token-once-for-many-hooks) so hooks under a provider share one refresher.
 
 ### Auto-generated tokens
 
