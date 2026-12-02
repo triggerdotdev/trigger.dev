@@ -12,9 +12,10 @@ import {
   selectMintBaselineSource,
   stampBooleanFlagGroups,
   stampMintKindFlip,
+  storeFlagChangeRefusal,
   withoutBooleanFlagStamps,
 } from "~/v3/runOpsMigration/mintFlipGrace";
-import { flags as getGlobalFlags } from "~/v3/featureFlags.server";
+import { flags as getGlobalFlags, gracedFlagGraceMs } from "~/v3/featureFlags.server";
 import {
   FEATURE_FLAG,
   getAllFlagControlTypes,
@@ -187,9 +188,17 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
       globalFlags,
       mintStamped,
       controlPlaneNow.getTime(),
-      env.RUN_OPS_MINT_FLIP_GRACE_MS,
+      gracedFlagGraceMs,
       { replace: true }
     );
+    const refusal = storeFlagChangeRefusal(
+      existingRaw,
+      stamped,
+      globalFlags,
+      controlPlaneNow.getTime(),
+      gracedFlagGraceMs
+    );
+    if (refusal) return { status: "refused", refusal } as const;
 
     await tx.organization.update({
       where: { id: organizationId },
@@ -214,6 +223,10 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
       },
       { status: 400 }
     );
+  }
+
+  if (updated.status === "refused") {
+    return json(updated.refusal.body, { status: 409 });
   }
 
   // Org feature flags are embedded in every env of the org; drop all its cached env rows.

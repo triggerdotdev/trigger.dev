@@ -1,5 +1,4 @@
-import { createCheckpointStoreEnabledResolver } from "./utils/checkpointStoreEnabled.server";
-import { createWaitpointStoreEnabledResolver } from "./utils/waitpointStoreEnabled.server";
+import { checkpointStoreEnabled, waitpointStoreEnabled } from "./engineOrganizationFlags.server";
 import { FEATURE_FLAG } from "./featureFlags";
 import { globalFlagsRegistry } from "./globalFlagsRegistry.server";
 import { RunEngine, StoreWaitpointCoordinator } from "@internal/run-engine";
@@ -44,14 +43,8 @@ function createRunEngine() {
           },
         }
       : undefined,
-    waitpointStoreEnabled: createWaitpointStoreEnabledResolver(
-      () => globalFlagsRegistry.current(),
-      prisma
-    ),
-    checkpointStoreEnabled: createCheckpointStoreEnabledResolver(
-      () => globalFlagsRegistry.current(),
-      prisma
-    ),
+    waitpointStoreEnabled,
+    checkpointStoreEnabled,
     prisma,
     readOnlyPrisma: $replica,
     crossSeamGuard: pickRunOpsStoreForCompletion,

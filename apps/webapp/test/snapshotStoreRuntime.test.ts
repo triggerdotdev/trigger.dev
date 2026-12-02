@@ -9,6 +9,7 @@ import { generateInternalId, generateWaitpointId } from "@trigger.dev/core/v3/is
 import { describe, expect } from "vitest";
 import { createSnapshotStoreRuntime } from "../app/v3/utils/snapshotStoreRuntime.server";
 import { createSnapshotRolloutResolver } from "../app/v3/utils/snapshotStoreRollout.server";
+import { createOrganizationFlagsReader } from "~/v3/utils/organizationFlags.server";
 import {
   buildCreateRunData,
   seedSnapshotEnvironment,
@@ -63,7 +64,7 @@ describe("snapshotStoreRuntime", () => {
                 connection,
                 rollout: createSnapshotRolloutResolver(
                   () => ({ snapshotStoreMode: "redis-only" }),
-                  prisma
+                  createOrganizationFlagsReader({ prisma, ttlMs: 0, maxEntries: 1 })
                 ),
                 getRunStore: () => leaf,
                 ...(enabled === undefined

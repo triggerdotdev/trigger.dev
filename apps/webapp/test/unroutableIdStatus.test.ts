@@ -179,6 +179,7 @@ vi.mock("~/v3/runOpsMigration/resolveRootResidency.server", async (importOrigina
           isSplitEnabled: async () => holder.split,
           readGlobalFlags: () => read("globalFlags"),
           graceMs: 90_000,
+          storeFlagsGraceMs: 15_000,
         })(organizationFlags);
       },
       readGlobalFlags: () => read("globalFlags"),

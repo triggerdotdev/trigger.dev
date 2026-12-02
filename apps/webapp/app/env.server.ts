@@ -1751,8 +1751,16 @@ const EnvironmentSchema = z
       .int()
       .positive()
       .default(24 * 60 * 60 * 1_000),
-    // How long a fetched org snapshotStoreMode override is reused per process. 0 disables caching.
-    RUN_ENGINE_SNAPSHOT_STORE_DIAL_CACHE_MS: z.coerce.number().int().min(0).default(5000),
+    // How long an organization's feature flags, read from the replica for the waitpoint store,
+    // checkpoint store and snapshot store flags, are reused per process. 0 disables caching.
+    RUN_ENGINE_ORG_FLAGS_CACHE_MS: z.coerce.number().int().min(0).default(5000),
+    // How many organizations' flags that cache holds per process; the oldest goes first.
+    RUN_ENGINE_ORG_FLAGS_CACHE_MAX_ENTRIES: z.coerce.number().int().min(1).default(10_000),
+    // How long after a waitpoint or checkpoint store flag change every process keeps serving the
+    // previous value. Must exceed RUN_ENGINE_ORG_FLAGS_CACHE_MS plus GLOBAL_FLAGS_RELOAD_INTERVAL_MS
+    // plus replica lag, so every process switches together. Other graced flags use
+    // RUN_OPS_MINT_FLIP_GRACE_MS.
+    RUN_ENGINE_STORE_FLAGS_GRACE_MS: z.coerce.number().int().min(0).default(15_000),
     // How long a finished run's snapshot state stays in the store. Redis-primary runs fail closed
     // after it expires.
     RUN_ENGINE_SNAPSHOT_STORE_COMPLETED_TTL_MS: z.coerce

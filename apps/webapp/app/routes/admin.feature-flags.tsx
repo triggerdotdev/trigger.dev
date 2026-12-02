@@ -17,8 +17,13 @@ import {
   lockedFlagsInPayload,
   validatePartialFeatureFlags,
 } from "~/v3/featureFlags";
-import { flags as getGlobalFlags, replaceGlobalFeatureFlags } from "~/v3/featureFlags.server";
+import {
+  flags as getGlobalFlags,
+  gracedFlagGraceMs,
+  replaceGlobalFeatureFlags,
+} from "~/v3/featureFlags.server";
 import { featuresForRequest } from "~/features.server";
+import { StoreFlagChangeRefusedError } from "~/v3/runOpsMigration/mintFlipGrace";
 import { Button } from "~/components/primitives/Buttons";
 import { Callout } from "~/components/primitives/Callout";
 import { CheckboxWithLabel } from "~/components/primitives/Checkbox";
@@ -129,13 +134,20 @@ export const action = dashboardAction(
       );
     }
 
-    await replaceGlobalFeatureFlags(prisma, {
-      requestedFlags: validationResult.data as Record<string, unknown>,
-      catalogKeys: Object.keys(getAllFlagControlTypes()) as FeatureFlagKey[],
-      isManagedCloud,
-      unlockLockedFlags: parsed.data.unlockLockedFlags ?? false,
-      graceMs: env.RUN_OPS_MINT_FLIP_GRACE_MS,
-    });
+    try {
+      await replaceGlobalFeatureFlags(prisma, {
+        requestedFlags: validationResult.data as Record<string, unknown>,
+        catalogKeys: Object.keys(getAllFlagControlTypes()) as FeatureFlagKey[],
+        isManagedCloud,
+        unlockLockedFlags: parsed.data.unlockLockedFlags ?? false,
+        graceMsFor: gracedFlagGraceMs,
+      });
+    } catch (error) {
+      if (error instanceof StoreFlagChangeRefusedError) {
+        return json(error.body, { status: 409 });
+      }
+      throw error;
+    }
 
     return json({ success: true });
   }

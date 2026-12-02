@@ -348,6 +348,12 @@ function isCatalogedManual(source: z.infer<typeof sourceSchema>) {
   return record.type === "MANUAL" && record.standalone === true;
 }
 
+const WAITPOINT_STORE_FLAG_KEYS = [
+  "waitpointStoreEnabled",
+  "waitpointStoreEnabledPrev",
+  "waitpointStoreEnabledFlippedAt",
+] as const;
+
 /** Only explicit invocations construct this service; no production lifecycle caller imports it. */
 export class ManualWaitpointRollbackRecovery {
   constructor(
@@ -358,6 +364,11 @@ export class ManualWaitpointRollbackRecovery {
       assertRunId?: (runId: string) => void;
       redis: RedisClient;
       store: WaitpointStoreCoordinator;
+      /**
+       * The deployment's store flags grace (RUN_ENGINE_STORE_FLAGS_GRACE_MS): after a disable,
+       * processes keep using the store until the change time plus this, so cleanup waits for it.
+       */
+      flagFlipGraceMs: number;
       catalogMaintenance?: {
         schedule: (
           payload: { waitpointId: string; organizationId: string },
@@ -501,20 +512,40 @@ export class ManualWaitpointRollbackRecovery {
       select: { featureFlags: true },
     });
     if (!org) throw new Error("Organization not found");
-    const flags = org.featureFlags;
-    const override =
-      flags && typeof flags === "object" && !Array.isArray(flags)
-        ? flags.waitpointStoreEnabled
-        : undefined;
-    const global =
-      typeof override === "boolean"
-        ? undefined
-        : await this.deps.controlPlane.featureFlag.findUnique({
-            where: { key: "waitpointStoreEnabled" },
-            select: { value: true },
-          });
-    if (typeof override === "boolean" ? override : global?.value === true) {
+    const flags =
+      org.featureFlags && typeof org.featureFlags === "object" && !Array.isArray(org.featureFlags)
+        ? (org.featureFlags as Record<string, unknown>)
+        : {};
+    // The value and its stamp come from the same place: the organization when it sets the flag,
+    // otherwise the global rows.
+    let source = flags;
+    if (typeof flags.waitpointStoreEnabled !== "boolean") {
+      const rows = await this.deps.controlPlane.featureFlag.findMany({
+        // oxlint-disable-next-line trigger-prisma/no-unbounded-list-filter -- Fixed three flag keys; the bind-parameter count cannot grow with input.
+        where: { key: { in: [...WAITPOINT_STORE_FLAG_KEYS] } },
+        select: { key: true, value: true },
+      });
+      source = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+    }
+    if (source.waitpointStoreEnabled === true) {
       throw new Error("Organization waitpoint store is enabled; refuse rollback cleanup");
+    }
+    // An organization that stopped overriding still serves its own stamp through the grace, so
+    // its stamp counts as well as the source's.
+    const servedOnInGrace = (stamps: Record<string, unknown>) => {
+      const flippedAtMs =
+        typeof stamps.waitpointStoreEnabledFlippedAt === "string"
+          ? Date.parse(stamps.waitpointStoreEnabledFlippedAt)
+          : NaN;
+      return (
+        stamps.waitpointStoreEnabledPrev === true &&
+        !(Date.now() >= flippedAtMs + this.deps.flagFlipGraceMs)
+      );
+    };
+    if (servedOnInGrace(source) || servedOnInGrace(flags)) {
+      throw new Error(
+        "Organization waitpoint store was disabled within its change grace; processes may still use it, refuse rollback cleanup"
+      );
     }
   }
 

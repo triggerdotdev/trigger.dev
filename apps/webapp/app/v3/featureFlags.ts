@@ -8,8 +8,14 @@ export function hasAgentVault(flags: unknown) {
 
 export const FEATURE_FLAG = {
   waitpointStoreEnabled: "waitpointStoreEnabled",
+  // Grace stamp carried alongside waitpointStoreEnabled on change. See mintFlipGrace.ts.
+  waitpointStoreEnabledPrev: "waitpointStoreEnabledPrev",
+  waitpointStoreEnabledFlippedAt: "waitpointStoreEnabledFlippedAt",
   clickhouseFeedEnabled: "clickhouseFeedEnabled",
   checkpointStoreEnabled: "checkpointStoreEnabled",
+  // Grace stamp carried alongside checkpointStoreEnabled on change. See mintFlipGrace.ts.
+  checkpointStoreEnabledPrev: "checkpointStoreEnabledPrev",
+  checkpointStoreEnabledFlippedAt: "checkpointStoreEnabledFlippedAt",
   waitpointStoreStandaloneTokens: "waitpointStoreStandaloneTokens",
   snapshotStoreMode: "snapshotStoreMode",
   allowEmptyEnvironmentVariableValues: "allowEmptyEnvironmentVariableValues",
@@ -119,13 +125,19 @@ const WorkerQueueEnvironmentOverrideKey = z
   );
 
 export const FeatureFlagCatalog = {
+  // Organization override, then global default, then off, read through its grace stamp so every
+  // process changes over together after a flip. Strict: coercion reads "false" as true.
   [FEATURE_FLAG.waitpointStoreEnabled]: z.boolean(),
+  [FEATURE_FLAG.waitpointStoreEnabledPrev]: z.boolean(),
+  [FEATURE_FLAG.waitpointStoreEnabledFlippedAt]: z.string().datetime(),
   // Whether this org's runs born in MemoryDB are fed to ClickHouse; residency in MemoryDB requires it.
   // Org override wins over the global value; off by default. Strict z.boolean(): coercion reads the
   // string "false" as true, which would turn the feed on for an org meant to be off.
   [FEATURE_FLAG.clickhouseFeedEnabled]: z.boolean(),
   // Organization override, then global default, then off. Strict: coercion reads "false" as true.
   [FEATURE_FLAG.checkpointStoreEnabled]: z.boolean(),
+  [FEATURE_FLAG.checkpointStoreEnabledPrev]: z.boolean(),
+  [FEATURE_FLAG.checkpointStoreEnabledFlippedAt]: z.string().datetime(),
   // Standalone wait tokens go to the waitpoint store only when waitpointStoreEnabled is on too.
   [FEATURE_FLAG.waitpointStoreStandaloneTokens]: z.boolean(),
   // Organization override, then global default, then off.
@@ -332,6 +344,10 @@ export const GLOBAL_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.runOpsMintShardSetFlippedAt,
   FEATURE_FLAG.runResidencyEnabledPrev,
   FEATURE_FLAG.runResidencyEnabledFlippedAt,
+  FEATURE_FLAG.waitpointStoreEnabledPrev,
+  FEATURE_FLAG.waitpointStoreEnabledFlippedAt,
+  FEATURE_FLAG.checkpointStoreEnabledPrev,
+  FEATURE_FLAG.checkpointStoreEnabledFlippedAt,
   FEATURE_FLAG.deployCliVersionEnforcedFrom,
   FEATURE_FLAG.computeOnly,
 ];
@@ -350,6 +366,10 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.runOpsMintShardOverride,
   FEATURE_FLAG.runResidencyEnabledPrev,
   FEATURE_FLAG.runResidencyEnabledFlippedAt,
+  FEATURE_FLAG.waitpointStoreEnabledPrev,
+  FEATURE_FLAG.waitpointStoreEnabledFlippedAt,
+  FEATURE_FLAG.checkpointStoreEnabledPrev,
+  FEATURE_FLAG.checkpointStoreEnabledFlippedAt,
   // Read per dequeue from the global flag snapshot only; the org's flags aren't loaded there.
   FEATURE_FLAG.deploymentStatusMode,
   // Read per deploy access check from the global flag snapshot only.
@@ -377,6 +397,10 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.runOpsMintKindFlippedAt]: "derived",
   [FEATURE_FLAG.runResidencyEnabledPrev]: "derived",
   [FEATURE_FLAG.runResidencyEnabledFlippedAt]: "derived",
+  [FEATURE_FLAG.waitpointStoreEnabledPrev]: "derived",
+  [FEATURE_FLAG.waitpointStoreEnabledFlippedAt]: "derived",
+  [FEATURE_FLAG.checkpointStoreEnabledPrev]: "derived",
+  [FEATURE_FLAG.checkpointStoreEnabledFlippedAt]: "derived",
 };
 
 /**
@@ -387,9 +411,11 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
 export const GRACED_FLAG_GROUPS: ReadonlyArray<{
   primary: FeatureFlagKey;
   derived: readonly FeatureFlagKey[];
-  // A boolean primary, stamped by stampBooleanFlagGroups. "keepOn": once a stamp records on, a
-  // later save keeps it, and removing the primary keeps its stamps.
-  booleanRule?: "keepOn";
+  // A boolean primary, stamped by stampBooleanFlagGroups; removing the primary keeps its stamps.
+  // "keepOn": a change to off records on, and once a stamp records on a later save keeps it.
+  // "served": a change records the value served at that moment, and an organization that stops
+  // overriding keeps serving it through the grace.
+  booleanRule?: "keepOn" | "served";
 }> = [
   {
     primary: FEATURE_FLAG.runOpsMintKind,
@@ -404,12 +430,25 @@ export const GRACED_FLAG_GROUPS: ReadonlyArray<{
     derived: [FEATURE_FLAG.runResidencyEnabledPrev, FEATURE_FLAG.runResidencyEnabledFlippedAt],
     booleanRule: "keepOn",
   },
+  {
+    primary: FEATURE_FLAG.waitpointStoreEnabled,
+    derived: [FEATURE_FLAG.waitpointStoreEnabledPrev, FEATURE_FLAG.waitpointStoreEnabledFlippedAt],
+    booleanRule: "served",
+  },
+  {
+    primary: FEATURE_FLAG.checkpointStoreEnabled,
+    derived: [
+      FEATURE_FLAG.checkpointStoreEnabledPrev,
+      FEATURE_FLAG.checkpointStoreEnabledFlippedAt,
+    ],
+    booleanRule: "served",
+  },
 ];
 
-/** The stamps deleted alongside `primary`. Empty unless `primary` is a graced primary; a "keepOn" group keeps them. */
+/** The stamps deleted alongside `primary`. Empty unless `primary` is a graced primary; a boolean group keeps them. */
 export function derivedFlagsClearedWith(primary: string): FeatureFlagKey[] {
   const group = GRACED_FLAG_GROUPS.find((g) => g.primary === primary);
-  return group && group.booleanRule !== "keepOn" ? [...group.derived] : [];
+  return group && !group.booleanRule ? [...group.derived] : [];
 }
 
 /**

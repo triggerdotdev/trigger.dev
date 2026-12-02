@@ -11,6 +11,7 @@ import { PrismaClient } from "@trigger.dev/database";
 import type { RedisOptions } from "ioredis";
 import { describe, expect, vi } from "vitest";
 import { createWaitpointStoreEnabledResolver } from "~/v3/utils/waitpointStoreEnabled.server";
+import { createOrganizationFlagsReader } from "~/v3/utils/organizationFlags.server";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -59,7 +60,11 @@ describe("completeSessionStreamWaitpoints", () => {
         waitpointStore: store,
         waitpointRouting: { store: new StoreWaitpointCoordinator({ store }) },
         // The production resolver, reading org flags through a real client whose database is down.
-        waitpointStoreEnabled: createWaitpointStoreEnabledResolver(() => undefined, unreachable),
+        waitpointStoreEnabled: createWaitpointStoreEnabledResolver(
+          () => undefined,
+          createOrganizationFlagsReader({ prisma: unreachable, ttlMs: 0, maxEntries: 1 }),
+          0
+        ),
       });
       try {
         const { waitpoint } = await engine.createManualWaitpoint({
