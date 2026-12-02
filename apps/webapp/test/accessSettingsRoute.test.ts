@@ -42,7 +42,8 @@ vi.mock("~/db.server", () => ({
 import { listToolConfirmationModes } from "~/mcp/policy/toolPolicy.server";
 import { mcpWriteToolCatalogue } from "~/mcp/policy/catalogue.server";
 import { accessPageContext as context } from "~/mcp/policy/accessContext.server";
-import { action, loader } from "~/routes/_app.orgs.$organizationSlug.settings.access/route";
+import { accessAction, accessLoader } from "~/mcp/policy/accessPage.server";
+import { canUseRemoteMcp } from "~/v3/canUseRemoteMcp.server";
 import * as security from "~/routes/_app.orgs.$organizationSlug.settings.security/route";
 import { commitImpersonationSession, setImpersonationId } from "~/services/impersonation.server";
 import { MFA_VERIFIED_AT_SESSION_KEY } from "~/services/mfa/mfaPolicy.server";
@@ -50,11 +51,24 @@ import { commitSession, getSession } from "~/services/sessionStorage.server";
 
 type Handler = (args: {
   request: Request;
+  params: { organizationSlug: string };
   context: { organizationId?: string };
   user: { id: string };
 }) => Promise<Response>;
 
-async function seed(prisma: PrismaClient) {
+const loader = accessLoader({ mcpServerEnabled: true, canUseRemoteMcp });
+const action = accessAction({ mcpServerEnabled: true, canUseRemoteMcp });
+const disabled = {
+  loader: accessLoader({ mcpServerEnabled: false, canUseRemoteMcp }),
+  action: accessAction({ mcpServerEnabled: false, canUseRemoteMcp }),
+};
+// The global switch off, or on for an organization without the feature flag.
+const offCases = [
+  { handlers: disabled, featureFlags: { hasRemoteMcp: true } },
+  { handlers: { loader, action }, featureFlags: {} },
+];
+
+async function seed(prisma: PrismaClient, featureFlags: object = { hasRemoteMcp: true }) {
   db.client = prisma;
   const suffix = Math.random().toString(36).slice(2, 10);
   const owner = await prisma.user.create({
@@ -68,6 +82,7 @@ async function seed(prisma: PrismaClient) {
     data: {
       title: suffix,
       slug: suffix,
+      featureFlags,
       members: { create: { userId: owner.id, role: "ADMIN" } },
     },
   });
@@ -120,6 +135,7 @@ const run = async (
   return settle(
     (action as unknown as Handler)({
       request: post(org.slug, { intent: "setToolConfirmation", revision, ...fields }, cookie),
+      params: { organizationSlug: org.slug },
       context: { organizationId: org.id },
       user: { id: owner.id },
     })
@@ -157,6 +173,7 @@ const runArea = (
         { intent: "setAreaConfirmation", area, to, revisions: JSON.stringify(revisions) },
         cookie
       ),
+      params: { organizationSlug: org.slug },
       context: { organizationId: org.id },
       user: { id: owner.id },
     })
@@ -176,12 +193,58 @@ describe("Access settings", () => {
     expect(options(action).authorization).toEqual(options(security.action).authorization);
   });
 
+  postgresTest(
+    "redirects the loader to the organization when remote MCP is off for it",
+    async ({ prisma }) => {
+      for (const { handlers, featureFlags } of offCases) {
+        const seeded = await seed(prisma, featureFlags);
+        await requireSecurityStepUp(prisma, seeded.org.id);
+        const thrown = await settle(
+          (handlers.loader as unknown as Handler)({
+            request: new Request(`http://localhost:3030/orgs/${seeded.org.slug}/settings/access`),
+            params: { organizationSlug: seeded.org.slug },
+            context: { organizationId: seeded.org.id },
+            user: { id: seeded.owner.id },
+          })
+        );
+        expect(thrown.headers.get("Location")).toBe(`/orgs/${seeded.org.slug}`);
+      }
+    }
+  );
+
+  postgresTest(
+    "redirects the action and writes nothing when remote MCP is off for it",
+    async ({ prisma }) => {
+      for (const { handlers, featureFlags } of offCases) {
+        const seeded = await seed(prisma, featureFlags);
+        await requireSecurityStepUp(prisma, seeded.org.id);
+        const response = await settle(
+          (handlers.action as unknown as Handler)({
+            request: post(seeded.org.slug, {
+              intent: "setToolConfirmation",
+              tool: "cancel_run",
+              from: "ask",
+              to: "skip",
+              revision: "",
+            }),
+            params: { organizationSlug: seeded.org.slug },
+            context: { organizationId: seeded.org.id },
+            user: { id: seeded.owner.id },
+          })
+        );
+        expect(response.headers.get("Location")).toBe(`/orgs/${seeded.org.slug}`);
+        expect(await modesOf(seeded.org.id)).toEqual({});
+      }
+    }
+  );
+
   postgresTest("shows each tool's mode, ask when nothing is stored", async ({ prisma }) => {
     const seeded = await seed(prisma);
     await run(seeded, { tool: "cancel_run", from: "ask", to: "skip" }, await mfaCookie());
 
     const response = await (loader as unknown as Handler)({
       request: new Request(`http://localhost:3030/orgs/${seeded.org.slug}/settings/access`),
+      params: { organizationSlug: seeded.org.slug },
       context: { organizationId: seeded.org.id },
       user: { id: seeded.owner.id },
     });
@@ -261,6 +324,7 @@ describe("Access settings", () => {
     });
     const response = await (loader as unknown as Handler)({
       request: new Request(`http://localhost:3030/orgs/${seeded.org.slug}/settings/access`),
+      params: { organizationSlug: seeded.org.slug },
       context: { organizationId: seeded.org.id },
       user: { id: seeded.owner.id },
     });

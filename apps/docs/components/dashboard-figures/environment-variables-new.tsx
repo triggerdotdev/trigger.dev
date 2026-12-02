@@ -95,7 +95,7 @@ export function EnvironmentVariablesNewFigure() {
                 </div>
               </div>
             ))}
-            {/* The dashboard lays out the hidden Agent Vault domain field in the same cell, so the row is its height. */}
+            {/* The dashboard lays out the hidden Secret Proxy domain field in the same cell, so the row is its height. */}
             <div className="grid">
               <div className="col-start-1 row-start-1 flex items-start justify-between gap-4">
                 <div className={`${hint} pt-2`}>

@@ -1,6 +1,8 @@
 import { Prisma } from "@trigger.dev/database";
 import cuid from "cuid";
 import { prisma, sqlDatabaseSchema, type PrismaClientOrTransaction } from "~/db.server";
+import { hasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
+import { FEATURE_FLAG } from "~/v3/featureFlags";
 import type { McpAccessDecision } from "../gate/accessRefusal.server";
 import type { McpIdentity } from "../types";
 
@@ -9,6 +11,8 @@ type McpAccessRefusalReason = Extract<McpAccessDecision, { allowed: false }>["re
 type AccessRow = {
   organizationId: string;
   slug: string;
+  featureFlags: unknown;
+  remoteMcpGlobal: unknown;
   allowMcp: boolean;
   allowConnections: boolean;
   allowPersonalTokens: boolean;
@@ -25,7 +29,9 @@ function accessRows(
 ): Promise<AccessRow[]> {
   const sourceTokenId = identity.kind === "uat" ? identity.sourceTokenId : null;
   return db.$queryRaw<AccessRow[]>`
-    SELECT o."id" AS "organizationId", o."slug",
+    SELECT o."id" AS "organizationId", o."slug", o."featureFlags",
+      (SELECT f."value" FROM ${sqlDatabaseSchema}."FeatureFlag" f
+        WHERE f."key" = ${FEATURE_FLAG.hasRemoteMcp}) AS "remoteMcpGlobal",
       COALESCE(p."allowMcp", true) AS "allowMcp",
       COALESCE(p."allowConnections", true) AS "allowConnections",
       COALESCE(p."allowPersonalTokens", true) AS "allowPersonalTokens",
@@ -54,6 +60,7 @@ function decide(row: AccessRow, identity: McpIdentity): McpAccessDecision {
     reason,
     organizationSlug: row.slug,
   });
+  if (!hasRemoteMcp(row.featureFlags, row.remoteMcpGlobal)) return refuse("remote_mcp_not_enabled");
   if (!row.allowMcp) return refuse("org_mcp_disabled");
   if (identity.kind === "uat" && !row.allowConnections) return refuse("org_connections_disabled");
   if (identity.kind === "pat" && !row.allowPersonalTokens) return refuse("org_pat_disabled");

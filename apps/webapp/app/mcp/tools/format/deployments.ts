@@ -3,6 +3,7 @@ import type { DeploymentPresenter } from "~/presenters/v3/DeploymentPresenter.se
 import type { TaskDetail } from "~/presenters/v3/TaskDetailPresenter.server";
 import { plainError } from "./insights";
 import { untrusted } from "./logFields";
+import { notFoundIn, type SearchedEnvironment } from "./toolErrors";
 
 type Deployment = NonNullable<Awaited<ReturnType<DeploymentPresenter["call"]>>>["deployment"];
 type AgentDetail = Pick<TaskDetail, "slug" | "filePath" | "createdAt" | "config">;
@@ -20,10 +21,15 @@ const ID = /^[0-9A-Za-z_-]{1,128}$/;
 const plainOr = (value: string, pattern: RegExp, source: string) =>
   pattern.test(value) ? value : untrusted(value, source, VALUE_CHARS);
 
-export const deploymentNotFoundText = (id: string) =>
-  `Deployment ${plainOr(id, ID, "deployment-id")} was not found in this environment. Use list_deploys to see the deployments in this environment.`;
+export const deploymentNotFoundText = (id: string, where?: SearchedEnvironment) =>
+  notFoundIn(
+    `Deployment ${plainOr(id, ID, "deployment-id")}`,
+    where,
+    "Use list_deploys to see the deployments in this environment."
+  );
 
-export const deploymentNotFound = (id: string) => plainError(deploymentNotFoundText(id));
+export const deploymentNotFound = (id: string, where?: SearchedEnvironment) =>
+  plainError(deploymentNotFoundText(id, where));
 
 export const agentNotFound = (slug: string) =>
   plainError(

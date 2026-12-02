@@ -306,7 +306,7 @@ export class ClickhouseQueryFastBuilder<TOutput extends Record<string, any>> {
    * array. Returns an async iterable so the whole result set is never resident
    * in memory at once.
    */
-  executeStream(): AsyncIterable<TOutput> {
+  executeStream(options?: { abortSignal?: AbortSignal }): AsyncIterable<TOutput> {
     const { query, params } = this.build();
 
     const streamFunction = this.reader.queryFastStream<TOutput, Record<string, any>>({
@@ -316,7 +316,10 @@ export class ClickhouseQueryFastBuilder<TOutput extends Record<string, any>> {
       settings: this.settings,
     });
 
-    return streamFunction(params);
+    return streamFunction(
+      params,
+      options?.abortSignal ? { params: { abort_signal: options.abortSignal } } : undefined
+    );
   }
 
   build(): { query: string; params: QueryParams } {

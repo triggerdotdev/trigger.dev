@@ -493,14 +493,18 @@ export class RedisSnapshotStore {
 
   /**
    * Whether a pending unit exists and whether a quarantine record exists, in one round trip. A
-   * quarantine record means the run fails closed and must not resolve to Postgres.
+   * quarantine record means the run fails closed and must not resolve to Postgres. `token` is the
+   * pending unit's transition token, so a caller can tell a new unit from the one it saw.
    */
-  async readPendingState(runId: string): Promise<{ prepared: boolean; quarantined: boolean }> {
+  async readPendingState(
+    runId: string
+  ): Promise<{ prepared: boolean; quarantined: boolean; token?: string }> {
     return this.#timed("readPendingState", async () => {
       const reply = (await this.#retryingRead("readPendingState", () =>
-        this.redis.readPendingState(preparedUnitKey(runId), quarantineKey(runId))
-      )) as [number, number];
-      return { prepared: reply[0] === 1, quarantined: reply[1] === 1 };
+        this.redis.readPendingStateWithToken(preparedUnitKey(runId), quarantineKey(runId))
+      )) as [number, number, string | null];
+      const state = { prepared: reply[0] === 1, quarantined: reply[1] === 1 };
+      return reply[2] ? { ...state, token: reply[2] } : state;
     });
   }
 
@@ -1696,10 +1700,10 @@ export class RedisSnapshotStore {
       `,
     });
 
-    this.redis.defineCommand("readPendingState", {
+    this.redis.defineCommand("readPendingStateWithToken", {
       numberOfKeys: 2,
       lua: `
-        return { redis.call('EXISTS', KEYS[1]), redis.call('EXISTS', KEYS[2]) }
+        return { redis.call('EXISTS', KEYS[1]), redis.call('EXISTS', KEYS[2]), redis.call('HGET', KEYS[1], 'token') }
       `,
     });
 
@@ -2079,10 +2083,10 @@ declare module "@internal/redis" {
       rawValue: string,
       callback?: Callback<number>
     ): Result<number, Context>;
-    readPendingState(
+    readPendingStateWithToken(
       prepKey: string,
       quarantineKey: string,
-      callback?: Callback<[number, number]>
-    ): Result<[number, number], Context>;
+      callback?: Callback<[number, number, string | null]>
+    ): Result<[number, number, string | null], Context>;
   }
 }

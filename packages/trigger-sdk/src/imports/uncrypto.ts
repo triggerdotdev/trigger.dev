@@ -1,5 +1,5 @@
 // @ts-ignore
-import { subtle } from "uncrypto";
+import { randomUUID, subtle } from "uncrypto";
 
 // @ts-ignore
-export { subtle };
+export { randomUUID, subtle };

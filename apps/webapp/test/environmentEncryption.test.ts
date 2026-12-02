@@ -1,6 +1,6 @@
 import { postgresTest } from "@internal/testcontainers";
 import { $transaction } from "~/db.server";
-import { type PrismaClient, type PrismaTransactionClient } from "@trigger.dev/database";
+import { type PrismaClient } from "@trigger.dev/database";
 import { describe, expect, it } from "vitest";
 import { hkdfSync, randomBytes } from "node:crypto";
 import {
@@ -11,7 +11,6 @@ import {
   parseStoredEnvironmentValue,
 } from "~/services/environmentEncryption/crypto.server";
 import { EnvironmentEncryptionService } from "~/services/environmentEncryption/service.server";
-import { migrateEnvironmentEncryption } from "~/services/environmentEncryption/migration.server";
 import {
   ENVIRONMENT_SECRET_VERSION,
   environmentSecretPrefix,
@@ -208,49 +207,6 @@ describe("environment encryption", () => {
       await expect(
         repository.getEnvironmentVariables(scope.projectId, scope.environmentId)
       ).rejects.toThrow();
-    }
-  );
-
-  // Catches: mixed ordering/cursor comparisons skipping values or migration touching neighboring environment prefixes.
-  postgresTest(
-    "migrates bounded prefix pages without crossing environment boundaries",
-    async ({ prisma }) => {
-      const { scope } = await seed(prisma);
-      const prefix = environmentSecretPrefix(scope.projectId, scope.environmentId);
-      const names = ["z", "A", "é", "_", "0"];
-      const outsideKey = `${prefix.slice(0, -1)};OTHER`;
-      await prisma.secretStore.createMany({
-        data: [
-          ...names.map((name) => ({
-            key: `${prefix}${name}`,
-            version: "1",
-            value: { secret: name },
-          })),
-          { key: outsideKey, version: "1", value: { secret: "untouched" } },
-        ],
-      });
-      const encryption = service(prisma);
-      const result = await migrateEnvironmentEncryption({
-        db: prisma,
-        encryption,
-        encryptionTransaction: (fn) => $transaction(prisma, fn),
-        ...scope,
-        apply: true,
-        batchSize: 1,
-        pauseMs: 0,
-      });
-      expect(result).toEqual({
-        scanned: names.length,
-        rewritten: names.length,
-        conflicts: 0,
-        remaining: 0,
-        runtimeValues: names.length,
-        buildEnvelopes: 0,
-        stopped: false,
-      });
-      expect(
-        (await prisma.secretStore.findFirstOrThrow({ where: { key: outsideKey } })).version
-      ).toBe("1");
     }
   );
 
@@ -488,49 +444,6 @@ describe("environment encryption", () => {
       ).toBe(1);
     }
   );
-
-  // Catches: a migration overwriting a value edited after its read, including edits within the same timestamp resolution.
-  postgresTest("preserves concurrent edits during migration and can resume", async ({ prisma }) => {
-    const { scope } = await seed(prisma);
-    const key = `${environmentSecretPrefix(scope.projectId, scope.environmentId)}RACE`;
-    const original = await prisma.secretStore.create({
-      data: { key, value: { secret: "original" }, version: "1" },
-    });
-    const encryption = service(prisma);
-    let edit = true;
-    const migration = {
-      db: prisma,
-      encryption,
-      ...scope,
-      apply: true,
-      pauseMs: 0,
-      encryptionTransaction: async <T>(fn: (tx: PrismaTransactionClient) => Promise<T>) => {
-        if (edit) {
-          edit = false;
-          await prisma.secretStore.update({
-            where: { key },
-            data: { value: { secret: "concurrent" }, updatedAt: original.updatedAt },
-          });
-        }
-        return $transaction(prisma, fn);
-      },
-    };
-    expect((await migrateEnvironmentEncryption(migration)).conflicts).toBe(1);
-    expect((await migrateEnvironmentEncryption(migration)).rewritten).toBe(1);
-    const row = await prisma.secretStore.findFirstOrThrow({ where: { key } });
-    const plaintext = await encryption.decryptMany([
-      {
-        projectId: scope.projectId,
-        value: row.value,
-        context: {
-          environmentId: scope.environmentId,
-          purpose: "environment-variable",
-          objectId: key,
-        },
-      },
-    ]);
-    expect(JSON.parse(plaintext[0]!)).toEqual({ secret: "concurrent" });
-  });
 
   // Catches: moving a valid ciphertext to another object or purpose without authentication failure.
   it("authenticates object identity, purpose, key selection and scheme", () => {
@@ -770,60 +683,22 @@ describe("environment encryption", () => {
     }
   );
 
-  // Catches: migration missing plaintext/legacy values or build envelopes, and redeploy retaining a source object's AAD.
   postgresTest(
-    "migrates both storage locations and re-encrypts redeploys for their destination",
+    "re-encrypts build values with the destination deployment's context on redeploy",
     async ({ prisma }) => {
       const { project, scope } = await seed(prisma);
-      const prefix = environmentSecretPrefix(project.id, scope.environmentId);
-      await prisma.secretStore.createMany({
-        data: [
-          { key: `${prefix}PLAIN`, version: "1", value: { secret: "plain" } },
-          {
-            key: `${prefix}OLD`,
-            version: "2",
-            value: encryptValue(JSON.stringify({ secret: "old" }), keyring),
-          },
-        ],
-      });
-      const source = await prisma.workerDeployment.create({
-        data: {
-          projectId: project.id,
-          environmentId: scope.environmentId,
-          version: "v1",
-          shortCode: "source",
-          friendlyId: "deployment_source",
-          contentHash: "hash",
-          buildEnvVars: encryptValue(JSON.stringify({ TOKEN: "build-secret" }), keyring),
-        },
-      });
-      await prisma.workerDeployment.create({
-        data: {
-          id: `z${source.id}`,
-          projectId: project.id,
-          environmentId: scope.environmentId,
-          version: "v0",
-          shortCode: "older",
-          friendlyId: "deployment_older",
-          contentHash: "older-hash",
-          buildEnvVars: encryptValue(JSON.stringify({ TOKEN: "older-build-secret" }), keyring),
-        },
-      });
       const encryption = service(prisma);
-      const migration = {
-        db: prisma,
-        encryption,
-        encryptionTransaction: <T>(fn: Parameters<typeof $transaction<T>>[1]) =>
-          $transaction(prisma, fn),
-        ...scope,
-        pauseMs: 0,
-      };
-      expect(
-        (await migrateEnvironmentEncryption({ ...migration, apply: true, batchSize: 1 })).rewritten
-      ).toBe(4);
-      expect((await migrateEnvironmentEncryption({ ...migration, apply: true })).rewritten).toBe(0);
-      const migrated = await prisma.workerDeployment.findFirstOrThrow({ where: { id: source.id } });
       const prepared = await encryption.prepareWrite(scope);
+      const sourceContext = {
+        environmentId: scope.environmentId,
+        purpose: "build-env-vars" as const,
+        objectId: "source",
+      };
+      const sourceValue = encryption.encrypt(
+        prepared,
+        sourceContext,
+        JSON.stringify({ TOKEN: "build-secret" })
+      );
       const destinationContext = {
         environmentId: scope.environmentId,
         purpose: "build-env-vars" as const,
@@ -832,7 +707,7 @@ describe("environment encryption", () => {
       const envelope = await buildEnvVarsEnvelope(
         { isNativeBuild: true, fromBundle: true } as Parameters<typeof buildEnvVarsEnvelope>[0],
         {
-          copyFrom: StoredEnvironmentValueSchema.parse(migrated.buildEnvVars),
+          copyFrom: sourceValue,
           maxKeys: 10,
           maxBytes: 1_000,
           encrypt: (plaintext) => encryption.encrypt(prepared, destinationContext, plaintext),
@@ -842,7 +717,7 @@ describe("environment encryption", () => {
                 {
                   projectId: project.id,
                   value,
-                  context: { ...destinationContext, objectId: source.id },
+                  context: sourceContext,
                 },
               ])
             )[0]!,
@@ -852,11 +727,7 @@ describe("environment encryption", () => {
       expect(JSON.parse((await encryption.decryptMany([item]))[0]!)).toEqual({
         TOKEN: "build-secret",
       });
-      await expect(
-        encryption.decryptMany([
-          { ...item, context: { ...destinationContext, objectId: source.id } },
-        ])
-      ).rejects.toThrow();
+      await expect(encryption.decryptMany([{ ...item, context: sourceContext }])).rejects.toThrow();
       expect(
         await encryption.decryptMany([
           {

@@ -2,9 +2,11 @@
 // short-circuits the query, an invalid one still falls through to the global value.
 // NEVER mocks the DB: real testcontainers Postgres FeatureFlag rows, with the findFirst
 // call counted by a delegating wrapper around the real client.
-import type { PrismaClient } from "@trigger.dev/database";
+import { PrismaClient } from "@trigger.dev/database";
 import { postgresTest } from "@internal/testcontainers";
-import { describe, expect, it, vi } from "vitest";
+import net from "node:net";
+import { setTimeout } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as DbServerModule from "~/db.server";
 import type { PrismaClientOrTransaction } from "~/db.server";
 import { logger } from "~/services/logger.server";
@@ -12,15 +14,18 @@ import { createReloadingRegistry } from "~/utils/reloadingRegistry.server";
 import {
   FEATURE_FLAG,
   FeatureFlagCatalog,
+  getAllFlagControlTypes,
+  hasUnreadableTurnEvalsOverride,
+  mergeReplacedOrgFlags,
   GLOBAL_LOCKED_FLAGS,
   GRACED_FLAG_GROUPS,
-  hasUnreadableTurnEvalsOverride,
   ORG_LOCKED_FLAG_EFFECT,
   ORG_LOCKED_FLAGS,
   parseStoredOrgFlags,
   validatePartialFeatureFlags,
 } from "~/v3/featureFlags";
 import { flags, makeFlag, makeSetFlag } from "~/v3/featureFlags.server";
+import { createOutflowDecision } from "~/v3/utils/outflowEnabled.server";
 import {
   createRunResidencyAllowedResolver,
   createRunResidencyEnabledResolver,
@@ -189,6 +194,47 @@ describe("deployNowEnabled flag", () => {
   });
 });
 
+describe("clickhouseFeedEnabled flag", () => {
+  // Catches: the key missing from the catalogue, or a coercing schema that reads "false" as on.
+  it("is in the catalogue as a strict boolean, editable as a boolean", () => {
+    expect(FEATURE_FLAG.clickhouseFeedEnabled).toBe("clickhouseFeedEnabled");
+    const schema = FeatureFlagCatalog[FEATURE_FLAG.clickhouseFeedEnabled];
+    expect(schema.safeParse(true)).toEqual({ success: true, data: true });
+    expect(schema.safeParse(false)).toEqual({ success: true, data: false });
+    for (const value of ["true", "false", 1, 0, null]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+
+    const partial = validatePartialFeatureFlags({ clickhouseFeedEnabled: true });
+    expect(partial.success).toBe(true);
+    expect(partial.data).toEqual({ clickhouseFeedEnabled: true });
+
+    expect(getAllFlagControlTypes().clickhouseFeedEnabled).toEqual({ type: "boolean" });
+  });
+
+  // Catches: an org override stored as an unknown key, or a string "true" accepted as on.
+  it("keeps an org override only as a real boolean", () => {
+    expect(parseStoredOrgFlags({ clickhouseFeedEnabled: false })).toEqual({
+      valid: { clickhouseFeedEnabled: false },
+      invalid: {},
+      unknownKeys: {},
+    });
+    expect(parseStoredOrgFlags({ clickhouseFeedEnabled: "true" })).toEqual({
+      valid: {},
+      invalid: { clickhouseFeedEnabled: "true" },
+      unknownKeys: {},
+    });
+
+    expect(mergeReplacedOrgFlags({ clickhouseFeedEnabled: true }, {})).toEqual({
+      success: true,
+      flags: { clickhouseFeedEnabled: true },
+    });
+    expect(mergeReplacedOrgFlags({ clickhouseFeedEnabled: "true" }, {})).toEqual({
+      success: false,
+      rejectedKeys: ["clickhouseFeedEnabled"],
+    });
+  });
+});
 describe("runResidencyEnabled flag", () => {
   // Catches: a coercing schema, which reads the string "false" as on and enrols the wrong orgs.
   it("is registered as a strict boolean flag", () => {
@@ -1106,3 +1152,453 @@ describe("checkpointStoreEnabled flag", () => {
     expect(ORG_LOCKED_FLAGS).not.toContain(FEATURE_FLAG.checkpointStoreEnabled);
   });
 });
+
+describe("outflowEnabled flag", () => {
+  // Catches: the key missing from the catalogue, or a coercing schema that reads "true" or "false" as on.
+  it("is in the catalogue as a strict boolean, editable as a boolean", () => {
+    expect(FEATURE_FLAG.outflowEnabled).toBe("outflowEnabled");
+    const schema = FeatureFlagCatalog[FEATURE_FLAG.outflowEnabled];
+    expect(schema.safeParse(true)).toEqual({ success: true, data: true });
+    expect(schema.safeParse(false)).toEqual({ success: true, data: false });
+    for (const value of ["true", "false", 1, 0, null]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+
+    const partial = validatePartialFeatureFlags({ outflowEnabled: true });
+    expect(partial.success).toBe(true);
+    expect(partial.data).toEqual({ outflowEnabled: true });
+
+    expect(getAllFlagControlTypes().outflowEnabled).toEqual({ type: "boolean" });
+
+    expect(parseStoredOrgFlags({ outflowEnabled: false })).toEqual({
+      valid: { outflowEnabled: false },
+      invalid: {},
+      unknownKeys: {},
+    });
+    expect(parseStoredOrgFlags({ outflowEnabled: "true" })).toEqual({
+      valid: {},
+      invalid: { outflowEnabled: "true" },
+      unknownKeys: {},
+    });
+  });
+});
+
+describe("createOutflowDecision", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  type Parent = (organizationId: string, organizationFlags: unknown) => boolean | Promise<boolean>;
+
+  const ALL_ON = { outflowEnabled: true, archiveStoreEnabled: true, archiveReadPathEnabled: true };
+
+  function countingOrgClient(prisma: PrismaClient) {
+    const lookups = { count: 0, failing: false };
+    const client = {
+      organization: {
+        findFirst: (args: unknown) => {
+          lookups.count++;
+          if (lookups.failing) return Promise.reject(new Error("lookup failed"));
+          return (prisma.organization.findFirst as (a: unknown) => unknown)(args);
+        },
+      },
+    } as unknown as Pick<PrismaClient, "organization">;
+    return { client, lookups };
+  }
+
+  async function createOrg(prisma: PrismaClient, featureFlags?: Record<string, boolean | string>) {
+    const slug = `org-${Math.random().toString(36).slice(2, 10)}`;
+    return prisma.organization.create({ data: { title: slug, slug, featureFlags } });
+  }
+
+  function isOn(flags: unknown, key: string) {
+    return (
+      typeof flags === "object" &&
+      flags !== null &&
+      (flags as Record<string, unknown>)[key] === true
+    );
+  }
+
+  /** A decision over a counting client, a settable global value and two counting stand-in parents. */
+  function setUp(
+    prisma: PrismaClient,
+    options: {
+      parentsAnswer?: boolean;
+      archiveStoreEnabled?: Parent;
+      archiveReadPathEnabled?: Parent;
+      lookupTimeoutMs?: number;
+    } = {}
+  ) {
+    const { client, lookups } = countingOrgClient(prisma);
+    const calls = { archive: [] as [string, unknown][], readPath: [] as [string, unknown][] };
+    const state: { global: { outflowEnabled?: boolean } | undefined } = { global: {} };
+    const decide = createOutflowDecision({
+      readGlobalFlags: () => state.global,
+      prisma: client,
+      lookupTimeoutMs: options.lookupTimeoutMs,
+      archiveStoreEnabled: (organizationId, flags) => {
+        calls.archive.push([organizationId, flags]);
+        if (options.archiveStoreEnabled) return options.archiveStoreEnabled(organizationId, flags);
+        return options.parentsAnswer ?? isOn(flags, "archiveStoreEnabled");
+      },
+      archiveReadPathEnabled: (organizationId, flags) => {
+        calls.readPath.push([organizationId, flags]);
+        if (options.archiveReadPathEnabled)
+          return options.archiveReadPathEnabled(organizationId, flags);
+        return options.parentsAnswer ?? isOn(flags, "archiveReadPathEnabled");
+      },
+    });
+    return { decide, lookups, calls, state };
+  }
+
+  // Catches: a run moved when any one of the three flags is off for its organization.
+  postgresTest("answers move only when all three flags are on", async ({ prisma }) => {
+    const { decide } = setUp(prisma);
+
+    for (const outflowEnabled of [true, false]) {
+      for (const archiveStoreEnabled of [true, false]) {
+        for (const archiveReadPathEnabled of [true, false]) {
+          const flags = { outflowEnabled, archiveStoreEnabled, archiveReadPathEnabled };
+          const org = await createOrg(prisma, flags);
+          await expect(decide(org.id), JSON.stringify(flags)).resolves.toBe(
+            outflowEnabled && archiveStoreEnabled && archiveReadPathEnabled
+          );
+        }
+      }
+    }
+  });
+
+  // Catches: the parents consulted before this flag, or the read path's asked when the archive's said no.
+  postgresTest("with this flag off, calls neither parent", async ({ prisma }) => {
+    const parentsOn = { archiveStoreEnabled: true, archiveReadPathEnabled: true };
+    const off = await createOrg(prisma, { ...parentsOn, outflowEnabled: false });
+    const absent = await createOrg(prisma, parentsOn);
+    const archiveOff = await createOrg(prisma, {
+      outflowEnabled: true,
+      archiveStoreEnabled: false,
+      archiveReadPathEnabled: true,
+    });
+    const { decide, calls } = setUp(prisma);
+
+    await expect(decide(off.id)).resolves.toBe(false);
+    await expect(decide(absent.id)).resolves.toBe(false);
+    expect(calls).toEqual({ archive: [], readPath: [] });
+
+    await expect(decide(archiveOff.id)).resolves.toBe(false);
+    expect(calls.archive.length).toBe(1);
+    expect(calls.readPath.length).toBe(0);
+  });
+
+  // Catches: the global value beating the override, a rejected override read as on, a missing
+  // global value read as on, or the global value cached with the organization's flags.
+  postgresTest("resolves the override, then the global value, then off", async ({ prisma }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { decide, lookups, state } = setUp(prisma, { parentsAnswer: true });
+    const overrideOn = await createOrg(prisma, { outflowEnabled: true });
+    const overrideOff = await createOrg(prisma, { outflowEnabled: false });
+    const noOverride = await createOrg(prisma, {});
+    const rejected = await createOrg(prisma, { outflowEnabled: "true" });
+    const nullFlags = await createOrg(prisma);
+
+    const cases: [string, { outflowEnabled?: boolean } | undefined, boolean][] = [
+      [overrideOn.id, { outflowEnabled: false }, true],
+      [overrideOff.id, { outflowEnabled: true }, false],
+      [noOverride.id, { outflowEnabled: true }, true],
+      [noOverride.id, { outflowEnabled: false }, false],
+      [noOverride.id, undefined, false],
+      [rejected.id, { outflowEnabled: false }, false],
+      [rejected.id, { outflowEnabled: true }, true],
+      [nullFlags.id, { outflowEnabled: true }, true],
+    ];
+    for (const [organizationId, global, expected] of cases) {
+      state.global = global;
+      await expect(decide(organizationId), JSON.stringify(global)).resolves.toBe(expected);
+    }
+    expect(lookups.count).toBe(5);
+
+    state.global = { outflowEnabled: false };
+    await expect(decide(nullFlags.id)).resolves.toBe(false);
+    expect(lookups.count).toBe(5);
+  });
+
+  // Catches: a lookup per flag or per concurrent call, the parents given other flags than the
+  // stored ones, or `undefined` passed for an organization without flags.
+  postgresTest("one lookup per organization, shared by the three flags", async ({ prisma }) => {
+    const org = await createOrg(prisma, ALL_ON);
+    const stored = (await prisma.organization.findFirstOrThrow({ where: { id: org.id } }))
+      .featureFlags;
+    const all = setUp(prisma);
+    await expect(all.decide(org.id)).resolves.toBe(true);
+    expect(all.lookups.count).toBe(1);
+    expect(all.calls).toEqual({ archive: [[org.id, stored]], readPath: [[org.id, stored]] });
+
+    const nullFlags = await createOrg(prisma);
+    for (const organizationId of [nullFlags.id, "org_with_no_row"]) {
+      const { decide, calls, state } = setUp(prisma, { parentsAnswer: true });
+      state.global = { outflowEnabled: true };
+      await expect(decide(organizationId)).resolves.toBe(true);
+      expect(calls.archive).toEqual([[organizationId, null]]);
+      expect(calls.readPath).toEqual([[organizationId, null]]);
+      expect(calls.archive[0][1]).toBe(null);
+      expect(calls.readPath[0][1]).toBe(null);
+    }
+
+    const concurrent = setUp(prisma);
+    const answers = await Promise.all(Array.from({ length: 20 }, () => concurrent.decide(org.id)));
+    expect(answers).toEqual(Array.from({ length: 20 }, () => true));
+    expect(concurrent.lookups.count).toBe(1);
+
+    const other = await createOrg(prisma, ALL_ON);
+    const two = setUp(prisma);
+    await two.decide(org.id);
+    await two.decide(other.id);
+    expect(two.lookups.count).toBe(2);
+  });
+
+  // Catches: a cache that never expires, expires early, or outlives 5 seconds.
+  postgresTest("caches the organization's flags for 5 seconds", async ({ prisma }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const org = await createOrg(prisma, ALL_ON);
+    const { decide, lookups } = setUp(prisma);
+
+    await expect(decide(org.id)).resolves.toBe(true);
+    expect(lookups.count).toBe(1);
+
+    await prisma.organization.update({
+      where: { id: org.id },
+      data: { featureFlags: { ...ALL_ON, outflowEnabled: false } },
+    });
+    vi.advanceTimersByTime(4_999);
+    await expect(decide(org.id)).resolves.toBe(true);
+    expect(lookups.count).toBe(1);
+
+    vi.advanceTimersByTime(1);
+    await expect(decide(org.id)).resolves.toBe(false);
+    expect(lookups.count).toBe(2);
+  });
+
+  // Catches: a failed lookup or a failing parent moving runs (fail open), rejecting into the
+  // worker, or a lookup per call during an outage.
+  postgresTest("a failure answers do not move and never rejects", async ({ prisma }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const org = await createOrg(prisma, ALL_ON);
+    // Everything but the lookup says move, so only the failure can answer false.
+    const { decide, lookups, state } = setUp(prisma, { parentsAnswer: true });
+    state.global = { outflowEnabled: true };
+
+    lookups.failing = true;
+    const answers = await Promise.all([1, 2, 3].map(() => decide(org.id)));
+    expect(answers).toEqual([false, false, false]);
+    expect(lookups.count).toBe(1);
+
+    vi.advanceTimersByTime(4_999);
+    await expect(decide(org.id)).resolves.toBe(false);
+    expect(lookups.count).toBe(1);
+
+    lookups.failing = false;
+    vi.advanceTimersByTime(1);
+    await expect(decide(org.id)).resolves.toBe(true);
+    expect(lookups.count).toBe(2);
+
+    const throwing = setUp(prisma, {
+      archiveStoreEnabled: () => {
+        throw new Error("parent failed");
+      },
+    });
+    await expect(throwing.decide(org.id)).resolves.toBe(false);
+
+    const rejecting = setUp(prisma, {
+      archiveStoreEnabled: () => Promise.reject(new Error("parent failed")),
+    });
+    await expect(rejecting.decide(org.id)).resolves.toBe(false);
+
+    const rejectingReadPath = setUp(prisma, {
+      archiveReadPathEnabled: () => Promise.reject(new Error("parent failed")),
+    });
+    await expect(rejectingReadPath.decide(org.id)).resolves.toBe(false);
+    expect(rejectingReadPath.calls.archive.length).toBe(1);
+  });
+
+  // Catches: a lookup on a connection gone silent holding the decision until the driver gives up
+  // (no answer within 75 s on a real client), instead of answering do not move at the timeout and
+  // caching that like a failed lookup (not as a missing override, which the global value would turn
+  // into move), or ignoring the timeout it is given.
+  postgresTest(
+    "a lookup on a silent connection answers do not move at the timeout",
+    async ({ prisma, postgresContainer }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const org = await createOrg(prisma, ALL_ON);
+      const proxy = await startSilentProxy(postgresContainer.getConnectionUri());
+      const silentClient = new PrismaClient({ datasources: { db: { url: proxy.url } } });
+      try {
+        await silentClient.$queryRaw`SELECT 1`;
+        const { decide, lookups, state } = setUp(silentClient, {
+          parentsAnswer: true,
+          lookupTimeoutMs: 500,
+        });
+        // Everything but the lookup says move, so only the timeout can answer false.
+        state.global = { outflowEnabled: true };
+        proxy.silence();
+
+        // Well under the 5 s default, so only the 500 ms timeout given can answer in time.
+        const answers = await Promise.race([
+          Promise.all([1, 2, 3].map(() => decide(org.id))),
+          setTimeout(2_000, "still waiting" as const),
+        ]);
+        expect(answers, "the lookup waited on the silent connection").toEqual([
+          false,
+          false,
+          false,
+        ]);
+        expect(lookups.count).toBe(1);
+
+        vi.advanceTimersByTime(4_999);
+        await expect(decide(org.id)).resolves.toBe(false);
+        expect(lookups.count).toBe(1);
+      } finally {
+        await proxy.close();
+        await silentClient.$disconnect();
+      }
+    }
+  );
+
+  // Catches: a failed lookup whose entry was evicted at capacity coming back when it settles and
+  // evicting another organization's live entry, which then looks up again.
+  postgresTest(
+    "a failure evicted at capacity does not evict another organization's entry",
+    async ({ prisma, postgresContainer }) => {
+      const proxy = await startSilentProxy(postgresContainer.getConnectionUri());
+      const silentClient = new PrismaClient({ datasources: { db: { url: proxy.url } } });
+      try {
+        await silentClient.$queryRaw`SELECT 1`;
+        // Only the failing organization's lookup goes over the silenced connection.
+        const routed = {
+          organization: {
+            findFirst: (args: { where: { id: string } }) =>
+              (args.where.id === "org_failing" ? silentClient : prisma).organization.findFirst(
+                args
+              ),
+          },
+        } as unknown as PrismaClient;
+        // Frozen so no entry expires while the cache fills: only eviction can force a new lookup.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        // Far past the test's length, so only the cut connection can fail the lookup.
+        const { decide, lookups, state } = setUp(routed, {
+          parentsAnswer: true,
+          lookupTimeoutMs: 60_000,
+        });
+        state.global = { outflowEnabled: true };
+        proxy.silence();
+
+        const failing = decide("org_failing");
+        // Organizations with no row, cheap to look up. The last fills the cache past its cap of
+        // 10,000 and evicts the failing lookup, the oldest entry, while it still waits.
+        const others = Array.from({ length: 10_000 }, (_, i) => `org_${i}`);
+        for (let i = 0; i < others.length; i += 1_000) {
+          const batch = others.slice(i, i + 1_000);
+          await expect(Promise.all(batch.map((id) => decide(id)))).resolves.toEqual(
+            batch.map(() => true)
+          );
+        }
+        await expect(
+          Promise.race([failing, setTimeout(0, "waiting" as const)]),
+          "the failing lookup settled before the cache filled"
+        ).resolves.toBe("waiting");
+
+        proxy.cut();
+        await expect(failing).resolves.toBe(false);
+        expect(lookups.count).toBe(10_001);
+
+        await expect(decide(others[0])).resolves.toBe(true);
+        expect(lookups.count, "the oldest live entry was evicted").toBe(10_001);
+      } finally {
+        await proxy.close();
+        await silentClient.$disconnect();
+      }
+    }
+  );
+
+  // Catches: a timed-out lookup's failure expiring as it settles when the timeout is as long as the
+  // cache lifetime, so the next decision looks up again while the first query still runs.
+  postgresTest(
+    "a timed-out lookup is cached as a failure for 5 seconds from the timeout",
+    async ({ prisma, postgresContainer }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const org = await createOrg(prisma, ALL_ON);
+      const proxy = await startSilentProxy(postgresContainer.getConnectionUri());
+      const silentClient = new PrismaClient({ datasources: { db: { url: proxy.url } } });
+      try {
+        await silentClient.$queryRaw`SELECT 1`;
+        const { decide, lookups, state } = setUp(silentClient, {
+          parentsAnswer: true,
+          lookupTimeoutMs: 200,
+        });
+        state.global = { outflowEnabled: true };
+        proxy.silence();
+        const answered = (decision: Promise<boolean>) =>
+          Promise.race([decision, setTimeout(2_000, "still waiting" as const)]);
+
+        const first = decide(org.id);
+        // The cache clock moves the whole lifetime before the timeout fires, as it would with a
+        // timeout as long as the lifetime.
+        vi.advanceTimersByTime(5_000);
+        await expect(answered(first), "the lookup ignored its timeout").resolves.toBe(false);
+        expect(lookups.count).toBe(1);
+
+        vi.advanceTimersByTime(4_000);
+        const fourSecondsLater = decide(org.id);
+        expect(lookups.count, "looked up again within the failure's lifetime").toBe(1);
+        await expect(fourSecondsLater).resolves.toBe(false);
+
+        vi.advanceTimersByTime(1_000);
+        const afterTheLifetime = decide(org.id);
+        expect(lookups.count).toBe(2);
+        await expect(answered(afterTheLifetime)).resolves.toBe(false);
+      } finally {
+        await proxy.close();
+        await silentClient.$disconnect();
+      }
+    }
+  );
+});
+
+/**
+ * A TCP proxy to Postgres that, once silenced, keeps every connection open and passes no byte, until
+ * cut closes them all.
+ */
+async function startSilentProxy(targetUri: string) {
+  const target = new URL(targetUri);
+  let silent = false;
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((downstream) => {
+    const upstream = net.connect(Number(target.port), target.hostname);
+    for (const [from, to] of [
+      [downstream, upstream],
+      [upstream, downstream],
+    ]) {
+      sockets.add(from);
+      from.on("data", (chunk) => {
+        if (!silent) to.write(chunk);
+      });
+      from.on("error", () => {});
+      from.on("close", () => to.destroy());
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const proxied = new URL(targetUri);
+  proxied.hostname = "127.0.0.1";
+  proxied.port = String((server.address() as net.AddressInfo).port);
+  return {
+    url: proxied.toString(),
+    silence: () => {
+      silent = true;
+    },
+    cut: () => {
+      for (const socket of sockets) socket.destroy();
+    },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

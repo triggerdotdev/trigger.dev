@@ -29,7 +29,6 @@ import {
   anchorFrom,
   DEV_NOTE,
   describeWindow,
-  environmentLabel,
   FIRE_TIMES,
   fireTimeLines,
   refusalText,
@@ -38,11 +37,11 @@ import {
   scheduleSummary,
   taskIdText,
   storedAnchor,
-  type EnvironmentFacts,
   type FireTime,
   type ScheduleFacts,
   type WindowFacts,
 } from "./format/schedules";
+import { type EnvironmentFacts, environmentLabel } from "./format/environments";
 import { plainError } from "./format/insights";
 import { untrusted } from "./format/logFields";
 import { escapeText } from "./format/runsEditPreview";

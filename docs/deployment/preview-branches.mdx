@@ -165,20 +165,23 @@ Again we will try auto-detect the current branch. But you can specify the branch
 
 ## Creating and archiving preview branches from the dashboard
 
-From the "Preview branches" page you can create a branch:
+From the "Preview branches" page you can create a branch. Press **New branch…** at the top right:
 
-![Preview branches page](/deployment/preview-branches.png)
-![Create preview branch](/deployment/preview-branches-new.png)
+<DashboardFigure name="preview-branches" highlight="new-branch" />
 
-You can also archive a branch:
+Then enter the branch name and press **Create branch**:
 
-![Archive preview branch](/deployment/preview-branches-archive.png)
+<DashboardFigure name="preview-branches-new" highlight="branch-name:1, create:2" />
+
+You can also archive a branch. Open the menu at the end of its row and press **Archive branch**:
+
+<DashboardFigure name="preview-branches-row-menu" highlight="actions:1, archive:2" />
 
 ## Environment variables
 
 You can set environment variables for "Preview" and they will get applied to all branches (existing and new). You can also set environment variables for a specific branch. If they are set for both then the branch-specific variables will take precedence.
 
-![Environment variables](/deployment/preview-environment-variables.png)
+<DashboardFigure name="environment-variables-preview" />
 
 These can be set manually in the dashboard, or automatically at deploy time using the [syncEnvVars()](/config/extensions/syncEnvVars) or [syncVercelEnvVars()](/config/extensions/syncEnvVars#syncvercelenvvars) build extensions.
 

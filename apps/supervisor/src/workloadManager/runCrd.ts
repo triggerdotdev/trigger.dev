@@ -7,6 +7,7 @@ import {
   type KubernetesObject,
   type ObjectCache,
 } from "@kubernetes/client-node";
+import { RUNNER_ID_PATTERN } from "@trigger.dev/core/v3/isomorphic";
 import { SimpleStructuredLogger } from "@trigger.dev/core/v3/utils/structuredLogger";
 import type {
   CheckpointType,
@@ -1343,7 +1344,7 @@ export function startingColdStart(runner: unknown): StartingColdStart | undefine
 }
 
 /** Reasons a cold start fails for that another lane may not, so it is moved there. */
-const FALLBACK_START_REASONS = new Set(["TemplateNotFound"]);
+const FALLBACK_START_REASONS = new Set(["TemplateNotFound", "NodeTakesNoNewVMs"]);
 
 /** A cold start that failed before its attempt began, with the dequeue it was created for. */
 export type RunnerStartFailure = {
@@ -1609,6 +1610,9 @@ export function runnerBodyFor(
               value: tag.values?.[0] ?? "",
             })),
           }
+        : {}),
+      ...(opts.previousRunnerId && RUNNER_ID_PATTERN.test(opts.previousRunnerId)
+        ? { previousRunner: opts.previousRunnerId }
         : {}),
       // Carried, not derived: it decides affinity for every run this runner
       // later serves.

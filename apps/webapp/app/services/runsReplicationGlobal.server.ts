@@ -4,7 +4,9 @@ const GLOBAL_RUNS_REPLICATION_KEY = Symbol.for("dev.trigger.ts.runs-replication"
 const GLOBAL_TCP_MONITOR_KEY = Symbol.for("dev.trigger.ts.tcp-monitor");
 const GLOBAL_RUNS_REPLICATION_SOURCES_KEY = Symbol.for("dev.trigger.ts.runs-replication-sources");
 
-export type ConfiguredSource = { id: string; slotName: string; originGeneration: number };
+export type ConfiguredSource =
+  | { id: string; slotName: string; originGeneration: number }
+  | { kind: "memorydb"; id: string; originGeneration: number; isLeader: () => Promise<boolean> };
 
 type RunsReplicationGlobal = {
   [GLOBAL_RUNS_REPLICATION_KEY]?: RunsReplicationService;

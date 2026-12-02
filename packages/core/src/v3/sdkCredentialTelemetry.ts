@@ -4,6 +4,7 @@ export const SDK_CREDENTIAL_REASON_HEADER = "x-trigger-sdk-credential-reason";
 // Independent of auth policy: these are untrusted analytics labels, never authorization inputs.
 export const sdkCredentialTelemetryOperations = [
   "triggerTask",
+  "buffer",
   "batchTriggerV3",
   "createBatch",
   "streamBatchItems",

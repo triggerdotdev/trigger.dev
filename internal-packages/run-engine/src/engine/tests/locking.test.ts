@@ -6,6 +6,7 @@ import {
   StoreWaitpointBlockCycleAdvanced,
   WaitpointCompletionNotCommittedError,
 } from "../errors.js";
+import { StoreWaitpointBlockRefusedError } from "../waitpointCoordinator/storeWaitpointCoordinator.js";
 import { trace } from "@internal/tracing";
 import { Logger } from "@trigger.dev/core/logger";
 
@@ -91,6 +92,13 @@ describe("RunLocker", () => {
           ["cycle-advanced fence", fence, "warn"],
           ["early uncommitted completion", new WaitpointCompletionNotCommittedError(true), "warn"],
           ["late uncommitted completion", new WaitpointCompletionNotCommittedError(false), "error"],
+          ...(["positionOwned", "ownerGone", "stale", "terminal", "cleanupOwed"] as const).map(
+            (outcome): [string, unknown, string] => [
+              `${outcome} block refusal`,
+              new StoreWaitpointBlockRefusedError({ runId: "run_1", outcome }),
+              outcome === "positionOwned" || outcome === "ownerGone" ? "warn" : "error",
+            ]
+          ),
           [
             "another error marked logLevel warn",
             Object.assign(new Error("marked elsewhere"), { logLevel: "warn" as const }),

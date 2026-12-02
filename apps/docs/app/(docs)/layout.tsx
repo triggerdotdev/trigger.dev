@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { DocsLayout } from "fumadocs-ui/layouts/notebook";
 import { LayoutDashboard } from "lucide-react";
 import { AskAIButton, AskAIPanel, PhoneSearchAndAsk } from "@/components/ask-ai";
+import { GatedDocsLayout } from "@/components/gated";
 import { HeaderTabs } from "@/components/header-tabs";
 import { Logo } from "@/components/logo";
 import { ReaderMenu } from "@/components/reader-menu";
@@ -12,7 +12,8 @@ import { githubUrl } from "@/lib/source";
 
 export default function Layout({ children }: { children: ReactNode }) {
   return (
-    <DocsLayout
+    // Gated pages join the sidebar tree in the browser, for readers whose flags open them.
+    <GatedDocsLayout
       tree={pageTree}
       tabMode="navbar"
       tabs={tabs}
@@ -50,6 +51,6 @@ export default function Layout({ children }: { children: ReactNode }) {
     >
       {children}
       {askConfigured() && <AskAIPanel />}
-    </DocsLayout>
+    </GatedDocsLayout>
   );
 }

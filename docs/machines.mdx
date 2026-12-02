@@ -58,6 +58,8 @@ await tasks.trigger<typeof heavyTask>(
 
 This is useful when you know that a certain payload will require more memory than the default machine. For example, you know it's a larger file or a customer that has a lot of data.
 
+<Gated id="k7m2p4" />
+
 ## Out Of Memory (OOM) errors
 
 Sometimes you might see one of your runs fail with an "Out Of Memory" error.
@@ -887,7 +889,7 @@ export const resourceMonitorTest = task({
 
 This will produce logs that look like this:
 
-![Resource monitor logs](/images/machines-resource-monitor-logs.png)
+<DashboardFigure name="run-resource-monitor" />
 
 If you are spawning a child process and you want to monitor its memory usage, you can pass the `processName` option to the `ResourceMonitor` class:
 
@@ -900,7 +902,7 @@ const resourceMonitor = new ResourceMonitor({
 
 This will produce logs that includes the memory and CPU usage of the `ffmpeg` process:
 
-![Resource monitor logs](/images/machines-resource-monitor-ffmpeg.png)
+<DashboardFigure name="run-resource-monitor-ffmpeg" />
 
 ### Explicit OOM errors
 

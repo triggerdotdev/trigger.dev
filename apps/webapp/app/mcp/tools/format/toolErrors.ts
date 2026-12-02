@@ -21,6 +21,98 @@ export const fence = (value: string, source: string, maxChars = ECHO_CHARS) =>
 export const ENVIRONMENT_NOT_FOUND =
   "The environment of this connection was not found. Use list_environments to see the environments you can use.";
 
+export type SearchedEnvironment = { environment?: string; branch?: string };
+
+export const searchedEnvironment = ({ environment, branch }: SearchedEnvironment = {}) =>
+  !environment
+    ? "this environment"
+    : branch
+      ? `the ${environment} environment (branch ${echo(branch, "branch-name")})`
+      : `the ${environment} environment`;
+
+/** Lookups are environment-scoped, so this cannot tell whether the resource exists elsewhere. */
+export const notFoundIn = (what: string, where: SearchedEnvironment | undefined, next: string) =>
+  `${what} was not found in ${searchedEnvironment(where)}. ${next} It may be in another environment: pass environment (list them with list_environments).`;
+
+const PROJECTS_SHOWN = 10;
+
+export type UsableProject = {
+  externalRef: string;
+  name: string;
+  organization: { id: string; title: string };
+};
+
+export const projectRefMissing = (
+  tool: string,
+  canListProjects: boolean,
+  projects: UsableProject[] = [],
+  takesEnvironment = true
+) => {
+  const missing = `${tool} needs projectRef.`;
+  const withWhat = takesEnvironment ? "projectRef and the environment you want" : "projectRef";
+  const again = `Call ${tool} again with ${withWhat}.`;
+  if (!canListProjects) return `${missing} ${again}`;
+  if (projects.length === 0) {
+    return `${missing} Call list_projects to find the project, then call ${tool} again with ${withWhat}.`;
+  }
+  if (projects.length === 1)
+    return `${missing} Use projectRef: ${projects[0]!.externalRef}. ${again}`;
+  const groups = projects
+    .slice(0, PROJECTS_SHOWN)
+    .reduce<Array<{ organization: UsableProject["organization"]; refs: string[] }>>(
+      (all, project) => {
+        const ref = `${project.externalRef} (${echo(project.name, "project-name")})`;
+        return all.some((group) => group.organization.id === project.organization.id)
+          ? all.map((group) =>
+              group.organization.id === project.organization.id
+                ? { ...group, refs: [...group.refs, ref] }
+                : group
+            )
+          : [...all, { organization: project.organization, refs: [ref] }];
+      },
+      []
+    );
+  const shown = groups
+    .map(
+      ({ organization, refs }) => `in ${echo(organization.title, "org-title")}: ${refs.join(", ")}`
+    )
+    .join("; ");
+  const more =
+    projects.length > PROJECTS_SHOWN
+      ? ` … and ${projects.length - PROJECTS_SHOWN} more; call list_projects.`
+      : "";
+  return `${missing} Projects you can use: ${shown}.${more} ${again}`;
+};
+
+export type MissingEnvironment = {
+  failed: "environment" | "branch";
+  environment: string;
+  branch?: string;
+  defaulted: boolean;
+  usable?: string[];
+};
+
+export const environmentUnavailable = (
+  tool: string,
+  { failed, environment, branch, defaulted, usable = [] }: MissingEnvironment
+) => {
+  if (failed === "branch") {
+    const named = `${tool} could not use branch ${echo(branch ?? "", "branch-name")} of the ${environment} environment of this project:`;
+    if (environment !== "preview" && environment !== "dev") {
+      return `${named} it has no branches. Leave branch out.`;
+    }
+    const list =
+      environment === "preview" ? "list_preview_branches" : "list_branches with environment: dev";
+    return `${named} it does not exist for you. Pass branch (list them with ${list}).`;
+  }
+  const given = defaulted ? `environment was not given, so ${environment} was used, and ` : "";
+  const next =
+    usable.length > 0
+      ? `Environments you can use here: ${usable.join(", ")}. Pass environment.`
+      : "Pass environment (list them with list_environments).";
+  return `${tool} could not use the ${environment} environment of this project: ${given}it does not exist for you. ${next}`;
+};
+
 export const NO_WORKER =
   "This environment has no deployed worker yet. Deploy your tasks or start the dev server, then try again.";
 

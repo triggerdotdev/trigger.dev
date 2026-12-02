@@ -830,6 +830,93 @@ describe("storeWaitpointAutomaticRecovery", () => {
       }
     }
   );
+  // Catches: run waitpoint recovery of a finished child whose snapshot state has expired that
+  // rejects, rewrites the waitpoint's completion, or moves the child or its parent.
+  containerTest(
+    "RUN recovery of a finished child with expired snapshot state changes nothing",
+    async ({ prisma, redisOptions }) => {
+      const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      const engine = makeEngine(prisma, redisOptions, { store, snapshotStore });
+      try {
+        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        const organizationId = env.organization.id;
+        await setupBackgroundWorker(engine, env, ["parent-task", "child-task"]);
+        for (const outcome of ["succeeded", "cancelled"] as const) {
+          const parent = await triggerRun(engine, env, prisma, {
+            friendlyId: `run_${generateRunOpsId()}`,
+            taskIdentifier: "parent-task",
+          });
+          await dequeueAndStart(engine, `expired-${outcome}-parent`);
+          const friendlyId = `run_${generateRunOpsId()}`;
+          const childId = RunId.fromFriendlyId(friendlyId);
+          const waitpointId = deriveRunWaitpointId(childId)!;
+          const blockOperation = await engine.waitpointSystem.buildStoreBlockOperation({
+            runId: parent.id,
+            waitpointId,
+            organizationId,
+          });
+          await triggerRun(engine, env, prisma, {
+            friendlyId,
+            taskIdentifier: "child-task",
+            parentTaskRunId: parent.id,
+            resumeParentOnCompletion: true,
+          });
+          if (outcome === "succeeded") {
+            const attempt = await dequeueAndStart(engine, "expired-succeeded-child");
+            await engine.completeRunAttempt({
+              runId: childId,
+              snapshotId: attempt.snapshot.id,
+              completion: {
+                id: childId,
+                ok: true,
+                output: '{"recovered":false}',
+                outputType: "application/json",
+              },
+            });
+          } else {
+            await engine.cancelRun({ runId: childId, reason: "stop" });
+          }
+          await vi.waitFor(
+            async () =>
+              expect(
+                (await engine.getRunExecutionData({ runId: parent.id }))?.snapshot.executionStatus
+              ).toBe("EXECUTING"),
+            { timeout: 10_000 }
+          );
+          const completion = async () =>
+            (await store.readCompletedRecords([waitpointId])).get(waitpointId);
+          const childStatus = async () =>
+            (await prisma.taskRun.findUniqueOrThrow({ where: { id: childId } })).status;
+          const parentSnapshotId = async () =>
+            (await engine.getRunExecutionData({ runId: parent.id }))!.snapshot.id;
+          const before = [await completion(), await childStatus(), await parentSnapshotId()];
+          expect(before[0]).toMatchObject({ status: "COMPLETED" });
+          await snapshotStore.dropRun(childId);
+          await engine["worker"]["jobs"].recoverRunWaitpoint({
+            id: `recoverRunWaitpoint:${childId}`,
+            payload: {
+              runId: childId,
+              parentRunId: parent.id,
+              waitpointId,
+              organizationId,
+              blockOperation: blockOperation!,
+            },
+            attempt: 0,
+            visibilityTimeoutMs: 30_000,
+          });
+          expect([await completion(), await childStatus(), await parentSnapshotId()]).toEqual(
+            before
+          );
+          expect(before[1]).toBe(outcome === "succeeded" ? "COMPLETED_SUCCESSFULLY" : "CANCELED");
+        }
+      } finally {
+        await engine.quit();
+        await store.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
   containerTest(
     "a failed pre-absorption child is retired by recovery without blocking a fresh retry",
     async ({ prisma, redisOptions }) => {

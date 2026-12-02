@@ -10,10 +10,7 @@ Billing limits let you cap your organization's monthly compute spend so a runawa
 
 You can find the settings in the dashboard: open the **Organization** menu in the top left, then **Settings** → **Billing limits**.
 
-<picture>
-  <source srcSet="/images/billing-docs.webp" type="image/webp" />
-  <img src="/images/billing-docs.png" alt="Billing limit settings" />
-</picture>
+<DashboardFigure name="billing-limit" />
 
 ## Setting a billing limit
 
@@ -34,10 +31,7 @@ Billing alerts are email notifications sent when your monthly spend crosses a th
 - **With a billing limit set**: thresholds are percentages of your limit (e.g. 50%, 80%).
 - **Without a billing limit**: thresholds are dollar amounts.
 
-<picture>
-  <source srcSet="/images/billing-alerts-docs.webp" type="image/webp" />
-  <img src="/images/billing-alerts-docs.png" alt="Billing alerts settings" />
-</picture>
+<DashboardFigure name="billing-alerts" />
 
 Alerts only notify you — they never pause environments or reject runs. Use them on their own for visibility, or alongside a limit to get advance warning before enforcement kicks in.
 
@@ -69,5 +63,7 @@ Execution resumes automatically once you've resolved the limit. Limits also rese
 ## Tracking spend against your limit
 
 On the **Usage** page (Organization menu → **Usage**), a **Billing limit** marker appears on the usage bar alongside your current spend and plan included usage, so you can see how close you are at a glance.
+
+<DashboardFigure name="usage" highlight="limit-marker" />
 
 For tips on lowering your spend in the first place, see [How to reduce your spend](/how-to-reduce-your-spend).

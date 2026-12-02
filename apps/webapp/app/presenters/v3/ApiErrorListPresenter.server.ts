@@ -105,11 +105,15 @@ export class ApiErrorListPresenter extends BasePresenter {
     data: ErrorGroupListItem[];
     pagination: { next?: string; previous?: string };
     window: ErrorListWindow;
+    undatedFingerprints: string[];
+    taskFirstSeen: Array<Date | undefined>;
+    taskLastSeen: Array<Date | undefined>;
   }> {
     return this.trace("call", async () => {
       const options: ErrorsListOptions = {
         projectId: project.id,
         defaultPeriod: "1d",
+        withTaskFirstSeen: true,
       };
 
       if (searchParams["page[size]"]) {
@@ -185,6 +189,11 @@ export class ApiErrorListPresenter extends BasePresenter {
           ignoredUntil: group.ignoredUntil,
         })),
         pagination: result.pagination,
+        undatedFingerprints: result.errorGroups
+          .filter((group) => !group.firstSeenKnown)
+          .map((group) => group.fingerprint),
+        taskFirstSeen: result.errorGroups.map((group) => group.taskFirstSeen),
+        taskLastSeen: result.errorGroups.map((group) => group.taskLastSeen),
         window: {
           from: new Date(Math.floor(result.filters.from.getTime() / MINUTE_MS) * MINUTE_MS),
           to: new Date(

@@ -39,7 +39,13 @@ import type {
   TaskRunExecutionResult,
   TaskRunExecutionRetry,
 } from "../schemas/index.js";
-import { COLD_VARIANT, TaskRunErrorCodes, WARM_VARIANT } from "../schemas/index.js";
+import {
+  BUFFER_ENVELOPE_PACKET_TYPE,
+  BufferEnvelope,
+  COLD_VARIANT,
+  TaskRunErrorCodes,
+  WARM_VARIANT,
+} from "../schemas/index.js";
 import { SemanticInternalAttributes } from "../semanticInternalAttributes.js";
 import type { TriggerTracer } from "../tracer.js";
 import { tryCatch } from "../tryCatch.js";
@@ -48,6 +54,7 @@ import {
   conditionallyExportPacket,
   conditionallyImportPacket,
   createPacketAttributes,
+  type IOPacket,
   parsePacket,
   stringifyIO,
 } from "../utils/ioSerialization.js";
@@ -123,6 +130,9 @@ export class TaskExecutor {
                 undefined,
                 { runId: execution.run.id, field: "payload" }
               );
+              if (this.task.triggerSource === "buffer") {
+                return await this.#importBufferedItems(payloadPacket);
+              }
               return await parsePacket(payloadPacket);
             })
           );
@@ -904,9 +914,53 @@ export class TaskExecutor {
     });
   }
 
+  /**
+   * A buffered task's payload is an envelope of item packets. Each item is imported (offloaded
+   * items are downloaded) and parsed on its own, in append order. A run started with
+   * `tasks.trigger()` has a plain payload: it runs at once with an array of that one item.
+   */
+  async #importBufferedItems(packet: IOPacket): Promise<unknown[]> {
+    if (packet.dataType !== BUFFER_ENVELOPE_PACKET_TYPE) {
+      return [await parsePacket(packet)];
+    }
+    if (!packet.data) {
+      return [];
+    }
+
+    // Items are always inline: the server refuses any item over 128KB.
+    const envelope = BufferEnvelope.parse(JSON.parse(packet.data));
+    return await Promise.all(
+      // parsePacket reads empty data as no payload, but an item is never absent: it's "".
+      envelope.items.map((item) =>
+        item.data === "" && item.dataType === "text/plain" ? "" : parsePacket(item)
+      )
+    );
+  }
+
   async #parsePayload(payload: unknown) {
     if (!this.task.fns.parsePayload) {
       return payload;
+    }
+
+    if (this.task.triggerSource === "buffer") {
+      const parse = this.task.fns.parsePayload;
+      const items = Array.isArray(payload) ? payload : [];
+      const parsed: unknown[] = [];
+      for (const [index, item] of items.entries()) {
+        // Async so a schema that throws synchronously still gets the item index.
+        const [parseError, result] = await tryCatch((async () => parse(item))());
+        if (parseError) {
+          throw new TaskPayloadParsedError(
+            new Error(
+              `Item ${index} of the buffered window failed to parse: ${
+                parseError instanceof Error ? parseError.message : String(parseError)
+              }`
+            )
+          );
+        }
+        parsed.push(result);
+      }
+      return parsed;
     }
 
     const [parseError, result] = await tryCatch(this.task.fns.parsePayload(payload));

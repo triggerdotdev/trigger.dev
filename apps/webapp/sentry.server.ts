@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/remix";
+import { redactRunLogDownloadEventRequest } from "./app/utils/sanitizeHttpUrl";
 import { addOtelTraceContextToEvent } from "./app/utils/sentryTraceContext.server";
 
 // Rules for collapsing high-volume errors into a single Sentry issue.
@@ -40,6 +41,10 @@ if (process.env.SENTRY_DSN) {
     maxBreadcrumbs: 0,
     shutdownTimeout: 10,
 
+    enableLogs: false,
+    enableMetrics: false,
+    integrations: [Sentry.httpIntegration({ spans: false })],
+
     serverName: process.env.SERVICE_NAME,
     environment: process.env.APP_ENV,
 
@@ -62,6 +67,7 @@ if (process.env.SENTRY_DSN) {
       if (headers) {
         for (const name of CREDENTIAL_HEADERS) delete headers[name];
       }
+      redactRunLogDownloadEventRequest(event.request);
       const err = hint.originalException as
         | { code?: unknown; errorCode?: unknown; name?: unknown }
         | undefined;

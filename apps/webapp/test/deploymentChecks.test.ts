@@ -770,8 +770,45 @@ describe("deployment checks", () => {
     }
   );
 
+  postgresTest("checks a named machine's stored image", async ({ prisma }) => {
+    // Catches: a machine's job checking the deployment's own image, or a missing machine checked
+    // as the deployment.
+    const MACHINE_DIGEST = `sha256:${"e".repeat(64)}`;
+    const { deployment } = await createDeployment(prisma);
+    const machineImage = `${IMAGE}.gpu@${MACHINE_DIGEST}`;
+    await prisma.workerDeploymentMachine.create({
+      data: { deploymentId: deployment.id, machineId: "gpu", imageReference: machineImage },
+    });
+    const lookups: string[] = [];
+    const plugin = testPlugin();
+    expect(
+      await runCheck(
+        { deploymentId: deployment.id, machineId: "gpu", attempt: 0 },
+        {
+          prisma,
+          controller: plugin.controller,
+          lookupTag: async (input) => {
+            lookups.push(input.imageReference);
+            return { kind: "found", digest: MACHINE_DIGEST };
+          },
+        }
+      )
+    ).toBe("pass");
+    expect(lookups).toEqual([machineImage]);
+    expect(plugin.checks.map((check) => check.imageDigest)).toEqual([MACHINE_DIGEST]);
+
+    const missing = testPlugin();
+    expect(
+      await runCheck(
+        { deploymentId: deployment.id, machineId: "cpu", attempt: 0 },
+        { prisma, controller: missing.controller }
+      )
+    ).toBe("not_found");
+    expect(missing.checks).toHaveLength(0);
+  });
+
   redisTest(
-    "queues one check per deployment, only where checks can run, and never throws",
+    "queues one check per deployment image, only where checks can run, and never throws",
     async ({ redisOptions }) => {
       // Catches: a repeated finalize queuing a second check, a job queued where checks are
       // disabled, or a queue outage failing a deploy that already finished.
@@ -783,16 +820,22 @@ describe("deployment checks", () => {
       const canRun = () => true;
       const cannotRun = () => false;
       try {
-        await enqueueDeploymentCheck(worker, "deployment_a", canRun);
-        await enqueueDeploymentCheck(worker, "deployment_a", canRun);
-        await enqueueDeploymentCheck(worker, "deployment_b", canRun);
-        await enqueueDeploymentCheck(worker, "deployment_c", cannotRun);
+        await enqueueDeploymentCheck(worker, "deployment_a", [], canRun);
+        await enqueueDeploymentCheck(worker, "deployment_a", [], canRun);
+        await enqueueDeploymentCheck(worker, "deployment_b", [], canRun);
+        await enqueueDeploymentCheck(worker, "deployment_c", [], cannotRun);
         expect(await worker.queue.size()).toBe(2);
+        // One more per named machine, also once.
+        await enqueueDeploymentCheck(worker, "deployment_a", ["gpu", "cpu"], canRun);
+        await enqueueDeploymentCheck(worker, "deployment_a", ["gpu"], canRun);
+        expect(await worker.queue.size()).toBe(4);
       } finally {
         await worker.stop();
       }
 
-      await expect(enqueueDeploymentCheck(worker, "deployment_d", canRun)).resolves.toBeUndefined();
+      await expect(
+        enqueueDeploymentCheck(worker, "deployment_d", [], canRun)
+      ).resolves.toBeUndefined();
     }
   );
 
@@ -816,7 +859,7 @@ describe("deployment checks", () => {
       try {
         const { deployment } = await createDeployment(prisma);
         worker.start();
-        await enqueueDeploymentCheck(worker, deployment.id, () => true);
+        await enqueueDeploymentCheck(worker, deployment.id, [], () => true);
 
         const deadline = performance.now() + 10_000;
         while (plugin.checks.length === 0 && performance.now() < deadline) await setTimeout(20);

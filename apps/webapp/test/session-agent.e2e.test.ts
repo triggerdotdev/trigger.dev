@@ -12,6 +12,8 @@
  */
 import { randomBytes } from "crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { apiClientManager } from "@trigger.dev/core/v3";
+import { sessions } from "@trigger.dev/sdk";
 import "@trigger.dev/sdk/ai/test";
 import { MockLanguageModelV3 } from "ai/test";
 import { simulateReadableStream } from "ai";
@@ -374,6 +376,94 @@ describe("session agent e2e (real chat.agent loop)", () => {
       expect(parts.some(isTurnComplete)).toBe(true);
     } finally {
       await agent.close();
+    }
+  });
+
+  // Catches: a turn-complete record carrying the refresh header (what an older agent writes)
+  // reaching any reader with it. The record is written through the SDK's own session write path,
+  // so the test holds whatever the current agent writes.
+  it("EA1b: a turn-complete written with the refresh header reaches no reader with it", async () => {
+    const { addressingKey, token, apiKey, baseUrl } = await setupSession();
+    const legacyToken = "dummy-turn-credential-value";
+
+    await apiClientManager.runWithConfig({ baseURL: baseUrl, accessToken: apiKey }, async () => {
+      await sessions
+        .open(addressingKey)
+        .out.writeControl("turn-complete", [["public-access-token", legacyToken]]);
+    });
+
+    const mint = await fetch(`${baseUrl}/api/v1/auth/public-tokens`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ scopes: [`read:sessions:${addressingKey}`], expirationTime: "1h" }),
+    });
+    expect(mint.status).toBe(200);
+    const watchToken = ((await mint.json()) as { token: string }).token;
+
+    const readers = { watch: watchToken, owner: token, secretKey: apiKey };
+    for (const [kind, bearer] of Object.entries(readers)) {
+      const json = await fetch(`${baseUrl}/realtime/v1/sessions/${addressingKey}/out/records`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      expect(json.status, kind).toBe(200);
+      const body = (await json.json()) as { records: Array<{ headers?: Array<[string, string]> }> };
+      const names = body.records.flatMap((r) => (r.headers ?? []).map(([n]) => n));
+      expect(names, kind).toContain("trigger-control");
+      expect(names, kind).not.toContain("public-access-token");
+      expect(JSON.stringify(body), kind).not.toContain(legacyToken);
+
+      const sse = await fetch(`${baseUrl}/realtime/v1/sessions/${addressingKey}/out`, {
+        headers: { Authorization: `Bearer ${bearer}`, "Timeout-Seconds": "1" },
+      });
+      expect(sse.status, kind).toBe(200);
+      const text = await sse.text();
+      expect(text, kind).toContain('"turn-complete"');
+      expect(text, kind).not.toContain("public-access-token");
+      expect(text, kind).not.toContain(legacyToken);
+    }
+  });
+
+  // Catches: a turn-complete written in the record body (what the oldest agent builds write)
+  // reaching a reader with the token. Written through the SDK's own append, which wraps the value
+  // in the data envelope those builds used.
+  it("EA1c: a turn-complete written with the token in its body reaches no reader with it", async () => {
+    const { addressingKey, token, apiKey, baseUrl } = await setupSession();
+    const legacyToken = "dummy-turn-credential-value";
+
+    await apiClientManager.runWithConfig({ baseURL: baseUrl, accessToken: apiKey }, async () => {
+      await sessions.open(addressingKey).out.append({
+        type: "trigger:turn-complete",
+        publicAccessToken: legacyToken,
+      } as never);
+    });
+
+    const mint = await fetch(`${baseUrl}/api/v1/auth/public-tokens`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ scopes: [`read:sessions:${addressingKey}`], expirationTime: "1h" }),
+    });
+    expect(mint.status).toBe(200);
+    const watchToken = ((await mint.json()) as { token: string }).token;
+
+    const readers = { watch: watchToken, owner: token, secretKey: apiKey };
+    for (const [kind, bearer] of Object.entries(readers)) {
+      const json = await fetch(`${baseUrl}/realtime/v1/sessions/${addressingKey}/out/records`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      expect(json.status, kind).toBe(200);
+      const raw = JSON.stringify(await json.json());
+      expect(raw, kind).toContain("trigger:turn-complete");
+      expect(raw, kind).not.toContain(legacyToken);
+      expect(raw, kind).not.toContain("publicAccessToken");
+
+      const sse = await fetch(`${baseUrl}/realtime/v1/sessions/${addressingKey}/out`, {
+        headers: { Authorization: `Bearer ${bearer}`, "Timeout-Seconds": "1" },
+      });
+      expect(sse.status, kind).toBe(200);
+      const text = await sse.text();
+      expect(text, kind).toContain("trigger:turn-complete");
+      expect(text, kind).not.toContain(legacyToken);
+      expect(text, kind).not.toContain("publicAccessToken");
     }
   });
 

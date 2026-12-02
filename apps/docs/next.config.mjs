@@ -52,7 +52,12 @@ const config = {
   reactStrictMode: true,
   // `next dev` served on another host (e.g. next to a local dashboard for the signed-in docs).
   allowedDevOrigins: process.env.DOCS_DEV_ORIGINS?.split(",") ?? [],
-  experimental: { cpus: buildCpus },
+  experimental: {
+    cpus: buildCpus,
+    // The Worker serves /docs on trigger.dev, so loadGated arrives with that Origin while Vercel's
+    // x-forwarded-host is its own domain. Next would refuse it; the grant authorizes it, not the origin.
+    serverActions: { allowedOrigins: ["trigger.dev", "*.trigger.dev"] },
+  },
   // Content lives outside the app (trigger.dev/docs); let the bundler read the monorepo.
   turbopack: { root: path.resolve(import.meta.dirname, "../.."), resolveAlias },
   outputFileTracingRoot: path.resolve(import.meta.dirname, "../.."),

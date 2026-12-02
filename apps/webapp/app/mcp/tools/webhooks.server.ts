@@ -10,7 +10,7 @@ import {
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { fenceSetupPrompt, formatDelivery, formatDeliveryList } from "./format/webhooks";
+import { formatDelivery, formatDeliveryList, setupPromptField } from "./format/webhooks";
 import { CommonProjectsInput } from "./schemas/common";
 import { DeliveryInput, EndpointInput, ListDeliveriesInput } from "./schemas/webhooks";
 import {
@@ -49,7 +49,9 @@ export const webhooksTools: McpToolDefinition[] = [
         const tenant = endpoint.tenantId
           ? ` · tenant ${fenceUntrusted(endpoint.tenantId, "webhook-endpoint")}`
           : "";
-        lines.push(`- **${endpoint.declaredId}** (${endpoint.id}) · ${endpoint.source}${tenant}`);
+        lines.push(
+          `- **${fenceUntrusted(endpoint.declaredId, "webhook-endpoint")}** (${endpoint.id}) · ${fenceUntrusted(endpoint.source, "webhook-source")}${tenant}`
+        );
         lines.push(
           `  Status: ${endpoint.status} · secret ${endpoint.secretSet ? "set" : "not set"}`
         );
@@ -71,7 +73,8 @@ export const webhooksTools: McpToolDefinition[] = [
 
       const endpoint = await findWebhookEndpointResource(
         { environment } as ResourceAuth,
-        input.endpointId
+        input.endpointId,
+        setupPromptField
       );
       if (!endpoint) return errorResult(webhookEndpointNotFound(input.endpointId));
 
@@ -82,7 +85,7 @@ export const webhooksTools: McpToolDefinition[] = [
             type: "text",
             text: fenceUntrusted(JSON.stringify(details, null, 2), "webhook-endpoint"),
           },
-          { type: "text", text: fenceSetupPrompt(setupPrompt, endpoint) },
+          { type: "text", text: setupPrompt },
         ],
       };
     },

@@ -11,6 +11,7 @@ import {
   secretProxyExecutionHosts,
   isCanonicalProxyHostname,
   placeholderForVariable,
+  proxyCredentialPolicy,
   SecretProxyDeniedError,
   type SecretProxySelection,
   SECRET_PROXY_MAX_CREDENTIAL_BYTES,
@@ -305,7 +306,7 @@ export class SecretProxyService {
     const disallowed = selected
       .filter((item) => {
         const value = values.get(item.variableId);
-        return !value?.isProxyOnly || !value.proxyAllowedHosts.includes(item.hostname);
+        return !value?.isProxyOnly || !value.proxyPolicy.allowedHosts.includes(item.hostname);
       })
       .map(({ handle, hostname }) => ({ handle, hostname }));
     if (disallowed.length)
@@ -338,11 +339,12 @@ export class SecretProxyService {
     );
     let credentialBytes = 0;
     const credentials = selected.map(({ handle, hostname, variableId }) => {
-      const value = plaintext.get(values.get(variableId)!.secretKey)!;
+      const stored = values.get(variableId)!;
+      const value = plaintext.get(stored.secretKey)!;
       credentialBytes += Buffer.byteLength(value);
       if (credentialBytes > SECRET_PROXY_MAX_CREDENTIAL_BYTES)
         throw new SecretProxyDeniedError("Secret proxy credentials too large", "limit");
-      return { handle, hostname, value };
+      return { handle, hostname, value, policy: proxyCredentialPolicy(stored.proxyPolicy) };
     });
     await this.#assertExecuting(claims);
     if (expiresAtMs <= Date.now())

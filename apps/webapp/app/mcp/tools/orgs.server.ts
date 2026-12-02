@@ -1,29 +1,14 @@
 import { prisma } from "~/db.server";
-import { mcpRefusedOrganizationIds } from "../policy/mcpAccess.server";
-import type { McpIdentity } from "../types";
 import type { McpToolDefinition } from "../registry.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import { defineReadTool, textResult } from "./define.server";
+import { LIST_PROJECTS_AUTH, listUsableProjects, withoutRefused } from "./projectsList.server";
 import { ListOrgsInput, ListProjectsInput } from "./schemas/orgs";
-
-// Membership is read from the primary: the result now decides what this connection may see.
-async function withoutRefused<T>(
-  items: T[],
-  organizationIdOf: (item: T) => string,
-  identity: McpIdentity
-): Promise<{ items: T[]; hidden: number }> {
-  const ids = [...new Set(items.map(organizationIdOf))];
-  const refused = await mcpRefusedOrganizationIds(ids, identity);
-  return {
-    items: items.filter((item) => !refused.has(organizationIdOf(item))),
-    hidden: refused.size,
-  };
-}
 
 const notAvailableText = (count: number) =>
   count === 1
-    ? "1 organization is not available to this connection because of its MCP access settings."
-    : `${count} organizations are not available to this connection because of their MCP access settings.`;
+    ? "1 organization is not available to this connection: remote MCP is not enabled for it yet, or its MCP access settings refuse this connection."
+    : `${count} organizations are not available to this connection: remote MCP is not enabled for them yet, or their MCP access settings refuse this connection.`;
 
 // A partial list says how many organizations were left out, never which.
 const withHidden = (text: string, hidden: number) =>
@@ -64,24 +49,9 @@ const listProjects = defineReadTool({
   description:
     "List all projects for the current user, useful for when searching for a project and for looking up a projectRef",
   shape: ListProjectsInput.shape,
-  auth: { user: true, action: "read", subject: "projects" },
+  auth: LIST_PROJECTS_AUTH,
   run: async (_input, { identity }) => {
-    const memberProjects = await prisma.project.findMany({
-      where: {
-        organization: {
-          deletedAt: null,
-          members: { some: { userId: identity.userId } },
-        },
-        version: "V3",
-        deletedAt: null,
-      },
-      include: { organization: true },
-    });
-    const { items: projects, hidden } = await withoutRefused(
-      memberProjects,
-      (project) => project.organizationId,
-      identity
-    );
+    const { items: projects, hidden } = await listUsableProjects(identity);
 
     const groupedByOrg = new Map<
       string,

@@ -17,6 +17,8 @@ export async function createTestUser(prisma: PrismaClient, email?: string) {
   });
 }
 
+export const TEST_ORG_FEATURE_FLAGS = { hasRemoteMcp: true };
+
 export async function createTestOrgProjectWithMember(
   prisma: PrismaClient,
   options?: { userId?: string }
@@ -30,6 +32,7 @@ export async function createTestOrgProjectWithMember(
     data: {
       title: "Test Org",
       slug: orgSlug,
+      featureFlags: TEST_ORG_FEATURE_FLAGS,
       members: { create: { userId: user.id, role: "ADMIN" } },
     },
     include: { members: true },

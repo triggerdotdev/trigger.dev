@@ -85,6 +85,31 @@ describe("normalize", () => {
 });
 
 describe("MCP golden transcripts", () => {
+  postgresTest("a tools/call that leaves environment out is told so", async ({ prisma }) => {
+    const { token, projectRef } = await seed(prisma);
+
+    await withServer(prisma, async (baseUrl) => {
+      const text = async (args: object) => {
+        const response = await fetch(`${baseUrl}/mcp`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(call(1, "list_runs", { projectRef, ...args })),
+        });
+        const body = (await response.json()) as { result: { content: Array<{ text: string }> } };
+        return body.result.content[0]!.text;
+      };
+
+      expect({
+        omitted: (await text({})).includes("environment was not given, so dev was used"),
+        explicit: (await text({ environment: "dev" })).includes("environment was not given"),
+      }).toEqual({ omitted: true, explicit: false });
+    });
+  });
+
   // Catches: a changed tool title, a tool dropped from the registry, or a changed 401 body.
   postgresTest(`protocol ${PROTOCOL_VERSION} responses match the fixtures`, async ({ prisma }) => {
     const { token, known, projectRef, otherProjectRef, runId } = await seed(prisma);

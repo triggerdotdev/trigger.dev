@@ -94,6 +94,7 @@ export async function validateJWT(
     const { payload } = await jwtVerify(token, secret, {
       issuer: JWT_ISSUER,
       audience,
+      algorithms: [JWT_ALGORITHM],
     });
 
     return { ok: true, payload };

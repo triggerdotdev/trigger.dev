@@ -806,7 +806,7 @@ export type GenerateContainerfileOptions = {
   compileCacheDir?: string;
 };
 
-/** Set in a named machine's image, so its runners never take a warm start meant for another image. */
+/** Set in a named machine's image, so its runners only take warm starts for that machine. */
 const NAMED_MACHINE_ENV = "TRIGGER_NAMED_MACHINE";
 
 /** The Containerfile stage that builds a named machine's image. */
@@ -1040,6 +1040,9 @@ export function bunCompileArgs(
   compiledRunWorker: NonNullable<GenerateContainerfileOptions["compiledRunWorker"]>
 ) {
   return [
+    "env",
+    // Bun inlines process.env.NODE_ENV when compiling the deployed worker.
+    "NODE_ENV=production",
     "bun",
     "build",
     "--compile",

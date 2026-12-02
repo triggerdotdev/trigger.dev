@@ -1,7 +1,9 @@
 import { boundedIn, Prisma, type PrismaClientOrTransaction } from "@trigger.dev/database";
 import { environmentSecretPrefix } from "../environmentEncryption/secretStore.server";
 import {
-  proxyConfigHosts,
+  intersectProxyPolicy,
+  parseProxyConfig,
+  type ProxyPolicy,
   SECRET_PROXY_MAX_CREDENTIAL_BYTES,
   secretProxyExecutionHosts,
 } from "./placeholder.server";
@@ -65,26 +67,26 @@ export function effectiveProxyValues<
     proxyConfig: unknown;
   },
 >(rows: T[], environmentId: string, parentEnvironmentId?: string | null) {
-  type Effective = T & { proxyAllowedHosts: string[] };
-  const withHosts = (row: T): Effective => ({
+  type Effective = T & { proxyPolicy: ProxyPolicy };
+  const withPolicy = (row: T): Effective => ({
     ...row,
-    proxyAllowedHosts: row.isProxyOnly ? proxyConfigHosts(row.proxyConfig) : [],
+    proxyPolicy: parseProxyConfig(row.isProxyOnly ? row.proxyConfig : undefined),
   });
   const effective = new Map<string, Effective>();
   for (const row of rows.filter((row) => row.environmentId === parentEnvironmentId))
-    effective.set(row.variableId, withHosts(row));
+    effective.set(row.variableId, withPolicy(row));
   for (const row of rows.filter((row) => row.environmentId === environmentId)) {
     const inherited = effective.get(row.variableId);
-    const own = withHosts(row);
+    const own = withPolicy(row);
     effective.set(
       row.variableId,
       inherited?.isProxyOnly
         ? {
             ...own,
             isProxyOnly: true,
-            proxyAllowedHosts: row.isProxyOnly
-              ? own.proxyAllowedHosts.filter((host) => inherited.proxyAllowedHosts.includes(host))
-              : inherited.proxyAllowedHosts,
+            proxyPolicy: row.isProxyOnly
+              ? intersectProxyPolicy(inherited.proxyPolicy, own.proxyPolicy)
+              : inherited.proxyPolicy,
           }
         : own
     );
@@ -93,12 +95,12 @@ export function effectiveProxyValues<
 }
 
 /**
- * The domains each value's runs may send it to, keyed by `${variableId}:${environmentId}`, for
- * values that are in Vault directly or through their parent environment. A branch's own value
- * under a Vault parent is in Vault too, and gets the parent's domains intersected with its own.
+ * The policy each value's runs get, keyed by `${variableId}:${environmentId}`, for values that
+ * are in Vault directly or through their parent environment. A branch's own value under a Vault
+ * parent is in Vault too, and gets the parent's policy intersected with its own.
  * `inherited` when the parent's value is in Vault, so this one can't leave Vault on its own.
  */
-export async function effectiveVaultHosts(
+export async function effectiveVaultPolicies(
   db: PrismaClientOrTransaction,
   values: Array<{
     variableId: string;
@@ -107,7 +109,7 @@ export async function effectiveVaultHosts(
     proxyConfig: unknown;
   }>,
   environments: Array<{ id: string; parentEnvironmentId: string | null }>
-): Promise<Map<string, { hosts: string[]; inherited: boolean }>> {
+): Promise<Map<string, { policy: ProxyPolicy; inherited: boolean }>> {
   const parentOf = new Map(environments.map((env) => [env.id, env.parentEnvironmentId]));
   const parented = values.filter((value) => parentOf.get(value.environmentId));
   const parents = parented.length
@@ -122,22 +124,21 @@ export async function effectiveVaultHosts(
         select: { variableId: true, environmentId: true, proxyConfig: true },
       })
     : [];
-  const parentHosts = new Map(
+  const parentPolicies = new Map(
     parents.map((value) => [
       `${value.variableId}:${value.environmentId}`,
-      proxyConfigHosts(value.proxyConfig),
+      parseProxyConfig(value.proxyConfig),
     ])
   );
-  const result = new Map<string, { hosts: string[]; inherited: boolean }>();
+  const result = new Map<string, { policy: ProxyPolicy; inherited: boolean }>();
   for (const value of values) {
     const parentId = parentOf.get(value.environmentId);
-    const inherited = parentId ? parentHosts.get(`${value.variableId}:${parentId}`) : undefined;
-    const own = value.isProxyOnly ? proxyConfigHosts(value.proxyConfig) : undefined;
-    const hosts =
-      inherited && own ? own.filter((host) => inherited.includes(host)) : (own ?? inherited);
-    if (hosts) {
+    const inherited = parentId ? parentPolicies.get(`${value.variableId}:${parentId}`) : undefined;
+    const own = value.isProxyOnly ? parseProxyConfig(value.proxyConfig) : undefined;
+    const policy = inherited && own ? intersectProxyPolicy(inherited, own) : (own ?? inherited);
+    if (policy) {
       result.set(`${value.variableId}:${value.environmentId}`, {
-        hosts,
+        policy,
         inherited: inherited !== undefined,
       });
     }
@@ -209,12 +210,18 @@ export async function assertVaultPoliciesValid(
       env.parentEnvironmentId
     ).filter((value) => value.isProxyOnly);
     if (values.length > MAX_PROXY_VARIABLES) {
-      throw new Error("Too many Agent Vault values in one environment.");
+      throw new Error("Too many Secret Proxy values in one environment.");
     }
-    const empty = values.find((value) => value.proxyAllowedHosts.length === 0);
-    if (empty) {
+    const noHosts = values.find((value) => value.proxyPolicy.allowedHosts.length === 0);
+    if (noHosts) {
       throw new Error(
-        `${empty.variable.key} would have no allowed domains in a Preview branch. A branch can only use domains its Preview value also allows.`
+        `${noHosts.variable.key} would have no allowed domains in a Preview branch. A branch can only use domains its Preview value also allows.`
+      );
+    }
+    const noHeaders = values.find((value) => value.proxyPolicy.allowedHeaders.length === 0);
+    if (noHeaders) {
+      throw new Error(
+        `${noHeaders.variable.key} would have no allowed headers in a Preview branch. A branch can only use headers its Preview value also allows.`
       );
     }
     secretProxyExecutionHosts(values);
@@ -247,7 +254,7 @@ export async function isInVault(
 /** The proxy refuses larger credentials, so a Vault value over the limit could never be sent. */
 export function assertVaultValueSize(value: string) {
   if (Buffer.byteLength(value) > SECRET_PROXY_MAX_CREDENTIAL_BYTES) {
-    throw new Error("This value is too large for Agent Vault.");
+    throw new Error("This value is too large for Secret Proxy.");
   }
 }
 

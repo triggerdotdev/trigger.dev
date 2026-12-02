@@ -78,6 +78,7 @@ describe("resolveRunTokenCredential", () => {
     await runInMockTaskContext(() => {
       for (const operation of [
         "triggerTask",
+        "buffer",
         "createUploadPayloadUrl",
         "getRunMetadata",
         "waitForWaitpointToken",

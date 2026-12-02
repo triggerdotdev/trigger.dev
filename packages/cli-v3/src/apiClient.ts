@@ -7,6 +7,7 @@ import type {
   FinalizeDeploymentRequestBody,
   ImportEnvironmentVariablesRequestBody,
   InitializeDeploymentRequestBody,
+  SetSecretProxyVariableRequestBody,
   StartDeploymentIndexingRequestBody,
   TriggerTaskRequestBody,
   UpsertBranchRequestBody,
@@ -644,6 +645,31 @@ export class CliApiClient {
         headers: this.getHeaders(),
         body: JSON.stringify(params),
       }
+    );
+  }
+
+  /** Needs a personal access token: the API refuses environment API keys for this. */
+  async setSecretProxyVariable(
+    projectRef: string,
+    slug: string,
+    name: string,
+    body: SetSecretProxyVariableRequestBody
+  ) {
+    if (!this.accessToken) {
+      throw new Error("setSecretProxyVariable: No access token");
+    }
+
+    return wrapZodFetch(
+      EnvironmentVariableResponseBody,
+      `${this.apiURL}/api/v1/projects/${projectRef}/envvars/${slug}/${encodeURIComponent(
+        name
+      )}/secret-proxy`,
+      {
+        method: "PUT",
+        headers: this.getHeaders(),
+        body: JSON.stringify(body),
+      },
+      { retry: { maxAttempts: 1 } }
     );
   }
 

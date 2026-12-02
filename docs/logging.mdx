@@ -3,7 +3,7 @@ title: "Logging, tracing & metrics"
 description: "How to use the built-in logging, tracing, and metrics system."
 ---
 
-![The run log](/images/run-log.png)
+<DashboardFigure name="run-trace" />
 
 The run log shows you exactly what happened in every run of your tasks. It is comprised of logs, traces and spans.
 
@@ -47,7 +47,7 @@ Trigger.dev uses OpenTelemetry tracing under the hood. With automatic tracing fo
 
 ### Adding instrumentations
 
-![The run log](/images/auto-instrumentation.png)
+<DashboardFigure name="run-page-span" />
 
 You can [add instrumentations](/config/config-file#instrumentations) to trace libraries like Prisma, HTTP clients or OpenAI automatically. The run above shows HTTP requests traced this way.
 

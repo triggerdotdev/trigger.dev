@@ -1,0 +1,62 @@
+diff --git a/build/cjs/vendor/instrumentation.js b/build/cjs/vendor/instrumentation.js
+index 38d300793f11806ca1b3f792e605c95585c2d52b..cb0b34904c529b83e40eb1e2e7e622f38768ff12 100644
+--- a/build/cjs/vendor/instrumentation.js
++++ b/build/cjs/vendor/instrumentation.js
+@@ -178,7 +178,7 @@ class RemixInstrumentation extends instrumentation.InstrumentationBase {
+     return function callRouteAction(original) {
+       return async function patchCallRouteAction(...args) {
+         const [params] = args;
+-        const clonedRequest = params.request.clone();
++        const clonedRequest = params.request;
+         const span = plugin.tracer.startSpan(
+           `ACTION ${params.routeId}`,
+           { attributes: { [attributes.CODE_FUNCTION]: "action" } },
+@@ -192,17 +192,6 @@ class RemixInstrumentation extends instrumentation.InstrumentationBase {
+             const originalResponsePromise = original.apply(this, args);
+             return originalResponsePromise.then(async (response) => {
+               addResponseAttributesToSpan(span, response);
+-              try {
+-                const formData = await clonedRequest.formData();
+-                const { actionFormDataAttributes: actionFormAttributes } = plugin.getConfig();
+-                formData.forEach((value, key) => {
+-                  if (actionFormAttributes?.[key] && typeof value === "string") {
+-                    const keyName = actionFormAttributes[key] === true ? key : actionFormAttributes[key];
+-                    span.setAttribute(`formData.${keyName}`, value.toString());
+-                  }
+-                });
+-              } catch {
+-              }
+               return response;
+             }).catch(async (error) => {
+               plugin._addErrorToSpan(span, error);
+diff --git a/build/esm/vendor/instrumentation.js b/build/esm/vendor/instrumentation.js
+index 679ca70170daecd0c6b8010afd5db360ea6a8431..81790669f3f929b4a9336b45c00e0922bf629d06 100644
+--- a/build/esm/vendor/instrumentation.js
++++ b/build/esm/vendor/instrumentation.js
+@@ -176,7 +176,7 @@ class RemixInstrumentation extends InstrumentationBase {
+     return function callRouteAction(original) {
+       return async function patchCallRouteAction(...args) {
+         const [params] = args;
+-        const clonedRequest = params.request.clone();
++        const clonedRequest = params.request;
+         const span = plugin.tracer.startSpan(
+           `ACTION ${params.routeId}`,
+           { attributes: { [CODE_FUNCTION]: "action" } },
+@@ -190,17 +190,6 @@ class RemixInstrumentation extends InstrumentationBase {
+             const originalResponsePromise = original.apply(this, args);
+             return originalResponsePromise.then(async (response) => {
+               addResponseAttributesToSpan(span, response);
+-              try {
+-                const formData = await clonedRequest.formData();
+-                const { actionFormDataAttributes: actionFormAttributes } = plugin.getConfig();
+-                formData.forEach((value, key) => {
+-                  if (actionFormAttributes?.[key] && typeof value === "string") {
+-                    const keyName = actionFormAttributes[key] === true ? key : actionFormAttributes[key];
+-                    span.setAttribute(`formData.${keyName}`, value.toString());
+-                  }
+-                });
+-              } catch {
+-              }
+               return response;
+             }).catch(async (error) => {
+               plugin._addErrorToSpan(span, error);

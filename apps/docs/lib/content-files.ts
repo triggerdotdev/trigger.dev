@@ -35,6 +35,11 @@ export const stripFrontmatter = (src: string) => src.replace(/^---[\s\S]*?---\s*
 
 export type BodyLine = { line: string; code: boolean; heading?: { text: string; id: string } };
 
+// A code fence, also one opened on a list marker or in a quote (`- ~~~mdx`, `> ```js`). Inside
+// one, only a bare fence closes it, and leaving its quote ends it. shortcut: a fence left open
+// when its list item ends runs on; the gated slot check parses the MDX (lib/gated-slots.ts).
+const FENCE = /^\s*((?:(?:[-*+]|\d+[.)])\s+|>\s?)*)(```+|~~~+)/;
+
 /**
  * The lines of an MDX body, fence lines left out: `code` inside fenced code, and outside it each
  * heading with the id the site renders for it (source.config.ts uses the same slug rule).
@@ -42,15 +47,25 @@ export type BodyLine = { line: string; code: boolean; heading?: { text: string; 
 export function* bodyLines(body: string): Generator<BodyLine> {
   const slug = headingSlugger();
   let fence: string | undefined;
+  let quotes = 0;
   for (const line of body.split("\n")) {
-    const f = /^\s*(```+|~~~+)/.exec(line);
     if (fence) {
-      if (f && line.trim().startsWith(fence)) fence = undefined;
-      else yield { line, code: true };
-      continue;
+      let rest: string | undefined = line;
+      for (let i = 0; i < quotes && rest !== undefined; i++) {
+        const q = /^\s*>\s?/.exec(rest);
+        rest = q ? rest.slice(q[0].length) : undefined;
+      }
+      if (rest === undefined) fence = undefined;
+      else {
+        if (/^\s*(```+|~~~+)\s*$/.exec(rest)?.[1]!.startsWith(fence)) fence = undefined;
+        else yield { line, code: true };
+        continue;
+      }
     }
+    const f = FENCE.exec(line);
     if (f) {
-      fence = f[1];
+      fence = f[2];
+      quotes = f[1]!.split(">").length - 1;
       continue;
     }
     const h = /^#{1,6}\s+(.*)$/.exec(line);

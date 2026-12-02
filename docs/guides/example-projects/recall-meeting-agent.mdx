@@ -120,7 +120,7 @@ The page follows the agent's output with a `TriggerChatTransport` in watch mode,
 ```tsx web/app/page.tsx
 const transport = new TriggerChatTransport({
   task: "meeting-agent",
-  accessToken: () => token,
+  accessToken: () => token, // the token from the URL; see the note below
   baseURL: api,
   watch: true,
   sessions: { [chatId]: { publicAccessToken: token } },
@@ -128,6 +128,8 @@ const transport = new TriggerChatTransport({
 
 const stream = await transport.reconnectToStream({ chatId });
 ```
+
+The transport renews its token only through `accessToken`, and this one returns the token from the URL, so the page stops when that token expires. Set `tokenTTL` to cover your longest meeting. To keep the page going past that, have `accessToken` call a route on your server that checks the request and returns a fresh `chat.createWatchToken(...)`.
 
 When an answer finishes, the page:
 

@@ -10,6 +10,10 @@ import type { CustomerQuerySource } from "@trigger.dev/database";
 import {
   calculateTimeBucketInterval,
   intervalToSeconds,
+  parseTSQLSelect,
+  type EnforcedTableConditions,
+  type SelectQuery,
+  type SelectSetQuery,
   type TableSchema,
   type WhereClauseCondition,
 } from "@internal/tsql";
@@ -27,6 +31,7 @@ import { getLimit } from "./platform.v3.server";
 import { timeFilters, timeFilterFromTo } from "~/components/runs/v3/SharedFilters";
 import parse from "parse-duration";
 import { querySchemas, type QueryScope } from "~/v3/querySchemas";
+import { detectQueryTables } from "~/v3/detectQueryTables";
 export type { TSQLQueryResult, QueryScope };
 
 const scopeToEnum = {
@@ -63,7 +68,12 @@ function getDefaultClickhouseSettings(): ClickHouseSettings {
 
 export type ExecuteQueryOptions<TOut extends z.ZodSchema> = Omit<
   ExecuteTSQLOptions<TOut>,
-  "tableSchema" | "fieldMappings" | "enforcedWhereClause" | "whereClauseFallback" | "schema"
+  | "tableSchema"
+  | "fieldMappings"
+  | "enforcedWhereClause"
+  | "enforcedTableConditions"
+  | "whereClauseFallback"
+  | "schema"
 > & {
   organizationId: string;
   projectId: string;
@@ -187,6 +197,82 @@ function resolveRollup(
   return best ? { ...schema, clickhouseName: best.clickhouseName } : schema;
 }
 
+const querySchemaNames = new Set(querySchemas.map((s) => s.name));
+
+/** The table the time fallback lands on: the top-level FROM, through FROM subqueries and set branches. */
+function fromTableName(ast: SelectQuery | SelectSetQuery): string | undefined {
+  if (ast.expression_type === "select_set_query") {
+    const branches = [
+      ast.initial_select_query,
+      ...ast.subsequent_select_queries.map((n) => n.select_query),
+    ];
+    return branches.map(fromTableName).find((name) => name !== undefined);
+  }
+  const table = ast.select_from?.table;
+  if (table?.expression_type === "field") {
+    const name = table.chain[0];
+    return typeof name === "string" ? name : undefined;
+  }
+  if (table?.expression_type === "select_query" || table?.expression_type === "select_set_query") {
+    return fromTableName(table);
+  }
+  return undefined;
+}
+
+function schemaNamed(name: string | undefined): TableSchema | undefined {
+  return querySchemas.find((s) => s.name.toLowerCase() === name?.toLowerCase());
+}
+
+function parseOrUndefined(query: string): SelectQuery | SelectSetQuery | undefined {
+  try {
+    return parseTSQLSelect(query);
+  } catch {
+    return undefined;
+  }
+}
+
+function detectedSchemas(query: string, ast: SelectQuery | SelectSetQuery): TableSchema[] {
+  try {
+    const names = detectQueryTables(query, querySchemaNames, ast) ?? [];
+    return names.flatMap((name) => schemaNamed(name) ?? []);
+  } catch {
+    return [];
+  }
+}
+
+/** The FROM table and every table the parsed query reads, or none if that can't be worked out. */
+function findQueriedSchemas(query: string): { primary?: TableSchema; queried: TableSchema[] } {
+  const ast = parseOrUndefined(query);
+  if (!ast) return { queried: [] };
+  return { primary: schemaNamed(fromTableName(ast)), queried: detectedSchemas(query, ast) };
+}
+
+/** Without a FROM table, a dedicated client only when every table read agrees on it. */
+function routingClientType(primary: TableSchema | undefined, queried: TableSchema[]): ClientType {
+  if (primary) return resolveQueryClientType(primary);
+  const types = new Set(queried.map(resolveQueryClientType));
+  return types.size === 1 ? [...types][0] : "query";
+}
+
+const untimedTenantTable = querySchemas.find((s) => s.tenantColumns && !s.timeConstraint);
+if (untimedTenantTable) {
+  throw new Error(`Query table '${untimedTenantTable.name}' has tenant columns but no time column`);
+}
+
+/** Every tenant table, detected or not, plus a global table only when it is the FROM table. */
+function periodLimitByTable(
+  maxQueryPeriodDate: Date,
+  primary: TableSchema | undefined
+): EnforcedTableConditions {
+  return Object.fromEntries(
+    querySchemas.flatMap((s) =>
+      s.timeConstraint && (s.tenantColumns || s.name === primary?.name)
+        ? [[s.name, { [s.timeConstraint]: { op: "gte", value: maxQueryPeriodDate } }]]
+        : []
+    )
+  );
+}
+
 export async function getDefaultPeriod(organizationId: string): Promise<string> {
   const idealDefaultPeriodDays = 7;
   const maxQueryPeriod = await getLimit(organizationId, "queryPeriodDays", 30);
@@ -231,6 +317,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
   // Resolved before acquiring so a failure here cannot leak a concurrency slot.
   const defaultPeriod = await getDefaultPeriod(organizationId);
   const maxQueryPeriod = await getLimit(organizationId, "queryPeriodDays", 30);
+  const { primary: matchedSchema, queried: queriedSchemas } = findQueriedSchemas(options.query);
 
   // Generate unique request ID for concurrency tracking
   const requestId = crypto.randomUUID();
@@ -260,16 +347,8 @@ export async function executeQuery<TOut extends z.ZodSchema>(
     return { success: false, error };
   }
 
-  // Detect which table the query targets to determine the time column
   // Each table schema declares its primary time column via timeConstraint
-  const matchedSchema = querySchemas.find((s) =>
-    new RegExp(`\\bFROM\\s+${s.name}\\b`, "i").test(options.query)
-  );
-  const timeColumn = skipTimeConstraint
-    ? undefined
-    : matchedSchema
-      ? matchedSchema.timeConstraint
-      : "triggered_at";
+  const timeColumn = skipTimeConstraint ? undefined : matchedSchema?.timeConstraint;
 
   // Build time filter fallback for the table's time column
   const timeFilter = timeFilters({
@@ -323,9 +402,13 @@ export async function executeQuery<TOut extends z.ZodSchema>(
   // Check if the requested time period exceeds the plan limit
   const periodClipped = requestedFromDate !== null && requestedFromDate < maxQueryPeriodDate;
 
+  const enforcedTableConditions = skipTimeConstraint
+    ? {}
+    : periodLimitByTable(maxQueryPeriodDate, matchedSchema);
+
   // Force tenant isolation and time period limits
   // Global tables (no tenantColumns) skip tenant isolation — they contain anonymized cross-tenant data
-  const isGlobalTable = matchedSchema != null && !matchedSchema.tenantColumns;
+  const isGlobalTable = queriedSchemas.length > 0 && queriedSchemas.every((s) => !s.tenantColumns);
   const enforcedWhereClause = {
     ...(isGlobalTable
       ? {}
@@ -337,7 +420,6 @@ export async function executeQuery<TOut extends z.ZodSchema>(
               : undefined,
           environment_id: scope === "environment" ? { op: "eq", value: environmentId } : undefined,
         }),
-    ...(timeColumn ? { [timeColumn]: { op: "gte", value: maxQueryPeriodDate } } : {}),
     // Optional filters for tasks and queues
     task_identifier:
       taskIdentifiers && taskIdentifiers.length > 0
@@ -390,7 +472,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
 
     const queryClickhouse = await clickhouseFactory.getClickhouseForOrganization(
       organizationId,
-      resolveQueryClientType(matchedSchema)
+      routingClientType(matchedSchema, queriedSchemas)
     );
     // Serve coarse-bucket queries from the table's rollup when one qualifies.
     const effectiveSchemas = matchedSchema?.rollups
@@ -409,6 +491,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
       tableSchema: effectiveSchemas,
       transformValues: true,
       enforcedWhereClause,
+      enforcedTableConditions,
       fieldMappings,
       whereClauseFallback: timeColumn && !windowConditions ? { [timeColumn]: timeFallback } : {},
       windowConditions: windowConditions?.map((window) =>

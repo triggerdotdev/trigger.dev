@@ -34,13 +34,13 @@ export async function assertProjectVaultEnabled(
   const [project] = await db.$queryRaw<Array<{ secretProxyEnabled: boolean }>>`
     SELECT "secretProxyEnabled" FROM "Project" WHERE id = ${projectId} FOR KEY SHARE`;
   if (!project?.secretProxyEnabled) {
-    throw new Error("Agent Vault isn't enabled for this project.");
+    throw new Error("Secret Proxy isn't enabled for this project.");
   }
   const development = await db.runtimeEnvironment.count({
     where: { projectId, id: { in: boundedIn(environmentIds) }, type: "DEVELOPMENT" },
   });
   if (development > 0) {
-    throw new Error("Agent Vault isn't available in Development.");
+    throw new Error("Secret Proxy isn't available in Development.");
   }
 }
 
@@ -65,7 +65,7 @@ export async function disableProjectVault(
   const result = await $transaction(db, "disable project vault", async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
     if (await projectHasVaultValues(tx, projectId)) {
-      return { success: false as const, error: "Delete this project's Agent Vault values first." };
+      return { success: false as const, error: "Delete this project's Secret Proxy values first." };
     }
     await tx.project.update({ where: { id: projectId }, data: { secretProxyEnabled: false } });
     return { success: true as const };

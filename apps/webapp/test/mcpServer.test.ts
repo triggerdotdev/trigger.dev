@@ -445,6 +445,55 @@ describe("MCP server", () => {
     );
   });
 
+  postgresTest(
+    "logs non-tool requests with an allow-listed method and tool calls not at all",
+    async ({ prisma }) => {
+      const probe: McpToolDefinition = {
+        name: "probe",
+        description: "Answers ok",
+        inputSchema: {},
+        handler: async () => ({ content: [{ type: "text", text: "ok" }] }),
+      };
+      await withServer(
+        prisma,
+        async ({ baseUrl }) => {
+          const { token, userId } = await seedPat(prisma, null);
+          mocks.info.mockClear();
+          const rpc = (id: number, method: string, params: object = {}) => ({
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+          });
+          await (await postMcp(baseUrl, rpc(1, "tools/list"), token)).text();
+          await (await postMcp(baseUrl, rpc(2, "subscriptions/listen"), token)).text();
+          await (await postMcp(baseUrl, rpc(3, "secret/raw-method"), token)).text();
+          await (await postMcp(baseUrl, rpc(4, "tools/call", { name: "probe" }), token)).text();
+          const logged = async () =>
+            mocks.info.mock.calls.filter(([event]) => event === "mcp.request").map(([, p]) => p);
+          await expect.poll(async () => (await logged()).length, { timeout: 5_000 }).toBe(3);
+          const requests = await logged();
+
+          expect({
+            methods: requests.map((p) => p.method),
+            rest: requests.map(({ status, era, userId: id, tokenKind }) => ({
+              status: typeof status,
+              era,
+              id,
+              tokenKind,
+            })),
+            raw: JSON.stringify(mocks.info.mock.calls).includes("secret/raw-method"),
+          }).toEqual({
+            methods: ["tools/list", "subscriptions/listen", "other"],
+            rest: Array(3).fill({ status: "number", era: "legacy", id: userId, tokenKind: "pat" }),
+            raw: false,
+          });
+        },
+        [probe]
+      );
+    }
+  );
+
   // Mutation: let GET through to the transport.
   postgresTest("GET gets 405", async ({ prisma }) => {
     await withServer(prisma, async ({ baseUrl }) => {

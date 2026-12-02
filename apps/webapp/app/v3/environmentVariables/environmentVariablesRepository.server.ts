@@ -25,13 +25,19 @@ import {
 import { env } from "~/env.server";
 import { auditLogs } from "~/services/auditLogs/auditLogs.server";
 import { logger } from "~/services/logger.server";
-import { proxyConfigHosts } from "~/services/secretProxy/placeholder.server";
+import {
+  checkProxyPolicy,
+  DEFAULT_PROXY_ALLOWED_HEADERS,
+  intersectProxyPolicy,
+  parseProxyConfig,
+  type ProxyPolicy,
+} from "~/services/secretProxy/placeholder.server";
 import { assertProjectVaultEnabled } from "~/services/secretProxy/projectVault.server";
 import {
   assertVaultPoliciesValid,
   assertVaultValueSize,
   effectiveEnvironmentVariables,
-  effectiveVaultHosts,
+  effectiveVaultPolicies,
   isInVault,
   lockVariableKeys,
 } from "~/services/secretProxy/variables.server";
@@ -195,6 +201,61 @@ type WrittenValue = {
 const POLICY_UPDATE_BATCH_SIZE = 1000;
 
 /**
+ * The policy `saveVaultValue` stores: the submitted fields over the value's current policy. Call
+ * with the variable's lock held, so a concurrent save of another field isn't undone. `covered`
+ * when the value was already in Vault, itself or through its parent.
+ */
+async function vaultPolicyToSave(
+  tx: PrismaClientOrTransaction,
+  variableId: string,
+  environmentId: string,
+  submitted: Partial<ProxyPolicy>
+): Promise<{ policy: ProxyPolicy | "inherited"; covered: boolean }> {
+  const environment = await tx.runtimeEnvironment.findFirstOrThrow({
+    where: { id: environmentId },
+    select: { parentEnvironmentId: true },
+  });
+  const values = await tx.environmentVariableValue.findMany({
+    where: {
+      variableId,
+      isProxyOnly: true,
+      environmentId: {
+        in: boundedIn(
+          environment.parentEnvironmentId
+            ? [environmentId, environment.parentEnvironmentId]
+            : [environmentId]
+        ),
+      },
+    },
+    select: { environmentId: true, proxyConfig: true },
+  });
+  const configOf = (id: string | null) =>
+    values.find((value) => value.environmentId === id)?.proxyConfig;
+  const own = configOf(environmentId);
+  const inherited = configOf(environment.parentEnvironmentId);
+  const covered = own !== undefined || inherited !== undefined;
+  // A branch override in Vault through its parent follows the parent's policy until it's given
+  // its own, so a save that sets no policy leaves it that way.
+  if (
+    own === undefined &&
+    inherited !== undefined &&
+    submitted.allowedHosts === undefined &&
+    submitted.allowedHeaders === undefined
+  ) {
+    return { policy: "inherited", covered };
+  }
+  const currentConfig = own ?? inherited;
+  const current = currentConfig === undefined ? undefined : parseProxyConfig(currentConfig);
+  const checked = checkProxyPolicy({
+    allowedHosts: submitted.allowedHosts ?? current?.allowedHosts ?? [],
+    allowedHeaders:
+      submitted.allowedHeaders ?? current?.allowedHeaders ?? DEFAULT_PROXY_ALLOWED_HEADERS,
+  });
+  if (!checked.policy) throw new Error(checked.message);
+  return { policy: checked.policy, covered };
+}
+
+/**
  * Before these values are deleted or removed from Vault: a Preview branch's own value under one
  * of them keeps the policy it had through it, so a parent leaving Vault never unseals a branch or
  * widens its domains. Returns the environments whose Vault policy changes, to check once it's done.
@@ -257,32 +318,32 @@ async function keepBranchVaultPolicies(
     // Grouped by the policy each override ends up with, so an override that only inherited
     // protection (the common case) is one statement per deleted parent, however many branches
     // there are. Archived branches are included: one can be restored, and must stay sealed.
-    const byPolicy = new Map<string, { allowedHosts: string[]; ids: string[] }>();
+    const byPolicy = new Map<string, { policy: ProxyPolicy; ids: string[] }>();
     for (const child of children) {
       if (deletingKeys.has(`${child.variableId}:${child.environmentId}`)) continue;
-      const parentHosts = proxyConfigHosts(
+      const parentPolicy = parseProxyConfig(
         deletedParents.find(
           (parent) =>
             parent.variableId === child.variableId &&
             parent.environmentId === child.environment.parentEnvironmentId
         )!.proxyConfig
       );
-      const allowedHosts = child.isProxyOnly
-        ? proxyConfigHosts(child.proxyConfig).filter((host) => parentHosts.includes(host))
-        : parentHosts;
-      const policy = JSON.stringify(allowedHosts);
-      const group = byPolicy.get(policy) ?? { allowedHosts, ids: [] };
+      const policy = child.isProxyOnly
+        ? intersectProxyPolicy(parentPolicy, parseProxyConfig(child.proxyConfig))
+        : parentPolicy;
+      const policyKey = JSON.stringify(policy);
+      const group = byPolicy.get(policyKey) ?? { policy, ids: [] };
       group.ids.push(child.id);
-      byPolicy.set(policy, group);
+      byPolicy.set(policyKey, group);
     }
-    for (const { allowedHosts, ids } of byPolicy.values()) {
+    for (const { policy, ids } of byPolicy.values()) {
       for (let start = 0; start < ids.length; start += POLICY_UPDATE_BATCH_SIZE) {
         await tx.environmentVariableValue.updateMany({
           where: { id: { in: boundedIn(ids.slice(start, start + POLICY_UPDATE_BATCH_SIZE)) } },
           data: {
             isProxyOnly: true,
             isSecret: true,
-            proxyConfig: { allowedHosts },
+            proxyConfig: policy,
             version: { increment: 1 },
           },
         });
@@ -469,7 +530,7 @@ export class EnvironmentVariablesRepository implements Repository {
       environmentIds,
       isSecret,
       newValueIsSecret,
-      vaultHosts,
+      vaultPolicy,
       parentEnvironmentId,
       lastUpdatedBy,
       prepared,
@@ -481,7 +542,7 @@ export class EnvironmentVariablesRepository implements Repository {
       environmentIds: string[];
       isSecret?: boolean;
       newValueIsSecret?: boolean;
-      vaultHosts?: string[];
+      vaultPolicy?: ProxyPolicy;
       parentEnvironmentId?: string;
       lastUpdatedBy?: EnvironmentVariableUpdater;
       prepared: Map<string, PreparedEnvironmentWrite>;
@@ -535,9 +596,7 @@ export class EnvironmentVariablesRepository implements Repository {
     }
 
     const effectiveIsSecret = isSecret ?? inheritedIsSecret ?? newValueIsSecret;
-    const vaultFields = vaultHosts
-      ? { isProxyOnly: true, proxyConfig: { allowedHosts: vaultHosts } }
-      : {};
+    const vaultFields = vaultPolicy ? { isProxyOnly: true, proxyConfig: vaultPolicy } : {};
 
     //set the secret values and references
     for (const environmentId of environmentIds) {
@@ -616,11 +675,11 @@ export class EnvironmentVariablesRepository implements Repository {
       });
     }
 
-    if (vaultHosts) {
+    if (vaultPolicy) {
       await assertProjectVaultEnabled(tx, projectId, environmentIds);
     }
     // A write under a Vault parent (or into Vault) changes what runs in its branches get.
-    if (vaultHosts || (await isInVault(tx, projectId, environmentVariable.id, environmentIds))) {
+    if (vaultPolicy || (await isInVault(tx, projectId, environmentVariable.id, environmentIds))) {
       assertVaultValueSize(value);
       await assertVaultPoliciesValid(tx, projectId, environmentIds);
     }
@@ -826,13 +885,13 @@ export class EnvironmentVariablesRepository implements Repository {
             environmentIds: options.environmentIds,
             isSecret: options.isSecret,
             newValueIsSecret: options.newValueIsSecret,
-            vaultHosts: options.vaultHosts,
+            vaultPolicy: options.vaultPolicy,
             parentEnvironmentId: options.parentEnvironmentId,
             lastUpdatedBy: options.lastUpdatedBy,
             prepared,
             // Left as it is when it already holds this value, unchanged since it was read above.
             unchanged: (environmentId, existingValueRecord) =>
-              !options.vaultHosts &&
+              !options.vaultPolicy &&
               holdsSentValue(environmentId, existingValueRecord) &&
               (options.isSecret === undefined || existingValueRecord.isSecret === options.isSecret),
           });
@@ -1214,15 +1273,17 @@ export class EnvironmentVariablesRepository implements Repository {
   }
 
   /**
-   * Stores a value in Agent Vault, sent only to these hosts. Moves an ordinary value in, or
-   * changes a Vault value's hosts and, when `value` is set, its value. Never takes a value out.
+   * Stores a value in Agent Vault, sent only as its policy allows. Moves an ordinary value in, or
+   * changes a Vault value's policy and, when `value` is set, its value. Never takes a value out.
+   * Policy fields left out keep the value's current policy, read under the variable's lock: its
+   * own, else its Vault parent's, else the defaults. There is no default for hosts.
    */
   async saveVaultValue(
     projectId: string,
     options: {
       id: string;
       environmentId: string;
-      allowedHosts: string[];
+      policy: Partial<ProxyPolicy>;
       value?: string;
       userId: string;
     }
@@ -1257,6 +1318,12 @@ export class EnvironmentVariablesRepository implements Repository {
       await $transaction(this.prismaClient, "save env var value in vault", async (tx) => {
         await lockVariableKeys(tx, projectId, [variable.key]);
         await assertProjectVaultEnabled(tx, projectId, [options.environmentId]);
+        const { policy, covered } = await vaultPolicyToSave(
+          tx,
+          variable.id,
+          options.environmentId,
+          options.policy
+        );
         if (prepared && options.value !== undefined) {
           assertVaultValueSize(options.value);
           await this.encryption.assertWrite(tx, [...prepared.values()]);
@@ -1270,30 +1337,36 @@ export class EnvironmentVariablesRepository implements Repository {
             secretKey(projectId, options.environmentId, variable.key),
             { secret: options.value }
           );
-        } else {
-          // Moving a value in keeps the stored credential, and the proxy refuses large ones.
-          // Read only to measure it, inside the transaction, along with any branch overrides the
-          // move newly brings into Vault.
-          const covered = await tx.environmentVariableValue.findMany({
-            where: {
-              variableId: variable.id,
-              isProxyOnly: false,
-              OR: [
-                { environmentId: options.environmentId },
-                { environment: { parentEnvironmentId: options.environmentId, archivedAt: null } },
-              ],
-            },
-            select: { environmentId: true },
-          });
+        }
+        // The proxy refuses large credentials. A move into Vault newly covers this value, unless
+        // it was just replaced, and the branch overrides under it. Those stored values are read
+        // only to measure them, inside the transaction. A value already in Vault covers them
+        // already, so they aren't read again.
+        const newlyCovered = covered
+          ? []
+          : await tx.environmentVariableValue.findMany({
+              where: {
+                variableId: variable.id,
+                isProxyOnly: false,
+                OR: [
+                  ...(options.value === undefined
+                    ? [{ environmentId: options.environmentId }]
+                    : []),
+                  { environment: { parentEnvironmentId: options.environmentId, archivedAt: null } },
+                ],
+              },
+              select: { environmentId: true },
+            });
+        if (newlyCovered.length) {
           const stored = await this.#secretStore(
             tx,
             projectId,
-            covered.map((value) => value.environmentId),
+            newlyCovered.map((value) => value.environmentId),
             undefined,
             new Set()
           ).getSecretsByKeys(
             SecretValue,
-            covered.map((value) => secretKey(projectId, value.environmentId, variable.key))
+            newlyCovered.map((value) => secretKey(projectId, value.environmentId, variable.key))
           );
           stored.forEach((secret) => assertVaultValueSize(secret.value.secret));
         }
@@ -1305,9 +1378,9 @@ export class EnvironmentVariablesRepository implements Repository {
             },
           },
           data: {
-            isProxyOnly: true,
-            isSecret: true,
-            proxyConfig: { allowedHosts: options.allowedHosts },
+            ...(policy === "inherited"
+              ? {}
+              : { isProxyOnly: true, isSecret: true, proxyConfig: policy }),
             version: { increment: 1 },
             lastUpdatedBy: { type: "user", userId: options.userId },
           },
@@ -1366,11 +1439,11 @@ export class EnvironmentVariablesRepository implements Repository {
           (await isInVault(tx, projectId, variable.id, [environment.parentEnvironmentId]))
         ) {
           throw new Error(
-            "This value is in Agent Vault through its Preview value. Remove that one first."
+            "This value inherits Secret Proxy settings from its Preview value. Remove that value from Secret Proxy first."
           );
         }
         if (!value?.isProxyOnly) {
-          throw new Error("This value isn't in Agent Vault.");
+          throw new Error("Secret Proxy isn't enabled for this value.");
         }
         const affected = await keepBranchVaultPolicies(tx, projectId, [
           { variableId: variable.id, environmentId: environment.id },
@@ -1934,9 +2007,9 @@ export class EnvironmentVariablesRepository implements Repository {
 
         const sourceValue = (variable: (typeof variables)[number]) =>
           variable.values.find((v) => v.environmentId === source.id)!;
-        // A value in Vault, directly or through its parent, copies into Vault with the domains
+        // A value in Vault, directly or through its parent, copies into Vault with the policy
         // its runs get. A target already in Vault stays there.
-        const sourceVaultHosts = await effectiveVaultHosts(
+        const sourceVaultPolicies = await effectiveVaultPolicies(
           tx,
           variables.map((variable) => ({ ...sourceValue(variable), variableId: variable.id })),
           [{ id: source.id, parentEnvironmentId: source.parentEnvironmentId }]
@@ -1974,15 +2047,15 @@ export class EnvironmentVariablesRepository implements Repository {
         const changes: EnvironmentVariableChange[] = [];
         for (const variable of variables) {
           const { isSecret: sourceIsSecret } = sourceValue(variable);
-          const vaultHosts = sourceVaultHosts.get(`${variable.id}:${source.id}`)?.hosts;
+          const vaultPolicy = sourceVaultPolicies.get(`${variable.id}:${source.id}`)?.policy;
           const value = sourceValues.get(variable.key)!;
           const { written } = await this.#writeVariable(tx, projectId, {
             key: variable.key,
             value,
             environmentIds: [target.id],
             // Only ever made a secret: a plain value copied onto a secret leaves it a secret.
-            isSecret: sourceIsSecret || vaultHosts ? true : undefined,
-            vaultHosts,
+            isSecret: sourceIsSecret || vaultPolicy ? true : undefined,
+            vaultPolicy,
             parentEnvironmentId: target.parentEnvironmentId ?? undefined,
             lastUpdatedBy,
             prepared,

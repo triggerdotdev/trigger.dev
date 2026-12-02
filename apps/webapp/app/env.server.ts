@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto";
 import { z } from "zod";
 import { resolveEncryptionKeyring, parseEncryptionKeyring } from "./utils/encryptionKeyring.server";
 import { MachinePresetName } from "@trigger.dev/core/v3";
@@ -17,6 +18,19 @@ import { DEFAULT_EVENT_RETENTION_DAYS } from "~/v3/eventRepository/eventRetentio
 import { isValidDuration } from "./services/realtime/duration.server";
 import { WorkerQueueSubscriptionPolicyEnv } from "./runEngine/concerns/workerQueueSubscriptions.server";
 import { applyBufferRolePreset } from "./v3/buffer/bufferRolePreset";
+
+const isEd25519PrivateKey = (value: string) => {
+  try {
+    const key = createPrivateKey({
+      key: Buffer.from(value, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    return key.asymmetricKeyType === "ed25519";
+  } catch {
+    return false;
+  }
+};
 
 applyBufferRolePreset(process.env);
 
@@ -544,6 +558,16 @@ const EnvironmentSchema = z
           .array(z.url({ protocol: /^https?$/ }))
           .transform((origins) => origins.map((o) => new URL(o).origin))
       ),
+    // Signs the grant that lets a reader fetch docs gated on their orgs' feature flags: an Ed25519
+    // private key, base64 PKCS#8 DER (apps/docs/README.md has the command for a key pair). The docs
+    // site holds only the public key. Unset: no grant, so readers see no gated docs.
+    DOCS_GRANT_PRIVATE_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .refine(isEd25519PrivateKey, "must be an Ed25519 private key, base64 PKCS#8 DER")
+        .optional()
+    ),
     OIDC_ISSUER_URL: z.preprocess(
       (value) => (value === "" ? undefined : value),
       OidcIssuerSchema.optional()
@@ -1038,6 +1062,33 @@ const EnvironmentSchema = z
       .string()
       .optional()
       .transform((v) => v ?? process.env.DEPLOY_REGISTRY_ECR_DEFAULT_REPOSITORY_POLICY),
+
+    // Tags the last suspend snapshot of a finished microVM run for the snapshot cleaner.
+    RUN_SNAPSHOT_TAG_ENABLED: BoolEnv.default(false),
+    // JSON object keyed by worker group region: {"<region>": {"awsRegion", "bucket", "roleArn",
+    // "keyPrefix", "keyTemplate"}}: the region's snapshot bucket, the tagger role the webapp assumes
+    // to tag in it, the nodes' snapshot store root with `{cell}` for the cell (`snapshots/{cell}/v1`)
+    // and their FCRUN_STORE_S3_SNAPSHOT_KEY_TEMPLATE (unset for the default layout).
+    RUN_SNAPSHOT_TAG_REGIONS: z.preprocess(
+      (v) => {
+        if (typeof v !== "string" || v.trim() === "") return {};
+        try {
+          return JSON.parse(v);
+        } catch {
+          return v;
+        }
+      },
+      z.record(
+        z.string(),
+        z.object({
+          awsRegion: z.string().min(1),
+          bucket: z.string().min(1),
+          roleArn: z.string().min(1),
+          keyPrefix: z.string().min(1),
+          keyTemplate: z.string().default(""),
+        })
+      )
+    ),
 
     // MicroVM template builder, called at deploy finalisation to prebuild the
     // deployment image's template. Unset URL skips it.
@@ -2572,6 +2623,10 @@ const EnvironmentSchema = z
     // per-deploy, but DEFAULTS encode the canonical legacy=0 / new=1 contract.
     RUN_REPLICATION_LEGACY_ORIGIN_GENERATION: z.coerce.number().int().default(0),
     RUN_REPLICATION_NEW_ORIGIN_GENERATION: z.coerce.number().int().default(1),
+    // "1" builds the MemoryDB source at a replication process's boot; anything else leaves it off.
+    RUN_REPLICATION_MEMORYDB_ENABLED: z.string().default("0"),
+    // The MemoryDB source's origin generation, the top 8 bits of every version it writes.
+    RUN_REPLICATION_MEMORYDB_ORIGIN_GENERATION: z.coerce.number().int().default(254),
 
     // Run-ops id mint cutover — per-env, canary-first, OFF by default.
     // Even when on, an env mints run-ops ids only if its per-org runOpsMintKind flag is

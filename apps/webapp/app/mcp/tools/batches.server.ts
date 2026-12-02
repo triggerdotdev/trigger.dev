@@ -29,6 +29,7 @@ import {
   renderBatchRow,
 } from "./format/batches";
 import { plainError } from "./format/insights";
+import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
 import { READ_BUDGET_MS, startReadBudget, stoppedText } from "./readBudget.server";
 import { GetBatchInput, ListBatchesInput } from "./schemas/batches";
 
@@ -176,7 +177,7 @@ export function createBatchesTools({
         const resolved = await budget.read(() => resolveToolEnvironment(ctx));
         if (!resolved.ok) return plainError(stoppedText(resolved));
         const environment = resolved.value;
-        if (!environment) return plainError("Environment not found");
+        if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
         let read;
         try {
@@ -218,7 +219,7 @@ export function createBatchesTools({
         const resolved = await budget.read(() => resolveToolEnvironment(ctx));
         if (!resolved.ok) return plainError(stoppedText(resolved, "lookup"));
         const environment = resolved.value;
-        if (!environment) return plainError("Environment not found");
+        if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
         const offset = Number(input.cursor ?? 0);
         let read;
@@ -242,7 +243,7 @@ export function createBatchesTools({
         if (!read.ok) return plainError(stoppedText(read, "lookup"));
 
         const [batch, items] = read.value;
-        if (!batch) return plainError(batchNotFound(input.batchId));
+        if (!batch) return plainError(batchNotFound(input.batchId, input));
 
         return textResult(
           [

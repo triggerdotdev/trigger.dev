@@ -29,7 +29,7 @@ Use bulk actions when you need to retry failed runs after deploying a fix, or st
   <Step title="Open the bulk action panel">
     Open the runs page and click **Bulk action** in the top right.
 
-    ![Open the bulk action panel from the runs page](/images/bulk-action-open-panel.png)
+    <DashboardFigure name="runs-list" highlight="bulk-action" />
   </Step>
 
   <Step title="Choose the runs">
@@ -44,13 +44,13 @@ Use bulk actions when you need to retry failed runs after deploying a fix, or st
     - **Version**: "Current version" runs each replay on the environment's [current version](/deployment/overview#current-version), the promoted one (the default). "Same as original run" keeps each run on the version it first ran on, and is only offered when you replay into the same environment (version numbers are per environment). You can also pick a specific version.
     - **Environment**: replay the runs into another environment of the same project, for example to retry production runs in staging.
 
-    ![Configure and create a bulk action](/images/bulk-action-create.png)
+    <DashboardFigure name="bulk-action-create" highlight="action, name, environment, version, confirm" />
   </Step>
 
   <Step title="Track progress">
-    Open the bulk action page to see progress, view affected runs, or replay the action.
+    Open the bulk action page to see its progress (1), view the runs it affected (2), or replay them (3).
 
-    ![View bulk action progress](/images/bulk-action-page.png)
+    <DashboardFigure name="bulk-actions" highlight="progress:1, view-runs:2, replay:3" />
   </Step>
 </Steps>
 

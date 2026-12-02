@@ -8,6 +8,7 @@ export function hasAgentVault(flags: unknown) {
 
 export const FEATURE_FLAG = {
   waitpointStoreEnabled: "waitpointStoreEnabled",
+  clickhouseFeedEnabled: "clickhouseFeedEnabled",
   checkpointStoreEnabled: "checkpointStoreEnabled",
   waitpointStoreStandaloneTokens: "waitpointStoreStandaloneTokens",
   snapshotStoreMode: "snapshotStoreMode",
@@ -27,6 +28,7 @@ export const FEATURE_FLAG = {
   promotedDashboardAgentPrompt: "promotedDashboardAgentPrompt",
   hasComputeAccess: "hasComputeAccess",
   hasPrivateConnections: "hasPrivateConnections",
+  hasRemoteMcp: "hasRemoteMcp",
   hasSso: "hasSso",
   hasThemeSwitcher: "hasThemeSwitcher",
   hasDocsPanel: "hasDocsPanel",
@@ -83,6 +85,7 @@ export const FEATURE_FLAG = {
   computeOnly: "computeOnly",
   auditLogsRecording: "auditLogsRecording",
   hasAuditLogsAccess: "hasAuditLogsAccess",
+  outflowEnabled: "outflowEnabled",
 } as const;
 
 // Mirrors the core worker-queue enums; defined here because this module is imported client-side.
@@ -117,6 +120,10 @@ const WorkerQueueEnvironmentOverrideKey = z
 
 export const FeatureFlagCatalog = {
   [FEATURE_FLAG.waitpointStoreEnabled]: z.boolean(),
+  // Whether this org's runs born in MemoryDB are fed to ClickHouse; residency in MemoryDB requires it.
+  // Org override wins over the global value; off by default. Strict z.boolean(): coercion reads the
+  // string "false" as true, which would turn the feed on for an org meant to be off.
+  [FEATURE_FLAG.clickhouseFeedEnabled]: z.boolean(),
   // Organization override, then global default, then off. Strict: coercion reads "false" as true.
   [FEATURE_FLAG.checkpointStoreEnabled]: z.boolean(),
   // Standalone wait tokens go to the waitpoint store only when waitpointStoreEnabled is on too.
@@ -158,6 +165,8 @@ export const FeatureFlagCatalog = {
   // (microVM) lanes, with no container fallback. Org-scoped only. Strict z.boolean().
   [FEATURE_FLAG.computeOnly]: z.boolean(),
   [FEATURE_FLAG.hasPrivateConnections]: z.coerce.boolean(),
+  // Lets an organization use the remote MCP server. Strict: a stray string must not turn it on.
+  [FEATURE_FLAG.hasRemoteMcp]: z.boolean(),
   [FEATURE_FLAG.hasSso]: z.coerce.boolean(),
   // Gates the Interface theme setting in /account. Off by default.
   [FEATURE_FLAG.hasThemeSwitcher]: z.coerce.boolean(),
@@ -281,8 +290,7 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.externalOidc]: z.boolean(),
   // Lets tasks be sandboxes. Org override wins over the global value; off by default.
   [FEATURE_FLAG.sandboxTasks]: z.boolean(),
-  // Lets tasks run on a machine from defineMachine(). Org override wins over the global value; off
-  // by default.
+  // Lets tasks run on named machines. Org override wins over the global value; off by default.
   [FEATURE_FLAG.namedMachines]: z.boolean(),
   // Accepts items on the buffer endpoint. Org override wins over the global value, which wins
   // over BUFFERED_TASKS_ENABLED. Off: new items get a 403; items already accepted still run.
@@ -296,6 +304,10 @@ export const FeatureFlagCatalog = {
   // on the Roles page. Independent of recording. Org override wins over the global value; off by
   // default. Strict z.boolean(), as for recording: the string "false" must not show the log.
   [FEATURE_FLAG.hasAuditLogsAccess]: z.boolean(),
+  // Whether the outflow moves this org's completed runs from MemoryDB to the archive. It moves them only
+  // when the archive's and the read path's flags are on as well. Org override wins over the global value;
+  // off by default. Strict z.boolean(): coercion reads the string "false" as true.
+  [FEATURE_FLAG.outflowEnabled]: z.boolean(),
 };
 
 export type FeatureFlagKey = keyof typeof FeatureFlagCatalog;

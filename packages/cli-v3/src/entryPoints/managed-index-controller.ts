@@ -90,7 +90,7 @@ async function indexDeployment({
 
     if (workerManifest.machines?.length && env[BUILDS_MACHINE_IMAGES_ARG] !== "1") {
       throw new Error(
-        "Tasks on a machine from defineMachine() need a native build (--native-build) or a local build (--local-build), on a server that supports machines."
+        "Tasks on named machines need a native build (--native-build) or a local build (--local-build), on a server that supports machines."
       );
     }
 

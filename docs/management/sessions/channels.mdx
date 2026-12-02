@@ -59,7 +59,7 @@ Some `.out` events are **control records** rather than data. A control record ha
 
 | Subtype | Meaning |
 | --- | --- |
-| `turn-complete` | The current turn finished. Can carry sibling headers `public-access-token` (a refreshed session token), `session-in-event-id`, and `session-in-consumed-id`. It also carries a `session-closed` header (and `session-closed-reason`, when a reason was given) when the session was closed during that turn. |
+| `turn-complete` | The current turn finished. Can carry sibling headers `session-in-event-id` and `session-in-consumed-id`. It also carries a `session-closed` header (and `session-closed-reason`, when a reason was given) when the session was closed during that turn. |
 | `upgrade-required` | The session needs to hand off to a run on a newer deployed version. |
 | `session-closed` | The session was closed. Carries a `session-closed-reason` header when a reason was given. |
 | `pending-version` | The session's run is waiting for its deployment to land. |

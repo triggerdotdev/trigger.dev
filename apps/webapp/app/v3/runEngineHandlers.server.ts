@@ -37,6 +37,7 @@ import { roomFromFriendlyRunId, socketIo } from "./handleSocketIo.server";
 import { shouldReportAttemptInvocation } from "./invocationUsage.server";
 import { engine } from "./runEngine.server";
 import { runStore } from "./runStore.server";
+import { enqueueRunSnapshotTag } from "./services/runSnapshotTagInstance.server";
 import { mintAnchoredRunFriendlyId } from "~/v3/runOpsMigration/mintAnchoredRunFriendlyId.server";
 import { isSplitEnabled } from "~/v3/runOpsMigration/splitMode.server";
 import { PerformTaskRunAlertsService } from "./services/alerts/performTaskRunAlerts.server";
@@ -103,6 +104,7 @@ export function registerRunEngineEventBusHandlers() {
           // the native backend is disabled.
           runTags: true,
           batchId: true,
+          workerQueue: true,
           // Lets the session continuation check skip every run that is not an agent run.
           annotations: true,
         },
@@ -127,6 +129,11 @@ export function registerRunEngineEventBusHandlers() {
     });
 
     queueSessionContinuationCheck(taskRun, environment.id, "succeeded");
+    void enqueueRunSnapshotTag({
+      id: taskRun.id,
+      organizationId: taskRun.organizationId ?? organization.id,
+      workerQueue: taskRun.workerQueue,
+    });
 
     const eventRepository = await getEventRepositoryForStore(
       run.taskEventStore,
@@ -191,6 +198,7 @@ export function registerRunEngineEventBusHandlers() {
           // the native backend is disabled).
           runTags: true,
           batchId: true,
+          workerQueue: true,
           // Lets the session continuation check skip every run that is not an agent run.
           annotations: true,
         },
@@ -215,6 +223,11 @@ export function registerRunEngineEventBusHandlers() {
     });
 
     queueSessionContinuationCheck(taskRun, environment.id, "failed");
+    void enqueueRunSnapshotTag({
+      id: taskRun.id,
+      organizationId: taskRun.organizationId ?? organization.id,
+      workerQueue: taskRun.workerQueue,
+    });
 
     const eventRepository = await getEventRepositoryForStore(
       run.taskEventStore,
@@ -528,6 +541,7 @@ export function registerRunEngineEventBusHandlers() {
           // the native backend is disabled).
           runTags: true,
           batchId: true,
+          workerQueue: true,
         },
         await eventReadDeps()
       )
@@ -547,6 +561,12 @@ export function registerRunEngineEventBusHandlers() {
       tags: taskRun.runTags,
       batchId: taskRun.batchId,
       updatedAtMs: run.updatedAt.getTime(),
+    });
+
+    void enqueueRunSnapshotTag({
+      id: taskRun.id,
+      organizationId: taskRun.organizationId ?? organization.id,
+      workerQueue: taskRun.workerQueue,
     });
 
     const eventRepository = await getEventRepositoryForStore(

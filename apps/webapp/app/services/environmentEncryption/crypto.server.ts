@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } f
 import { z } from "zod";
 import { EncryptedValueSchema } from "~/utils/encryptionKeyring.server";
 
-export const ENVIRONMENT_ENCRYPTION_SCHEME = "env-hkdf-aes-gcm-v1";
+const ENVIRONMENT_ENCRYPTION_SCHEME = "env-hkdf-aes-gcm-v1";
 export const ENVIRONMENT_SECRET_VERSION = "environment-v1";
 const KEY_BYTES = 32;
 const SALT_BYTES = 16;

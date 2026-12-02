@@ -23,7 +23,6 @@ export const QueryInput = CommonProjectsInput.extend({
 
 export const QuerySchemaInput = CommonProjectsInput.pick({
   projectRef: true,
-  configPath: true,
   environment: true,
   branch: true,
 }).extend({

@@ -5,6 +5,7 @@ import { ApiRetrieveRunPresenter } from "~/presenters/v3/ApiRetrieveRunPresenter
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { MCP_REMOTE_TRIGGER_SOURCE } from "~/utils/triggerSource";
 import { runStore } from "~/v3/runStore.server";
+import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { defineWriteTool } from "./defineWrite.server";
@@ -13,6 +14,10 @@ import { ENVIRONMENT_NOT_FOUND, echo } from "./format/toolErrors";
 import { CommonRunsInput } from "./schemas/common";
 import { ReplayRunInput } from "./schemas/write";
 import { serviceRefusal } from "./triggerRefusal.server";
+import { runNotFoundAnswer } from "./runElsewhere.server";
+import { markRefusal } from "../gate/withMcpToolAuth.server";
+import { findRunByIdWithMollifierFallback } from "~/v3/mollifier/readFallback.server";
+import { confirmationPreview } from "../confirm/confirmation.server";
 
 type CancelOutcome = "canceled" | "not_found" | "timed_out";
 
@@ -20,10 +25,9 @@ export type RunsWriteOptions = {
   cancelRun?: (environment: AuthenticatedEnvironment, runId: string) => Promise<CancelOutcome>;
   replayRun?: (
     taskRun: TaskRun,
-    overrides: Omit<
-      ReplayRunInput,
-      "runId" | "projectRef" | "configPath" | "environment" | "branch"
-    >,
+    overrides: Omit<ReplayRunInput, "runId" | "projectRef" | "environment" | "branch"> & {
+      environmentId?: string;
+    },
     triggerSource: string
   ) => Promise<{ id: string } | null>;
 };
@@ -56,7 +60,7 @@ const defaultCancelRun: NonNullable<RunsWriteOptions["cancelRun"]> = async (envi
   return outcome.kind === "not_found" || outcome.kind === "timed_out" ? outcome.kind : "canceled";
 };
 
-const defaultReplayRun: NonNullable<RunsWriteOptions["replayRun"]> = async (
+export const defaultReplayRun: NonNullable<RunsWriteOptions["replayRun"]> = async (
   taskRun,
   overrides,
   triggerSource
@@ -64,6 +68,7 @@ const defaultReplayRun: NonNullable<RunsWriteOptions["replayRun"]> = async (
   const { ReplayTaskRunService } = await import("~/v3/services/replayTaskRun.server");
 
   const newRun = await new ReplayTaskRunService().call(taskRun, {
+    environmentId: overrides.environmentId,
     triggerSource,
     payload: overrides.payload === undefined ? undefined : JSON.stringify(overrides.payload),
     payloadType: "application/json",
@@ -97,13 +102,42 @@ export function createRunsWriteTools(options: RunsWriteOptions = {}): McpToolDef
       shape: CommonRunsInput.shape,
       approval: "configurable",
       auth: { action: "write", subject: "runs" },
+      confirm: {
+        preview: async (input, subject, _ability, _identity, authorizeFor) => {
+          const scope = subject?.environmentId
+            ? {
+                runId: input.runId,
+                environmentId: subject.environmentId,
+                organizationId: subject.organizationId,
+              }
+            : null;
+          const run =
+            scope &&
+            ((await runStore.findRun(
+              { friendlyId: scope.runId, runtimeEnvironmentId: scope.environmentId },
+              { select: { id: true } },
+              prisma
+            )) ??
+              (await findRunByIdWithMollifierFallback(scope)));
+          if (run) return (await confirmationPreview("cancel_run", true, input, subject)).preview;
+          const answer = await runNotFoundAnswer(input, "cancel_run", subject, authorizeFor);
+          return { refuse: `${answer.text} Nothing changed.`, kind: answer.kind };
+        },
+      },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
         if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
         const outcome = await cancelRun(environment, input.runId);
-        if (outcome === "not_found")
-          return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
+        if (outcome === "not_found") {
+          const answer = await runNotFoundAnswer(
+            input,
+            "cancel_run",
+            ctx.subject,
+            ctx.authorizeFor
+          );
+          return markRefusal(errorResult(`${answer.text} Nothing changed.`), answer.kind);
+        }
         if (outcome === "timed_out") {
           return errorResult(
             `Run ${echo(input.runId, "run-id")} is not ready to be cancelled yet. Call cancel_run again in a moment.`
@@ -118,7 +152,9 @@ export function createRunsWriteTools(options: RunsWriteOptions = {}): McpToolDef
         return textResult(
           [
             `Run ${input.runId} canceled.`,
-            ...(run ? [`Status: ${run.status}`, `Task: ${run.taskIdentifier}`] : []),
+            ...(run
+              ? [`Status: ${run.status}`, `Task: ${fenceUntrusted(run.taskIdentifier, "run-task")}`]
+              : []),
             `[View in dashboard](${dashboardUrl(`/projects/v3/${environment.project.externalRef}/runs/${input.runId}`)})`,
           ].join("\n")
         );
@@ -136,13 +172,13 @@ export function createRunsWriteTools(options: RunsWriteOptions = {}): McpToolDef
         const environment = await resolveToolEnvironment(ctx);
         if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
 
-        const { runId, projectRef, configPath, environment: _env, branch, ...overrides } = input;
+        const { runId, projectRef, environment: _env, branch, ...overrides } = input;
 
         const taskRun = await runStore.findRun(
           { friendlyId: runId, runtimeEnvironmentId: environment.id },
           prisma
         );
-        if (!taskRun) return errorResult(`${runNotFound(runId)} Nothing was replayed.`);
+        if (!taskRun) return errorResult(`${runNotFound(runId, input)} Nothing was replayed.`);
 
         const canTrigger = ctx.ability?.can("trigger", {
           type: "tasks",

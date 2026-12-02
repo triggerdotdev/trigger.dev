@@ -2,6 +2,7 @@ import { withAdminApi } from "~/services/adminApi.server";
 import { type LoaderFunctionArgs, json } from "@remix-run/server-runtime";
 import Redis from "ioredis";
 import { env } from "~/env.server";
+import { logger } from "~/services/logger.server";
 import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 import { getRunsReplicationConfiguredSources } from "~/services/runsReplicationGlobal.server";
 
@@ -50,16 +51,43 @@ async function handleLoader({ request }: LoaderFunctionArgs) {
     return json({ enabled: false, sources: [] });
   }
 
-  const leaders = await probeLeadership(sources);
+  const leaders = await probeLeadership(sources.flatMap((s) => ("kind" in s ? [] : [s])));
+  // A MemoryDB source leads while its fleet-wide lease exists. An unreachable MemoryDB reads as no
+  // leader, so the WAL sources' leadership stays readable.
+  const memoryDbLeaders = new Map(
+    await Promise.all(
+      sources
+        .flatMap((s) => ("kind" in s ? [s] : []))
+        .map(async (s) => {
+          const leader = await s.isLeader().catch((error) => {
+            logger.warn("Runs replication status could not read the MemoryDB lease", {
+              sourceId: s.id,
+              error,
+            });
+            return false;
+          });
+          return [s.id, leader] as const;
+        })
+    )
+  );
 
   return json({
     enabled: env.RUN_REPLICATION_ENABLED === "1" && sources.length > 0,
-    sources: sources.map((s) => ({
-      id: s.id,
-      slotName: s.slotName,
-      originGeneration: s.originGeneration,
-      leader: leaders.get(s.id) ?? false,
-    })),
+    sources: sources.map((s) =>
+      "kind" in s
+        ? {
+            id: s.id,
+            slotName: null,
+            originGeneration: s.originGeneration,
+            leader: memoryDbLeaders.get(s.id) ?? false,
+          }
+        : {
+            id: s.id,
+            slotName: s.slotName,
+            originGeneration: s.originGeneration,
+            leader: leaders.get(s.id) ?? false,
+          }
+    ),
   });
 }
 

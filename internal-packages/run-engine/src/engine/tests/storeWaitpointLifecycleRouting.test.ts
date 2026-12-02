@@ -2,19 +2,28 @@ import { deriveRunWaitpointId } from "../waitpointCoordinator/runWaitpointId.js"
 import { keyedWaitpointTest as containerTest } from "./utils/keyedWaitpointTest.js";
 import {
   hasStoreWaitpoints,
+  MEMORYDB_SHARD_KEY,
+  PostgresRunStore,
   RedisSnapshotStore,
+  SnapshotResidencyResolver,
+  TaskRunExecutionSnapshotStore,
   type SnapshotStoreDial,
 } from "@internal/run-store";
+import type { CompletedWaitpoint } from "@trigger.dev/core/v3";
 import {
   deriveWaitpointIdFromAnchor,
+  generateFriendlyId,
   generateRunOpsId,
+  generateRunOpsIdV2,
   RunId,
   generateWaitpointId,
   parseWaitpointId,
   WaitpointId,
 } from "@trigger.dev/core/v3/isomorphic";
-import { createRedisClient } from "@internal/redis";
+import { createRedisClient, type RedisOptions } from "@internal/redis";
+import type { PrismaClient } from "@trigger.dev/database";
 import { describe, expect, vi } from "vitest";
+import { createStoreRunCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
 import { runResultKey, waitpointKeys } from "../waitpointCoordinator/keys.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
@@ -1068,4 +1077,792 @@ describe("storeWaitpointLifecycleRouting", () => {
       }
     );
   });
+
+  describe("a waiting parent's read of a completed child's output", () => {
+    type Env = Awaited<ReturnType<typeof setupAuthenticatedEnvironment>>;
+    type Child = { id: string; waitpointId: string };
+    type Variant = "continued" | "restored" | "started";
+    const dials = ["off", "dual-write", "redis-only"] as const;
+    const retryError = {
+      type: "BUILT_IN_ERROR" as const,
+      name: "UserError",
+      message: "This is a user error",
+      stackTrace: "Error: This is a user error\n    at <anonymous>:1:1",
+    };
+
+    // The production MemoryDB-cycle resolver, with pass-through spies on the child-output reads
+    // (findRunsByIds of `output`), the waitpoint-store reads and the parent resumes.
+    async function outputReads(
+      prisma: PrismaClient,
+      redisOptions: RedisOptions,
+      dial: SnapshotStoreDial,
+      isWaitpointStoreEnabled: () => boolean = () => true,
+      shape: "v1" | "v3" = "v1"
+    ) {
+      const mint = () =>
+        shape === "v3"
+          ? `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`
+          : `run_${generateRunOpsId()}`;
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE "_completedWaitpoints" DROP CONSTRAINT IF EXISTS "_completedWaitpoints_B_fkey"`
+      );
+      const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      const runStore = new TaskRunExecutionSnapshotStore(delegate, {
+        store: snapshotStore,
+        mode: "redis-only",
+        resolveDial: () => dial,
+        residencyResolver: new SnapshotResidencyResolver({ store: snapshotStore }),
+        resolveCompletedWaitpointsWithContext: createStoreRunCompletedWaitpointResolver(
+          delegate,
+          prisma,
+          isWaitpointStoreEnabled
+        ),
+        logicalRunStoreRoute: "logical:1",
+      });
+      const engine = makeEngine(prisma, redisOptions, {
+        store,
+        snapshotStore,
+        runStore,
+        isWaitpointStoreEnabled,
+      });
+      const runReads = vi.spyOn(delegate, "findRunsByIds");
+      const storeReads = vi.spyOn(store, "readCompletedRecords");
+      const resume = engine.waitpointSystem.continueRunIfUnblocked.bind(engine.waitpointSystem);
+      let resumesRunning = 0;
+      let lastResumeAt = 0;
+      vi.spyOn(engine.waitpointSystem, "continueRunIfUnblocked").mockImplementation(
+        async (args) => {
+          resumesRunning++;
+          lastResumeAt = Date.now();
+          try {
+            return await resume(args);
+          } finally {
+            resumesRunning--;
+            lastResumeAt = Date.now();
+          }
+        }
+      );
+
+      // Head reads that resolve no completed waitpoints, so waiting adds no counted read.
+      async function head(runId: string) {
+        if (dial === "redis-only") {
+          const read = (await snapshotStore.getLatest(runId))!;
+          return { id: read.id, executionStatus: String(read.entry.executionStatus) };
+        }
+        return (await prisma.taskRunExecutionSnapshot.findFirst({
+          where: { runId, isValid: true },
+          orderBy: { createdAt: "desc" },
+        }))!;
+      }
+
+      // A phase ends once its call has returned and no counted read has arrived for 500 ms; the
+      // resume also waits for the parent's head and for every continueRunIfUnblocked to go quiet.
+      async function phase<T>(
+        child: Child,
+        call: () => Promise<T>,
+        resumed?: { runId: string; status: string }
+      ) {
+        const r0 = runReads.mock.calls.length;
+        const s0 = storeReads.mock.calls.length;
+        const result = await call();
+        let seen = -1;
+        let quietSince = Date.now();
+        await vi.waitFor(
+          async () => {
+            const n = runReads.mock.calls.length + storeReads.mock.calls.length;
+            if (n !== seen || (resumed && resumesRunning > 0)) {
+              seen = n;
+              quietSince = Date.now();
+            }
+            if (resumed) {
+              expect((await head(resumed.runId)).executionStatus).toBe(resumed.status);
+            }
+            const busyUntil = Math.max(quietSince, resumed ? lastResumeAt : 0) + 500;
+            expect(Date.now(), "phase never went quiet").toBeGreaterThanOrEqual(busyUntil);
+          },
+          { timeout: 30_000, interval: 50 }
+        );
+        const childReads = runReads.mock.calls
+          .slice(r0)
+          .filter(
+            ([ids, args]) =>
+              ids.includes(child.id) && JSON.stringify(args) === '{"select":{"output":true}}'
+          ).length;
+        const waitpointReads = storeReads.mock.calls
+          .slice(s0)
+          .filter(([ids]) => ids.includes(child.waitpointId)).length;
+        return { result, reads: [childReads, waitpointReads] };
+      }
+
+      // A started parent waiting on a new child; `restored` and `started` parents are checkpointed.
+      async function waitingParent(env: Env, variant: Variant, label: string) {
+        const parent = await triggerRun(engine, env, prisma, {
+          friendlyId: mint(),
+          taskIdentifier: "parent-task",
+        });
+        await dequeueAndStart(engine, `${label}_parent`);
+        const run = await triggerRun(engine, env, prisma, {
+          friendlyId: mint(),
+          taskIdentifier: "child-task",
+          parentTaskRunId: parent.id,
+          resumeParentOnCompletion: true,
+        });
+        const child = { id: run.id, waitpointId: deriveRunWaitpointId(run.id)! };
+        await vi.waitFor(
+          async () =>
+            expect((await head(parent.id)).executionStatus).toBe("EXECUTING_WITH_WAITPOINTS"),
+          { timeout: 10_000, interval: 100 }
+        );
+        if (variant !== "continued") {
+          const checkpoint = await engine.createCheckpoint({
+            runId: parent.id,
+            snapshotId: (await head(parent.id)).id,
+            checkpoint: {
+              type: "DOCKER",
+              reason: "TEST_CHECKPOINT",
+              location: `${label}-location`,
+              imageRef: `${label}-image`,
+            },
+          });
+          expect(checkpoint.ok).toBe(true);
+        }
+        const waiting = await head(parent.id);
+        const childAttempt = await dequeueAndStart(engine, `${label}_child`);
+        return { parent, child, waiting, childAttempt };
+      }
+
+      async function dequeueParent(parentId: string, consumerId: string) {
+        return vi.waitFor(
+          async () => {
+            const messages = await engine.dequeueFromWorkerQueue({
+              consumerId,
+              workerQueue: "main",
+              blockingPopTimeoutSeconds: 1,
+            });
+            expect(messages.map((m) => m.run.id)).toEqual([parentId]);
+            return messages[0]!;
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+      }
+
+      function childEntries(list: CompletedWaitpoint[] | undefined, child: Child) {
+        return (list ?? []).filter((w) => w.id === child.waitpointId);
+      }
+
+      function expectChildOutput(
+        list: CompletedWaitpoint[] | undefined,
+        child: Child,
+        output: string
+      ) {
+        expect(childEntries(list, child)).toMatchObject([
+          { completedByTaskRun: { id: child.id }, output },
+        ]);
+      }
+
+      // Runs one item-2 variant and returns its read table: [child-output reads, waitpoint-store reads]
+      // per phase, and for the resume whether it made any of each.
+      async function variant(env: Env, name: Variant) {
+        const { parent, child, waiting, childAttempt } = await waitingParent(env, name, name);
+        const table: Record<string, unknown> = {};
+        const resumed = await phase(
+          child,
+          () =>
+            engine.completeRunAttempt({
+              runId: child.id,
+              snapshotId: childAttempt.snapshot.id,
+              completion: {
+                id: child.id,
+                ok: true,
+                output: '{"v":1}',
+                outputType: "application/json",
+              },
+            }),
+          { runId: parent.id, status: name === "continued" ? "EXECUTING" : "QUEUED" }
+        );
+        table.resume = resumed.reads.map((n) => n > 0);
+        if (name !== "continued") {
+          const dequeued = await phase(child, () => dequeueParent(parent.id, `${name}_restore`));
+          expectChildOutput(dequeued.result.completedWaitpoints, child, '{"v":1}');
+          table.dequeue = dequeued.reads;
+          const snapshotId = dequeued.result.snapshot.id;
+          const started = await phase(child, () =>
+            name === "restored"
+              ? engine.continueRunExecution({ runId: parent.id, snapshotId })
+              : engine.startRunAttempt({ runId: parent.id, snapshotId })
+          );
+          table[name === "restored" ? "continue" : "start"] = started.reads;
+        }
+        const latest = await phase(child, () => engine.getRunExecutionData({ runId: parent.id }));
+        expectChildOutput(latest.result?.completedWaitpoints, child, '{"v":1}');
+        table.latest = latest.reads;
+        const snapshotId = latest.result!.snapshot.id;
+        const first = await phase(child, () =>
+          engine.heartbeatRun({ runId: parent.id, snapshotId })
+        );
+        const second = await phase(child, () =>
+          engine.heartbeatRun({ runId: parent.id, snapshotId })
+        );
+        if (shape === "v1") expect(first.reads[0]).toBeGreaterThanOrEqual(1);
+        expect(second.reads[0]).toBe(first.reads[0]);
+        table.heartbeat = [first.reads, second.reads];
+        const since = await phase(child, () =>
+          engine.getSnapshotsSince({
+            runId: parent.id,
+            snapshotId: waiting.id,
+            environmentId: env.id,
+          })
+        );
+        expectChildOutput(since.result?.at(-1)?.completedWaitpoints, child, '{"v":1}');
+        table.since = since.reads;
+        await prisma.taskRun.update({
+          where: { id: child.id },
+          data: { output: '{"changed":true}' },
+        });
+        const changed = await phase(child, () => engine.getRunExecutionData({ runId: parent.id }));
+        expectChildOutput(
+          changed.result?.completedWaitpoints,
+          child,
+          shape === "v3" ? '{"v":1}' : '{"changed":true}'
+        );
+        expect(
+          (await store.readCompletedRecords([child.waitpointId])).get(child.waitpointId)?.completion
+            ?.output
+        ).toEqual({ inline: '{"v":1}' });
+        table.changed = changed.reads;
+        let ending: { reads: number[] };
+        if (name === "restored") {
+          const manual = await engine.createManualWaitpoint({
+            runId: parent.id,
+            environmentId: env.id,
+            projectId: env.project.id,
+            organizationId: env.organization.id,
+          });
+          const blockOperation = await engine.waitpointSystem.buildStoreBlockOperation({
+            runId: parent.id,
+            waitpointId: manual.waitpoint.id,
+            organizationId: env.organization.id,
+          });
+          ending = await phase(child, async () => {
+            const blocked = await engine.blockRunWithWaitpoint({
+              runId: parent.id,
+              waitpoints: manual.waitpoint.id,
+              projectId: env.project.id,
+              organizationId: env.organization.id,
+              blockOperation,
+            });
+            expect(blocked.executionStatus).toBe("EXECUTING_WITH_WAITPOINTS");
+          });
+        } else {
+          ending = await phase(child, async () => {
+            const done = await engine.completeRunAttempt({
+              runId: parent.id,
+              snapshotId: changed.result!.snapshot.id,
+              completion:
+                name === "continued"
+                  ? { id: parent.id, ok: true, output: "{}", outputType: "application/json" }
+                  : {
+                      id: parent.id,
+                      ok: false,
+                      error: retryError,
+                      retry: { timestamp: Date.now(), delay: 0 },
+                    },
+            });
+            expect(done.attemptStatus).toBe(
+              name === "continued" ? "RUN_FINISHED" : "RETRY_IMMEDIATELY"
+            );
+          });
+        }
+        table.ending = ending.reads;
+        const after = await phase(child, () => engine.getRunExecutionData({ runId: parent.id }));
+        expect(after.result?.completedWaitpoints).toEqual([]);
+        expect(after.reads[0]).toBe(0);
+        table.after = after.reads;
+        return table;
+      }
+
+      return {
+        engine,
+        store,
+        snapshotStore,
+        phase,
+        head,
+        waitingParent,
+        childEntries,
+        variant,
+        quit: async () => {
+          await engine.quit();
+          await store.quit();
+          await snapshotStore.quit();
+        },
+      };
+    }
+
+    for (const dial of dials) {
+      // Catches: a cached or once-only child output read, a read from the stale waitpoint copy, or
+      // child reads that outlive the parent's next wait, retry or end.
+      containerTest(
+        `each read of a ${dial} parent's latest snapshot reads the child's run record until its next wait, retry or end`,
+        async ({ prisma, redisOptions }) => {
+          const h = await outputReads(prisma, redisOptions, dial);
+          try {
+            const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+            await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
+            const recorded = dial === "redis-only" ? cycleReads : hydratedReads;
+            expect(await h.variant(env, "continued")).toEqual(recorded.continued);
+            expect(await h.variant(env, "restored")).toEqual(recorded.restored);
+            expect(await h.variant(env, "started")).toEqual(recorded.started);
+          } finally {
+            await h.quit();
+          }
+        }
+      );
+    }
+
+    for (const dial of dials) {
+      // Catches: any read of a parent's latest snapshot that takes a MemoryDB child's output from its run record.
+      containerTest(
+        `each read of a ${dial} parent's latest snapshot takes a MemoryDB child's output from its completed waitpoint`,
+        async ({ prisma, redisOptions }) => {
+          const h = await outputReads(prisma, redisOptions, dial, undefined, "v3");
+          try {
+            const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+            await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
+            const recorded = dial === "redis-only" ? memoryDbCycleReads : memoryDbHydratedReads;
+            expect(await h.variant(env, "continued")).toEqual(recorded.continued);
+            expect(await h.variant(env, "restored")).toEqual(recorded.restored);
+            expect(await h.variant(env, "started")).toEqual(recorded.started);
+          } finally {
+            await h.quit();
+          }
+        }
+      );
+    }
+
+    for (const [dial, shape] of dials.flatMap(
+      (d) =>
+        [
+          [d, "v1"],
+          [d, "v3"],
+        ] as const
+    )) {
+      // Catches: a waitpoint record or parent receipt that drops, coerces or copies the child's
+      // output differently from its run record (null, empty, inline or offloaded).
+      containerTest(
+        `the waitpoint store holds the run record's output string for each output form, ${dial} parent${shape === "v3" ? ", MemoryDB child" : ""}`,
+        async ({ prisma, redisOptions }) => {
+          const h = await outputReads(prisma, redisOptions, dial, undefined, shape);
+          const raw = createRedisClient(redisOptions);
+          try {
+            const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+            await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
+            const observed: Record<string, unknown> = {};
+            const childReads: Record<string, number> = {};
+            for (const form of ["null", "empty", "inline", "offloaded"] as const) {
+              const { parent, child, childAttempt } = await h.waitingParent(
+                env,
+                "continued",
+                `form_${form}`
+              );
+              const { friendlyId } = await prisma.taskRun.findUniqueOrThrow({
+                where: { id: child.id },
+              });
+              const sent = {
+                null: { outputType: "application/json" },
+                empty: { output: "", outputType: "text/plain" },
+                inline: { output: '{"form":"inline"}', outputType: "application/json" },
+                offloaded: {
+                  output: `packets/${friendlyId}/output.json`,
+                  outputType: "application/store",
+                },
+              }[form];
+              await h.engine.completeRunAttempt({
+                runId: child.id,
+                snapshotId: childAttempt.snapshot.id,
+                completion: { id: child.id, ok: true, ...sent },
+              });
+              await vi.waitFor(
+                async () => expect((await h.head(parent.id)).executionStatus).toBe("EXECUTING"),
+                { timeout: 10_000, interval: 100 }
+              );
+              const row = await prisma.taskRun.findUniqueOrThrow({
+                where: { id: child.id },
+                select: { output: true, outputType: true },
+              });
+              const record = (await h.store.readCompletedRecords([child.waitpointId])).get(
+                child.waitpointId
+              )!.completion!;
+              if (form === "null") {
+                expect(row.output).toBeNull();
+                expect(record.output).toBeNull();
+              } else {
+                expect(row).toEqual(sent);
+                expect(record.output).toEqual({ inline: row.output });
+                expect(record.output && "inline" in record.output && record.output.inline).toBe(
+                  row.output
+                );
+              }
+              const receipt = JSON.parse(
+                (await raw.hget(runResultKey(parent.id), child.waitpointId))!
+              );
+              expect([receipt.output, receipt.outputType]).toEqual([
+                record.output,
+                record.outputType,
+              ]);
+              const latest = await h.phase(child, () =>
+                h.engine.getRunExecutionData({ runId: parent.id })
+              );
+              childReads[form] = latest.reads[0]!;
+              const [entry] = h.childEntries(latest.result?.completedWaitpoints, child);
+              if (form !== "null") {
+                expect(entry).toMatchObject({ output: row.output, outputType: row.outputType });
+              }
+              observed[form] = {
+                row: row.outputType,
+                record: record.outputType,
+                latest: [entry?.output?.replace(friendlyId, "<child>"), entry?.outputType],
+              };
+            }
+            expect(observed).toEqual({
+              null: {
+                row: "application/json",
+                record: "application/json",
+                latest: [undefined, "application/json"],
+              },
+              empty: { row: "text/plain", record: "text/plain", latest: ["", "text/plain"] },
+              inline: {
+                row: "application/json",
+                record: "application/json",
+                latest: ['{"form":"inline"}', "application/json"],
+              },
+              offloaded: {
+                row: "application/store",
+                record: "application/store",
+                latest: ["packets/<child>/output.json", "application/store"],
+              },
+            });
+            if (shape === "v3") {
+              expect(childReads).toEqual({ null: 0, empty: 0, inline: 0, offloaded: 0 });
+            }
+          } finally {
+            raw.disconnect();
+            await h.quit();
+          }
+        }
+      );
+    }
+
+    // Catches: a child success that completes its store waitpoint although the waitpoint store
+    // flag was off at the success.
+    containerTest(
+      "with the waitpoint store flag off at a child's success, an empty output leaves its store waitpoint pending",
+      async ({ prisma, redisOptions }) => {
+        let enabled = true;
+        const h = await outputReads(prisma, redisOptions, "redis-only", () => enabled);
+        const complete = vi.spyOn(h.store, "complete");
+        try {
+          const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+          await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
+          const { child, childAttempt } = await h.waitingParent(env, "continued", "flag_off");
+          enabled = false;
+          await h.engine.completeRunAttempt({
+            runId: child.id,
+            snapshotId: childAttempt.snapshot.id,
+            completion: { id: child.id, ok: true, output: "", outputType: "text/plain" },
+          });
+          let seen = -1;
+          let quietSince = Date.now();
+          await vi.waitFor(
+            () => {
+              if (complete.mock.calls.length !== seen) {
+                seen = complete.mock.calls.length;
+                quietSince = Date.now();
+              }
+              expect(Date.now()).toBeGreaterThanOrEqual(quietSince + 500);
+            },
+            { timeout: 30_000, interval: 50 }
+          );
+          const described = await h.store.describeWaitpoint(child.waitpointId);
+          expect({
+            output: (await prisma.taskRun.findUniqueOrThrow({ where: { id: child.id } })).output,
+            completeCalled: complete.mock.calls.some(
+              ([args]) => args.waitpointId === child.waitpointId
+            ),
+            described: [described.outcome, described.outcome === "exists" && described.status],
+            completion:
+              (await h.store.readCompletedRecords([child.waitpointId])).get(child.waitpointId)
+                ?.completion ?? null,
+          }).toEqual({
+            output: "",
+            completeCalled: false,
+            described: ["exists", "PENDING"],
+            completion: null,
+          });
+        } finally {
+          await h.quit();
+        }
+      }
+    );
+
+    // Catches: a run id shape whose own waitpoint id is not derived, or does not read missing,
+    // pending and completed as its child is triggered and succeeds.
+    containerTest(
+      "a run's own waitpoint is derived from its id and reads missing, pending, then completed",
+      async ({ prisma, redisOptions }) => {
+        const h = await outputReads(prisma, redisOptions, "off");
+        try {
+          const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+          await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
+          const shapes = {
+            cuid: () => RunId.generate().friendlyId,
+            old: () => generateFriendlyId("run"),
+            v1: () => `run_${generateRunOpsId()}`,
+            v2: () => `run_${generateRunOpsIdV2("a")}`,
+            v3: () => `run_${generateRunOpsIdV2(MEMORYDB_SHARD_KEY)}`,
+          };
+          const describe = async (id: string) => {
+            const d = await h.store.describeWaitpoint(id);
+            return d.outcome === "exists" ? [d.outcome, d.status] : [d.outcome];
+          };
+          const succeed = async (runId: string, label: string) => {
+            const attempt = await dequeueAndStart(h.engine, label);
+            expect(attempt.run.id).toBe(runId);
+            await h.engine.completeRunAttempt({
+              runId,
+              snapshotId: attempt.snapshot.id,
+              completion: { id: runId, ok: true, output: "{}", outputType: "application/json" },
+            });
+          };
+          const family = async (shape: keyof typeof shapes) => {
+            const parent = await triggerRun(h.engine, env, prisma, {
+              friendlyId: shapes[shape](),
+              taskIdentifier: "parent-task",
+            });
+            await dequeueAndStart(h.engine, `own_${shape}_parent`);
+            const friendlyId = shapes[shape]();
+            const childId = RunId.fromFriendlyId(friendlyId);
+            const waitpointId = deriveRunWaitpointId(childId);
+            const trigger = () =>
+              triggerRun(h.engine, env, prisma, {
+                friendlyId,
+                taskIdentifier: "child-task",
+                parentTaskRunId: parent.id,
+                resumeParentOnCompletion: true,
+              });
+            return { parent, childId, waitpointId, trigger };
+          };
+          for (const shape of ["cuid", "v1", "v2", "v3"] as const) {
+            const { parent, childId, waitpointId, trigger } = await family(shape);
+            expect(waitpointId).toEqual(expect.any(String));
+            expect(await describe(waitpointId!)).toEqual(["missing"]);
+            await trigger();
+            expect((await h.store.readBlockState(parent.id)).pendingIds).toEqual([waitpointId]);
+            expect(await describe(waitpointId!)).toEqual(["exists", "PENDING"]);
+            await succeed(childId, `own_${shape}_child`);
+            expect(await describe(waitpointId!)).toEqual(["exists", "COMPLETED"]);
+          }
+          const old = await family("old");
+          expect(old.waitpointId).toBeUndefined();
+          await old.trigger();
+          const pgWaitpoint = () =>
+            prisma.waitpoint.findFirst({
+              where: { completedByTaskRunId: old.childId },
+              select: { type: true, status: true },
+            });
+          const triggered = await pgWaitpoint();
+          await succeed(old.childId, "own_old_child");
+          expect([triggered, await pgWaitpoint()]).toEqual([
+            { type: "RUN", status: "PENDING" },
+            { type: "RUN", status: "COMPLETED" },
+          ]);
+          const lone = await triggerRun(h.engine, env, prisma, {
+            friendlyId: shapes.v1(),
+            taskIdentifier: "child-task",
+          });
+          await succeed(lone.id, "own_lone");
+          expect(await describe(deriveRunWaitpointId(lone.id)!)).toEqual(["missing"]);
+        } finally {
+          await h.quit();
+        }
+      }
+    );
+  });
 });
+
+// Recorded on base: [child-output reads, waitpoint-store reads] per phase; the resume as booleans.
+// A Postgres-hydrating parent (off, dual-write) reads the waitpoint store at every read point too.
+const hydratedReads = {
+  continued: {
+    resume: [false, true],
+    latest: [1, 1],
+    heartbeat: [
+      [1, 1],
+      [1, 1],
+    ],
+    since: [1, 1],
+    changed: [1, 1],
+    ending: [1, 1],
+    after: [0, 0],
+  },
+  restored: {
+    resume: [false, true],
+    dequeue: [1, 1],
+    continue: [1, 1],
+    latest: [1, 1],
+    heartbeat: [
+      [1, 1],
+      [1, 1],
+    ],
+    since: [1, 1],
+    changed: [1, 1],
+    ending: [1, 1],
+    after: [0, 0],
+  },
+  started: {
+    resume: [false, true],
+    dequeue: [1, 1],
+    start: [1, 1],
+    latest: [1, 1],
+    heartbeat: [
+      [1, 1],
+      [1, 1],
+    ],
+    since: [1, 1],
+    changed: [1, 1],
+    ending: [1, 1],
+    after: [0, 0],
+  },
+};
+// A MemoryDB-cycle parent (redis-only) reads its records from the cycle, not the waitpoint store.
+const cycleReads = {
+  continued: {
+    resume: [false, true],
+    latest: [1, 0],
+    heartbeat: [
+      [1, 0],
+      [1, 0],
+    ],
+    since: [1, 0],
+    changed: [1, 0],
+    ending: [1, 0],
+    after: [0, 0],
+  },
+  restored: {
+    resume: [false, true],
+    dequeue: [1, 0],
+    continue: [1, 0],
+    latest: [1, 0],
+    heartbeat: [
+      [1, 0],
+      [1, 0],
+    ],
+    since: [1, 0],
+    changed: [1, 0],
+    ending: [1, 0],
+    after: [0, 0],
+  },
+  started: {
+    resume: [false, true],
+    dequeue: [1, 0],
+    start: [1, 0],
+    latest: [1, 0],
+    heartbeat: [
+      [1, 0],
+      [1, 0],
+    ],
+    since: [1, 0],
+    changed: [1, 0],
+    ending: [1, 0],
+    after: [0, 0],
+  },
+};
+
+// A MemoryDB child (generation 3) keeps its output on its completed waitpoint: no phase reads the
+// child's run record. A Postgres-hydrating parent still reads the waitpoint store at each read point.
+const memoryDbHydratedReads = {
+  continued: {
+    resume: [false, true],
+    latest: [0, 1],
+    heartbeat: [
+      [0, 1],
+      [0, 1],
+    ],
+    since: [0, 1],
+    changed: [0, 1],
+    ending: [0, 1],
+    after: [0, 0],
+  },
+  restored: {
+    resume: [false, true],
+    dequeue: [0, 1],
+    continue: [0, 1],
+    latest: [0, 1],
+    heartbeat: [
+      [0, 1],
+      [0, 1],
+    ],
+    since: [0, 1],
+    changed: [0, 1],
+    ending: [0, 1],
+    after: [0, 0],
+  },
+  started: {
+    resume: [false, true],
+    dequeue: [0, 1],
+    start: [0, 1],
+    latest: [0, 1],
+    heartbeat: [
+      [0, 1],
+      [0, 1],
+    ],
+    since: [0, 1],
+    changed: [0, 1],
+    ending: [0, 1],
+    after: [0, 0],
+  },
+};
+// A MemoryDB-cycle parent of a MemoryDB child makes neither read after the resume.
+const memoryDbCycleReads = {
+  continued: {
+    resume: [false, true],
+    latest: [0, 0],
+    heartbeat: [
+      [0, 0],
+      [0, 0],
+    ],
+    since: [0, 0],
+    changed: [0, 0],
+    ending: [0, 0],
+    after: [0, 0],
+  },
+  restored: {
+    resume: [false, true],
+    dequeue: [0, 0],
+    continue: [0, 0],
+    latest: [0, 0],
+    heartbeat: [
+      [0, 0],
+      [0, 0],
+    ],
+    since: [0, 0],
+    changed: [0, 0],
+    ending: [0, 0],
+    after: [0, 0],
+  },
+  started: {
+    resume: [false, true],
+    dequeue: [0, 0],
+    start: [0, 0],
+    latest: [0, 0],
+    heartbeat: [
+      [0, 0],
+      [0, 0],
+    ],
+    since: [0, 0],
+    changed: [0, 0],
+    ending: [0, 0],
+    after: [0, 0],
+  },
+};

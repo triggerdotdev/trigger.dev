@@ -103,7 +103,11 @@ The CLI registers the `github` endpoint you declared in your **Development** env
 
 In the [Trigger.dev dashboard](https://cloud.trigger.dev), open your project, make sure the **Development** environment is selected, and choose **Webhooks** in the side menu. The `github` endpoint is listed with its **Signing secret** column set to **Needs secret**. Every delivery is rejected until an endpoint has its secret.
 
-Open the `github` endpoint, choose **Generate secret** and confirm. The secret is shown once: copy it if you'll connect GitHub later. Back on the **Webhooks** page, the column now says **Ready**.
+<DashboardFigure name="webhooks" highlight="nav:1, signing-secret:2" />
+
+Open the `github` endpoint, choose its **Settings** tab, then **Generate secret** and confirm. The secret is shown once: copy it if you'll connect GitHub later. Back on the **Webhooks** page, the column now says **Ready**.
+
+<DashboardFigure name="webhook-endpoint-settings" highlight="settings-tab:1, generate-secret:2" />
 
 </Step>
 
@@ -111,7 +115,11 @@ Open the `github` endpoint, choose **Generate secret** and confirm. The secret i
 
 On the `github` endpoint's page, open the **Test** tab. It starts with a sample body. Under **Headers**, add `x-github-event` with a value such as `push` so the handler logs an event name, then choose **Send event**. The test is signed with the endpoint's secret and runs the full delivery pipeline. Sending the same body again is deduplicated to the first delivery, so change the body to send another.
 
+<DashboardFigure name="webhook-endpoint-test" highlight="test-tab:1, headers:2, send-event:3" />
+
 The delivery appears on the **Deliveries** tab. Open it and check **Targets** to see that it reached the `github-events` subscriber, then follow the link to the run to see the logged event.
+
+<DashboardFigure name="webhook-delivery" highlight="targets-tab:1, target:2, target-run:3" />
 
 </Step>
 

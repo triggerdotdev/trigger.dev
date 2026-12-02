@@ -12,6 +12,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
+import { escapeName } from "~/mcp/tools/format/previewEscape";
 import { mcpClientName } from "~/utils/mcpClient";
 import { noteAdminRequest, recordAdminPatCreated } from "./adminAudit/adminAuditContext.server";
 import {
@@ -184,7 +185,7 @@ export async function getValidPersonalAccessTokens(userId: string) {
 
   return personalAccessTokens.map((pat) => ({
     id: pat.id,
-    name: pat.name,
+    name: pat.oauthClient ? escapeName(pat.name) : pat.name,
     obfuscatedToken: pat.obfuscatedToken,
     createdAt: pat.createdAt,
     lastAccessedAt: pat.lastAccessedAt,

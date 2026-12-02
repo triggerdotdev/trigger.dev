@@ -1922,6 +1922,92 @@ describe("TaskExecutor", () => {
       },
     });
   });
+
+  // Catches: a buffered task started with tasks.trigger() getting its plain payload where it expects
+  // the array of items, or a window's array wrapped a second time.
+  test("runs a buffered task with an array of items, one item when triggered directly", async () => {
+    const task = {
+      id: "test-task",
+      triggerSource: "buffer",
+      fns: { run: async (payload: unknown) => payload },
+    } as unknown as TaskMetadataWithFunctions;
+    const output = (result: unknown) =>
+      JSON.parse((result as { result: { output: string } }).result.output).json;
+
+    expect(output(await executeTask(task, { n: 1 }))).toEqual([{ n: 1 }]);
+
+    const envelope = {
+      data: JSON.stringify({
+        items: [
+          { data: JSON.stringify({ n: 1 }), dataType: "application/json" },
+          { data: JSON.stringify({ n: 2 }), dataType: "application/json" },
+        ],
+      }),
+      dataType: "application/x-trigger-buffer+json",
+    };
+    expect(output(await executeTask(task, undefined, undefined, undefined, envelope))).toEqual([
+      { n: 1 },
+      { n: 2 },
+    ]);
+  });
+
+  const stringItems = (...items: string[]) => ({
+    data: JSON.stringify({ items: items.map((data) => ({ data, dataType: "text/plain" })) }),
+    dataType: "application/x-trigger-buffer+json",
+  });
+
+  // Catches: an empty string item decoded as undefined, failing a string schema for the whole window
+  test("keeps an empty string item of a buffered window", async () => {
+    const task = {
+      id: "test-task",
+      triggerSource: "buffer",
+      fns: {
+        run: async (payload: unknown) => payload,
+        parsePayload: async (item: unknown) => {
+          if (typeof item !== "string") throw new Error("expected string");
+          return item;
+        },
+      },
+    } as unknown as TaskMetadataWithFunctions;
+
+    const result = await executeTask(
+      task,
+      undefined,
+      undefined,
+      undefined,
+      stringItems("", "next")
+    );
+    expect(JSON.parse((result as { result: { output: string } }).result.output).json).toEqual([
+      "",
+      "next",
+    ]);
+  });
+
+  // Catches: a schema that throws synchronously failing the window without the item's index
+  test("names the item when a schema throws synchronously", async () => {
+    const task = {
+      id: "test-task",
+      triggerSource: "buffer",
+      fns: {
+        run: async (payload: unknown) => payload,
+        parsePayload: (item: unknown) => {
+          if (item === "bad") throw new Error("expected good");
+          return item;
+        },
+      },
+    } as unknown as TaskMetadataWithFunctions;
+
+    const result = await executeTask(
+      task,
+      undefined,
+      undefined,
+      undefined,
+      stringItems("good", "bad")
+    );
+    expect((result as { result: { error: { message: string } } }).result.error.message).toContain(
+      "Item 1 of the buffered window failed to parse: expected good"
+    );
+  });
 });
 
 function executeTask(

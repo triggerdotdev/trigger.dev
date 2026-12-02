@@ -833,7 +833,7 @@ export function validateSandboxTask(task: TaskResource, environment: Authenticat
   }
   if (task.machine?.name && !namedMachinesEnabled(environment.organization.featureFlags)) {
     throw new ServiceValidationError(
-      `Task "${task.id}" uses machine "${task.machine.name}" from defineMachine(), but named machines are not enabled for this organization.`
+      `Task "${task.id}" uses machine "${task.machine.name}" from machine(), but named machines are not enabled for this organization.`
     );
   }
 }

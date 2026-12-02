@@ -120,7 +120,7 @@ Two more hooks let a connector mirror the session into a surface that has its ow
 
 ## Bound sessions
 
-The first channel message binds the session to its connector and thread. From then on, any turn on that session posts its answer back through the same connector, including turns no channel delivery started: a [`chat.event`](/webhooks/session-routing#answering-into-a-channel) action that returns `chat.turn()`, or a message from a browser client sharing the session via [`chat.createWatchToken`](/ai-chat/reference). `slack()` binds to the team, channel, thread and the user it is answering; a custom connector opts in with `bind`:
+The first channel message binds the session to its connector and thread. From then on, any turn on that session posts its answer back through the same connector, including turns no channel delivery started: a [`chat.event`](/webhooks/session-routing#answering-into-a-channel) action that returns `chat.turn()`, or a message from another client you have given a read and write session token. Mint that token on your server, after your own check that this user may drive the chat: `auth.createPublicToken({ scopes: { read: { sessions: chatId }, write: { sessions: chatId } } })`, the same call your transport's `accessToken` action makes, or `chat.createStartSessionAction`. A [watch token](/ai-chat/reference#chat-createwatchtoken) can only watch; see [session token scopes](/ai-chat/reference#session-token-scopes). `slack()` binds to the team, channel, thread and the user it is answering; a custom connector opts in with `bind`:
 
 ```ts
 chat.channels.custom({

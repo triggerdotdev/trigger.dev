@@ -1,6 +1,7 @@
 import { tryCatch } from "@trigger.dev/core/utils";
 import type { UpdateSessionRequestBody } from "@trigger.dev/core/v3";
 import { Prisma, type Session } from "@trigger.dev/database";
+import { isDeepStrictEqual } from "node:util";
 import { $replica, prisma } from "~/db.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
@@ -8,15 +9,51 @@ import { appendServerSessionRecord } from "~/services/realtime/sessionChannelApp
 import { canonicalSessionAddressingKey } from "~/services/realtime/sessions.server";
 import { runStore } from "~/v3/runStore.server";
 
+const MCP_BINDING = "mcpBinding";
+
+function bindingOf(metadata: unknown) {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return;
+  if (!(MCP_BINDING in metadata)) return;
+  return { value: (metadata as Record<string, unknown>)[MCP_BINDING] };
+}
+
+/** Only the MCP agent chat writes `metadata.mcpBinding`; tenant writes can't add or change it. */
+export function reservedMetadataError(incoming: unknown, stored: unknown = null) {
+  const next = bindingOf(incoming);
+  if (!next) return;
+  const current = bindingOf(stored);
+  if (current && isDeepStrictEqual(next.value, current.value)) return;
+  return `metadata.${MCP_BINDING} is reserved for MCP agent chats and can't be set or changed`;
+}
+
+/** The metadata a replace leaves: the stored binding is always kept. */
+export function metadataAfterUpdate(
+  incoming: Record<string, unknown> | null,
+  stored: unknown
+): Record<string, unknown> | null {
+  const current = bindingOf(stored);
+  if (!current) return incoming;
+  return { ...incoming, [MCP_BINDING]: current.value };
+}
+
+/** Metadata without the binding; `bound` says whether one was there. */
+export function editableMetadata(metadata: unknown) {
+  if (!bindingOf(metadata)) return { bound: false, editable: metadata };
+  const { [MCP_BINDING]: _, ...editable } = metadata as Record<string, unknown>;
+  return { bound: true, editable };
+}
+
 /** The row changes a session update asks for; fields left undefined are kept. */
-export function sessionUpdateData(body: UpdateSessionRequestBody) {
+export function sessionUpdateData(
+  body: UpdateSessionRequestBody,
+  stored: Pick<Session, "metadata">
+) {
+  const metadata =
+    body.metadata === undefined ? undefined : metadataAfterUpdate(body.metadata, stored.metadata);
   return {
     ...(body.tags !== undefined ? { tags: body.tags } : {}),
-    ...(body.metadata !== undefined
-      ? {
-          metadata:
-            body.metadata === null ? Prisma.JsonNull : (body.metadata as Prisma.InputJsonValue),
-        }
+    ...(metadata !== undefined
+      ? { metadata: metadata === null ? Prisma.JsonNull : (metadata as Prisma.InputJsonValue) }
       : {}),
     ...(body.externalId !== undefined ? { externalId: body.externalId } : {}),
   };

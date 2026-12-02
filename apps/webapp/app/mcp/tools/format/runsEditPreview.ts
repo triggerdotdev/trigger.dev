@@ -1,5 +1,6 @@
 import type { RunMetadataChangeOperation } from "@trigger.dev/core/v3/schemas";
 import { canonicalJson, PREVIEW_LIMIT } from "../../confirm/confirmation.server";
+import { escapeInvisible } from "./previewEscape";
 
 const TEXT_CHARS = 128;
 const KEY_CHARS = 1_024;
@@ -7,21 +8,16 @@ const HEADER_ALLOWANCE = 1_024;
 const REMOVED_LIST_CHARS = 8_192;
 const REMOVED_LABEL = "This removes the run's current keys: ";
 const METADATA_ALLOWANCE = HEADER_ALLOWANCE + REMOVED_LABEL.length + REMOVED_LIST_CHARS + 1;
-const INVISIBLE_LAYOUT = /[\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g;
 
 export const PREVIEW_TOO_LARGE =
   "This change is too large to show in full for approval. Split it into smaller calls.";
 const KEY_TOO_LONG = `A metadata key is longer than ${KEY_CHARS.toLocaleString("en-US")} characters, so it cannot be shown in full for approval. Shorten the key.`;
 
 export function escapeText(text: string): string {
-  return JSON.stringify(text).replace(
-    INVISIBLE_LAYOUT,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
+  return escapeInvisible(JSON.stringify(text));
 }
 
-export const escapeLayout = (text: string) =>
-  text.replace(INVISIBLE_LAYOUT, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+export const escapeLayout = (text: string) => escapeInvisible(text, "\n\t");
 
 export const formatValue = (value: unknown) => escapeLayout(canonicalJson(value) ?? "undefined");
 

@@ -141,3 +141,66 @@ describe("session create drops ingress-only fields from the base payload", () =>
     expect(payload).toMatchObject({ trigger: "action", action: { type: "refund" } });
   });
 });
+
+describe("session metadata keeps the MCP agent chat binding", () => {
+  const bound = {
+    mcpBinding: { userId: "user_a", client: "uat:client-a", task: "e2e-guard-agent" },
+  };
+
+  it("refuses a binding at create", async () => {
+    const { environment, apiKey } = await seedTestEnvironment(server.prisma);
+
+    const res = await createSession(apiKey, { externalId: `chat-${suffix()}`, metadata: bound });
+
+    expect(res.status).toBe(422);
+    expect(res.json.error).toContain("metadata.mcpBinding is reserved");
+    expect(
+      await server.prisma.session.count({ where: { runtimeEnvironmentId: environment.id } })
+    ).toBe(0);
+  });
+
+  it("refuses a changed binding on update and keeps it through other metadata", async () => {
+    const { organization, project, environment, apiKey } = await seedTestEnvironment(server.prisma);
+    const session = await server.prisma.session.create({
+      data: {
+        friendlyId: `session_${suffix()}`,
+        externalId: `chat-${suffix()}`,
+        type: "chat.agent",
+        projectId: project.id,
+        runtimeEnvironmentId: environment.id,
+        environmentType: environment.type,
+        organizationId: organization.id,
+        taskIdentifier: "e2e-guard-agent",
+        triggerConfig: { basePayload: {} },
+        metadata: bound,
+      },
+    });
+    const update = async (metadata: Record<string, unknown> | null) => {
+      const res = await fetch(`${server.webapp.baseUrl}/api/v1/sessions/${session.friendlyId}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ metadata }),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, any> };
+    };
+    const stored = async () =>
+      (await server.prisma.session.findFirstOrThrow({ where: { id: session.id } })).metadata;
+
+    const forged = await update({ mcpBinding: { ...bound.mcpBinding, client: "uat:client-b" } });
+    expect(forged.status).toBe(422);
+    expect(forged.json.error).toContain("metadata.mcpBinding is reserved");
+    expect(await stored()).toEqual(bound);
+
+    const other = await update({ note: "x" });
+    expect(other.status).toBe(200);
+    expect(await stored()).toEqual({ note: "x", ...bound });
+
+    const roundTrip = await update({ note: "y", ...bound });
+    expect(roundTrip.status).toBe(200);
+    expect(await stored()).toEqual({ note: "y", ...bound });
+
+    const cleared = await update(null);
+    expect(cleared.status).toBe(200);
+    expect(await stored()).toEqual(bound);
+  });
+});

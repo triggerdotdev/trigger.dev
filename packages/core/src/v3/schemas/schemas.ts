@@ -275,7 +275,7 @@ const taskMetadata = {
   concurrency: TaskConcurrencyManifest.optional(),
   retry: RetryOptions.optional(),
   machine: MachineConfig.optional(),
-  /** The task's `defineMachine()` machine, which the deploy indexer collects into `machines`. */
+  /** The task's named machine, which the deploy indexer collects into `machines`. */
   namedMachine: NamedMachine.optional(),
   triggerSource: z.string().optional(),
   agentConfig: AgentConfig.optional(),

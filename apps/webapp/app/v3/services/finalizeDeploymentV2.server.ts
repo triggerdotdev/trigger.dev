@@ -107,10 +107,10 @@ export class FinalizeDeploymentV2Service extends BaseService {
       // self-hosted setup). Verify before promoting so we never mark a
       // deployment DEPLOYED when nothing was actually pushed.
       await this.#assertImagePullable(deployment, body);
-      // Runs before the template build.
-      const gate = await this.#gate(authenticatedEnv, deployment, id, body);
-      const checkedBody = withCheckedDigest(body, gate);
       const machineImages = await this.#storeMachineImages(deployment, body);
+      // Runs before the template build, on the machine images as stored.
+      const gate = await this.#gate(authenticatedEnv, deployment, id, body, machineImages);
+      const checkedBody = withCheckedDigest(body, gate);
       await this.#prebuildTemplate(
         deployment,
         id,
@@ -209,7 +209,8 @@ export class FinalizeDeploymentV2Service extends BaseService {
     authenticatedEnv: AuthenticatedEnvironment,
     deployment: { id: string; imageReference: string | null; type: string | null },
     deploymentFriendlyId: string,
-    body: FinalizeDeploymentRequestBody
+    body: FinalizeDeploymentRequestBody,
+    machineImages: MachineImage[] = []
   ): Promise<DeploymentGateResult> {
     const gate = await gateDeployment(
       {
@@ -219,6 +220,7 @@ export class FinalizeDeploymentV2Service extends BaseService {
         type: deployment.type,
         organizationId: authenticatedEnv.organizationId,
         projectRef: authenticatedEnv.project.externalRef,
+        machineImages,
       },
       body.imageDigest
     );
@@ -235,8 +237,15 @@ export class FinalizeDeploymentV2Service extends BaseService {
     body: FinalizeDeploymentRequestBody
   ): Promise<MachineImage[]> {
     const digests = Object.entries(body.machineImageDigests ?? {});
-    if (!deployment.imageReference || digests.length === 0) {
+    if (!deployment.imageReference) {
       return [];
+    }
+    // A repeated finalize may leave the digests out: the images stored earlier still ship.
+    if (digests.length === 0) {
+      return this._prisma.workerDeploymentMachine.findMany({
+        where: { deploymentId: deployment.id },
+        select: { machineId: true, imageReference: true },
+      });
     }
 
     const machines: MachineImage[] = [];
@@ -279,7 +288,11 @@ export class FinalizeDeploymentV2Service extends BaseService {
     deployment: {
       id: string;
       imageReference: string | null;
-      worker: { id: string; project: { id: string }; metadata: unknown } | null;
+      worker: {
+        id: string;
+        project: { id: string; secretProxyEnabled: boolean };
+        metadata: unknown;
+      } | null;
     },
     deploymentFriendlyId: string,
     body: FinalizeDeploymentRequestBody,
@@ -304,7 +317,8 @@ export class FinalizeDeploymentV2Service extends BaseService {
       imageDigest: body.imageDigest,
       workerMetadata: deployment.worker.metadata,
       writer,
-      requireTemplate: sandboxTask !== null || computeOnly,
+      requireTemplate:
+        sandboxTask !== null || computeOnly || deployment.worker.project.secretProxyEnabled,
       workerId: deployment.worker.id,
       machineImages,
     });

@@ -73,6 +73,7 @@ import type {
   SpanSummary,
   SpanSummaryCommon,
   StreamedTraceEvent,
+  StreamTraceEventsOptions,
   TraceAttributes,
   TraceChunk,
   TraceChunkCursor,
@@ -3299,7 +3300,7 @@ export class ClickhouseEventRepository implements IEventRepository {
     traceId: string,
     startCreatedAt: Date,
     endCreatedAt?: Date,
-    options?: { includeDebugLogs?: boolean }
+    options?: StreamTraceEventsOptions
   ): AsyncIterable<StreamedTraceEvent> {
     const startCreatedAtWithBuffer = new Date(startCreatedAt.getTime() - 1000);
 
@@ -3314,6 +3315,9 @@ export class ClickhouseEventRepository implements IEventRepository {
 
     queryBuilder.where("environment_id = {environmentId: String}", { environmentId });
     queryBuilder.where("trace_id = {traceId: String}", { traceId });
+    if (options?.runId !== undefined) {
+      queryBuilder.where("run_id = {runId: String}", { runId: options.runId });
+    }
     this.#whereStartTimeWindow(queryBuilder, startCreatedAtWithBuffer, endCreatedAt);
 
     if (this._version === "v2") {
@@ -3346,10 +3350,15 @@ export class ClickhouseEventRepository implements IEventRepository {
     queryBuilder.where("kind != {ancestorKind: String}", { ancestorKind: "ANCESTOR_OVERRIDE" });
 
     queryBuilder.orderBy("start_time ASC");
-    // Deliberately no LIMIT: streaming never materialises the result set, so the
+    // No LIMIT by default: streaming never materialises the result set, so the
     // detailed-summary memory cap doesn't apply to the export.
+    if (options?.limit !== undefined) {
+      queryBuilder.limit(options.limit);
+    }
 
-    for await (const row of queryBuilder.executeStream()) {
+    // The client ignores a signal that aborted before the query started.
+    if (options?.signal?.aborted) return;
+    for await (const row of queryBuilder.executeStream({ abortSignal: options?.signal })) {
       yield {
         spanId: row.span_id,
         parentSpanId: row.parent_span_id,

@@ -9,6 +9,7 @@ export default defineConfig({
       "src/services/secretProxyPlacements.test.ts",
       "src/services/secretProxyValidation.test.ts",
       "src/env.test.ts",
+      "src/workerLane.test.ts",
       "src/workloadServer/workloadServer.attemptStart.test.ts",
       "src/workloadServer/workloadServer.secretProxy.test.ts",
       "src/workloadServer/workloadServer.heartbeat.test.ts",

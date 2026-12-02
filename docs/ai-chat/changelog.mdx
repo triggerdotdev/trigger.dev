@@ -378,7 +378,7 @@ After this release `session.out` stays roughly **one turn long forever** at stea
 ```
 headers:
   ["trigger-control", "turn-complete"]
-  ["public-access-token", "eyJ..."]   // optional, refreshed JWT on turn-complete
+  ["public-access-token", "eyJ..."]   // written by older agents only; current agents do not write it
 body: ""
 ```
 
@@ -401,7 +401,7 @@ import { controlSubtype } from "@trigger.dev/core/v3";
 
 const control = controlSubtype(record.headers);
 if (control === "turn-complete") {
-  // refresh token from record.headers, end turn, etc.
+  // end the turn, etc. Renew the client token from your own server.
 }
 ```
 

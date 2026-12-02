@@ -1,5 +1,7 @@
 import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
+import { canonicalJson } from "../../confirm/confirmation.server";
 import { capText, untrusted } from "./logFields";
+import { escapeInvisible } from "./previewEscape";
 
 const ID_CHARS = 256;
 const TEXT_CHARS = 200;
@@ -17,6 +19,8 @@ const RUN_STATUS = /^[A-Z_]{1,32}$/;
 const ROLES = new Set(["user", "assistant", "system"]);
 
 export type SessionStatus = "ACTIVE" | "CLOSED" | "EXPIRED";
+
+export const previewJson = (value: unknown) => escapeInvisible(canonicalJson(value));
 
 export const renderSessionId = (id: string) =>
   SESSION_ID.test(id) ? id : untrusted(id, "session-id", ID_CHARS);

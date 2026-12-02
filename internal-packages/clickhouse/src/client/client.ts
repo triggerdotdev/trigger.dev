@@ -785,6 +785,8 @@ export class ClickhouseClient implements ClickhouseReader, ClickhouseWriter {
         queryId,
       });
 
+      const abortSignal = options?.params?.abort_signal;
+      let stopWatching = () => {};
       try {
         const resultSet = await self.client.query({
           query: req.query,
@@ -802,6 +804,12 @@ export class ClickhouseClient implements ClickhouseReader, ClickhouseWriter {
           "clickhouse.query_id": resultSet.query_id,
           ...flattenAttributes(resultSet.response_headers, "clickhouse.response_headers"),
         });
+
+        // The client stops watching abort_signal once headers arrive, so close the body here.
+        const closeResult = () => resultSet.close();
+        if (abortSignal?.aborted) closeResult();
+        abortSignal?.addEventListener("abort", closeResult, { once: true });
+        stopWatching = () => abortSignal?.removeEventListener("abort", closeResult);
 
         // Stream rows off the socket and hydrate each one on the fly. The full
         // result set is never materialised into an array — bounded memory for
@@ -828,6 +836,8 @@ export class ClickhouseClient implements ClickhouseReader, ClickhouseWriter {
 
         span.setAttributes({ "clickhouse.rows": rowCount });
       } catch (error) {
+        if (abortSignal?.aborted) throw error;
+
         const errorLogFields = {
           name: req.name,
           error: clickhouseErrorDescriptor(error),
@@ -842,6 +852,7 @@ export class ClickhouseClient implements ClickhouseReader, ClickhouseWriter {
 
         throw error;
       } finally {
+        stopWatching();
         span.end();
       }
     };

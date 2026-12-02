@@ -656,12 +656,17 @@ export async function applyEvaluationOutcome(
 
 export async function resolveAlert(
   db: PrismaClientOrTransaction,
-  params: { id: string; actorId: string; now?: Date }
+  params: { id: string; projectId?: string; environmentId?: string; actorId: string; now?: Date }
 ): Promise<{ alert: Alert; event: AlertEvent } | null> {
   return inTransaction(db, ACTION_TRANSACTION_TIMEOUT_MS, async (tx) => {
     const now = params.now ?? new Date();
     const updated = await tx.alert.updateManyAndReturn({
-      where: { id: params.id, attention: "needs_attention" },
+      where: {
+        id: params.id,
+        ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(params.environmentId ? { environmentId: params.environmentId } : {}),
+        attention: "needs_attention",
+      },
       data: {
         attention: "clear",
         resolvedAt: now,

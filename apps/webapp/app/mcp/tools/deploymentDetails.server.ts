@@ -13,6 +13,7 @@ import {
   formatDeploymentDetails,
 } from "./format/deployments";
 import { plainError } from "./format/insights";
+import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
 import { startReadBudget } from "./readBudget.server";
 import { GetAgentDetailsInput, GetDeploymentDetailsInput } from "./schemas/deploymentDetails";
 
@@ -47,7 +48,7 @@ export function createDeploymentDetailsTools({
       const resolved = await read(() => resolveToolEnvironment(ctx));
       if (!resolved.ok) return stoppedResult(resolved, DEPLOYMENT_TIMEOUT);
       const environment = resolved.value;
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
       const found = await read(() =>
         $replica.workerDeployment.findFirst({
@@ -62,7 +63,7 @@ export function createDeploymentDetailsTools({
       );
       if (!found.ok) return stoppedResult(found, DEPLOYMENT_TIMEOUT);
       const shortCode = found.value?.shortCode;
-      if (!shortCode) return deploymentNotFound(input.deploymentId);
+      if (!shortCode) return deploymentNotFound(input.deploymentId, input);
 
       const page = await read(() =>
         new DeploymentPresenter().call({
@@ -75,7 +76,7 @@ export function createDeploymentDetailsTools({
         })
       );
       if (!page.ok) return stoppedResult(page, DEPLOYMENT_TIMEOUT);
-      if (!page.value) return deploymentNotFound(input.deploymentId);
+      if (!page.value) return deploymentNotFound(input.deploymentId, input);
 
       return textResult(formatDeploymentDetails(page.value.deployment));
     },
@@ -93,7 +94,7 @@ export function createDeploymentDetailsTools({
       const resolved = await read(() => resolveToolEnvironment(ctx));
       if (!resolved.ok) return stoppedResult(resolved, AGENT_TIMEOUT);
       const environment = resolved.value;
-      if (!environment) return plainError("Environment not found");
+      if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
       const store = await read(() =>
         clickhouseFactory.getClickhouseForOrganization(environment.organizationId, "standard")

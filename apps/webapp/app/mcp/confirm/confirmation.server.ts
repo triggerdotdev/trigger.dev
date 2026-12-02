@@ -1,7 +1,15 @@
 import { createHash, createHmac } from "node:crypto";
 import type { RbacAbility } from "@trigger.dev/rbac";
 import { $replica } from "~/db.server";
-import type { McpConfirmSpec, McpIdentity, McpPreviewRefusal, McpSubject } from "../gate/types";
+import type {
+  McpAuthorizeFor,
+  McpConfirmSpec,
+  McpIdentity,
+  McpPreviewRefusal,
+  McpSubject,
+} from "../gate/types";
+import { escapeInvisible } from "../tools/format/previewEscape";
+import { environmentTarget, quoteFull } from "../tools/format/environments";
 
 export const PREVIEW_LIMIT = 64 * 1024;
 const SENSITIVE_KEY = /secret|password|token|apikey|api_key|authorization/i;
@@ -18,7 +26,7 @@ export function canonicalJson(value: unknown): string {
   );
 }
 
-function hideSensitive(value: unknown, key: string, hidden = false): unknown {
+export function hideSensitive(value: unknown, key: string, hidden = false): unknown {
   if (Array.isArray(value)) return value.map((item) => hideSensitive(item, key, hidden));
   if (value && typeof value === "object") {
     return Object.fromEntries(
@@ -66,7 +74,8 @@ export async function confirmationPreview(
   subject: McpSubject | null,
   fingerprintKey?: string,
   ability?: RbacAbility,
-  identity?: McpIdentity
+  identity?: McpIdentity,
+  authorizeFor?: McpAuthorizeFor
 ): Promise<{ preview: string; truncated: boolean } | McpPreviewRefusal>;
 export async function confirmationPreview(
   tool: string,
@@ -75,10 +84,11 @@ export async function confirmationPreview(
   subject: McpSubject | null,
   fingerprintKey?: string,
   ability?: RbacAbility,
-  identity?: McpIdentity
+  identity?: McpIdentity,
+  authorizeFor?: McpAuthorizeFor
 ): Promise<{ preview: string; truncated: boolean } | McpPreviewRefusal> {
   if (spec !== true) {
-    const preview = await spec.preview(args, subject, ability, identity);
+    const preview = await spec.preview(args, subject, ability, identity, authorizeFor);
     if (typeof preview !== "string") return preview;
     if (preview.length > PREVIEW_LIMIT) {
       return {
@@ -87,9 +97,11 @@ export async function confirmationPreview(
     }
     return { preview, truncated: false };
   }
-  const preview = `${tool} ${canonicalJson(
-    hideSensitive(args ?? {}, fingerprintKey ?? (await defaultFingerprintKey()))
-  )}`;
+  const preview = escapeInvisible(
+    `${tool} ${canonicalJson(
+      hideSensitive(args ?? {}, fingerprintKey ?? (await defaultFingerprintKey()))
+    )}`
+  );
   return preview.length > PREVIEW_LIMIT
     ? { preview: `${preview.slice(0, PREVIEW_LIMIT)}…`, truncated: true }
     : { preview, truncated: false };
@@ -118,11 +130,15 @@ export async function describeMcpSubject(
     subject.environmentId
       ? $replica.runtimeEnvironment.findFirst({
           where: { id: subject.environmentId },
-          select: { slug: true, branchName: true },
+          select: { type: true, slug: true, branchName: true },
         })
       : null,
   ]);
-  return [organization?.title, project?.name, environment?.branchName ?? environment?.slug]
+  return [
+    organization && quoteFull(organization.title),
+    project && quoteFull(project.name),
+    environment && environmentTarget(environment),
+  ]
     .filter(Boolean)
     .join(" / ");
 }

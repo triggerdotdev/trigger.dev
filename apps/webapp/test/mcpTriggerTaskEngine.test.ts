@@ -5,7 +5,7 @@ import { trace } from "@opentelemetry/api";
 import plugin from "@trigger.dev/rbac";
 import { createHash } from "node:crypto";
 import { describe, expect, onTestFinished, vi } from "vitest";
-import { uniqueId } from "./fixtures/environmentVariablesFixtures";
+import { TEST_ORG_FEATURE_FLAGS, uniqueId } from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -89,6 +89,10 @@ describe("trigger_task through the run engine", () => {
       onTestFinished(() => engine.quit());
 
       const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      await prisma.organization.update({
+        where: { id: environment.organizationId },
+        data: { featureFlags: TEST_ORG_FEATURE_FLAGS },
+      });
       await setupBackgroundWorker(engine, environment, "test-task");
       await prisma.runtimeEnvironment.update({
         where: { id: environment.id },

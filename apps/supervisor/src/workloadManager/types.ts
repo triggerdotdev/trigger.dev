@@ -35,6 +35,8 @@ export interface WorkloadManagerCreateOptions {
   nextAttemptNumber?: number;
   dequeuedAt: Date;
   placementTags?: PlacementTag[];
+  // The runner that executed the run's previous attempt.
+  previousRunnerId?: string;
   // Timing context (populated by supervisor handler, included in wide event)
   dequeueResponseMs?: number;
   pollingIntervalMs?: number;

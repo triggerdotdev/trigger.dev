@@ -316,7 +316,13 @@ export class TaskEventStore {
     traceId: string,
     startCreatedAt: Date,
     endCreatedAt?: Date,
-    options?: { includeDebugLogs?: boolean; pageSize?: number }
+    options?: {
+      includeDebugLogs?: boolean;
+      pageSize?: number;
+      environmentId?: string;
+      runId?: string;
+      limit?: number;
+    }
   ): AsyncGenerator<DetailedTraceEvent> {
     const filterDebug =
       options?.includeDebugLogs === false || options?.includeDebugLogs === undefined;
@@ -328,6 +334,11 @@ export class TaskEventStore {
     // only the completed row so the export has one line per span (mirrors the
     // tree path's merge, but without holding state).
     const partialFilter = Prisma.sql`AND "isPartial" = false`;
+    const scopeFilter = Prisma.sql`${
+      options?.environmentId !== undefined
+        ? Prisma.sql`AND "environmentId" = ${options.environmentId}`
+        : Prisma.empty
+    } ${options?.runId !== undefined ? Prisma.sql`AND "runId" = ${options.runId}` : Prisma.empty}`;
 
     const createdAtBufferInMillis = env.TASK_EVENT_PARTITIONED_WINDOW_IN_SECONDS * 1000;
     const startCreatedAtWithBuffer = new Date(startCreatedAt.getTime() - createdAtBufferInMillis);
@@ -336,8 +347,10 @@ export class TaskEventStore {
 
     let afterStartTime: bigint | null = null;
     let afterSpanId: string | null = null;
+    let remaining = options?.limit ?? Infinity;
 
-    while (true) {
+    while (remaining > 0) {
+      const take = Math.min(pageSize, remaining);
       const keyset: Prisma.Sql =
         afterStartTime === null
           ? Prisma.empty
@@ -353,9 +366,10 @@ export class TaskEventStore {
                 AND "createdAt" < ${endCreatedAtWithBuffer.toISOString()}::timestamp
                 ${debugFilter}
                 ${partialFilter}
+                ${scopeFilter}
                 ${keyset}
               ORDER BY "startTime" ASC, "spanId" ASC
-              LIMIT ${pageSize}
+              LIMIT ${take}
             `
           : await this.readReplica.$queryRaw<DetailedTraceEvent[]>`
               SELECT "spanId","parentId","runId",message,style,"startTime",duration,"isError","isPartial","isCancelled",level,events,"kind","taskSlug",properties,"attemptNumber"
@@ -363,9 +377,10 @@ export class TaskEventStore {
               WHERE "traceId" = ${traceId}
                 ${debugFilter}
                 ${partialFilter}
+                ${scopeFilter}
                 ${keyset}
               ORDER BY "startTime" ASC, "spanId" ASC
-              LIMIT ${pageSize}
+              LIMIT ${take}
             `;
 
       if (rows.length === 0) {
@@ -376,7 +391,8 @@ export class TaskEventStore {
         yield row;
       }
 
-      if (rows.length < pageSize) {
+      remaining -= rows.length;
+      if (rows.length < take) {
         break;
       }
 

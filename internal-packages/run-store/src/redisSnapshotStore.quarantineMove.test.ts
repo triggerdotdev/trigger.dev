@@ -118,7 +118,10 @@ describe("RedisSnapshotStore quarantine atomic move (F10)", () => {
         // No poison marker was written for the superseded unit.
         expect(await store.readQuarantinedUnit(runId)).toBeUndefined();
         // The live unit is NOT fail-closed: its pending state is prepared, not quarantined.
-        expect(await store.readPendingState(runId)).toEqual({ prepared: true, quarantined: false });
+        expect(await store.readPendingState(runId)).toMatchObject({
+          prepared: true,
+          quarantined: false,
+        });
       } finally {
         await store.quit();
       }

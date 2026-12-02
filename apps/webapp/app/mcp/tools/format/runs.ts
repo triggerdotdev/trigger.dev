@@ -7,16 +7,24 @@ import type {
   RetrieveSpanDetailResponseBody,
 } from "@trigger.dev/core/v3/schemas";
 import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
-import { fenceUntrusted } from "../../gate/fence.server";
-import { untrusted } from "./logFields";
+import { escapeUntrusted, fenceUntrusted } from "../../gate/fence.server";
+import { capText, untrusted } from "./logFields";
+import { echo, notFoundIn, searchedEnvironment, type SearchedEnvironment } from "./toolErrors";
 
 const METADATA_CHARS = 4_000;
+const ERROR_CHARS = 4_000;
+export const INLINE_PACKET_CHARS = 16_000;
+const TRACE_FIELD_CHARS = 2_000;
+
+// Escape first so the cap counts the characters actually returned.
+const capVisible = (text: string, maxChars: number) => capText(escapeUntrusted(text), maxChars);
 
 type RunShape = {
   id: string;
   taskIdentifier: string;
   status: string;
   output?: unknown;
+  outputPresignedUrl?: string;
   error?: { name?: string; message: string; causes?: TaskRunErrorCause[] };
   metadata?: unknown;
   createdAt: Date;
@@ -38,7 +46,25 @@ function fencedError(error: NonNullable<RunShape["error"]>, extra: string[] = []
     ...causeLines(error.causes),
     ...extra,
   ];
-  return fenceUntrusted(text.join("\n"), "run-error");
+  return fenceUntrusted(capVisible(text.join("\n"), ERROR_CHARS), "run-error");
+}
+
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+
+function packetLines(label: "Payload" | "Output", value: unknown, source: string): string[] {
+  const json = escapeUntrusted(JSON.stringify(value, null, 2));
+  if (json.length <= INLINE_PACKET_CHARS) return [`${label}: ${fenceUntrusted(json, source)}`];
+  const end = isHighSurrogate(json.charCodeAt(INLINE_PACKET_CHARS - 1))
+    ? INLINE_PACKET_CHARS - 1
+    : INLINE_PACKET_CHARS;
+  return [
+    `${label}: ${fenceUntrusted(json.slice(0, end), source)}`,
+    `${label} cut: showing the first ${end.toLocaleString("en-US")} of ${json.length.toLocaleString("en-US")} characters. Open the run in the dashboard to see all of it.`,
+  ];
+}
+
+function metadataLine(metadata: unknown): string {
+  return `Metadata: ${fenceUntrusted(capVisible(JSON.stringify(metadata, null, 2), METADATA_CHARS), "run-metadata")}`;
 }
 
 export function formatRun(
@@ -55,7 +81,7 @@ export function formatRun(
   const lines: string[] = [];
 
   lines.push(`Run ${run.id}`);
-  lines.push(`Task: ${run.taskIdentifier}`);
+  lines.push(`Task: ${fenceUntrusted(run.taskIdentifier, "run-task")}`);
   lines.push(`Status: ${formatStatus(run.status)}`);
 
   const timing = formatTiming(run);
@@ -108,7 +134,7 @@ export function formatRun(
   }
 
   if (run.ttl) {
-    lines.push(`TTL: ${run.ttl}`);
+    lines.push(`TTL: ${fenceUntrusted(run.ttl, "run-ttl")}`);
   }
 
   if (queueing.priorityMs) {
@@ -123,7 +149,7 @@ export function formatRun(
 
   const payload = decodedValue(run.payload, queueing.payload, queueing.payloadType);
   if (payload !== undefined) {
-    lines.push(`Payload: ${fenceUntrusted(JSON.stringify(payload, null, 2), "run-payload")}`);
+    lines.push(...packetLines("Payload", payload, "run-payload"));
   } else if (run.payloadPresignedUrl) {
     lines.push(`Payload: (large payload available via presigned URL: ${run.payloadPresignedUrl})`);
   }
@@ -134,18 +160,13 @@ export function formatRun(
     queueing.outputType
   );
   if (output !== undefined) {
-    lines.push(`Output: ${fenceUntrusted(JSON.stringify(output, null, 2), "run-output")}`);
+    lines.push(...packetLines("Output", output, "run-output"));
   } else if (run.outputPresignedUrl) {
     lines.push(`Output: (large output available via presigned URL: ${run.outputPresignedUrl})`);
   }
 
   if (run.metadata && Object.keys(run.metadata).length > 0) {
-    const json = JSON.stringify(run.metadata, null, 2);
-    const body =
-      json.length > METADATA_CHARS
-        ? `${json.slice(0, METADATA_CHARS)}\n… (truncated, ${json.length} characters in total)`
-        : json;
-    lines.push(`Metadata: ${fenceUntrusted(body, "run-metadata")}`);
+    lines.push(metadataLine(run.metadata));
   }
 
   return lines.join("\n");
@@ -155,11 +176,13 @@ export function formatRunShape(run: RunShape): string {
   const lines: string[] = [];
 
   lines.push(`Run ${run.id}`);
-  lines.push(`Task: ${run.taskIdentifier}`);
+  lines.push(`Task: ${fenceUntrusted(run.taskIdentifier, "run-task")}`);
   lines.push(`Status: ${formatStatus(run.status)}`);
 
   if (run.output !== undefined) {
-    lines.push(`Output: ${fenceUntrusted(JSON.stringify(run.output, null, 2), "run-output")}`);
+    lines.push(...packetLines("Output", run.output, "run-output"));
+  } else if (run.outputPresignedUrl) {
+    lines.push(`Output: (large output available via presigned URL: ${run.outputPresignedUrl})`);
   }
 
   if (run.error) {
@@ -167,9 +190,7 @@ export function formatRunShape(run: RunShape): string {
   }
 
   if (run.metadata) {
-    lines.push(
-      `Metadata: ${fenceUntrusted(JSON.stringify(run.metadata, null, 2), "run-metadata")}`
-    );
+    lines.push(metadataLine(run.metadata));
   }
 
   lines.push(`Created at: ${formatDateTime(run.createdAt)}`);
@@ -195,8 +216,16 @@ const fencedRunId = (id: string) =>
   id.length <= 128 && isRunFriendlyId(id) ? id : untrusted(id, "run-id", 128);
 
 /** Names the run asked for and where to find the right id, only in this environment. */
-export const runNotFound = (id: string) =>
-  `Run ${fencedRunId(id)} was not found in this environment. Use list_runs to find it.`;
+export const runNotFound = (id: string, where?: SearchedEnvironment) =>
+  notFoundIn(`Run ${fencedRunId(id)}`, where, "Use list_runs to find it.");
+
+export const runElsewhere = (
+  id: string,
+  tool: string,
+  requested: SearchedEnvironment,
+  actual: { environment: string; branch?: string }
+) =>
+  `Run ${fencedRunId(id)} is not in ${searchedEnvironment(requested)}. It is in ${searchedEnvironment(actual)} of this project. Call ${tool} again with environment: ${actual.environment}${actual.branch !== undefined ? `, branch: ${echo(actual.branch, "branch-name")}` : requested.branch !== undefined ? ", without branch" : ""}.`;
 
 export const invalidTraceCursor = (id: string) =>
   `The cursor is not valid for run ${fencedRunId(id)}. Call get_run_details without a cursor to start from the first page.`;
@@ -280,8 +309,32 @@ function formatRelatedRuns(relatedRuns: RetrieveRunResponse["relatedRuns"]): str
   return parts.length > 0 ? `Related: ${parts.join("; ")}` : null;
 }
 
+export const RUN_DETAILS_RESULT_CHARS = 64_000;
+const MIN_LINE_CHARS = 200;
+
+/** Takes trace lines from offset until maxLines or maxChars is reached, always at least one. */
+export function traceLinesPage(
+  lines: string[],
+  offset: number,
+  maxLines: number,
+  maxChars: number
+) {
+  const page: string[] = [];
+  let chars = 0;
+  for (const line of lines.slice(offset, offset + maxLines)) {
+    if (chars + line.length + 1 > maxChars) {
+      if (page.length > 0) return { lines: page, end: offset + page.length, cutBySize: true };
+      const cut = capText(line, Math.max(maxChars - 100, MIN_LINE_CHARS));
+      return { lines: [cut], end: offset + 1, cutBySize: cut !== line };
+    }
+    page.push(line);
+    chars += line.length + 1;
+  }
+  return { lines: page, end: offset + page.length, cutBySize: false };
+}
+
 // The whole trace is user-emitted data, so callers fence the joined lines.
-export function formatRunTrace(trace: RetrieveRunTraceResponseBody["trace"]): string {
+export function formatRunTrace(trace: RetrieveRunTraceResponseBody["trace"]): string[] {
   const lines: string[] = [];
 
   lines.push(`Trace ID: ${trace.traceId}`);
@@ -289,7 +342,7 @@ export function formatRunTrace(trace: RetrieveRunTraceResponseBody["trace"]): st
 
   formatSpan(trace.rootSpan, lines, 0);
 
-  return lines.join("\n");
+  return escapeUntrusted(lines.join("\n")).split("\n");
 }
 
 type TraceSpan = RetrieveRunTraceResponseBody["trace"]["rootSpan"];
@@ -302,7 +355,8 @@ function formatSpan(span: TraceSpan, lines: string[], depth: number) {
   const duration = formatDuration(span.data.duration / 1_000_000);
   const startTime = formatDateTime(span.data.startTime);
 
-  lines.push(`${indent}${prefix} [${span.id}] ${span.data.message} ${statusIndicator}`);
+  const message = capVisible(span.data.message, TRACE_FIELD_CHARS);
+  lines.push(`${indent}${prefix} [${span.id}] ${message} ${statusIndicator}`);
   lines.push(`${indent}   Duration: ${duration}`);
   lines.push(`${indent}   Started: ${startTime}`);
 
@@ -328,7 +382,7 @@ function formatSpan(span: TraceSpan, lines: string[], depth: number) {
 
   if (span.data.properties && Object.keys(span.data.properties).length > 0) {
     lines.push(
-      `${indent}   Properties: ${JSON.stringify(span.data.properties, null, 2).replace(
+      `${indent}   Properties: ${traceJson(span.data.properties).replace(
         /\n/g,
         "\n" + indent + "     "
       )}`
@@ -337,10 +391,7 @@ function formatSpan(span: TraceSpan, lines: string[], depth: number) {
 
   if (span.data.output) {
     lines.push(
-      `${indent}   Output: ${JSON.stringify(span.data.output, null, 2).replace(
-        /\n/g,
-        "\n" + indent + "     "
-      )}`
+      `${indent}   Output: ${traceJson(span.data.output).replace(/\n/g, "\n" + indent + "     ")}`
     );
   }
 
@@ -350,7 +401,7 @@ function formatSpan(span: TraceSpan, lines: string[], depth: number) {
     for (let i = 0; i < Math.min(span.data.events.length, maxEvents); i++) {
       const event = span.data.events[i];
       if (typeof event === "object" && event !== null) {
-        const eventStr = JSON.stringify(event, null, 2).replace(/\n/g, "\n" + indent + "       ");
+        const eventStr = traceJson(event).replace(/\n/g, "\n" + indent + "       ");
         lines.push(`${indent}     [${i + 1}] ${eventStr}`);
       }
     }
@@ -373,6 +424,8 @@ function formatSpan(span: TraceSpan, lines: string[], depth: number) {
   }
 }
 
+const traceJson = (value: unknown) => capVisible(JSON.stringify(value, null, 2), TRACE_FIELD_CHARS);
+
 function getStatusIndicator(spanData: TraceSpan["data"]): string {
   if (spanData.isCancelled) return "[CANCELLED]";
   if (spanData.isError) return "[ERROR]";
@@ -384,7 +437,10 @@ export function formatRunList(runsPage: RunsPage): string {
   const lines: string[] = [];
 
   const totalRuns = runsPage.data.length;
-  lines.push(`Found ${totalRuns} run${totalRuns === 1 ? "" : "s"}`);
+  const environment = runsPage.data[0]?.env.name;
+  lines.push(
+    `Found ${totalRuns} run${totalRuns === 1 ? "" : "s"}${environment === undefined ? "" : ` in ${echo(environment, "run-env")}`}`
+  );
   lines.push("");
 
   if (totalRuns === 0) {
@@ -422,10 +478,8 @@ function formatRunSummary(run: ListRunResponseItem): string {
   const parts: string[] = [];
 
   parts.push(`${run.id}`);
-  parts.push(fenceUntrusted(run.taskIdentifier, "run-task"));
+  parts.push(echo(run.taskIdentifier, "run-task"));
   parts.push(`${formatStatus(run.status)}`);
-
-  parts.push(`env:${fenceUntrusted(run.env.name, "run-env")}`);
 
   let timeInfo = "";
   if (run.finishedAt) {
@@ -448,11 +502,9 @@ function formatRunSummary(run: ListRunResponseItem): string {
   }
 
   if (run.tags && run.tags.length > 0) {
-    const tagStr =
-      run.tags.length > 2
-        ? `${run.tags.slice(0, 2).join(", ")}+${run.tags.length - 2}`
-        : run.tags.join(", ");
-    parts.push(`tags:[${fenceUntrusted(tagStr, "run-tags")}]`);
+    const shown = run.tags.slice(0, 2).map((tag) => echo(tag, "run-tags"));
+    const more = run.tags.length > 2 ? `+${run.tags.length - 2}` : "";
+    parts.push(`tags:[${shown.join(", ")}${more}]`);
   }
 
   if (run.isTest) {
@@ -488,7 +540,7 @@ export function formatSpanDetail(span: RetrieveSpanDetailResponseBody): string {
   lines.push(`Level: ${span.level}`);
   lines.push(`Started: ${formatDateTime(span.startTime)}`);
   lines.push(`Duration: ${formatDuration(span.durationMs)}`);
-  if (span.entityType) lines.push(`Entity Type: ${span.entityType}`);
+  if (span.entityType) lines.push(`Entity Type: ${fenceUntrusted(span.entityType, "span-entity")}`);
 
   if (span.ai) {
     lines.push("");
@@ -558,7 +610,9 @@ export function formatSpanDetail(span: RetrieveSpanDetailResponseBody): string {
     lines.push("");
     lines.push("### Triggered Runs");
     for (const run of span.triggeredRuns) {
-      lines.push(`- ${run.runId} (${run.taskIdentifier}) - ${run.status.toLowerCase()}`);
+      lines.push(
+        `- ${run.runId} (${fenceUntrusted(run.taskIdentifier, "run-task")}) - ${run.status.toLowerCase()}`
+      );
     }
   }
 

@@ -6,6 +6,8 @@ description: "Tasks are functions that can run for a long time and provide stron
 
 There are different types of tasks including regular tasks and [scheduled tasks](/tasks/scheduled).
 
+<Gated id="r4n8v2" />
+
 ## Hello world task and how to trigger it
 
 Here's an incredibly simple task:
@@ -159,6 +161,12 @@ export const timeSensitiveTask = task({
 ```
 
 You can override this per-trigger by passing `ttl` in the trigger options, or set a project-wide default in your [trigger.config.ts](/config/config-file#ttl). Set `ttl: 0` to opt out of a config-level TTL. See [Time-to-live (TTL)](/runs#time-to-live-ttl) for more information.
+
+### All task options
+
+Every option `task()` accepts, generated from the SDK's `TaskOptions` type.
+
+<SdkType name="TaskOptions" />
 
 ## Global lifecycle hooks
 

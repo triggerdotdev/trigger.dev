@@ -782,8 +782,10 @@ export class SpanPresenter extends BasePresenter {
     const [triggeredRuns, startedSession] = await Promise.all([
       runStore.findRuns(
         {
+          // Span ids are not tenant identifiers: list only child runs in the run's environment.
           where: {
             parentSpanId: spanId,
+            runtimeEnvironmentId: environmentId,
           },
           select: {
             friendlyId: true,

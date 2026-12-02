@@ -1,3 +1,5 @@
+import { createRedisClusterClient, type Cluster } from "@internal/redis";
+import { ClickhouseFeedStore } from "@internal/run-store";
 import invariant from "tiny-invariant";
 import { env } from "~/env.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
@@ -5,7 +7,10 @@ import { singleton } from "~/utils/singleton";
 import { isSplitEnabled } from "~/v3/runOpsMigration/splitMode.server";
 import { nonAliasedShards } from "~/v3/runOpsShards.server";
 import { meter, provider } from "~/v3/tracer.server";
+import { snapshotClusterOptions } from "~/v3/utils/snapshotStoreConnection.server";
+import { runsReplicationBootInputs } from "./runsReplicationBootInputs.server";
 import {
+  type ConfiguredSource,
   setRunsReplicationConfiguredSources,
   setRunsReplicationGlobal,
 } from "./runsReplicationGlobal.server";
@@ -13,6 +18,7 @@ import { runsReplicationSourceMetrics } from "./runsReplicationMetrics.server";
 import { scheduleReplicationExit } from "./replicationUnrecoverableExit.server";
 import {
   RunsReplicationService,
+  type RunsReplicationServiceSource,
   type RunsReplicationSource,
 } from "./runsReplicationService.server";
 import { signalsEmitter } from "./signals.server";
@@ -167,6 +173,78 @@ class ShardDirectUrlMissingError extends SplitReplicationMisconfiguredError {
   }
 }
 
+/**
+ * A process that can store runs in MemoryDB with the MemoryDB source off: those runs would never
+ * reach ClickHouse.
+ */
+class MemoryDbSourceMissingError extends SplitReplicationMisconfiguredError {
+  constructor() {
+    super(
+      'this process can store runs in MemoryDB but RUN_REPLICATION_MEMORYDB_ENABLED is not "1": ' +
+        "those runs would never reach ClickHouse. Turn the MemoryDB replication source on."
+    );
+    this.name = "MemoryDbSourceMissingError";
+  }
+}
+
+/**
+ * The MemoryDB source on with nothing to read a run's state: every pending change would stay
+ * pending.
+ */
+class MemoryDbReaderMissingError extends SplitReplicationMisconfiguredError {
+  constructor() {
+    super(
+      "RUN_REPLICATION_MEMORYDB_ENABLED is on but no MemoryDB run store supplies the feed's read of " +
+        "a run's state in this process: the active run record has not registered its store"
+    );
+    this.name = "MemoryDbReaderMissingError";
+  }
+}
+
+/**
+ * The MemoryDB source on without a usable connection setting: it would read nothing. Carries the
+ * parse error's message only, never the URL, which can hold a password.
+ */
+class MemoryDbConnectionMissingError extends SplitReplicationMisconfiguredError {
+  constructor(reason?: string) {
+    super(
+      "RUN_REPLICATION_MEMORYDB_ENABLED is on but RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL " +
+        (reason === undefined ? "is not set" : `is not usable: ${reason}`) +
+        ": the MemoryDB replication source has no connection."
+    );
+    this.name = "MemoryDbConnectionMissingError";
+  }
+}
+
+/**
+ * The MemoryDB source on with async inserts not awaited: a change would be cleared as landed before
+ * ClickHouse has it, and lost if that insert fails.
+ */
+class MemoryDbAsyncInsertError extends SplitReplicationMisconfiguredError {
+  constructor() {
+    super(
+      "RUN_REPLICATION_MEMORYDB_ENABLED is on with RUN_REPLICATION_INSERT_STRATEGY insert_async and " +
+        'RUN_REPLICATION_WAIT_FOR_ASYNC_INSERT not "1": a pending change would be cleared before ' +
+        "its rows land. Wait for async inserts or use the insert strategy."
+    );
+    this.name = "MemoryDbAsyncInsertError";
+  }
+}
+
+/**
+ * A MemoryDB origin generation that does not fit the version's top 8 bits: every change would fail
+ * to be versioned and stay pending.
+ */
+class MemoryDbOriginGenerationOutOfRangeError extends SplitReplicationMisconfiguredError {
+  constructor(originGeneration: number) {
+    super(
+      `RUN_REPLICATION_MEMORYDB_ORIGIN_GENERATION is ${originGeneration}, outside 0 to 255: ` +
+        "every MemoryDB change would stay pending. Set a generation from 0 to 255."
+    );
+    this.name = "MemoryDbOriginGenerationOutOfRangeError";
+  }
+}
+
 export function assertReplicationCoversSplit(args: {
   splitEnabled: boolean;
   sources: RunsReplicationSource[];
@@ -202,6 +280,62 @@ export function assertReplicationCoversSplit(args: {
       seen.add(source[field]);
     }
   }
+}
+
+/** Refuses a boot whose MemoryDB source is missing, misconfigured or shares a generation. */
+export function assertReplicationCoversMemoryDb(args: {
+  enabled: boolean;
+  hasMemoryDbRunStore: boolean;
+  hasReader: boolean;
+  connectionUrl: string | undefined;
+  insertStrategy: "insert" | "insert_async";
+  waitForAsyncInsert: boolean;
+  originGeneration: number;
+  /** Today's sources, as buildReplicationSources returns them. */
+  sources: RunsReplicationSource[];
+}): void {
+  if (args.hasMemoryDbRunStore && !args.enabled) {
+    throw new MemoryDbSourceMissingError();
+  }
+  if (!args.enabled) {
+    return;
+  }
+  if (!args.hasReader) {
+    throw new MemoryDbReaderMissingError();
+  }
+  if (args.connectionUrl === undefined) {
+    throw new MemoryDbConnectionMissingError();
+  }
+  try {
+    snapshotClusterOptions(args.connectionUrl);
+  } catch (error) {
+    throw new MemoryDbConnectionMissingError(error instanceof Error ? error.message : "invalid");
+  }
+  if (args.insertStrategy === "insert_async" && !args.waitForAsyncInsert) {
+    throw new MemoryDbAsyncInsertError();
+  }
+  if (args.originGeneration < 0 || args.originGeneration > 255) {
+    throw new MemoryDbOriginGenerationOutOfRangeError(args.originGeneration);
+  }
+  if (args.sources.some((s) => s.originGeneration === args.originGeneration)) {
+    throw new DuplicateReplicationIdentityError("originGeneration", args.originGeneration);
+  }
+}
+
+/** The registry's entries for the status route, in the service's source order. */
+export function configuredReplicationSources(
+  sources: RunsReplicationServiceSource[]
+): ConfiguredSource[] {
+  return sources.map((s) =>
+    s.kind === "memorydb"
+      ? {
+          kind: "memorydb",
+          id: s.id,
+          originGeneration: s.originGeneration,
+          isLeader: () => s.feedStore.isLeaseHeld(),
+        }
+      : { id: s.id, slotName: s.slotName, originGeneration: s.originGeneration }
+  );
 }
 
 function initializeRunsReplicationInstance() {
@@ -350,7 +484,39 @@ function initializeRunsReplicationInstance() {
           })),
         });
 
-        if (sources.length > 1) {
+        const inputs = runsReplicationBootInputs();
+        const memoryDbEnabled = env.RUN_REPLICATION_MEMORYDB_ENABLED === "1";
+        assertReplicationCoversMemoryDb({
+          enabled: memoryDbEnabled,
+          hasMemoryDbRunStore: inputs.hasMemoryDbRunStore,
+          hasReader: inputs.memoryDbReader !== undefined,
+          connectionUrl: env.RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL,
+          insertStrategy: env.RUN_REPLICATION_INSERT_STRATEGY,
+          waitForAsyncInsert: env.RUN_REPLICATION_WAIT_FOR_ASYNC_INSERT === "1",
+          originGeneration: env.RUN_REPLICATION_MEMORYDB_ORIGIN_GENERATION,
+          sources,
+        });
+
+        // The MemoryDB source goes after today's sources. Its connection lives for the process.
+        let feedClient: Cluster | undefined;
+        let serviceSources: RunsReplicationServiceSource[] = sources;
+        if (memoryDbEnabled && inputs.memoryDbReader && env.RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL) {
+          feedClient = createRedisClusterClient(
+            snapshotClusterOptions(env.RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL)
+          );
+          serviceSources = [
+            ...sources,
+            {
+              kind: "memorydb",
+              id: "memorydb",
+              originGeneration: env.RUN_REPLICATION_MEMORYDB_ORIGIN_GENERATION,
+              reader: inputs.memoryDbReader,
+              feedStore: new ClickhouseFeedStore(feedClient),
+            },
+          ];
+        }
+
+        if (serviceSources.length > 1) {
           // Release the bootstrap instance's eager replication client (Redis + Redlock)
           // before replacing it, or it leaks for the process lifetime. shutdown() is idempotent.
           await service.shutdown();
@@ -362,17 +528,20 @@ function initializeRunsReplicationInstance() {
             pgConnectionUrl: legacyDatabaseUrl,
             slotName: env.RUN_REPLICATION_SLOT_NAME,
             publicationName: env.RUN_REPLICATION_PUBLICATION_NAME,
-            sources,
+            sources: serviceSources,
           });
           setRunsReplicationGlobal(service);
-          setRunsReplicationConfiguredSources(
-            sources.map((s) => ({
-              id: s.id,
-              slotName: s.slotName,
-              originGeneration: s.originGeneration,
-            }))
-          );
+          setRunsReplicationConfiguredSources(configuredReplicationSources(serviceSources));
         }
+
+        // The cluster client connects lazily and does not queue, so without this every first tick
+        // fails. Not awaited: on a cluster reporting cluster_state:fail, ioredis leaves connect()
+        // pending while it retries, and today's sources must start anyway; the source's ticks retry.
+        void feedClient
+          ?.connect()
+          .catch((error) =>
+            console.error("🗃️ Runs replication MemoryDB connection failed", { error })
+          );
 
         return clickhouseFactory.isReady().then(() => service.start());
       })

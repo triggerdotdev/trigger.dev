@@ -152,18 +152,17 @@ export function isSandboxRun(annotations: unknown): boolean {
 }
 
 /**
- * Why stored run annotations pin a run to microVM compute: a sandbox run, or a run of a
- * compute-only organization. Such a run is never moved to a container lane. Undefined when the run
- * may move.
+ * Why stored run annotations pin a run to microVM compute: a sandbox run, a run of a compute-only
+ * organization, or a run that needs the secret proxy. Such a run is never moved to a container
+ * lane. Undefined when the run may move.
  */
-export function computeOnlyReason(annotations: unknown): "sandbox" | "compute_only" | undefined {
+export function computeOnlyReason(
+  annotations: unknown
+): "sandbox" | "compute_only" | "secret_proxy" | undefined {
   if (isSandboxRun(annotations)) return "sandbox";
-  if (
-    typeof annotations === "object" &&
-    annotations !== null &&
-    (annotations as Record<string, unknown>).computeOnly === true
-  ) {
-    return "compute_only";
-  }
+  if (typeof annotations !== "object" || annotations === null) return undefined;
+  const record = annotations as Record<string, unknown>;
+  if (record.computeOnly === true) return "compute_only";
+  if (record.secretProxyRequired === true) return "secret_proxy";
   return undefined;
 }

@@ -31,6 +31,17 @@ export const GetRunDetailsInput = CommonRunsInput.extend({
 
 export type GetRunDetailsInput = z.output<typeof GetRunDetailsInput>;
 
+export const GetRunLogDownloadInput = CommonRunsInput.extend({
+  format: z
+    .enum(["log", "jsonl", "markdown"])
+    .describe(
+      "The file format: log (plain text lines), jsonl (one JSON object per line) or markdown (a table)"
+    )
+    .default("log"),
+});
+
+export type GetRunLogDownloadInput = z.output<typeof GetRunLogDownloadInput>;
+
 export const GetSpanDetailsInput = CommonRunsInput.extend({
   spanId: z
     .string()

@@ -51,7 +51,9 @@ When you add a private connection in the dashboard, the following happens:
 
 ### Connecting from your task code
 
-When the connection becomes **Active**, the dashboard shows the assigned endpoint IP. Plug it into the connection-string environment variable your task already reads (for example, `DATABASE_URL` set on the **Environment Variables** page):
+When the connection becomes **Active**, the dashboard shows the assigned endpoint IP. Plug it into the connection-string environment variable your task already reads (for example, `DATABASE_URL` set on the **Environment Variables** page).
+
+<DashboardFigure name="private-connections" highlight="status:1, assigned-ip:2" />
 
 <Note>
   A private connection is scoped to your **organization**, not to a single environment. The same
@@ -61,6 +63,7 @@ When the connection becomes **Active**, the dashboard shows the assigned endpoin
   reach the endpoint IP — use a regular public connection there.)
 </Note>
 
+Then read it in your task:
 
 ```typescript
 import { task } from "@trigger.dev/sdk";

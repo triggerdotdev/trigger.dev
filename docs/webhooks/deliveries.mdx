@@ -16,6 +16,7 @@ The environment's **Webhooks** page lists its endpoints with their URL, whether 
 | **Subscribers** | Every task, agent session and channel subscribed to the endpoint, with each one's filter. |
 | **Waiters** | Runs currently [waiting](/webhooks/waiters) on the endpoint. |
 | **Test** | Sends a sample event through the endpoint. |
+| **Settings** | The Webhook URL, the signing secret actions, the verification scheme, and Disable endpoint. |
 
 The endpoint's details show its URL, source, verification scheme and signing secret actions. See [Connect a provider](/webhooks/connect).
 
@@ -47,11 +48,13 @@ Delivery status tracks routing. Each run it started has its own status and retry
 
 Open a delivery to see its payload and headers, and a row per subscriber with its result (`SUCCEEDED`, `FILTERED` with the reason, or `FAILED` with the error) and a link to the run it started. Waiting runs are summarized in one row: how many waiters matched, how many were resumed, and how many failed to resume.
 
+<DashboardFigure name="webhook-delivery" highlight="targets-tab:1, target-run:2" />
+
 A subscriber that fails transiently is retried on its own; subscribers that already succeeded are not run again.
 
 ## Replay
 
-Replaying a delivery routes its event again as a new delivery. Filters are checked again, so the replay reaches the subscribers that would take the event now:
+Replaying a delivery routes its event again as a new delivery. Filters are checked again, so the replay reaches the subscribers that would take the event now. Choose **Replay** on the delivery's page, or call the API:
 
 ```bash
 curl -X POST "https://api.trigger.dev/api/v1/webhooks/deliveries/whd_1234/replay" \

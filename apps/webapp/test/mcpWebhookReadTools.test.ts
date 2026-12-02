@@ -7,6 +7,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
@@ -118,7 +119,7 @@ async function seed(
   const b = await createTestOrgProjectWithMember(prisma);
   await prisma.organization.update({
     where: { id: a.organization.id },
-    data: { featureFlags: { hasWebhooksAccess: true } },
+    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, hasWebhooksAccess: true } },
   });
   const env = await createRuntimeEnvironment(prisma, {
     projectId: a.project.id,
@@ -762,7 +763,7 @@ describe("hosted webhook read tools", () => {
       await createEndpoint(prisma, scopes.own, { declaredId: "payments", taskId: "orders" });
       await prisma.organization.update({
         where: { id: a.organization.id },
-        data: { featureFlags: {} },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
       });
 
       const calls: Array<[string, Record<string, unknown>]> = [

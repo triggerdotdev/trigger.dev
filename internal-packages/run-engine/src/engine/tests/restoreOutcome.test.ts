@@ -592,7 +592,7 @@ async function dequeueColdStart(
   engine: RunEngine,
   prisma: PrismaClient,
   workerId?: string,
-  annotations?: { computeOnly?: true; executionMode?: "SANDBOX" }
+  annotations?: { computeOnly?: true; executionMode?: "SANDBOX"; secretProxyRequired?: true }
 ) {
   const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
   const taskIdentifier = "test-task";
@@ -737,10 +737,11 @@ describe("RunEngine reportRestoreOutcome for a cold start", () => {
     }
   );
 
-  // Catches: a compute-only or sandbox run moved to a container lane on a cold-start miss.
+  // Catches: a compute-only, sandbox or secret proxy run moved to a container lane on a cold-start miss.
   containerTest.for([
     { name: "compute-only", annotations: { computeOnly: true as const } },
     { name: "sandbox", annotations: { executionMode: "SANDBOX" as const } },
+    { name: "secret proxy", annotations: { secretProxyRequired: true as const } },
   ])(
     "fallback requeues a $name run in place",
     async ({ annotations }, { prisma, redisOptions }) => {

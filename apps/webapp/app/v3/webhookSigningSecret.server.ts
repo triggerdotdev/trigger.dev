@@ -20,7 +20,10 @@ export function webhookSigningSecretKey(endpointId: string): string {
   return `webhook:signing-secret:${endpointId}`;
 }
 
-function isAsymmetricWebhookEndpoint(endpoint: SecretEndpoint): boolean {
+export const ASYMMETRIC_GENERATE_REFUSAL =
+  "Cannot generate a secret for an asymmetric endpoint; set its public key instead.";
+
+export function isAsymmetricWebhookEndpoint(endpoint: SecretEndpoint): boolean {
   const parsed = WebhookVerifierArtifact.safeParse(endpoint.verifierArtifact);
   return parsed.success && "config" in parsed.data && parsed.data.config.scheme === "asymmetric";
 }
@@ -209,10 +212,7 @@ export async function generateWebhookSigningSecret(
   options: StoreOptions = {}
 ): Promise<({ ok: true; secret: string } & StoreResult) | { ok: false; error: string }> {
   if (isAsymmetricWebhookEndpoint(endpoint)) {
-    return {
-      ok: false,
-      error: "Cannot generate a secret for an asymmetric endpoint; set its public key instead.",
-    };
+    return { ok: false, error: ASYMMETRIC_GENERATE_REFUSAL };
   }
   const secret = `whsec_${randomBytes(32).toString("hex")}`;
   const stored = await storeWebhookSigningSecret(endpoint, secret, options);

@@ -61,6 +61,56 @@ export function pathHasPrefix(pathname: string, prefix: string): boolean {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);
 }
 
+const RUN_LOG_DOWNLOAD_PATH = /^\/api\/v1\/runs\/[^/]+\/logs\/download\/?$/;
+
+/** Hides the token of a run log download link, a path or a full URL; other URLs are returned as is. */
+export function redactRunLogDownloadToken(value: string): string {
+  const queryIndex = value.indexOf("?");
+  if (queryIndex === -1) return value;
+
+  const base = value.slice(0, queryIndex);
+  let pathname: string;
+  try {
+    pathname = new URL(base, "http://localhost").pathname;
+  } catch {
+    return value;
+  }
+  if (!RUN_LOG_DOWNLOAD_PATH.test(normalizeLikeRouter(pathname))) return value;
+
+  const params = new URLSearchParams(value.slice(queryIndex + 1));
+  if (!params.has("token")) return value;
+  params.set("token", "[redacted]");
+  return `${base}?${params.toString()}`;
+}
+
+/** Hides a download token in a Sentry event's request, whose query may sit in query_string. */
+export function redactRunLogDownloadEventRequest(request?: {
+  url?: string;
+  query_string?: unknown;
+}): void {
+  if (!request?.url) return;
+  const query = request.query_string;
+  const target = typeof query === "string" && query ? `${request.url}?${query}` : request.url;
+  if (redactRunLogDownloadToken(target) === target) return;
+  request.url = redactRunLogDownloadToken(request.url);
+  delete request.query_string;
+}
+
+/** Span attributes that replace the URL the HTTP instrumentation records for a download link. */
+export function redactedIncomingUrlAttributes(request: {
+  url?: string;
+  headers: { host?: string };
+}): Record<string, string> {
+  const target = request.url ?? "";
+  const redacted = redactRunLogDownloadToken(target);
+  if (redacted === target) return {};
+  return {
+    "http.target": redacted,
+    "http.url": `http://${request.headers.host ?? "localhost"}${redacted}`,
+    "url.query": redacted.slice(redacted.indexOf("?") + 1),
+  };
+}
+
 export function sanitizeHttpUrl(value: string): string {
   const queryIndex = value.indexOf("?");
   const path = queryIndex === -1 ? value : value.slice(0, queryIndex);
