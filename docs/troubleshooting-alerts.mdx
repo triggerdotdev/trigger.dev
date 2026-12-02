@@ -60,6 +60,8 @@ A run counts as failed when it crashed, hit a system failure, timed out or compl
 | A new error appearing      | An error group is seen for the first time.          |
 | This error occurring again | The error group you picked occurs again.            |
 
+You can also create an Errors alert from the **Errors** page with **Watch**.
+
 ### Health alerts
 
 | Check                      | Raises when                                                                                         |
@@ -72,7 +74,7 @@ Pick one check, or several for one combined alert. Each check has thresholds you
 
 ### Queues alerts
 
-Queues alerts watch queue depth, how long the oldest run has been waiting, concurrency usage, scheduling delay, or a queue stalling. They watch one queue, queues matching a pattern such as `worker-*`, or all queues. They need queue metrics for your environment; if those aren't available, Queues alerts aren't offered.
+Queues alerts watch queue depth, how long the oldest run has been waiting, concurrency usage, scheduling delay, or a queue stalling. They watch one queue, queues matching a pattern such as `worker-*`, or all queues. They are offered only when queue metrics are enabled on the Trigger.dev instance.
 
 ### Limits alerts
 
@@ -92,7 +94,7 @@ Queue size and Webhook processing only have the approaching signal.
 
 When you watch more than one limit, choose **Raise when any** to raise when at least one selected limit fires, or **Raise when all** to raise only when every selected limit fires at the same time.
 
-Environment concurrency and Queue size need queue metrics for your environment. If they aren't available, they aren't offered.
+Environment concurrency and Queue size are offered only when queue metrics are enabled on the Trigger.dev instance.
 
 A limit shows "No data" until its metrics exist, for example before your environment has made any API requests or received any webhooks. You can query these metrics yourself, see [Platform limit metrics](/observability/query#platform-limit-metrics).
 
@@ -183,7 +185,7 @@ Alerts created before the current Alerts continue to work. To see them, click th
 
 **Any run failing** behaves differently from a Task run failure alert. It doesn't send one notification per failed run. It raises when the number of failed runs crosses its threshold, notifies once, and stays quiet until you mark it resolved.
 
-Error group alerts, created from the **Errors** page, aren't listed under Legacy alerts and can't be replaced. They keep working. To watch errors with the new alerts, create an [Errors alert](#errors-alerts).
+Error group alerts created earlier from the **Errors** page aren't listed under Legacy alerts and can't be replaced. They keep working. To watch errors with the new alerts, create an [Errors alert](#errors-alerts).
 
 ### Replace a legacy alert
 
@@ -761,7 +763,7 @@ This webhook is sent by error group alerts. The payload is available on the `obj
 
 ### Alert Raised
 
-This webhook is sent each time a new alert or group raises. It is not sent when an alert recovers. The payload is available on the `object` property.
+This webhook is sent when a new alert or group raises and notifies, not when it recovers or raises again before you mark it resolved. The payload is available on the `object` property.
 
 Use `@trigger.dev/sdk` 4.9.2 or later. Older versions don't have the `alert.raised` type, and `webhooks.constructEvent` throws a `WebhookError` for this webhook.
 
