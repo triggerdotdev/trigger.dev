@@ -1,5 +1,6 @@
 import { Redis, type RedisOptions } from "@internal/redis";
 import { createPostgresContainer, postgresAndRedisTest } from "@internal/testcontainers";
+import net from "node:net";
 import { Client } from "pg";
 import { LogicalReplicationClient } from "./client.js";
 import type { MessageRelation, PgoutputMessage } from "./pgoutput.js";
@@ -1304,6 +1305,195 @@ describe("Replication Client", () => {
         await client.stop();
         await pg.end();
         await archive.container.stop({ timeout: 0 });
+      }
+    }
+  );
+
+  postgresAndRedisTest(
+    "streamHeartbeatTimeoutMs reconnects when a replication stream silently stalls",
+    async ({ postgresContainer, prisma, redisOptions }) => {
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+
+      const pgHost = postgresContainer.getHost();
+      const pgPort = postgresContainer.getPort();
+      const pgUrl = new URL(postgresContainer.getConnectionUri());
+
+      let blackholeActive = false;
+      const upstreamSockets = new Set<net.Socket>();
+      const clientSockets = new Set<net.Socket>();
+      let connectionCount = 0;
+
+      const proxy = net.createServer((clientSocket) => {
+        connectionCount++;
+        const connIndex = connectionCount;
+        clientSockets.add(clientSocket);
+
+        const upstreamSocket = net.createConnection({ host: pgHost, port: pgPort });
+        upstreamSockets.add(upstreamSocket);
+
+        clientSocket.on("data", (chunk) => {
+          if (blackholeActive && connIndex === 1) return;
+          if (!upstreamSocket.destroyed) upstreamSocket.write(chunk);
+        });
+        upstreamSocket.on("data", (chunk) => {
+          if (blackholeActive && connIndex === 1) return;
+          if (!clientSocket.destroyed) clientSocket.write(chunk);
+        });
+
+        const cleanup = () => {
+          clientSockets.delete(clientSocket);
+          upstreamSockets.delete(upstreamSocket);
+          if (!clientSocket.destroyed) clientSocket.destroy();
+          if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+        };
+        clientSocket.on("error", cleanup);
+        upstreamSocket.on("error", cleanup);
+        clientSocket.on("close", cleanup);
+        upstreamSocket.on("close", cleanup);
+      });
+
+      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+      const proxyAddress = proxy.address() as net.AddressInfo;
+      pgUrl.hostname = "127.0.0.1";
+      pgUrl.port = String(proxyAddress.port);
+
+      const client = new LogicalReplicationClient({
+        name: "watchdog-stall-test",
+        slotName: "watchdog_stall_slot",
+        publicationName: "watchdog_stall_pub",
+        redisOptions,
+        table: "TaskRun",
+        pgConfig: { connectionString: pgUrl.toString() },
+        resubscribeOnFailure: true,
+        resubscribeMinDelayMs: 50,
+        resubscribeMaxDelayMs: 100,
+        streamHeartbeatTimeoutMs: 150,
+      });
+
+      const errors: Error[] = [];
+      const starts: number[] = [];
+      const logs: Array<{ lsn: string; log: PgoutputMessage }> = [];
+
+      client.events.on("error", (err) => errors.push(err));
+      client.events.on("start", () => starts.push(Date.now()));
+      client.events.on("data", (data) => logs.push(data));
+
+      try {
+        await client.subscribe();
+        for (let i = 0; i < 40 && starts.length < 1; i++) {
+          await setTimeout(50);
+        }
+        expect(starts).toHaveLength(1);
+
+        // Silently blackhole the first TCP connection: no frames, no socket error/close.
+        blackholeActive = true;
+
+        // Wait for watchdog to trip, destroy the stalled socket, and resubscribe on a fresh one.
+        for (let i = 0; i < 60 && starts.length < 2; i++) {
+          await setTimeout(50);
+        }
+
+        expect(errors.some((e) => e.message.includes("Replication stream stalled"))).toBe(true);
+        expect(starts.length).toBeGreaterThanOrEqual(2);
+
+        // Verify the reconnected stream actually receives new changes.
+        const org = await prisma.organization.create({ data: { title: "t", slug: "t-stall" } });
+        const proj = await prisma.project.create({
+          data: {
+            name: "t",
+            slug: "t-stall",
+            organizationId: org.id,
+            externalRef: "t-stall",
+          },
+        });
+        const env = await prisma.runtimeEnvironment.create({
+          data: {
+            slug: "t-stall",
+            type: "DEVELOPMENT",
+            projectId: proj.id,
+            organizationId: org.id,
+            apiKey: "t-stall",
+            pkApiKey: "t-stall",
+            shortcode: "t-stall",
+          },
+        });
+        await prisma.taskRun.create({
+          data: {
+            friendlyId: "run_after_stall",
+            taskIdentifier: "my-task",
+            payload: "{}",
+            traceId: "t1",
+            spanId: "s1",
+            queue: "test",
+            runtimeEnvironmentId: env.id,
+            projectId: proj.id,
+          },
+        });
+
+        const found = await waitForLogs(logs, 0, (f) => f.some((m) => m.tag === "insert"));
+        expect(found.some((m) => m.tag === "insert")).toBe(true);
+      } finally {
+        await client.shutdown();
+        for (const s of clientSockets) s.destroy();
+        for (const s of upstreamSockets) s.destroy();
+        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      }
+    }
+  );
+
+  postgresAndRedisTest(
+    "periodic keepalive (0x6b) frames reset the stream watchdog and prevent disconnects",
+    async ({ postgresContainer, prisma, redisOptions }) => {
+      await prisma.$executeRawUnsafe(`ALTER TABLE public."TaskRun" REPLICA IDENTITY FULL;`);
+
+      const client = new LogicalReplicationClient({
+        name: "watchdog-keepalive-test",
+        slotName: "watchdog_keepalive_slot",
+        publicationName: "watchdog_keepalive_pub",
+        redisOptions,
+        table: "TaskRun",
+        pgConfig: { connectionString: postgresContainer.getConnectionUri() },
+        resubscribeOnFailure: true,
+        resubscribeMinDelayMs: 50,
+        resubscribeMaxDelayMs: 100,
+        streamHeartbeatTimeoutMs: 200,
+      });
+
+      const errors: Error[] = [];
+      const starts: number[] = [];
+      const heartbeats: number[] = [];
+
+      client.events.on("error", (err) => errors.push(err));
+      client.events.on("start", () => starts.push(Date.now()));
+      client.events.on("heartbeat", () => heartbeats.push(Date.now()));
+
+      try {
+        await client.subscribe();
+        for (let i = 0; i < 40 && starts.length < 1; i++) {
+          await setTimeout(50);
+        }
+        expect(starts).toHaveLength(1);
+
+        // Send valid 0x6b Primary keepalive frames every 75ms for 450ms (> 200ms timeout).
+        const keepalive = Buffer.alloc(18);
+        keepalive[0] = 0x6b;
+        keepalive.writeUInt32BE(1, 5); // LSN 0/1
+
+        for (let i = 0; i < 6; i++) {
+          await setTimeout(75);
+          // @ts-expect-error accessing private connection to simulate inbound keepalive frames
+          client.connection?.emit("copyData", {
+            length: keepalive.length,
+            chunk: keepalive,
+            name: "copyData",
+          });
+        }
+
+        expect(heartbeats.length).toBeGreaterThanOrEqual(6);
+        expect(errors).toHaveLength(0);
+        expect(starts).toHaveLength(1);
+      } finally {
+        await client.shutdown();
       }
     }
   );

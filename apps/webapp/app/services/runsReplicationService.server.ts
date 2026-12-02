@@ -488,6 +488,7 @@ export class RunsReplicationService {
       const client = new LogicalReplicationClient({
         pgConfig: {
           connectionString: source.pgConnectionUrl,
+          connectionTimeoutMillis: 10_000,
         },
         name: `${options.serviceName}:${source.id}`,
         slotName: source.slotName,
@@ -497,6 +498,7 @@ export class RunsReplicationService {
         redisOptions: options.redisOptions,
         autoAcknowledge: false,
         resubscribeOnFailure: true,
+        streamHeartbeatTimeoutMs: 90_000,
         maxResubscribeAttempts: options.maxResubscribeAttempts,
         publicationActions: ["insert", "update", "delete"],
         logger:

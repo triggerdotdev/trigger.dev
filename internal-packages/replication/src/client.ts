@@ -116,6 +116,13 @@ export interface LogicalReplicationClientOptions {
   ackIntervalSeconds?: number;
 
   /**
+   * Watchdog timeout in ms for inbound replication stream traffic (`0x77` XLogData or `0x6b`
+   * Primary keepalive). When exceeded, the stalled socket is destroyed with an error so the
+   * client reconnects. Off by default when omitted or `<= 0`.
+   */
+  streamHeartbeatTimeoutMs?: number;
+
+  /**
    * The actions to publish to the publication.
    */
   publicationActions?: Array<"insert" | "update" | "delete" | "truncate">;
@@ -166,6 +173,8 @@ export class LogicalReplicationClient {
   private ackIntervalSeconds: number;
   private lastAckTimestamp: number = 0;
   private ackIntervalTimer: NodeJS.Timeout | null = null;
+  private streamHeartbeatTimeoutMs: number;
+  private streamWatchdogTimer: NodeJS.Timeout | null = null;
   private _isStopped: boolean = false;
   private _tracer: Tracer;
   private resubscribeOnFailure: boolean;
@@ -207,6 +216,7 @@ export class LogicalReplicationClient {
     this.leaderLockAcquireAdditionalTimeMs = options.leaderLockAcquireAdditionalTimeMs ?? 1000;
     this.leaderLockRetryIntervalMs = options.leaderLockRetryIntervalMs ?? 500;
     this.ackIntervalSeconds = options.ackIntervalSeconds ?? 10;
+    this.streamHeartbeatTimeoutMs = options.streamHeartbeatTimeoutMs ?? 0;
     this.resubscribeOnFailure = options.resubscribeOnFailure ?? false;
     this.resubscribeMinDelayMs = options.resubscribeMinDelayMs ?? 1000;
     this.resubscribeMaxDelayMs = options.resubscribeMaxDelayMs ?? 30000;
@@ -258,6 +268,7 @@ export class LogicalReplicationClient {
         clearInterval(this.ackIntervalTimer);
         this.ackIntervalTimer = null;
       }
+      this.#clearStreamWatchdog();
       // Release leader lock if held
       await this.#releaseLeaderLock();
 
@@ -292,6 +303,7 @@ export class LogicalReplicationClient {
         clearInterval(this.ackIntervalTimer);
         this.ackIntervalTimer = null;
       }
+      this.#clearStreamWatchdog();
 
       return this;
     });
@@ -348,6 +360,8 @@ export class LogicalReplicationClient {
       clearInterval(this.ackIntervalTimer);
       this.ackIntervalTimer = null;
     }
+
+    this.#clearStreamWatchdog();
 
     this.connection?.removeAllListeners();
     this.connection = null;
@@ -602,7 +616,8 @@ export class LogicalReplicationClient {
         return this;
       }
 
-      this.connection.once("replicationStart", () => {
+      const connection = this.connection;
+      connection.once("replicationStart", () => {
         if (this._intentionalStop) {
           // shutdown() raced the stream start — tear this attempt down.
           void this.#cleanupAttempt();
@@ -612,10 +627,11 @@ export class LogicalReplicationClient {
         this.resubscribeAttempts = 0;
         this.recoveryFailures = 0;
         this.resubscribeGaveUp = false;
+        this.#armStreamWatchdog(attemptEpoch, connection);
         this.events.emit("start");
       });
 
-      this.connection.on(
+      connection.on(
         "copyData",
         async ({ chunk: buffer }: { length: number; chunk: Buffer; name: string }) => {
           // pgoutput protocol: 0x77 = XLogData, 0x6b = Primary keepalive
@@ -623,6 +639,7 @@ export class LogicalReplicationClient {
             this.logger.warn("Unknown replication message type", { byte: buffer[0] });
             return;
           }
+          this.#armStreamWatchdog(attemptEpoch, connection);
           const lsn =
             buffer.readUInt32BE(1).toString(16).toUpperCase() +
             "/" +
@@ -1371,5 +1388,51 @@ export class LogicalReplicationClient {
         await this.acknowledge(this.lastAcknowledgedLsn);
       }
     }, 1000);
+  }
+
+  #clearStreamWatchdog(): void {
+    if (this.streamWatchdogTimer) {
+      clearTimeout(this.streamWatchdogTimer);
+      this.streamWatchdogTimer = null;
+    }
+  }
+
+  #armStreamWatchdog(attemptEpoch: number, connection: Connection): void {
+    this.#clearStreamWatchdog();
+    if (this.streamHeartbeatTimeoutMs <= 0) return;
+    if (
+      this._intentionalStop ||
+      attemptEpoch !== this.subscribeEpoch ||
+      this.connection !== connection
+    ) {
+      return;
+    }
+
+    this.streamWatchdogTimer = setTimeout(() => {
+      this.streamWatchdogTimer = null;
+      if (
+        this._intentionalStop ||
+        attemptEpoch !== this.subscribeEpoch ||
+        this.connection !== connection
+      ) {
+        return;
+      }
+
+      this.logger.error("Replication stream stalled", {
+        name: this.options.name,
+        slotName: this.options.slotName,
+        publicationName: this.options.publicationName,
+        streamHeartbeatTimeoutMs: this.streamHeartbeatTimeoutMs,
+      });
+
+      // @ts-ignore pg does not type the client's connection stream
+      const stream: { destroy(error?: Error): void } | undefined = connection.stream;
+      const stalledError = new Error("Replication stream stalled");
+      if (stream) {
+        stream.destroy(stalledError);
+      } else {
+        connection.emit("error", stalledError);
+      }
+    }, this.streamHeartbeatTimeoutMs);
   }
 }
