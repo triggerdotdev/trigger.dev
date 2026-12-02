@@ -49,6 +49,7 @@ import { plainError } from "./format/insights";
 import { runNotFoundAnswer } from "./runElsewhere.server";
 import { markRefusal } from "../gate/withMcpToolAuth.server";
 import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
+import { INVALID_CURSOR, checkPeriod, isRunsCursor } from "./readArguments";
 import { untrusted } from "./format/logFields";
 import { friendlyIdPattern } from "./schemas/bulkActions";
 import {
@@ -264,6 +265,17 @@ export function createRunsTools(options: RunsToolsOptions = {}): McpToolDefiniti
       if (input.cursor !== undefined && input.before !== undefined) {
         return plainError("Invalid arguments: pass cursor or before, not both");
       }
+
+      for (const [name, cursor] of [
+        ["cursor", input.cursor],
+        ["before", input.before],
+      ] as const) {
+        if (cursor !== undefined && !isRunsCursor(cursor)) {
+          return plainError(`The ${name} argument is invalid. ${INVALID_CURSOR}`);
+        }
+      }
+      const listPeriod = input.period === undefined ? undefined : checkPeriod(input.period);
+      if (listPeriod && !listPeriod.ok) return plainError(listPeriod.error);
 
       const parsedParams = ApiRunListSearchParams.safeParse(
         Object.fromEntries(

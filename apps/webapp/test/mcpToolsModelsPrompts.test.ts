@@ -864,3 +864,27 @@ describe("MCP prompt read tools", () => {
     }
   );
 });
+
+describe("get_model_usage unreadable period", () => {
+  containerTestWithClickhouse(
+    "refuses a period that is not a duration instead of reporting no models",
+    async ({ prisma, clickhouseContainer }) => {
+      const { call } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+
+      const results = [
+        await call("get_model_usage", { period: "0d" }),
+        await call("get_model_usage", { period: "abc" }),
+      ];
+
+      expect(results.map((r) => [r.isError, textOf(r)])).toEqual([
+        [true, expect.stringMatching(/^The period argument .*0d.* is not a duration/)],
+        [
+          true,
+          expect.stringMatching(
+            /^Invalid arguments\..*period: a period is a number and m, h, d or w/s
+          ),
+        ],
+      ]);
+    }
+  );
+});

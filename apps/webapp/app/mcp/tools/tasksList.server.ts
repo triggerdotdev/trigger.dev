@@ -12,7 +12,8 @@ import { findCurrentWorkerFromEnvironment } from "~/v3/models/workerDeployment.s
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, resolveToolEnvironment, textResult } from "./define.server";
 import { plainError } from "./format/insights";
-import { untrusted } from "./format/logFields";
+import { fenceUntrusted } from "../gate/fence.server";
+import { quoted, untrusted } from "./format/logFields";
 import { startReadBudget } from "./readBudget.server";
 import { CommonProjectsInput } from "./schemas/common";
 
@@ -83,16 +84,17 @@ function renderTask(
   activity: HourlyTaskActivity | undefined,
   running: UnifiedRunningStates | undefined
 ) {
+  const customer = [
+    `id: ${quoted(item.slug, 128)}`,
+    ...(item.agentType ? [`agent type: ${quoted(item.agentType, 64)}`] : []),
+    `file: ${quoted(item.filePath, 512)}`,
+    ...(details?.exportName ? [`export: ${quoted(details.exportName, 128)}`] : []),
+    ...(details?.description ? [`description: ${quoted(details.description, 1_000)}`] : []),
+  ];
   return [
-    `- ${untrusted(item.slug, "task-slug", 128)}`,
-    `  kind: ${KINDS[item.kind]}${item.isSandbox ? " (sandboxed)" : ""}${
-      item.agentType ? `, agent type ${untrusted(item.agentType, "task-agent-type", 64)}` : ""
-    }`,
-    `  file: ${untrusted(item.filePath, "task-file-path", 512)}`,
-    `  export: ${details?.exportName ? untrusted(details.exportName, "task-export-name", 128) : "unknown"}`,
-    ...(details?.description
-      ? [`  description: ${untrusted(details.description, "task-description", 1_000)}`]
-      : []),
+    `- ${fenceUntrusted(customer.join(", "), "task")}`,
+    `  kind: ${KINDS[item.kind]}${item.isSandbox ? " (sandboxed)" : ""}`,
+    ...(details?.exportName ? [] : ["  export: unknown"]),
     `  ${activityLine(item.slug, activity)}`,
     `  ${runningLine(item, running, activity?.[item.slug] !== undefined)}`,
   ];

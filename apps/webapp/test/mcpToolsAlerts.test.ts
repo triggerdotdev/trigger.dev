@@ -276,7 +276,14 @@ describe("legacy MCP read tools", () => {
 
       expect(textOf(ok)).toContain("hostile-alert-name");
       expect(outsideFences(textOf(ok))).not.toContain("hostile-alert-name");
-      expect(denied).toMatchObject({ isError: true, content: [{ text: "Not authorized" }] });
+      expect(denied).toMatchObject({
+        isError: true,
+        content: [
+          {
+            text: `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call list_alerts again.`,
+          },
+        ],
+      });
     }
   );
 
@@ -334,7 +341,14 @@ describe("legacy MCP read tools", () => {
       request
     );
 
-    expect(result).toMatchObject({ isError: true, content: [{ text: "Not authorized" }] });
+    expect(result).toMatchObject({
+      isError: true,
+      content: [
+        {
+          text: `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call get_report again.`,
+        },
+      ],
+    });
   });
 
   it("search_docs is callable without a subject", async () => {

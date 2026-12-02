@@ -35,7 +35,18 @@
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",
-              "properties": {}
+              "properties": {
+                "organization": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Organization slug, exact match."
+                },
+                "search": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Case-insensitive text in a project name, slug or projectRef."
+                }
+              }
             },
             "annotations": {
               "readOnlyHint": true,

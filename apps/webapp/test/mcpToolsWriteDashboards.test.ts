@@ -284,7 +284,14 @@ describe("MCP dashboard and prompt write tools", () => {
         request
       );
 
-      expect(result).toMatchObject({ isError: true, content: [{ text: "Not authorized" }] });
+      expect(result).toMatchObject({
+        isError: true,
+        content: [
+          {
+            text: `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call remove_prompt_override again.`,
+          },
+        ],
+      });
       const labels = await prisma.promptVersion.findFirstOrThrow({
         where: { promptId: bPrompt.id },
       });

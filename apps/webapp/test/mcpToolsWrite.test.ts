@@ -33,7 +33,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("~/mcp/confirm/storeInstance.server", () => import("./helpers/mcpConfirm"));
-vi.mock("~/db.server", () => ({
+vi.mock("~/db.server", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   get sqlDatabaseSchema() {
     return testSqlDatabaseSchema;
   },
@@ -80,6 +81,47 @@ function textOf(result: { content: Array<{ type: string; text?: string }> }) {
   return result.content.map((c) => c.text).join("\n");
 }
 
+async function currentWorker(
+  prisma: PrismaClient,
+  scope: { projectId: string; environmentId: string }
+) {
+  const worker = await prisma.backgroundWorker.create({
+    data: {
+      friendlyId: uniqueId("worker"),
+      contentHash: "hash",
+      projectId: scope.projectId,
+      runtimeEnvironmentId: scope.environmentId,
+      version: "20250101.1",
+      metadata: {},
+    },
+  });
+  await prisma.backgroundWorkerTask.create({
+    data: {
+      friendlyId: uniqueId("task"),
+      slug: "my-task",
+      filePath: "src/trigger/my-task.ts",
+      workerId: worker.id,
+      projectId: scope.projectId,
+      runtimeEnvironmentId: scope.environmentId,
+    },
+  });
+  const deployment = await prisma.workerDeployment.create({
+    data: {
+      friendlyId: uniqueId("deployment"),
+      contentHash: "hash",
+      shortCode: uniqueId("sc"),
+      version: worker.version,
+      status: "DEPLOYED",
+      projectId: scope.projectId,
+      environmentId: scope.environmentId,
+      workerId: worker.id,
+    },
+  });
+  await prisma.workerDeploymentPromotion.create({
+    data: { label: "current", deploymentId: deployment.id, environmentId: scope.environmentId },
+  });
+}
+
 async function seed(prisma: PrismaClient) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;
   markReadReplicaClient(prisma);
@@ -97,6 +139,7 @@ async function seed(prisma: PrismaClient) {
     type: "PRODUCTION",
     slug: "prod",
   });
+  await currentWorker(prisma, { projectId: a.project.id, environmentId: environment.id });
   await createRuntimeEnvironment(prisma, {
     projectId: b.project.id,
     organizationId: b.organization.id,
@@ -172,7 +215,7 @@ describe("mcp write tools", () => {
       run.friendlyId
     );
     expect(text).toContain(`Run ${run.friendlyId} canceled.`);
-    expect(text).toContain("Status: CANCELED");
+    expect(text).toContain("Status: canceled");
     expect(text).toMatch(/Task: <untrusted-data source="run-task"[^>]*>my-task<\/untrusted-data/);
   });
 
@@ -462,7 +505,9 @@ describe("mcp write tools", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("Not authorized");
+    expect(textOf(result)).toBe(
+      `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call cancel_run again.`
+    );
     expect(cancelRun).not.toHaveBeenCalled();
   });
 

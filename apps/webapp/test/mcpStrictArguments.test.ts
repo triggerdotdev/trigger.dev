@@ -33,7 +33,7 @@ import { pending, resetConfirmations } from "./helpers/mcpConfirm";
 
 const IDENTITY = { kind: "pat" as const, userId: "user_1", tokenId: "tok_1" };
 const LONG_KEY = `a-${"b".repeat(98)}`;
-const EMPTY_SCHEMA_TOOLS = ["list_orgs", "list_projects"];
+const EMPTY_SCHEMA_TOOLS = ["list_orgs"];
 
 const runs: unknown[] = [];
 const renameThing = defineWriteTool({
@@ -220,6 +220,17 @@ describe("unknown tool arguments", () => {
         args: expect.objectContaining({ payload, options: expect.objectContaining({ metadata }) }),
       },
     ]);
+  });
+
+  // Mutation: list_projects back to no fields -> the placeholder is tolerated again.
+  it("refuses a placeholder argument on list_projects", async () => {
+    reached.length = 0;
+    const result = await callTool("/all", "list_projects", { random_string: "x" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain(
+      "Unknown field random_string. Known fields: organization, search."
+    );
+    expect(reached).toEqual([]);
   });
 
   // Mutation: register any one tool with the plain object schema -> that tool reaches its handler.

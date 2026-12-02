@@ -649,7 +649,7 @@ describe("error read tools", () => {
       expect(text).toMatch(/Ignored at \S+, until it occurs more than 5 times a minute/);
       expect(text).toMatch(/Ignore reason: <untrusted-data [^>]*>known flake</);
       expect(text).toMatch(/Dashboard: http\S+\/errors\/fpAlpha/);
-      const listed = [...text.matchAll(/^- (run_\w+) \| COMPLETED_WITH_ERRORS \| 20260101\.1/gm)];
+      const listed = [...text.matchAll(/^- (run_\w+) \| failed \| 20260101\.1/gm)];
       expect(listed).toHaveLength(2);
       for (const [, id] of listed) expect(runs.map((r) => r.friendlyId)).toContain(id);
     }
@@ -718,7 +718,7 @@ describe("error read tools", () => {
 describe("list window", () => {
   // Catches: an empty list without the window it read and how to widen it, a window reported
   // other than the whole minutes counted, a window cut by retention reported as the one asked for,
-  // an unreadable period named as if it had been applied, or a period with extra text printed bare.
+  // or a period with extra text printed bare.
   containerTestWithClickhouse(
     "list_errors names the window it counted",
     async ({ prisma, clickhouseContainer }) => {
@@ -772,7 +772,6 @@ describe("list window", () => {
       });
       const empty = await relative({ search: "matches nothing at all" }, 1);
       const year = await relative({ period: "365d" }, 30);
-      const unreadable = await relative({ period: "soon" }, 1);
       const withText = await list({ period: "5d foo" });
 
       const ok = { onMinutes: true, start: true, end: true };
@@ -789,7 +788,6 @@ describe("list window", () => {
           keptDays: year.text.match(/kept for (\d+) days/)?.[1],
           old: year.text.includes("error_fpOld"),
         },
-        unreadable: unreadable.shape,
         withText: /\(period <untrusted-data source="error-period"[^>]*>5d foo</.test(withText),
       }).toEqual({
         explicit: {
@@ -800,7 +798,6 @@ describe("list window", () => {
         },
         empty: { ...ok, requested: "the default period 1d", widen: true },
         year: { ...ok, requested: "period 365d", keptDays: "30", old: false },
-        unreadable: { ...ok, requested: "the default period 1d" },
         withText: true,
       });
     }
@@ -1643,6 +1640,25 @@ describe("error write tools", () => {
         stale: true,
         rows: [{ status: "IGNORED" }],
       });
+    }
+  );
+});
+
+describe("list_errors unreadable period", () => {
+  containerTestWithClickhouse(
+    "refuses a period that is not a duration instead of using the default",
+    async ({ prisma, clickhouseContainer }) => {
+      const { call } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+
+      const results = [
+        await call("list_errors", { period: "abc" }),
+        await call("list_errors", { period: "0d" }),
+      ];
+
+      expect(results.map((r) => [r.isError, textOf(r)])).toEqual([
+        [true, expect.stringMatching(/^The period argument .*abc.* is not a duration\. .*Nothing/)],
+        [true, expect.stringMatching(/^The period argument .*0d.* is not a duration/)],
+      ]);
     }
   );
 });

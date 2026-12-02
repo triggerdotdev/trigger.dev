@@ -1,6 +1,7 @@
 import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
 import { WAITPOINT_ID, WAITPOINT_LIST_CURSOR } from "../schemas/waitpoints";
 import { untrusted } from "./logFields";
+import { renderRunStatus } from "./runStatus";
 import { notFoundIn, type SearchedEnvironment } from "./toolErrors";
 
 const ID_CHARS = 128;
@@ -10,7 +11,6 @@ const OUTPUT_CHARS = 8_000;
 
 const STATUSES = new Set(["WAITING", "COMPLETED", "TIMED_OUT"]);
 const TYPES = new Set(["RUN", "DATETIME", "MANUAL", "BATCH"]);
-const RUN_STATUS = /^[A-Z_]{1,32}$/;
 
 const waitpointId = (id: string) =>
   WAITPOINT_ID.test(id) ? id : untrusted(id, "waitpoint-id", ID_CHARS);
@@ -119,7 +119,7 @@ function renderOutput(token: TokenDetail): string[] {
 const renderRun = (run: ConnectedRun) =>
   run.status === undefined || run.taskIdentifier === undefined
     ? `- ${runId(run.friendlyId)}`
-    : `- ${runId(run.friendlyId)} | status ${RUN_STATUS.test(run.status) ? run.status : untrusted(run.status, "waitpoint-run-status", ID_CHARS)} | task ${untrusted(run.taskIdentifier, "waitpoint-run-task", ID_CHARS)}`;
+    : `- ${runId(run.friendlyId)} | status ${renderRunStatus(run.status, "waitpoint-run-status", ID_CHARS)} | task ${untrusted(run.taskIdentifier, "waitpoint-run-task", ID_CHARS)}`;
 
 export function renderTokenDetail(
   token: TokenDetail,
