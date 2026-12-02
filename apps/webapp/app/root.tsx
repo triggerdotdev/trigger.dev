@@ -28,6 +28,11 @@ import { getImpersonationState, getRawImpersonationId } from "./services/imperso
 import { getUser } from "./services/session.server";
 import { adminOriginForRequest } from "./services/adminOrigin.server";
 import { docsHintCookie } from "./services/docsReader.server";
+import { signupConversionsForPage } from "./services/signupConversions.server";
+import {
+  enteringSignupConversionPage,
+  isSignupConversionPage,
+} from "./utils/signupConversionPages";
 import {
   normalizeIconContrast,
   normalizeSystemDarkTheme,
@@ -132,6 +137,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Every login, logout and ended session passes through a dashboard page.
   const docsHint = docsHintCookie(request, !!user);
   if (docsHint) headers.append("Set-Cookie", docsHint);
+
+  // Managed cloud only. Never throws; the plugin decides and queues any ad conversions.
+  if (user && features.isManagedCloud && isSignupConversionPage(new URL(request.url).pathname)) {
+    const { setCookies } = await signupConversionsForPage(request, user);
+    for (const cookie of setCookies) headers.append("Set-Cookie", cookie);
+  }
   const appOrigin = adminOriginForRequest(request) ?? env.APP_ORIGIN;
 
   return typedjson(
@@ -169,6 +180,10 @@ export type LoaderType = typeof loader;
 export const shouldRevalidate: ShouldRevalidateFunction = (options) => {
   if (options.formAction === "/resources/environment") {
     return false;
+  }
+
+  if (enteringSignupConversionPage(options.currentUrl, options.nextUrl)) {
+    return true;
   }
 
   // A detail page tab switch: nothing here reads `?tab=`.

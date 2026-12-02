@@ -67,6 +67,7 @@ import {
   runOrgProvisioningJob,
 } from "./services/orgProvisioningJobs.server";
 import { webhookEngine } from "./webhookEngine.server";
+import { runSignupConversionJob, signupConversionJob } from "~/services/signupConversions.server";
 
 function initializeWorker() {
   const redisOptions = {
@@ -352,6 +353,7 @@ function initializeWorker() {
           maxAttempts: 12,
         },
       },
+      "signupConversions.send": signupConversionJob,
       "org.provisionStagingEnvironments": {
         schema: OrgProvisioningPayloadSchema,
         visibilityTimeoutMs: ORG_PROVISIONING_VISIBILITY_TIMEOUT_MS,
@@ -510,6 +512,9 @@ function initializeWorker() {
       },
       "org.provisionStagingEnvironments": async ({ payload }) => {
         await runOrgProvisioningJob("org.provisionStagingEnvironments", payload.organizationId);
+      },
+      "signupConversions.send": async ({ payload }) => {
+        await runSignupConversionJob(payload);
       },
     },
   });
