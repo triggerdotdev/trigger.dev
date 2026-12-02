@@ -206,7 +206,7 @@ const { parts } = useRealtimeStream<{ url: string }>(runId, "frames", {
 });
 ```
 
-`refreshAccessToken` is also available on [`useApiClient` and `TriggerAuthContext`](/realtime/auth), so every hook under a provider shares one refresher.
+`refreshAccessToken` is also available on `useApiClient` and [`TriggerAuthContext`](/realtime/react-hooks/overview#set-the-token-once-for-many-hooks), so every hook under a provider shares one refresher.
 
 ### Using Default Stream
 
@@ -310,6 +310,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   return (
     <div>
@@ -346,6 +347,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   const text = streams.openai?.map((part) => part).join("");
 
@@ -361,6 +363,7 @@ export function MyComponent({
 As you can see above, each stream is an array of the type you provided, keyed by the stream name. If instead of a pure text stream you have a stream of objects, you can provide the type of the object:
 
 ```tsx
+import { useRealtimeRunWithStreams } from "@trigger.dev/react-hooks";
 import type { TextStreamPart } from "ai";
 import type { myTask } from "@/trigger/myTask";
 
@@ -378,6 +381,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   const text = streams.openai
     ?.filter((stream) => stream.type === "text-delta")
@@ -484,6 +488,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   return (
     <div>

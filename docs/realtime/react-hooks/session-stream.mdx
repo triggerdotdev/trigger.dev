@@ -1,10 +1,10 @@
 ---
 title: "Read a session channel in React"
 sidebarTitle: "Session streams"
-description: "Subscribe to a session's output or input channel from React with useSessionStream: accumulate records, resume from a cursor, and read only the latest."
+description: "Subscribe to a session's output channel from React with useSessionStream: accumulate records, resume from a cursor, and read only the latest."
 ---
 
-**`useSessionStream` subscribes to one channel of a [session](/ai-chat/sessions) and updates a `records` array as new records arrive.** It reads the `out` channel by default (the agent's output) or `in` (the input channel). It is read-only; `useSession` is reserved for two-way (read and write) communication.
+**`useSessionStream` subscribes to one channel of a [session](/ai-chat/sessions) and updates a `records` array as new records arrive.** In the browser it reads the session's `out` channel (the agent's output). Reading the `in` channel requires a secret key, so do it on your server, never in the browser; a Public Access Token gets `403`. See [session scopes](/management/authentication#session-scopes). It is read-only; `useSession` is reserved for two-way (read and write) communication.
 
 <Note>
   Requires a Public Access Token with the `read:sessions:{id}` scope. See [Realtime
@@ -40,7 +40,7 @@ export function SessionViewer({
 ```tsx
 const { records, lastEventId, lastControl, error, stop } = useSessionStream(sessionId, {
   accessToken: "pk_...", // Required: public access token with read:sessions:{id}
-  io: "out", // Optional: "out" (default) or "in"
+  io: "out", // Optional: "out" (default). Read "in" on your server; a public token gets 403
   from: "beginning", // Optional: "beginning" (default) or "latest"
   maxRecords: 100, // Optional: keep only the most recent N records (default: unbounded)
   lastEventId: undefined, // Optional: resume cursor
