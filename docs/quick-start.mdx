@@ -31,6 +31,10 @@ Sign up at [Trigger.dev Cloud](https://cloud.trigger.dev) (or [self-host](/self-
 
 </Steps>
 
+<Note>
+  Two install and startup warnings are safe to ignore: npm 12 [blocking install scripts](/troubleshooting#install-scripts-blocked-by-npm-12), and a [`localStorage` warning](/troubleshooting#localstorage-warning-on-node-25-and-later) on Node 25 and later, as long as `trigger dev` reaches "Local worker ready".
+</Note>
+
 ## Triggering tasks from your app
 
 The test page in the dashboard verifies that your task works. To trigger tasks from your own code, open the API Keys page for your Development environment and create a named key with **Trigger only** access. Set the key as `TRIGGER_SECRET_KEY` in your `.env` file.
