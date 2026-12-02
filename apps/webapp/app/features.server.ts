@@ -2,6 +2,7 @@ import { env } from "./env.server";
 import { isAlertsConfigured } from "./v3/services/alerts/alertsConfigured.server";
 import { queueMetricsEnabled } from "./v3/services/alerts/offeredCapabilities.server";
 import { requestUrl } from "./utils/requestUrl.server";
+import { remoteMcpOpen } from "./v3/canUseRemoteMcp.server";
 
 export type TriggerFeatures = {
   isManagedCloud: boolean;
@@ -35,7 +36,7 @@ function featuresForHost(host: string): TriggerFeatures {
   return {
     isManagedCloud: isManagedCloud(host),
     hasPrivateConnections: hasPrivateConnections(host),
-    isMcpServerEnabled: env.MCP_SERVER_ENABLED,
+    isMcpServerEnabled: env.MCP_SERVER_ENABLED && remoteMcpOpen(),
     queueMetricsQueryTables: env.QUEUE_METRICS_QUERY_TABLES_VISIBLE === "1",
     queueMetricsEnabled: queueMetricsEnabled(),
     alertsConfigured: isAlertsConfigured({ alertsEnabled: env.ALERTS_ENABLED }),

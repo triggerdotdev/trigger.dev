@@ -60,7 +60,8 @@ import {
   resolveAndRecheckUserActorClaims,
   updateLastAccessedAtIfStale,
 } from "~/services/personalAccessToken.server";
-import { loader as authorizeLoader } from "~/routes/oauth.authorize";
+import { loader as authorizeRouteLoader } from "~/routes/oauth.authorize";
+import { authorizeLoader as authorizeLoaderFor } from "~/services/oauth/authorizeRoute.server";
 import {
   buildOAuthRedirect,
   oauthCodeKey,
@@ -71,16 +72,38 @@ import { publicOnlyLookup, type MetadataTransport } from "~/services/oauth/cimdF
 import { isPublicAddress } from "~/services/publicAddress.server";
 import { registerClient, resolveClient } from "~/services/oauth/clients.server";
 import { sweepOAuthClients } from "~/services/oauth/clientSweep.server";
-import { action as tokenAction } from "~/routes/oauth.token";
-import { action as revokeAction } from "~/routes/oauth.revoke";
+import { action as tokenRouteAction } from "~/routes/oauth.token";
+import { tokenAction as tokenActionFor } from "~/services/oauth/tokenRoute.server";
+import { action as revokeRouteAction } from "~/routes/oauth.revoke";
+import { revokeAction as revokeActionFor } from "~/services/oauth/revokeRoute.server";
 import { OAUTH_IP_LIMITS, checkOAuthIpRateLimit } from "~/services/oauth/rateLimit.server";
 import {
   exchangeAuthorizationCode,
   exchangeRefreshToken,
   revokeToken,
 } from "~/services/oauth/token.server";
+import type { OAuthAvailability } from "~/services/oauth/availability.server";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/server-runtime";
+import { loader as metadataRouteLoader } from "~/routes/[.well-known].oauth-authorization-server";
+import { metadataLoader } from "~/services/oauth/metadataRoute.server";
+import { action as registerRouteAction } from "~/routes/oauth.register";
+import { registerAction } from "~/services/oauth/registerRoute.server";
+import { createReloadingRegistry } from "~/utils/reloadingRegistry.server";
+import type { FeatureFlagCatalog } from "~/v3/featureFlags";
+import { remoteMcpOpen, userHasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
+import { createTestOrgProjectWithMember } from "./fixtures/environmentVariablesFixtures";
+import { featuresForUrl } from "~/features.server";
 
 vi.setConfig({ testTimeout: 60_000 });
+
+const open: OAuthAvailability = {
+  mcpServerEnabled: true,
+  remoteMcpOpen: () => true,
+  userHasRemoteMcp: async () => true,
+};
+const authorizeLoader = (args: LoaderFunctionArgs) => authorizeLoaderFor(args, open);
+const tokenAction = (args: ActionFunctionArgs) => tokenActionFor(args, open);
+const revokeAction = (args: ActionFunctionArgs) => revokeActionFor(args, open);
 
 const REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback";
 const RESOURCE = "https://mcp.example.com/mcp";
@@ -96,7 +119,25 @@ function createUser(prisma: any) {
     data: {
       email: `oauth-server-${userCounter}-${Date.now()}@example.com`,
       authenticationMethod: "MAGIC_LINK",
+      orgMemberships: {
+        create: {
+          organization: {
+            create: {
+              slug: `oauth-server-${userCounter}-${Date.now()}`,
+              title: "OAuth server",
+              featureFlags: { hasRemoteMcp: true },
+            },
+          },
+        },
+      },
     },
+  });
+}
+
+function setRemoteMcp(userId: string, enabled: boolean) {
+  return db.client.organization.updateMany({
+    where: { members: { some: { userId } } },
+    data: { featureFlags: { hasRemoteMcp: enabled } },
   });
 }
 
@@ -1121,36 +1162,6 @@ describe("OAuth authorization server", () => {
     expect(result).toMatchObject({ ok: true, body: { redirect_uris: [uri] } });
   });
 
-  postgresTest("register accepts the redirect list VS Code sends", async ({ prisma }) => {
-    db.client = prisma;
-    const redirect_uris = [
-      "https://insiders.vscode.dev/redirect",
-      "https://vscode.dev/redirect",
-      "http://127.0.0.1/",
-      "http://127.0.0.1:33418/",
-    ];
-    const result = await registerClient({ redirect_uris });
-    expect(result).toMatchObject({ ok: true, body: { redirect_uris: [...redirect_uris].sort() } });
-  });
-
-  postgresTest(
-    "a metadata document with VS Code's redirect list is accepted",
-    async ({ prisma }) => {
-      db.client = prisma;
-      const clientId = "https://vscode.dev/oauth/client-metadata.json";
-      const redirect_uris = ["http://127.0.0.1:33418/", "https://vscode.dev/redirect"];
-      const transport = documentTransport(
-        200,
-        JSON.stringify({ client_id: clientId, redirect_uris, client_name: "VS Code" })
-      );
-
-      expect(await resolveClient(clientId, transport)).toMatchObject({
-        kind: "CIMD",
-        redirectUris: redirect_uris,
-      });
-    }
-  );
-
   postgresTest.for([
     { kind: "DCR", clientId: "legacy-dcr" },
     { kind: "CIMD", clientId: "https://client.example.com/metadata.json" },
@@ -1242,4 +1253,336 @@ describe("OAuth authorization server", () => {
     const error = await new Promise((resolve) => publicOnlyLookup("localhost", {}, resolve));
     expect(error).toBeInstanceOf(Error);
   });
+
+  postgresTest(
+    "refresh is refused while the user lacks the MCP server, and the grant survives",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const user = await createUser(prisma);
+      const clientId = await register();
+      const issued = await grant(clientId, user.id);
+      const rotated = await exchangeRefreshToken(refreshParams(clientId, issued.refresh_token));
+      if (!rotated.ok) throw new Error(rotated.body.error_description);
+      const hashedToken = hashToken(rotated.body.refresh_token);
+
+      await setRemoteMcp(user.id, false);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const refused = await exchangeRefreshToken(
+          refreshParams(clientId, rotated.body.refresh_token)
+        );
+        expect(refused).toMatchObject({ ok: false, body: { error: "invalid_grant" } });
+      }
+      expect(
+        await prisma.oAuthRefreshToken.findFirstOrThrow({ where: { hashedToken } })
+      ).toMatchObject({ usedAt: null, replacedById: null });
+      expect(await livePats(user.id)).toBe(1);
+
+      await setRemoteMcp(user.id, true);
+      const restored = await exchangeRefreshToken(
+        refreshParams(clientId, rotated.body.refresh_token)
+      );
+      expect(restored.ok).toBe(true);
+    }
+  );
+
+  postgresTest(
+    "a code is refused when the user lost the MCP server after consent",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const user = await createUser(prisma);
+      const clientId = await register();
+      const { verifier, challenge } = pkce();
+      const code = await authorize(clientId, challenge, user.id);
+
+      await setRemoteMcp(user.id, false);
+      const refused = await exchangeAuthorizationCode(tokenParams(clientId, code, verifier), audit);
+      expect(refused).toMatchObject({ ok: false, body: { error: "invalid_grant" } });
+      expect(await prisma.personalAccessToken.count({ where: { userId: user.id } })).toBe(0);
+
+      await setRemoteMcp(user.id, true);
+      const issued = await exchangeAuthorizationCode(tokenParams(clientId, code, verifier), audit);
+      expect(issued.ok).toBe(true);
+    }
+  );
+});
+
+describe("OAuth endpoints before the MCP server is enabled for anyone", () => {
+  beforeEach(() => {
+    (globalThis as any).__trigger_singletons = {};
+    mockEnv.RATE_LIMIT_REDIS_HOST = "127.0.0.1";
+    mockEnv.RATE_LIMIT_REDIS_PORT = 1;
+    mockEnv.RATE_LIMIT_REDIS_PASSWORD = undefined;
+  });
+
+  async function availability(
+    prisma: any,
+    mcpServerEnabled: boolean,
+    globalFlags: Record<string, boolean> = {}
+  ): Promise<OAuthAvailability> {
+    db.client = prisma;
+    for (const [key, value] of Object.entries(globalFlags)) {
+      await prisma.featureFlag.create({ data: { key, value } });
+    }
+    const registry = createReloadingRegistry<Partial<FeatureFlagCatalog>>({
+      name: "test-oauth-availability",
+      intervalMs: 10_000,
+      autoStart: false,
+      load: async () =>
+        Object.fromEntries(
+          (await prisma.featureFlag.findMany()).map((row: { key: string; value: unknown }) => [
+            row.key,
+            row.value,
+          ])
+        ),
+    });
+    await registry.reload();
+    return {
+      mcpServerEnabled,
+      remoteMcpOpen: () => remoteMcpOpen(registry),
+      userHasRemoteMcp: (userId) => userHasRemoteMcp(userId, prisma),
+    };
+  }
+
+  const args = (path: string, init?: RequestInit) =>
+    ({
+      request: new Request(`https://app.example.com${path}`, init),
+      params: {},
+      context: {},
+    }) as any;
+
+  const routes = (clientId: string) => [
+    { name: "metadata", call: (a: OAuthAvailability) => metadataLoader(a) },
+    {
+      name: "register",
+      call: (a: OAuthAvailability) =>
+        registerAction(
+          args("/oauth/register", {
+            method: "POST",
+            body: JSON.stringify({ redirect_uris: [REDIRECT_URI], client_name: "Claude" }),
+          }),
+          a
+        ),
+    },
+    {
+      name: "token",
+      call: (a: OAuthAvailability) =>
+        tokenActionFor(args("/oauth/token", { method: "POST", body: "grant_type=password" }), a),
+    },
+    {
+      name: "revoke",
+      call: (a: OAuthAvailability) =>
+        revokeActionFor(args("/oauth/revoke", { method: "POST", body: "token=nope" }), a),
+    },
+    {
+      name: "authorize",
+      call: (a: OAuthAvailability) =>
+        authorizeLoaderFor(
+          args(`/oauth/authorize?${authorizeParams(clientId, pkce().challenge)}`),
+          a
+        ),
+    },
+  ];
+
+  async function snapshot(response: Response) {
+    return { status: response.status, headers: [...response.headers], body: await response.text() };
+  }
+
+  postgresTest(
+    "every route answers exactly like the MCP server is off while no global flag is on",
+    async ({ prisma }) => {
+      const { user } = await createTestOrgProjectWithMember(prisma);
+      session.user = { id: user.id, isImpersonating: false };
+      const off = await availability(prisma, false);
+      const closed = await availability(prisma, true);
+      const clientId = await register();
+
+      for (const route of routes(clientId)) {
+        const expected = await snapshot(await route.call(off));
+        expect(expected, route.name).toEqual({ status: 404, headers: [], body: "" });
+        expect(await snapshot(await route.call(closed)), route.name).toEqual(expected);
+      }
+    }
+  );
+
+  postgresTest(
+    "metadata and register answer once the global endpoints flag is on",
+    async ({ prisma }) => {
+      const open = await availability(prisma, true, { hasRemoteMcpEndpoints: true });
+      const [metadata, registration] = routes("unused");
+
+      const metadataResponse = await metadata.call(open);
+      expect(metadataResponse.status).toBe(200);
+      expect(metadataResponse.headers.get("cache-control")).toBe("no-cache");
+      expect(await metadataResponse.json()).toEqual(authorizationServerMetadata());
+
+      const registered = await registration.call(open);
+      expect(registered.status).toBe(201);
+      expect((await registered.json()).client_id).toEqual(expect.any(String));
+    }
+  );
+
+  postgresTest.for([
+    { name: "a user without an eligible organization gets 404", eligible: false, status: 404 },
+    { name: "an eligible user goes on to consent", eligible: true, status: 302 },
+  ])("authorize: $name", async ({ eligible, status }, { prisma }) => {
+    const open = await availability(prisma, true, { hasRemoteMcpEndpoints: true });
+    const user = await createUser(prisma);
+    await setRemoteMcp(user.id, eligible);
+    session.user = { id: user.id, isImpersonating: false };
+    const authorize = routes(await register())[4];
+
+    const response = await authorize.call(open);
+    expect(response.status).toBe(status);
+    if (eligible) {
+      expect(response.headers.get("Location")).toMatch(/^\/account\/authorization-code\//);
+    } else {
+      expect(await snapshot(response)).toEqual({ status: 404, headers: [], body: "" });
+    }
+  });
+
+  postgresTest(
+    "authorize answers 404 to a logged-out visitor while the MCP server is off",
+    async ({ prisma }) => {
+      session.user = null;
+      const off = await availability(prisma, false);
+      const authorize = routes("unused")[4];
+
+      expect(await snapshot(await authorize.call(off))).toEqual({
+        status: 404,
+        headers: [],
+        body: "",
+      });
+    }
+  );
+
+  postgresTest(
+    "the routes' default wiring is closed before the global flags have loaded",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const user = await createUser(prisma);
+      session.user = { id: user.id, isImpersonating: false };
+      const clientId = await register();
+      const post = (path: string, body: string) => args(path, { method: "POST", body });
+
+      const responses = {
+        metadata: await metadataRouteLoader(),
+        register: await registerRouteAction(
+          post("/oauth/register", JSON.stringify({ redirect_uris: [REDIRECT_URI] }))
+        ),
+        token: await tokenRouteAction(post("/oauth/token", "grant_type=password")),
+        revoke: await revokeRouteAction(post("/oauth/revoke", "token=nope")),
+        authorize: await authorizeRouteLoader(
+          args(`/oauth/authorize?${authorizeParams(clientId, pkce().challenge)}`)
+        ),
+      };
+      for (const [name, response] of Object.entries(responses)) {
+        expect(await snapshot(response), name).toEqual({ status: 404, headers: [], body: "" });
+      }
+    }
+  );
+
+  it("the browser is not told the MCP server is on before the global flags have loaded", () => {
+    expect(featuresForUrl(new URL("https://app.example.com/")).isMcpServerEnabled).toBe(false);
+  });
+
+  postgresTest(
+    "register keeps only the loopback URI of VS Code's redirect list",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const redirect_uris = [
+        "https://insiders.vscode.dev/redirect",
+        "https://vscode.dev/redirect",
+        "http://127.0.0.1:33418/",
+      ];
+      const result = await registerClient({ redirect_uris, client_name: "VS Code" });
+      expect(result).toMatchObject({
+        ok: true,
+        body: { redirect_uris: ["http://127.0.0.1:33418/"] },
+      });
+      const again = await registerClient({
+        redirect_uris: ["http://127.0.0.1:33418/"],
+        client_name: "VS Code",
+      });
+      expect(again).toMatchObject({
+        body: { client_id: (result as { body: { client_id: string } }).body.client_id },
+      });
+      expect(await prisma.oAuthClient.count()).toBe(1);
+    }
+  );
+
+  postgresTest.for([
+    [
+      "only the vscode.dev URIs",
+      ["https://vscode.dev/redirect", "https://insiders.vscode.dev/redirect"],
+    ],
+    [
+      "another disallowed URI",
+      ["https://vscode.dev/redirect", "https://evil.com/cb", "http://127.0.0.1:1/"],
+    ],
+  ] as Array<[string, string[]]>)(
+    "register refuses a list with %s",
+    async ([, redirect_uris], { prisma }) => {
+      db.client = prisma;
+      const result = await registerClient({ redirect_uris });
+      expect(result).toMatchObject({ ok: false, body: { error: "invalid_redirect_uri" } });
+      expect(await prisma.oAuthClient.count()).toBe(0);
+    }
+  );
+
+  postgresTest(
+    "a metadata document with VS Code's list is stored without vscode.dev, which authorize refuses",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const clientId = "https://vscode.dev/oauth/client-metadata.json";
+      const transport = documentTransport(
+        200,
+        JSON.stringify({
+          client_id: clientId,
+          redirect_uris: ["http://127.0.0.1:33418/", "https://vscode.dev/redirect"],
+          client_name: "VS Code",
+        })
+      );
+
+      expect(await resolveClient(clientId, transport)).toMatchObject({
+        kind: "CIMD",
+        redirectUris: ["http://127.0.0.1:33418/"],
+      });
+      const refused = await validateAuthorizationRequest(
+        authorizeParams(clientId, pkce().challenge, {
+          redirect_uri: "https://vscode.dev/redirect",
+        }),
+        transport
+      );
+      expect(refused).toMatchObject({ ok: false });
+      const allowed = await validateAuthorizationRequest(
+        authorizeParams(clientId, pkce().challenge, { redirect_uri: "http://127.0.0.1:33418/" }),
+        transport
+      );
+      expect(allowed).toMatchObject({ ok: true });
+    }
+  );
+
+  postgresTest.for([[""], [" "], ["", "https://evil.com/cb"], ["http://127.0.0.1:1/", ""]])(
+    "register refuses the blank redirect URI list %j and stores nothing",
+    async (redirect_uris, { prisma }) => {
+      db.client = prisma;
+      const result = await registerClient({ redirect_uris });
+      expect(result).toMatchObject({ ok: false, body: { error: "invalid_redirect_uri" } });
+      expect(await prisma.oAuthClient.count()).toBe(0);
+    }
+  );
+
+  postgresTest.for([[""], ["  "], ["", "http://127.0.0.1:33418/"]])(
+    "a metadata document with the blank redirect list %j is refused",
+    async (redirect_uris, { prisma }) => {
+      db.client = prisma;
+      const clientId = "https://client.example.com/blank.json";
+      const transport = documentTransport(
+        200,
+        JSON.stringify({ client_id: clientId, redirect_uris })
+      );
+      expect(await resolveClient(clientId, transport)).toBeNull();
+      expect(await prisma.oAuthClient.count()).toBe(0);
+    }
+  );
 });

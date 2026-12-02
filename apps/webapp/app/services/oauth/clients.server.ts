@@ -25,9 +25,6 @@ const REDIRECT_URI_ALLOW_LIST: ReadonlyArray<{
   { protocol: "https:", hostname: "claude.ai", pathname: "/api/mcp/auth_callback" },
   // Same callback on Claude's other domain.
   { protocol: "https:", hostname: "claude.com", pathname: "/api/mcp/auth_callback" },
-  // VS Code: the hosted redirect its client document and registration list next to the loopback one.
-  { protocol: "https:", hostname: "vscode.dev", pathname: "/redirect" },
-  { protocol: "https:", hostname: "insiders.vscode.dev", pathname: "/redirect" },
   // Editor callbacks; no real registration sample yet, so any authority and path.
   { protocol: "cursor:" },
   { protocol: "vscode:" },
@@ -36,6 +33,16 @@ const REDIRECT_URI_ALLOW_LIST: ReadonlyArray<{
   { protocol: "http:", hostname: "127.0.0.1", anyPort: true },
   { protocol: "http:", hostname: "[::1]", anyPort: true },
 ];
+
+// VS Code lists these next to its loopback URI; dropped rather than refused so it can still register.
+const DROPPED_REDIRECT_URIS = new Set([
+  "https://vscode.dev/redirect",
+  "https://insiders.vscode.dev/redirect",
+]);
+
+function dropKnownRedirects(uris: string[]): string[] {
+  return uris.filter((uri) => !DROPPED_REDIRECT_URIS.has(uri));
+}
 
 const CIMD_CACHE_MS = 60 * 60 * 1000;
 
@@ -106,10 +113,14 @@ export async function registerClient(
   if (!parsed.success) {
     return { ok: false, body: oauthError("invalid_client_metadata", parsed.error.message) };
   }
-  const { redirect_uris, client_name } = parsed.data;
+  const { client_name } = parsed.data;
+  const redirect_uris = dropKnownRedirects(parsed.data.redirect_uris);
 
-  const rejected = redirect_uris.find((uri) => !isAllowedRedirectUri(uri));
-  if (rejected) {
+  const rejected =
+    redirect_uris.length === 0
+      ? parsed.data.redirect_uris[0]
+      : redirect_uris.find((uri) => !isAllowedRedirectUri(uri));
+  if (rejected !== undefined) {
     return {
       ok: false,
       body: oauthError("invalid_redirect_uri", `Redirect URI not allowed: ${rejected}`),
@@ -181,8 +192,9 @@ async function fetchClientMetadataDocument(
     if (text === null) return null;
     const parsed = ClientMetadataDocumentSchema.safeParse(JSON.parse(text));
     if (!parsed.success || parsed.data.client_id !== url.href) return null;
-    if (!parsed.data.redirect_uris.every(isAllowedRedirectUri)) return null;
-    return parsed.data;
+    const redirect_uris = dropKnownRedirects(parsed.data.redirect_uris);
+    if (redirect_uris.length === 0 || !redirect_uris.every(isAllowedRedirectUri)) return null;
+    return { ...parsed.data, redirect_uris };
   } catch (error) {
     logger.info("OAuth client metadata document fetch failed", {
       clientId: url.href,

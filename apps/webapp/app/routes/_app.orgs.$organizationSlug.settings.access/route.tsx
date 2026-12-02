@@ -27,12 +27,16 @@ import {
 } from "~/utils/mcpConfirmationArea";
 import { CONNECTIONS_CURSOR_PARAM } from "~/utils/mcpClient";
 import { pageMeta } from "~/utils/pageTitle";
-import { canUseRemoteMcp } from "~/v3/canUseRemoteMcp.server";
+import { canUseRemoteMcp, remoteMcpOpen } from "~/v3/canUseRemoteMcp.server";
 import { McpAccessSection, Subsection } from "./McpAccessSection";
 
 export const meta = pageMeta("Access");
 
-const accessOptions = { mcpServerEnabled: env.MCP_SERVER_ENABLED, canUseRemoteMcp };
+const accessOptions = {
+  mcpServerEnabled: env.MCP_SERVER_ENABLED,
+  canUseRemoteMcp,
+  remoteMcpOpen,
+};
 
 export const loader = accessLoader(accessOptions);
 

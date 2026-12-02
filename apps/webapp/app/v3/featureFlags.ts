@@ -35,6 +35,7 @@ export const FEATURE_FLAG = {
   hasComputeAccess: "hasComputeAccess",
   hasPrivateConnections: "hasPrivateConnections",
   hasRemoteMcp: "hasRemoteMcp",
+  hasRemoteMcpEndpoints: "hasRemoteMcpEndpoints",
   hasSso: "hasSso",
   hasThemeSwitcher: "hasThemeSwitcher",
   hasDocsPanel: "hasDocsPanel",
@@ -179,6 +180,7 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.hasPrivateConnections]: z.coerce.boolean(),
   // Lets an organization use the remote MCP server. Strict: a stray string must not turn it on.
   [FEATURE_FLAG.hasRemoteMcp]: z.boolean(),
+  [FEATURE_FLAG.hasRemoteMcpEndpoints]: z.boolean(),
   [FEATURE_FLAG.hasSso]: z.coerce.boolean(),
   // Gates the Interface theme setting in /account. Off by default.
   [FEATURE_FLAG.hasThemeSwitcher]: z.coerce.boolean(),
@@ -374,6 +376,7 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.deploymentStatusMode,
   // Read per deploy access check from the global flag snapshot only.
   FEATURE_FLAG.computeOnlyDeploys,
+  FEATURE_FLAG.hasRemoteMcpEndpoints,
 ];
 
 export type OrgLockedFlagEffect = "live" | "ignored" | "derived";
@@ -393,6 +396,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.runOpsMintShardOverride]: "ignored",
   [FEATURE_FLAG.deploymentStatusMode]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
+  [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",
   [FEATURE_FLAG.runOpsMintKindPrev]: "derived",
   [FEATURE_FLAG.runOpsMintKindFlippedAt]: "derived",
   [FEATURE_FLAG.runResidencyEnabledPrev]: "derived",

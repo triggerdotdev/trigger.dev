@@ -10,7 +10,7 @@ import {
   createTestOrgProjectWithMember,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
-import { approveAll, expectPending, pending, resetConfirmations } from "./helpers/mcpConfirm";
+import type * as McpConfirm from "./helpers/mcpConfirm";
 import type { McpIdentity } from "~/mcp/gate/types";
 import type { McpToolDefinition } from "~/mcp/registry.server";
 import type { createSchedulesTools as CreateSchedulesTools } from "~/mcp/tools/schedules.server";
@@ -70,6 +70,10 @@ vi.mock("~/services/rbac.server", () => ({
 let redis: Awaited<ReturnType<typeof createRedisContainer>>;
 let writeTools: McpToolDefinition[];
 let createReadTools: typeof CreateSchedulesTools;
+let approveAll: typeof McpConfirm.approveAll;
+let expectPending: typeof McpConfirm.expectPending;
+let pending: typeof McpConfirm.pending;
+let resetConfirmations: typeof McpConfirm.resetConfirmations;
 
 beforeAll(async () => {
   redis = await createRedisContainer({});
@@ -82,6 +86,8 @@ beforeAll(async () => {
   });
   ({ schedulesWriteTools: writeTools } = await import("~/mcp/tools/schedulesWrite.server"));
   ({ createSchedulesTools: createReadTools } = await import("~/mcp/tools/schedules.server"));
+  ({ approveAll, expectPending, pending, resetConfirmations } =
+    await import("./helpers/mcpConfirm"));
 });
 
 afterAll(async () => {

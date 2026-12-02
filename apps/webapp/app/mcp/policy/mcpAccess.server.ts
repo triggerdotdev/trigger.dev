@@ -1,7 +1,7 @@
 import { Prisma } from "@trigger.dev/database";
 import cuid from "cuid";
 import { prisma, sqlDatabaseSchema, type PrismaClientOrTransaction } from "~/db.server";
-import { hasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
+import { hasRemoteMcp } from "~/v3/remoteMcpFlag";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import type { McpAccessDecision } from "../gate/accessRefusal.server";
 import type { McpIdentity } from "../types";

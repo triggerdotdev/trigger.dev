@@ -68,6 +68,8 @@ beforeAll(async () => {
   const router = (tools: McpToolDefinition[]) =>
     createMcpRouter({
       allowedOrigin: baseUrl,
+      remoteMcpOpen: () => true,
+      userHasRemoteMcp: async () => true,
       authenticate: async () => ({ ok: true, identity: IDENTITY }),
       rateLimit: (_req, _res, next) => next(),
       tools,
