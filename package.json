@@ -188,7 +188,7 @@
       "follow-redirects@>=1 <1.16.2": "^1.16.2",
       "systeminformation@>=5 <5.33.16": "^5.33.16",
       "rollup@>=3 <3.30.0": "^3.30.0",
-      "cross-spawn@>=7 <7.0.5": "^7.0.5",
+      "cross-spawn@>=7 <7.1.0": "^7.1.0",
       "@modelcontextprotocol/sdk@>=1.26.0 <1.31.0": "^1.31.0",
       "engine.io@>=6 <6.6.10": "^6.6.10",
       "fast-uri@>=4 <4.2.3": "^4.2.3",
