@@ -77,7 +77,7 @@ export default function ChoosePlanPage() {
       <AppContainer>
         <PageBody className="bg-background-deep">
           <BackgroundWrapper>
-            <div className="mx-auto mt-4 flex h-fit min-h-full max-w-md flex-col items-center justify-center lg:mt-0">
+            <div className="mx-auto flex h-fit min-h-full max-w-md flex-col items-center justify-center pt-4 lg:pt-0">
               <BillingUnavailablePanel />
             </div>
           </BackgroundWrapper>
@@ -92,7 +92,7 @@ export default function ChoosePlanPage() {
     <AppContainer>
       <PageBody className="bg-background-deep">
         <BackgroundWrapper>
-          <div className="mx-auto mt-4 flex h-fit min-h-full max-w-320 flex-col items-center justify-center gap-8 lg:mt-0">
+          <div className="mx-auto flex h-fit min-h-full max-w-320 flex-col items-center justify-center gap-8 pt-4 lg:pt-0">
             <Header1 className="text-center">Subscribe for full access</Header1>
             <div className="w-full rounded-lg border border-grid-bright bg-background-dimmed p-5 shadow-lg">
               <PricingPlans

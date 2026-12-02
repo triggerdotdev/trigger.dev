@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, vi } from "vitest";
 import { alertEngineTest } from "./helpers/alertEngineRedis";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
@@ -85,7 +86,7 @@ describe("alert management tools and the evaluation schedule", () => {
       const a = await createTestOrgProjectWithMember(prisma);
       await prisma.organization.update({
         where: { id: a.organization.id },
-        data: { featureFlags: { alertsEnabled: true } },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, alertsEnabled: true } },
       });
       const env = await createRuntimeEnvironment(prisma, {
         projectId: a.project.id,

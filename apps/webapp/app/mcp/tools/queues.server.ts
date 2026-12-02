@@ -297,7 +297,7 @@ export function createQueuesTools(
       description:
         "Get the limits that apply to an environment and its organization, like the Limits page in the dashboard: API and batch rate limits with the tokens available now; quotas with current usage, always projects, batch trigger concurrency and queued runs per queue, and schedules, team members, alert channels, preview branches, log retention, query period, dashboards and webhook limits when the plan sets them; and the plan's features.",
       shape: CommonProjectsInput.shape,
-      auth: { action: "read", subject: "projects" },
+      auth: { action: "read", subject: "environments" },
       run: async (_input, ctx) => {
         const budget = startBudget(ctx);
         const found = await budget.read(() => resolveToolEnvironment(ctx));

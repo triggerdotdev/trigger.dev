@@ -91,4 +91,6 @@ The remote server is off by default. Set these environment variables on the weba
 | `OAUTH_GRANT_IDLE_DAYS`       | Days without use before an OAuth grant stops working. Default `30`.                  |
 | `OAUTH_GRANT_ABSOLUTE_DAYS`   | Maximum lifetime in days of an OAuth grant. Default `90`.                            |
 
+After setting `MCP_SERVER_ENABLED`, turn on the `hasRemoteMcp` feature flag, either globally on the admin Feature flags page or for each organization.
+
 Confirmations are stored in the cache Redis, so the webapp needs the `CACHE_REDIS_*` variables.

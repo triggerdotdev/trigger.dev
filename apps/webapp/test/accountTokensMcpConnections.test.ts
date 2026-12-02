@@ -131,6 +131,30 @@ describe("account tokens page, MCP connections", () => {
     });
   });
 
+  postgresTest(
+    "shows invisible characters in a client and token name as escapes",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const user = await createUser(prisma);
+      const client = await createClient(prisma, {
+        kind: "DCR",
+        selfReportedName: "a\u{202E}b\u{200B}c\\u202e",
+      });
+      await createToken(prisma, user.id, "x\u{202E}y (MCP)", { oauthClientId: client.id });
+      await createToken(prisma, user.id, "own\u{200B}name");
+
+      const tokens = await loadTokens(prisma, user.id);
+
+      const rows = tokens.map((t) => [t.name, t.mcpClient?.name ?? null] as const);
+      expect(rows.sort(([a], [b]) => a.localeCompare(b))).toEqual(
+        [
+          ["x\\u202ey (MCP)", "a\\u202eb\\u200bc\\\\u202e"],
+          ["own\u{200B}name", null],
+        ].sort(([a], [b]) => a!.localeCompare(b!))
+      );
+    }
+  );
+
   postgresTest("lists neither revoked connections nor another user's", async ({ prisma }) => {
     db.client = prisma;
     const user = await createUser(prisma);

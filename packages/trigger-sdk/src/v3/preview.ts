@@ -14,7 +14,7 @@ import type {
 } from "./shared.js";
 import { createSchemaTask, createTask } from "./shared.js";
 
-export { defineMachine, type NamedMachine } from "./machines.js";
+export { machine, type NamedMachine } from "./machines.js";
 export type { PreviewTaskOptions };
 
 /** Task options with the ones in preview, which widen `machine` and add `sandbox`. */
@@ -22,7 +22,7 @@ type WithPreviewOptions<TOptions> = Omit<TOptions, "machine"> & PreviewTaskOptio
 
 // The task functions index every option in preview; only their public types leave them out.
 
-/** `task()` with the options in preview: `sandbox`, and a `defineMachine()` machine. */
+/** `task()` with the options in preview: `sandbox` and a named machine. */
 export function task<
   TIdentifier extends string,
   TOutput = unknown,
@@ -42,7 +42,7 @@ export function task(params: WithPreviewOptions<TaskOptions<string, any>>) {
   return createTask(params as TaskOptions<string, any>);
 }
 
-/** `schemaTask()` with the options in preview: `sandbox`, and a `defineMachine()` machine. */
+/** `schemaTask()` with the options in preview: `sandbox` and a named machine. */
 export function schemaTask<
   TIdentifier extends string,
   TSchema extends TaskSchema | undefined = undefined,
@@ -57,8 +57,7 @@ export function schemaTask<
 }
 
 /**
- * The `schedules` API, whose `task()` takes the options in preview: `sandbox`, and a
- * `defineMachine()` machine.
+ * The `schedules` API, whose `task()` takes the options in preview: `sandbox` and a named machine.
  */
 export const schedules = {
   ...rootSchedules,
@@ -73,3 +72,5 @@ export const schedules = {
     );
   },
 };
+
+export * from "./buffer.js";

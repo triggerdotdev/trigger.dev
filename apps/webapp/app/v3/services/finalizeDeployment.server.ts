@@ -15,7 +15,11 @@ import { tryCatch } from "@trigger.dev/core";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
 import type { PrismaClientOrTransaction } from "~/db.server";
 import { queueDeploymentCheck } from "../deploymentChecksWorker.server";
-import { gateDeployment, type DeploymentGateResult } from "../deploymentChecks.server";
+import {
+  DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
+  gateDeployment,
+  type DeploymentGateResult,
+} from "../deploymentChecks.server";
 import { computeOnlyEnabled, loadOrgFeatureFlags } from "~/v3/computeOnlyFlag.server";
 
 const COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE =
@@ -24,7 +28,10 @@ const COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE =
 export class FinalizeDeploymentService extends BaseService {
   constructor(
     prisma?: PrismaClientOrTransaction,
-    private readonly queueCheck: (deploymentId: string) => Promise<void> = queueDeploymentCheck,
+    private readonly queueCheck: (
+      deploymentId: string,
+      machineIds: string[]
+    ) => Promise<void> = queueDeploymentCheck,
     private readonly gate: typeof gateDeployment = gateDeployment
   ) {
     super(prisma);
@@ -53,9 +60,10 @@ export class FinalizeDeploymentService extends BaseService {
         worker: {
           include: {
             tasks: true,
+            project: { select: { secretProxyEnabled: true } },
           },
         },
-        machines: { select: { machineId: true, templateKey: true } },
+        machines: { select: { machineId: true, imageReference: true, templateKey: true } },
       },
     });
 
@@ -94,17 +102,25 @@ export class FinalizeDeploymentService extends BaseService {
         ? await loadOrgFeatureFlags(this._prisma, authenticatedEnv.organizationId)
         : primaryOrgFeatureFlags;
 
-    // Sandbox tasks and compute-only orgs run only on microVMs, so a deployment without a
-    // template cannot serve them.
+    // Sandbox tasks, compute-only orgs and secret proxy projects run only on microVMs, so a deployment
+    // without a template cannot serve them.
     const sandboxTask = deployment.worker.tasks.find((task) => task.executionMode === "SANDBOX");
-    if (!deployment.templateKey && (sandboxTask || computeOnlyEnabled(orgFeatureFlags))) {
+    const secretProxyProject = deployment.worker.project.secretProxyEnabled;
+    const computeOnly = computeOnlyEnabled(orgFeatureFlags) || secretProxyProject;
+    if (!deployment.templateKey && (sandboxTask || computeOnly)) {
       const error = sandboxTask
         ? {
             name: "MissingComputeTemplate",
             message: `Sandbox task "${sandboxTask.slug}" needs microVM compute, but this deployment has no compute template.`,
           }
-        : { name: "DeploymentFailed", message: COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE };
-      if (!sandboxTask) {
+        : secretProxyProject
+          ? {
+              name: "MissingComputeTemplate",
+              message:
+                "This project uses the secret proxy, which needs microVM compute, but this deployment has no compute template.",
+            }
+          : { name: "DeploymentFailed", message: COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE };
+      if (!sandboxTask && !secretProxyProject) {
         // The reason stays in the log: the user only learns what to do next.
         logger.warn("Finalize refused: compute-only org's deployment has no template", {
           organizationId: authenticatedEnv.organizationId,
@@ -120,7 +136,7 @@ export class FinalizeDeploymentService extends BaseService {
     const machineImageError = missingMachineImage(
       deployment.machines,
       deployment.worker.tasks,
-      computeOnlyEnabled(orgFeatureFlags)
+      computeOnly
     );
     if (machineImageError) {
       await failRefusedDeployment(this._prisma, authenticatedEnv, deployment.friendlyId, {
@@ -140,6 +156,7 @@ export class FinalizeDeploymentService extends BaseService {
           type: deployment.type,
           organizationId: authenticatedEnv.organizationId,
           projectRef: authenticatedEnv.project.externalRef,
+          machineImages: deployment.machines,
         },
         body.imageDigest
       ));
@@ -150,6 +167,23 @@ export class FinalizeDeploymentService extends BaseService {
         deployment.friendlyId,
         gate.error
       );
+    }
+    // An overlapping finalize may have stored machine images after the gate ran.
+    if (
+      gate.kind === "proceed" &&
+      gate.checked &&
+      !sameReferences(
+        gate.machineImageReferences,
+        deployment.machines.map((machine) => machine.imageReference)
+      )
+    ) {
+      logger.warn("Finalize refused: machine images changed after the deployment check", {
+        deploymentId: deployment.id,
+      });
+      await failRefusedDeployment(this._prisma, authenticatedEnv, deployment.friendlyId, {
+        name: "DeploymentFailed",
+        message: DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
+      });
     }
 
     // Use the resolved digest when there is one.
@@ -184,7 +218,12 @@ export class FinalizeDeploymentService extends BaseService {
     }
 
     // Queue the follow-up check unless it already ran.
-    if (!(gate.kind === "proceed" && gate.checked)) void this.queueCheck(deployment.id);
+    if (!(gate.kind === "proceed" && gate.checked)) {
+      void this.queueCheck(
+        deployment.id,
+        deployment.machines.map((machine) => machine.machineId)
+      );
+    }
 
     const finalizedDeployment = {
       ...deployment,
@@ -292,6 +331,10 @@ export async function failRefusedDeployment(
 ): Promise<never> {
   await new FailDeploymentService(prisma).call(authenticatedEnv, deploymentFriendlyId, { error });
   throw new ServiceValidationError(error.message);
+}
+
+function sameReferences(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((reference) => b.includes(reference));
 }
 
 /** Why a task on a named machine could not run on this deployment, if it could not. */

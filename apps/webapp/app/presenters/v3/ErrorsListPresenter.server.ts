@@ -39,6 +39,7 @@ export type ErrorsListOptions = {
   direction?: Direction;
   cursor?: string;
   pageSize?: number;
+  withTaskFirstSeen?: boolean;
 };
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -128,6 +129,7 @@ export class ErrorsListPresenter extends BasePresenter {
       pageSize = DEFAULT_PAGE_SIZE,
       defaultPeriod,
       retentionLimitDays,
+      withTaskFirstSeen,
     }: ErrorsListOptions
   ) {
     const time = timeFilterFromTo({
@@ -296,7 +298,7 @@ export class ErrorsListPresenter extends BasePresenter {
 
     // Fetch global first_seen / last_seen from the errors_v1 summary table
     const fingerprints = errorGroups.map((e) => e.error_fingerprint);
-    const [globalSummaryMap, stateMap] = await Promise.all([
+    const [{ byFingerprint: globalSummaryMap, byTask }, stateMap] = await Promise.all([
       this.getGlobalSummary(organizationId, projectId, environmentId, fingerprints),
       this.getErrorGroupStates(environmentId, errorGroups),
     ]);
@@ -304,17 +306,22 @@ export class ErrorsListPresenter extends BasePresenter {
     let transformedErrorGroups = errorGroups.map((error) => {
       const global = globalSummaryMap.get(error.error_fingerprint);
       const state = stateMap.get(`${error.task_identifier}:${error.error_fingerprint}`);
+      const task = byTask.get(`${error.task_identifier}:${error.error_fingerprint}`);
       return {
         errorType: error.error_type,
         errorMessage: error.error_message,
         fingerprint: error.error_fingerprint,
         taskIdentifier: error.task_identifier,
         firstSeen: global?.firstSeen ?? new Date(),
+        firstSeenKnown: global !== undefined,
         lastSeen: global?.lastSeen ?? new Date(),
         count: error.occurrence_count,
         status: state?.status ?? "UNRESOLVED",
         resolvedAt: state?.resolvedAt ?? null,
         ignoredUntil: state?.ignoredUntil ?? null,
+        ...(withTaskFirstSeen
+          ? { taskFirstSeen: task?.firstSeen, taskLastSeen: task?.lastSeen }
+          : {}),
       };
     });
 
@@ -524,9 +531,13 @@ export class ErrorsListPresenter extends BasePresenter {
     projectId: string,
     environmentId: string,
     fingerprints: string[]
-  ): Promise<Map<string, { firstSeen: Date; lastSeen: Date }>> {
+  ): Promise<{
+    byFingerprint: Map<string, { firstSeen: Date; lastSeen: Date }>;
+    byTask: Map<string, { firstSeen: Date; lastSeen: Date }>;
+  }> {
     const result = new Map<string, { firstSeen: Date; lastSeen: Date }>();
-    if (fingerprints.length === 0) return result;
+    const byTask = new Map<string, { firstSeen: Date; lastSeen: Date }>();
+    if (fingerprints.length === 0) return { byFingerprint: result, byTask };
 
     const queryBuilder = this.clickhouse.errors.listQueryBuilder();
     queryBuilder.where("organization_id = {organizationId: String}", { organizationId });
@@ -537,12 +548,13 @@ export class ErrorsListPresenter extends BasePresenter {
 
     const [queryError, records] = await queryBuilder.execute();
 
-    if (queryError || !records) return result;
+    if (queryError || !records) return { byFingerprint: result, byTask };
 
     for (const record of records) {
       const firstSeen = parseClickHouseDateTime(record.first_seen);
       const lastSeen = parseClickHouseDateTime(record.last_seen);
       const existing = result.get(record.error_fingerprint);
+      byTask.set(`${record.task_identifier}:${record.error_fingerprint}`, { firstSeen, lastSeen });
 
       if (existing) {
         if (firstSeen < existing.firstSeen) existing.firstSeen = firstSeen;
@@ -552,6 +564,6 @@ export class ErrorsListPresenter extends BasePresenter {
       }
     }
 
-    return result;
+    return { byFingerprint: result, byTask };
   }
 }

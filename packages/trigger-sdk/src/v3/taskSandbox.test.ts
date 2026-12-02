@@ -2,7 +2,7 @@ import { resourceCatalog, TaskManifest, TaskResource } from "@trigger.dev/core/v
 import { StandardResourceCatalog } from "@trigger.dev/core/v3/workers";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod/v4";
-import { defineMachine, schedules, schemaTask, task } from "./preview.js";
+import { machine, schedules, schemaTask, task } from "./preview.js";
 import type { Task } from "./shared.js";
 import { task as stableTask } from "./tasks.js";
 
@@ -88,13 +88,13 @@ describe("task sandbox registration", () => {
     });
   });
 
-  // Catches: `sandbox` or a `defineMachine()` machine leaking back onto the stable `task()` while
+  // Catches: `sandbox` or a named machine leaking back onto the stable `task()` while
   // they are in preview
-  it("accepts sandbox and a defineMachine() machine only from the preview entry point", () => {
-    const box = defineMachine({ id: "box", preset: "medium-1x" });
+  it("accepts sandbox and a named machine only from the preview entry point", () => {
+    const box = machine({ id: "box", preset: "medium-1x" });
     // @ts-expect-error sandbox is a preview option
     stableTask({ id: "stable-sandbox", sandbox: true, run: async () => undefined });
-    // @ts-expect-error a defineMachine() machine is a preview option
+    // @ts-expect-error a named machine is a preview option
     stableTask({ id: "stable-machine", machine: box, run: async () => undefined });
 
     const preview = task({

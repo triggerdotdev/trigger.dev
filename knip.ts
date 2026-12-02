@@ -29,8 +29,8 @@ export default {
         // Run by path from scripts/check.mjs and the deploy workflows.
         "scripts/check-*.mjs",
       ],
-      // Resolved by path for Twoslash hovers.
-      ignoreDependencies: ["@trigger.dev/build", "@trigger.dev/react-hooks"],
+      // Resolved by path for Twoslash hovers. `server-only`: Next resolves it to its own copy.
+      ignoreDependencies: ["@trigger.dev/build", "@trigger.dev/react-hooks", "server-only"],
     },
     "apps/supervisor": {
       entry: ["vitest.*.config.ts"],

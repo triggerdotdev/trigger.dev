@@ -24,6 +24,8 @@ import {
   stripFrontmatter,
 } from "../lib/content-files.ts";
 import { askModelId } from "../lib/ask-config.ts";
+import { FIXTURE_PAGES_DIR, frontmatter, prepareGatedContent } from "../lib/gated-content.ts";
+import { checkPublicPage } from "../lib/gated-slots.ts";
 import { parseOpenapiRef } from "../lib/openapi-slice.ts";
 
 // A production build without these still builds and passes every check, then quietly ships
@@ -50,18 +52,6 @@ const contentDir = contentDirOf(appDir);
 const outFile = path.join(appDir, ".generated/search-index.js");
 
 // Frontmatter in these docs is flat `key: value` lines.
-function frontmatter(src) {
-  const m = /^---\n([\s\S]*?)\n---/.exec(src);
-  const data = {};
-  for (const line of m?.[1].split("\n") ?? []) {
-    const kv = /^(\w+):\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    let v = kv[2].trim();
-    if (/^(["']).*\1$/.test(v)) v = v.slice(1, -1).replace(/\\"/g, '"');
-    data[kv[1]] = v === "true" ? true : v === "false" ? false : v;
-  }
-  return data;
-}
 
 // docs.json: which section (dropdown) each page is in, and which pages the sidebar shows.
 const docsJson = JSON.parse(readFileSync(path.join(contentDir, "docs.json"), "utf8"));
@@ -77,6 +67,43 @@ function walk(list, section, hidden) {
 }
 for (const d of docsJson.navigation.dropdowns)
   for (const g of d.groups) walk(g.pages, d.dropdown, g.hidden);
+
+// Gated pages and sections (lib/gated-content.ts): copied in from outside the public tree, then
+// every public page's <Gated> slots checked against them. Any problem stops the build.
+const publicFiles = mdxFiles(contentDir);
+const publicSlugs = new Map(
+  publicFiles.map((f) => [f.replace(/\.mdx$/, "").replace(/(^|\/)index$/, ""), f])
+);
+const gated = prepareGatedContent(appDir, {
+  publicPages: publicSlugs.keys(),
+  // Only pages the sidebar links to here: not hidden by their frontmatter, not a link out (`url`).
+  navPages: [...navSlugs].filter((slug) => {
+    const file = publicSlugs.get(slug);
+    const fm = file && frontmatter(readFileSync(path.join(contentDir, file), "utf8"));
+    return fm && !fm.url && fm.hidden !== "true";
+  }),
+  fixtures: process.env.DOCS_GATED_FIXTURES === "1",
+});
+const fixturePagesDir = path.join(appDir, FIXTURE_PAGES_DIR);
+const gatedErrors = [
+  ...gated.errors,
+  // Snippets too: a page that imports one renders its slots.
+  ...mdxFiles(contentDir, true).flatMap((f) =>
+    checkPublicPage(readFileSync(path.join(contentDir, f), "utf8"), `docs/${f}`, gated)
+  ),
+  ...mdxFiles(fixturePagesDir).flatMap((f) =>
+    checkPublicPage(readFileSync(path.join(fixturePagesDir, f), "utf8"), `fixture ${f}`, gated)
+  ),
+];
+if (gatedErrors.length) {
+  console.error(`Gated docs:\n${gatedErrors.map((e) => `  ${e}`).join("\n")}`);
+  process.exit(1);
+}
+console.log(
+  gated.present
+    ? `gated: ${gated.pages.length} pages, ${gated.sections.length} sections`
+    : "gated: no gated content directory"
+);
 
 // JSX attributes whose values are words a reader sees (card and tab titles, parameter names).
 const SHOWN_ATTRS = /\b(?:title|path|query|body|header|name|label)="([^"]*)"/g;
@@ -162,7 +189,7 @@ function apiDescription(ref) {
 }
 
 const pages = [];
-for (const file of mdxFiles(contentDir)) {
+for (const file of publicFiles) {
   const raw = readFileSync(path.join(contentDir, file), "utf8");
   const fm = frontmatter(raw);
   if (!fm.title || fm.url) continue; // url: pages redirect elsewhere
@@ -192,7 +219,7 @@ for (const file of mdxFiles(contentDir)) {
     title: fm.title,
     description: description || undefined,
     tag: sectionOf.get(slug),
-    inNav: navSlugs.has(slug) && !fm.hidden,
+    inNav: navSlugs.has(slug) && fm.hidden !== "true",
     kind: fm.openapi
       ? "api"
       : /^guides\/(example-projects|examples)\//.test(slug)

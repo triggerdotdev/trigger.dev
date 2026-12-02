@@ -552,7 +552,7 @@ function RunsHelpTooltip() {
           </div>
           {project.secretProxyEnabled && (
             <div>
-              <Paragraph variant="small/bright">Agent Vault</Paragraph>
+              <Paragraph variant="small/bright">Secret Proxy</Paragraph>
               <Paragraph variant="small" className="mt-1">
                 For sealed variables, task code gets a placeholder instead of the secret. Only
                 runtime requests to allowed domains receive the real value.

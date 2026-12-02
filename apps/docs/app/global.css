@@ -160,12 +160,12 @@
   font-weight: 450;
 }
 
-/* Code blocks sit on the page color with a border, like the dashboard's code panels. */
+/* Code blocks use the Trigger.light / Trigger.dark editor backgrounds. */
 figure.shiki {
   background: var(--color-fd-background);
 }
 .dark figure.shiki {
-  background: var(--color-charcoal-900);
+  background: var(--color-charcoal-750);
 }
 figure.shiki pre,
 figure.shiki code {

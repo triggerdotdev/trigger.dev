@@ -95,6 +95,7 @@ export class ManagedRunController {
         deploymentVersion: env.TRIGGER_DEPLOYMENT_VERSION,
         machineCpu: env.TRIGGER_MACHINE_CPU,
         machineMemory: env.TRIGGER_MACHINE_MEMORY,
+        machineName: env.TRIGGER_NAMED_MACHINE,
       });
     }
 

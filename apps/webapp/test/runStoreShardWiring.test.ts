@@ -212,6 +212,7 @@ describe("buildRunStore MemoryDB slot", () => {
 
   afterEach(() => {
     vi.doUnmock("~/db.server");
+    vi.doUnmock("~/v3/memoryDbRunStore.server");
     vi.unstubAllEnvs();
     vi.resetModules();
   });
@@ -224,5 +225,22 @@ describe("buildRunStore MemoryDB slot", () => {
     const module = await freshSingleton(url);
     expect(module.runStore.constructor.name).toBe(store);
     expect(module.memoryDbStoreRegistered()).toBe(false);
+  });
+
+  // Catches: the singleton's split dependencies not carrying the store the MemoryDB place returns.
+  it("the singleton's split dependencies pass the store the MemoryDB place returns", async () => {
+    const marker = {} as unknown as RunStore;
+    vi.doMock("~/v3/memoryDbRunStore.server", () => ({ memoryDbRunStore: () => marker }));
+    const module = await freshSingleton(undefined);
+    expect(module.runStore.constructor.name).toBe("PostgresRunStore");
+    const deps = module.splitRunStoreDeps({
+      newWriter: stub(),
+      newReplica: stub(),
+      legacyWriter: stub(),
+      legacyReplica: stub(),
+      shardHandles: [],
+    });
+    expect(deps.memoryDbStore).toBe(marker);
+    expect(deps.memoryDbGate).toBeDefined();
   });
 });

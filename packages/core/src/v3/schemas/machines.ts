@@ -24,7 +24,7 @@ export const MachineId = z
     "Machine ids are 1-32 lowercase letters, digits and dashes, and start and end with a letter or digit"
   );
 
-/** A machine defined with `defineMachine()`: an image built on the project image, and a default preset. */
+/** A machine defined with `machine()`: an image built on the project image, and a default preset. */
 export const NamedMachine = z.object({
   id: MachineId,
   /** The preset tasks on this machine use unless they set their own. */
@@ -157,7 +157,7 @@ export function machineNameOf(machineConfig: unknown): string | undefined {
   return MachineConfigName.safeParse(machineConfig).data?.name;
 }
 
-/** A machine from `defineMachine()`, rather than a preset or a size. */
+/** A machine from `machine()`, rather than a preset or a size. */
 export function isNamedMachine(machine: unknown): machine is NamedMachine {
   return typeof machine === "object" && machine !== null && "id" in machine;
 }
@@ -185,7 +185,7 @@ export function taskMachineMetadata(
   }
   if (getEnvVar("TRIGGER_INDEXING") === "1" && getEnvVar(INDEXER_COLLECTS_MACHINES_ENV) !== "1") {
     throw new Error(
-      `Task "${taskId}" uses a machine from defineMachine(), which needs a newer trigger.dev CLI. Upgrade the CLI and try again.`
+      `Task "${taskId}" uses a named machine, which needs a newer trigger.dev CLI. Upgrade the CLI and try again.`
     );
   }
   return { machine: taskMachineConfig(machine), namedMachine: machine };

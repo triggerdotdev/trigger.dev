@@ -29,7 +29,7 @@ You can't opt in yourself. Once we've enabled the private beta for your org, the
 
 ## Routing runs to microVM compute
 
-MicroVM compute is exposed as a region: `us-east-1-next`. The region is tagged with a **microVM** badge on the **Regions** page.
+MicroVM compute is exposed as a region: `us-east-1-next`. The region is tagged with a **MicroVM** badge on the **Regions** page.
 
 ### Per-trigger override (recommended)
 
@@ -55,7 +55,9 @@ Set `USE_COMPUTE_BETA=1` in the staging environment of the app that calls `trigg
 
 ### Set it as your project default
 
-Open the **Regions** page in the dashboard and set `us-east-1-next` as the project-wide default. This applies to **all environments in the project**, so only do this on a project that is running staging traffic only.
+Open the **Regions** page in the dashboard, hover the `us-east-1-next` row and choose **Set as default…**. This applies to **all environments in the project**, so only do this on a project that is running staging traffic only.
+
+<DashboardFigure name="regions" highlight="nav:1, microvm:2, set-default:3" />
 
 <Note>
   Switching the default region doesn't move runs that are already in the queue - they stay in the previous region until they execute. To make a switch take effect for in-flight work, [cancel those runs](/bulk-actions) and re-trigger them after changing the default. This applies whenever you change regions, not just when moving on or off `us-east-1-next`.

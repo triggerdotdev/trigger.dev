@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CommonProjectsInput } from "./common";
 
-const ProjectInput = CommonProjectsInput.pick({ projectRef: true, configPath: true });
+const ProjectInput = CommonProjectsInput.pick({ projectRef: true });
 
 const BranchName = z
   .string()

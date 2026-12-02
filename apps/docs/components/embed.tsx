@@ -19,6 +19,8 @@ export function EmbedFrame({
 
   useEffect(() => {
     // Nothing private: the parent learns the page it already asked for.
+    // No title yet (a URL that may be a gated page): the panel keeps what it shows.
+    if (!title) return;
     const publish = () => postPage(title, path, window.location.hash);
     publish();
     // Back and Forward between sections of this page, and fragment changes outside the router.

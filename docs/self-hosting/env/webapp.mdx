@@ -271,6 +271,32 @@ The Logs page searches at most 30 days back, which isn't configurable. The searc
 
 The Docker Compose setup only passes the variables listed under the webapp service's `environment` in `hosting/docker/webapp/docker-compose.yml`, so add `LOGS_SEARCH_DUAL_WRITE_ACTIVE` there, and `LOGS_SEARCH_DUAL_WRITE_ORGANIZATION_IDS` if you use `by-id` (`EVENT_REPOSITORY_DEFAULT_STORE` is already passed). With the Helm chart, set them in `webapp.extraEnvVars`.
 
+## Buffered tasks
+
+Buffered tasks work on a self-hosted instance with no extra services. One webapp process accepts items, stores them in your object store under the `buffer/` prefix, and turns closed windows into runs. [Self-hosting buffered tasks](/self-hosting/buffered-tasks) covers the object store check, bucket permissions, consumer processes, sizing and failure behavior.
+
+They need an object store that supports conditional writes (`If-None-Match: *`). The webapp checks at startup, and again every minute while the store refuses them. Without them, buffered triggers answer `501` and the webapp logs `Buffered tasks are disabled` with the reason; everything else works. The MinIO image in the Docker Compose setup supports them; MinIO releases from 2023 don't. When the store can't be reached at all, buffered triggers answer `503` and the check runs again after 10 seconds.
+
+Buffered tasks are on for every organization by default. Turn them off with `BUFFERED_TASKS_ENABLED=0`, or per organization with the `bufferedTasks` feature flag on the admin dashboard (an organization's own flag wins over the global one, which wins over the env var).
+
+| Name | Default | Description |
+| :--- | :------ | :---------- |
+| `BUFFERED_TASKS_ENABLED` | 1 | Whether organizations without their own `bufferedTasks` flag (and no global one) can buffer items. |
+| `BUFFERED_TASKS_OBJECT_STORE_PROTOCOL` | `OBJECT_STORE_DEFAULT_PROTOCOL` | The named object store provider to keep buffered items in (for example `s3`). Unset uses the default provider. |
+| `BUFFERED_TASKS_ROLE` | all | What this process does for buffered tasks. `all`: accept, store and run (one process does everything). `api`: accept items and forward them to the ingest service. `ingest`: only store items forwarded by `api` processes. `consumer`: only turn closed windows into runs. |
+| `BUFFERED_TASKS_INGEST_ORIGIN` | unset | Where `api` processes reach the ingest service, for example `http://buffer-ingest:3000`. Required with `BUFFERED_TASKS_ROLE=api`. |
+| `BUFFERED_TASKS_INGEST_SECRET` | unset | Shared secret between `api` and `ingest` processes. Required for both roles; the ingest endpoint answers `404` without it. Run: `openssl rand -hex 32` |
+| `BUFFERED_TASKS_SHARD_COUNT` | 1 with `all`, else 16 | How many shards windows are spread over (1 to 256). Each consumer process holds some of them. You can raise it later to a multiple of the current count (at most 4x per change, at least 10 minutes apart); it can't shrink. |
+| `BUFFERED_TASKS_INGEST_INTERVAL_MS` | 50 | How often the ingest process writes a batch of items to the object store. Each write is one request, so a longer interval costs less and adds latency to every buffered trigger. |
+| `BUFFERED_TASKS_INGEST_RATE_LIMIT_PER_SECOND` | 1000 | Buffered items per second per environment, separate from the API rate limit. The default for every organization; an organization's override in the back office replaces it. |
+| `BUFFERED_TASKS_INGEST_RATE_LIMIT_BURST` | 2000 | Burst size for the buffered item rate limit. The default for every organization. |
+| `BUFFERED_TASKS_MAX_HELD_WINDOWS_PER_ENV` | 100000 | Open windows an environment can have before new items get a `429`. |
+| `BUFFERED_TASKS_MAX_HELD_ITEMS_PER_ENV` | 1000000 | Items not yet in a run an environment can have before new items get a `429`. |
+
+To outgrow one process, keep `BUFFERED_TASKS_ROLE=all` on the webapp and add processes from the same image with `BUFFERED_TASKS_ROLE=consumer`, and set `BUFFERED_TASKS_SHARD_COUNT` on all of them to the new count. Consumers share the shards between them and rebalance when one joins or leaves; a consumer that stops normally hands its shards over at once, and a crashed consumer's shards are taken over after its lease runs out (about 10 seconds). `ingest` and `consumer` processes don't run the run engine's workers or replication, whatever the rest of their environment says.
+
+The Docker Compose setup and the Helm chart need no changes for the defaults. To set any of these, add them under the webapp service's `environment` in `hosting/docker/webapp/docker-compose.yml`, or in `webapp.extraEnvVars` with the Helm chart.
+
 ## Multi-Provider Object Storage
 
 The object storage system supports multiple S3-compatible providers (R2, S3, GCS, MinIO, etc.) using protocol prefixes. This enables migrating between providers without breaking existing runs.

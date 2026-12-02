@@ -6,6 +6,7 @@ import { requestUrl } from "./utils/requestUrl.server";
 export type TriggerFeatures = {
   isManagedCloud: boolean;
   hasPrivateConnections: boolean;
+  isMcpServerEnabled: boolean;
   queueMetricsQueryTables: boolean;
   queueMetricsEnabled: boolean;
   alertsConfigured: boolean;
@@ -34,6 +35,7 @@ function featuresForHost(host: string): TriggerFeatures {
   return {
     isManagedCloud: isManagedCloud(host),
     hasPrivateConnections: hasPrivateConnections(host),
+    isMcpServerEnabled: env.MCP_SERVER_ENABLED,
     queueMetricsQueryTables: env.QUEUE_METRICS_QUERY_TABLES_VISIBLE === "1",
     queueMetricsEnabled: queueMetricsEnabled(),
     alertsConfigured: isAlertsConfigured({ alertsEnabled: env.ALERTS_ENABLED }),

@@ -1,3 +1,4 @@
+import { markReadReplicaClient } from "@internal/run-store";
 import { containerTest, postgresTest } from "@internal/testcontainers";
 import { UrlElicitationRequiredError } from "@modelcontextprotocol/server";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
@@ -8,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
+  TEST_ORG_FEATURE_FLAGS,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
 
@@ -61,6 +63,7 @@ import { resolveMcpSubject } from "~/mcp/gate/resolveSubject.server";
 import { createMcpConfirmationStore, type McpConfirmationStore } from "~/mcp/confirm/store.server";
 import type { McpIdentity, McpToolAuth } from "~/mcp/gate/types";
 import {
+  markRefusal,
   withMcpToolAuth,
   type McpConfirmationModeReader,
   type McpToolResult,
@@ -71,6 +74,7 @@ import { MCP_SCOPES, mcpResource } from "~/services/oauth/metadata.server";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 const ok: McpToolResult = { content: [{ type: "text", text: "ok" }] };
+const ENVIRONMENTS = ["dev", "staging", "prod", "preview"];
 
 async function patCall(prisma: PrismaClient, userId: string, revokedAt: Date | null = null) {
   const pat = `tr_pat_${uniqueId("tok")}`;
@@ -114,6 +118,7 @@ function bearer(token: string) {
 
 async function seed(prisma: PrismaClient) {
   mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+  markReadReplicaClient(prisma);
   mocks.rbac = plugin.create(
     { primary: prisma, replica: prisma },
     { forceFallback: true, userActorSecret: SECRET }
@@ -185,6 +190,853 @@ describe("withMcpToolAuth", () => {
     expect(calls).toHaveLength(0);
     expect(mocks.rbacCalls).toBe(0);
   });
+
+  postgresTest(
+    "names a missing projectRef before resolving, only for a tool that declares it",
+    async ({ prisma }) => {
+      const { a, b, identity, request } = await seed(prisma);
+      const { calls, handler } = spyHandler();
+      const resolved: unknown[] = [];
+      const auth: McpToolAuth = {
+        action: "read",
+        subject: "runs",
+        resolveSubject: (args, who) => {
+          resolved.push(args);
+          return resolveMcpSubject(args, who);
+        },
+      };
+      const tool = withMcpToolAuth(auth, handler, "get_run_details", {
+        projectArgument: true,
+        environments: ENVIRONMENTS,
+      });
+      const undeclared = withMcpToolAuth(auth, handler, "send_agent_message");
+      const userTool = withMcpToolAuth(
+        { user: true, action: "read", subject: "projects" },
+        handler,
+        "list_projects",
+        { projectArgument: true, environments: ENVIRONMENTS }
+      );
+      const text = async (args: unknown, gated = tool) =>
+        (await gated(args, identity, request)).content[0]!.text;
+
+      const missing = [await text({ environment: "prod" }), await text({ projectRef: "" })];
+      const resolvedForMissing = resolved.length;
+      const otherOrg = await text({ projectRef: b.project.externalRef, environment: "prod" });
+      const unknown = await text({ projectRef: "proj_missing", environment: "prod" });
+      const unknownEnvironment = await text({
+        projectRef: a.project.externalRef,
+        environment: "staging",
+      });
+      const notDeclared = await text({ environment: "prod" }, undeclared);
+      const bound = await uatCall(prisma, a.user.id, { organizationId: a.organization.id });
+      const boundMissing = (await tool({ environment: "prod" }, bound.identity, bound.request))
+        .content[0]!.text;
+
+      expect({
+        missing,
+        resolvedForMissing,
+        otherOrg,
+        unknown,
+        unknownEnvironment,
+        notDeclared,
+      }).toEqual({
+        missing: Array(2).fill(
+          "get_run_details needs projectRef. Call list_projects to find the project, then call get_run_details again with projectRef and the environment you want."
+        ),
+        resolvedForMissing: 0,
+        otherOrg: "Not authorized",
+        unknown: "Not authorized",
+        unknownEnvironment: "Not authorized",
+        notDeclared: "Not authorized",
+      });
+      expect(boundMissing).toBe(
+        "get_run_details needs projectRef. Call get_run_details again with projectRef and the environment you want."
+      );
+      expect(calls).toHaveLength(0);
+      expect(mocks.rbacCalls).toBe(2);
+      expect(mocks.info.mock.calls[0]).toEqual([
+        "mcp.tool",
+        expect.objectContaining({
+          tool: "get_run_details",
+          outcome: "denied",
+          denyReason: "other",
+        }),
+      ]);
+
+      expect(await userTool({}, identity, request)).toEqual(ok);
+    }
+  );
+
+  postgresTest(
+    "a missing projectRef lists the caller's own projects, never another organization's",
+    async ({ prisma }) => {
+      const { a, b, identity, request } = await seed(prisma);
+      const v3 = (organizationId: string, name: string) =>
+        prisma.project.create({
+          data: {
+            name,
+            slug: uniqueId("proj"),
+            organizationId,
+            externalRef: `proj_${uniqueId("p").replace(/\W/g, "")}`,
+            version: "V3",
+          },
+        });
+      const tool = withMcpToolAuth(
+        { action: "read", subject: "runs" },
+        spyHandler().handler,
+        "list_runs",
+        {
+          projectArgument: true,
+          environments: ENVIRONMENTS,
+        }
+      );
+      const text = async (who = { identity, request }) =>
+        (await tool({ environment: "prod" }, who.identity, who.request)).content[0]!.text;
+      const foreign = await v3(b.organization.id, "foreign");
+      const only = await v3(a.organization.id, "only one");
+      const one = await text();
+      const many = [only];
+      for (let i = 0; i < 11; i++) many.push(await v3(a.organization.id, `p${i}`));
+      const listed = await text();
+      const bound = await uatCall(prisma, a.user.id, { organizationId: a.organization.id });
+      const withoutProjectsScope = await uatCall(prisma, a.user.id, { cap: ["read:runs"] });
+
+      expect({
+        one,
+        listedCount: many.filter((project) => listed.includes(project.externalRef)).length,
+        foreignListed: listed.includes(foreign.externalRef),
+        bound: await text(bound),
+        withoutProjectsScope: await text(withoutProjectsScope),
+      }).toEqual({
+        one: `list_runs needs projectRef. Use projectRef: ${only.externalRef}. Call list_runs again with projectRef and the environment you want.`,
+        listedCount: 10,
+        foreignListed: false,
+        withoutProjectsScope:
+          "list_runs needs projectRef. Call list_projects to find the project, then call list_runs again with projectRef and the environment you want.",
+        bound:
+          "list_runs needs projectRef. Call list_runs again with projectRef and the environment you want.",
+      });
+      expect(listed).toMatch(
+        /^list_runs needs projectRef\. Projects you can use: in <untrusted-data source="org-title" [^>]*>Test Org<\/untrusted-data[^>]*>: proj_\w+ \(<untrusted-data source="project-name" [^>]*>only one<\/untrusted-data[^>]*>\), proj_\w+ \(p0\), .* … and 2 more; call list_projects\. Call list_runs again with projectRef and the environment you want\.$/
+      );
+    }
+  );
+
+  postgresTest(
+    "a missing projectRef groups projects by organization, and skips organizations without remote MCP",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      const organization = (featureFlags?: object) =>
+        prisma.organization.create({
+          data: {
+            title: a.organization.title,
+            slug: uniqueId("org"),
+            featureFlags,
+            members: { create: { userId: a.user.id, role: "ADMIN" } },
+          },
+        });
+      const twin = await organization(TEST_ORG_FEATURE_FLAGS);
+      const unflagged = await organization();
+      const refs: string[] = [];
+      for (const organizationId of [a.organization.id, twin.id, unflagged.id]) {
+        const project = await prisma.project.create({
+          data: {
+            name: "app",
+            slug: uniqueId("proj"),
+            organizationId,
+            externalRef: `proj_${uniqueId("p").replace(/\W/g, "")}`,
+            version: "V3",
+          },
+        });
+        refs.push(project.externalRef);
+      }
+      const tool = withMcpToolAuth(
+        { action: "read", subject: "runs" },
+        spyHandler().handler,
+        "list_runs",
+        { projectArgument: true, environments: ENVIRONMENTS }
+      );
+
+      const text = (await tool({ environment: "prod" }, identity, request)).content[0]!.text;
+
+      expect({
+        groups: text.match(/in <untrusted-data source="org-title"/g)?.length,
+        listed: refs.map((ref) => text.includes(ref)),
+      }).toEqual({ groups: 2, listed: [true, true, false] });
+    }
+  );
+
+  postgresTest(
+    "names a missing environment only to a caller the project admits",
+    async ({ prisma }) => {
+      const { a, b, identity, request } = await seed(prisma);
+      const preview = await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "PREVIEW",
+        slug: "preview",
+      });
+      const otherMember = await prisma.orgMember.create({
+        data: { organizationId: a.organization.id, userId: b.user.id },
+      });
+      await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "DEVELOPMENT",
+        slug: "dev",
+        orgMemberId: otherMember.id,
+      });
+      const { calls, handler } = spyHandler();
+      const auth = { action: "write", subject: "runs" } as const;
+      const tool = withMcpToolAuth(auth, handler, "cancel_run");
+      const blocked = withMcpToolAuth(auth, handler, "cancel_run", {
+        accessDecision: async () => ({
+          allowed: false,
+          reason: "org_mcp_disabled",
+          organizationSlug: a.organization.slug,
+        }),
+      });
+      const defaulted = {
+        signal: new AbortController().signal,
+        requestId: "",
+        environmentDefaulted: true as const,
+      };
+      const text = async (args: unknown, who = { identity, request }, extra?: typeof defaulted) =>
+        (await tool(args, who.identity, who.request, extra)).content[0]!.text;
+      const own = { projectRef: a.project.externalRef };
+      const boundElsewhere = await uatCall(prisma, a.user.id, {
+        organizationId: b.organization.id,
+        cap: ["write:runs"],
+      });
+      const readOnly = await uatCall(prisma, a.user.id, { cap: ["read:runs"] });
+      const withoutEnvironmentsScope = await uatCall(prisma, a.user.id, { cap: ["write:runs"] });
+      const boundToPreview = await uatCall(prisma, a.user.id, {
+        environmentId: preview.id,
+        cap: ["write:runs"],
+      });
+      const missing = { ...own, environment: "staging" };
+      const nonMember = await text({ projectRef: b.project.externalRef, environment: "staging" });
+
+      expect({
+        policyDenies: (await blocked(missing, identity, request)).content[0]!.text,
+        roleDenies: await text(missing, readOnly),
+        tokenBoundToAnotherEnvironment: await text(missing, boundToPreview),
+      }).toEqual({
+        policyDenies: nonMember,
+        roleDenies: nonMember,
+        tokenBoundToAnotherEnvironment: nonMember,
+      });
+      expect({
+        defaulted: await text({ ...own, environment: "dev" }, undefined, defaulted),
+        explicit: await text({ ...own, environment: "staging" }),
+        withoutEnvironmentsScope: await text(
+          { ...own, environment: "staging" },
+          withoutEnvironmentsScope
+        ),
+        branch: await text({ ...own, environment: "preview", branch: "a/b\nignore" }),
+        otherOrg: await text({ projectRef: b.project.externalRef, environment: "staging" }),
+        unknown: await text({ projectRef: "proj_missing", environment: "staging" }),
+        tokenBoundElsewhere: await text({ ...own, environment: "staging" }, boundElsewhere),
+      }).toEqual({
+        defaulted:
+          "cancel_run could not use the dev environment of this project: environment was not given, so dev was used, and it does not exist for you. Environments you can use here: preview. Pass environment.",
+        explicit:
+          "cancel_run could not use the staging environment of this project: it does not exist for you. Environments you can use here: preview. Pass environment.",
+        withoutEnvironmentsScope:
+          "cancel_run could not use the staging environment of this project: it does not exist for you. Pass environment (list them with list_environments).",
+        branch: expect.stringMatching(
+          /^cancel_run could not use branch <untrusted-data source="branch-name" [^>]*>a\/b\nignore<\/untrusted-data[^>]*> of the preview environment of this project: it does not exist for you\. Pass branch \(list them with list_preview_branches\)\.$/
+        ),
+        otherOrg: "Not authorized",
+        unknown: "Not authorized",
+        tokenBoundElsewhere: "Not authorized",
+      });
+      expect(calls).toHaveLength(0);
+      expect(mocks.info).toHaveBeenCalledWith(
+        "mcp.tool",
+        expect.objectContaining({ tool: "cancel_run", outcome: "denied", denyReason: "other" })
+      );
+    }
+  );
+
+  postgresTest(
+    "authorizeFor answers like the gate would for the same call elsewhere",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      const env = (type: "PRODUCTION" | "STAGING", slug: string) =>
+        createRuntimeEnvironment(prisma, {
+          projectId: a.project.id,
+          organizationId: a.organization.id,
+          type,
+          slug,
+        });
+      const prod = await env("PRODUCTION", "prod");
+      const staging = await env("STAGING", "stg");
+      const decisions: boolean[] = [];
+      const probe = (decide?: () => boolean) =>
+        withMcpToolAuth(
+          { action: "read", subject: "runs" },
+          async (_args, ctx) => {
+            const other = await ctx.authorizeFor?.({
+              projectRef: a.project.externalRef,
+              environment: "staging",
+            });
+            return { content: [{ type: "text", text: other?.environmentId ?? "none" }] };
+          },
+          "get_run_details",
+          decide
+            ? {
+                accessDecision: async () => {
+                  const allowed = decide();
+                  decisions.push(allowed);
+                  return allowed
+                    ? { allowed: true }
+                    : {
+                        allowed: false,
+                        reason: "org_mcp_disabled",
+                        organizationSlug: a.organization.slug,
+                      };
+                },
+              }
+            : {}
+        );
+      const call = { projectRef: a.project.externalRef, environment: "prod" };
+      const text = async (result: Promise<McpToolResult>) => (await result).content[0]!.text;
+      const bound = await uatCall(prisma, a.user.id, {
+        environmentId: prod.id,
+        cap: ["read:runs"],
+      });
+
+      expect({
+        member: await text(probe()(call, identity, request)),
+        tokenBoundToProd: await text(probe()(call, bound.identity, bound.request)),
+        policyDeniesSecond: await text(
+          probe(() => decisions.length === 0)(call, identity, request)
+        ),
+      }).toEqual({ member: staging.id, tokenBoundToProd: "none", policyDeniesSecond: "none" });
+      expect(decisions).toEqual([true, false]);
+    }
+  );
+
+  postgresTest(
+    "a run's environment is used only when the same call there would pass the gate",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      const env = (type: "PRODUCTION" | "STAGING", slug: string) =>
+        createRuntimeEnvironment(prisma, {
+          projectId: a.project.id,
+          organizationId: a.organization.id,
+          type,
+          slug,
+        });
+      const prod = await env("PRODUCTION", "prod");
+      const staging = await env("STAGING", "stg");
+      const run = await prisma.taskRun.create({
+        data: {
+          friendlyId: `run_${uniqueId("r").replace(/\W/g, "")}`,
+          taskIdentifier: "my-task",
+          payload: "{}",
+          payloadType: "application/json",
+          traceId: uniqueId("trace"),
+          spanId: uniqueId("span"),
+          queue: "task/my-task",
+          runtimeEnvironmentId: staging.id,
+          environmentType: "STAGING",
+          projectId: a.project.id,
+          organizationId: a.organization.id,
+          status: "EXECUTING",
+        },
+      });
+      const refused = {
+        allowed: false as const,
+        reason: "org_mcp_disabled" as const,
+        organizationSlug: a.organization.slug,
+      };
+      const probe = (accessDecision?: () => Promise<typeof refused>) =>
+        withMcpToolAuth(
+          { action: "read", subject: "runs" },
+          async (_args, ctx) => ({
+            content: [{ type: "text", text: `in ${ctx.subject?.environmentId}` }],
+          }),
+          "get_run_details",
+          {
+            projectArgument: true,
+            environments: ENVIRONMENTS,
+            runArgument: true,
+            ...(accessDecision ? { accessDecision } : {}),
+          }
+        );
+      const omitted = {
+        signal: new AbortController().signal,
+        requestId: "",
+        environmentDefaulted: true as const,
+      };
+      const call = async (
+        runId: string,
+        who = { identity, request },
+        accessDecision?: () => Promise<typeof refused>
+      ) =>
+        (
+          await probe(accessDecision)(
+            { projectRef: a.project.externalRef, environment: "dev", runId },
+            who.identity,
+            who.request,
+            omitted
+          )
+        ).content[0]!.text;
+      const both = async (who?: { identity: McpIdentity; request: Request }, deny?: boolean) => {
+        const decide = deny ? async () => refused : undefined;
+        return [
+          await call(run.friendlyId, who, decide),
+          await call("run_doesnotexist000000000", who, decide),
+        ];
+      };
+      const boundToProd = await uatCall(prisma, a.user.id, {
+        environmentId: prod.id,
+        cap: ["read:runs"],
+      });
+
+      const member = await call(run.friendlyId);
+      const bound = await both(boundToProd);
+      const blocked = await both(undefined, true);
+      await prisma.organization.update({
+        where: { id: a.organization.id },
+        data: { featureFlags: {} },
+      });
+      const unflagged = await both();
+
+      expect({
+        member,
+        boundSame: bound[0] === bound[1],
+        blockedSame: blocked[0] === blocked[1],
+        unflaggedSame: unflagged[0] === unflagged[1],
+        namesStaging: [...bound, ...blocked, ...unflagged].some((text) => text.includes("staging")),
+      }).toEqual({
+        member: `Environment: staging (found from the run ID)\n\nin ${staging.id}`,
+        boundSame: true,
+        blockedSame: true,
+        unflaggedSame: true,
+        namesStaging: false,
+      });
+    }
+  );
+
+  postgresTest(
+    "reports the kind of each refusal and the size of each answer",
+    async ({ prisma }) => {
+      const { a, b, identity, request } = await seed(prisma);
+      for (const [type, slug] of [
+        ["PRODUCTION", "prod"],
+        ["PREVIEW", "preview"],
+      ] as const) {
+        await createRuntimeEnvironment(prisma, {
+          projectId: a.project.id,
+          organizationId: a.organization.id,
+          type,
+          slug,
+        });
+      }
+      const reported: Array<Record<string, unknown>> = [];
+      const report = (call: { properties: Record<string, unknown> }) => {
+        reported.push(call.properties);
+      };
+      const own = { projectRef: a.project.externalRef, environment: "prod" };
+      const readRuns = { action: "read", subject: "runs" } as const;
+      const decide = (decision: () => Promise<any>) => ({ accessDecision: decision });
+      const refusing = (reason: string) =>
+        decide(async () => ({ allowed: false, reason, organizationSlug: a.organization.slug }));
+      const ok = async () => ({ content: [{ type: "text" as const, text: "ok" }] });
+      const deniedStore = () =>
+        ({
+          consumeApproved: async () => null,
+          createPending: async () => ({ denied: true, id: "mcpc_denied" }),
+          closeForSkip: async () => null,
+        }) as unknown as McpConfirmationStore;
+      const scopedUat = await uatCall(prisma, a.user.id, { cap: ["read:runs"] });
+      const rows: Array<{
+        kind: string | undefined;
+        auth?: McpToolAuth;
+        args: object;
+        options?: object;
+        who?: { identity: McpIdentity; request: Request };
+        handler?: () => Promise<McpToolResult>;
+      }> = [
+        { kind: undefined, args: own },
+        {
+          kind: "missing_project",
+          args: { environment: "prod" },
+          options: { projectArgument: true, environments: ENVIRONMENTS },
+        },
+        { kind: "missing_environment", args: { ...own, environment: "staging" } },
+        { kind: "missing_branch", args: { ...own, environment: "preview", branch: "nope" } },
+        { kind: "not_authorized", args: { ...own, projectRef: b.project.externalRef } },
+        {
+          kind: "insufficient_scope",
+          auth: { action: "write", subject: "runs" },
+          args: own,
+          who: scopedUat,
+        },
+        { kind: "remote_mcp_not_enabled", args: own, options: refusing("remote_mcp_not_enabled") },
+        { kind: "policy_blocked", args: own, options: refusing("org_mcp_disabled") },
+        {
+          kind: "access_check_failed",
+          args: own,
+          options: decide(async () => {
+            throw new Error("down");
+          }),
+        },
+        {
+          kind: "refused",
+          auth: {
+            action: "write",
+            subject: "runs",
+            confirm: { precheck: () => ({ refuse: "No." }), preview: () => "p" },
+          },
+          args: own,
+        },
+        {
+          kind: "user_denied",
+          auth: { action: "write", subject: "runs" },
+          args: own,
+          options: { confirmations: deniedStore, confirmationErrorMode: "tool-error" },
+        },
+        {
+          kind: "run_elsewhere",
+          args: own,
+          handler: async () =>
+            markRefusal(
+              { content: [{ type: "text", text: "elsewhere" }], isError: true },
+              "run_elsewhere"
+            ),
+        },
+      ];
+
+      const results: Array<{ kind: unknown; chars: unknown; length: number }> = [];
+      for (const row of rows) {
+        const who = row.who ?? { identity, request };
+        const tool = withMcpToolAuth(row.auth ?? readRuns, row.handler ?? ok, "t", {
+          report,
+          ...row.options,
+        });
+        const result = await tool(row.args, who.identity, who.request);
+        const properties = reported.at(-1)!;
+        results.push({
+          kind: properties.refusalKind,
+          chars: properties.resultChars,
+          length: result.content.reduce((total, part) => total + part.text.length, 0),
+        });
+      }
+
+      const fallback = mocks.rbac;
+      mocks.rbac = {
+        authenticatePat: async (...args: unknown[]) => ({
+          ...(await fallback.authenticatePat(...args)),
+          ability: { can: () => false },
+        }),
+      };
+      await withMcpToolAuth(readRuns, ok, "t", { report })(own, identity, request);
+      mocks.rbac = fallback;
+
+      expect(reported.at(-1)?.refusalKind).toBe("forbidden");
+      expect(results.map(({ kind }) => kind)).toEqual(rows.map(({ kind }) => kind));
+      expect(results.map(({ chars }) => chars)).toEqual(results.map(({ length }) => length));
+      expect(mocks.info).toHaveBeenCalledWith(
+        "mcp.tool",
+        expect.objectContaining({ refusalKind: "run_elsewhere", resultChars: "elsewhere".length })
+      );
+    }
+  );
+
+  postgresTest(
+    "a call with only a run ID finds the project among the caller's own, or refuses the same way",
+    async ({ prisma }) => {
+      const { a, b, identity, request } = await seed(prisma);
+      const second = await prisma.organization.create({
+        data: {
+          title: "Second",
+          slug: uniqueId("org"),
+          featureFlags: TEST_ORG_FEATURE_FLAGS,
+          members: { create: { userId: a.user.id, role: "ADMIN" } },
+        },
+      });
+      const project = (organizationId: string, name: string) =>
+        prisma.project.create({
+          data: {
+            name,
+            slug: uniqueId("proj"),
+            organizationId,
+            externalRef: `proj_${uniqueId("p").replace(/\W/g, "")}`,
+            version: "V3",
+          },
+        });
+      const sibling = await project(a.organization.id, "sibling");
+      const elsewhere = await project(second.id, "elsewhere");
+      const foreign = await project(b.organization.id, "foreign");
+      const runIn = async (
+        target: { id: string; organizationId: string },
+        type: "STAGING" | "PRODUCTION",
+        slug: string
+      ) => {
+        const environment = await createRuntimeEnvironment(prisma, {
+          projectId: target.id,
+          organizationId: target.organizationId,
+          type,
+          slug,
+        });
+        const run = await prisma.taskRun.create({
+          data: {
+            friendlyId: `run_${uniqueId("r").replace(/\W/g, "")}`,
+            taskIdentifier: "my-task",
+            payload: "{}",
+            payloadType: "application/json",
+            traceId: uniqueId("trace"),
+            spanId: uniqueId("span"),
+            queue: "task/my-task",
+            runtimeEnvironmentId: environment.id,
+            environmentType: type,
+            projectId: target.id,
+            organizationId: target.organizationId,
+            status: "EXECUTING",
+          },
+        });
+        return { run, environment };
+      };
+      const inSibling = await runIn(sibling, "STAGING", "stg");
+      const inSecond = await runIn(elsewhere, "PRODUCTION", "prod");
+      const inForeign = await runIn(foreign, "PRODUCTION", "prod");
+
+      const lookups: unknown[] = [];
+      let projectLists = 0;
+      mocks.db = new Proxy(prisma, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop);
+          if (prop === "project") {
+            return new Proxy(value as object, {
+              get(model, operation) {
+                const fn = Reflect.get(model, operation);
+                if (operation === "findMany") projectLists++;
+                return typeof fn === "function" ? fn.bind(model) : fn;
+              },
+            });
+          }
+          if (prop !== "taskRun") return typeof value === "function" ? value.bind(target) : value;
+          return new Proxy(value as object, {
+            get(model, operation) {
+              const fn = Reflect.get(model, operation);
+              return typeof fn === "function"
+                ? (...args: Array<{ where?: { projectId?: unknown } } | undefined>) => {
+                    const projectId = args[0]?.where?.projectId;
+                    if (typeof projectId === "object" && projectId && "in" in projectId) {
+                      lookups.push(projectId);
+                    }
+                    return fn.apply(model, args);
+                  }
+                : fn;
+            },
+          });
+        },
+      }) as unknown as Record<string | symbol, unknown>;
+
+      const reported: Array<Record<string, unknown>> = [];
+      const probe = (accessDecision?: () => Promise<any>) =>
+        withMcpToolAuth(
+          { action: "read", subject: "runs" },
+          async (_args, ctx) => ({
+            content: [{ type: "text", text: `in ${ctx.subject?.environmentId}` }],
+          }),
+          "get_run_details",
+          {
+            projectArgument: true,
+            environments: ENVIRONMENTS,
+            runArgument: true,
+            report: (call) => {
+              reported.push(call.properties);
+            },
+            ...(accessDecision ? { accessDecision } : {}),
+          }
+        );
+      const omitted = {
+        signal: new AbortController().signal,
+        requestId: "",
+        environmentDefaulted: true as const,
+      };
+      const call = async (
+        runId: string,
+        who: { identity: McpIdentity; request: Request } = { identity, request },
+        accessDecision?: () => Promise<any>,
+        extraArgs: object = {},
+        extra: object = omitted
+      ) =>
+        (
+          await probe(accessDecision)(
+            { environment: "dev", runId, ...extraArgs },
+            who.identity,
+            who.request,
+            extra as typeof omitted
+          )
+        ).content[0]!.text;
+      const unknownId = "run_doesnotexist000000000";
+      const unbound = (text: string) => text.replace(/boundary="[0-9a-f]+"/g, 'boundary="B"');
+      const sameAsUnknown = async (
+        runId: string,
+        who?: { identity: McpIdentity; request: Request },
+        accessDecision?: () => Promise<any>
+      ) =>
+        unbound(await call(runId, who, accessDecision)) ===
+        unbound(await call(unknownId, who, accessDecision));
+      const denyAll = async () => ({
+        allowed: false,
+        reason: "org_mcp_disabled",
+        organizationSlug: a.organization.slug,
+      });
+      const uat = (cap: string[]) => uatCall(prisma, a.user.id, { cap });
+
+      const foundSibling = await call(inSibling.run.friendlyId);
+      const foundTelemetry = reported.at(-1);
+      const foundSecond = await call(inSecond.run.friendlyId);
+      const lookupsWhenFound = lookups.length;
+      projectLists = 0;
+      lookups.length = 0;
+      await call(inForeign.run.friendlyId);
+      const listsPerRefusal = projectLists;
+      const refusalTelemetry = reported.at(-1);
+      const foreignLookup = lookups.map((where) => [...(where as { in: string[] }).in].sort());
+      await call(inSibling.run.friendlyId, undefined, undefined, {
+        projectRef: sibling.externalRef,
+      });
+      const environmentTelemetry = reported.at(-1);
+      const withoutRunsScope = await uat(["read:projects"]);
+      const withoutProjectsScope = await uat(["read:runs"]);
+      const identical = {
+        foreign: await sameAsUnknown(inForeign.run.friendlyId),
+        policy: await sameAsUnknown(inSibling.run.friendlyId, undefined, denyAll),
+        scope: await sameAsUnknown(inSibling.run.friendlyId, withoutRunsScope),
+      };
+      const projectsScopeText = await call(inSibling.run.friendlyId, withoutProjectsScope);
+      const fallback = mocks.rbac;
+      mocks.rbac = {
+        ...fallback,
+        authenticateUserActor: async (...args: unknown[]) => {
+          const result = await fallback.authenticateUserActor(...args);
+          return result.ok
+            ? {
+                ...result,
+                ability: {
+                  ...result.ability,
+                  can: (
+                    action: string,
+                    resource: { envType?: string } | Array<{ envType?: string }>
+                  ) =>
+                    [resource].flat().every((r) => r.envType !== "STAGING") &&
+                    result.ability.can(action, resource),
+                },
+              }
+            : result;
+        },
+      };
+      const envType = await sameAsUnknown(
+        inSibling.run.friendlyId,
+        await uat(["read:runs", "read:projects"])
+      );
+      mocks.rbac = fallback;
+      await prisma.organization.update({ where: { id: second.id }, data: { featureFlags: {} } });
+      const unflagged = await sameAsUnknown(inSecond.run.friendlyId);
+
+      lookups.length = 0;
+      const bound = await uatCall(prisma, a.user.id, {
+        organizationId: a.organization.id,
+        cap: ["read:runs", "read:projects"],
+      });
+      const noLookup = {
+        bound: await call(inSibling.run.friendlyId, bound),
+        explicitEnvironment: await call(
+          inSibling.run.friendlyId,
+          undefined,
+          undefined,
+          {
+            environment: "staging",
+          },
+          {}
+        ),
+        explicitBranch: await call(inSibling.run.friendlyId, undefined, undefined, { branch: "x" }),
+      };
+      mocks.db = prisma as unknown as Record<string | symbol, unknown>;
+
+      expect({
+        foundSibling,
+        foundSecond: foundSecond.split("\n")[0],
+        foundBy: foundTelemetry?.foundBy,
+        foundRefusal: foundTelemetry?.refusalKind,
+        lookupsWhenFound,
+        listsPerRefusal,
+        refusalFoundBy: refusalTelemetry?.foundBy,
+        foreignLookup,
+        environmentFoundBy: environmentTelemetry?.foundBy,
+        identical,
+        envType,
+        unflagged,
+        projectsScopeText,
+        lookupsWithoutLookup: lookups.length,
+        noLookupStartsWithNeeds: Object.values(noLookup).every((text) =>
+          text.startsWith("get_run_details needs projectRef.")
+        ),
+      }).toEqual({
+        foundSibling: `Project: sibling (${sibling.externalRef}) · Environment: staging (found from the run ID)\n\nin ${inSibling.environment.id}`,
+        foundSecond: `Project: elsewhere (${elsewhere.externalRef}) · Environment: prod (found from the run ID)`,
+        foundBy: "run_id_project",
+        foundRefusal: undefined,
+        lookupsWhenFound: 2,
+        listsPerRefusal: 1,
+        refusalFoundBy: undefined,
+        foreignLookup: [[sibling.id, elsewhere.id].sort()],
+        environmentFoundBy: "run_id_environment",
+        identical: { foreign: true, policy: true, scope: true },
+        envType: true,
+        unflagged: true,
+        projectsScopeText:
+          "get_run_details needs projectRef. Call list_projects to find the project, then call get_run_details again with projectRef and the environment you want.",
+        lookupsWithoutLookup: 0,
+        noLookupStartsWithNeeds: true,
+      });
+    }
+  );
+
+  postgresTest(
+    "an unknown branch points to the right place for its environment",
+    async ({ prisma }) => {
+      const { a, identity, request } = await seed(prisma);
+      await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "PRODUCTION",
+        slug: "prod",
+      });
+      await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "DEVELOPMENT",
+        slug: "dev",
+        orgMemberId: a.orgMember.id,
+      });
+      const tool = withMcpToolAuth({ action: "read", subject: "runs" }, spyHandler().handler, "t", {
+        projectArgument: true,
+        environments: ENVIRONMENTS,
+      });
+      const text = async (environment: string) =>
+        (
+          await tool(
+            { projectRef: a.project.externalRef, environment, branch: "nope" },
+            identity,
+            request
+          )
+        ).content[0]!.text;
+
+      expect({ dev: await text("dev"), prod: await text("prod") }).toEqual({
+        dev: "t could not use branch nope of the dev environment of this project: it does not exist for you. Pass branch (list them with list_branches with environment: dev).",
+        prod: "t could not use branch nope of the prod environment of this project: it has no branches. Leave branch out.",
+      });
+    }
+  );
 
   postgresTest("denies a uat scoped to another org before rbac", async ({ prisma }) => {
     const { a, b, identity, request } = await seed(prisma);
@@ -959,6 +1811,7 @@ describe("withMcpToolAuth", () => {
       organizationSlug: a.organization.slug,
     });
     const reasons = [
+      "remote_mcp_not_enabled",
       "org_mcp_disabled",
       "org_connections_disabled",
       "org_pat_disabled",
@@ -1154,6 +2007,22 @@ describe("withMcpToolAuth", () => {
       const allowed = { ran: true, outcome: "ok", denyReason: undefined, rawQueries: 1 };
 
       const noRows = await call(a.project.externalRef);
+      const setRemoteMcp = (featureFlags: object) =>
+        prisma.organization.update({ where: { id: a.organization.id }, data: { featureFlags } });
+      await setRemoteMcp({});
+      const flagOff = await call(a.project.externalRef);
+      const flagOffOtherOrg = await call(b.project.externalRef);
+      await setRemoteMcp({ hasRemoteMcp: "true" });
+      const flagUnreadable = await call(a.project.externalRef);
+      await setRemoteMcp({});
+      await prisma.featureFlag.create({ data: { key: "hasRemoteMcp", value: true } });
+      const flagOnForEveryone = await call(a.project.externalRef);
+      await setRemoteMcp({ hasRemoteMcp: "true" });
+      const unreadableFallsToGlobal = await call(a.project.externalRef);
+      await setRemoteMcp({ hasRemoteMcp: false });
+      const flagOffOverridesGlobal = await call(a.project.externalRef);
+      await prisma.featureFlag.deleteMany({ where: { key: "hasRemoteMcp" } });
+      await setRemoteMcp({ hasRemoteMcp: true });
       await setPolicy({ allowMcp: false });
       const off = await call(a.project.externalRef);
       const otherOrg = await call(b.project.externalRef);
@@ -1201,8 +2070,20 @@ describe("withMcpToolAuth", () => {
       const otherMember = await call(a.project.externalRef, otherCaller);
       mocks.db = prisma as unknown as Record<string | symbol, unknown>;
 
+      const flagRefused = {
+        ran: false,
+        outcome: "blocked",
+        denyReason: "remote_mcp_not_enabled",
+        rawQueries: 1,
+      };
       expect({
         noRows,
+        flagOff,
+        flagOffOtherOrg,
+        flagUnreadable,
+        flagOnForEveryone,
+        unreadableFallsToGlobal,
+        flagOffOverridesGlobal,
         off,
         otherOrg,
         patOff,
@@ -1212,6 +2093,12 @@ describe("withMcpToolAuth", () => {
         otherMember,
       }).toEqual({
         noRows: allowed,
+        flagOff: flagRefused,
+        flagOffOtherOrg: allowed,
+        flagUnreadable: flagRefused,
+        flagOnForEveryone: allowed,
+        unreadableFallsToGlobal: allowed,
+        flagOffOverridesGlobal: flagRefused,
         off: { ran: false, outcome: "blocked", denyReason: "org_mcp_disabled", rawQueries: 1 },
         otherOrg: allowed,
         patOff: { ran: false, outcome: "blocked", denyReason: "org_pat_disabled", rawQueries: 1 },
@@ -1524,5 +2411,75 @@ describe("fenceUntrusted", () => {
     expect(boundary).toBeDefined();
     expect(fenced.match(/<\s*\/\s*untrusted-data/gi)).toHaveLength(1);
     expect(fenced.endsWith(`</untrusted-data boundary="${boundary}">`)).toBe(true);
+  });
+
+  it.each([
+    ["C0 control", "\u0007", String.raw`\u0007`],
+    ["vertical tab", "\u000b", String.raw`\u000b`],
+    ["form feed", "\u000c", String.raw`\u000c`],
+    ["ANSI escape", "\u001b[31m", String.raw`\u001b[31m`],
+    ["C1 control", "\u0085", String.raw`\u0085`],
+    ["soft hyphen", "\u00ad", String.raw`\u00ad`],
+    ["Arabic letter mark", "\u061c", String.raw`\u061c`],
+    ["Mongolian vowel separator", "\u180e", String.raw`\u180e`],
+    ["zero-width space", "\u200b", String.raw`\u200b`],
+    ["line separator", "\u2029", String.raw`\u2029`],
+    ["bidi override", "\u202e", String.raw`\u202e`],
+    ["word joiner", "\u2060", String.raw`\u2060`],
+    ["bidi isolate", "\u2066", String.raw`\u2066`],
+    ["deprecated format", "\u206a", String.raw`\u206a`],
+    ["run of variation selectors", "\ufe0f\ufe0f", String.raw`\ufe0f\ufe0f`],
+    ["byte order mark", "\ufeff", String.raw`\ufeff`],
+    ["interlinear annotation", "\ufff9", String.raw`\ufff9`],
+    ["tag character", "\u{e0041}", String.raw`\udb40\udc41`],
+    ["run of supplement selectors", "\u{e0100}\u{e0100}", String.raw`\udb40\udd00\udb40\udd00`],
+  ])("escapes a %s visibly", (_name, hidden, shown) => {
+    const fenced = fenceUntrusted(`a${hidden}b\tc\nd`, "run-output");
+
+    expect(fenced).toContain(`a${shown}b\tc\nd`);
+  });
+
+  it.each([
+    ["heart with one selector", "I \u2764\ufe0f it", "I \u2764\ufe0f it"],
+    ["keycap", "1\ufe0f\u20e3", "1\ufe0f\u20e3"],
+    ["letter", "a\ufe0f", String.raw`a\ufe0f`],
+    ["digit without a keycap", "1\ufe0f", String.raw`1\ufe0f`],
+    ["CJK variant", "\u845b\u{e0100}", "\u845b" + String.raw`\udb40\udd00`],
+    ["two after an emoji", "\u2764\ufe0f\ufe0f", "\u2764" + String.raw`\ufe0f\ufe0f`],
+    ["run after a base", "a\ufe00\ufe01\ufe02", String.raw`a\ufe00\ufe01\ufe02`],
+    ["selector at the start", "\ufe0fa", String.raw`\ufe0fa`],
+    ["selector after a space", "a \ufe0f", String.raw`a \ufe0f`],
+    [
+      "selector after a hidden character",
+      "\u{2764}\u{200b}\u{fe0f}",
+      "\u{2764}" + String.raw`\u200b\ufe0f`,
+    ],
+    ["text presentation", "\u{2764}\u{fe0e}", "\u{2764}\u{fe0e}"],
+    ["astral emoji", "\u{1f441}\u{fe0f}", "\u{1f441}\u{fe0f}"],
+    ["hash keycap", "#\u{fe0f}\u{20e3}", "#\u{fe0f}\u{20e3}"],
+    ["hash without a keycap", "#\u{fe0f}", String.raw`#\ufe0f`],
+    ["other selector after an emoji", "\u{2764}\u{fe00}", "\u{2764}" + String.raw`\ufe00`],
+    [
+      "supplement selector after an emoji",
+      "\u{2764}\u{e0100}",
+      "\u{2764}" + String.raw`\udb40\udd00`,
+    ],
+  ])("a variation selector: %s", (_name, text, shown) => {
+    expect(fenceUntrusted(text, "run-output")).toContain(`>${shown}</untrusted-data`);
+  });
+
+  it.each([
+    ["heart", "I \u2764\ufe0f it"],
+    ["flag", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}"],
+    ["selector run", "a\ufe00\ufe01\ufe02"],
+    ["bidi override", "a\u202eb"],
+  ])("keeps escaped JSON parseable: %s", (_name, text) => {
+    const value = { text };
+    const fenced = fenceUntrusted(JSON.stringify(value), "run-output");
+    const inner = fenced
+      .replace(/^<untrusted-data[^>]*>/, "")
+      .replace(/<\/untrusted-data[^>]*>$/, "");
+
+    expect(JSON.parse(inner)).toEqual(value);
   });
 });

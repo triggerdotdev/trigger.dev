@@ -20,8 +20,19 @@ export function workerLaneFor(
 /**
  * Whether a dequeued run may be handed to a warm runner. A sandbox never reuses a process or VM
  * another run has used, and a compute-only run always cold starts: the warm-start key has no
- * runtime, so a container runner of the same version and machine could otherwise take it.
+ * runtime, so a container runner of the same version and machine could otherwise take it. A secret
+ * proxy run may warm start: firestarter only matches proxy runs to proxy VMs.
+ * With `coldStartRetries`, a retry that names its previous attempt's runner cold starts too, so
+ * the placement rules a new runner gets for that previous runner always apply to it.
  */
-export function mayWarmStart(annotations: unknown): boolean {
-  return computeOnlyReason(annotations) === undefined;
+export function mayWarmStart(
+  annotations: unknown,
+  previousRunnerId?: string,
+  coldStartRetries = false
+): boolean {
+  if (coldStartRetries && previousRunnerId) {
+    return false;
+  }
+  const why = computeOnlyReason(annotations);
+  return why === undefined || why === "secret_proxy";
 }

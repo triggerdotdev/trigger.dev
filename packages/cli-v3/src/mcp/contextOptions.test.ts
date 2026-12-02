@@ -21,6 +21,10 @@ describe("toMcpContextOptions", () => {
     expect(toMcpContextOptions({ ...baseOptions, devOnly: false }, undefined).devOnly).toBe(false);
   });
 
+  it("threads profileFromFlag through to the context options", () => {
+    expect(toMcpContextOptions(baseOptions, undefined, true).profileFromFlag).toBe(true);
+  });
+
   it("carries the other relevant options across", () => {
     const result = toMcpContextOptions(baseOptions, undefined);
     expect(result.projectRef).toBe("proj_123");

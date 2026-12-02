@@ -12,6 +12,7 @@ import {
   listAlertEvents,
   listDeliveriesForEvents,
   releaseDelivery,
+  resolveAlert,
   sweepExpiredOccurrenceSeen,
 } from "~/v3/services/alerts/storage/alertStore.server";
 import { applyAlertsMigration } from "./helpers/alertTables";
@@ -202,4 +203,30 @@ describe("alertStore", () => {
       expect(none).toEqual([]);
     }
   );
+
+  postgresTest.for([
+    { scope: { environmentId: "env_other" }, resolves: false },
+    { scope: { projectId: "proj_other" }, resolves: false },
+    { scope: { projectId: "proj_1", environmentId: "env_1" }, resolves: true },
+  ])("resolveAlert with $scope resolves: $resolves", async ({ scope, resolves }, { prisma }) => {
+    await applyAlertsMigration(prisma);
+    const created = await createAlert(prisma, BASE);
+    const alert = await prisma.alert.update({
+      where: { id: created.id },
+      data: { attention: "needs_attention" },
+    });
+
+    const outcome = await resolveAlert(prisma, { id: alert.id, actorId: "user_1", ...scope });
+
+    const row = await prisma.alert.findFirstOrThrow({ where: { id: alert.id } });
+    const events = await listAlertEvents(prisma, alert.id);
+    if (resolves) {
+      expect(outcome?.alert.attention).toBe("clear");
+      expect(events.map((e) => e.type)).toEqual(["resolved"]);
+    } else {
+      expect(outcome).toBeNull();
+      expect(row).toEqual(alert);
+      expect(events).toEqual([]);
+    }
+  });
 });

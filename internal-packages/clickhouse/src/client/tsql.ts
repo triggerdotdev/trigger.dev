@@ -12,6 +12,7 @@ import {
   type OutputColumnMetadata,
   sanitizeErrorMessage,
   transformResults,
+  type EnforcedTableConditions,
   type FieldMappings,
   type QuerySettings,
   type TableSchema,
@@ -122,6 +123,8 @@ export interface ExecuteTSQLOptions<TOut extends z.ZodSchema> {
   minBucketSeconds?: number;
   /** Per-table [from, to) windows enforced at every reference to the table. */
   windowConditions?: WindowCondition[];
+  /** Conditions applied only to the named table, at every reference to it. */
+  enforcedTableConditions?: EnforcedTableConditions;
   /**
    * Set when `query` was written by whoever made the request rather than by us.
    * A rejection of their SQL is then their mistake, not a bug on our side.
@@ -213,6 +216,7 @@ export async function executeTSQL<TOut extends z.ZodSchema>(
       fillGaps: options.fillGaps,
       minBucketSeconds: options.minBucketSeconds,
       windowConditions: options.windowConditions,
+      enforcedTableConditions: options.enforcedTableConditions,
     });
 
     generatedSql = sql;

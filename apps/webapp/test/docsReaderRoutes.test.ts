@@ -1,7 +1,18 @@
+import { createPublicKey, verify } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const DOCS_ORIGIN = "https://trigger.dev";
 const EVIL_ORIGIN = "https://evil.example";
+
+// The grant key pair, base64 DER as DOCS_GRANT_PRIVATE_KEY and the docs' public key hold them.
+const keys = await vi.hoisted(async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const pair = generateKeyPairSync("ed25519");
+  return {
+    privateKey: pair.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
+    publicKey: pair.publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+  };
+});
 
 const mocks = vi.hoisted(() => ({
   getUserId: vi.fn(),
@@ -14,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   organizationFindMany: vi.fn(),
   createEnvironmentApiKey: vi.fn(),
   apiKeyAccessOptions: vi.fn(),
+  globalFeatureFlags: vi.fn(),
 }));
 
 vi.mock("~/env.server", () => ({
@@ -21,7 +33,12 @@ vi.mock("~/env.server", () => ({
     DOCS_ORIGINS: ["https://trigger.dev", "http://localhost:43600"],
     APP_ORIGIN: "https://cloud.trigger.dev",
     API_ORIGIN: "https://api.trigger.dev",
+    DOCS_GRANT_PRIVATE_KEY: keys.privateKey,
   },
+}));
+vi.mock("~/v3/featureFlags.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof FeatureFlags>()),
+  globalFeatureFlags: mocks.globalFeatureFlags,
 }));
 vi.mock("~/services/session.server", () => ({
   getUserId: mocks.getUserId,
@@ -66,6 +83,7 @@ import * as devKeysRoute from "~/routes/resources.docs.projects.$projectRef.dev-
 import { loader as signinLoader } from "~/routes/resources.docs.signin";
 import { SelectBestEnvironmentPresenter } from "~/presenters/SelectBestEnvironmentPresenter.server";
 import type { UserFromSession } from "~/services/session.server";
+import type * as FeatureFlags from "~/v3/featureFlags.server";
 import { docsHintCookie } from "~/services/docsReader.server";
 import { env } from "~/env.server";
 
@@ -109,10 +127,12 @@ beforeEach(() => {
   mocks.getUserId.mockReset().mockResolvedValue("user_1");
   mocks.limit.mockReset().mockResolvedValue({ success: true, reset: Date.now() + 1000 });
   mocks.getUserById.mockReset().mockResolvedValue(USER);
+  mocks.globalFeatureFlags.mockReset().mockResolvedValue({});
   mocks.organizationFindMany.mockReset().mockResolvedValue([
     {
       slug: "acme",
       title: "Acme",
+      featureFlags: null,
       projects: [
         {
           id: "proj_id_1",
@@ -226,6 +246,8 @@ describe("GET /resources/docs/me", () => {
     ]);
     // The same project the dashboard opens after login: the stored current project.
     expect(body.lastProjectRef).toBe("proj_two");
+    expect(body.docsFlags).toEqual([]);
+    expect(body.grant).toBeNull();
     expect(JSON.stringify(body)).not.toContain("tr_dev");
   });
 
@@ -260,6 +282,83 @@ describe("GET /resources/docs/me", () => {
     expect(response.status).toBe(429);
     expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
     expect(mocks.limit).toHaveBeenCalledWith("docs:reader", "user_1");
+  });
+
+  describe("docs flags and grant", () => {
+    const org = (slug: string, featureFlags: Record<string, unknown> | null) => ({
+      slug,
+      title: slug,
+      featureFlags,
+      projects: [],
+    });
+    const payload = (grant: string) =>
+      JSON.parse(Buffer.from(grant.split(".")[0]!, "base64url").toString());
+
+    // Catches: a reader who can use a flagged feature in one org losing its docs when the docs'
+    // picked project is in another org.
+    it("reports the docs flags on in any of the reader's orgs, with a grant for them", async () => {
+      mocks.organizationFindMany.mockResolvedValue([
+        org("acme", { hasDocsPanel: false }),
+        org("beta", { hasDocsPanel: true }),
+      ]);
+      const before = Math.floor(Date.now() / 1000);
+      const body = await (await callMe(DOCS_ORIGIN)).json();
+
+      expect(body.docsFlags).toEqual(["hasDocsPanel"]);
+      const [encoded, signature] = body.grant.split(".");
+      const publicKey = createPublicKey({
+        key: Buffer.from(keys.publicKey, "base64"),
+        format: "der",
+        type: "spki",
+      });
+      expect(
+        verify(null, Buffer.from(encoded), publicKey, Buffer.from(signature, "base64url"))
+      ).toBe(true);
+      const claims = payload(body.grant);
+      expect(claims).toMatchObject({ userId: "user_1", flags: ["hasDocsPanel"] });
+      expect(claims.exp - before).toBeGreaterThanOrEqual(600);
+      expect(claims.exp - before).toBeLessThanOrEqual(601);
+    });
+
+    it("counts a flag that is on globally", async () => {
+      mocks.globalFeatureFlags.mockResolvedValue({ hasDocsPanel: true });
+      const body = await (await callMe(DOCS_ORIGIN)).json();
+      expect(body.docsFlags).toEqual(["hasDocsPanel"]);
+      expect(payload(body.grant).flags).toEqual(["hasDocsPanel"]);
+    });
+
+    // Catches: `me` handing the docs (and so the browser) internal flags that no docs page uses.
+    it("never reports a flag outside the docs allowlist", async () => {
+      mocks.globalFeatureFlags.mockResolvedValue({ hasAiAccess: true });
+      mocks.organizationFindMany.mockResolvedValue([org("acme", { hasPrivateConnections: true })]);
+      const body = await (await callMe(DOCS_ORIGIN)).json();
+      expect(body.docsFlags).toEqual([]);
+      expect(body.grant).toBeNull();
+      expect(JSON.stringify(body)).not.toMatch(/hasPrivateConnections|hasAiAccess/);
+    });
+
+    it("reads the global flags once however many orgs the reader has", async () => {
+      mocks.organizationFindMany.mockResolvedValue([
+        org("a", null),
+        org("b", null),
+        org("c", null),
+      ]);
+      await callMe(DOCS_ORIGIN);
+      expect(mocks.globalFeatureFlags).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns no grant when DOCS_GRANT_PRIVATE_KEY is unset", async () => {
+      const privateKey = env.DOCS_GRANT_PRIVATE_KEY;
+      env.DOCS_GRANT_PRIVATE_KEY = undefined;
+      try {
+        mocks.organizationFindMany.mockResolvedValue([org("acme", { hasDocsPanel: true })]);
+        const body = await (await callMe(DOCS_ORIGIN)).json();
+        expect(body.docsFlags).toEqual(["hasDocsPanel"]);
+        expect(body.grant).toBeNull();
+      } finally {
+        env.DOCS_GRANT_PRIVATE_KEY = privateKey;
+      }
+    });
   });
 });
 

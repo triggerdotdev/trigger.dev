@@ -1,6 +1,7 @@
 import { fenceUntrusted } from "./fence.server";
 
 type McpAccessRefusalReason =
+  | "remote_mcp_not_enabled"
   | "org_mcp_disabled"
   | "org_connections_disabled"
   | "org_pat_disabled"
@@ -12,6 +13,8 @@ export type McpAccessDecision =
   | { allowed: false; reason: McpAccessRefusalReason; organizationSlug: string };
 
 const REFUSALS: Record<McpAccessRefusalReason, (org: string) => string> = {
+  remote_mcp_not_enabled: (org) =>
+    `Remote MCP is not enabled for organization ${org} yet. Ask whoever runs this Trigger.dev instance to enable it.`,
   org_mcp_disabled: (org) => `Organization ${org} does not allow MCP access. Nothing changed.`,
   org_connections_disabled: (org) =>
     `Organization ${org} does not allow MCP connections. Nothing changed.`,

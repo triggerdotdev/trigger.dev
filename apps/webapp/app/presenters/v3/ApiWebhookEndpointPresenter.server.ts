@@ -9,7 +9,7 @@ import { z } from "zod";
 import { boundedIn, webhookReplica } from "~/db.server";
 import { type ApiAuthenticationResultSuccess } from "~/services/apiAuth.server";
 import { webhookIngressUrl } from "~/utils/webhookIngressUrl.server";
-import { webhookEndpointSubscribers } from "~/v3/webhookSetupPrompt";
+import { webhookEndpointSubscribers, type WebhookSetupPromptField } from "~/v3/webhookSetupPrompt";
 import { buildWebhookSetupPrompt, webhookSetupPromptSelect } from "~/v3/webhookSetupPrompt.server";
 import { BasePresenter } from "./basePresenter.server";
 
@@ -86,7 +86,8 @@ export class ApiWebhookEndpointListPresenter extends BasePresenter {
 class ApiWebhookEndpointPresenter extends BasePresenter {
   public async call(
     environment: ApiAuthenticationResultSuccess["environment"],
-    endpointId: string
+    endpointId: string,
+    field?: WebhookSetupPromptField
   ): Promise<WebhookEndpointDetailObject | undefined> {
     return this.trace("call", async () => {
       const endpoint = await webhookReplica.webhookEndpoint.findFirst({
@@ -98,7 +99,7 @@ class ApiWebhookEndpointPresenter extends BasePresenter {
       return {
         ...toApiEndpoint(endpoint),
         subscribers: webhookEndpointSubscribers(endpoint.routingTargets),
-        setupPrompt: buildWebhookSetupPrompt(endpoint, environment),
+        setupPrompt: buildWebhookSetupPrompt(endpoint, environment, field),
       };
     });
   }
@@ -106,7 +107,8 @@ class ApiWebhookEndpointPresenter extends BasePresenter {
 
 export function findWebhookEndpointResource(
   authentication: ApiAuthenticationResultSuccess,
-  endpointId: string
+  endpointId: string,
+  field?: WebhookSetupPromptField
 ): Promise<WebhookEndpointDetailObject | undefined> {
-  return new ApiWebhookEndpointPresenter().call(authentication.environment, endpointId);
+  return new ApiWebhookEndpointPresenter().call(authentication.environment, endpointId, field);
 }

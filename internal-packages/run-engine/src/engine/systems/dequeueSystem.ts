@@ -9,7 +9,13 @@ import {
   RetryOptions,
   RunAnnotations,
 } from "@trigger.dev/core/v3";
-import { getMaxDuration, SnapshotId } from "@trigger.dev/core/v3/isomorphic";
+import {
+  getMaxDuration,
+  RunId,
+  runnerIdForAttempt,
+  runnerIdForRestore,
+  SnapshotId,
+} from "@trigger.dev/core/v3/isomorphic";
 import { placementTag } from "@trigger.dev/core/v3/serverOnly";
 import type {
   BackgroundWorker,
@@ -18,6 +24,7 @@ import type {
   RuntimeEnvironmentType,
   WorkerDeploymentStatus,
 } from "@trigger.dev/database";
+import { boundedIn } from "@trigger.dev/database";
 import { z } from "zod";
 import type { BillingCache } from "../billingCache.js";
 import type {
@@ -42,6 +49,7 @@ import type {
 } from "../types.js";
 import {
   getLatestExecutionSnapshotOrFinishedRun,
+  type EnhancedExecutionSnapshot,
   type ExecutionSnapshotSystem,
   type PreviousSnapshot,
 } from "./executionSnapshotSystem.js";
@@ -855,6 +863,12 @@ export class DequeueSystem {
                 ? undefined
                 : result.task.retryConfig;
 
+              const previousRunnerId = await this.#previousRunnerId(
+                prisma,
+                snapshot,
+                result.run.attemptNumber
+              );
+
               // Pre-generate snapshot ID so we can construct the result without an extra read
               const { id: snapshotId, createdAt: snapshotCreatedAt } =
                 this.executionSnapshotSystem.nextSnapshotIdentity(snapshot, runId);
@@ -1059,6 +1073,7 @@ export class DequeueSystem {
                   id: lockedTaskRun.projectId,
                 },
                 placementTags: [placementTag("paid", isPaying ? "true" : "false")],
+                ...(previousRunnerId ? { previousRunnerId } : {}),
               } satisfies DequeuedMessage;
             },
             {
@@ -1270,6 +1285,64 @@ export class DequeueSystem {
       });
     }
     return "TEMPLATE_WAIT";
+  }
+
+  /**
+   * The runner that executed the run's previous attempt, for placing a retry. Only a new attempt
+   * after the first gets one: a resume or a continuation keeps its attempt. The name is derived
+   * from the dequeue that created that runner, never from a runner id the workload reported, which
+   * it can set to anything.
+   */
+  async #previousRunnerId(
+    prisma: PrismaClientOrTransaction,
+    snapshot: EnhancedExecutionSnapshot,
+    attemptNumber: number | null
+  ): Promise<string | undefined> {
+    if (!attemptNumber || snapshot.executionStatus !== "QUEUED" || snapshot.checkpointId) {
+      return undefined;
+    }
+    const route = snapshotRouteFromSnapshot(snapshot);
+    // shortcut: a Redis-only snapshot history has no indexed newest-first read, so those runs carry
+    // none; add one to the snapshot store if retries of those runs need placing.
+    if (route.residency === "redis-primary") return undefined;
+    const runId = snapshot.runId;
+    // shortcut: only the newest dequeues are considered; a run released this many times without
+    // starting carries none.
+    const dequeues = await this.$.runStore.findManyExecutionSnapshots(
+      {
+        where: { runId, isValid: true, executionStatus: "PENDING_EXECUTING" },
+        select: { id: true, attemptNumber: true, checkpointId: true },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      },
+      prisma,
+      route
+    );
+    if (dequeues.length === 0) return undefined;
+    // The runner of the newest dequeue that execution started from. A dequeue that was released or
+    // whose restore failed never ran, and a retry in place stays on the runner it started on.
+    const [started] = await this.$.runStore.findManyExecutionSnapshots(
+      {
+        where: {
+          runId,
+          isValid: true,
+          executionStatus: { in: ["EXECUTING", "EXECUTING_WITH_WAITPOINTS"] },
+          previousSnapshotId: { in: boundedIn(dequeues.map((dequeue) => dequeue.id)) },
+        },
+        select: { previousSnapshotId: true },
+        orderBy: { createdAt: "desc" },
+        take: 1,
+      },
+      prisma,
+      route
+    );
+    const dequeue = dequeues.find((candidate) => candidate.id === started?.previousSnapshotId);
+    if (!dequeue) return undefined;
+    const runFriendlyId = RunId.toFriendlyId(runId);
+    // The supervisor names a cold start's runner for the attempt the dequeue started.
+    return dequeue.checkpointId
+      ? runnerIdForRestore(runFriendlyId, dequeue.checkpointId)
+      : runnerIdForAttempt(runFriendlyId, (dequeue.attemptNumber ?? 0) + 1);
   }
 
   async #acknowledgeExpiredFinishedRun(orgId: string, runId: string): Promise<void> {

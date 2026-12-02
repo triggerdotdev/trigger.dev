@@ -1,6 +1,13 @@
 // Pure mapping coverage; storage routing and failures use real stores in the integration suite.
 import { describe, expect, it } from "vitest";
-import { generateWaitpointId } from "@trigger.dev/core/v3/isomorphic";
+import {
+  generateFriendlyId,
+  generateRunOpsId,
+  generateRunOpsIdV2,
+  generateWaitpointId,
+  RunId,
+} from "@trigger.dev/core/v3/isomorphic";
+import { MEMORYDB_SHARD_KEY } from "@internal/run-store";
 import type {
   WaitpointCompletion,
   WaitpointRecordInput,
@@ -124,6 +131,66 @@ describe("storeRecordToCompletedWaitpointRecord — envelope fidelity", () => {
       )
     );
     expect(record.output).toEqual({ inline: '{"type":"BUILT_IN_ERROR"}' });
+  });
+
+  // Catches: a MemoryDB child's RUN success mapped to deriveFromRun, or its stored output changed.
+  it("keeps a MemoryDB child's stored RUN success output, in either id form", () => {
+    const childId = generateRunOpsIdV2(MEMORYDB_SHARD_KEY);
+    const forms = [
+      { outputType: "application/json", output: null },
+      { outputType: "text/plain", output: { inline: "" } },
+      { outputType: "application/json", output: { inline: '{"v":1}' } },
+      { outputType: "application/store", output: { inline: `packets/run_${childId}/output.json` } },
+    ];
+    for (const completedByTaskRunId of [childId, `run_${childId}`]) {
+      for (const form of forms) {
+        const record = mapStoreRecord(
+          storeEntry(
+            generateWaitpointId("RUN"),
+            { type: "RUN", completedByTaskRunId },
+            storeCompletion(form)
+          )
+        );
+        expect([record.output, record.outputType]).toEqual([form.output, form.outputType]);
+      }
+    }
+  });
+
+  // Catches: a RUN success of a cuid, nanoid, generation 1 or generation 2 child that keeps its stored output.
+  it("keeps a RUN success of every other child id shape on deriveFromRun, also with a null output", () => {
+    const shapes = {
+      cuid: RunId.generate().id,
+      nanoid: generateFriendlyId("run"),
+      v1: generateRunOpsId(),
+      v2: generateRunOpsIdV2("a"),
+    };
+    for (const [shape, completedByTaskRunId] of Object.entries(shapes)) {
+      for (const output of [{ inline: '{"v":1}' }, null]) {
+        const record = mapStoreRecord(
+          storeEntry(
+            generateWaitpointId("RUN"),
+            { type: "RUN", completedByTaskRunId },
+            storeCompletion({ output })
+          )
+        );
+        expect([shape, record.output]).toEqual([shape, { deriveFromRun: true }]);
+      }
+    }
+  });
+
+  // Catches: a MemoryDB child's RUN error that does not keep its stored error output inline.
+  it("carries a MemoryDB child's RUN ERROR inline", () => {
+    const record = mapStoreRecord(
+      storeEntry(
+        generateWaitpointId("RUN"),
+        { type: "RUN", completedByTaskRunId: generateRunOpsIdV2(MEMORYDB_SHARD_KEY) },
+        storeCompletion({ outputIsError: true, output: { inline: '{"type":"BUILT_IN_ERROR"}' } })
+      )
+    );
+    expect([record.outputIsError, record.output]).toEqual([
+      true,
+      { inline: '{"type":"BUILT_IN_ERROR"}' },
+    ]);
   });
 
   it("preserves timestamps and type-specific metadata", () => {

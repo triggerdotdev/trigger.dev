@@ -11,16 +11,27 @@ import {
 } from "./cimdFetch.server";
 import { oauthError, type OAuthError } from "./metadata.server";
 
-/** Redirect targets a client may register. Hostnames match exactly; a missing hostname allows any. */
+/**
+ * Redirect targets a client may register. Hostnames match exactly; a missing hostname allows any.
+ * An entry with a `pathname` must match the URI exactly as written.
+ */
 const REDIRECT_URI_ALLOW_LIST: ReadonlyArray<{
   protocol: string;
   hostname?: string;
+  pathname?: string;
   anyPort?: boolean;
 }> = [
-  { protocol: "https:", hostname: "claude.ai" },
-  { protocol: "https:", hostname: "claude.com" },
+  // Claude web, Desktop, mobile and Cowork: the one callback Anthropic documents for connectors.
+  { protocol: "https:", hostname: "claude.ai", pathname: "/api/mcp/auth_callback" },
+  // Same callback on Claude's other domain.
+  { protocol: "https:", hostname: "claude.com", pathname: "/api/mcp/auth_callback" },
+  // VS Code: the hosted redirect its client document and registration list next to the loopback one.
+  { protocol: "https:", hostname: "vscode.dev", pathname: "/redirect" },
+  { protocol: "https:", hostname: "insiders.vscode.dev", pathname: "/redirect" },
+  // Editor callbacks; no real registration sample yet, so any authority and path.
   { protocol: "cursor:" },
   { protocol: "vscode:" },
+  // Native clients (Claude Code, Codex) on an ephemeral port, RFC 8252.
   { protocol: "http:", hostname: "localhost", anyPort: true },
   { protocol: "http:", hostname: "127.0.0.1", anyPort: true },
   { protocol: "http:", hostname: "[::1]", anyPort: true },
@@ -28,7 +39,7 @@ const REDIRECT_URI_ALLOW_LIST: ReadonlyArray<{
 
 const CIMD_CACHE_MS = 60 * 60 * 1000;
 
-function isAllowedRedirectUri(redirectUri: string): boolean {
+export function isAllowedRedirectUri(redirectUri: string): boolean {
   let url: URL;
   try {
     url = new URL(redirectUri);
@@ -37,11 +48,12 @@ function isAllowedRedirectUri(redirectUri: string): boolean {
   }
   if (url.username || url.password || url.hash) return false;
 
-  return REDIRECT_URI_ALLOW_LIST.some(
-    (entry) =>
-      entry.protocol === url.protocol &&
-      (entry.hostname === undefined ||
-        (entry.hostname === url.hostname && (entry.anyPort || url.port === "")))
+  return REDIRECT_URI_ALLOW_LIST.some((entry) =>
+    entry.pathname !== undefined
+      ? redirectUri === `${entry.protocol}//${entry.hostname}${entry.pathname}`
+      : entry.protocol === url.protocol &&
+        (entry.hostname === undefined ||
+          (entry.hostname === url.hostname && (entry.anyPort || url.port === "")))
   );
 }
 
@@ -75,7 +87,10 @@ export function clientDisplayName(client: Pick<OAuthClient, "displayName" | "sel
 }
 
 const RegisterRequestSchema = z.object({
-  redirect_uris: z.array(z.string()).min(1).max(10),
+  redirect_uris: z
+    .array(z.string().max(2_048, "Each redirect URI must be at most 2048 characters"))
+    .min(1)
+    .max(10),
   client_name: z.string().trim().min(1).max(200).optional(),
   token_endpoint_auth_method: z.literal("none").default("none"),
   application_type: z.enum(["web", "native"]).optional(),

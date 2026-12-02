@@ -4,6 +4,7 @@ import type { Enum, RuntimeEnvironmentType } from "./common.js";
 import { MachinePreset, TaskRunExecution } from "./common.js";
 import { EnvironmentType } from "./schemas.js";
 import { RunExecutionPolicy } from "./executionPolicy.js";
+import { RUNNER_ID_PATTERN } from "../isomorphic/friendlyId.js";
 import type * as DB_TYPES from "@trigger.dev/database";
 
 const anyString = z.custom<string & {}>((v) => typeof v === "string");
@@ -395,5 +396,10 @@ export const DequeuedMessage = z.object({
     id: z.string(),
   }),
   placementTags: z.array(PlacementTag).optional(),
+  /**
+   * The runner that executed the run's previous attempt, for placement. Only on a retry. A value
+   * that is not a runner name is dropped rather than failing the message.
+   */
+  previousRunnerId: z.string().regex(RUNNER_ID_PATTERN).optional().catch(undefined),
 });
 export type DequeuedMessage = z.infer<typeof DequeuedMessage>;

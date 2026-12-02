@@ -35,7 +35,6 @@ import {
   headerValue,
   SESSION_CLOSED_HEADER,
   SESSION_CLOSED_REASON_HEADER,
-  PUBLIC_ACCESS_TOKEN_HEADER,
   SESSION_IN_EVENT_ID_HEADER,
   SSEStreamSubscription,
   TRIGGER_CONTROL_SUBTYPE,
@@ -585,14 +584,20 @@ export type TriggerChatTransportOptions<TClientData = unknown> = {
   /**
    * Returns a fresh session-scoped PAT for an existing chat session.
    * The transport invokes this on a 401/403 from any session-PAT-authed
-   * request — pure refresh, never creates a session.
+   * request, and when a long-running subscription reconnects on an
+   * expired token. Pure refresh, never creates a session. This is the
+   * only way the transport renews its token: it never takes one from the
+   * stream.
    *
    * Customer implementation typically does
    * `auth.createPublicToken({ scopes: { read: { sessions: chatId },
    * write: { sessions: chatId } } })` server-side and returns the token.
    *
    * Required so the transport can recover from PAT expiry — never
-   * leaves the consumer in an unrecoverable state.
+   * leaves the consumer in an unrecoverable state. Mint a fresh token on
+   * your server, after your own check, every time: a callback that
+   * returns a fixed token stops working once that token expires (a
+   * `watch` viewer included).
    */
   accessToken: (params: AccessTokenParams) => string | Promise<string>;
 
@@ -696,7 +701,7 @@ export type TriggerChatTransportOptions<TClientData = unknown> = {
   /**
    * Restore active session state from external storage (e.g. localStorage)
    * after a page refresh. Hydrated entries skip the start round-trip and
-   * use their `publicAccessToken` directly. On 401, the transport
+   * use their `publicAccessToken` directly. On 401 or 403, the transport
    * invokes `accessToken` to refresh.
    */
   sessions?: Record<string, ChatSessionPersistedState>;
@@ -721,7 +726,9 @@ export type TriggerChatTransportOptions<TClientData = unknown> = {
    * outside (e.g. a dashboard viewer). When `true`, the SSE subscription
    * stays open across `trigger:turn-complete` so consumers see turn 2,
    * 3, … through one long-lived stream. Pair with `sessions` hydration
-   * and `reconnectToStream` for the typical viewer flow. @default false
+   * and `reconnectToStream` for the typical viewer flow. A viewer's token
+   * is renewed only through `accessToken`, so have that callback mint a
+   * fresh watch token on your server when it is called. @default false
    */
   watch?: boolean;
 
@@ -2498,20 +2505,60 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
         // This stream ends without its turn's boundary (stopped, or the turn is
         // gone): clear what the saved session says is streaming, but only for the
         // entry's owner. A superseded stream's turn is the replacement's now.
+        // `setSession` replaces the cached state without releasing the slot, so the
+        // state this stream captured must still be the cached one too.
+        const ownsSession = () =>
+          this.activeStreams.get(chatId) === internalAbort && this.sessions.get(chatId) === state;
+
         const endTurnIfOwner = () => {
-          if (state.isStreaming && this.activeStreams.get(chatId) === internalAbort) {
+          if (state.isStreaming && ownsSession()) {
             state.isStreaming = false;
             state.turnStart = undefined;
             this.notifySessionChange(chatId, state);
           }
         };
 
+        // Renew the session token through `accessToken`. The renewal is async, so
+        // this stream may have been cancelled, or a newer send may have taken the
+        // chat's slot and session, by the time it resolves: that late result must
+        // not overwrite the newer state or be published. Returns the fresh token,
+        // or undefined when this stream is no longer current, which also ends it.
+        const renewSessionToken = async (): Promise<string | undefined> => {
+          const fresh = await this.resolveAccessToken({ chatId });
+          if (combinedSignal.aborted) return undefined;
+          if (!ownsSession()) {
+            // Replaced without being aborted (the app set a new session): end this
+            // stream instead of reconnecting on a token that nobody renews for it.
+            internalAbort.abort();
+            return undefined;
+          }
+          state.publicAccessToken = fresh;
+          this.notifySessionChange(chatId, state);
+          return fresh;
+        };
+
         const connectSseOnce = async (token: string) => {
+          // The subscription renews the token itself only once it has received a
+          // record, which is a reconnect of its own. Before that, the connect is
+          // `openWithAuthRetry`'s to renew.
+          let established = false;
           const subscription = new SSEStreamSubscription(streamUrl, {
             headers: {
               Authorization: `Bearer ${token}`,
               ...this.extraHeaders,
               ...(options?.peekSettled ? { "X-Peek-Settled": "1" } : {}),
+            },
+            // An internal reconnect (a stall, a dropped connection) that meets an
+            // expired token renews through `accessToken`, like an append does.
+            resolveHeaders: async () => {
+              if (!established) throw new Error("renewed by the caller");
+              const fresh = await renewSessionToken();
+              if (fresh === undefined) throw new Error("stream is no longer current");
+              return {
+                Authorization: `Bearer ${fresh}`,
+                ...this.extraHeaders,
+                ...(options?.peekSettled ? { "X-Peek-Settled": "1" } : {}),
+              };
             },
             signal: combinedSignal,
             timeoutInSeconds: this.streamTimeoutSeconds,
@@ -2535,6 +2582,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
               reader.releaseLock();
               return null;
             }
+            established = true;
             return { reader, primed: first.value, subscription };
           } catch (readErr) {
             reader.releaseLock();
@@ -2547,9 +2595,10 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
             return await connectSseOnce(state.publicAccessToken);
           } catch (e) {
             if (!isAuthError(e)) throw e;
-            const fresh = await this.resolveAccessToken({ chatId });
-            state.publicAccessToken = fresh;
-            this.notifySessionChange(chatId, state);
+            const fresh = await renewSessionToken();
+            // Cancelled or taken over while the renewal was pending: there is
+            // nothing to reconnect.
+            if (fresh === undefined) return null;
             return await connectSseOnce(fresh);
           }
         };
@@ -2706,12 +2755,10 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
             // when no header is present so the deploy-skew window
             // closes turns correctly.
             let controlValue = controlSubtype(value.headers);
-            let legacyChunk: { type?: string; publicAccessToken?: string } | undefined;
             if (!controlValue && value.chunk && typeof value.chunk === "object") {
               const chunk = value.chunk as { type?: unknown; publicAccessToken?: unknown };
               if (chunk.type === "trigger:turn-complete") {
                 controlValue = TRIGGER_CONTROL_SUBTYPE.TURN_COMPLETE;
-                legacyChunk = chunk as { type?: string; publicAccessToken?: string };
               } else if (chunk.type === "trigger:upgrade-required") {
                 controlValue = TRIGGER_CONTROL_SUBTYPE.UPGRADE_REQUIRED;
               } else if (typeof chunk.type === "string" && chunk.type.startsWith("trigger:")) {
@@ -2896,12 +2943,6 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
                 );
               }
 
-              const refreshedToken =
-                headerValue(value.headers, PUBLIC_ACCESS_TOKEN_HEADER) ??
-                legacyChunk?.publicAccessToken;
-              if (refreshedToken) {
-                state.publicAccessToken = refreshedToken;
-              }
               this.emitEvent({
                 type: "turn-completed",
                 chatId,
@@ -2985,8 +3026,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
             return;
           }
           const errorStatus = (error as { status?: unknown }).status;
-          // A superseded stream cannot settle the replacement stream.
-          if (this.activeStreams.get(chatId) === internalAbort) {
+          // A superseded stream cannot settle the replacement stream, nor can one
+          // whose session was replaced.
+          if (ownsSession()) {
             state.isStreaming = false;
             state.turnStart = undefined;
             this.notifySessionChange(chatId, state);

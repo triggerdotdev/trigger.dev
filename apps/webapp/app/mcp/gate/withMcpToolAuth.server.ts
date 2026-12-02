@@ -30,9 +30,17 @@ import {
 import { mcpAccessRefusal, type McpAccessDecision } from "./accessRefusal.server";
 import { orgCanSkipConfirmation, requiresApproval } from "./approval.server";
 import { reportToolCall, type ReportToolCall } from "./reportToolCall.server";
+import { echo, environmentUnavailable, projectRefMissing } from "../tools/format/toolErrors";
 import { fenceUntrusted } from "./fence.server";
-import { resolveMcpSubject } from "./resolveSubject.server";
+import { LIST_PROJECTS_AUTH, listUsableProjects } from "../tools/projectsList.server";
+import { LIST_ENVIRONMENTS_AUTH, listedEnvironmentsWhere } from "../tools/environmentsList.server";
+import { $replica } from "~/db.server";
+import { resolveMcpSubject, resolveMcpSubjectWithReason } from "./resolveSubject.server";
+import { findRunEnvironment, findRunProjectId } from "../tools/runEnvironment.server";
 import type {
+  McpAuthorizeFor,
+  McpFoundBy,
+  McpRefusalKind,
   McpConfirmSpec,
   McpIdentity,
   McpRequestExtra,
@@ -54,6 +62,12 @@ export type McpGateOptions = {
   confirmationMode?: McpConfirmationModeReader;
   accessDecision?: McpAccessDecider;
   report?: ReportToolCall;
+  /** The tool's input declares `projectRef`, so a call without one is answered by name. */
+  projectArgument?: true;
+  /** The tool's input requires `runId`, so a call without an environment uses the run's. */
+  runArgument?: true;
+  /** The environments the tool's input accepts, when it takes one. */
+  environments?: readonly string[];
 };
 
 export type McpAccessDecider = (
@@ -108,6 +122,21 @@ type Denial = "denied" | "insufficient_scope" | "forbidden";
 const DENY_REASONS = { insufficient_scope: "scope", forbidden: "role", denied: "other" } as const;
 
 const staleResults = new WeakSet<McpToolResult>();
+const refusalKinds = new WeakMap<McpToolResult, McpRefusalKind>();
+
+export const markRefusal = (result: McpToolResult, kind: McpRefusalKind): McpToolResult => {
+  refusalKinds.set(result, kind);
+  return result;
+};
+
+const DENIAL_KINDS: Record<Denial, McpRefusalKind> = {
+  denied: "not_authorized",
+  insufficient_scope: "insufficient_scope",
+  forbidden: "forbidden",
+};
+
+const textLength = (result: McpToolResult) =>
+  result.content.reduce((total, part) => total + part.text.length, 0);
 
 export const markStale = (result: McpToolResult): McpToolResult => {
   staleResults.add(result);
@@ -201,14 +230,15 @@ function outsideTokenScope(identity: McpIdentity, subject: McpSubject): boolean 
   return !!identity.environmentId && identity.environmentId !== subject.environmentId;
 }
 
+const boundToken = (identity: McpIdentity) =>
+  identity.kind === "uat" && !!(identity.organizationId || identity.environmentId);
+
 async function authorizeUser(
   auth: { action: string; subject: string },
   identity: McpIdentity,
   request: Request
 ): Promise<Denial | null> {
-  if (identity.kind === "uat" && (identity.organizationId || identity.environmentId)) {
-    return "denied";
-  }
+  if (boundToken(identity)) return "denied";
   if (!(await authenticate(identity, request, {}))) return "denied";
   // Without an org the plugin's ability denies everything, so cap-check delegated tokens directly.
   if (identity.kind === "pat") return null;
@@ -220,20 +250,61 @@ type Authorization = {
   denial: Denial | null;
   subject: McpSubject | null;
   ability?: RbacAbility;
+  missingProjectRef?: true;
+  missingEnvironment?: "environment" | "branch";
 };
+
+type ProjectAuth = Exclude<McpToolAuth, { public: true } | { user: true }>;
+
+/** Only a caller the project itself admits learns that its environment is missing. */
+async function authorizeMissingEnvironment(
+  auth: ProjectAuth,
+  args: unknown,
+  identity: McpIdentity,
+  request: Request,
+  failure: { failed: "environment" | "branch"; organizationId: string; projectId: string }
+): Promise<Authorization> {
+  const subject = { organizationId: failure.organizationId, projectId: failure.projectId };
+  if (outsideTokenScope(identity, subject)) return { denial: "denied", subject };
+  const ability = await authenticate(identity, request, subject);
+  if (!ability) return { denial: "denied", subject };
+  const id = auth.resourceId?.(args);
+  const resource = Object.values(RuntimeEnvironmentType).map((envType) => ({
+    type: auth.subject,
+    envType,
+    ...(id ? { id } : {}),
+  }));
+  if (!ability.can(auth.action, resource)) return { denial: "denied", subject };
+  return { denial: "denied", subject, missingEnvironment: failure.failed };
+}
+
+function hasProjectRef(args: unknown): boolean {
+  const projectRef = (args as { projectRef?: unknown } | null)?.projectRef;
+  return typeof projectRef === "string" && projectRef.length > 0;
+}
 
 async function authorize(
   auth: McpToolAuth,
   args: unknown,
   identity: McpIdentity,
-  request: Request
+  request: Request,
+  projectArgument?: true
 ): Promise<Authorization> {
   if ("public" in auth) return { denial: null, subject: null };
   if ("user" in auth) {
     return { denial: await authorizeUser(auth, identity, request), subject: null };
   }
+  if (projectArgument && !hasProjectRef(args)) {
+    return { denial: "denied", subject: null, missingProjectRef: true };
+  }
 
-  const subject = await (auth.resolveSubject ?? resolveMcpSubject)(args, identity);
+  const resolution = auth.resolveSubject
+    ? { subject: await auth.resolveSubject(args, identity) }
+    : await resolveMcpSubjectWithReason(args, identity);
+  if ("organizationId" in resolution) {
+    return authorizeMissingEnvironment(auth, args, identity, request, resolution);
+  }
+  const subject = "subject" in resolution ? resolution.subject : null;
   if (!subject) return { denial: "denied", subject: null };
   if (outsideTokenScope(identity, subject)) return { denial: "denied", subject };
 
@@ -254,6 +325,133 @@ async function authorize(
     ? "insufficient_scope"
     : "forbidden";
   return { denial, subject, ability };
+}
+
+async function usableProjects(identity: McpIdentity, request: Request) {
+  try {
+    if (await authorizeUser(LIST_PROJECTS_AUTH, identity, request)) return [];
+    return (await listUsableProjects(identity)).items;
+  } catch {
+    return [];
+  }
+}
+
+const ENVIRONMENT_ARGUMENTS: Array<[RuntimeEnvironmentType, string]> = [
+  ["PRODUCTION", "prod"],
+  ["STAGING", "staging"],
+  ["PREVIEW", "preview"],
+  ["DEVELOPMENT", "dev"],
+];
+
+async function usableEnvironments(
+  projectRef: unknown,
+  identity: McpIdentity,
+  request: Request,
+  accepted: readonly string[] | undefined
+) {
+  try {
+    const listing = await authorize(LIST_ENVIRONMENTS_AUTH, { projectRef }, identity, request);
+    const projectId = listing.subject?.projectId;
+    if (listing.denial || !projectId) return [];
+    const found = await $replica.runtimeEnvironment.findMany({
+      where: listedEnvironmentsWhere(projectId, identity.userId),
+      select: { type: true },
+    });
+    const types = new Set(found.map(({ type }) => type));
+    return ENVIRONMENT_ARGUMENTS.filter(
+      ([type, name]) => types.has(type) && (!accepted || accepted.includes(name))
+    ).map(([, name]) => name);
+  } catch {
+    return [];
+  }
+}
+
+async function authorizeRunEnvironment(
+  auth: McpToolAuth,
+  args: unknown,
+  identity: McpIdentity,
+  request: Request,
+  options: McpGateOptions,
+  tool: string
+) {
+  try {
+    const { runId } = args as { runId?: unknown };
+    if (typeof runId !== "string") return null;
+    const project = await resolveMcpSubject(
+      { ...(args as object), environment: undefined, branch: undefined },
+      identity
+    );
+    if (!project?.projectId) return null;
+    const found = await findRunEnvironment(runId, project.projectId);
+    if (!found) return null;
+    const candidate = { ...(args as object), environment: found.environment, branch: found.branch };
+    const authorization = await authorize(
+      auth,
+      candidate,
+      identity,
+      request,
+      options.projectArgument
+    );
+    if (authorization.denial || authorization.subject?.environmentId !== found.environmentId) {
+      return null;
+    }
+    if (!(await accessAllowed(options, authorization.subject.organizationId, identity, tool))) {
+      return null;
+    }
+    return { args: candidate, authorization, found };
+  } catch {
+    logger.warn("mcp run environment lookup failed");
+    return null;
+  }
+}
+
+async function findRunProject(args: unknown, projects: Awaited<ReturnType<typeof usableProjects>>) {
+  try {
+    const { runId } = args as { runId?: unknown };
+    if (typeof runId !== "string") return null;
+    const projectId = await findRunProjectId(
+      runId,
+      projects.map(({ id }) => id)
+    );
+    return projects.find(({ id }) => id === projectId) ?? null;
+  } catch {
+    logger.warn("mcp run project lookup failed");
+    return null;
+  }
+}
+
+const withEnvironmentLine = (
+  result: McpToolResult,
+  { environment, branch }: { environment: string; branch?: string },
+  project?: { name: string; externalRef: string }
+): McpToolResult => {
+  const named =
+    branch === undefined ? environment : `${environment}, branch ${echo(branch, "branch-name")}`;
+  const found = `Environment: ${named} (found from the run ID)`;
+  const line = project
+    ? `Project: ${echo(project.name, "project-name")} (${project.externalRef}) · ${found}`
+    : found;
+  const [first, ...rest] = result.content;
+  return {
+    ...result,
+    content: first
+      ? [{ ...first, text: `${line}\n\n${first.text}` }, ...rest]
+      : [{ type: "text", text: line }],
+  };
+};
+
+async function accessAllowed(
+  options: McpGateOptions,
+  organizationId: string,
+  identity: McpIdentity,
+  tool: string
+): Promise<boolean> {
+  try {
+    return (await (await accessDecider(options))(organizationId, identity)).allowed;
+  } catch (error) {
+    logger.error("mcp.tool access check failed", { tool, error });
+    return false;
+  }
 }
 
 async function skipsConfirmation(
@@ -281,13 +479,14 @@ async function confirm(
   identity: McpIdentity,
   subject: McpSubject | null,
   ability: RbacAbility | undefined,
-  skip: boolean
+  skip: boolean,
+  authorizeFor: McpAuthorizeFor
 ): Promise<
   | { approved: true; id: string; preview: string }
   | { approved: true; skipped: true }
   | { approved: false; id: string; url: string; message: string }
   | { approved: false; denied: true; id: string }
-  | { approved: false; refused: string }
+  | { approved: false; refused: string; kind?: McpRefusalKind }
 > {
   const lookup = {
     userId: identity.userId,
@@ -306,9 +505,10 @@ async function confirm(
     subject,
     undefined,
     ability,
-    identity
+    identity,
+    authorizeFor
   );
-  if ("refuse" in preview) return { approved: false, refused: preview.refuse };
+  if ("refuse" in preview) return { approved: false, refused: preview.refuse, kind: preview.kind };
   if (skip && !preview.truncated) {
     const closed = await store.closeForSkip(lookup);
     if (closed && "denied" in closed) return { approved: false, denied: true, id: closed.denied };
@@ -340,11 +540,12 @@ export function withMcpToolAuth<TArgs>(
   options: McpGateOptions = {}
 ) {
   return async (
-    args: TArgs,
+    givenArgs: TArgs,
     identity: McpIdentity,
     request: Request,
     extra: McpRequestExtra = NO_EXTRA
   ): Promise<McpToolResult> => {
+    let args = givenArgs;
     const startedAt = performance.now();
     let outcome: Outcome = "error";
     let subject: McpSubject | null = null;
@@ -352,13 +553,94 @@ export function withMcpToolAuth<TArgs>(
     let approvalDecision: "org_policy" | undefined;
     // Set by the organization access check: the refusal reason, or access_check_failed.
     let blockedReason: string | undefined;
+    let refusalKind: McpRefusalKind | undefined;
+    let foundBy: McpFoundBy | undefined;
+    let resultChars = 0;
+    const answer = (result: McpToolResult, kind?: McpRefusalKind) => {
+      refusalKind = kind;
+      resultChars = textLength(result);
+      return result;
+    };
+    const authorizeFor: McpAuthorizeFor = async (other) => {
+      const again = await authorize(auth, other, identity, request, options.projectArgument);
+      if (again.denial || !again.subject) return null;
+      const allowed = await accessAllowed(options, again.subject.organizationId, identity, tool);
+      return allowed ? again.subject : null;
+    };
 
     try {
-      const authorization = await authorize(auth, args, identity, request);
+      const runLookup =
+        options.runArgument &&
+        extra.environmentDefaulted &&
+        (args as { branch?: unknown }).branch === undefined;
+      const runProjects =
+        runLookup && !hasProjectRef(args) && !boundToken(identity)
+          ? await usableProjects(identity, request)
+          : undefined;
+      const runProject = runProjects ? await findRunProject(args, runProjects) : null;
+      const runEnvironment = runLookup
+        ? await authorizeRunEnvironment(
+            auth,
+            runProject ? { ...(args as object), projectRef: runProject.externalRef } : args,
+            identity,
+            request,
+            options,
+            tool
+          )
+        : null;
+      if (runEnvironment) foundBy = runProject ? "run_id_project" : "run_id_environment";
+      if (runEnvironment) args = runEnvironment.args as TArgs;
+      const authorization =
+        runEnvironment?.authorization ??
+        (await authorize(auth, args, identity, request, options.projectArgument));
       subject = authorization.subject;
       if (authorization.denial) {
         outcome = authorization.denial;
-        return denialResult(authorization.denial, auth);
+        if (
+          authorization.missingEnvironment &&
+          subject &&
+          (await accessAllowed(options, subject.organizationId, identity, tool))
+        ) {
+          const { environment, branch, projectRef } = args as {
+            environment?: unknown;
+            branch?: unknown;
+            projectRef?: unknown;
+          };
+          return answer(
+            errorText(
+              environmentUnavailable(tool, {
+                failed: authorization.missingEnvironment,
+                environment: String(environment),
+                branch: typeof branch === "string" ? branch : undefined,
+                defaulted: extra.environmentDefaulted === true,
+                usable: await usableEnvironments(
+                  projectRef,
+                  identity,
+                  request,
+                  options.environments
+                ),
+              })
+            ),
+            authorization.missingEnvironment === "branch" ? "missing_branch" : "missing_environment"
+          );
+        }
+        if (authorization.missingProjectRef) {
+          const projects = boundToken(identity)
+            ? []
+            : (runProjects ?? (await usableProjects(identity, request)));
+          return answer(
+            errorText(
+              projectRefMissing(
+                tool,
+                !boundToken(identity),
+                projects,
+                options.environments !== undefined
+              )
+            ),
+            "missing_project"
+          );
+        }
+        return answer(denialResult(authorization.denial, auth), DENIAL_KINDS[authorization.denial]);
       }
 
       const organizationOf = "user" in auth ? auth.organizationOf : undefined;
@@ -378,14 +660,20 @@ export function withMcpToolAuth<TArgs>(
         }
         if (!decision) {
           blockedReason = "access_check_failed";
-          return errorText(
-            "Couldn't check this organization's MCP access settings. Nothing changed."
+          return answer(
+            errorText("Couldn't check this organization's MCP access settings. Nothing changed."),
+            "access_check_failed"
           );
         }
         if (!decision.allowed) {
           outcome = "blocked";
           blockedReason = decision.reason;
-          return errorText(mcpAccessRefusal(decision));
+          return answer(
+            errorText(mcpAccessRefusal(decision)),
+            decision.reason === "remote_mcp_not_enabled"
+              ? "remote_mcp_not_enabled"
+              : "policy_blocked"
+          );
         }
       }
 
@@ -394,17 +682,17 @@ export function withMcpToolAuth<TArgs>(
       if (approval) {
         const precheck =
           typeof approval === "object"
-            ? await approval.precheck?.(args, authorization.ability, subject)
+            ? await approval.precheck?.(args, authorization.ability, subject, identity)
             : undefined;
         if (precheck && typeof precheck === "object" && "refuse" in precheck) {
           outcome = "forbidden";
-          return errorText(precheck.refuse);
+          return answer(errorText(precheck.refuse), precheck.kind ?? "refused");
         }
         if (precheck !== undefined) {
           const named = precheck === "forbidden" ? null : namedPermission(precheck);
           if (!named && precheck !== "forbidden") {
             outcome = "denied";
-            return denialResult(outcome, auth);
+            return answer(denialResult(outcome, auth), DENIAL_KINDS[outcome]);
           }
           const resource = named
             ? {
@@ -417,7 +705,7 @@ export function withMcpToolAuth<TArgs>(
             named && missingScopes(named, identity, resource).length
               ? "insufficient_scope"
               : "forbidden";
-          return denialResult(outcome, named ?? auth);
+          return answer(denialResult(outcome, named ?? auth), DENIAL_KINDS[outcome]);
         }
         const { store, mode, readMode } = await confirmationDefaults(options);
         const skip = await skipsConfirmation(readMode, auth, identity, subject, tool);
@@ -429,11 +717,12 @@ export function withMcpToolAuth<TArgs>(
           identity,
           subject,
           authorization.ability,
-          skip
+          skip,
+          authorizeFor
         );
         if ("refused" in check) {
           outcome = "refused";
-          return errorText(check.refused);
+          return answer(errorText(check.refused), check.kind ?? "refused");
         }
         if ("skipped" in check) {
           approvalDecision = "org_policy";
@@ -442,20 +731,23 @@ export function withMcpToolAuth<TArgs>(
         }
         if ("denied" in check) {
           outcome = "user_denied";
-          return {
-            content: [
-              {
-                type: "text",
-                text: `The user denied "${tool}". Do not retry unless the user asks again.`,
-              },
-            ],
-            isError: true,
-          };
+          return answer(
+            {
+              content: [
+                {
+                  type: "text",
+                  text: `The user denied "${tool}". Do not retry unless the user asks again.`,
+                },
+              ],
+              isError: true,
+            },
+            "user_denied"
+          );
         }
         if (!check.approved) {
           outcome = "pending";
           if (mode === "tool-error" && extra.era !== "modern") {
-            return { content: [{ type: "text", text: check.message }], isError: true };
+            return answer({ content: [{ type: "text", text: check.message }], isError: true });
           }
           throw new UrlElicitationRequiredError(
             [{ mode: "url", message: check.message, elicitationId: check.id, url: check.url }],
@@ -465,7 +757,7 @@ export function withMcpToolAuth<TArgs>(
         if (!("skipped" in check)) confirmation = { id: check.id, preview: check.preview };
       }
 
-      const result = await handler(args, {
+      const handled = await handler(args, {
         identity,
         subject,
         request,
@@ -473,8 +765,12 @@ export function withMcpToolAuth<TArgs>(
         signal: extra.signal,
         requestId: extra.requestId,
         confirmation,
+        authorizeFor,
       });
-      outcome = staleResults.has(result)
+      const result = runEnvironment
+        ? withEnvironmentLine(handled, runEnvironment.found, runProject ?? undefined)
+        : handled;
+      outcome = staleResults.has(handled)
         ? "stale"
         : result.isError
           ? "error"
@@ -483,7 +779,7 @@ export function withMcpToolAuth<TArgs>(
             : approvalDecision
               ? "skipped"
               : "ok";
-      return result;
+      return answer(result, refusalKinds.get(handled));
     } catch (error) {
       if (error instanceof UrlElicitationRequiredError) throw error;
       logger.error("mcp.tool failed", { tool, error });
@@ -505,6 +801,9 @@ export function withMcpToolAuth<TArgs>(
           args,
           environmentType: subject?.environmentType,
           denyReason,
+          refusalKind,
+          resultChars,
+          foundBy,
           approvalDecision,
           tokenKind: identity.kind,
           clientId: identity.kind === "uat" ? identity.clientId : undefined,
@@ -527,6 +826,9 @@ export function withMcpToolAuth<TArgs>(
         environmentId: subject?.environmentId,
         environmentType: subject?.environmentType,
         denyReason,
+        refusalKind,
+        resultChars,
+        foundBy,
         confirmationId,
         approvalDecision,
         outcome,

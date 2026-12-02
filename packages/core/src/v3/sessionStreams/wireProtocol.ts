@@ -8,7 +8,7 @@
  *
  * 2. **Trigger control records** — empty body, `headers` carry `[
  *    ["trigger-control", <subtype>], ...]` plus any subtype-specific sibling
- *    headers (e.g. `public-access-token` on `turn-complete`). Routed to a
+ *    headers (e.g. `session-in-event-id` on `turn-complete`). Routed to a
  *    consumer's `onControl` callback; never surfaced as data chunks.
  *
  * 3. **S2 command records** — opaque body, `headers` first entry has an
@@ -22,8 +22,17 @@
 /** Header name carrying the Trigger control subtype on control records. */
 export const TRIGGER_CONTROL_HEADER = "trigger-control" as const;
 
-/** Header name carrying the refreshed `publicAccessToken` on `turn-complete`. */
+/**
+ * Header name an older agent wrote a token under on `turn-complete`. Current
+ * agents don't write it, and readers drop it before consumers see it; clients
+ * must not rely on it and renew their token from their own server.
+ */
 export const PUBLIC_ACCESS_TOKEN_HEADER = "public-access-token" as const;
+
+/** True when `name` is the older token header, whatever its case. */
+export function isPublicAccessTokenHeader(name: string): boolean {
+  return name.toLowerCase() === PUBLIC_ACCESS_TOKEN_HEADER;
+}
 
 /** Header name carrying the agent's last S2 event id on a handover bridge. */
 export const SESSION_STATE_LAST_EVENT_ID_HEADER = "last-event-id" as const;

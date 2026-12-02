@@ -20,7 +20,7 @@ const NODE_ALGORITHM: Record<AsymmetricConfig["algorithm"], string | null> = {
 // ECDSA signatures arrive either DER-encoded or as raw r||s (IEEE P1363); accept both.
 const DSA_ENCODINGS = ["der", "ieee-p1363"] as const;
 
-function importPublicKey(
+export function importPublicKey(
   stored: string,
   encoding: AsymmetricConfig["publicKeyEncoding"],
   algorithm: AsymmetricConfig["algorithm"]

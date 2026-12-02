@@ -435,6 +435,14 @@ export function createJsonErrorObject(error: TaskRunError): SerializedError {
       };
     }
     case "INTERNAL_ERROR": {
+      // A payload that fails the task's schema is the caller's own data, so say what failed
+      // (for a buffered window, which item) instead of hiding it behind the code.
+      if (enhancedError.code === "TASK_INPUT_ERROR" && enhancedError.message) {
+        return {
+          message: `${enhancedError.code}: ${enhancedError.message}`,
+        };
+      }
+
       return {
         message: `trigger.dev internal error (${enhancedError.code})`,
       };

@@ -259,12 +259,19 @@ You need to attach a schedule to a task before it will run on a schedule. You ca
 <Step title="Open the scheduled task">
   In the sidebar select the "Tasks" page, then select the scheduled task you want to attach a
   schedule to (scheduled tasks have a clock icon, and you can filter the list to Scheduled).
-  ![Scheduled task page](/images/schedules-blank.png)
+
+  <DashboardFigure name="tasks-list" highlight="nav, scheduled-task, scheduled-filter" />
 </Step>
 
 <Step title="Create your schedule">
-  Press the "Create schedule" button, fill in the form, and press "Create schedule" when you're
-  done. ![Create schedule form](/images/schedules-create.png)
+  On the task's Schedules tab, press the "Create schedule" button.
+
+  <DashboardFigure name="schedules" highlight="create-schedule" />
+
+  Fill in the form, starting with the CRON pattern (1). "Next 5 runs" (2) shows the next times the
+  pattern matches. Press "Create schedule" (3) when you're done.
+
+  <DashboardFigure name="schedules-new" highlight="cron:1, next-runs:2, create:3" />
 
 The form creates a schedule for the task you opened it from. These are the options:
 
@@ -396,19 +403,21 @@ You can test a scheduled task in the dashboard. Note that the `scheduleId` will 
 
 <Note>
   There is no longer a standalone "Test" page in the sidebar. You test a task from the task itself —
-  open it on the Tasks page and press the "Test schedule" button.
+  open it on the Tasks page and press the "Test task" button.
 </Note>
 
 <Steps>
 
 <Step title="Open the test page for your task">
-  On the "Tasks" page, open your scheduled task and press the "Test schedule" button.
-  ![Scheduled task page](/images/schedules-test.png)
+  On the "Tasks" page, open your scheduled task and press the "Test task" button.
+  <DashboardFigure name="schedules" highlight="test-task" />
 </Step>
 
 <Step title="Run the test">
-  Fill in the form [1]. You can select from a recent run [2] to pre-populate the fields. Press "Run
-  test" when you're ready ![Schedule test form](/images/schedules-test-form.png)
+  Fill in the form (1). You can select from a recent run (2) to pre-populate the fields. Press "Run
+  test" (3) when you're ready.
+
+  <DashboardFigure name="test-scheduled-task" highlight="payload:1, recent-runs:2, run-test:3" />
 </Step>
 
 </Steps>

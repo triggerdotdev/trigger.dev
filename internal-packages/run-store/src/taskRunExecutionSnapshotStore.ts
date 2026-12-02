@@ -1287,7 +1287,7 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
   // or a unit still pending afterwards fails closed (retriable), never serving the head from before
   // the unit.
   async #resolvePendingBeforeRead(runId: string): Promise<void> {
-    let pending: { prepared: boolean; quarantined: boolean };
+    let pending: { prepared: boolean; quarantined: boolean; token?: string };
     try {
       pending = await this.#store.readPendingState(runId);
     } catch (error) {
@@ -1301,7 +1301,7 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       throw new SnapshotReadUnavailableError(runId, "pending unit and no recovery resolver");
     }
     const outcome = await this.#resolvePending(runId);
-    let after: { prepared: boolean; quarantined: boolean };
+    let after: { prepared: boolean; quarantined: boolean; token?: string };
     try {
       after = await this.#store.readPendingState(runId);
     } catch (error) {
@@ -1311,8 +1311,12 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       throw new SnapshotReadUnavailableError(runId, "run is quarantined");
     }
     if (after.prepared) {
-      // Only a confirmed in-progress commit gets its own reason; a failed recovery stays distinct.
-      const inProgress = outcome?.kind === "retry" && outcome.reason === "in-progress";
+      // A retry outcome describes the unit still pending, so it decides. Otherwise recovery settled
+      // the unit it read, and a different unit now pending was staged by a live writer.
+      const inProgress =
+        outcome?.kind === "retry"
+          ? outcome.reason === "in-progress"
+          : after.token !== pending.token;
       throw new SnapshotReadUnavailableError(
         runId,
         inProgress

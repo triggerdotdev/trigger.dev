@@ -846,6 +846,7 @@ class ManagedSupervisor {
       snapshotId: message.snapshot.id,
       snapshotFriendlyId: message.snapshot.friendlyId,
       placementTags: message.placementTags,
+      previousRunnerId: message.previousRunnerId,
       traceContext: message.run.traceContext,
       annotations: message.run.annotations,
       hasPrivateLink: message.organization.hasPrivateLink,
@@ -1187,11 +1188,13 @@ class ManagedSupervisor {
     dequeuedMessage: DequeuedMessage,
     traceparent: string | undefined
   ): Promise<boolean> {
-    // Warm runners are keyed by deployment and machine size, not image.
     if (
       !this.warmStartUrl ||
-      dequeuedMessage.machineName ||
-      !mayWarmStart(dequeuedMessage.run.annotations)
+      !mayWarmStart(
+        dequeuedMessage.run.annotations,
+        dequeuedMessage.previousRunnerId,
+        env.TRIGGER_WARM_START_SKIP_RETRIES
+      )
     ) {
       return false;
     }

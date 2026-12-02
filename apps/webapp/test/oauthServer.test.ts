@@ -1073,12 +1073,112 @@ describe("OAuth authorization server", () => {
     "http://claude.ai/callback",
     "https://claude.ai:8443/callback",
     "http://localhost.evil.com:3000/callback",
+    "https://claude.ai/api/mcp/other",
+    "https://claude.ai/api/mcp/auth_callback?next=1",
+    "https://claude.ai/api/mcp/auth_callbackX",
+    "https://claude.ai/api/mcp/auth_callback/x",
+    "https://claude.com/other",
+    "https://claude.ai:443/api/mcp/auth_callback",
+    "https://claude.ai/api/mcp/auth_callback?",
+    "https://claude.ai/api/mcp/auth_callback#",
+    "https://vscode.dev/other",
+    "https://evil.vscode.dev/redirect",
+    "https://vscode.dev/redirect?x=1",
+    "https://vscode.dev/redirect/",
   ])("register rejects redirect URI %s", async (uri, { prisma }) => {
     db.client = prisma;
     const result = await registerClient({ redirect_uris: [uri] });
     expect(result).toMatchObject({ ok: false, body: { error: "invalid_redirect_uri" } });
     expect(await prisma.oAuthClient.count()).toBe(0);
   });
+
+  postgresTest.for([
+    [2_048, true],
+    [2_049, false],
+  ] as const)(
+    "register with a %i-character redirect URI accepted: %s",
+    async ([length, ok], { prisma }) => {
+      db.client = prisma;
+      const base = "http://localhost:3000/";
+      const result = await registerClient({
+        redirect_uris: [base + "a".repeat(length - base.length)],
+      });
+      expect(result).toMatchObject(
+        ok ? { ok: true } : { ok: false, body: { error: "invalid_client_metadata" } }
+      );
+    }
+  );
+
+  postgresTest.for([
+    REDIRECT_URI,
+    "https://claude.com/api/mcp/auth_callback",
+    "http://localhost:51234/callback",
+    "http://127.0.0.1:8/any/path",
+    "http://[::1]:9/callback",
+  ])("register accepts redirect URI %s", async (uri, { prisma }) => {
+    db.client = prisma;
+    const result = await registerClient({ redirect_uris: [uri] });
+    expect(result).toMatchObject({ ok: true, body: { redirect_uris: [uri] } });
+  });
+
+  postgresTest("register accepts the redirect list VS Code sends", async ({ prisma }) => {
+    db.client = prisma;
+    const redirect_uris = [
+      "https://insiders.vscode.dev/redirect",
+      "https://vscode.dev/redirect",
+      "http://127.0.0.1/",
+      "http://127.0.0.1:33418/",
+    ];
+    const result = await registerClient({ redirect_uris });
+    expect(result).toMatchObject({ ok: true, body: { redirect_uris: [...redirect_uris].sort() } });
+  });
+
+  postgresTest(
+    "a metadata document with VS Code's redirect list is accepted",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const clientId = "https://vscode.dev/oauth/client-metadata.json";
+      const redirect_uris = ["http://127.0.0.1:33418/", "https://vscode.dev/redirect"];
+      const transport = documentTransport(
+        200,
+        JSON.stringify({ client_id: clientId, redirect_uris, client_name: "VS Code" })
+      );
+
+      expect(await resolveClient(clientId, transport)).toMatchObject({
+        kind: "CIMD",
+        redirectUris: redirect_uris,
+      });
+    }
+  );
+
+  postgresTest.for([
+    { kind: "DCR", clientId: "legacy-dcr" },
+    { kind: "CIMD", clientId: "https://client.example.com/metadata.json" },
+  ] as const)(
+    "authorize refuses a stored $kind redirect URI the allow-list no longer accepts",
+    async ({ kind, clientId }, { prisma }) => {
+      db.client = prisma;
+      const redirectUri = "https://claude.ai/legacy/callback";
+      await prisma.oAuthClient.create({
+        data: {
+          kind,
+          clientId,
+          redirectUris: [redirectUri],
+          ...(kind === "CIMD"
+            ? { metadataUrl: clientId, metadataExpiresAt: new Date(Date.now() + 60_000) }
+            : {}),
+        },
+      });
+      const outcome = await validateAuthorizationRequest(
+        authorizeParams(clientId, pkce().challenge, { redirect_uri: redirectUri })
+      );
+      expect(outcome).toMatchObject({
+        ok: false,
+        redirect: false,
+        error: { error: "invalid_request", error_description: /no longer allowed/ },
+      });
+    }
+  );
 
   postgresTest("a metadata document client is fetched once and cached", async ({ prisma }) => {
     db.client = prisma;

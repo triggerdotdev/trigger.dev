@@ -32,6 +32,12 @@ const REFUSED = {
   kind: "refuse",
   error: { name: "DeploymentFailed", message: deploymentRefusedMessage("deployment_abc123") },
 };
+const CHECKED = {
+  kind: "proceed",
+  checked: true,
+  imageDigest: DIGEST,
+  machineImageReferences: [],
+};
 const TRY_AGAIN = {
   kind: "refuse",
   error: { name: "DeploymentFailed", message: DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE },
@@ -127,11 +133,7 @@ describe("gateDeployment", () => {
     for (const outcome of ["pass", "flagged"] as const) {
       const p = plugin(GATE, { outcome, id: "check_1", retryable: false });
       const d = deps(p.controller);
-      expect(await gateDeployment(deployment, DIGEST, d.value)).toEqual({
-        kind: "proceed",
-        checked: true,
-        imageDigest: DIGEST,
-      });
+      expect(await gateDeployment(deployment, DIGEST, d.value)).toEqual(CHECKED);
       expect(p.checks).toEqual([
         {
           organizationId: "org_1",
@@ -174,7 +176,7 @@ describe("gateDeployment", () => {
   it("checks the tag's digest when the client reported none", async () => {
     const p = plugin();
     const result = await gateDeployment(deployment, undefined, deps(p.controller).value);
-    expect(result).toEqual({ kind: "proceed", checked: true, imageDigest: DIGEST });
+    expect(result).toEqual(CHECKED);
     expect(p.checks[0]?.imageDigest).toBe(DIGEST);
   });
 
@@ -193,7 +195,7 @@ describe("gateDeployment", () => {
     // Catches: a temporary failure failing the deploy, so the user has to build it again.
     const p = plugin(GATE, { outcome: "unavailable", id: "check_1", retryable: true }, PASS);
     const result = await gateDeployment(deployment, DIGEST, deps(p.controller).value);
-    expect(result).toEqual({ kind: "proceed", checked: true, imageDigest: DIGEST });
+    expect(result).toEqual(CHECKED);
     expect(p.checks).toHaveLength(2);
   });
 
@@ -226,7 +228,7 @@ describe("gateDeployment", () => {
     for (const reported of ["not-a-digest", `SHA256:${"A".repeat(64)}`]) {
       const p = plugin();
       const result = await gateDeployment(deployment, reported, deps(p.controller).value);
-      expect(result).toEqual({ kind: "proceed", checked: true, imageDigest: DIGEST });
+      expect(result).toEqual(CHECKED);
     }
   });
 
@@ -409,6 +411,99 @@ describe("gateDeployment", () => {
       expect(p.checks).toHaveLength(0);
       expect(await decisions(d.metrics, { mode: "gate", outcome, stage: "finalize" })).toBe(1);
     }
+  });
+
+  it("checks each named machine's image, and refuses the deploy if any one doesn't pass", async () => {
+    // Catches: a machine image going live unchecked, its check run on the wrong reference or
+    // digest, a machine tag that points elsewhere than the checked digest, a failing machine image
+    // letting the deploy go on, or a fail reported as "deploy again" because another image had no
+    // answer.
+    const machineTag = `${deployment.imageReference}.gpu`;
+    const machineImages = [{ machineId: "gpu", imageReference: `${machineTag}@${OTHER}` }];
+    const machineDeployment = { ...deployment, machineImages };
+    const tags =
+      (machineDigest: string): DeploymentGateDependencies["resolveImage"] =>
+      async ({ imageReference }) => ({
+        kind: "found",
+        digest: imageReference === machineTag ? machineDigest : DIGEST,
+        mediaType: OCI,
+      });
+    const reads: Array<{ imageReference: string; imageDigest: string }> = [];
+    const readImage: DeploymentGateDependencies["readImage"] = async (input) => {
+      reads.push({ imageReference: input.imageReference, imageDigest: input.imageDigest });
+      return READ;
+    };
+
+    const p = plugin();
+    expect(
+      await gateDeployment(
+        machineDeployment,
+        DIGEST,
+        deps(p.controller, { readImage, resolveImage: tags(OTHER) }).value
+      )
+    ).toEqual({ ...CHECKED, machineImageReferences: [`${machineTag}@${OTHER}`] });
+    expect(reads).toEqual(
+      expect.arrayContaining([
+        { imageReference: deployment.imageReference, imageDigest: DIGEST },
+        { imageReference: machineTag, imageDigest: OTHER },
+      ])
+    );
+    expect(p.checks.map((check) => check.imageDigest).sort()).toEqual([DIGEST, OTHER].sort());
+
+    const moved = plugin();
+    expect(
+      await gateDeployment(
+        machineDeployment,
+        DIGEST,
+        deps(moved.controller, { resolveImage: tags(DIGEST) }).value
+      )
+    ).toEqual(REFUSED);
+    expect(moved.checks).toHaveLength(0);
+
+    // A missing tag listed first doesn't hide a later machine's mismatch.
+    const twoMachines = {
+      ...deployment,
+      machineImages: [
+        { machineId: "cpu", imageReference: `${deployment.imageReference}.cpu@${OTHER}` },
+        ...machineImages,
+      ],
+    };
+    const missingThenMoved: DeploymentGateDependencies["resolveImage"] = async ({
+      imageReference,
+    }) =>
+      imageReference.endsWith(".cpu")
+        ? { kind: "missing" }
+        : { kind: "found", digest: DIGEST, mediaType: OCI };
+    expect(
+      await gateDeployment(
+        twoMachines,
+        DIGEST,
+        deps(plugin().controller, { resolveImage: missingThenMoved }).value
+      )
+    ).toEqual(REFUSED);
+
+    const verdicts = (byDigest: Record<string, DeploymentCheckResult>) => {
+      const controller: DeploymentChecksController = {
+        decide: async () => GATE,
+        check: async (input) => byDigest[input.imageDigest] ?? PASS,
+      };
+      return deps(controller, { resolveImage: tags(OTHER) }).value;
+    };
+    const fail = { outcome: "fail", id: "check_2", retryable: false } as const;
+    const noAnswer = { outcome: "unavailable", id: "check_3", retryable: true } as const;
+    expect(await gateDeployment(machineDeployment, DIGEST, verdicts({ [OTHER]: fail }))).toEqual(
+      REFUSED
+    );
+    expect(
+      await gateDeployment(machineDeployment, DIGEST, verdicts({ [OTHER]: noAnswer }))
+    ).toEqual(TRY_AGAIN);
+    expect(
+      await gateDeployment(
+        machineDeployment,
+        DIGEST,
+        verdicts({ [DIGEST]: noAnswer, [OTHER]: fail })
+      )
+    ).toEqual(REFUSED);
   });
 
   it("does nothing off Cloud, and records a missing plugin", async () => {

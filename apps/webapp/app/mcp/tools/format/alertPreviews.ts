@@ -1,17 +1,13 @@
 import { createHmac } from "node:crypto";
 import { webhookHost } from "./alerts";
-
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu;
-
-const escapeCodePoint = (c: string) => {
-  const code = c.codePointAt(0)!;
-  return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, "0")}`;
-};
+import { escapeCodePoint, escapeInvisible } from "./previewEscape";
 
 export const quotedJson = (value: unknown): string =>
-  JSON.stringify(value ?? null)
-    .replace(/\s{2,}/gu, (run) => [...run].map(escapeCodePoint).join(""))
-    .replace(UNSAFE, escapeCodePoint);
+  escapeInvisible(
+    JSON.stringify(value ?? null).replace(/\s{2,}/gu, (run) =>
+      [...run].map(escapeCodePoint).join("")
+    )
+  );
 
 export const quoted = (text: string): string => quotedJson(text);
 

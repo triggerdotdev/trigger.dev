@@ -228,6 +228,8 @@ export const Env = z
     // Optional services
     TRIGGER_WARM_START_URL: z.string().optional(),
     TRIGGER_WARM_START_DISPATCH_URL: z.string().optional(),
+    // Retries that name their previous attempt's runner skip the warm path and always cold start.
+    TRIGGER_WARM_START_SKIP_RETRIES: BoolEnv.default(false),
     TRIGGER_CHECKPOINT_URL: z.string().optional(),
     // Where the microVM lane sends snapshot deletes. Separate from TRIGGER_CHECKPOINT_URL, which
     // would also route restores there.

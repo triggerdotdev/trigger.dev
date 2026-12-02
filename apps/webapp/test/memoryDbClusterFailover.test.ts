@@ -72,7 +72,7 @@ describe("MemoryDB cluster clients after a failover", () => {
       });
       const seedPort = cluster.nodes[0]!.port;
       const key = "failover:probe";
-      let frozenPid: number | undefined;
+      let frozenPort: number | undefined;
       const client = createRedisClusterClient(clusterOptions(`redis://127.0.0.1:${seedPort}`), {
         onError: () => {},
       });
@@ -100,10 +100,8 @@ describe("MemoryDB cluster clients after a failover", () => {
         await client.set(key, "before");
 
         // SIGSTOP keeps the old primary's sockets open: nothing closes, nothing is reset.
-        frozenPid = Number(
-          /process_id:(\d+)/.exec(cluster.cli(primary.port, "info", "server"))![1]
-        );
-        process.kill(frozenPid, "SIGSTOP");
+        frozenPort = primary.port;
+        cluster.pause(frozenPort);
 
         const promoted = await pollUntil(
           () =>
@@ -122,7 +120,7 @@ describe("MemoryDB cluster clients after a failover", () => {
         expect(reachedPromotedReplica).toBe(true);
         expect(cluster.cli(replica.port, "get", key)).toBe("after");
       } finally {
-        if (frozenPid !== undefined) process.kill(frozenPid, "SIGCONT");
+        if (frozenPort !== undefined) cluster.resume(frozenPort);
         await disconnectAfterRefresh(client).catch(() => {});
         await cluster.stop();
       }
@@ -164,9 +162,8 @@ async function startClusterWithFreezablePrimary() {
     ownerOf,
     primaries: nodes.filter((node) => node.flags.includes("master")).map((node) => node.port),
     freeze(port: number) {
-      const pid = Number(/process_id:(\d+)/.exec(cluster.cli(port, "info", "server"))![1]);
-      process.kill(pid, "SIGSTOP");
-      frozen.push(pid);
+      cluster.pause(port);
+      frozen.push(port);
     },
     /** A run whose snapshot keys live on a shard other than `avoidPort`. */
     runIdAwayFrom(avoidPort: number, prefix: string) {
@@ -177,7 +174,7 @@ async function startClusterWithFreezablePrimary() {
     },
     /** Resume frozen primaries first, so closing a client doesn't wait on a node that never replies. */
     resume() {
-      for (const pid of frozen.splice(0)) process.kill(pid, "SIGCONT");
+      for (const port of frozen.splice(0)) cluster.resume(port);
     },
     async stop() {
       this.resume();

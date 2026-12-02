@@ -17,12 +17,15 @@ We deploy your tasks and scale them up and down when they are triggered. So any 
 
 <Step title="Go to the Environment Variables page">
   In the sidebar select the "Environment Variables" page, then press the "Add new"
-  button. ![Environment variables page](/images/environment-variables-page.jpg)
+  button.
+
+  <DashboardFigure name="environment-variables" highlight="nav:1, add-new:2" />
 </Step>
 
 <Step title="Add your environment variables">
-  Choose the environments the variables apply to (Development, Staging, Production or Preview), then add each key and value. Use **Add another** for more rows. ![Environment variables
-  page](/images/environment-variables-panel.jpg)
+  Choose the environments the variables apply to (Development, Staging, Production or Preview), then add each key and value. Use **Add another** for more rows.
+
+  <DashboardFigure name="environment-variables-new" />
 </Step>
 
 </Steps>
@@ -41,9 +44,7 @@ When creating an environment variable, you can mark it as a **Secret**. Secret v
   change this setting, you must delete the variable and create a new one.
 </Warning>
 
-### Agent Vault
-
-[Agent Vault](/vault) is coming soon. Vault secrets aren't injected into builds or task runs. Trigger.dev adds them only to outbound requests to hosts you register.
+<Gated id="p7r4k2" />
 
 ### Editing environment variables
 
@@ -59,12 +60,14 @@ You can edit an environment variable's values. You cannot edit the key name, you
 
 <Steps>
 
-<Step title="Press the action button on a variable">
-  ![Environment variables page](/images/environment-variables-actions.png)
+<Step title="Hover over the variable's row">
+  The Edit and Delete buttons appear at the end of the row.
 </Step>
 
-<Step title="Press edit">
-  ![Environment variables page](/images/environment-variables-edit-popover.png)
+<Step title="Press Edit">
+  Press the pencil (1) and change the value.
+
+  <DashboardFigure name="environment-variables-row-actions" highlight="edit:1" />
 </Step>
 
 </Steps>
@@ -78,14 +81,15 @@ You can edit an environment variable's values. You cannot edit the key name, you
 
 <Steps>
 
-<Step title="Press the action button on a variable">
-  ![Environment variables page](/images/environment-variables-actions.png)
+<Step title="Hover over the variable's row">
+  The Edit and Delete buttons appear at the end of the row.
 </Step>
 
-<Step title="Press delete">
-  Confirm in the dialog to delete the variable's value from that environment. This can't be
-  undone. ![Environment variables
-  page](/images/environment-variables-delete-popover.png)
+<Step title="Press Delete">
+  Press the trash can (1), then confirm in the dialog to delete the variable's value from that
+  environment. This can't be undone.
+
+  <DashboardFigure name="environment-variables-row-actions" highlight="delete:1" />
 </Step>
 
 </Steps>

@@ -126,7 +126,14 @@ export const alertsWriteTools: McpToolDefinition[] = [
         return alertError(NOT_ENABLED);
       }
 
-      const alert = await getAlert(prisma, { id: input.alertId, projectId: project.id });
+      const environment = await resolveToolEnvironment(ctx);
+      if (!environment) return alertError("Not authorized");
+
+      const alert = await getAlert(prisma, {
+        id: input.alertId,
+        projectId: project.id,
+        environmentId: environment.id,
+      });
       if (!alert) return alertError("Alert not found");
 
       const { identity } = ctx;
@@ -143,7 +150,12 @@ export const alertsWriteTools: McpToolDefinition[] = [
         return alertError(fenceUntrusted("Not authorized", "alert-error"));
       }
 
-      const outcome = await resolveAlert(prisma, { id: alert.id, actorId: identity.userId });
+      const outcome = await resolveAlert(prisma, {
+        id: alert.id,
+        projectId: project.id,
+        environmentId: environment.id,
+        actorId: identity.userId,
+      });
       if (!outcome) {
         return alertError(
           nothingChanged(

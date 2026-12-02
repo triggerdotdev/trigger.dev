@@ -2,6 +2,7 @@ import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
 import { BATCH_ID, BATCH_LIST_CURSOR, BATCH_STATUSES } from "../schemas/batches";
 import { untrusted } from "./logFields";
 import { formatStatus } from "./runs";
+import { notFoundIn, type SearchedEnvironment } from "./toolErrors";
 
 const ID_CHARS = 128;
 const KEY_CHARS = 256;
@@ -127,8 +128,12 @@ function errorText(error: unknown): string | undefined {
 }
 
 /** Names the batch asked for and where to find the right id, only in this environment. */
-export const batchNotFound = (id: string) =>
-  `Batch ${batchId(id)} was not found in this environment. Use list_batches to see the batches in this environment.`;
+export const batchNotFound = (id: string, where?: SearchedEnvironment) =>
+  notFoundIn(
+    `Batch ${batchId(id)}`,
+    where,
+    "Use list_batches to see the batches in this environment."
+  );
 
 export const renderBatchItemId = (id: string) => `- ${runId(id)}`;
 

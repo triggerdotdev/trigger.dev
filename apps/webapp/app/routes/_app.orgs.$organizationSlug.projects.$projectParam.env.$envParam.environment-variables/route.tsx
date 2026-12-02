@@ -4,13 +4,13 @@ import {
   VaultBanner,
   VaultDomains,
   VaultValueDialog,
-} from "./Vault";
+} from "./SecretProxy";
 import { hasAgentVault } from "~/v3/featureFlags";
 import {
   canDisableProjectVault,
   projectHasVaultValues,
 } from "~/services/secretProxy/projectVault.server";
-import { proxyConfigHosts } from "~/services/secretProxy/placeholder.server";
+import { parseProxyPolicyForm } from "~/services/secretProxy/placeholder.server";
 import { isInVault } from "~/services/secretProxy/variables.server";
 import { QuestionMarkIcon } from "~/assets/icons/QuestionMarkIcon";
 import * as Ariakit from "@ariakit/react";
@@ -425,18 +425,14 @@ export const action = dashboardAction(
         !ability.can("write", { type: "envvars", envType: env.type }) ||
         !ability.can("read", { type: "envvars", envType: env.type })
       ) {
-        return json({ error: "You can't use Agent Vault for this value." }, { status: 403 });
+        return json({ error: "You can't use Secret Proxy for this value." }, { status: 403 });
       }
-      const hosts = proxyConfigHosts({
-        allowedHosts: String(formData.get("domains") ?? "")
-          .toLowerCase()
-          .split(","),
-      });
-      if (!hosts.length)
-        return json(
-          { error: "Enter exact domain names without protocols, paths, or wildcards." },
-          { status: 400 }
-        );
+      const parsed = parseProxyPolicyForm(
+        String(formData.get("domains") ?? ""),
+        String(formData.get("headers") ?? "")
+      );
+      if (!parsed.policy) return json({ error: parsed.message }, { status: 400 });
+      const policy = parsed.policy;
       const submittedValue = formData.get("value");
       const value =
         inVault && typeof submittedValue === "string" && submittedValue !== ""
@@ -445,7 +441,7 @@ export const action = dashboardAction(
       const result = await new EnvironmentVariablesRepository(prisma).saveVaultValue(projectId, {
         environmentId,
         id,
-        allowedHosts: hosts,
+        policy,
         value,
         userId,
       });
@@ -1115,7 +1111,7 @@ function EnvironmentVariablesListPage({
                 }
                 side="bottom"
                 className="max-w-sm p-3"
-                content="Agent Vault is a secure way to keep sensitive secrets out of task runs. Instead of inserting them as environment variables, they are inserted at request-time to configured destinations. This lets your tasks and agents reach configured services without having direct access to credentials."
+                content="Secret Proxy keeps secrets out of task code. It adds the real values only to outbound requests to allowed domains."
               />
             ) : undefined
           }
@@ -1725,7 +1721,7 @@ function EnvironmentVariableTableRow({
                   {variable.selectable && variable.canSeal && (
                     <VaultValueDialog
                       variable={variable}
-                      trigger={<Button variant="secondary/small">To Agent Vault…</Button>}
+                      trigger={<Button variant="secondary/small">To Secret Proxy…</Button>}
                     />
                   )}
                   <EditEnvironmentVariablePanel variable={variable} revealAll={revealAll} />

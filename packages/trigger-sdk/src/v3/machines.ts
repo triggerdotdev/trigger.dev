@@ -11,9 +11,9 @@ export type { NamedMachine };
  *
  * @example
  * ```ts
- * import { defineMachine, task } from "@trigger.dev/sdk/preview";
+ * import { machine, task } from "@trigger.dev/sdk/preview";
  *
- * export const codingBox = defineMachine({
+ * export const codingBox = machine({
  *   id: "coding-box",
  *   preset: "medium-2x",
  *   image: { pkgs: ["ripgrep"], instructions: ["RUN npm install -g @anthropic-ai/claude-code"] },
@@ -22,6 +22,6 @@ export type { NamedMachine };
  * export const fixBug = task({ id: "fix-bug", machine: codingBox, run: async () => {} });
  * ```
  */
-export function defineMachine<const TMachine extends NamedMachine>(machine: TMachine): TMachine {
+export function machine<const TMachine extends NamedMachine>(machine: TMachine): TMachine {
   return machine;
 }

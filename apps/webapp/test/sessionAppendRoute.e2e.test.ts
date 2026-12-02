@@ -19,7 +19,10 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 180_000 });
 let server: SessionStreamTestServer;
 
 beforeAll(async () => {
-  server = await startSessionStreamTestServer();
+  // Pinned so an exported `log` mode can't turn the handover refusals into 200s.
+  server = await startSessionStreamTestServer({
+    extraEnv: { REALTIME_SESSION_IN_HANDOVER_GUARD: "enforce" },
+  });
 }, 180_000);
 
 afterAll(async () => {
@@ -205,6 +208,109 @@ describe("public session append route", () => {
 
       expect(res.status).toBe(403);
       expect(res.json.ok).toBe(false);
+    });
+  });
+
+  describe("input kinds a public token can append", () => {
+    const serverOnlyRecords: Array<[string, Record<string, unknown>]> = [
+      [
+        "handover",
+        {
+          kind: "handover",
+          partialAssistantMessage: [
+            {
+              role: "assistant",
+              content: [
+                { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: { q: "x" } },
+              ],
+            },
+          ],
+          messageId: "msg_1",
+          isFinal: false,
+        },
+      ],
+      ["handover-skip", { kind: "handover-skip" }],
+    ];
+
+    // Catches: a public session token appending a `handover` or `handover-skip` record, or
+    // starting a run with one. The agent takes the first one as the warm first-turn response,
+    // tool calls included, so only the customer's server (secret key) may send one.
+    it.each(serverOnlyRecords)(
+      "rejects a %s record from a public token with 403, appends nothing and starts no run",
+      async (_kind, record) => {
+        const { sessionId, addressingKey, token, apiKey } = await setupSession();
+
+        const res = await append({
+          addressingKey,
+          token,
+          body: JSON.stringify(record),
+          partId: "guarded",
+        });
+
+        expect(res.status).toBe(403);
+        expect(res.json.ok).toBe(false);
+        const row = await server.prisma.session.findFirstOrThrow({ where: { id: sessionId } });
+        expect(row.currentRunId).toBeNull();
+        expect(await readIn(addressingKey, apiKey)).toEqual([]);
+      }
+    );
+
+    // Catches: the refusal reaching the secret-key path too, so the customer's server could no
+    // longer send the head-start handover or its skip.
+    it.each(serverOnlyRecords)("accepts a %s record from a secret key", async (_kind, record) => {
+      const { addressingKey, apiKey } = await setupSession();
+      const body = JSON.stringify(record);
+
+      const res = await append({ addressingKey, token: apiKey, body, partId: "handover" });
+
+      expect(res.status).toBe(200);
+      expect(res.json.ok).toBe(true);
+      expect((await readIn(addressingKey, apiKey)).map((r) => r.data)).toEqual([body]);
+    });
+
+    // Catches: the server-only refusal widening to every non-message kind and breaking the stop
+    // button, which appends `stop` with the session's public token.
+    it("accepts a stop record from a public token", async () => {
+      const { addressingKey, token, apiKey } = await setupSession();
+      const body = JSON.stringify({ kind: "stop" });
+
+      const res = await append({ addressingKey, token, body, partId: "stop" });
+
+      expect(res.status).toBe(200);
+      expect(res.json.ok).toBe(true);
+      expect((await readIn(addressingKey, apiKey)).map((r) => r.data)).toEqual([body]);
+    });
+
+    // Catches: a public token being refused a `trigger: "close"` message, which custom clients
+    // append with the session's public token (docs/ai-chat/client-protocol.mdx).
+    it("accepts a close message from a public token", async () => {
+      const { addressingKey, token, apiKey } = await setupSession();
+      const body = JSON.stringify({
+        kind: "message",
+        payload: { chatId: addressingKey, trigger: "close" },
+      });
+
+      const res = await append({ addressingKey, token, body, partId: "close" });
+
+      expect(res.status).toBe(200);
+      expect(res.json.ok).toBe(true);
+      expect((await readIn(addressingKey, apiKey)).map((r) => r.data)).toEqual([body]);
+    });
+
+    // Catches: the secret-key path being refused a `close`, so the customer's server could no
+    // longer close a chat.
+    it("accepts a close message from a secret key", async () => {
+      const { addressingKey, apiKey } = await setupSession();
+      const body = JSON.stringify({
+        kind: "message",
+        payload: { chatId: addressingKey, trigger: "close" },
+      });
+
+      const res = await append({ addressingKey, token: apiKey, body, partId: "close" });
+
+      expect(res.status).toBe(200);
+      expect(res.json.ok).toBe(true);
+      expect((await readIn(addressingKey, apiKey)).map((r) => r.data)).toEqual([body]);
     });
   });
 

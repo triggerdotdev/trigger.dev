@@ -79,6 +79,7 @@ import { webhookEngine } from "./v3/webhookEngine.server";
 import { globalFlagsRegistry } from "./v3/globalFlagsRegistry.server";
 (globalThis as Record<string, unknown>).__globalFlagsRegistry = globalFlagsRegistry;
 import { workerRegionRegistry } from "./v3/workerRegions.server";
+import { redactRunLogDownloadToken } from "./utils/sanitizeHttpUrl";
 (globalThis as Record<string, unknown>).__workerRegionRegistry = workerRegionRegistry;
 
 const ABORT_DELAY = 30000;
@@ -318,7 +319,7 @@ export const handleError = wrapHandleErrorWithSentry((error, { request }) => {
     logger.debug("Error in handleError", {
       error,
       request: {
-        url: request.url,
+        url: redactRunLogDownloadToken(request.url),
         method: request.method,
       },
     });

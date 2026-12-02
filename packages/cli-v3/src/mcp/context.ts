@@ -17,6 +17,7 @@ import { adoptProjectProfile } from "./startup.js";
 import { recordResolvedProjectRef } from "./callScope.js";
 import { createAuthHolder, createProjectLookup } from "./projectLookup.js";
 import { createMcpTelemetry, type McpTelemetry } from "./telemetry.js";
+import { createTraceCache } from "./traceCache.js";
 import { fileURLToPath } from "node:url";
 
 const MCP_CONFIG_DIR = ".trigger";
@@ -49,6 +50,7 @@ export type McpContextOptions = {
   fileLogger?: FileLogger;
   apiUrl?: string;
   profile?: string;
+  profileFromFlag?: boolean;
   devOnly?: boolean;
   readonly?: boolean;
   skipTelemetry?: boolean;
@@ -58,6 +60,7 @@ export class McpContext {
   public readonly server: McpServer;
   public readonly options: McpContextOptions;
   public readonly telemetry: McpTelemetry;
+  private _traceCache = createTraceCache();
   private _profileLoaded: Promise<void> | undefined;
   private _resolveProfileLoaded: (() => void) | undefined;
   // Concurrent tool calls share one authentication, so a lapsed login starts a single login
@@ -74,6 +77,10 @@ export class McpContext {
     this._profileLoaded = new Promise((resolve) => {
       this._resolveProfileLoaded = resolve;
     });
+  }
+
+  get traceCache() {
+    return this._traceCache;
   }
 
   get logger() {
@@ -236,6 +243,7 @@ export class McpContext {
     this.options.profile = profile;
     this._authInFlight = undefined;
     this._auth.clear();
+    this._traceCache = createTraceCache();
     this.telemetry.reset();
 
     // Persist to project-scoped config if we can resolve the project dir
@@ -251,7 +259,7 @@ export class McpContext {
 
   /**
    * Load the persisted profile from the project-scoped .trigger/mcp.json.
-   * Overrides the default global profile with the project-scoped one.
+   * Overrides the default global profile with the project-scoped one, but not an explicit --profile.
    * Must be called once after initialization — tools wait for this before authenticating.
    */
   public async loadProjectProfile() {

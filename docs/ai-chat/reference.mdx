@@ -65,7 +65,7 @@ Options for `chat.agent()`.
 | `maxTurns`                    | `number`                                                    | `100`                          | Max conversational turns per run                                                                    |
 | `turnTimeout`                 | `string`                                                    | `"1h"`                         | How long to wait for next message                                                                   |
 | `idleTimeoutInSeconds`        | `number`                                                    | `30`                           | Seconds to stay idle before suspending                                                              |
-| `chatAccessTokenTTL`          | `string`                                                    | `"1h"`                         | How long the scoped access token remains valid                                                      |
+| `chatAccessTokenTTL`          | `string`                                                    | `"1h"`                         | How long the `chatAccessToken` given to hooks remains valid; clients renew through `accessToken`    |
 | `preloadIdleTimeoutInSeconds` | `number`                                                    | Same as `idleTimeoutInSeconds` | Idle timeout after `onPreload` fires                                                                |
 | `preloadTimeout`              | `string`                                                    | Same as `turnTimeout`          | Suspend timeout for preloaded runs                                                                  |
 | `uiMessageStreamOptions`      | `ChatUIMessageStreamOptions`                                | —                              | Default options for `toUIMessageStream()`. Per-turn override via `chat.setUIMessageStreamOptions()` |
@@ -728,7 +728,7 @@ Options for the frontend transport constructor and `useTriggerChatTransport` hoo
 | Option                 | Type                                                                 | Default                     | Description                                                                 |
 | ---------------------- | -------------------------------------------------------------------- | --------------------------- | --------------------------------------------------------------------------- |
 | `task`                 | `string`                                                             | required                    | Task ID the transport's session is bound to. Threaded into `startSession`'s params. |
-| `accessToken`          | `(params: AccessTokenParams) => string \| Promise<string>`           | required                    | Pure refresh — mints a fresh session-scoped PAT. Called on 401/403. See [callback shape](#accesstoken-callback). |
+| `accessToken`          | `(params: AccessTokenParams) => string \| Promise<string>`           | required                    | Pure refresh — mints a fresh session-scoped PAT. Called on 401/403, and when a long-running stream reconnects on an expired token. The transport renews its token only through this callback and never takes one from the stream, so mint a new token on your server each time. See [callback shape](#accesstoken-callback). |
 | `startSession`         | `(params: StartSessionParams<TClientData>) => Promise<StartSessionResult>` | optional                    | Creates the chat Session and returns the session-scoped PAT. Called on `transport.preload(chatId)` and lazily on the first `sendMessage` for any chatId without a cached PAT. See [callback shape](#startsession-callback). |
 | `baseURL`              | `string \| (ctx: { endpoint: "in" \| "out"; chatId: string }) => string` | `"https://api.trigger.dev"` | API base URL. String form applies to every endpoint; function form lets you pick per endpoint — e.g. route `.in/append` through a trusted edge proxy while keeping `.out` SSE direct (see [Trusted edge signals](/ai-chat/patterns/trusted-edge-signals)). |
 | `fetch`                | `(url: string, init: RequestInit, ctx: { endpoint: "in" \| "out"; chatId: string }) => Promise<Response>` | —                           | Per-request fetch override. Invoked for both `.in/append` POSTs and the `.out` SSE GET. Use for header injection (tracing), custom retries, or proxy rewrites beyond what `baseURL` can express. |
@@ -739,7 +739,7 @@ Options for the frontend transport constructor and `useTriggerChatTransport` hoo
 | `onSessionChange`      | `(chatId, session \| null) => void`                                  | —                           | Fires when session state changes. `session` is the full `ChatSession` or `null` when the run ends. |
 | `onEvent`              | `(event: ChatTransportEvent) => void`                                | —                           | Observability callback for transport lifecycle events (send outcomes, stream connects, first chunk, turn completion). See [Transport events](#transport-events). Exceptions thrown by the callback are swallowed. |
 | `multiTab`             | `boolean`                                                            | `false`                     | Enable multi-tab claim coordination via `BroadcastChannel`. See [Frontend → multi-tab](/ai-chat/frontend#multi-tab-coordination). |
-| `watch`                | `boolean`                                                            | `false`                     | Read-only watcher mode — keep the SSE subscription open across `trigger:turn-complete` so a viewer sees turns 2, 3, … through one long-lived stream. Include the chat in `sessions`, or `reconnectToStream` returns `null`. See [`chat.createWatchToken`](#chat-createwatchtoken). |
+| `watch`                | `boolean`                                                            | `false`                     | Read-only watcher mode — keep the SSE subscription open across `trigger:turn-complete` so a viewer sees turns 2, 3, … through one long-lived stream. Include the chat in `sessions`, or `reconnectToStream` returns `null`. The stream does not renew the viewer's token: a viewer whose `accessToken` returns a fixed token stops when it expires. See [`chat.createWatchToken`](#chat-createwatchtoken). |
 | `headStart`            | `string`                                                             | —                           | URL of a [`chat.headStart`](/ai-chat/fast-starts#head-start) route handler. When set, the FIRST message of a brand-new chat POSTs to this URL so step 1's LLM call runs in your warm process while the agent run boots in parallel. Subsequent turns bypass it. |
 
 ### Transport events
@@ -1079,15 +1079,27 @@ For the raw wire format, see [Client Protocol — ChatInputChunk](/ai-chat/clien
 
 To watch with the token, create a `TriggerChatTransport` with `watch: true` and pass the session in `sessions`. `reconnectToStream` only subscribes to sessions the transport already knows about, and returns `null` otherwise.
 
+The token is not renewed by the stream. When it expires, the transport calls `accessToken`, so have that callback ask your server for a fresh watch token, and re-check the viewer there. A callback that returns a fixed token stops the viewer when that token expires.
+
+```ts actions.ts
+"use server";
+import { chat } from "@trigger.dev/sdk/ai";
+
+export async function mintWatchToken(chatId: string) {
+  await assertViewerCanWatch(chatId); // your own check
+  return chat.createWatchToken(chatId, { tokenTTL: "1h" });
+}
+```
+
 ```ts Your viewer code
 import { TriggerChatTransport } from "@trigger.dev/sdk/chat";
+import { mintWatchToken } from "./actions";
 
-// token comes from chat.createWatchToken(chatId) on your server
 const transport = new TriggerChatTransport({
   task: "my-chat",
-  accessToken: () => token,
+  accessToken: ({ chatId }) => mintWatchToken(chatId),
   watch: true,
-  sessions: { [chatId]: { publicAccessToken: token } },
+  sessions: { [chatId]: { publicAccessToken: await mintWatchToken(chatId) } },
 });
 
 const stream = await transport.reconnectToStream({ chatId });

@@ -20,6 +20,9 @@ import { forgetRejectedKey, playgroundKey, useCoveringKey, useDocsKeys } from "@
 import { useReaderProject } from "@/lib/reader";
 import { basePath } from "@/lib/base-path";
 import { orderedCodeSamples } from "@/lib/api-reference";
+import { triggerDark, triggerLight } from "@/lib/shiki-themes";
+import { createShikiHighlighter } from "fumadocs-core/highlight/shiki";
+import { defaultShikiFactory } from "fumadocs-core/highlight/shiki/full";
 
 // The access this page's endpoint needs (`x-trigger-access`), for the playground's auth row.
 const EndpointAccess = createContext<string[] | null>(null);
@@ -121,6 +124,11 @@ const generatedSamples = Array.from(
 );
 
 const OpenAPIPage = createOpenAPIPage({
+  // The docs code themes, not fumadocs' default GitHub ones.
+  highlighter: createShikiHighlighter(() => defaultShikiFactory.getOrInit(), {
+    defaultColor: false,
+    themes: { light: triggerLight, dark: triggerDark },
+  }),
   codeUsages: createCodeUsageGeneratorRegistry(),
   generateCodeSamples: ({ operation }) =>
     orderedCodeSamples(operation["x-codeSamples"], generatedSamples),

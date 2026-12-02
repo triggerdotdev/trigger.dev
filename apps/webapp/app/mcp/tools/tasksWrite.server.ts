@@ -86,7 +86,7 @@ export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolD
           const result = await confirmationPreview("trigger_task", true, input, subject);
           if (result.truncated) {
             return {
-              refuse: `This trigger is too large to confirm in full (the limit is ${PREVIEW_LIMIT} characters). Send a smaller payload or metadata; nothing changed.`,
+              refuse: `This trigger is too large to confirm in full (the limit is ${PREVIEW_LIMIT} characters, with hidden characters counted as their escapes). Send a smaller payload or metadata; nothing changed.`,
             };
           }
           const change = describeConcurrency(input.options?.concurrency);

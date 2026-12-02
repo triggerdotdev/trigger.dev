@@ -10,7 +10,13 @@ import {
   resolveSessionByIdOrExternalId,
   resolveSessionWithWriterFallback,
 } from "~/services/realtime/sessions.server";
-import { closeSession, sessionUpdateData } from "~/services/realtime/sessionWrites.server";
+import {
+  closeSession,
+  editableMetadata,
+  metadataAfterUpdate,
+  reservedMetadataError,
+  sessionUpdateData,
+} from "~/services/realtime/sessionWrites.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { canonicalJson } from "../confirm/confirmation.server";
@@ -21,8 +27,8 @@ import { errorResult, resolveToolEnvironment, textResult } from "./define.server
 import { defineWriteTool, staleAnswer, staleApproval } from "./defineWrite.server";
 import { plainError } from "./format/insights";
 import { capText } from "./format/logFields";
-import { renderSessionId } from "./format/sessions";
-import { PREVIEW_UNSAFE, quoteForPreview } from "./format/webhooks";
+import { previewJson, renderSessionId } from "./format/sessions";
+import { quoteForPreview } from "./format/webhooks";
 import { startReadBudget } from "./readBudget.server";
 import {
   CloseSessionInput,
@@ -50,6 +56,12 @@ const NOTIFIED = {
   undefined: "",
 };
 
+const TOO_LARGE = {
+  refuse: `This metadata is too large to show in full for approval (the limit is ${SHOWN_CHARS.toLocaleString("en-US")} characters). Send smaller metadata; nothing changed.`,
+};
+
+export const BINDING_KEPT = "- The session's agent chat binding is kept.";
+
 type Read = ReturnType<typeof startReadBudget>["read"];
 type Plan<T> = { preview: string; value: T } | McpPreviewRefusal;
 type Build<A, T> = (args: A, environmentId: string, read: Read) => Promise<Plan<T>>;
@@ -59,12 +71,6 @@ const sessionNotFound = (id: string) =>
 
 const revisionLine = (session: { updatedAt: Date }) =>
   `Session revision ${session.updatedAt.toISOString()}: if the session changes before this runs, it is refused.`;
-
-const previewJson = (value: unknown) =>
-  canonicalJson(value).replace(
-    PREVIEW_UNSAFE,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
 
 function shown(value: unknown) {
   if (value === null || value === undefined) return "none";
@@ -95,22 +101,27 @@ async function updatePlan(
   if (args.tags === undefined && args.metadata === undefined) {
     return { refuse: "No changes given: pass tags, metadata or both; nothing changed." };
   }
-  if (args.metadata && previewJson(args.metadata).length > SHOWN_CHARS) {
-    return {
-      refuse: `This metadata is too large to show in full for approval (the limit is ${SHOWN_CHARS.toLocaleString("en-US")} characters). Send smaller metadata; nothing changed.`,
-    };
-  }
   const found = await findSession(environmentId, args.sessionId, read);
   if ("refuse" in found) return found;
   const { session } = found;
+  const reserved = reservedMetadataError(args.metadata, session.metadata);
+  if (reserved) return { refuse: `${reserved}; nothing changed.` };
+  const metadata =
+    args.metadata === undefined ? undefined : metadataAfterUpdate(args.metadata, session.metadata);
+  const before = editableMetadata(session.metadata);
+  const after = editableMetadata(metadata).editable;
+  if (after && previewJson(after).length > SHOWN_CHARS) return TOO_LARGE;
 
   const changes = [
     ...(args.tags !== undefined && canonicalJson(args.tags) !== canonicalJson(session.tags)
       ? [`- Tags: ${shownTags(session.tags)} → ${shownTags(args.tags)}`]
       : []),
-    ...(args.metadata !== undefined &&
-    canonicalJson(args.metadata) !== canonicalJson(session.metadata ?? null)
-      ? [`- Metadata, replaced in full: ${shown(session.metadata)} → ${shown(args.metadata)}`]
+    ...(metadata !== undefined &&
+    canonicalJson(metadata) !== canonicalJson(session.metadata ?? null)
+      ? [
+          `- Metadata, replaced in full: ${shown(before.editable)} → ${shown(after)}`,
+          ...(before.bound ? [BINDING_KEPT] : []),
+        ]
       : []),
   ];
   if (changes.length === 0) {
@@ -276,7 +287,7 @@ export function createSessionsWriteTools(
         runPlan(input, ctx, updatePlan, async (session) => {
           const { count } = await prisma.session.updateMany({
             where: { id: session.id, updatedAt: session.updatedAt },
-            data: sessionUpdateData({ tags: input.tags, metadata: input.metadata }),
+            data: sessionUpdateData({ tags: input.tags, metadata: input.metadata }, session),
           });
           if (count === 0) return changedAnswer(ctx);
           return textResult(

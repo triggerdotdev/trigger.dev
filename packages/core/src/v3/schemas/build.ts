@@ -140,7 +140,7 @@ export const WorkerManifest = z.object({
   unclaimedSessionWebhooks: z.array(z.string()).optional(), // session.webhook descriptors no agent listed
   queues: QueueManifest.array().optional(),
   concurrencyLimits: ConcurrencyLimitManifest.array().optional(),
-  /** The machines from `defineMachine()` the tasks use, one per id. Deploys only. */
+  /** The machines from `machine()` the tasks use, one per id. Deploys only. */
   machines: NamedMachines.optional(),
   workerEntryPoint: z.string(),
   compiledWorkerPath: z.string().optional(),

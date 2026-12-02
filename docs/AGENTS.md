@@ -58,6 +58,41 @@ Never remove a published page without one: CI requests every URL in the publishe
 
 Also repoint internal links to the new path (`check --links` accepts the old one because the redirect exists), and search the dashboard for links into the docs: `grep -rn '"/old/path' apps/webapp/app`.
 
+## Docs only some orgs can see
+
+For a private beta, a page or a section can be shown only to signed-in readers in an org with a feature flag on. Its MDX never goes in this directory, which is public: it lives in a `docs-gated/` directory outside this repository, and a build without that directory has no gated docs.
+
+A gated section, `docs-gated/sections/k3m7.mdx`:
+
+```mdx
+---
+flag: hasDocsPanel
+---
+
+## Configure the new thing
+```
+
+Put it in a public page with `<Gated id="k3m7" />`, written exactly so (double quotes, self-closing) and not inside a `{...}` expression or a component prop: the build refuses anything else. The id is public, so make it 4 to 8 random lowercase letters and digits (with at least one digit), never words that name the feature.
+
+A gated page, `docs-gated/<path>.mdx`:
+
+```mdx
+---
+title: Set up the new thing
+flag: hasDocsPanel
+after: private-networking/aws-console-setup
+---
+```
+
+`after` is the `docs.json` path of a page in the sidebar (not a hidden page or one whose `url` links out). Flagged readers see the gated page right after it, in the same group, and at `/docs/<path>`; everyone else gets the normal 404. Optional `sidebarTitle`, `order`, and `group` frontmatter customize the sidebar label, sort order, and sidebar section heading when placing multiple pages after the same `after` page. Don't add a gated page to `docs.json`.
+
+- `flag` must be in `DOCS_FLAGS` (`apps/docs/lib/gated-flags.ts`, and the dashboard's copy in `apps/webapp/app/services/docsReader.server.ts`). Add a new flag to both.
+- Write it like a public page: the same components (`<Steps>`, `<Tabs>`, `<CodeGroup>`, callouts, `<Accordion>`, ...), snippets and code blocks work. Two things don't: images, videos and iframes (the build fails on them, since their files would be public), and type hovers (gated code blocks render without them). A gated section can't hold another `<Gated>`.
+- A gated page gets its own "On this page" list. A gated section's headings don't join the host page's list.
+- Don't write a private beta note. The site shows a gated section in a bordered "Private beta" block and puts the same badge under a gated page's title.
+- Gated docs load in the browser after sign-in, with a grant the dashboard signs with `DOCS_GRANT_PRIVATE_KEY` and the docs site checks with the pair's `DOCS_GRANT_PUBLIC_KEY` (`apps/docs/README.md`). The docs server renders them for that request only. Search, Ask AI, the MCP server, `llms.txt` and the `.md` URLs never include them.
+- At GA, move the text into the public tree in one PR: a page into `docs/` and `docs.json` (it keeps its URL), a section's text in place of its `<Gated>` tag. Delete the gated file, and remove the flag from `DOCS_FLAGS` once nothing uses it.
+
 ## Snippets
 
 Shared MDX lives in `snippets/`. Import it with a path from the docs root and use it as a component:

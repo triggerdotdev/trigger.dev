@@ -69,7 +69,7 @@ async function getS2Stream(
 /**
  * Append a single Trigger control record to a Session channel. The record
  * carries a `trigger-control` header valued with `subtype`, plus any
- * sibling headers (e.g. `public-access-token` on `turn-complete`). Body is
+ * sibling headers (e.g. `session-in-event-id` on `turn-complete`). Body is
  * always empty — control semantics live in the headers.
  *
  * Returns the ack's last seq_num as `lastEventId`, useful for trim chains.
@@ -118,23 +118,31 @@ export async function trimSessionStream(
 }
 
 /**
- * Convenience: append a `turn-complete` control record. Carries an
- * optional refreshed `publicAccessToken` in a sibling header.
+ * Convenience: append a `turn-complete` control record. Records carry no token;
+ * clients renew theirs from their own server.
+ */
+export async function writeTurnCompleteRecord(
+  apiClient: ApiClient,
+  sessionId: string
+): Promise<StreamWriteResult>;
+/**
+ * @deprecated The token argument is ignored. Records carry no token; clients
+ * renew theirs from their own server. Call without it.
  */
 export async function writeTurnCompleteRecord(
   apiClient: ApiClient,
   sessionId: string,
   publicAccessToken?: string
+): Promise<StreamWriteResult>;
+export async function writeTurnCompleteRecord(
+  apiClient: ApiClient,
+  sessionId: string
 ): Promise<StreamWriteResult> {
-  const extra: ReadonlyArray<readonly [string, string]> = publicAccessToken
-    ? [["public-access-token", publicAccessToken]]
-    : [];
   return writeSessionControlRecord(
     apiClient,
     sessionId,
     "out",
-    TRIGGER_CONTROL_SUBTYPE.TURN_COMPLETE,
-    extra
+    TRIGGER_CONTROL_SUBTYPE.TURN_COMPLETE
   );
 }
 

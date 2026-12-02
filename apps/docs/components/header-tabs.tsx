@@ -2,16 +2,19 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useTreeContext } from "fumadocs-ui/contexts/tree";
 
 type Tab = { title: ReactNode; url: string; urls: string[] };
 
 /** The three sections as tabs in the top bar from 1280px; narrower screens get fumadocs' tab row or the drawer. */
 export function HeaderTabs({ tabs }: { tabs: Tab[] }) {
   const pathname = usePathname();
+  // The section the sidebar tree puts this page in, which also knows gated pages.
+  const { root } = useTreeContext();
   return (
     <nav aria-label="Sections" className="ms-6 me-4 flex h-full items-stretch gap-5 max-xl:hidden">
       {tabs.map((t) => {
-        const active = t.urls.includes(pathname);
+        const active = t.urls.includes(pathname) || t.title === root.name;
         return (
           <Link
             key={t.url}

@@ -308,7 +308,6 @@
             "pages": [
               "deployment/overview",
               "deploy-environment-variables",
-              "vault",
               "github-actions",
               "deployment/trusted-publishing",
               "deployment/preview-branches",
@@ -425,6 +424,7 @@
               "self-hosting/overview",
               "self-hosting/docker",
               "self-hosting/kubernetes",
+              "self-hosting/buffered-tasks",
               "self-hosting/security",
               {
                 "group": "Environment variables",
@@ -902,6 +902,10 @@
     ]
   },
   "redirects": [
+    {
+      "source": "/vault",
+      "destination": "/deploy-environment-variables"
+    },
     {
       "source": "/webhooks/sources",
       "destination": "/webhooks/verification"

@@ -62,6 +62,7 @@ let s2: StartedS2Container;
 let redis: Awaited<ReturnType<typeof createRedisContainer>>;
 let streams: S2RealtimeStreams;
 let createSessionsWriteTools: typeof CreateSessionsWriteTools;
+let BINDING_KEPT: string;
 
 beforeAll(async () => {
   [s2, redis] = await Promise.all([createS2Container(), createRedisContainer({})]);
@@ -72,7 +73,7 @@ beforeAll(async () => {
     CACHE_REDIS_PASSWORD: redis.container.getPassword(),
     CACHE_REDIS_TLS_DISABLED: "true",
   });
-  ({ createSessionsWriteTools } = await import("~/mcp/tools/sessionsWrite.server"));
+  ({ createSessionsWriteTools, BINDING_KEPT } = await import("~/mcp/tools/sessionsWrite.server"));
   const { S2RealtimeStreams } = await import("~/services/realtime/s2realtimeStreams.server");
   streams = new S2RealtimeStreams({
     endpoint: `${s2.endpoint}/v1`,
@@ -310,6 +311,56 @@ describe("session write tools", () => {
         }))
       ).toEqual(results.map(() => ({ isError: true, json: false, nothingChanged: true })));
       expect(pending()).toEqual([]);
+    }
+  );
+
+  postgresTest(
+    "a bound session's editable metadata can be cleared or replaced however large its binding",
+    async ({ prisma }) => {
+      const s = await seed(prisma);
+      const binding = { userId: "user_a", client: "uat:client-a", pad: "b".repeat(17_000) };
+      const session = await s.addSession(s.prod, {
+        metadata: { note: "a", mcpBinding: binding },
+      });
+      const update = (metadata: Record<string, unknown> | null) =>
+        s.call("update_session", { sessionId: session.friendlyId, metadata });
+      const stored = async () =>
+        (await prisma.session.findFirstOrThrow({ where: { id: session.id } })).metadata;
+
+      await expectPending(update(null));
+      const clearPreview = pending().at(-1)?.preview ?? "";
+      const [before, after] = (
+        clearPreview.split("\n").find((line) => line.startsWith("- Metadata, replaced in full:")) ??
+        ""
+      ).split(" → ");
+      expect({
+        removed: before?.endsWith('{"note":"a"}'),
+        after,
+        notice: clearPreview.includes(BINDING_KEPT),
+      }).toEqual({ removed: true, after: "{}", notice: true });
+      await approveAll();
+      const cleared = await update(null);
+      expect(textOf(cleared)).toBe(`Updated session ${session.friendlyId}.`);
+      expect(await stored()).toEqual({ mcpBinding: binding });
+
+      await expectPending(update({ note: "b" }));
+      const preview = pending().at(-1)?.preview ?? "";
+      expect({
+        replacement: preview.includes('{"note":"b"}'),
+        notice: preview.includes(BINDING_KEPT),
+        bindingShown: [binding.userId, binding.client, binding.pad].some((v) =>
+          preview.includes(v)
+        ),
+      }).toEqual({ replacement: true, notice: true, bindingShown: false });
+      await approveAll();
+      const replaced = await update({ note: "b" });
+      expect(textOf(replaced)).toBe(`Updated session ${session.friendlyId}.`);
+      expect(await stored()).toEqual({ note: "b", mcpBinding: binding });
+
+      const oversized = await update({ big: "x".repeat(20_000) });
+      expect(oversized.isError).toBe(true);
+      expect(textOf(oversized)).toContain("too large to show in full");
+      expect(await stored()).toEqual({ note: "b", mcpBinding: binding });
     }
   );
 

@@ -13,6 +13,7 @@ import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstan
 import { logger } from "~/services/logger.server";
 import { mintSessionToken } from "~/services/realtime/mintSessionToken.server";
 import { stripClientIngressFieldsFromBasePayload } from "~/services/realtime/sanitizeSessionInput.server";
+import { reservedMetadataError } from "~/services/realtime/sessionWrites.server";
 import {
   isSafeSessionExternalId,
   SESSION_EXTERNAL_ID_FOLD_ERROR,
@@ -165,6 +166,10 @@ const { action } = createActionApiRoute(
     try {
       if (body.externalId && !isSafeSessionExternalId(body.externalId)) {
         return json({ error: SESSION_EXTERNAL_ID_FOLD_ERROR }, { status: 422 });
+      }
+      const reserved = reservedMetadataError(body.metadata);
+      if (reserved) {
+        return json({ error: reserved }, { status: 422 });
       }
 
       const sessionIds = body.externalId ? [body.externalId] : [];

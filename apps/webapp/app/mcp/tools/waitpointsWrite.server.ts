@@ -14,7 +14,7 @@ import type { McpToolDefinition } from "../registry.server";
 import { resolveToolEnvironment, textResult } from "./define.server";
 import { defineWriteTool, staleApproval } from "./defineWrite.server";
 import { plainError } from "./format/insights";
-import { waitpointMissing } from "./format/waitpoints";
+import { waitpointNotFound } from "./format/waitpoints";
 import { formatValue, quote } from "./format/runsEditPreview";
 import {
   CompleteWaitpointTokenInput,
@@ -54,6 +54,11 @@ type Plan =
 const unchanged = (text: string) => ({
   kind: "refuse" as const,
   message: `${text}; nothing changed.`,
+});
+
+const missing = (args: CompleteArgs) => ({
+  kind: "refuse" as const,
+  message: `${waitpointNotFound(args.waitpointId, args)} Nothing changed.`,
 });
 
 function parseOutput(args: CompleteArgs): { data: unknown } | { refuse: string } {
@@ -234,7 +239,7 @@ async function buildPlan(
   const waitpoint = storeDateTime
     ? await resolveDashboardDateTimeWaitpoint({ friendlyId: args.waitpointId, ...scope }, engine)
     : await runStore.findWaitpointOnPrimary({ where, select });
-  if (!waitpoint) return unchanged(waitpointMissing(args.waitpointId));
+  if (!waitpoint) return missing(args);
 
   const mismatch = typeMismatch(args, waitpoint.type);
   if (mismatch) return unchanged(mismatch);
@@ -246,7 +251,7 @@ async function buildPlan(
 
   const waiting = await waitingRuns(engine, id, storeDateTime, scope, args.waitpointId);
   if ("refuse" in waiting) return unchanged(waiting.refuse);
-  if (waiting.foreign) return unchanged(waitpointMissing(args.waitpointId));
+  if (waiting.foreign) return missing(args);
 
   if (args.action === "complete") {
     const unfaithful = await unfaithfulOutput(parsed.data);

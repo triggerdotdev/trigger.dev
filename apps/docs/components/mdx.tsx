@@ -9,6 +9,7 @@ import { TypeHover } from "./type-hover";
 import { SdkType } from "./sdk-type";
 import { DashboardFigure } from "./dashboard-figure";
 import { DashboardAnchor } from "./dashboard-anchor";
+import { Gated } from "./gated";
 import { withBase } from "@/lib/base-path";
 import { personalizationEnabled, productionDashboardOrigin } from "@/lib/dashboard-link";
 
@@ -24,6 +25,8 @@ const components = {
   pre: CodeSample,
   // Added after example repo cards by lib/remark-deploy-example.ts.
   DeployExample,
+  // A gated section's place in a page (lib/gated-content.ts), filled in the browser.
+  Gated,
   // Dashboard links land in the signed-in reader's own project.
   a: ({ href, ...props }: ComponentProps<"a">) =>
     personalizationEnabled && href?.startsWith(productionDashboardOrigin) ? (

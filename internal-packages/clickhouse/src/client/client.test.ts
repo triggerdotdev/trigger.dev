@@ -159,4 +159,52 @@ describe("ClickHouse Client", () => {
       ])
     );
   });
+
+  clickhouseTest(
+    "closes a stream aborted after its first row and stops the query",
+    async ({ clickhouseContainer }) => {
+      const client = new ClickhouseClient({
+        name: "test",
+        url: clickhouseContainer.getConnectionUrl(),
+      });
+      const marker = `slow_stream_${Date.now()}`;
+      const controller = new AbortController();
+      const rows = client
+        .queryFastStream<{ n: string }, Record<string, never>>({
+          name: "slow-stream",
+          query: `SELECT number AS n, sleepEachRow(0.5) AS ${marker} FROM numbers(40) SETTINGS max_block_size = 1`,
+          columns: ["n", marker],
+        })({}, { params: { abort_signal: controller.signal } })
+        [Symbol.asyncIterator]();
+
+      await rows.next();
+      const pending = rows.next();
+      controller.abort();
+      const settled = await Promise.race([
+        pending.then(
+          () => "row",
+          () => "closed"
+        ),
+        setTimeout(300, "pending"),
+      ]);
+
+      const running = async () => {
+        const [error, result] = await client.query({
+          name: "running-slow-stream",
+          query: `SELECT count() AS c FROM system.processes WHERE query LIKE '%sleepEachRow(0.5) AS ${marker}%' AND query NOT LIKE '%system.processes%'`,
+          schema: z.object({ c: z.coerce.number() }),
+        })({});
+        if (error) throw error;
+        return result[0].c;
+      };
+      const until = Date.now() + 5_000;
+      let left = await running();
+      while (left > 0 && Date.now() < until) {
+        await setTimeout(100);
+        left = await running();
+      }
+
+      expect([settled, left]).toEqual(["closed", 0]);
+    }
+  );
 });

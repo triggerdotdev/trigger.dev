@@ -1,7 +1,91 @@
-import { Redis } from "@internal/redis";
-import { postgresAndRedisTest } from "@internal/testcontainers";
+import { Redis, type RedisOptions } from "@internal/redis";
+import { createPostgresContainer, postgresAndRedisTest } from "@internal/testcontainers";
+import { Client } from "pg";
 import { LogicalReplicationClient } from "./client.js";
+import type { MessageRelation, PgoutputMessage } from "./pgoutput.js";
 import { setTimeout } from "timers/promises";
+
+type ArchiveLog = { lsn: string; log: PgoutputMessage };
+
+/**
+ * A Postgres 17 container with a "TaskRunArchive" table partitioned by "deleteAt" day, partitions
+ * d1 and d2, full replica identity on the root and each partition, and a client subscribed to it
+ * through the root, with the actions the runs replication service passes.
+ */
+async function startPartitionedArchive(
+  network: Parameters<typeof createPostgresContainer>[0],
+  redisOptions: RedisOptions,
+  name: string,
+  options: { publishViaPartitionRoot: boolean; partitionReplicaIdentityFull: boolean }
+) {
+  const { url, container } = await createPostgresContainer(network, {
+    imageTag: "docker.io/postgres:17",
+  });
+  const pg = new Client({ connectionString: url });
+  await pg.connect();
+
+  const { rows } = await pg.query<{ v: string }>(
+    "SELECT current_setting('server_version_num') AS v"
+  );
+  const version = Number(rows[0]!.v);
+
+  await pg.query(`CREATE TABLE "TaskRunArchive" (
+    "id" text NOT NULL,
+    "deleteAt" timestamptz NOT NULL,
+    "status" text,
+    "changeSequence" bigint,
+    PRIMARY KEY ("id", "deleteAt")
+  ) PARTITION BY RANGE ("deleteAt")`);
+  await pg.query(`CREATE TABLE "TaskRunArchive_d1" PARTITION OF "TaskRunArchive"
+    FOR VALUES FROM ('2026-01-01 00:00+00') TO ('2026-01-02 00:00+00')`);
+  await pg.query(`CREATE TABLE "TaskRunArchive_d2" PARTITION OF "TaskRunArchive"
+    FOR VALUES FROM ('2026-01-02 00:00+00') TO ('2026-01-03 00:00+00')`);
+  await pg.query(`ALTER TABLE "TaskRunArchive" REPLICA IDENTITY FULL`);
+  if (options.partitionReplicaIdentityFull) {
+    await pg.query(`ALTER TABLE "TaskRunArchive_d1" REPLICA IDENTITY FULL`);
+    await pg.query(`ALTER TABLE "TaskRunArchive_d2" REPLICA IDENTITY FULL`);
+  }
+
+  const client = new LogicalReplicationClient({
+    name,
+    slotName: `${name}_slot`,
+    publicationName: `${name}_publication`,
+    redisOptions,
+    table: "TaskRunArchive",
+    publishViaPartitionRoot: options.publishViaPartitionRoot,
+    publicationActions: ["insert", "update", "delete"],
+    pgConfig: { connectionString: url },
+  });
+
+  const logs: ArchiveLog[] = [];
+  client.events.on("data", ({ lsn, log }) => {
+    logs.push({ lsn, log });
+  });
+  client.events.on("error", (error) => {
+    console.error(error);
+  });
+
+  return { url, container, pg, version, client, logs };
+}
+
+async function waitForLogs(
+  logs: ArchiveLog[],
+  from: number,
+  predicate: (found: PgoutputMessage[]) => boolean
+): Promise<PgoutputMessage[]> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const found = logs.slice(from).map((l) => l.log);
+    if (predicate(found)) return found;
+    if (Date.now() > deadline) {
+      throw new Error(`messages not received: ${JSON.stringify(found.map((m) => m.tag))}`);
+    }
+    await setTimeout(50);
+  }
+}
+
+const rowChanges = (found: PgoutputMessage[]) =>
+  found.filter((m) => m.tag === "insert" || m.tag === "update" || m.tag === "delete");
 
 describe("Replication Client", () => {
   postgresAndRedisTest(
@@ -1022,6 +1106,204 @@ describe("Replication Client", () => {
       } finally {
         await leader.shutdown();
         await follower.shutdown();
+      }
+    }
+  );
+
+  // Catches: a partitioned table published through its root arriving under a partition's name, or
+  // detaching and dropping partitions sending row changes the archive source would act on.
+  postgresAndRedisTest(
+    "Postgres 17: a partitioned table published via its root arrives under the root's name, and partition drops send no row change",
+    async ({ network, redisOptions }) => {
+      const archive = await startPartitionedArchive(network, redisOptions, "archive_root", {
+        publishViaPartitionRoot: true,
+        partitionReplicaIdentityFull: true,
+      });
+      const { pg, client, logs } = archive;
+
+      try {
+        expect(archive.version).toBeGreaterThanOrEqual(170000);
+        expect(archive.version).toBeLessThanOrEqual(179999);
+
+        await client.subscribe();
+
+        await pg.query(
+          `INSERT INTO "TaskRunArchive_d1" VALUES ('run_a', '2026-01-01 12:00+00', 'a', 1)`
+        );
+        await pg.query(
+          `INSERT INTO "TaskRunArchive_d2" VALUES ('run_b', '2026-01-02 12:00+00', 'a', 1)`
+        );
+        await pg.query(`UPDATE "TaskRunArchive" SET "status" = 'b' WHERE "id" = 'run_a'`);
+
+        // Wait for the third commit too, or it could land inside the window below.
+        const found = await waitForLogs(
+          logs,
+          0,
+          (f) => rowChanges(f).length >= 3 && f.filter((m) => m.tag === "commit").length >= 3
+        );
+        const changes = rowChanges(found);
+        expect(changes.map((m) => m.tag)).toEqual(["insert", "insert", "update"]);
+        for (const change of changes) {
+          const relation = (change as { relation: { schema: string; name: string } }).relation;
+          expect({ schema: relation.schema, name: relation.name }).toEqual({
+            schema: "public",
+            name: "TaskRunArchive",
+          });
+        }
+        // Recorded on base: no row change names a partition, but pgoutput sends a relation
+        // message for each leaf partition beside the root's before the leaf's first change.
+        expect(
+          found.filter((m): m is MessageRelation => m.tag === "relation").map((m) => m.name)
+        ).toEqual(["TaskRunArchive", "TaskRunArchive_d1", "TaskRunArchive", "TaskRunArchive_d2"]);
+
+        const windowStart = logs.length;
+        await pg.query(`ALTER TABLE "TaskRunArchive" DETACH PARTITION "TaskRunArchive_d1"`);
+        await pg.query(`DROP TABLE "TaskRunArchive_d1"`);
+        await pg.query(`DROP TABLE "TaskRunArchive_d2"`);
+        await pg.query(`CREATE TABLE "TaskRunArchive_d3" PARTITION OF "TaskRunArchive"
+          FOR VALUES FROM ('2026-01-03 00:00+00') TO ('2026-01-04 00:00+00')`);
+        await pg.query(
+          `INSERT INTO "TaskRunArchive_d3" VALUES ('run_marker', '2026-01-03 12:00+00', 'a', 1)`
+        );
+
+        const window = await waitForLogs(logs, windowStart, (f) =>
+          f.some((m) => m.tag === "insert" && m.new.id === "run_marker")
+        );
+        const markerIndex = window.findIndex(
+          (m) => m.tag === "insert" && m.new.id === "run_marker"
+        );
+        const beforeMarker = window.slice(0, markerIndex);
+        expect(rowChanges(beforeMarker)).toEqual([]);
+        // Recorded on base: the other messages in the window are the marker transaction's own.
+        expect(
+          beforeMarker.map((m) => (m.tag === "relation" ? `relation ${m.name}` : m.tag))
+        ).toEqual(["begin", "relation TaskRunArchive", "relation TaskRunArchive_d3"]);
+        expect((window[markerIndex] as { relation: { name: string } }).relation.name).toBe(
+          "TaskRunArchive"
+        );
+      } finally {
+        await client.stop();
+        await pg.end();
+        await archive.container.stop({ timeout: 0 });
+      }
+    }
+  );
+
+  // Catches: an update under full replica identity arriving without its old row, or with old and
+  // new change sequences that do not tell an update that changed it from one that did not.
+  postgresAndRedisTest(
+    "Postgres 17: an update through the partition root carries the whole old row under full replica identity",
+    async ({ network, redisOptions }) => {
+      const archive = await startPartitionedArchive(network, redisOptions, "archive_old_row", {
+        publishViaPartitionRoot: true,
+        partitionReplicaIdentityFull: true,
+      });
+      const { pg, client, logs } = archive;
+      const d1 = new Date("2026-01-01T12:00:00.000Z");
+      const d2 = new Date("2026-01-02T12:00:00.000Z");
+
+      const step = async (sql: string[], expected: number) => {
+        const from = logs.length;
+        await pg.query("BEGIN");
+        for (const statement of sql) await pg.query(statement);
+        await pg.query("COMMIT");
+        const found = await waitForLogs(logs, from, (f) => f.some((m) => m.tag === "commit"));
+        const changes = rowChanges(found);
+        expect(changes).toHaveLength(expected);
+        return changes as any[];
+      };
+
+      const expectRootRelation = (message: any) => {
+        expect(message.relation.name).toBe("TaskRunArchive");
+        // Recorded on base: the root's replica identity.
+        expect(message.relation.replicaIdentity).toBe("full");
+      };
+
+      try {
+        expect(archive.version).toBeGreaterThanOrEqual(170000);
+        expect(archive.version).toBeLessThanOrEqual(179999);
+
+        await client.subscribe();
+
+        const [insertA] = await step(
+          [`INSERT INTO "TaskRunArchive_d1" VALUES ('A', '2026-01-01 12:00+00', 'a', 1)`],
+          1
+        );
+        expect(insertA.tag).toBe("insert");
+        expect(insertA.new).toEqual({ id: "A", deleteAt: d1, status: "a", changeSequence: "1" });
+        expect("old" in insertA).toBe(false);
+
+        const [sequenceUpdate] = await step(
+          [`UPDATE "TaskRunArchive" SET "changeSequence" = 2 WHERE "id" = 'A'`],
+          1
+        );
+        expect(sequenceUpdate.tag).toBe("update");
+        expectRootRelation(sequenceUpdate);
+        expect(sequenceUpdate.key).toBeNull();
+        // Recorded on base: the parser decodes bigint columns as strings.
+        expect(typeof sequenceUpdate.old.changeSequence).toBe("string");
+        expect(sequenceUpdate.old).toEqual({
+          id: "A",
+          deleteAt: d1,
+          status: "a",
+          changeSequence: "1",
+        });
+        expect(sequenceUpdate.new.changeSequence).toBe("2");
+
+        const [statusUpdate] = await step(
+          [`UPDATE "TaskRunArchive" SET "status" = 'b' WHERE "id" = 'A'`],
+          1
+        );
+        expectRootRelation(statusUpdate);
+        expect(statusUpdate.old.changeSequence).toBe("2");
+        expect(statusUpdate.new.changeSequence).toBe("2");
+        expect(statusUpdate.old.status).toBe("a");
+        expect(statusUpdate.new.status).toBe("b");
+
+        await step(
+          [`INSERT INTO "TaskRunArchive_d2" VALUES ('B', '2026-01-02 12:00+00', 'a', 1)`],
+          1
+        );
+        const twoRows = await step(
+          [
+            `UPDATE "TaskRunArchive" SET "status" = 'c' WHERE "id" = 'A'`,
+            `UPDATE "TaskRunArchive" SET "changeSequence" = 2 WHERE "id" = 'B'`,
+          ],
+          2
+        );
+        const updateA = twoRows.find((m) => m.new.id === "A");
+        const updateB = twoRows.find((m) => m.new.id === "B");
+        expect(twoRows.map((m) => m.tag)).toEqual(["update", "update"]);
+        twoRows.forEach(expectRootRelation);
+        expect(updateA.old).toEqual({ id: "A", deleteAt: d1, status: "b", changeSequence: "2" });
+        expect(updateA.new).toEqual({ id: "A", deleteAt: d1, status: "c", changeSequence: "2" });
+        expect(updateB.old).toEqual({ id: "B", deleteAt: d2, status: "a", changeSequence: "1" });
+        expect(updateB.new).toEqual({ id: "B", deleteAt: d2, status: "a", changeSequence: "2" });
+
+        await pg.query(`CREATE TABLE "TaskRunArchive_d3" PARTITION OF "TaskRunArchive"
+          FOR VALUES FROM ('2026-01-03 00:00+00') TO ('2026-01-04 00:00+00')`);
+        await step(
+          [`INSERT INTO "TaskRunArchive_d3" VALUES ('C', '2026-01-03 12:00+00', 'a', 1)`],
+          1
+        );
+        const [defaultIdentityUpdate] = await step(
+          [`UPDATE "TaskRunArchive" SET "status" = 'b' WHERE "id" = 'C'`],
+          1
+        );
+        const { rows } = await pg.query<{ relreplident: string }>(
+          `SELECT relreplident FROM pg_class WHERE relname = 'TaskRunArchive_d3'`
+        );
+        // Recorded on base: a partition left at the default replica identity sends no old row.
+        expect({
+          relreplident: rows[0]!.relreplident,
+          key: defaultIdentityUpdate.key,
+          old: defaultIdentityUpdate.old,
+        }).toEqual({ relreplident: "d", key: null, old: null });
+        expectRootRelation(defaultIdentityUpdate);
+      } finally {
+        await client.stop();
+        await pg.end();
+        await archive.container.stop({ timeout: 0 });
       }
     }
   );

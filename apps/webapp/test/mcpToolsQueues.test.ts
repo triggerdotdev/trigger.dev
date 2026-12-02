@@ -10,7 +10,11 @@ import type { RedisOptions } from "ioredis";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, onTestFinished, vi } from "vitest";
-import { createTestUser, uniqueId } from "./fixtures/environmentVariablesFixtures";
+import {
+  TEST_ORG_FEATURE_FLAGS,
+  createTestUser,
+  uniqueId,
+} from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -151,7 +155,7 @@ async function seed(
   await prisma.runtimeEnvironment.update({ where: { id: environment.id }, data: { slug: "prod" } });
   await prisma.organization.update({
     where: { id: environment.organizationId },
-    data: { featureFlags: { queueMetricsUiEnabled: metrics } },
+    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, queueMetricsUiEnabled: metrics } },
   });
   await setupBackgroundWorker(engine, environment, "my-task");
 

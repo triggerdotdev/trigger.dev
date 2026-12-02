@@ -53,7 +53,7 @@ vi.mock("~/services/rbac.server", () => ({
   ),
 }));
 
-import { uniqueId } from "./fixtures/environmentVariablesFixtures";
+import { TEST_ORG_FEATURE_FLAGS, uniqueId } from "./fixtures/environmentVariablesFixtures";
 import { call, seed as seedData, withServer } from "./fixtures/mcpHarness";
 import { getMcpConfirmationStore, pending, resetConfirmations } from "./helpers/mcpConfirm";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
@@ -71,7 +71,7 @@ async function seed(prisma: PrismaClient) {
   });
   await prisma.organization.update({
     where: { id: project.organizationId },
-    data: { featureFlags: { alertsEnabled: true } },
+    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, alertsEnabled: true } },
   });
   const env = await prisma.runtimeEnvironment.findFirstOrThrow({
     where: { projectId: project.id, slug: "prod" },

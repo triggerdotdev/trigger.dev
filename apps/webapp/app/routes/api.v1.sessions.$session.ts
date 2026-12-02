@@ -11,7 +11,7 @@ import {
   resolveSessionByIdOrExternalId,
   serializeSessionWithFriendlyRunId,
 } from "~/services/realtime/sessions.server";
-import { sessionUpdateData } from "~/services/realtime/sessionWrites.server";
+import { reservedMetadataError, sessionUpdateData } from "~/services/realtime/sessionWrites.server";
 import {
   anyResource,
   createActionApiRoute,
@@ -107,10 +107,15 @@ const { action } = createActionApiRoute(
       );
     }
 
+    const reserved = reservedMetadataError(body.metadata, existing.metadata);
+    if (reserved) {
+      return json({ error: reserved }, { status: 422 });
+    }
+
     try {
       const updated = await prisma.session.update({
         where: { id: existing.id },
-        data: sessionUpdateData(body),
+        data: sessionUpdateData(body, existing),
       });
 
       return json<RetrieveSessionResponseBody>(await serializeSessionWithFriendlyRunId(updated));

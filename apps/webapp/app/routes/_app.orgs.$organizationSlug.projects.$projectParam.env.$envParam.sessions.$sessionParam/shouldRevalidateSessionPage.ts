@@ -1,4 +1,5 @@
 import type { ShouldRevalidateFunction } from "@remix-run/react";
+import { PROPERTIES_VIEW_PARAM } from "~/components/code/jsonProperties";
 import {
   SESSION_RUN_PARAM,
   SESSION_SPAN_PARAM,
@@ -10,6 +11,7 @@ const CLIENT_ONLY_PARAMS = [
   SESSION_RUN_PARAM,
   SESSION_SPAN_PARAM,
   SESSION_SPAN_TAB_PARAM,
+  PROPERTIES_VIEW_PARAM,
   "tab",
   "view",
 ];

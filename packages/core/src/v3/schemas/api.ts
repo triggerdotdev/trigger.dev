@@ -965,7 +965,7 @@ export const InitializeDeploymentResponseBody = z.object({
   isPromoted: z.boolean().optional(),
   externalBuildData: ExternalBuildData.optional().nullable(),
   baseImages: DeployBaseImages.optional(),
-  /** The server stores and runs images of machines from `defineMachine()`. */
+  /** The server stores and runs images of machines from `machine()`. */
   supportsMachineImages: z.boolean().optional(),
   canceledDeployments: z.array(z.object({ version: z.string(), shortCode: z.string() })).optional(),
   eventStream: z
@@ -1157,7 +1157,7 @@ export const GetDeploymentResponseBody = z.object({
   createdAt: z.string().optional(),
   externalBuildData: ExternalBuildData.optional().nullable(),
   baseImages: DeployBaseImages.optional(),
-  /** The server stores and runs images of machines from `defineMachine()`. */
+  /** The server stores and runs images of machines from `machine()`. */
   supportsMachineImages: z.boolean().optional(),
   errorData: DeploymentErrorData.nullish(),
   canceledReason: z.string().nullish(),
@@ -1873,6 +1873,18 @@ export const ImportEnvironmentVariablesRequestBody = z.object({
 export type ImportEnvironmentVariablesRequestBody = z.infer<
   typeof ImportEnvironmentVariablesRequestBody
 >;
+
+/**
+ * Creates or updates a Secret Proxy value, or moves an existing value into Secret Proxy.
+ * A policy field left out keeps the value's current setting, or the default for a new one.
+ */
+export const SetSecretProxyVariableRequestBody = z.object({
+  value: z.string().min(1).optional(),
+  allowedHosts: z.array(z.string()).optional(),
+  allowedHeaders: z.array(z.string()).optional(),
+});
+
+export type SetSecretProxyVariableRequestBody = z.infer<typeof SetSecretProxyVariableRequestBody>;
 
 export const EnvironmentVariableResponseBody = z.object({
   success: z.boolean(),

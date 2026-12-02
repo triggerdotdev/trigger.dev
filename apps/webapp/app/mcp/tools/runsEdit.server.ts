@@ -32,7 +32,13 @@ import {
   quote,
 } from "./format/runsEditPreview";
 import { runNotFound } from "./format/runs";
-import { ENVIRONMENT_NOT_FOUND, echo, fence, refused } from "./format/toolErrors";
+import {
+  ENVIRONMENT_NOT_FOUND,
+  echo,
+  fence,
+  refused,
+  type SearchedEnvironment,
+} from "./format/toolErrors";
 import {
   AddRunTagsInput,
   RescheduleRunInput,
@@ -201,7 +207,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
   const findBuffered = (scope: Scope) => findRunByIdWithMollifierFallback(scope, { getBuffer });
 
   async function previewRun<T>(
-    runId: string,
+    args: { runId: string } & SearchedEnvironment,
     subject: McpSubject | null,
     find: (environmentId: string) => Promise<T | null>
   ): Promise<
@@ -211,11 +217,11 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
     const run = await find(subject.environmentId);
     if (run) return { run };
     const buffered = await findBuffered({
-      runId,
+      runId: args.runId,
       environmentId: subject.environmentId,
       organizationId: subject.organizationId,
     });
-    return buffered ? { run: null, buffered } : { refuse: runNotFound(runId) };
+    return buffered ? { run: null, buffered } : { refuse: runNotFound(args.runId, args) };
   }
 
   async function currentMetadata(runId: string, subject: McpSubject | null) {
@@ -243,7 +249,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       ? describeOperations(args.operations)
       : describeReplacement(args.metadata ?? {});
     const current = await currentMetadata(args.runId, subject);
-    if (current === null) return { refuse: runNotFound(args.runId) };
+    if (current === null) return { refuse: runNotFound(args.runId, args) };
     if (current === "completed") {
       return {
         refuse: `Run ${echo(args.runId, "run-id")}: Cannot update metadata for a completed run; nothing changed.`,
@@ -288,7 +294,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       auth: { action: "write", subject: "runs" },
       confirm: {
         preview: async (args, subject) => {
-          const found = await previewRun(args.runId, subject, (environmentId) =>
+          const found = await previewRun(args, subject, (environmentId) =>
             runStore.findRun(
               { friendlyId: args.runId, runtimeEnvironmentId: environmentId },
               { select: { idempotencyKey: true, taskIdentifier: true } },
@@ -317,7 +323,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
         if (!taskRun) {
           const buffered = await findBuffered(scopeOf(input.runId, environment));
           return errorResult(
-            buffered ? JUST_TRIGGERED : `${runNotFound(input.runId)} Nothing changed.`
+            buffered ? JUST_TRIGGERED : `${runNotFound(input.runId, input)} Nothing changed.`
           );
         }
         if (!taskRun.idempotencyKey) {
@@ -383,7 +389,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
           const taskRun = await findRunInEnvironment(input.runId, environment);
           if (taskRun) {
             const result = await updateMetadata(input.runId, body, environment, ctx.ability);
-            if (!result) return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
+            if (!result) return errorResult(`${runNotFound(input.runId, input)} Nothing changed.`);
             metadata = result.metadata;
           } else {
             const outcome = await applyMetadataMutationToBufferedRun({
@@ -397,7 +403,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
               buffer: getBuffer(),
             });
             if (outcome.kind === "not_found")
-              return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
+              return errorResult(`${runNotFound(input.runId, input)} Nothing changed.`);
             if (outcome.kind === "metadata_too_large") {
               return errorResult(
                 `Metadata exceeds the maximum size of ${outcome.maximumSize} bytes. Send less metadata. Nothing changed.`
@@ -430,7 +436,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
         preview: async (args, subject) => {
           const tags = normalizeTags(args.tags);
           if (tags.length === 0) return { refuse: "No tags to add" };
-          const found = await previewRun(args.runId, subject, (environmentId) =>
+          const found = await previewRun(args, subject, (environmentId) =>
             runStore.findRun(
               { friendlyId: args.runId, runtimeEnvironmentId: environmentId },
               { select: { runTags: true } },
@@ -512,7 +518,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
         });
 
         if (outcome.kind === "not_found")
-          return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
+          return errorResult(`${runNotFound(input.runId, input)} Nothing changed.`);
         if (outcome.kind === "timed_out") return errorResult(JUST_TRIGGERED);
         return outcome.response;
       },
@@ -532,7 +538,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
               refuse: `The delay argument ${echo(args.delay, "reschedule-delay")} is not a valid delay; nothing changed.`,
             };
           }
-          const found = await previewRun(args.runId, subject, (environmentId) =>
+          const found = await previewRun(args, subject, (environmentId) =>
             runStore.findRun(
               { friendlyId: args.runId, runtimeEnvironmentId: environmentId },
               { select: { status: true } },
@@ -599,7 +605,7 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
           });
 
           if (outcome.kind === "not_found")
-            return errorResult(`${runNotFound(input.runId)} Nothing changed.`);
+            return errorResult(`${runNotFound(input.runId, input)} Nothing changed.`);
           if (outcome.kind === "timed_out") return errorResult(JUST_TRIGGERED);
           return outcome.response;
         } catch (error) {

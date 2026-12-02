@@ -122,11 +122,6 @@ export class RunnerEnv {
     return this.env.TRIGGER_ENV_ID;
   }
   get TRIGGER_WARM_START_URL() {
-    // Warm starts are keyed by deployment and machine size, not image, so a runner on a named
-    // machine's image could be handed a run for another image.
-    if (this.env.TRIGGER_NAMED_MACHINE) {
-      return undefined;
-    }
     return this.env.TRIGGER_WARM_START_URL;
   }
   get TRIGGER_WARM_START_CONNECTION_TIMEOUT_MS() {
@@ -140,6 +135,9 @@ export class RunnerEnv {
   }
   get TRIGGER_MACHINE_MEMORY() {
     return this.env.TRIGGER_MACHINE_MEMORY;
+  }
+  get TRIGGER_NAMED_MACHINE() {
+    return this.env.TRIGGER_NAMED_MACHINE;
   }
   get TRIGGER_METADATA_URL() {
     return this.env.TRIGGER_METADATA_URL;

@@ -121,6 +121,7 @@ const sections: StorySection[] = [
       { name: "Timeline", slug: "timeline" },
       { name: "Run & Span timeline", slug: "run-and-span-timeline" },
       { name: "Code block", slug: "code-block" },
+      { name: "JSON properties", slug: "json-properties" },
       { name: "Inline code", slug: "inline-code" },
       { name: "Streamdown", slug: "streamdown" },
       { name: "TSQL Editor", slug: "tsql-editor" },

@@ -6,6 +6,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
 import { describe, expect, vi } from "vitest";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
@@ -70,7 +71,11 @@ import { action as searchDashboardAgentLogs } from "~/routes/api.v1.dashboard-ag
 import { signPublicJwtActor } from "~/services/publicJwtActor.server";
 import { publicTokenSecret } from "~/services/publicTokenSubject.server";
 
-const LOGS_FLAGS = { hasLogsPageAccess: true, taskEventRepository: "clickhouse_v2" };
+const LOGS_FLAGS = {
+  ...TEST_ORG_FEATURE_FLAGS,
+  hasLogsPageAccess: true,
+  taskEventRepository: "clickhouse_v2",
+};
 
 function tool(name: string, tools = createLogsTools()) {
   return tools.find((t) => t.name === name)!.handler;
@@ -329,7 +334,7 @@ describe("search_logs", () => {
       await insertLogs(clickhouse, [{ ...prod, message: "secret log" }]);
       await prisma.organization.update({
         where: { id: a.organization.id },
-        data: { featureFlags: { taskEventRepository: "clickhouse_v2" } },
+        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, taskEventRepository: "clickhouse_v2" } },
       });
 
       for (const [name, args] of [

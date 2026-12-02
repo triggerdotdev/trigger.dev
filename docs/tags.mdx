@@ -53,7 +53,7 @@ const batch = await myTask.batchTrigger([
 
 This will create a run with the tags `user_123456` and `org_abcdefg`. Tags that use a colon, like `org:acme_123`, show the prefix and the value separately in the runs table:
 
-![How tags appear in the dashboard](/images/tags-org-user.png)
+<DashboardFigure name="runs-list-tags" />
 
 ### 2. Adding tags inside the `run` function
 
@@ -104,7 +104,7 @@ You can filter runs by tags in the dashboard and in the SDK.
 
 On the Runs page open **More filters**, choose "Tags" and then start typing in the name of the tag you want to filter by. You can select it and it will restrict the results to only runs with that tag. You can add multiple tags to filter by more than one.
 
-![Filter by tags](/images/tags-filtering.png)
+<DashboardFigure name="runs-list-filter-tags" highlight="more-filters:1, tags:2" />
 
 ### Using `runs.list()`
 

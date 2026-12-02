@@ -27,8 +27,8 @@ import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import { boundedIn, Prisma } from "@trigger.dev/database";
 type Result = Awaited<ReturnType<EnvironmentVariablesPresenter["call"]>>;
 import { hasAgentVault } from "~/v3/featureFlags";
-import { effectiveVaultHosts } from "~/services/secretProxy/variables.server";
-import { proxyConfigHosts } from "~/services/secretProxy/placeholder.server";
+import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
+import { configuredVaultPolicy } from "~/services/secretProxy/placeholder.server";
 
 export type EnvironmentVariableWithSetValues = Result["environmentVariables"][number];
 
@@ -282,7 +282,7 @@ export class EnvironmentVariablesPresenter {
 
     const repository = new EnvironmentVariablesRepository(this.#prismaClient, this.#replicaClient);
 
-    const vaultHosts = await effectiveVaultHosts(
+    const vaultPolicies = await effectiveVaultPolicies(
       this.#replicaClient,
       environmentVariables.flatMap((variable) =>
         variable.values.map((value) => ({ ...value, variableId: variable.id }))
@@ -290,7 +290,7 @@ export class EnvironmentVariablesPresenter {
       listedEnvironments
     );
     const vaultOf = (variableId: string, environmentId: string) =>
-      vaultHosts.get(`${variableId}:${environmentId}`);
+      vaultPolicies.get(`${variableId}:${environmentId}`);
 
     const nonSecretItems: Array<{ environmentId: string; key: string }> = [];
     for (const environmentVariable of environmentVariables) {
@@ -368,10 +368,14 @@ export class EnvironmentVariablesPresenter {
               value: isSecret || valueUnavailable ? "" : val!,
               ...(valueUnavailable ? { valueUnavailable: true } : {}),
               isSecret,
-              ...(vault ? { vaultHosts: vault.hosts, vaultInherited: vault.inherited } : {}),
-              ...(valueRecord.isProxyOnly
-                ? { vaultConfiguredHosts: proxyConfigHosts(valueRecord.proxyConfig) }
+              ...(vault
+                ? {
+                    vaultHosts: vault.policy.allowedHosts,
+                    vaultHeaders: vault.policy.allowedHeaders,
+                    vaultInherited: vault.inherited,
+                  }
                 : {}),
+              ...(valueRecord.isProxyOnly ? configuredVaultPolicy(valueRecord.proxyConfig) : {}),
               version: valueRecord.version,
               lastUpdatedBy,
               updatedByUser,
