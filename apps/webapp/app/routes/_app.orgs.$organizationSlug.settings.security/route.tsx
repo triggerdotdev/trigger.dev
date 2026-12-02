@@ -195,7 +195,7 @@ export default function Page() {
         <PageTitle title="Security" />
       </NavBar>
       <PageBody scrollable={true}>
-        <SettingsContainer className="max-w-[60rem]">
+        <SettingsContainer>
           <SettingsSection>
             <SettingsHeader
               title="Multi-factor authentication"

@@ -34,6 +34,7 @@ import {
 import { BillingLimitResolveProgress } from "~/components/billing/BillingLimitResolveProgress";
 import { PageBody, PageContainer } from "~/components/layout/AppLayout";
 import { NavBar, PageAccessories, PageTitle } from "~/components/primitives/PageHeader";
+import { SettingsContainer } from "~/components/primitives/SettingsLayout";
 import { prisma } from "~/db.server";
 import { featuresForRequest } from "~/features.server";
 import { useScrollContainerToTop } from "~/hooks/useScrollContainerToTop";
@@ -539,7 +540,7 @@ export default function Page() {
         </PageAccessories>
       </NavBar>
       <PageBody scrollable ref={pageBodyRef}>
-        <div className="mx-auto flex max-w-3xl flex-col gap-10 px-4 pb-4 pt-10">
+        <SettingsContainer className="flex flex-col gap-10 pb-4">
           <BillingLimitResolveProgress
             show={showResolveProgress}
             cancellingQueuedRuns={submittedResumeMode === "new_only"}
@@ -563,7 +564,7 @@ export default function Page() {
             planLimitCents={planLimitCents}
             alertsResetRequested={alertsResetRequested}
           />
-        </div>
+        </SettingsContainer>
       </PageBody>
     </PageContainer>
   );
