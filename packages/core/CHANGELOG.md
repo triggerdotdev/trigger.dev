@@ -1,5 +1,11 @@
 # internal-platform
 
+## 4.9.1
+
+### Patch Changes
+
+- Add Secret Proxy support to `trigger env set`. Pass `--secret-proxy` with `--allowed-domain` to store a value that tasks only get as a placeholder, and `--allowed-header` to choose the request headers it can be sent in. Leave out the value to move an existing variable into Secret Proxy or change its policy. ([`6ed4499eda9a943d15e6af213a1a8d3228bf4826`](https://github.com/triggerdotdev/trigger.dev/commit/6ed4499eda9a943d15e6af213a1a8d3228bf4826))
+
 ## 4.9.0
 
 ### Minor Changes
