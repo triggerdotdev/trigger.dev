@@ -275,7 +275,7 @@ If you see a `TASK_RUN_STALLED_EXECUTING` error it means that we didn't receive 
 
 <Note>
 
-If this was a dev run, then most likely the `trigger.dev dev` CLI was stopped, and it wasn't an issue with your code.
+If this was a dev run, then most likely the `trigger.dev dev` CLI was stopped or lost its connection, and it wasn't an issue with your code. A dev run that stalls while it waits on a waitpoint, such as `wait.forToken()`, fails with `TASK_RUN_STALLED_EXECUTING_WITH_WAITPOINTS`. The run stays in the CLI process while it waits, so keep `trigger.dev dev` running until the run resumes.
 
 </Note>
 
