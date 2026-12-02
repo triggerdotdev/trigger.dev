@@ -8,10 +8,11 @@ description: "Receive and verify Clerk webhooks with Trigger.dev. Check the Svix
 
 ```ts /trigger/clerk.ts
 import { webhook, webhooks } from "@trigger.dev/sdk";
+import type { WebhookEvent } from "@clerk/backend";
 
 export const clerk = webhooks.endpoint.define({
   id: "clerk",
-  source: webhooks.clerk(),
+  source: webhooks.clerk<WebhookEvent>(),
 });
 
 export const clerkEvents = webhook({
@@ -19,10 +20,12 @@ export const clerkEvents = webhook({
   endpoint: clerk,
   filter: "event.type == 'user.created'",
   onEvent: async ({ event }) => {
-    console.log(event);
+    console.log("User created", event.data.id);
   },
 });
 ```
+
+`WebhookEvent` comes from the `@clerk/backend` package, which must be installed in your project. Without it, `event` is `unknown`. With it, the `user.created` filter narrows `event.data` to the user. See [Typing the event](/webhooks/verification#typing-the-event).
 
 | Setting | Value |
 | --- | --- |
@@ -37,4 +40,4 @@ export const clerkEvents = webhook({
 1. Start `trigger dev` or deploy, then copy the endpoint's **Webhook URL** from the **Webhooks** page.
 2. Add the webhook URL as an endpoint in Clerk's webhook settings and subscribe it to the event types your subscribers need.
 3. Copy the endpoint's signing secret (it starts with `whsec_`), then choose **Set signing secret** on the Trigger.dev endpoint.
-4. Send a test event from Clerk, or use the endpoint's **Test** tab, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+4. Send a test event from Clerk, or use the endpoint's **Test** tab with the Clerk `user.created` sample, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
