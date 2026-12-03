@@ -374,14 +374,15 @@ async function serveStatus(status: number) {
   };
 }
 
-/** `text` as a stream body: sent with `duplex: "half"`, it goes out without a `Content-Length`. */
-function streamOf(text: string): ReadableStream<Uint8Array> {
-  return new ReadableStream({
+/** Sends the same body without a `Content-Length`. */
+function streamRequest(init: RequestInit | undefined): RequestInit {
+  const body = new ReadableStream({
     start(controller) {
-      controller.enqueue(new TextEncoder().encode(text));
+      controller.enqueue(new TextEncoder().encode(String(init?.body)));
       controller.close();
     },
   });
+  return { ...init, body, duplex: "half" } as RequestInit;
 }
 
 /** Whether a request is a `.in` append of the stop chunk. */
@@ -429,6 +430,8 @@ describe("the stop written when an owning send is aborted", () => {
       lostResponse?: { url?: string; asStream?: boolean; active: () => boolean };
       /** While `active()`, holds an append other than the stop until `until`; `onHeld` runs as it is held. */
       hold?: { active: () => boolean; until: Promise<void>; onHeld: () => void };
+      /** While true, send non-stop appends without a length so the webapp returns 413. */
+      omitAppendLength?: () => boolean;
       /** Runs after the key is rotated, just before the send is aborted. */
       beforeAbort?: (ctx: { transport: TriggerChatTransport; chatId: string }) => Promise<void>;
       /** Close the session after the send, so the webapp answers the stop with a 409. */
@@ -471,10 +474,11 @@ describe("the stop written when an owning send is aborted", () => {
         // A refused attempt (the stale token's 401) is the answer; one that landed is lost.
         if (!first.ok) return first;
         await first.arrayBuffer();
-        const retry = options.lostResponse.asStream
-          ? ({ ...init, body: streamOf(String(init?.body)), duplex: "half" } as RequestInit)
-          : init;
+        const retry = options.lostResponse.asStream ? streamRequest(init) : init;
         return fetch(options.lostResponse.url ?? url, retry);
+      }
+      if (options.omitAppendLength?.() && url.endsWith("/in/append") && !isStopAppend(init)) {
+        return fetch(url, streamRequest(init));
       }
       if (options.detour?.active() && url.endsWith("/in/append") && !isStopAppend(init)) {
         return fetch(options.detour.url, init);
@@ -720,10 +724,9 @@ describe("the stop written when an owning send is aborted", () => {
   it.each(["sendMessages", "sendAction"])(
     "gives up the stop when the newer %s is refused with a 413",
     async (sender) => {
-      // Catches: the stop going out after a follow-up that was refused (here a 413 for a body
-      // over the append limit). A 413 can follow an attempt that landed (see the retry sent
-      // without a length below), so a refused send is no proof that no turn started. Losing a
-      // stop is the safe side; cancelling the newer reply is not.
+      // A 413 does not prove that no turn started: an earlier attempt could have landed.
+      // Use a small body without a length to avoid a reset during a large upload.
+      let refuse = false;
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       const { flush, transport, chatId, env, calls, stops } = await abortAfterASend({
@@ -731,19 +734,15 @@ describe("the stop written when an owning send is aborted", () => {
           if (call === 1) await gate;
           return renewed;
         },
+        omitAppendLength: () => refuse,
       });
       await vi.waitFor(() => expect(calls()).toBe(1));
 
+      refuse = true;
       const refused =
         sender === "sendMessages"
-          ? transport.sendMessages({
-              trigger: "submit-message",
-              chatId,
-              messageId: undefined,
-              messages: [userMessage("x".repeat(1_050_000))],
-              abortSignal: undefined,
-            })
-          : transport.sendAction(chatId, { type: "undo", payload: "x".repeat(1_050_000) });
+          ? sendHi(transport, chatId)
+          : transport.sendAction(chatId, { type: "undo" });
       await expect(refused).rejects.toMatchObject({ status: 413 });
       release();
       await flush();
@@ -762,6 +761,7 @@ describe("the stop written when an owning send is aborted", () => {
     let releaseP!: () => void;
     const hold = new Promise<void>((resolve) => (releaseP = resolve));
     let holding = false;
+    let refuse = false;
     let heldP!: () => void;
     const pHeld = new Promise<void>((resolve) => (heldP = resolve));
     let refused!: Promise<unknown>;
@@ -779,16 +779,12 @@ describe("the stop written when an owning send is aborted", () => {
           heldP();
         },
       },
+      omitAppendLength: () => refuse,
       beforeAbort: async ({ transport, chatId }) => {
         // Counted, and on its way, when the turn is aborted.
+        refuse = true;
         holding = true;
-        refused = transport.sendMessages({
-          trigger: "submit-message",
-          chatId,
-          messageId: undefined,
-          messages: [userMessage("x".repeat(1_050_000))],
-          abortSignal: undefined,
-        });
+        refused = sendHi(transport, chatId);
         refused.catch(() => {});
         await pHeld;
       },
@@ -799,6 +795,7 @@ describe("the stop written when an owning send is aborted", () => {
     // renewal still held.
     releaseP();
     await expect(refused).rejects.toMatchObject({ status: 413 });
+    refuse = false;
     await senders.sendMessages!({ transport, chatId, env });
     release();
     await flush();
@@ -889,10 +886,7 @@ describe("the stop written when an owning send is aborted", () => {
 
   // A later send that fails after a stop is pending, and what each outcome does to that stop.
   // This table holds the outcomes only it covers; the rest have a test of their own, which
-  // also reads the wire: a 413 for a body over the limit, in the follow-up test over both
-  // senders; a 413 for a retry sent without a length, in "gives up the stop when the newer
-  // send's landed append is retried without a length"; a 429, in the lost-response 429 test;
-  // a 502, in the 502 gateway test.
+  // also reads the wire: 413 for a missing length, 429 after a lost response, and 502.
   it.each([
     {
       name: "a 401 that its renewed token gets again",
