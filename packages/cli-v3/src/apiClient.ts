@@ -1329,7 +1329,7 @@ export class CliApiClient {
     };
   }
 
-  private getBranchHeader(): Record<string, string> {
+  getBranchHeader(): Record<string, string> {
     return this.branch ? { "x-trigger-branch": this.branch } : {};
   }
 }
