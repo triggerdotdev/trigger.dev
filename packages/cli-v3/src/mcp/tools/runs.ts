@@ -7,6 +7,8 @@ import {
   formatRunShape,
   formatRunTrace,
   formatSpanDetail,
+  RUN_DETAILS_RESULT_CHARS,
+  traceLinesPage,
 } from "../formatters.js";
 import {
   CommonRunsInput,
@@ -17,7 +19,20 @@ import {
   WaitForRunInput,
 } from "../schemas.js";
 import type { McpContext } from "../context.js";
+import { echo, fenceUntrusted, formatStatus } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
+
+const MAX_TRACE_PAGE_LINES = 2_000;
+const RESULT_MARGIN_CHARS = 1_000;
+const MIN_PAGE_CHARS = 300;
+
+/** A json code block whose fence is longer than any backtick run inside the JSON. */
+function jsonBlock(value: unknown): string {
+  const json = JSON.stringify(value);
+  const longest = Math.max(0, ...(json.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}json\n${json}\n${fence}`;
+}
 
 type ReadRunInput = {
   runId: string;
@@ -53,27 +68,30 @@ async function resolveReadTarget(ctx: McpContext, input: ReadRunInput): Promise<
     (await ctx.getProjectRef({ projectRef: input.projectRef, cwd: input.configPath }));
 
   const notes: string[] = [];
-  if (found?.projectRef) notes.push(`Project: ${projectRef} (found from the run ID)`);
+  if (found?.projectRef)
+    notes.push(`Project: ${echo(projectRef, "project-ref")} (found from the run ID)`);
   if (found?.environment) notes.push(`Environment: ${environment} (found from the run ID)`);
-  if (found?.branch) notes.push(`Branch: ${found.branch} (found from the run ID)`);
+  if (found?.branch)
+    notes.push(`Branch: ${echo(found.branch, "branch-name")} (found from the run ID)`);
 
   return { ok: true, projectRef, environment, branch: input.branch ?? found?.branch, notes };
 }
 
-/** Read a page of lines. Returns the lines and whether there are more. */
+/** Read a page of lines within the line and character budgets. Returns the lines and whether there are more. */
 function readLinesPage(
   allLines: string[],
   offset: number,
-  limit: number
-): { lines: string[]; hasMore: boolean; nextCursor: string | null } {
-  const pageLines = allLines.slice(offset, offset + limit);
-  const end = offset + limit;
+  limit: number,
+  maxChars: number
+): { lines: string[]; hasMore: boolean; nextCursor: string | null; cutBySize: boolean } {
+  const { lines, end, cutBySize } = traceLinesPage(allLines, offset, limit, maxChars);
   const hasMore = end < allLines.length;
 
   return {
-    lines: pageLines,
+    lines,
     hasMore,
     nextCursor: hasMore ? String(end) : null,
+    cutBySize,
   };
 }
 
@@ -84,6 +102,18 @@ export const getRunDetailsTool = {
   inputSchema: GetRunDetailsInput.shape,
   handler: toolHandler(GetRunDetailsInput.shape, async (input, { ctx }) => {
     ctx.logger?.log("calling get_run_details", { input });
+
+    if (input.cursor && !/^\d+$/.test(input.cursor)) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text" as const,
+            text: `The cursor is not valid for run ${echo(input.runId, "run-id")}. Call get_run_details without a cursor to start from the first page.`,
+          },
+        ],
+      };
+    }
 
     const target = await resolveReadTarget(ctx, input);
     if (!target.ok) return target.error;
@@ -99,7 +129,7 @@ export const getRunDetailsTool = {
       branch,
     });
 
-    const limit = input.maxTraceLines;
+    const limit = Math.min(Math.max(input.maxTraceLines, 1), MAX_TRACE_PAGE_LINES);
     const offset = input.cursor ? parseInt(input.cursor, 10) : 0;
 
     const cacheKey = JSON.stringify([projectRef, environment, branch, input.runId]);
@@ -119,12 +149,9 @@ export const getRunDetailsTool = {
       runUrl = await ctx.getDashboardUrl(`/projects/v3/${projectRef}/runs/${runResult.id}`);
 
       // Format the full trace (no line limit — pages are cut below)
-      fullTrace = formatRunTrace(traceResult.trace, Infinity);
+      fullTrace = formatRunTrace(traceResult.trace);
       traceCache.store(cacheKey, runResult.status, fullTrace);
     }
-
-    const traceLines = fullTrace.split("\n");
-    const page = readLinesPage(traceLines, offset, limit);
 
     const content: string[] = [...notes];
 
@@ -142,24 +169,48 @@ export const getRunDetailsTool = {
       content.push("");
     }
 
-    content.push(
-      `## Run Trace (lines ${offset + 1}-${offset + page.lines.length} of ${traceLines.length})`
-    );
-    content.push(page.lines.join("\n"));
+    const traceLines = fullTrace.split("\n");
+    const moreTrace = (cursor: string, cutBySize: boolean) =>
+      [
+        "",
+        `**More trace available.**${cutBySize ? " This page stopped at the size limit." : ""} Call \`get_run_details\` again with these arguments to see the next page:`,
+        "",
+        jsonBlock({
+          runId: input.runId,
+          cursor,
+          projectRef: input.projectRef,
+          configPath: input.configPath,
+          environment: input.environment,
+          branch: input.branch,
+          maxTraceLines: input.maxTraceLines,
+        }),
+      ].join("\n");
+    // Reserve the hint only when the rest does not fit.
+    // Its cursor has at most as many digits as the line count.
+    const room = RUN_DETAILS_RESULT_CHARS - RESULT_MARGIN_CHARS - content.join("\n").length;
+    const budget = room - moreTrace(String(traceLines.length), true).length;
+    const whole = readLinesPage(traceLines, offset, limit, room);
+    const fitsWhole = room >= MIN_PAGE_CHARS && !whole.hasMore && !whole.cutBySize;
 
-    if (page.hasMore) {
-      const nextArgs = {
-        runId: input.runId,
-        cursor: page.nextCursor,
-        projectRef,
-        environment,
-        branch,
-        maxTraceLines: input.maxTraceLines,
-      };
-      content.push("");
+    if (!fitsWhole && budget < MIN_PAGE_CHARS) {
+      content.push(`## Run Trace (${traceLines.length} lines)`);
       content.push(
-        `**More trace available.** Call \`get_run_details\` again with \`${JSON.stringify(nextArgs)}\` to see the next page.`
+        "The arguments of this call leave no room for trace lines within the size limit. Call get_run_details again with shorter arguments."
       );
+    } else {
+      const page = fitsWhole ? whole : readLinesPage(traceLines, offset, limit, budget);
+
+      content.push(
+        `## Run Trace (lines ${offset + 1}-${offset + page.lines.length} of ${traceLines.length})`
+      );
+      content.push(fenceUntrusted(page.lines.join("\n"), "run-trace"));
+
+      if (page.nextCursor !== null) {
+        content.push(moreTrace(page.nextCursor, page.cutBySize));
+      } else if (page.cutBySize) {
+        content.push("");
+        content.push("This page stopped at the size limit.");
+      }
     }
 
     if (runUrl && offset === 0) {
@@ -315,8 +366,8 @@ export const cancelRunTool = {
 
     const content = [
       `Run ${retrieveResult.id} canceled.`,
-      `Status: ${retrieveResult.status}`,
-      `Task: ${retrieveResult.taskIdentifier}`,
+      `Status: ${formatStatus(retrieveResult.status)}`,
+      `Task: ${fenceUntrusted(retrieveResult.taskIdentifier, "run-task")}`,
       `[View in dashboard](${runUrl})`,
     ];
 

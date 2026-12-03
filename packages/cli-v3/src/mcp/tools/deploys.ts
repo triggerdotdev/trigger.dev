@@ -7,7 +7,20 @@ import { VERSION } from "../../version.js";
 import { toolsMetadata } from "../config.js";
 import { explicitProjectRef, type McpContext } from "../context.js";
 import { DeployInput, ListDeploysInput } from "../schemas.js";
+import { fenceUntrusted, untrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
+
+const LOG_CHARS = 16_000;
+const COMMIT_MESSAGE_CHARS = 256;
+
+export function fencedLog(lines: string[], source: string): string {
+  const text = stripAnsi(lines.join("\n"));
+  if (!text) return "";
+  if (text.length <= LOG_CHARS) return fenceUntrusted(text, source);
+  const start = text.length - LOG_CHARS;
+  const tail = text.slice(/[\udc00-\udfff]/.test(text[start]!) ? start + 1 : start);
+  return `Showing the last ${tail.length} of ${text.length} characters.\n${fenceUntrusted(tail, source)}`;
+}
 
 export function projectRefArgs(
   flagRef: string | undefined,
@@ -146,10 +159,10 @@ export const deployTool = {
       logs,
     });
 
-    const output = [...(note ? [note, ""] : []), ...logs].join("\n");
+    const output = [...(note ? [note, ""] : []), fencedLog(logs, "deploy-log")].join("\n");
 
     if (deployProcess.exitCode !== 0) {
-      return respondWithError(output);
+      return { isError: true, content: [{ type: "text", text: output }] };
     }
 
     return {
@@ -199,9 +212,13 @@ export const listDeploysTool = {
             .replace("T", " ")
             .replace(/\.\d+Z$/, " UTC")
         : "not deployed";
-      const git =
+      const message =
         deploy.git && typeof deploy.git === "object" && "commitMessage" in deploy.git
-          ? ` | ${deploy.git.commitMessage}`
+          ? deploy.git.commitMessage
+          : undefined;
+      const git =
+        typeof message === "string" && message.trim()
+          ? ` | ${untrusted(message, "deploy-commit-message", COMMIT_MESSAGE_CHARS)}`
           : "";
       lines.push(
         `- ${deploy.shortCode} | v${deploy.version} | ${deploy.status} | ${deployedAt}${git}`

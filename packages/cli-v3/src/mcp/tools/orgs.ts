@@ -6,6 +6,9 @@ import type { ToolMeta } from "../types.js";
 import { respondWithError, toolHandler } from "../utils.js";
 import { loadConfig } from "../../config.js";
 import { tryCatch } from "@trigger.dev/core/utils";
+import { fenceUntrusted, quoted } from "../untrusted.js";
+
+const VALUE_CHARS = 256;
 
 export const listOrgsTool = {
   name: toolsMetadata.list_orgs.name,
@@ -26,7 +29,7 @@ export const listOrgsTool = {
     ctx.logger?.log("list_orgs", { orgs: orgs.data });
 
     const contents = orgs.data.map((org) => {
-      return `- ${org.title} (id=${org.id}) (slug=${org.slug}) (createdAt=${org.createdAt})`;
+      return `- ${fenceUntrusted(org.title, "org-title")} (id=${org.id}) (slug=${org.slug}) (createdAt=${org.createdAt})`;
     });
 
     return {
@@ -57,7 +60,7 @@ export function emptyProjectsMessage(
   if (projects.length === 0) return "";
   if (organization !== undefined && !projects.some((p) => p.organization?.slug === organization)) {
     const slugs = [...new Set(projects.map((p) => p.organization?.slug).filter(Boolean))];
-    return `No organization with that slug among yours that has projects. Organization slugs with projects: ${slugs.map((slug) => JSON.stringify(slug)).join(", ")}`;
+    return `No organization with that slug among yours that has projects. Organization slugs with projects: ${slugs.map((slug) => quoted(slug as string, VALUE_CHARS)).join(", ")}`;
   }
   return "No projects match.";
 }
@@ -112,19 +115,23 @@ export const listProjectsTool = {
     );
 
     const contents = Object.values(groupedByOrg)
-      .map((org) => {
-        const parts = [
-          `## Organization ${org.organization.title} (id=${org.organization.id}) (slug=${org.organization.slug}) projects:`,
-        ];
-
-        for (const project of org.projects) {
-          parts.push(
-            `- ${project.name} (projectRef=${project.externalRef}) (slug=${project.slug}) (createdAt=${project.createdAt})`
-          );
-        }
-
-        return parts.join("\n");
-      })
+      .map(({ organization, projects }) =>
+        [
+          `## Organization id=${organization.id} projects:`,
+          fenceUntrusted(
+            [
+              "",
+              `organization ${quoted(organization.title, VALUE_CHARS)} slug=${quoted(organization.slug, VALUE_CHARS)}`,
+              ...projects.map(
+                (project) =>
+                  `- ${quoted(project.name, VALUE_CHARS)} projectRef=${project.externalRef} slug=${quoted(project.slug, VALUE_CHARS)}`
+              ),
+              "",
+            ].join("\n"),
+            "project-list"
+          ),
+        ].join("\n")
+      )
       .join("\n");
 
     return {

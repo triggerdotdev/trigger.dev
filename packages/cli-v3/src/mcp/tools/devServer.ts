@@ -4,7 +4,7 @@ import stripAnsi from "strip-ansi";
 import { toolsMetadata } from "../config.js";
 import { respondWithError, toolHandler } from "../utils.js";
 import { ProjectRefSchema } from "../schemas.js";
-import { configFileArgs, projectRefArgs, resolveCLIExec } from "./deploys.js";
+import { configFileArgs, fencedLog, projectRefArgs, resolveCLIExec } from "./deploys.js";
 
 type DevState = "stopped" | "starting" | "ready" | "error";
 
@@ -13,7 +13,12 @@ let devProcess: Result | null = null;
 let devState: DevState = "stopped";
 let devLogs: string[] = [];
 let devCwd: string | undefined;
+let devExit: string | undefined;
 const MAX_LOG_LINES = 200;
+
+function recentDevLogs(lines: number): string {
+  return [fencedLog(devLogs.slice(-lines), "dev-server-log"), devExit].filter(Boolean).join("\n");
+}
 
 function getDevState(): DevState {
   return devState;
@@ -92,6 +97,7 @@ export const startDevServerTool = {
     // Reset state
     devState = "starting";
     devLogs = [];
+    devExit = undefined;
     devCwd = cwd.cwd;
 
     devProcess = x(nodePath, [cliPath, ...args], {
@@ -133,7 +139,7 @@ export const startDevServerTool = {
       if (devState !== "error") {
         devState = "stopped";
       }
-      pushLog(`[process exited with code ${exitCode ?? "unknown"}]`);
+      devExit = `[process exited with code ${exitCode ?? "unknown"}]`;
       devProcess = null;
     };
 
@@ -152,7 +158,7 @@ export const startDevServerTool = {
       await new Promise((r) => setTimeout(r, 500));
     }
 
-    const recentLogs = devLogs.slice(-30).join("\n");
+    const recentLogs = recentDevLogs(30);
     const finalState = getDevState();
 
     if (finalState === "ready") {
@@ -160,7 +166,7 @@ export const startDevServerTool = {
         content: [
           {
             type: "text" as const,
-            text: `Dev server is ready.\n\n\`\`\`\n${recentLogs}\n\`\`\``,
+            text: `Dev server is ready.\n\n${recentLogs}`,
           },
         ],
       };
@@ -171,7 +177,7 @@ export const startDevServerTool = {
         content: [
           {
             type: "text" as const,
-            text: `Dev server started but has build errors:\n\n\`\`\`\n${recentLogs}\n\`\`\``,
+            text: `Dev server started but has build errors:\n\n${recentLogs}`,
           },
         ],
       };
@@ -182,13 +188,16 @@ export const startDevServerTool = {
         content: [
           {
             type: "text" as const,
-            text: `Dev server is still starting (timed out after 30s). Use \`dev_server_status\` to check progress.\n\n\`\`\`\n${recentLogs}\n\`\`\``,
+            text: `Dev server is still starting (timed out after 30s). Use \`dev_server_status\` to check progress.\n\n${recentLogs}`,
           },
         ],
       };
     }
 
-    return respondWithError(`Dev server stopped unexpectedly:\n${recentLogs}`);
+    return {
+      isError: true,
+      content: [{ type: "text" as const, text: `Dev server stopped unexpectedly:\n${recentLogs}` }],
+    };
   }),
 };
 
@@ -234,7 +243,7 @@ export const devServerStatusTool = {
     async (input, { ctx }) => {
       ctx.logger?.log("calling dev_server_status");
 
-      const recentLogs = devLogs.slice(-input.lines).join("\n");
+      const recentLogs = recentDevLogs(input.lines);
 
       const content = [`## Dev Server Status: ${devState}`, ""];
 
@@ -246,9 +255,7 @@ export const devServerStatusTool = {
       content.push("");
 
       if (recentLogs) {
-        content.push("```");
         content.push(recentLogs);
-        content.push("```");
       } else {
         content.push("_No output yet_");
       }

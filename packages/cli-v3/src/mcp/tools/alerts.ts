@@ -7,6 +7,7 @@ import {
   ResolveAlertInput,
 } from "../schemas.js";
 import { markErrorKind } from "../errorKind.js";
+import { untrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
 function devOnlyError(devOnly: boolean | undefined, environment: string) {
@@ -137,7 +138,7 @@ export const listAlertsTool = {
 
     const contents = result.data.alerts.map(
       (alert) =>
-        `- ${alert.name ?? "(unnamed)"} (id=${alert.id}) capability=${alert.capabilityKey} lifecycle=${alert.lifecycle} attention=${alert.attention}`
+        `- ${alert.name ? untrusted(alert.name, "alert-name", 200) : "(unnamed)"} (id=${alert.id}) capability=${alert.capabilityKey} lifecycle=${alert.lifecycle} attention=${alert.attention}`
     );
 
     return {
