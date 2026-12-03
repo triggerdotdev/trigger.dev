@@ -109,6 +109,12 @@ function createRunEngine() {
       gateSkipAhead: {
         enabled: env.RUN_ENGINE_QUEUE_GATE_SKIP_AHEAD_ENABLED === "1",
         readMultiplier: env.RUN_ENGINE_QUEUE_GATE_SKIP_AHEAD_READ_MULTIPLIER,
+        // Switched by global flags, read per call from the in-memory flag snapshot, so no query.
+        park: {
+          active: () => globalFlagsRegistry.current()?.[FEATURE_FLAG.gateParkEnabled] ?? false,
+          rechecksPerSecond: env.RUN_ENGINE_QUEUE_GATE_PARK_RECHECKS_PER_SECOND,
+          maxMs: () => globalFlagsRegistry.current()?.[FEATURE_FLAG.gateParkMaxMs],
+        },
       },
       logLevel: env.RUN_ENGINE_RUN_QUEUE_LOG_LEVEL,
       redis: {

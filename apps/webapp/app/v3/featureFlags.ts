@@ -75,6 +75,11 @@ export const FEATURE_FLAG = {
   // Global only, read per dequeue from the in-memory flag snapshot; RUN_ENGINE_DEPLOYMENT_STATUS_MODE
   // applies when unset.
   deploymentStatusMode: "deploymentStatusMode",
+  // Global only, read per run-queue call from the in-memory flag snapshot. Switches gate
+  // parking on (needs gate skip-ahead); off when unset.
+  gateParkEnabled: "gateParkEnabled",
+  // Global only, read per parking dequeue: the longest gate park in ms; 60,000 when unset.
+  gateParkMaxMs: "gateParkMaxMs",
   deployBuildPathPreview: "deployBuildPathPreview",
   deployBuildPathStaging: "deployBuildPathStaging",
   deployBuildPathProduction: "deployBuildPathProduction",
@@ -285,6 +290,8 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.queueMetricsUiEnabled]: z.coerce.boolean(),
   [FEATURE_FLAG.deployBuildPath]: DeployBuildPath,
   [FEATURE_FLAG.deploymentStatusMode]: z.enum(["off", "shadow", "enforce"]),
+  [FEATURE_FLAG.gateParkEnabled]: z.boolean(),
+  [FEATURE_FLAG.gateParkMaxMs]: z.coerce.number().int().min(1000).max(600_000),
   [FEATURE_FLAG.deployBuildPathPreview]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathStaging]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathProduction]: DeployBuildPath,
@@ -374,6 +381,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.checkpointStoreEnabledFlippedAt,
   // Read per dequeue from the global flag snapshot only; the org's flags aren't loaded there.
   FEATURE_FLAG.deploymentStatusMode,
+  FEATURE_FLAG.gateParkEnabled,
+  FEATURE_FLAG.gateParkMaxMs,
   // Read per deploy access check from the global flag snapshot only.
   FEATURE_FLAG.computeOnlyDeploys,
   FEATURE_FLAG.hasRemoteMcpEndpoints,
@@ -395,6 +404,8 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.runOpsMintShardSetFlippedAt]: "ignored",
   [FEATURE_FLAG.runOpsMintShardOverride]: "ignored",
   [FEATURE_FLAG.deploymentStatusMode]: "ignored",
+  [FEATURE_FLAG.gateParkEnabled]: "ignored",
+  [FEATURE_FLAG.gateParkMaxMs]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",
   [FEATURE_FLAG.runOpsMintKindPrev]: "derived",

@@ -85,6 +85,9 @@ const POOLS_HOLDERS_SAME = process.env.BENCH_POOLS_HOLDERS === "same";
 const POOLS = Number(process.env.BENCH_POOLS ?? 500);
 const STEADY_PARKED = Number(process.env.BENCH_STEADY_PARKED ?? 10_000);
 const OUT_DIR = process.env.BENCH_OUT_DIR ?? join(process.cwd(), "..", "..", ".bench");
+// Hold-off before capacity frees in the wake, cross-queue and many-pools runs, so the
+// blocked sub-queues' retry delay has ramped up. 0 keeps each scenario's own pause.
+const AGE_MS = Number(process.env.BENCH_AGE_MS ?? 0);
 
 const SHARD_COUNT = 12;
 const MAX_COUNT = 10;
@@ -102,9 +105,9 @@ const FAIRNESS_CALLS = 20;
 
 /** Settings for the live run, taken from a production engine worker's configuration. */
 const LIVE = {
-  masterQueueConsumersIntervalMs: 5_000,
-  masterQueueCooloffPeriodMs: 10_000,
-  masterQueueCooloffCountThreshold: 10,
+  masterQueueConsumersIntervalMs: Number(process.env.BENCH_SWEEP_MS ?? 5_000),
+  masterQueueCooloffPeriodMs: Number(process.env.BENCH_COOLOFF_MS ?? 10_000),
+  masterQueueCooloffCountThreshold: Number(process.env.BENCH_COOLOFF_COUNT ?? 10),
   processWorkerQueueDebounceMs: 200,
   workerPollIntervalMs: 1_000,
   workerImmediatePollIntervalMs: 20,
@@ -172,7 +175,20 @@ function createQueue(redisContainer: any, live = false, meter?: any) {
       : { disabled: true },
     totalConcurrencyEnabled: true,
     gatesEnabled: true,
-    gateSkipAhead: { enabled: SKIP_AHEAD },
+    gateSkipAhead: {
+      enabled: SKIP_AHEAD,
+      readMultiplier: process.env.BENCH_READ_MULTIPLIER
+        ? Number(process.env.BENCH_READ_MULTIPLIER)
+        : undefined,
+      park: PARK_RATE
+        ? {
+            // BENCH_PARK_ACTIVE=0: parking installed but its runtime switch off.
+            active: () => process.env.BENCH_PARK_ACTIVE !== "0",
+            rechecksPerSecond: PARK_RATE,
+            maxMs: () => PARK_MAX_MS,
+          }
+        : undefined,
+    },
     meter,
     queueSelectionStrategy: new FairQueueSelectionStrategy({
       redis,
@@ -221,17 +237,54 @@ async function redisSide(queue: any) {
   const info: string = await queue.redis.info("commandstats");
   let scriptUsec = 0;
   let commands = 0;
+  const calls: Record<string, number> = {};
   for (const line of info.split("\n")) {
     const match = /^cmdstat_([^:]+):calls=(\d+),usec=(\d+)/.exec(line);
     if (!match) continue;
-    const [, name, calls, usec] = match;
+    const [, name, count, usec] = match;
     if (name === "config|resetstat" || name === "config" || name === "info") continue;
     if (name === "evalsha" || name === "eval") {
       scriptUsec += Number(usec);
     }
-    commands += Number(calls);
+    commands += Number(count);
+    calls[name] = Number(count);
   }
-  return { scriptUsec, commands };
+  return { scriptUsec, commands, calls };
+}
+
+/** How long the hinted sub-queues have been blocked: a hint's sixth element is its block time. */
+async function hintAges(queue: any) {
+  const hintKeys = (await queue.redis.keys(`${KEY_PREFIX}*ckHint:*`)).map((k: string) =>
+    k.slice(KEY_PREFIX.length)
+  );
+  const now = Date.now();
+  const ages: number[] = [];
+  for (let i = 0; i < hintKeys.length; i += 500) {
+    for (const raw of await queue.redis.mget(...hintKeys.slice(i, i + 500))) {
+      const hint = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(hint) && typeof hint[5] === "number") ages.push(now - hint[5]);
+    }
+  }
+  return {
+    hintsAtRelease: ages.length,
+    hintAgeMinMs: ages.length ? Math.min(...ages) : 0,
+    hintAgeP50Ms: percentile(ages, 0.5),
+    hintAgeMaxMs: ages.length ? Math.max(...ages) : 0,
+  };
+}
+
+/**
+ * Waits AGE_MS while the shard is dequeued once a second, so every blocked sub-queue is read,
+ * hinted and ages. Left alone, the master-queue consumer stops reading an all-blocked queue.
+ */
+async function ageBacklog(queue: any) {
+  const shard = keys.masterQueueShardForEnvironment(env.id, SHARD_COUNT);
+  const until = Date.now() + AGE_MS;
+  while (Date.now() < until) {
+    const admitted = await queue.testDequeueFromMasterQueue(shard, env.id, MAX_COUNT);
+    if (admitted.length > 0) throw new Error(`ageing admitted ${admitted.length} runs`);
+    await sleep(Math.min(1_000, Math.max(0, until - Date.now())));
+  }
 }
 
 async function runScenario(redisContainer: any, blocked: number, interval: number) {
@@ -523,6 +576,24 @@ async function runWakeScenario(redisContainer: any, blocked: number) {
       }
     }
 
+    // Hold the pool's first runs, unacknowledged, so the backlog ages behind a full pool.
+    const held: string[] = [];
+    let aged = {};
+    if (AGE_MS > 0) {
+      const holdDeadline = Date.now() + 60_000;
+      while (held.length < GATE_PER_KEY) {
+        if (Date.now() > holdDeadline) throw new Error(`only ${held.length} runs were admitted`);
+        const popped = await queue.dequeueMessageFromWorkerQueue("bench", "main", {
+          blockingPop: true,
+          blockingPopTimeoutSeconds: 5,
+        });
+        if (popped) held.push(popped.messageId);
+      }
+      await ageBacklog(queue);
+      aged = await hintAges(queue);
+      await dequeues.reset();
+    }
+
     await queue.redis.call("CONFIG", "RESETSTAT");
     const startedAt = Date.now();
     const endsAt = startedAt + WAKE_SECONDS * 1000;
@@ -571,6 +642,8 @@ async function runWakeScenario(redisContainer: any, blocked: number) {
         })
       );
     };
+
+    for (const id of held) pendingAcks.push(ack(id).then(() => freedAt.push(Date.now())));
 
     const arrivals = (async () => {
       let light = 0;
@@ -646,6 +719,7 @@ async function runWakeScenario(redisContainer: any, blocked: number) {
       redisCmdsPerSec: Math.round(side.commands / WAKE_SECONDS),
       redisCmdsPerServedRun: Math.round(side.commands / (cappedServed + lightWaits.length || 1)),
       scriptUsPerSec: Math.round(side.scriptUsec / WAKE_SECONDS),
+      ...aged,
     };
   } finally {
     await queue.quit();
@@ -685,7 +759,8 @@ async function runCrossQueueScenario(redisContainer: any) {
     for (let i = 0; i < 20; i++) {
       await enqueue(queue, `w-${i}`, `tA-w${i}`, "tA", t0 + 100 + i, false, OTHER_QUEUE);
     }
-    await sleep(3_000);
+    await (AGE_MS ? ageBacklog(queue) : sleep(3_000));
+    const aged = await hintAges(queue);
 
     const waits: number[] = [];
     for (const holder of holders) {
@@ -701,6 +776,7 @@ async function runCrossQueueScenario(redisContainer: any) {
       waitMinMs: Math.min(...waits),
       waitMedianMs: percentile(waits, 0.5),
       waitMaxMs: Math.max(...waits),
+      ...aged,
     };
   } finally {
     await queue.quit();
@@ -721,7 +797,7 @@ async function runSteadyScenario(redisContainer: any) {
     const enqueuedAt = new Map<string, number>();
     let waits: number[] = [];
     const startedAt = Date.now();
-    const windows = [{ name: "settled", from: 30_000 }];
+    const windows = [{ name: "settled", from: Number(process.env.BENCH_STEADY_FROM_MS ?? 30_000) }];
     const endsAt = startedAt + windows.at(-1)!.from + 60_000;
 
     const arrivals = (async () => {
@@ -765,6 +841,30 @@ async function runSteadyScenario(redisContainer: any) {
       await sleep(60_000);
       const side = await redisSide(queue);
       const parked = (await queue.redis.keys(`${KEY_PREFIX}*ckHint:*`)).length;
+      // KEYS returns prefixed names; strip the prefix because ioredis adds it back on ZCOUNT.
+      const ckIndexKeys = (await queue.redis.keys(`${KEY_PREFIX}*:ckIndex`)).map((k: string) =>
+        k.slice(KEY_PREFIX.length)
+      );
+      const now = Date.now();
+      let ckDue = 0;
+      let ckTotal = 0;
+      for (const k of ckIndexKeys) {
+        ckDue += Number(await queue.redis.zcount(k, "-inf", now));
+        ckTotal += Number(await queue.redis.zcard(k));
+      }
+      const perSec = Object.fromEntries(
+        [
+          "exists",
+          "zadd",
+          "zrangebyscore",
+          "zrange",
+          "get",
+          "scard",
+          "sismember",
+          "set",
+          "evalsha",
+        ].map((name) => [`${name}PerSec`, round((side.calls[name] ?? 0) / 60)])
+      );
       results.push({
         skipAhead: SKIP_AHEAD,
         window: window.name,
@@ -776,12 +876,163 @@ async function runSteadyScenario(redisContainer: any) {
         lightServedPerSec: round(waits.length / 60),
         lightWaitP50Ms: percentile(waits, 0.5),
         lightWaitP95Ms: percentile(waits, 0.95),
+        ...perSec,
+        ckIndexKeys: ckIndexKeys.join(","),
+        ckDue,
+        ckTotal,
       });
     }
     await Promise.all([arrivals, consumer]);
     return results;
   } finally {
     await queue.quit();
+  }
+}
+
+// Diagnostic tracing for the many-pools run (BENCH_POOLS_TRACE=1): every ck dequeue script
+// call with its caller, and periodic Redis state dumps for waiters not yet served.
+const TRACE = process.env.BENCH_POOLS_TRACE === "1";
+
+function recordScriptCalls(queue: any) {
+  const calls: Array<{ t: number; via: string; n: number; q: string }> = [];
+  queue.__benchScriptCalls = calls;
+  queue.__benchDumps = [];
+  // Both the base script and, while gate parking is on, its parking variant.
+  for (const name of [
+    "dequeueMessagesFromCkQueueTracked",
+    "dequeueMessagesFromCkQueueTrackedGatePark",
+  ]) {
+    if (typeof queue.redis[name] !== "function") continue;
+    const orig = queue.redis[name].bind(queue.redis);
+    queue.redis[name] = async (...args: any[]) => {
+      const stack = new Error().stack ?? "";
+      const via = stack.includes("processQueueForWorkerQueue")
+        ? "job"
+        : stack.includes("testDequeueFromMasterQueue")
+          ? "test"
+          : stack.includes("processMasterQueueShard")
+            ? "master"
+            : "other";
+      const reply = await orig(...args);
+      calls.push({ t: Date.now(), via, n: (reply?.[0]?.length ?? 0) / 3, q: String(args[13]) });
+      return reply;
+    };
+  }
+}
+
+async function dumpKeys(queue: any, patterns: string[], now: number) {
+  const out: Record<string, unknown> = {};
+  for (const pattern of patterns) {
+    for (const full of await queue.redis.keys(`${KEY_PREFIX}${pattern}`)) {
+      const k = full.slice(KEY_PREFIX.length);
+      const type = await queue.redis.type(k);
+      if (type === "zset") {
+        const raw: string[] = await queue.redis.zrange(k, 0, 20, "WITHSCORES");
+        const card = await queue.redis.zcard(k);
+        const items: string[] = [];
+        for (let i = 0; i < raw.length; i += 2) {
+          const score = Number(raw[i + 1]);
+          // Scores near now are timestamps: show them relative to now.
+          items.push(
+            `${raw[i]}@${Math.abs(score - now) < 1e9 ? `now${score >= now ? "+" : ""}${score - now}ms` : score}`
+          );
+        }
+        out[k] = { zcard: card, first: items };
+      } else if (type === "set") {
+        out[k] = {
+          scard: await queue.redis.scard(k),
+          members: await queue.redis.srandmember(k, 5),
+        };
+      } else if (type === "string") {
+        const v: string = await queue.redis.get(k);
+        out[k] = v.length > 200 ? `${v.slice(0, 200)}...` : v;
+      } else if (type === "list") {
+        out[k] = { llen: await queue.redis.llen(k) };
+      } else {
+        out[k] = type;
+      }
+    }
+  }
+  return out;
+}
+
+/** Every 2s until done(): state of up to three released-but-unserved waiters. */
+async function traceUnserved(
+  queue: any,
+  freedAt: Map<number, number>,
+  servedAt: Map<number, number>,
+  releasesDoneAt: () => number,
+  done: () => boolean
+) {
+  const calls = queue.__benchScriptCalls as Array<{ t: number; via: string; n: number }>;
+  let lastCallIdx = 0;
+  while (!done()) {
+    await sleep(2_000);
+    const endAt = releasesDoneAt();
+    if (!endAt) continue;
+    const now = Date.now();
+    const unserved = [...freedAt.keys()].filter(
+      (p) => !servedAt.has(p) && now - freedAt.get(p)! > 2_000
+    );
+    const newCalls = calls.slice(lastCallIdx);
+    lastCallIdx = calls.length;
+    const byVia: Record<string, number> = {};
+    for (const c of newCalls)
+      byVia[`${c.via}${c.n > 0 ? "+served" : ""}`] =
+        (byVia[`${c.via}${c.n > 0 ? "+served" : ""}`] ?? 0) + 1;
+    const cooloff = [...queue._queueCooloffStates.entries()].map(([q, s]: [string, any]) => ({
+      q,
+      ...s,
+      ...(s.cooloffExpiresAt ? { expiresInMs: s.cooloffExpiresAt - now } : {}),
+    }));
+    const dump: Record<string, unknown> = {
+      sinceReleasesEndSec: round((now - endAt) / 1000),
+      unservedCount: unserved.length,
+      unserved: unserved.slice(0, 10),
+      scriptCallsSinceLastDump: byVia,
+      cooloff,
+    };
+    if (unserved.length > 0) {
+      const patterns = [
+        `*masterQueue*`,
+        `*bench-task:ckIndex`,
+        `*bench-task:concurrency`,
+        `*bench-task:groupConcurrency`,
+        `*e-bench:currentConcurrency`,
+        `*e-bench:concurrency`,
+        `*workerQueue*`,
+      ];
+      for (const p of unserved.slice(0, 3)) {
+        patterns.push(
+          `*:ck:s${p}`,
+          `*:ck:s${p}:*`,
+          `*:ckHint:s${p}`,
+          `*:ck:k${p}:*`,
+          `*:message:w-${p}`
+        );
+      }
+      dump.keys = await dumpKeys(queue, patterns, now);
+    }
+    // BENCH_POOLS_SET_ENV_LIMIT_AFTER_MS: probe the selection strategy, then write the env limit key.
+    const setEnvLimitAfter = Number(process.env.BENCH_POOLS_SET_ENV_LIMIT_AFTER_MS ?? -1);
+    if (setEnvLimitAfter >= 0 && !queue.__benchEnvLimitSet && now - endAt >= setEnvLimitAfter) {
+      const masterKey = keys.masterQueueKeyForShard(
+        keys.masterQueueShardForEnvironment(env.id, SHARD_COUNT)
+      );
+      const selected = await queue.queueSelectionStrategy.distributeFairQueuesFromParentQueue(
+        masterKey,
+        "bench-probe"
+      );
+      dump.probeBeforeEnvLimit = {
+        envsSelected: selected.length,
+        queues: selected.flatMap((e: any) => e.queues),
+      };
+      await queue.updateEnvConcurrencyLimits(env);
+      queue.__benchEnvLimitSet = Date.now();
+      dump.envLimitSetAtSinceReleasesEndSec = round((Date.now() - endAt) / 1000);
+    }
+    queue.__benchDumps.push(dump);
+    console.log("TRACE", JSON.stringify(dump));
   }
 }
 
@@ -794,10 +1045,18 @@ async function runSteadyScenario(redisContainer: any) {
 async function runManyPoolsScenario(redisContainer: any) {
   const dequeues = dequeueCallCounter();
   const queue = createQueue(redisContainer, true, dequeues.meter);
+  if (TRACE) recordScriptCalls(queue);
   const sessionGate = "limit/session";
   try {
     await queue.redis.flushdb();
-    await queue.updateQueueConcurrencyLimits(env, QUEUE, 50);
+    // Without the env limit key the selection strategy assumes 100 and skips this env.
+    if (process.env.BENCH_POOLS_ENV_LIMIT === "1") await queue.updateEnvConcurrencyLimits(env);
+    // Admitted waiters are never acknowledged, so QUEUE's limit caps how many can be served.
+    await queue.updateQueueConcurrencyLimits(
+      env,
+      QUEUE,
+      Number(process.env.BENCH_POOLS_QUEUE_LIMIT ?? 50)
+    );
     await queue.updateQueueConcurrencyLimits(env, OTHER_QUEUE, 50);
     await queue.updateQueueConcurrencyLimits(env, sessionGate, 1);
     const pop = (seconds: number) =>
@@ -844,7 +1103,16 @@ async function runManyPoolsScenario(redisContainer: any) {
     for (let i = 0; i < POOLS; i++) {
       await enqueueOn(`w-${i}`, QUEUE, `s${i}`, `k${i}`, t0 + 1000 + i);
     }
-    await sleep(8_000);
+    await (AGE_MS ? ageBacklog(queue) : sleep(8_000));
+    const aged = await hintAges(queue);
+    // Waiters hinted at release carry their block age; the rest retry as if newly blocked.
+    const hinted = new Set<number>(
+      (await queue.redis.keys(`${KEY_PREFIX}*:ckHint:s*`)).map((k: string) =>
+        Number(k.split(":ckHint:s")[1])
+      )
+    );
+    const hintedWaits: number[] = [];
+    const unhintedWaits: number[] = [];
 
     await queue.redis.call("CONFIG", "RESETSTAT");
     await dequeues.reset();
@@ -860,14 +1128,63 @@ async function runManyPoolsScenario(redisContainer: any) {
         await sleep(100);
       }
     })();
-    const deadline = startedAt + releases * 100 + 30_000;
+    const deadline =
+      startedAt + releases * 100 + Number(process.env.BENCH_POOLS_DRAIN_MS ?? 30_000);
+    const servedAt = new Map<number, number>();
+    let releasesDoneAt = 0;
+    void releasing.then(() => (releasesDoneAt = Date.now()));
+    const tracer = TRACE
+      ? traceUnserved(
+          queue,
+          freedAt,
+          servedAt,
+          () => releasesDoneAt,
+          () => waits.length >= releases || Date.now() >= deadline
+        )
+      : null;
     while (waits.length < releases && Date.now() < deadline) {
       const popped = await pop(1);
       if (!popped) continue;
       const pool = Number(popped.messageId.split("-")[1]);
+      servedAt.set(pool, Date.now());
       waits.push(Date.now() - freedAt.get(pool)!);
+      (hinted.has(pool) ? hintedWaits : unhintedWaits).push(waits.at(-1)!);
     }
     await releasing;
+    if (tracer) await tracer;
+    if (TRACE) {
+      const late = [...freedAt.entries()]
+        .map(([pool, freed]) => ({
+          pool,
+          freedSec: round((freed - startedAt) / 1000),
+          waitMs: servedAt.has(pool) ? servedAt.get(pool)! - freed : null,
+          servedAfterReleasesEndSec: servedAt.has(pool)
+            ? round((servedAt.get(pool)! - releasesDoneAt) / 1000)
+            : null,
+        }))
+        .filter((w) => w.waitMs === null || w.waitMs > 10_500);
+      const calls = (queue as any).__benchScriptCalls as Array<{
+        t: number;
+        via: string;
+        n: number;
+      }>;
+      await mkdir(OUT_DIR, { recursive: true });
+      await writeFile(
+        join(OUT_DIR, "pools-trace.json"),
+        JSON.stringify(
+          {
+            startedAt,
+            releasesDoneAt,
+            late,
+            scriptCalls: calls.map((c) => ({ ...c, sinceReleasesEndMs: c.t - releasesDoneAt })),
+            dumps: (queue as any).__benchDumps,
+          },
+          null,
+          1
+        )
+      );
+      console.log("LATE/UNSERVED", JSON.stringify(late));
+    }
     const seconds = (Date.now() - startedAt) / 1000;
     const side = await redisSide(queue);
     return {
@@ -882,13 +1199,443 @@ async function runManyPoolsScenario(redisContainer: any) {
       dequeueCallsPerSec: round((await dequeues.calls()) / seconds),
       redisCmdsPerSec: Math.round(side.commands / seconds),
       scriptUsPerSec: Math.round(side.scriptUsec / seconds),
+      ...aged,
+      hintedServed: hintedWaits.length,
+      hintedWaitP50Ms: percentile(hintedWaits, 0.5),
+      hintedWaitP95Ms: percentile(hintedWaits, 0.95),
+      hintedWaitMaxMs: hintedWaits.length ? Math.max(...hintedWaits) : 0,
+      unhintedServed: unhintedWaits.length,
+      unhintedWaitP50Ms: percentile(unhintedWaits, 0.5),
+      unhintedWaitP95Ms: percentile(unhintedWaits, 0.95),
+      unhintedWaitMaxMs: unhintedWaits.length ? Math.max(...unhintedWaits) : 0,
     };
   } finally {
     await queue.quit();
   }
 }
 
+/** Redis main-thread CPU seconds so far (whole-process CPU if the main-thread fields are absent). */
+async function redisCpu(queue: any) {
+  const info: string = await queue.redis.info("cpu");
+  const field = (name: string) => {
+    const m = new RegExp(`^${name}:([\\d.]+)`, "m").exec(info);
+    return m ? Number(m[1]) : undefined;
+  };
+  const sys = field("used_cpu_sys_main_thread");
+  const user = field("used_cpu_user_main_thread");
+  if (sys !== undefined && user !== undefined) return { cpu: sys + user, source: "main_thread" };
+  return { cpu: field("used_cpu_sys")! + field("used_cpu_user")!, source: "process" };
+}
+
+const STAT_BLOCKED = Number(process.env.BENCH_STAT_BLOCKED ?? 1500);
+const STAT_WARMUP_MS = Number(process.env.BENCH_STAT_WARMUP_MS ?? 20_000);
+const STAT_WINDOW_MS = Number(process.env.BENCH_STAT_WINDOW_MS ?? 240_000);
+const STAT_RELEASES = Number(process.env.BENCH_STAT_RELEASES ?? 200);
+// Releases stop this long before the window ends so even a 60s-capped retry is served in it.
+const STAT_RELEASE_TAIL_MS = Number(process.env.BENCH_STAT_RELEASE_TAIL_MS ?? 70_000);
+const STAT_POLL_MS = Number(process.env.BENCH_STAT_POLL_MS ?? 200);
+const STAT_DRAIN_MS = Number(process.env.BENCH_STAT_DRAIN_MS ?? 90_000);
+const HINT_TTL_MS = 600_000;
+// Gate parking (BENCH_PARK_RATE=50 turns it on); BENCH_STAT_HOLDERS=same puts the pool holders on QUEUE.
+const PARK_RATE = Number(process.env.BENCH_PARK_RATE ?? 0);
+const PARK_MAX_MS = Number(process.env.BENCH_PARK_MAX_MS ?? 60_000);
+const STAT_HOLDER_QUEUE = process.env.BENCH_STAT_HOLDERS === "same" ? QUEUE : OTHER_QUEUE;
+// BENCH_STAT_LIVE=1: the window runs on the queue's own sweep, cooloff and processing jobs
+// (LIVE settings), not on fixed-interval polls; releases and arrivals schedule processing.
+const STAT_LIVE = process.env.BENCH_STAT_LIVE === "1";
+// BENCH_STAT_APPEND_RATE: runs a second added behind blocked heads (random blocked keys), so a
+// blocked key keeps receiving work while its gate stays full. 0 (default) adds none.
+const STAT_APPEND_RATE = Number(process.env.BENCH_STAT_APPEND_RATE ?? 0);
+
+/**
+ * A blocked backlog in its stationary state. STAT_BLOCKED sub-queues on QUEUE each hold one
+ * run behind its own full gate pool (limit 1, held by a run on OTHER_QUEUE). Hints are then
+ * rewritten with ages uniform over 0-600s, the matching remaining TTL, and a ckIndex score of
+ * now + uniform(0, delay(age)), so hints expire and are rewritten at their steady rate from the
+ * start. Light runs arrive on QUEUE at ARRIVAL_RATE and the shard is dequeued every
+ * STAT_POLL_MS. STAT_RELEASES holders of random blocked keys are acknowledged at random times,
+ * and the time until the waiter is dequeued is recorded; the served waiter keeps the pool, and
+ * a new run queued behind it keeps the blocked count at STAT_BLOCKED.
+ */
+async function runStationaryScenario(redisContainer: any) {
+  const B = STAT_BLOCKED;
+  const cap = 1000;
+  const dequeues = dequeueCallCounter();
+  const queue = createQueue(redisContainer, false, dequeues.meter);
+  // Seeding runs on `queue` with no consumers; in live mode the window then runs on `live`.
+  let live: any = undefined;
+  let liveStarted = false;
+  const sessionGate = "limit/session";
+  const shard = keys.masterQueueShardForEnvironment(env.id, SHARD_COUNT);
+  const keyed = (runId: string, queueName: string, session: string, key: string, at: number) =>
+    queue.enqueueMessage({
+      env,
+      message: {
+        runId,
+        taskIdentifier: queueName,
+        orgId: env.organization.id,
+        projectId: env.project.id,
+        environmentId: env.id,
+        environmentType: env.type,
+        queue: queueName,
+        concurrencyKey: session,
+        timestamp: at,
+        attempt: 0,
+        gates: [{ queue: sessionGate, concurrencyKey: key }],
+      } satisfies InputPayload,
+      workerQueue: "main",
+      skipDequeueProcessing: !(STAT_LIVE && liveStarted),
+    });
+  const inChunks = async (n: number, fn: (i: number) => Promise<unknown>) => {
+    for (let i = 0; i < n; i += 200) {
+      await Promise.all(Array.from({ length: Math.min(200, n - i) }, (_, j) => fn(i + j)));
+    }
+  };
+  try {
+    await queue.redis.flushdb();
+    // Without the env limit key the selection strategy assumes 100 and skips this env.
+    await queue.updateEnvConcurrencyLimits(env);
+    await queue.updateQueueConcurrencyLimits(env, QUEUE, 50);
+    await queue.updateQueueConcurrencyLimits(env, OTHER_QUEUE, 50);
+    await queue.updateQueueConcurrencyLimits(env, GATE, GATE_PER_KEY);
+    await queue.updateQueueConcurrencyLimits(env, sessionGate, 1);
+
+    const t0 = Date.now() - 600_000;
+    await inChunks(B, (i) => keyed(`hold-${i}`, STAT_HOLDER_QUEUE, `h${i}`, `k${i}`, t0 + i));
+    let holders = 0;
+    for (let pass = 0; holders < B; pass++) {
+      if (pass > 50) throw new Error(`only ${holders} of ${B} holders were admitted`);
+      holders += (await queue.testDequeueFromMasterQueue(shard, env.id, 1000)).length;
+    }
+    await inChunks(B, (i) => keyed(`w-${i}-0`, QUEUE, `s${i}`, `k${i}`, t0 + 1000 + i));
+
+    // Read every waiter once so each is blocked and hinted.
+    const hintKeys = async () =>
+      (await queue.redis.keys(`${KEY_PREFIX}*:ckHint:*`)).map((k: string) =>
+        k.slice(KEY_PREFIX.length)
+      );
+    for (let pass = 0; (await hintKeys()).length < B; pass++) {
+      if (pass > 50) throw new Error(`only ${(await hintKeys()).length} of ${B} waiters hinted`);
+      const admitted = await queue.testDequeueFromMasterQueue(shard, env.id, 1000);
+      if (admitted.length > 0) throw new Error(`hinting admitted ${admitted.length} runs`);
+    }
+
+    // Stationary mix: age uniform over the hint's life, remaining TTL and next retry to match.
+    // B=0 (the no-backlog floor) has no ckIndex yet; any absent key reads as empty.
+    const ckIndexKey =
+      (await queue.redis.keys(`${KEY_PREFIX}*bench-task:ckIndex`))[0]?.slice(KEY_PREFIX.length) ??
+      "absent";
+    const members: string[] = await queue.redis.zrange(ckIndexKey, 0, -1);
+    if (members.length !== B) throw new Error(`ckIndex has ${members.length}, expected ${B}`);
+    const hintKeyOf: string[] = new Array(B);
+    const seededExpiresAt: number[] = new Array(B);
+    for (const m of members) hintKeyOf[Number(m.split(":ck:s")[1])] = m.replace(":ck:", ":ckHint:");
+    const seedAt = Date.now();
+    for (let i = 0; i < B; i += 500) {
+      const batch = hintKeyOf.slice(i, i + 500);
+      const raws: Array<string | null> = await queue.redis.mget(...batch);
+      const pipe = queue.redis.pipeline();
+      raws.forEach((raw, j) => {
+        const hint = raw ? JSON.parse(raw) : null;
+        if (!Array.isArray(hint) || hint[0] !== `w-${i + j}-0`) {
+          throw new Error(`waiter ${i + j} has no usable hint: ${raw}`);
+        }
+        const age = Math.floor(Math.random() * HINT_TTL_MS);
+        hint[5] = seedAt - age;
+        seededExpiresAt[i + j] = seedAt + HINT_TTL_MS - age;
+        pipe.set(batch[j], JSON.stringify(hint), "PX", HINT_TTL_MS - age);
+        // Parking parks every blocked key for about B/PARK_RATE, whatever its age.
+        // Switched off, a blocked key is on the 1s retry like today, however parking is installed.
+        const delay =
+          PARK_RATE && process.env.BENCH_PARK_ACTIVE !== "0"
+            ? Math.min(PARK_MAX_MS, Math.max(1000, Math.floor((B * 1000) / PARK_RATE)))
+            : Math.min(cap, Math.max(1000, Math.floor(age / 6)));
+        const member = batch[j]!.replace(":ckHint:", ":ck:");
+        pipe.zadd(ckIndexKey, "XX", seedAt + Math.floor(Math.random() * delay), member);
+      });
+      await pipe.exec();
+    }
+
+    if (STAT_LIVE) {
+      live = createQueue(redisContainer, true, dequeues.meter);
+      liveStarted = true;
+    }
+    const active = live ?? queue;
+
+    const startedAt = Date.now();
+    const windowStart = startedAt + STAT_WARMUP_MS;
+    const windowEnd = windowStart + STAT_WINDOW_MS;
+    const releaseAt = Array.from(
+      { length: STAT_RELEASES },
+      () => windowStart + Math.random() * (STAT_WINDOW_MS - STAT_RELEASE_TAIL_MS)
+    ).sort((a, b) => a - b);
+
+    const releasable = Array.from({ length: B }, (_, i) => i);
+    const released = new Set<number>();
+    const freedAt = new Map<string, number>();
+    const releaseWaits: number[] = [];
+    const releaseAges: number[] = [];
+    let releasedNoHint = 0;
+    const lightEnqueuedAt = new Map<string, number>();
+    const lightWaits: number[] = [];
+    let polls = 0;
+    let pollsInWindow = 0;
+    let lightInWindowUnserved = 0;
+
+    const arrivals = (async () => {
+      let sent = 0;
+      while (Date.now() < windowEnd) {
+        const due = Math.floor(((Date.now() - startedAt) / 1000) * ARRIVAL_RATE);
+        while (sent < due) {
+          const tenant = (sent % TENANTS) + 1;
+          const session = Math.floor(sent / TENANTS) % LIGHT_SESSIONS_PER_TENANT;
+          const runId = `l-${sent}`;
+          lightEnqueuedAt.set(runId, Date.now());
+          await enqueue(
+            active,
+            runId,
+            `t${tenant}-s${session}`,
+            `t${tenant}`,
+            Date.now(),
+            !STAT_LIVE
+          );
+          sent++;
+        }
+        await sleep(5);
+      }
+    })();
+
+    // Runs added behind blocked heads. They stay behind the head (and, once it is served,
+    // behind the run that keeps its pool), so none is ever admitted.
+    let appended = 0;
+    const appending = (async () => {
+      if (!STAT_APPEND_RATE || B === 0) return;
+      while (Date.now() < windowEnd) {
+        const due = Math.floor(((Date.now() - startedAt) / 1000) * STAT_APPEND_RATE);
+        while (appended < due) {
+          const i = Math.floor(Math.random() * B);
+          await keyed(`x-${i}-${appended}`, QUEUE, `s${i}`, `k${i}`, Date.now());
+          appended++;
+        }
+        await sleep(5);
+      }
+    })();
+
+    const releasing = (async () => {
+      for (const at of releaseAt) {
+        await sleep(Math.max(0, at - Date.now()));
+        const pick = Math.floor(Math.random() * releasable.length);
+        const i = releasable[pick]!;
+        releasable[pick] = releasable.at(-1)!;
+        releasable.pop();
+        released.add(i);
+        const raw: string | null = await queue.redis.get(hintKeyOf[i]);
+        const hint = raw ? JSON.parse(raw) : null;
+        if (hint) releaseAges.push(Date.now() - hint[5]);
+        else releasedNoHint++;
+        freedAt.set(`w-${i}-0`, Date.now());
+        await active.acknowledgeMessage(env.organization.id, `hold-${i}`, {
+          skipDequeueProcessing: !STAT_LIVE,
+        });
+      }
+    })();
+
+    const drainUntil = windowEnd + STAT_DRAIN_MS;
+    const poller = (async () => {
+      let nextPollAt = startedAt;
+      while (
+        Date.now() < windowEnd ||
+        (Date.now() < drainUntil &&
+          (freedAt.size > 0 || releaseWaits.length < STAT_RELEASES || lightEnqueuedAt.size > 0))
+      ) {
+        let items: any[];
+        if (STAT_LIVE) {
+          const popped = await active.dequeueMessageFromWorkerQueue("bench", "main", {
+            blockingPop: true,
+            blockingPopTimeoutSeconds: 1,
+          });
+          items = popped ? [popped] : [];
+        } else {
+          await sleep(Math.max(0, nextPollAt - Date.now()));
+          nextPollAt = Math.max(nextPollAt + STAT_POLL_MS, Date.now());
+          items = await queue.testDequeueFromMasterQueue(shard, env.id, MAX_COUNT);
+        }
+        const inWindow = Date.now() >= windowStart && Date.now() < windowEnd;
+        polls++;
+        if (inWindow) pollsInWindow++;
+        const now = Date.now();
+        await Promise.all(
+          items.map(async (item: any) => {
+            const id: string = item.messageId;
+            if (id.startsWith("l-")) {
+              const enq = lightEnqueuedAt.get(id)!;
+              lightEnqueuedAt.delete(id);
+              if (enq >= windowStart && enq < windowEnd) lightWaits.push(now - enq);
+              await active.acknowledgeMessage(env.organization.id, id, {
+                skipDequeueProcessing: !STAT_LIVE,
+              });
+              return;
+            }
+            const freed = freedAt.get(id);
+            if (freed === undefined) {
+              throw new Error(`benchmark invariant broken: ${id} passed a full gate`);
+            }
+            freedAt.delete(id);
+            releaseWaits.push(now - freed);
+            // The waiter keeps the pool; a new run behind it keeps the key blocked.
+            const i = Number(id.split("-")[1]);
+            await keyed(`w-${i}-1`, QUEUE, `s${i}`, `k${i}`, now);
+          })
+        );
+      }
+    })();
+
+    await sleep(Math.max(0, windowStart - Date.now()));
+    await queue.redis.call("CONFIG", "RESETSTAT");
+    await dequeues.reset();
+    const cpu0 = await redisCpu(queue);
+    const t0w = Date.now();
+    await sleep(Math.max(0, windowStart + STAT_WINDOW_MS / 2 - Date.now()));
+    const cpu1 = await redisCpu(queue);
+    const side1 = await redisSide(queue);
+    const calls1 = await dequeues.calls();
+    const t1w = Date.now();
+    await sleep(Math.max(0, windowEnd - Date.now()));
+    const cpu2 = await redisCpu(queue);
+    const side2 = await redisSide(queue);
+    const calls2 = await dequeues.calls();
+    const t2w = Date.now();
+    const waitersKeys: string[] = (await queue.redis.keys(`${KEY_PREFIX}*aiters*`)).map(
+      (k: string) => k.slice(KEY_PREFIX.length)
+    );
+    let waitersMembers = 0;
+    let waitersBytes = 0;
+    for (let j = 0; j < waitersKeys.length; j += 500) {
+      const pipe = queue.redis.pipeline();
+      for (const k of waitersKeys.slice(j, j + 500)) {
+        pipe.zcard(k);
+        pipe.memory("USAGE", KEY_PREFIX + k);
+      }
+      for (const [i, [, v]] of ((await pipe.exec()) as Array<[unknown, number]>).entries()) {
+        if (i % 2 === 0) waitersMembers += Number(v);
+        else waitersBytes += Number(v);
+      }
+    }
+
+    // A never-released key's hint written at or after windowStart replaced an expired one.
+    const tracked = Array.from({ length: B }, (_, i) => i).filter((i) => !released.has(i));
+    let rewrites = 0;
+    let expiredNotRewritten = 0;
+    let wrongHead = 0;
+    for (let j = 0; j < tracked.length; j += 500) {
+      const idx = tracked.slice(j, j + 500);
+      const raws: Array<string | null> = await queue.redis.mget(...idx.map((i) => hintKeyOf[i]));
+      raws.forEach((raw, k) => {
+        const hint = raw ? JSON.parse(raw) : null;
+        if (!hint) expiredNotRewritten++;
+        else if (hint[0] !== `w-${idx[k]}-0`) wrongHead++;
+        else if (hint[5] >= windowStart) rewrites++;
+      });
+    }
+    const expectedExpiries = tracked.filter(
+      (i) => seededExpiresAt[i]! >= windowStart && seededExpiresAt[i]! < windowEnd
+    ).length;
+
+    await Promise.all([arrivals, releasing, poller, appending]);
+    lightInWindowUnserved = [...lightEnqueuedAt.values()].filter(
+      (t) => t >= windowStart && t < windowEnd
+    ).length;
+
+    const secs = (t2w - t0w) / 1000;
+    const h1 = (t1w - t0w) / 1000;
+    const h2 = (t2w - t1w) / 1000;
+    const pct = (cpuSec: number, s: number) => round((cpuSec / s) * 100);
+    const perSec = Object.fromEntries(
+      [
+        "exists",
+        "zadd",
+        "zrangebyscore",
+        "get",
+        "scard",
+        "sismember",
+        "set",
+        "del",
+        "evalsha",
+        "zpopmin",
+        "zcount",
+        "zscore",
+      ].map((name) => [`${name}PerSec`, round((side2.calls[name] ?? 0) / secs)])
+    );
+    return {
+      skipAhead: SKIP_AHEAD,
+      readMultiplier: Number(process.env.BENCH_READ_MULTIPLIER ?? 10),
+      capMs: cap,
+      parkRate: PARK_RATE,
+      parkMaxMs: PARK_RATE ? PARK_MAX_MS : 0,
+      holders: STAT_HOLDER_QUEUE === QUEUE ? "same" : "other",
+      appendRate: STAT_APPEND_RATE,
+      appended,
+      live: STAT_LIVE,
+      sweepMs: STAT_LIVE ? LIVE.masterQueueConsumersIntervalMs : 0,
+      cooloffMs: STAT_LIVE ? LIVE.masterQueueCooloffPeriodMs : 0,
+      cooloffCount: STAT_LIVE ? LIVE.masterQueueCooloffCountThreshold : 0,
+      blocked: B,
+      windowSec: round(secs),
+      cpuSource: cpu0.source,
+      redisCpuPct: pct(cpu2.cpu - cpu0.cpu, secs),
+      redisCpuPctH1: pct(cpu1.cpu - cpu0.cpu, h1),
+      redisCpuPctH2: pct(cpu2.cpu - cpu1.cpu, h2),
+      redisCmdsPerSec: Math.round(side2.commands / secs),
+      redisCmdsPerSecH1: Math.round(side1.commands / h1),
+      redisCmdsPerSecH2: Math.round((side2.commands - side1.commands) / h2),
+      scriptUsPerSec: Math.round(side2.scriptUsec / secs),
+      scriptUsPerSecH1: Math.round(side1.scriptUsec / h1),
+      scriptUsPerSecH2: Math.round((side2.scriptUsec - side1.scriptUsec) / h2),
+      dequeueCallsPerSec: round(calls2 / secs),
+      dequeueCallsPerSecH1: round(calls1 / h1),
+      pollsPerSec: round(pollsInWindow / secs),
+      released: released.size,
+      served: releaseWaits.length,
+      unserved: freedAt.size,
+      startDelayP50Ms: percentile(releaseWaits, 0.5),
+      startDelayP95Ms: percentile(releaseWaits, 0.95),
+      startDelayMaxMs: releaseWaits.length ? Math.max(...releaseWaits) : 0,
+      releasedHintAgeMinMs: releaseAges.length ? Math.min(...releaseAges) : 0,
+      releasedHintAgeP50Ms: percentile(releaseAges, 0.5),
+      releasedHintAgeMaxMs: releaseAges.length ? Math.max(...releaseAges) : 0,
+      releasedNoHint,
+      lightServed: lightWaits.length,
+      lightInWindowUnserved,
+      lightWaitP50Ms: percentile(lightWaits, 0.5),
+      lightWaitP95Ms: percentile(lightWaits, 0.95),
+      lightWaitMaxMs: lightWaits.length ? Math.max(...lightWaits) : 0,
+      hintRewrites: rewrites,
+      hintRewritesPerSec: round(rewrites / secs),
+      expectedRewritesPerSec: round(tracked.length / (HINT_TTL_MS / 1000)),
+      seededExpiriesInWindow: expectedExpiries,
+      hintExpiredNotRewritten: expiredNotRewritten,
+      hintWrongHead: wrongHead,
+      polls,
+      waitersKeys: waitersKeys.length,
+      waitersMembers,
+      waitersBytes,
+      ...perSec,
+    };
+  } finally {
+    await live?.quit();
+    await queue.quit();
+  }
+}
+
 describe("run-queue gate-blocked variants benchmark", () => {
+  redisTest("a stationary blocked backlog", async ({ redisContainer }) => {
+    const result = await runStationaryScenario(redisContainer);
+    await mkdir(OUT_DIR, { recursive: true });
+    const outPath = join(OUT_DIR, "run-queue-gate-stationary.json");
+    await writeFile(outPath, JSON.stringify({ results: [result] }, null, 2));
+    console.log("RESULT", JSON.stringify(result));
+    console.log(`wrote ${outPath}`);
+  });
   redisTest("a keyed gate at its cap blocking many variants", async ({ redisContainer }) => {
     const results: Array<Record<string, number | string | boolean>> = [];
     for (const interval of INTERVALS) {

@@ -1903,6 +1903,14 @@ const EnvironmentSchema = z
       .min(2)
       .max(20)
       .default(10),
+    // Gate parking (needs skip-ahead) is switched by the gateParkEnabled global flag; this is
+    // how many parked sub-queues a queue re-reads a second.
+    RUN_ENGINE_QUEUE_GATE_PARK_RECHECKS_PER_SECOND: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10_000)
+      .default(50),
     RUN_ENGINE_TREAT_PRODUCTION_EXECUTION_STALLS_AS_OOM: z.string().default("0"),
     // Fallback for the deploymentStatusMode global flag: how dequeue treats a run whose
     // deployment hasn't finished deploying (off, shadow = log and count only, enforce).
