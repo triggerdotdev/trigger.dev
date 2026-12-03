@@ -518,6 +518,11 @@ const EnvironmentSchema = z
     // Instance-level switch for the /admin/api routes. When off they answer 404 for every
     // credential, so an instance that serves public traffic can refuse the admin API outright.
     ADMIN_API_ENABLED: BoolEnv.default(true),
+    // Comma-separated route groups this instance serves (see app/utils/routeGroups.ts); `*` is
+    // every group and `-name` removes one. Unset serves everything. Read directly from process.env
+    // in server.ts; declared here for discoverability.
+    ROUTE_GROUPS: z.string().optional(),
+    ROUTE_GROUPS_MODE: z.enum(["report", "enforce"]).optional(),
     MCP_SERVER_ENABLED: BoolEnv.default(false),
     MCP_CONFIRMATION_ERROR_MODE: z.enum(["rpc-error", "tool-error"]).default("rpc-error"),
     // Origin the MCP server is reached on. Defaults to APP_ORIGIN.

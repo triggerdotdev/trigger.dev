@@ -21,6 +21,11 @@ import {
   parseApiOnlyServiceMode,
   servesStaticFiles,
 } from "./app/utils/apiOnlyService";
+import {
+  createRouteGroupsMiddleware,
+  createRouteGroupsSocketGate,
+  parseRouteGroups,
+} from "./app/utils/routeGroups";
 import cluster from "node:cluster";
 import os from "node:os";
 
@@ -182,6 +187,11 @@ async function startServer() {
       if (allowed.includes(req.path)) return next();
       res.status(404).send("Not Found");
     });
+  }
+
+  const routeGroups = parseRouteGroups(process.env.ROUTE_GROUPS, process.env.ROUTE_GROUPS_MODE);
+  if (routeGroups) {
+    app.use(createRouteGroupsMiddleware(routeGroups));
   }
 
   const apiOnlyServiceMode = parseApiOnlyServiceMode(process.env.API_ONLY_SERVICE_MODE);
@@ -441,6 +451,10 @@ async function startServer() {
     process.on("SIGINT", closeServer);
 
     socketIo?.io.attach(server);
+    if (socketIo && routeGroups) {
+      (socketIo.io.engine as EngineServer).opts.allowRequest =
+        createRouteGroupsSocketGate(routeGroups);
+    }
     server.removeAllListeners("upgrade"); // prevent duplicate upgrades from listeners created by io.attach()
 
     server.on("upgrade", (req, socket, head) => {
