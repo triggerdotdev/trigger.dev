@@ -2069,6 +2069,8 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
   ): Promise<AppendCyclePayload | undefined> {
     if (residency !== "redis-primary") return undefined;
     if (!completedWaitpoints || completedWaitpoints.length === 0) return undefined;
+    // Callers may pass hydrated waitpoints, outputs included; the cycle reads only id and index.
+    completedWaitpoints = completedWaitpoints.map(({ id, index }) => ({ id, index }));
     // Fresh completions come with a records resolver from the unblock site: mint a new cycle.
     const records = resolveRecords ? await resolveRecords() : undefined;
     if (records && records.length > 0) {

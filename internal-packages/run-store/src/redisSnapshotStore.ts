@@ -54,6 +54,8 @@ export type QuarantinedRecord = {
   quarantinedAt: string;
   /** The raw, unparseable value, preserved verbatim when the unit was structurally invalid. */
   raw?: string;
+  /** The prepared unit's staged entries JSON, the copy of its cycle records that finalize applies. */
+  staged?: string;
 };
 
 /**
@@ -544,7 +546,7 @@ export class RedisSnapshotStore {
     raw?: string
   ): Promise<{ moved: boolean }> {
     return this.#timed("quarantinePreparedUnit", async () => {
-      const moved = (await this.redis.quarantinePreparedUnit(
+      const moved = (await this.redis.quarantinePreparedUnitKeepingStaged(
         quarantineKey(unit.runId),
         preparedUnitKey(unit.runId),
         JSON.stringify(unit),
@@ -568,6 +570,7 @@ export class RedisSnapshotStore {
         reason: fields.reason ?? "",
         quarantinedAt: fields.quarantinedAt ?? "",
         ...(fields.raw !== undefined ? { raw: fields.raw } : {}),
+        ...(fields.staged !== undefined ? { staged: fields.staged } : {}),
       };
     });
   }
@@ -1672,7 +1675,7 @@ export class RedisSnapshotStore {
     });
 
     // See quarantinePreparedUnit(). The stream entry is left for the recovery sweep to settle.
-    this.redis.defineCommand("quarantinePreparedUnit", {
+    this.redis.defineCommand("quarantinePreparedUnitKeepingStaged", {
       numberOfKeys: 2,
       lua: `
         local quarantineKey = KEYS[1]
@@ -1690,6 +1693,11 @@ export class RedisSnapshotStore {
         redis.call('HSET', quarantineKey, 'unit', ARGV[1], 'reason', ARGV[2], 'quarantinedAt', ARGV[3])
         if ARGV[5] == '1' then
           redis.call('HSET', quarantineKey, 'raw', ARGV[6])
+        end
+        -- Keep the staged entries too: they hold the cycle records finalize applies.
+        local staged = redis.call('HGET', prepKey, 'staged')
+        if staged then
+          redis.call('HSET', quarantineKey, 'staged', staged)
         end
         -- A corrupt unit with no token keeps its prep key for inspection.
         if tok then
@@ -2072,7 +2080,7 @@ declare module "@internal/redis" {
       token: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
-    quarantinePreparedUnit(
+    quarantinePreparedUnitKeepingStaged(
       quarantineKey: string,
       prepKey: string,
       unitJson: string,

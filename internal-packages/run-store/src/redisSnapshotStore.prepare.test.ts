@@ -545,3 +545,52 @@ describe("key durability", () => {
     }
   );
 });
+
+describe("cycle records in a prepared unit", () => {
+  const record = (id: string): CompletedWaitpointRecord => ({
+    id,
+    friendlyId: `waitpoint_${id}`,
+    type: "RUN",
+    completedAt: "2026-01-01T00:00:00.000Z",
+    outputType: "application/json",
+    outputIsError: true,
+    output: {
+      inline: JSON.stringify({ message: `failed ${id} "quoted"`, stack: "at x\n".repeat(50) }),
+    },
+  });
+  const records = [record("w_a"), record("w_b")];
+  const refs = [{ id: "w_a", index: 0 }, { id: "w_b" }];
+  const newCycle = (r = records) => ({
+    kind: "new" as const,
+    completedWaitpoints: refs,
+    records: r,
+  });
+
+  // Catches: a quarantine record that keeps only `unit`, which loses the records once `unit` stops
+  // holding them.
+  redisTest("quarantine keeps the staged records", async ({ redisOptions }) => {
+    const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+    const raw = createRedisClient(redisOptions);
+    try {
+      const runId = "run_records_quarantine";
+      await bornRun(store, runId);
+      const u = unit(runId, [staged(runId, "s1", { expectedCur: "s0", cycle: newCycle() })], {
+        residency: "redis-primary",
+      });
+      await store.prepare(u);
+      const stagedJson = await raw.hget(preparedUnitKey(runId), "staged");
+      const read = JSON.parse((await store.readPreparedUnitRaw(runId))!) as PreparedPgUnit;
+      expect(read.entries[0]!.cycle?.records).toEqual(records);
+
+      expect((await store.quarantinePreparedUnit(read, "redis-primary-null")).moved).toBe(true);
+      const quarantined = await store.readQuarantinedUnit(runId);
+      expect(quarantined?.staged).toBe(stagedJson);
+      expect(JSON.parse(quarantined!.staged!)[0].records).toBe(JSON.stringify(records));
+      expect(quarantined?.unit).toEqual(read);
+      expect(await store.hasPreparedUnit(runId)).toBe(false);
+    } finally {
+      await raw.quit();
+      await store.quit();
+    }
+  });
+});
