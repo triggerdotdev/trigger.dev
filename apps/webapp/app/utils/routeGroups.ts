@@ -204,7 +204,13 @@ export function createRouteGroupsSocketGate(
   log: (line: string) => void = defaultLog
 ) {
   return (req: IncomingMessage, callback: (error: string | null, success: boolean) => void) => {
-    const allowed = checkRouteGroups(config, req, log);
+    // Engine.IO claims a request by its raw URL prefix, so `/socket.io/../x` reaches it. Only a
+    // path that normalizes into the sockets group is a Socket.IO request.
+    const pathname = getRouterPath(req);
+    const allowed =
+      pathname !== undefined &&
+      routeGroupFor(pathname) === "sockets" &&
+      checkRouteGroups(config, req, log);
     callback(allowed ? null : "Not Found", allowed);
   };
 }

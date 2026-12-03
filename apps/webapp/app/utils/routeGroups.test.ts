@@ -182,6 +182,12 @@ describe("createRouteGroupsSocketGate", () => {
     expect(decide("*,-secret-proxy", "enforce", url)).toMatchObject({ result: true, lines: [] });
   });
 
+  it("refuses a handshake whose path only starts with /socket.io before normalization", () => {
+    const url = "/socket.io/../engine/v1/secret-proxy/x?EIO=4&transport=polling";
+    expect(decide("secret-proxy", "enforce", url)).toMatchObject({ result: false });
+    expect(decide("secret-proxy", "report", url)).toMatchObject({ result: false });
+  });
+
   it("only logs in report mode", () => {
     const { result, lines } = decide("secret-proxy", "report", "/socket.io/?EIO=4");
     expect(result).toBe(true);

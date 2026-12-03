@@ -522,7 +522,11 @@ const EnvironmentSchema = z
     // every group and `-name` removes one. Unset serves everything. Read directly from process.env
     // in server.ts; declared here for discoverability.
     ROUTE_GROUPS: z.string().optional(),
-    ROUTE_GROUPS_MODE: z.enum(["report", "enforce"]).optional(),
+    // Blank means unset, as in parseRouteGroups.
+    ROUTE_GROUPS_MODE: z.preprocess(
+      (value) => (typeof value === "string" ? value.trim() || undefined : value),
+      z.enum(["report", "enforce"]).optional()
+    ),
     MCP_SERVER_ENABLED: BoolEnv.default(false),
     MCP_CONFIRMATION_ERROR_MODE: z.enum(["rpc-error", "tool-error"]).default("rpc-error"),
     // Origin the MCP server is reached on. Defaults to APP_ORIGIN.
