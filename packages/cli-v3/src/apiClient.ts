@@ -203,6 +203,18 @@ export type CreateMonitoringAlertRequestBody = {
   signal?: { mode: "threshold" | "absence" | "match"; measure?: string };
 };
 
+const RunProjectResponse = z.object({
+  projectRef: z.string().regex(/^proj_[A-Za-z0-9_]+$/),
+  environment: z.enum(["dev", "staging", "prod", "preview"]),
+  branch: z
+    .string()
+    .max(255)
+    .regex(/^[^\x00-\x1f\x7f]*$/)
+    .optional(),
+});
+
+export type RunProject = z.output<typeof RunProjectResponse>;
+
 export class CliApiClient {
   private engineURL: string;
   private source: "cli" | "mcp";
@@ -461,6 +473,23 @@ export class CliApiClient {
         body: JSON.stringify(body),
       }
     );
+  }
+
+  /** The project and environment of a run, or undefined on any failure or an unknown run. */
+  async getRunProject(runId: string): Promise<RunProject | undefined> {
+    if (!this.accessToken) return undefined;
+
+    try {
+      const response = await fetch(
+        `${this.apiURL}/api/v1/runs/${encodeURIComponent(runId)}/project`,
+        { headers: this.getHeaders(), signal: AbortSignal.timeout(3000) }
+      );
+      if (!response.ok) return undefined;
+      const parsed = RunProjectResponse.safeParse(await response.json());
+      return parsed.success ? parsed.data : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async getDevStatus(projectRef: string) {

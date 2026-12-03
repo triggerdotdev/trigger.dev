@@ -248,6 +248,14 @@ export const CommonRunsInput = CommonProjectsInput.extend({
 
 export type CommonRunsInput = z.output<typeof CommonRunsInput>;
 
+// No default: the handler tells an explicit "dev" from a missing environment.
+const ReadRunsInput = CommonRunsInput.extend({
+  environment: z
+    .enum(["dev", "staging", "prod", "preview"])
+    .describe("The environment to get tasks for")
+    .optional(),
+});
+
 export const ReplayRunInput = CommonRunsInput.extend({
   payload: z
     .any()
@@ -310,7 +318,7 @@ export const ReplayRunInput = CommonRunsInput.extend({
 
 export type ReplayRunInput = z.output<typeof ReplayRunInput>;
 
-export const WaitForRunInput = CommonRunsInput.extend({
+export const WaitForRunInput = ReadRunsInput.extend({
   timeoutInSeconds: z
     .number()
     .describe(
@@ -321,7 +329,7 @@ export const WaitForRunInput = CommonRunsInput.extend({
 
 export type WaitForRunInput = z.output<typeof WaitForRunInput>;
 
-export const GetRunDetailsInput = CommonRunsInput.extend({
+export const GetRunDetailsInput = ReadRunsInput.extend({
   maxTraceLines: z
     .number()
     .int()
@@ -339,7 +347,7 @@ export const GetRunDetailsInput = CommonRunsInput.extend({
 
 export type GetRunDetailsInput = z.output<typeof GetRunDetailsInput>;
 
-export const GetSpanDetailsInput = CommonRunsInput.extend({
+export const GetSpanDetailsInput = ReadRunsInput.extend({
   spanId: z
     .string()
     .describe(

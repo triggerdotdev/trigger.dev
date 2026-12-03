@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { McpContext, splitConfigPath } from "./context.js";
+import { chooseRunTarget, McpContext, splitConfigPath } from "./context.js";
 import { errorKindOfResult, errorKindOfThrown } from "./errorKind.js";
 import { switchProfileTool } from "./tools/profiles.js";
 
@@ -257,5 +257,33 @@ describe("McpContext.switchProfile", () => {
     expect(res.content[0].text).toMatch(/started with --profile/);
     expect(errorKindOfResult(res)).toBe("profile_fixed");
     expect(ctx.options.profile).toBe("pinned");
+  });
+});
+
+describe("chooseRunTarget", () => {
+  const found = { projectRef: "proj_B", environment: "prod", branch: "feat" } as const;
+
+  it.each([
+    { name: "an explicit project disagrees", explicit: { projectRef: "proj_A" } },
+    { name: "an explicit environment disagrees", explicit: { environment: "staging" } },
+    { name: "an explicit branch disagrees", explicit: { branch: "other" } },
+  ] as const)("drops the result when $name", ({ explicit }) => {
+    expect(chooseRunTarget(explicit, found, false)).toBeUndefined();
+  });
+
+  it("drops a non-dev result under --dev-only", () => {
+    expect(chooseRunTarget({}, found, true)).toBeUndefined();
+  });
+
+  it("fills in everything the call left out", () => {
+    expect(chooseRunTarget({}, found, false)).toEqual(found);
+  });
+
+  it("fills in only what the call left out when the rest agrees", () => {
+    expect(chooseRunTarget({ environment: "prod" }, found, false)).toEqual({
+      projectRef: "proj_B",
+      environment: undefined,
+      branch: "feat",
+    });
   });
 });

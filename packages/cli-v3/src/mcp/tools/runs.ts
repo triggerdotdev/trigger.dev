@@ -1,3 +1,4 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { AnyRunShape } from "@trigger.dev/core/v3";
 import { toolsMetadata } from "../config.js";
 import {
@@ -15,7 +16,49 @@ import {
   ReplayRunInput,
   WaitForRunInput,
 } from "../schemas.js";
+import type { McpContext } from "../context.js";
 import { respondWithError, toolHandler } from "../utils.js";
+
+type ReadRunInput = {
+  runId: string;
+  projectRef?: string;
+  configPath?: string;
+  environment?: "dev" | "staging" | "prod" | "preview";
+  branch?: string;
+};
+
+const DEV_ONLY_MESSAGE = (environment: string) =>
+  `This MCP server is only available for the dev environment. You tried to access the ${environment} environment. Remove the --dev-only flag to access other environments.`;
+
+type ReadTarget =
+  | { ok: false; error: CallToolResult }
+  | {
+      ok: true;
+      projectRef: string;
+      environment: NonNullable<ReadRunInput["environment"]>;
+      branch: string | undefined;
+      notes: string[];
+    };
+
+/** Project, environment and branch for a read tool; the run id fills in what the call left out. */
+async function resolveReadTarget(ctx: McpContext, input: ReadRunInput): Promise<ReadTarget> {
+  if (ctx.options.devOnly && input.environment && input.environment !== "dev") {
+    return { ok: false, error: respondWithError(DEV_ONLY_MESSAGE(input.environment)) };
+  }
+
+  const found = await ctx.getRunTarget(input);
+  const environment = input.environment ?? found?.environment ?? "dev";
+  const projectRef =
+    found?.projectRef ??
+    (await ctx.getProjectRef({ projectRef: input.projectRef, cwd: input.configPath }));
+
+  const notes: string[] = [];
+  if (found?.projectRef) notes.push(`Project: ${projectRef} (found from the run ID)`);
+  if (found?.environment) notes.push(`Environment: ${environment} (found from the run ID)`);
+  if (found?.branch) notes.push(`Branch: ${found.branch} (found from the run ID)`);
+
+  return { ok: true, projectRef, environment, branch: input.branch ?? found?.branch, notes };
+}
 
 /** Read a page of lines. Returns the lines and whether there are more. */
 function readLinesPage(
@@ -42,31 +85,24 @@ export const getRunDetailsTool = {
   handler: toolHandler(GetRunDetailsInput.shape, async (input, { ctx }) => {
     ctx.logger?.log("calling get_run_details", { input });
 
-    if (ctx.options.devOnly && input.environment !== "dev") {
-      return respondWithError(
-        `This MCP server is only available for the dev environment. You tried to access the ${input.environment} environment. Remove the --dev-only flag to access other environments.`
-      );
-    }
+    const target = await resolveReadTarget(ctx, input);
+    if (!target.ok) return target.error;
+    const { projectRef, environment, branch, notes } = target;
 
     // A profile switch during the awaits below replaces ctx.traceCache; then skip the cache.
     const traceCache = ctx.traceCache;
 
-    const projectRef = await ctx.getProjectRef({
-      projectRef: input.projectRef,
-      cwd: input.configPath,
-    });
-
     const apiClient = await ctx.getApiClient({
       projectRef,
-      environment: input.environment,
+      environment,
       scopes: [`read:runs:${input.runId}`],
-      branch: input.branch,
+      branch,
     });
 
     const limit = input.maxTraceLines;
     const offset = input.cursor ? parseInt(input.cursor, 10) : 0;
 
-    const cacheKey = JSON.stringify([projectRef, input.environment, input.branch, input.runId]);
+    const cacheKey = JSON.stringify([projectRef, environment, branch, input.runId]);
     let fullTrace = ctx.traceCache === traceCache ? traceCache.read(cacheKey) : undefined;
 
     let formattedRun: string | undefined;
@@ -90,7 +126,7 @@ export const getRunDetailsTool = {
     const traceLines = fullTrace.split("\n");
     const page = readLinesPage(traceLines, offset, limit);
 
-    const content: string[] = [];
+    const content: string[] = [...notes];
 
     // Only include run details on the first page
     if (offset === 0) {
@@ -116,8 +152,8 @@ export const getRunDetailsTool = {
         runId: input.runId,
         cursor: page.nextCursor,
         projectRef,
-        environment: input.environment,
-        branch: input.branch,
+        environment,
+        branch,
         maxTraceLines: input.maxTraceLines,
       };
       content.push("");
@@ -150,22 +186,15 @@ export const getSpanDetailsTool = {
   handler: toolHandler(GetSpanDetailsInput.shape, async (input, { ctx }) => {
     ctx.logger?.log("calling get_span_details", { input });
 
-    if (ctx.options.devOnly && input.environment !== "dev") {
-      return respondWithError(
-        `This MCP server is only available for the dev environment. You tried to access the ${input.environment} environment. Remove the --dev-only flag to access other environments.`
-      );
-    }
-
-    const projectRef = await ctx.getProjectRef({
-      projectRef: input.projectRef,
-      cwd: input.configPath,
-    });
+    const target = await resolveReadTarget(ctx, input);
+    if (!target.ok) return target.error;
+    const { projectRef, environment, branch, notes } = target;
 
     const apiClient = await ctx.getApiClient({
       projectRef,
-      environment: input.environment,
+      environment,
       scopes: [`read:runs:${input.runId}`],
-      branch: input.branch,
+      branch,
     });
 
     const spanDetail = await apiClient.retrieveSpan(input.runId, input.spanId);
@@ -173,7 +202,7 @@ export const getSpanDetailsTool = {
 
     const runUrl = await ctx.getDashboardUrl(`/projects/v3/${projectRef}/runs/${input.runId}`);
 
-    const content = [formatted];
+    const content = [...notes, formatted];
     if (runUrl) {
       content.push("");
       content.push(`[View run in dashboard](${runUrl})`);
@@ -193,22 +222,15 @@ export const waitForRunToCompleteTool = {
   handler: toolHandler(WaitForRunInput.shape, async (input, { ctx, signal }) => {
     ctx.logger?.log("calling wait_for_run_to_complete", { input });
 
-    if (ctx.options.devOnly && input.environment !== "dev") {
-      return respondWithError(
-        `This MCP server is only available for the dev environment. You tried to access the ${input.environment} environment. Remove the --dev-only flag to access other environments.`
-      );
-    }
-
-    const projectRef = await ctx.getProjectRef({
-      projectRef: input.projectRef,
-      cwd: input.configPath,
-    });
+    const target = await resolveReadTarget(ctx, input);
+    if (!target.ok) return target.error;
+    const { projectRef, environment, branch, notes } = target;
 
     const apiClient = await ctx.getApiClient({
       projectRef,
-      environment: input.environment,
+      environment,
       scopes: [`read:runs:${input.runId}`],
-      branch: input.branch,
+      branch,
     });
 
     const timeoutMs = input.timeoutInSeconds * 1000;
@@ -245,9 +267,11 @@ export const waitForRunToCompleteTool = {
       return respondWithError("Run not found");
     }
 
-    const prefix = timedOut
-      ? `Timed out after ${input.timeoutInSeconds}s. Returning current run state:\n\n`
-      : "";
+    const prefix =
+      notes.map((note) => `${note}\n`).join("") +
+      (timedOut
+        ? `Timed out after ${input.timeoutInSeconds}s. Returning current run state:\n\n`
+        : "");
 
     return {
       content: [{ type: "text", text: prefix + formatRunShape(run) }],

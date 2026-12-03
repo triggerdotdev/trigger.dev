@@ -3,7 +3,7 @@ import { tryCatch } from "@trigger.dev/core/utils";
 import { ApiClient } from "@trigger.dev/core/v3";
 import fs from "node:fs";
 import path from "node:path";
-import { CliApiClient } from "../apiClient.js";
+import { CliApiClient, type RunProject } from "../apiClient.js";
 import { loadConfig } from "../config.js";
 import { mcpAuth } from "./auth.js";
 import {
@@ -49,6 +49,42 @@ export function explicitProjectRef(
   options: { projectRef?: string; cwd?: string }
 ) {
   return options.projectRef ?? (options.cwd ? undefined : flagRef);
+}
+
+type RunTargetArgs = {
+  projectRef?: string;
+  environment?: RunProject["environment"];
+  branch?: string;
+};
+
+/** The branch as the server reads it: no refs/heads/ prefix, and the root dev branch is none. */
+function normalizeBranch(environment: string, branch: string | undefined) {
+  const name = branch?.replace(/^refs\/heads\//, "");
+  return name && !(environment === "dev" && name === "default") ? name : undefined;
+}
+
+/** What a run lookup adds to a call: only what the call left out, and only if it agrees with the rest. */
+export function chooseRunTarget(
+  explicit: RunTargetArgs,
+  found: RunProject | undefined,
+  devOnly: boolean | undefined
+): RunTargetArgs | undefined {
+  if (!found) return undefined;
+  if (devOnly && found.environment !== "dev") return undefined;
+  if (explicit.projectRef && explicit.projectRef !== found.projectRef) return undefined;
+  if (explicit.environment && explicit.environment !== found.environment) return undefined;
+  if (
+    explicit.branch &&
+    normalizeBranch(found.environment, explicit.branch) !==
+      normalizeBranch(found.environment, found.branch)
+  ) {
+    return undefined;
+  }
+  return {
+    projectRef: explicit.projectRef ? undefined : found.projectRef,
+    environment: explicit.environment ? undefined : found.environment,
+    branch: explicit.branch ? undefined : found.branch,
+  };
 }
 
 function readMcpProjectConfig(projectDir: string): McpProjectConfig | undefined {
@@ -177,6 +213,26 @@ export class McpContext {
     return new ApiClient(cliApiClient.apiURL, jwt.data.token, undefined, {
       additionalHeaders: { "x-trigger-source": "mcp" },
     });
+  }
+
+  public async getRunTarget(options: RunTargetArgs & { runId: string; configPath?: string }) {
+    const explicit = {
+      projectRef: explicitProjectRef(this.options.projectRef, {
+        projectRef: options.projectRef,
+        cwd: options.configPath,
+      }),
+      environment: options.environment,
+      branch: options.branch,
+    };
+    const canHaveBranch = explicit.environment !== "staging" && explicit.environment !== "prod";
+    if (explicit.projectRef && explicit.environment && (explicit.branch || !canHaveBranch)) {
+      return undefined;
+    }
+
+    const found = await (await this.getCliApiClient()).getRunProject(options.runId);
+    const target = chooseRunTarget(explicit, found, this.options.devOnly);
+    if (target?.projectRef) recordResolvedProjectRef(target.projectRef);
+    return target;
   }
 
   public async getCwd() {
