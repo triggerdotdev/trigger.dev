@@ -280,7 +280,8 @@ function rateLimitText(info: RateLimitInfo): string {
 }
 
 function quotaText(q: QuotaInfo): string {
-  const limit = q.limit === null ? "no limit" : `${q.limit}${q.unit ? ` ${q.unit}` : ""}`;
+  const unit = q.unit === "days" && q.limit === 1 ? "day" : q.unit;
+  const limit = q.limit === null ? "no limit" : `${q.limit}${unit ? ` ${unit}` : ""}`;
   const source =
     q.source === "plan" ? "from the plan" : q.source === "override" ? "custom" : "default";
   const usage = q.currentUsage > 0 ? ` · used ${q.currentUsage}` : "";

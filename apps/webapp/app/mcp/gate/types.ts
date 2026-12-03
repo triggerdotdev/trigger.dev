@@ -107,6 +107,7 @@ export type McpToolContext = {
   ability?: RbacAbility;
   signal: AbortSignal;
   requestId: string | number;
+  era?: "legacy" | "modern";
   confirmation?: { id: string; preview: string };
   authorizeFor?: McpAuthorizeFor;
 };

@@ -1,4 +1,4 @@
-import { postgresAndRedisTest } from "@internal/testcontainers";
+import { containerTest } from "@internal/testcontainers";
 import { Logger } from "@trigger.dev/core/logger";
 import { CronSchema, Worker } from "@trigger.dev/redis-worker";
 import type { RedisOptions } from "ioredis";
@@ -42,8 +42,8 @@ async function dropEngineSingleton() {
   delete singletons().alertEngineWorker;
 }
 
-// Points the real alert engine worker singleton at the test Redis; the inspector never starts.
-export const alertEngineTest = postgresAndRedisTest.extend<{ engine: AlertInspector }>({
+// Both workers stay stopped, so each test can reuse the Redis container after a flush.
+export const alertEngineTest = containerTest.extend<{ engine: AlertInspector }>({
   engine: [
     async ({ redisOptions }, use) => {
       const overrides: Record<string, string> = {

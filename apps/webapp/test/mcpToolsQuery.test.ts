@@ -275,7 +275,14 @@ describe("MCP read tools", () => {
       request
     );
 
-    expect(result).toMatchObject({ isError: true, content: [{ text: "Not authorized" }] });
+    expect(result).toMatchObject({
+      isError: true,
+      content: [
+        {
+          text: `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call list_prompts again.`,
+        },
+      ],
+    });
   });
 
   postgresTest("get_prompt_versions returns both versions newest first", async ({ prisma }) => {
@@ -381,7 +388,9 @@ describe("MCP read tools", () => {
       request
     );
 
-    expect(result.content[0]!.text).toBe("Not authorized");
+    expect(result.content[0]!.text).toBe(
+      `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call run_dashboard_query again.`
+    );
   });
 
   postgresTest("read_session_channel refuses the reserved in channel", async ({ prisma }) => {

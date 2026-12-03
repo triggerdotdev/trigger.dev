@@ -144,4 +144,24 @@ describe("pageMeta", () => {
       "Runs | Trigger.dev"
     );
   });
+
+  it("leads with the env on the admin origin and drops the trailing tag", () => {
+    const adminRoot = (appEnv: string, adminEnv: "test" | "prod"): Route => ({
+      id: "root",
+      data: { appEnv, adminEnv },
+      meta: () => [{ title: appTitle(appEnv, adminEnv) }],
+    });
+
+    const page = { id: "routes/admin.data-stores", meta: pageMeta("Data stores") };
+
+    expect(renderTitle([adminRoot("test", "test"), page], {})).toBe(
+      "[TEST] Data stores | Trigger.dev"
+    );
+    expect(renderTitle([adminRoot("production", "prod"), page], {})).toBe(
+      "[PROD] Data stores | Trigger.dev"
+    );
+    expect(renderTitle([adminRoot("test", "test"), { id: "routes/admin" }], {})).toBe(
+      "[TEST] Trigger.dev"
+    );
+  });
 });

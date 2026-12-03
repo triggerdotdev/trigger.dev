@@ -34,7 +34,10 @@ import { createSnapshotStoreRuntime } from "./utils/snapshotStoreRuntime.server"
 import { createSnapshotStoreMetrics } from "./utils/snapshotStoreMetrics.server";
 import { logger } from "~/services/logger.server";
 import { createWaitpointResultRunStore } from "@internal/run-engine";
-import { createWaitpointStoreEnabledResolver } from "./utils/waitpointStoreEnabled.server";
+import {
+  readEngineOrganizationFlags,
+  waitpointStoreEnabled,
+} from "./engineOrganizationFlags.server";
 import { waitpointStoreConnection } from "./waitpointStore.server";
 import { createRunResidencyGate } from "./utils/runResidencyGate.server";
 
@@ -227,14 +230,12 @@ export const snapshotStoreRuntime = singleton("SnapshotStoreRuntime", () => {
   });
   return createSnapshotStoreRuntime({
     connection,
-    rollout: createSnapshotRolloutResolver(() => globalFlagsRegistry.current(), prisma, {
-      dialCacheMs: env.RUN_ENGINE_SNAPSHOT_STORE_DIAL_CACHE_MS,
-    }),
-    getRunStore: () => runStore,
-    waitpointStoreEnabled: createWaitpointStoreEnabledResolver(
+    rollout: createSnapshotRolloutResolver(
       () => globalFlagsRegistry.current(),
-      prisma
+      readEngineOrganizationFlags
     ),
+    getRunStore: () => runStore,
+    waitpointStoreEnabled,
     metrics: metrics.decorator,
   });
 });
@@ -250,10 +251,7 @@ export const runStore: RunStore = singleton("RunStore", () => {
       ? createWaitpointResultRunStore(store, {
           store: waitpointStoreConnection.store,
           primaryReadClient: prisma,
-          isEnabled: createWaitpointStoreEnabledResolver(
-            () => globalFlagsRegistry.current(),
-            prisma
-          ),
+          isEnabled: waitpointStoreEnabled,
         })
       : store;
   const handles = ROUTING_ENABLED ? tryResolveRunOpsHandles() : null;

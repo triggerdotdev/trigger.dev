@@ -314,11 +314,13 @@ function enrolledRule({
   isSplitEnabled = async () => true,
   readGlobalFlags = () => ({}),
   graceMs = HOUR_MS,
+  storeFlagsGraceMs = HOUR_MS,
 }: {
   env?: Partial<RuleDeps["env"]>;
   isSplitEnabled?: RuleDeps["isSplitEnabled"];
   readGlobalFlags?: RuleDeps["readGlobalFlags"];
   graceMs?: number;
+  storeFlagsGraceMs?: number;
 } = {}) {
   const calls = { readGlobalFlags: 0, isSplitEnabled: 0 };
   const rule = createRunResidencyAllowedResolver({
@@ -332,6 +334,7 @@ function enrolledRule({
       return readGlobalFlags();
     },
     graceMs,
+    storeFlagsGraceMs,
   });
   return { rule, calls };
 }
@@ -611,6 +614,18 @@ describe("createRunResidencyAllowedResolver", () => {
     expect(await enrolledRule({ graceMs: HOUR_MS }).rule(offFromOn)).toBe(true);
   });
 
+  // Catches: the store flags read through the switch's grace instead of their own.
+  it("reads the store flags through their own grace", async () => {
+    const enabledAgo = (ms: number) =>
+      enrolledFlags({
+        waitpointStoreEnabledPrev: false,
+        waitpointStoreEnabledFlippedAt: new Date(Date.now() - ms).toISOString(),
+      });
+    const rule = enrolledRule({ graceMs: HOUR_MS, storeFlagsGraceMs: 15_000 }).rule;
+    expect(await rule(enabledAgo(5_000))).toBe(false);
+    expect(await rule(enabledAgo(20_000))).toBe(true);
+  });
+
   // Catches: null flags treated as "no flags in hand" by the rule, which then ignores the global values.
   it("treats null flags as flags in hand and reads the global values", async () => {
     const { rule } = enrolledRule({ readGlobalFlags: globals(ENROLLED_FLAGS) });
@@ -658,6 +673,7 @@ describe("createRunResidencyAllowedResolver", () => {
       isSplitEnabled: async () => false,
       readGlobalFlags: () => ({}),
       graceMs: HOUR_MS,
+      storeFlagsGraceMs: HOUR_MS,
     });
     expect(await splitOff(enrolledFlags())).toBe(false);
     expect(urlReads).toEqual([]);

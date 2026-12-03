@@ -619,6 +619,7 @@ export class DefaultQueueManager implements QueueManager {
       workerGroupService.getDefaultWorkerGroupForProject({
         projectId: environment.projectId,
         regionOverride,
+        organizationFeatureFlags: environment.organization.featureFlags,
       })
     );
 

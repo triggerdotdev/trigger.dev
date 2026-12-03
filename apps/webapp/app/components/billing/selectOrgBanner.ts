@@ -17,6 +17,8 @@ export function selectOrgBanner(input: {
   deploysAwaitCardVerification?: boolean;
   /** Self-serve billing UI — hide configure-limit prompt for managed customers. */
   showSelfServe?: boolean;
+  /** Free orgs can't spend past their plan, so the configure-limit prompt doesn't apply. */
+  isFreePlan?: boolean;
 }): OrgBannerKind {
   const {
     billingLimit,
@@ -24,6 +26,7 @@ export function selectOrgBanner(input: {
     showEnvironmentWarning,
     deploysAwaitCardVerification,
     showSelfServe = true,
+    isFreePlan = false,
   } = input;
 
   if (billingLimit?.isConfigured) {
@@ -45,7 +48,7 @@ export function selectOrgBanner(input: {
     return OrgBannerKind.CardVerification;
   }
 
-  if (billingLimit && !billingLimit.isConfigured && showSelfServe) {
+  if (billingLimit && !billingLimit.isConfigured && showSelfServe && !isFreePlan) {
     return OrgBannerKind.NoLimitConfigured;
   }
 

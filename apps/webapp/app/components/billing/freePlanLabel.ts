@@ -91,11 +91,7 @@ export function planButton(
       : { label: "Current plan", disabled: true };
   }
   if (rank(plan) > rank(current)) {
-    return {
-      label: `Upgrade to ${plan.title}`,
-      disabled: false,
-      ...(current.type === "paid" && { confirm: "upgrade" as const }),
-    };
+    return { label: `Upgrade to ${plan.title}`, disabled: false, confirm: "upgrade" };
   }
   return { label: `Downgrade to ${plan.title}`, disabled: false, confirm: "downgrade" };
 }

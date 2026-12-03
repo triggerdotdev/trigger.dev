@@ -8,6 +8,7 @@ import { defineReadTool, errorResult, textResult } from "./define.server";
 import { queryResultText, runScopedQuery, subjectEnvironment } from "./query.server";
 import { ListDashboardsInput, RunDashboardQueryInput } from "./schemas/dashboards";
 import { ENVIRONMENT_NOT_FOUND, echo } from "./format/toolErrors";
+import { checkPeriod } from "./readArguments";
 
 const BUILT_IN_DASHBOARD_KEYS = ["overview", "llm"];
 
@@ -111,6 +112,9 @@ export const dashboardsTools: McpToolDefinition[] = [
       }
 
       if (!input.period && input.to && !input.from) return errorResult(LONE_TO);
+
+      const period = input.period === undefined ? undefined : checkPeriod(input.period);
+      if (period && !period.ok) return errorResult(period.error);
 
       const result = await runScopedQuery(environment, {
         query: widget.query,

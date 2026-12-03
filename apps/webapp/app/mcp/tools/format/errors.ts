@@ -1,5 +1,4 @@
 import { formatDurationMilliseconds } from "@trigger.dev/core/v3";
-import parseDuration from "parse-duration";
 import type { ErrorGroupDetail, ErrorGroupListItem } from "@trigger.dev/core/v3";
 import type { ErrorGroupSummary } from "~/presenters/v3/ErrorGroupPresenter.server";
 import type { NextRunList } from "~/presenters/v3/NextRunListPresenter.server";
@@ -7,6 +6,7 @@ import type { ErrorListWindow } from "~/presenters/v3/ApiErrorListPresenter.serv
 import { plural } from "./insights";
 import { quoteForPreview } from "./webhooks";
 import { capText, renderCursor, untrusted } from "./logFields";
+import { renderRunStatus } from "./runStatus";
 
 const LIST_MESSAGE_CHARS = 300;
 const DETAIL_MESSAGE_CHARS = 4_000;
@@ -16,7 +16,6 @@ const NAME_CHARS = 200;
 const FINGERPRINT = /^[A-Za-z0-9]{1,64}$/;
 const VERSION = /^[A-Za-z0-9._+-]{1,64}$/;
 const RUN_ID = /^run_[A-Za-z0-9]{1,64}$/;
-const RUN_STATUS = /^[A-Z_]{1,40}$/;
 
 const ERROR_ID = /^error_[A-Za-z0-9]{1,64}$/;
 
@@ -42,17 +41,12 @@ const time = (date: Date | null | undefined) =>
 const errorText = (type: string, message: string, chars: number) =>
   `${untrusted(type, "error-type", NAME_CHARS)} ${untrusted(message, "error-message", chars)}`;
 
-/**
- * The period that set the window, as the list presenter applies it: a period it cannot parse
- * falls back to the default 1d even with from/to; from/to alone need no label.
- */
+/** The period that set the window; from/to alone need no label. */
 const PERIOD = /^\d{1,6}[smhdw]$/;
 
 export const appliedPeriod = (input: { period?: string; from?: string; to?: string }) =>
   input.period
-    ? parseDuration(input.period)
-      ? `period ${plain(input.period, PERIOD, "error-period")}`
-      : "the default period 1d"
+    ? `period ${plain(input.period, PERIOD, "error-period")}`
     : input.from || input.to
       ? undefined
       : "the default period 1d";
@@ -234,7 +228,7 @@ export function formatErrorDetail(
   for (const run of runList.runs) {
     const version = run.version ? plain(run.version, VERSION, "error-version") : "no version";
     lines.push(
-      `- ${plain(run.friendlyId, RUN_ID, "error-run-id")} | ${plain(run.status, RUN_STATUS, "error-run-status")} | ${version} | created ${run.createdAt}${run.finishedAt ? ` | finished ${run.finishedAt}` : ""}`
+      `- ${plain(run.friendlyId, RUN_ID, "error-run-id")} | ${renderRunStatus(run.status, "error-run-status", 128)} | ${version} | created ${run.createdAt}${run.finishedAt ? ` | finished ${run.finishedAt}` : ""}`
     );
   }
   const next = runList.pagination.next && renderCursor(runList.pagination.next);

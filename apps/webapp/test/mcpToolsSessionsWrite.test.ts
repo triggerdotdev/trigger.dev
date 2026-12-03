@@ -15,7 +15,7 @@ import {
   createTestOrgProjectWithMember,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
-import { approveAll, expectPending, pending, resetConfirmations } from "./helpers/mcpConfirm";
+import type * as McpConfirm from "./helpers/mcpConfirm";
 
 vi.setConfig({ testTimeout: 90_000 });
 
@@ -63,6 +63,10 @@ let redis: Awaited<ReturnType<typeof createRedisContainer>>;
 let streams: S2RealtimeStreams;
 let createSessionsWriteTools: typeof CreateSessionsWriteTools;
 let BINDING_KEPT: string;
+let approveAll: typeof McpConfirm.approveAll;
+let expectPending: typeof McpConfirm.expectPending;
+let pending: typeof McpConfirm.pending;
+let resetConfirmations: typeof McpConfirm.resetConfirmations;
 
 beforeAll(async () => {
   [s2, redis] = await Promise.all([createS2Container(), createRedisContainer({})]);
@@ -74,6 +78,8 @@ beforeAll(async () => {
     CACHE_REDIS_TLS_DISABLED: "true",
   });
   ({ createSessionsWriteTools, BINDING_KEPT } = await import("~/mcp/tools/sessionsWrite.server"));
+  ({ approveAll, expectPending, pending, resetConfirmations } =
+    await import("./helpers/mcpConfirm"));
   const { S2RealtimeStreams } = await import("~/services/realtime/s2realtimeStreams.server");
   streams = new S2RealtimeStreams({
     endpoint: `${s2.endpoint}/v1`,

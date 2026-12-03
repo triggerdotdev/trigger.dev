@@ -60,7 +60,11 @@ describe("applyGlobalGracedFlips — the shard-set list is stamped, not bare-wri
   postgresTest("a genuine list change stamps prev + flippedAt", async ({ prisma }) => {
     await makeSetMultipleFlags(prisma)({ [FEATURE_FLAG.runOpsMintShardSet]: "a" });
 
-    await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" }, 60_000);
+    await applyGlobalGracedFlips(
+      prisma,
+      { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" },
+      () => 60_000
+    );
 
     const m = await readFlags(prisma, SET_KEYS);
     expect(m[FEATURE_FLAG.runOpsMintShardSet]).toBe("a,b");
@@ -69,7 +73,7 @@ describe("applyGlobalGracedFlips — the shard-set list is stamped, not bare-wri
   });
 
   postgresTest("a first activation stamps an empty prev, which graces it", async ({ prisma }) => {
-    await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a" }, 60_000);
+    await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a" }, () => 60_000);
 
     const m = await readFlags(prisma, SET_KEYS);
     expect(m[FEATURE_FLAG.runOpsMintShardSetPrev]).toBe("");
@@ -79,10 +83,18 @@ describe("applyGlobalGracedFlips — the shard-set list is stamped, not bare-wri
   postgresTest(
     "a reordered list is not a change, so the clock is not reset",
     async ({ prisma }) => {
-      await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" }, 60_000);
+      await applyGlobalGracedFlips(
+        prisma,
+        { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" },
+        () => 60_000
+      );
       const first = await readFlags(prisma, SET_KEYS);
 
-      await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "b,a" }, 60_000);
+      await applyGlobalGracedFlips(
+        prisma,
+        { [FEATURE_FLAG.runOpsMintShardSet]: "b,a" },
+        () => 60_000
+      );
       const second = await readFlags(prisma, SET_KEYS);
 
       expect(second[FEATURE_FLAG.runOpsMintShardSetFlippedAt]).toBe(
@@ -104,7 +116,7 @@ describe("applyGlobalGracedFlips — the shard-set list is stamped, not bare-wri
         [FEATURE_FLAG.runOpsMintKind]: "runOpsId",
         [FEATURE_FLAG.runOpsMintShardSet]: "a,b",
       },
-      60_000
+      () => 60_000
     );
 
     const m = await readFlags(prisma, [...SET_KEYS, ...MINT_KIND_KEYS]);
@@ -118,8 +130,8 @@ describe("applyGlobalGracedFlips — the shard-set list is stamped, not bare-wri
     await makeSetMultipleFlags(prisma)({ [FEATURE_FLAG.runOpsMintShardSet]: "a" });
 
     await Promise.all([
-      applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" }, 60_000),
-      applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a,c" }, 60_000),
+      applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" }, () => 60_000),
+      applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintShardSet]: "a,c" }, () => 60_000),
     ]);
 
     const m = await readFlags(prisma, SET_KEYS);
@@ -145,7 +157,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       requestedFlags: { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" },
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     const m = await readFlags(prisma, SET_KEYS);
@@ -164,7 +176,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       },
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     const m = await readFlags(prisma, SET_KEYS);
@@ -177,7 +189,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       requestedFlags: { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" },
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
     const first = await readFlags(prisma, SET_KEYS);
 
@@ -188,7 +200,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       },
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     const m = await readFlags(prisma, SET_KEYS);
@@ -207,7 +219,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
         requestedFlags: { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" },
         catalogKeys: CATALOG_KEYS,
         ...SELF_HOSTED,
-        graceMs: 60_000,
+        graceMsFor: () => 60_000,
       });
       const first = await readFlags(prisma, MINT_KIND_KEYS);
 
@@ -218,7 +230,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
         },
         catalogKeys: CATALOG_KEYS,
         ...SELF_HOSTED,
-        graceMs: 60_000,
+        graceMsFor: () => 60_000,
       });
 
       const m = await readFlags(prisma, MINT_KIND_KEYS);
@@ -240,14 +252,14 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
         requestedFlags: { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" },
         catalogKeys: CATALOG_KEYS,
         ...SELF_HOSTED,
-        graceMs: 60_000,
+        graceMsFor: () => 60_000,
       });
 
       await replaceGlobalFeatureFlags(prisma, {
         requestedFlags: {},
         catalogKeys: CATALOG_KEYS,
         ...SELF_HOSTED,
-        graceMs: 60_000,
+        graceMsFor: () => 60_000,
       });
 
       const m = await readFlags(prisma, SET_KEYS);
@@ -263,14 +275,14 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       requestedFlags: { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" },
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     await replaceGlobalFeatureFlags(prisma, {
       requestedFlags: {},
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     const m = await readFlags(prisma, MINT_KIND_KEYS);
@@ -286,7 +298,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       requestedFlags: { [FEATURE_FLAG.runOpsMintShardSet]: "a,b" },
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     await replaceGlobalFeatureFlags(prisma, {
@@ -294,7 +306,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       catalogKeys: CATALOG_KEYS,
       isManagedCloud: false,
       unlockLockedFlags: true,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     const m = await readFlags(prisma, SET_KEYS);
@@ -310,7 +322,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       requestedFlags: {},
       catalogKeys: CATALOG_KEYS,
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     const m = await readFlags(prisma, [FEATURE_FLAG.mollifierEnabled]);
@@ -322,7 +334,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       requestedFlags: { [FEATURE_FLAG.runResidencyEnabled]: true },
       catalogKeys: [...CATALOG_KEYS, ...SWITCH_KEYS],
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     const m = await readFlags(prisma, SWITCH_KEYS);
@@ -345,7 +357,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
         requestedFlags: {},
         catalogKeys: [...CATALOG_KEYS, ...SWITCH_KEYS],
         ...SELF_HOSTED,
-        graceMs: 60_000,
+        graceMsFor: () => 60_000,
       });
 
       const m = await readFlags(prisma, SWITCH_KEYS);
@@ -368,7 +380,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       requestedFlags: {},
       catalogKeys: [...CATALOG_KEYS, ...SWITCH_KEYS],
       ...SELF_HOSTED,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     expect(await readFlags(prisma, SWITCH_KEYS)).toEqual({
@@ -388,14 +400,14 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
         },
         catalogKeys: [...CATALOG_KEYS, ...SWITCH_KEYS],
         ...SELF_HOSTED,
-        graceMs: 60_000,
+        graceMsFor: () => 60_000,
       });
 
       await replaceGlobalFeatureFlags(prisma, {
         requestedFlags: {},
         catalogKeys: [...CATALOG_KEYS, ...SWITCH_KEYS],
         ...SELF_HOSTED,
-        graceMs: 60_000,
+        graceMsFor: () => 60_000,
       });
 
       expect(await readFlags(prisma, MINT_KIND_KEYS)).toEqual({});
@@ -418,7 +430,7 @@ describe("replaceGlobalFeatureFlags — the admin page cannot bypass the stamp",
       catalogKeys: [...CATALOG_KEYS, ...SWITCH_KEYS],
       isManagedCloud: false,
       unlockLockedFlags: true,
-      graceMs: 60_000,
+      graceMsFor: () => 60_000,
     });
 
     expect(await readFlags(prisma, SWITCH_KEYS)).toEqual({

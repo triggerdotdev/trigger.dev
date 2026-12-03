@@ -11,13 +11,7 @@ import {
 } from "~/services/routeBuilders/apiBuilder.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
-import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
-import { createWaitpointStoreEnabledResolver } from "~/v3/utils/waitpointStoreEnabled.server";
-
-const waitpointStoreEnabled = createWaitpointStoreEnabledResolver(
-  () => globalFlagsRegistry.current(),
-  prisma
-);
+import { waitpointStoreEnabled } from "~/v3/engineOrganizationFlags.server";
 
 const { action } = createActionApiRoute(
   {

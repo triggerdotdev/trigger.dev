@@ -123,7 +123,80 @@ function boundedInt(value: number | undefined, fallback: number, min: number, ma
   return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
-const QUEUE_GATES_LUA_HELPERS = `
+/**
+ * The gate helpers, with or without gate parking (see RunQueueOptions.gateSkipAhead.park).
+ * Without it the text is the one every script has always spliced, so a queue with parking off
+ * runs the same scripts as before. With it, a run parked at a full pool waits in
+ * <pool>:waiters, and a slot freed in that pool wakes the oldest few (see __poolWake).
+ */
+function queueGatesLuaHelpers(park: boolean): string {
+  const ifPark = (lua: string) => (park ? lua : "");
+  return `${ifPark(`
+-- Gate parking. A sub-queue whose head is blocked at a full gate pool is parked in its ckIndex
+-- and waits in the pool's waiters zset (__waitersKey), scored by its head run. The member is <master queue key>|<queue>:ck:<key>
+-- without the key prefix, and without the org/proj/env part, which is the pool's own. A slot
+-- freed in the pool moves the oldest count back to their head score in the ckIndex and the
+-- master queue, so the next dequeue reads them; admission is still the dequeue's decision.
+-- A waiter whose sub-queue is gone, or is already due, is dropped and nothing is written.
+-- __parkPool and __parkTtl are the pool and head TTL of the block the current candidate
+-- met; __parkRoom is a pool its hint named that turned out to have room.
+local __parkPool, __parkTtl, __parkRoom = nil, nil, nil
+-- A pool's waiters: <base>:ckWaiters:<key>, <base>:waiters or <base>:groupWaiters. Like ckHint,
+-- names no queue-derived key can take, whatever a concurrency key contains.
+local function __waitersKey(setKey)
+  local group = ':groupConcurrency'
+  if string.sub(setKey, -#group) == group then
+    return string.sub(setKey, 1, -#group - 1) .. ':groupWaiters'
+  end
+  local variant = string.sub(setKey, 1, -#':currentConcurrency' - 1)
+  local p = string.find(variant, ':ck:', 1, true)
+  if p then return string.sub(variant, 1, p - 1) .. ':ckWaiters:' .. string.sub(variant, p + 4) end
+  return variant .. ':waiters'
+end
+-- Pops until count waiters are woken, dropping dead entries (a sub-queue gone or already due)
+-- on the way. It pops no more once 20 have been dropped; a pop takes up to count entries, so a
+-- reconcile wake for many pruned slots can drop more than 20 in its one pop.
+local function __poolWake(setKey, keyPrefix, count)
+  local q = string.find(setKey, ':queue:', #keyPrefix + 1, true)
+  if not q then return end
+  local envPart = string.sub(setKey, #keyPrefix + 1, q + 6)
+  local waitersKey = __waitersKey(setKey)
+  local woken, dropped = 0, 0
+  while woken < count and dropped < 20 do
+    local popped = redis.call('ZPOPMIN', waitersKey, count - woken)
+    if #popped == 0 then return end
+    for i = 1, #popped, 2 do
+      local member, score = popped[i], tonumber(popped[i + 1])
+      local bar = string.find(member, '|', 1, true)
+      local ck = bar and string.find(member, ':ck:', bar + 1, true)
+      local current = nil
+      local queueName, ckIndexKey, subQueue
+      if ck then
+        queueName = envPart .. string.sub(member, bar + 1, ck - 1)
+        ckIndexKey = keyPrefix .. queueName .. ':ckIndex'
+        subQueue = envPart .. string.sub(member, bar + 1)
+        current = redis.call('ZSCORE', ckIndexKey, subQueue)
+      end
+      -- Still parked with the same head: the key's oldest run has the score it parked with.
+      -- A key whose head was removed or replaced is not waiting on this pool any more.
+      local head = current and tonumber(current) > score
+        and redis.call('ZRANGE', keyPrefix .. subQueue, 0, 0, 'WITHSCORES')
+      if head and head[2] and tonumber(head[2]) == score then
+        woken = woken + 1
+        redis.call('ZADD', ckIndexKey, score, subQueue)
+        local masterQueueKey = keyPrefix .. string.sub(member, 1, bar - 1)
+        local wildcard = queueName .. ':ck:*'
+        local masterScore = redis.call('ZSCORE', masterQueueKey, wildcard)
+        if not masterScore or tonumber(masterScore) > score then
+          redis.call('ZADD', masterQueueKey, score, wildcard)
+        end
+      else
+        dropped = dropped + 1
+      end
+    end
+  end
+end
+`)}
 local function __gateKeys(gatesKeyPrefix, msg, gate)
   local base = gatesKeyPrefix .. '{org:' .. msg.orgId .. '}:proj:' .. msg.projectId .. ':env:' .. msg.environmentId .. ':queue:' .. gate.queue
   local gateKey = gate.concurrencyKey
@@ -229,7 +302,8 @@ local function __gateReconcile(setKey, msgKeyPrefix, reconcileKeyPrefix, rc, kin
   end
   if pruned > 0 and limit and tonumber(redis.call('SCARD', setKey) or '0') < limit then
     rc.unblocked = rc.unblocked + 1
-  end
+  end${ifPark(`
+  if pruned > 0 and reconcileKeyPrefix then __poolWake(setKey, reconcileKeyPrefix, pruned + 2) end`)}
 end
 
 -- Per-key override key for a concurrency-key variant: <base>:ckLimit:<key>. Queue names
@@ -314,7 +388,8 @@ end
 -- read. A pool this check's reconcile just pruned is left to be looked at again.
 local function __hintBlock(memo, pruned, variant, messageId, kind, base, gateKey, ttlExpiresAt)
   __hintWrite(variant, messageId, kind, base, gateKey, ttlExpiresAt)
-  if kind and not pruned then memo[__hintSetKey(kind, base, gateKey)] = true end
+  if kind and not pruned then memo[__hintSetKey(kind, base, gateKey)] = true end${ifPark(`
+  if kind and not pruned then __parkPool, __parkTtl = __hintSetKey(kind, base, gateKey), ttlExpiresAt end`)}
 end
 
 -- Whether the pool a hint names is full for this message, by the rule __gatesHaveCapacity
@@ -340,7 +415,8 @@ local function __hintPoolFull(memo, kind, base, gateKey, messageId, envLimit, ke
       full = tonumber(redis.call('SCARD', setKey) or '0') >= limit
     end
     memo[setKey] = full
-  end
+  end${ifPark(`
+  if not memo[setKey] then __parkRoom = setKey end`)}
   return memo[setKey]
 end
 
@@ -356,7 +432,8 @@ local function __hintBlocked(memo, variant, messageId, now, envLimit, keyLimitsE
     and type(d[3]) == 'string' and type(d[4]) == 'string'
     and type(d[5]) == 'number' and (d[5] == 0 or d[5] > now)
     and redis.call('EXISTS', msgKeyPrefix .. messageId) == 1
-    and __hintPoolFull(memo, d[2], d[3], d[4], messageId, envLimit, keyLimitsEnabled, msgKeyPrefix, gatesKeyPrefix, rc) then
+    and __hintPoolFull(memo, d[2], d[3], d[4], messageId, envLimit, keyLimitsEnabled, msgKeyPrefix, gatesKeyPrefix, rc) then${ifPark(`
+    __parkPool, __parkTtl = __hintSetKey(d[2], d[3], d[4]), d[5]`)}
     return true
   end
   redis.call('DEL', hintKey)
@@ -380,8 +457,16 @@ local function __gatesRelease(gatesKeyPrefix, rawPayload, messageId)
   for _, gate in ipairs(msg.gates) do
     local base, variant = __gateKeys(gatesKeyPrefix, msg, gate)
     local removed = redis.call('SREM', variant .. ':currentConcurrency', messageId)
-    if removed == 1 then
-      redis.call('SREM', base .. ':groupConcurrency', messageId)
+    if removed == 1 then${
+      park
+        ? `
+      __poolWake(variant .. ':currentConcurrency', gatesKeyPrefix, 3)
+      if redis.call('SREM', base .. ':groupConcurrency', messageId) == 1 then
+        __poolWake(base .. ':groupConcurrency', gatesKeyPrefix, 3)
+      end`
+        : `
+      redis.call('SREM', base .. ':groupConcurrency', messageId)`
+    }
     end
   end
 end
@@ -422,6 +507,34 @@ local function __gateQueuedDeltaRaw(gatesKeyPrefix, rawPayload, delta)
   if not ok then return end
   __gateQueuedDelta(gatesKeyPrefix, msg, delta)
 end`;
+}
+
+const QUEUE_GATES_LUA_HELPERS = queueGatesLuaHelpers(false);
+const QUEUE_GATES_PARK_LUA_HELPERS = queueGatesLuaHelpers(true);
+
+/** Suffix of the gate-parking variant of a script, e.g. acknowledgeMessageGatePark. */
+const GATE_PARK_SUFFIX = "GatePark";
+/** The scripts gate parking changes: every one that releases a gate slot, reconciles or parks. */
+const GATE_PARK_COMMANDS = [
+  "enqueueMessage",
+  "enqueueMessageWithTtl",
+  "enqueueMessageCkTracked",
+  "enqueueMessageWithTtlCkTracked",
+  "expireTtlRunsTracked",
+  "dequeueMessagesFromQueue",
+  "dequeueMessagesFromCkQueueTracked",
+  "acknowledgeMessage",
+  "acknowledgeMessageCkTracked",
+  "nackMessage",
+  "nackMessageCkTracked",
+  "moveToDeadLetterQueue",
+  "moveToDeadLetterQueueCkTracked",
+  "releaseConcurrency",
+  "releaseConcurrencyTracked",
+  "clearMessageFromConcurrencySets",
+  "clearMessageFromConcurrencySetsTracked",
+] as const;
+type GateParkCommand = (typeof GATE_PARK_COMMANDS)[number];
 
 // Prelude spliced at the top of every gauge-carrying script: declares the gauge slot and
 // the return wrapper. A splice fills __qm_g; every return goes through __qmret so the reply
@@ -529,7 +642,7 @@ const QUEUE_METRICS_CK_DEQUEUE_GAUGE_LUA = createMetricsGaugeComputeLua({
   ...QUEUE_METRICS_TOTAL_GAUGE_EXTRAS,
 });
 
-const ckDeadLetterLua = () => `
+const ckDeadLetterLua = (gatesLua: string) => `
 -- Keys:
 local masterQueueKey = KEYS[1]
 local messageKey = KEYS[2]
@@ -550,7 +663,7 @@ local messageId = ARGV[1]
 local messageQueueName = ARGV[2]
 local ckWildcardName = ARGV[3]
 local keyPrefix = ARGV[4]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 local rawPayload = redis.call('GET', messageKey)
 
@@ -613,7 +726,7 @@ end
 __gatesRelease(keyPrefix, rawPayload, messageId)
 `;
 
-const ckAcknowledgeLua = () => `
+const ckAcknowledgeLua = (gatesLua: string) => `
 -- Keys:
 local masterQueueKey = KEYS[1]
 local messageKey = KEYS[2]
@@ -636,7 +749,7 @@ local messageKeyValue = ARGV[3]
 local removeFromWorkerQueue = ARGV[4]
 local ckWildcardName = ARGV[5]
 local keyPrefix = ARGV[6]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 local rawPayload = redis.call('GET', messageKey)
 
@@ -705,7 +818,7 @@ if removeFromWorkerQueue == '1' then
 end
 `;
 
-const ckNackLua = () => `
+const ckNackLua = (gatesLua: string) => `
 -- Keys:
 local masterQueueKey = KEYS[1]
 local messageKey = KEYS[2]
@@ -730,7 +843,7 @@ local ckWildcardName = ARGV[5]
 local keyPrefix = ARGV[6]
 -- TTL (seconds) applied to counter lazy-init SETs
 local counterTtl = ARGV[7]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 local function decrFloored(key)
   if tonumber(redis.call('GET', key) or '0') > 0 then
@@ -805,7 +918,7 @@ if messageQueueName ~= ckWildcardName then
 end
 `;
 
-const ckEnqueueLua = () => `
+const ckEnqueueLua = (gatesLua: string, park = false) => `
 local masterQueueKey = KEYS[1]
 local queueKey = KEYS[2]
 local messageKey = KEYS[3]
@@ -854,7 +967,7 @@ local gatesEnabled = ARGV[14] == '1'
 local concurrencyKeyLimitsEnabled = ARGV[15] == '1'
 
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Fast path: check if we can skip the queue and go directly to worker queue
 if enableFastPath == '1' then
@@ -948,7 +1061,14 @@ end
 
 -- Rebalance CK index
 local earliest = redis.call('ZRANGE', queueKey, 0, 0, 'WITHSCORES')
-if #earliest > 0 then
+if #earliest > 0${
+  park
+    ? `
+  -- Keep a parked (or retrying) key's entry while its head is unchanged; reset it only when this
+  -- run is the new head or the key has no entry yet.
+  and (earliest[1] == messageId or not redis.call('ZSCORE', ckIndexKey, queueName))`
+    : ""
+} then
   redis.call('ZADD', ckIndexKey, earliest[2], queueName)
 end
 
@@ -981,7 +1101,7 @@ ${QUEUE_METRICS_CK_ENQUEUE_GAUGE_LUA}
 return __qmret(0)
       `;
 
-const ckEnqueueWithTtlLua = () => `
+const ckEnqueueWithTtlLua = (gatesLua: string, park = false) => `
 local masterQueueKey = KEYS[1]
 local queueKey = KEYS[2]
 local messageKey = KEYS[3]
@@ -1033,7 +1153,7 @@ local gatesEnabled = ARGV[16] == '1'
 local concurrencyKeyLimitsEnabled = ARGV[17] == '1'
 
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Fast path: check if we can skip the queue and go directly to worker queue
 if enableFastPath == '1' then
@@ -1118,7 +1238,14 @@ end
 
 -- Rebalance CK index
 local earliest = redis.call('ZRANGE', queueKey, 0, 0, 'WITHSCORES')
-if #earliest > 0 then
+if #earliest > 0${
+  park
+    ? `
+  -- Keep a parked (or retrying) key's entry while its head is unchanged; reset it only when this
+  -- run is the new head or the key has no entry yet.
+  and (earliest[1] == messageId or not redis.call('ZSCORE', ckIndexKey, queueName))`
+    : ""
+} then
   redis.call('ZADD', ckIndexKey, earliest[2], queueName)
 end
 
@@ -1265,6 +1392,30 @@ export type RunQueueOptions = {
   gateSkipAhead?: {
     enabled?: boolean;
     readMultiplier?: number;
+    /**
+     * Gate parking (needs skip-ahead). While on, a gate-blocked sub-queue is not retried every
+     * second: it is parked for about `parked / rechecksPerSecond` seconds, where `parked` is how
+     * many sub-queues on the queue are waiting, between 1s and `maxMs()`, and no later than its
+     * head run's TTL. It also waits on its pool, and a slot freed there by a gate release or a
+     * reconcile prune makes the oldest few waiters due at once. So a queue re-reads about
+     * `rechecksPerSecond` blocked sub-queues a second, however many there are, up to
+     * `rechecksPerSecond * maxMs / 1000` of them. Capacity freed any other way (a limit raised,
+     * gates switched off, a run of the gate's own queue finishing, a waiter past a pool's oldest
+     * 1000) is found when the park ends.
+     */
+    park?: {
+      /**
+       * Read on every call that could park or wake. While it returns false (the default), the
+       * call runs exactly the scripts and arguments it runs without parking. Sub-queues parked
+       * before a switch-off are then not woken; they come due when their park ends, at most the
+       * longest park in force when they were parked.
+       */
+      active?: () => boolean;
+      /** Default 50 a second (1-10,000). */
+      rechecksPerSecond?: number;
+      /** The longest park, read on every parking dequeue. Default 60,000 ms (1,000-600,000). */
+      maxMs?: () => number | undefined;
+    };
   };
   workerOptions?: {
     pollIntervalMs?: number;
@@ -1396,6 +1547,12 @@ export class RunQueue {
   private reconcileArgs: [string, string, string, string];
   /** Dequeue script ARGV: the skip-ahead read multiplier, "0" when skip-ahead is disabled. */
   private gateSkipAheadArg: string;
+  /** Gate parking's switch, rate and longest park; undefined when skip-ahead is off. */
+  private gatePark:
+    | { active: () => boolean; rechecksPerSecond: number; maxMs: () => number | undefined }
+    | undefined;
+  /** Each script's base text, so the parking pass defines only the scripts parking changes. */
+  #baseScripts = new Map<string, string>();
   private _gateSkipAheadExhausted: Counter;
   private _dequeueScriptDuration: Histogram;
   private _reconcilePasses: Counter;
@@ -1416,6 +1573,15 @@ export class RunQueue {
     this.gateSkipAheadArg = options.gateSkipAhead?.enabled
       ? String(boundedInt(options.gateSkipAhead.readMultiplier, 10, 2, 20))
       : "0";
+    const park = options.gateSkipAhead?.park;
+    this.gatePark =
+      options.gateSkipAhead?.enabled && park?.active
+        ? {
+            active: park.active,
+            rechecksPerSecond: boundedInt(park.rechecksPerSecond, 50, 1, 10_000),
+            maxMs: park.maxMs ?? (() => undefined),
+          }
+        : undefined;
     this.retryOptions = options.retryOptions ?? defaultRetrySettings;
     this.redis = createRedisClient(options.redis, {
       onError: (error) => {
@@ -1550,7 +1716,8 @@ export class RunQueue {
     this.#setupLuaLogSubscriber();
     this.#startMasterQueueConsumers();
     this.#startTtlConsumers();
-    this.#registerCommands();
+    this.#registerCommands(false);
+    if (this.gatePark) this.#registerCommands(true);
   }
 
   get name() {
@@ -2663,7 +2830,7 @@ export class RunQueue {
         // runningCounter stays in sync. Non-CK queues keep the original
         // release path — no counter to maintain.
         if (message.concurrencyKey) {
-          return this.redis.releaseConcurrencyTracked(
+          return this.#gateCommand("releaseConcurrencyTracked")(
             this.keys.queueCurrentConcurrencyKeyFromQueue(message.queue),
             this.keys.envCurrentConcurrencyKeyFromQueue(message.queue),
             this.keys.queueCurrentDequeuedKeyFromQueue(message.queue),
@@ -2678,7 +2845,7 @@ export class RunQueue {
           );
         }
 
-        return this.redis.releaseConcurrency(
+        return this.#gateCommand("releaseConcurrency")(
           this.keys.queueCurrentConcurrencyKeyFromQueue(message.queue),
           this.keys.envCurrentConcurrencyKeyFromQueue(message.queue),
           this.keys.queueCurrentDequeuedKeyFromQueue(message.queue),
@@ -3120,7 +3287,7 @@ export class RunQueue {
     const visibilityTimeoutMs = (ttlSystem.visibilityTimeoutMs ?? 30_000).toString();
 
     // Atomically get and remove expired runs from TTL set, ack them from normal queues, and enqueue to TTL worker
-    const results = await this.redis.expireTtlRunsTracked(
+    const results = await this.#gateCommand("expireTtlRunsTracked")(
       ttlQueueKey,
       keyPrefix,
       now.toString(),
@@ -3740,7 +3907,7 @@ export class RunQueue {
       const totalConcurrencyEnabledArg = this.options.totalConcurrencyEnabled ? "1" : "0";
 
       if (ttlInfo) {
-        result = await this.redis.enqueueMessageWithTtlCkTracked(
+        result = await this.#gateCommand("enqueueMessageWithTtlCkTracked")(
           // keys
           masterQueueKey,
           queueKey,
@@ -3781,7 +3948,7 @@ export class RunQueue {
           metricsGaugeArg
         );
       } else {
-        result = await this.redis.enqueueMessageCkTracked(
+        result = await this.#gateCommand("enqueueMessageCkTracked")(
           // keys
           masterQueueKey,
           queueKey,
@@ -3821,7 +3988,7 @@ export class RunQueue {
       }
     } else if (ttlInfo) {
       // Use the TTL-aware enqueue that atomically adds to both queues
-      result = await this.redis.enqueueMessageWithTtl(
+      result = await this.#gateCommand("enqueueMessageWithTtl")(
         // keys
         masterQueueKey,
         queueKey,
@@ -3857,7 +4024,7 @@ export class RunQueue {
         metricsGaugeArg
       );
     } else {
-      result = await this.redis.enqueueMessage(
+      result = await this.#gateCommand("enqueueMessage")(
         // keys
         masterQueueKey,
         queueKey,
@@ -3949,7 +4116,7 @@ export class RunQueue {
       const metricsGaugeArg = this.#queueMetricsGaugeArg();
       const scriptStartedAt = performance.now();
 
-      const reply = await this.redis.dequeueMessagesFromQueue(
+      const reply = await this.#gateCommand("dequeueMessagesFromQueue")(
         //keys
         messageQueue,
         queueConcurrencyLimitKey,
@@ -4090,9 +4257,19 @@ export class RunQueue {
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(ckWildcardQueue);
 
       const metricsGaugeArg = this.#queueMetricsGaugeArg();
+      // Only the parking script takes the park rate and longest park.
+      const parking = this.#gateParkOn();
+      const argsTail: [string] | [string, string, string] =
+        parking && this.gatePark
+          ? [
+              String(this.gatePark.rechecksPerSecond),
+              String(boundedInt(this.#gateParkMaxMs(), 60_000, 1000, 600_000)),
+              metricsGaugeArg,
+            ]
+          : [metricsGaugeArg];
       const scriptStartedAt = performance.now();
 
-      const reply = await this.redis.dequeueMessagesFromCkQueueTracked(
+      const reply = await this.#gateCommand("dequeueMessagesFromCkQueueTracked", parking)(
         //keys
         ckIndexKey,
         queueConcurrencyLimitKey,
@@ -4119,7 +4296,7 @@ export class RunQueue {
         this.options.concurrencyKeyLimitsEnabled ? "1" : "0",
         ...this.reconcileArgs,
         this.gateSkipAheadArg,
-        metricsGaugeArg
+        ...argsTail
       );
 
       /** Reply is [flatMessages|null, gauge|null, reconcile|null, skipAheadExhausted?]; the CK aggregate gauge rides here. */
@@ -4351,7 +4528,7 @@ export class RunQueue {
       const lengthCounterKey = this.keys.queueLengthCounterKeyFromQueue(message.queue);
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(message.queue);
 
-      return this.redis.acknowledgeMessageCkTracked(
+      return this.#gateCommand("acknowledgeMessageCkTracked")(
         masterQueueKey,
         messageKey,
         messageQueue,
@@ -4374,7 +4551,7 @@ export class RunQueue {
       );
     }
 
-    return this.redis.acknowledgeMessage(
+    return this.#gateCommand("acknowledgeMessage")(
       masterQueueKey,
       messageKey,
       messageQueue,
@@ -4437,7 +4614,7 @@ export class RunQueue {
     });
 
     if (fullQueue.includes(":ck:")) {
-      return this.redis.clearMessageFromConcurrencySetsTracked(
+      return this.#gateCommand("clearMessageFromConcurrencySetsTracked")(
         queueCurrentConcurrencyKey,
         envCurrentConcurrencyKey,
         queueCurrentDequeuedKey,
@@ -4452,7 +4629,7 @@ export class RunQueue {
       );
     }
 
-    return this.redis.clearMessageFromConcurrencySets(
+    return this.#gateCommand("clearMessageFromConcurrencySets")(
       queueCurrentConcurrencyKey,
       envCurrentConcurrencyKey,
       queueCurrentDequeuedKey,
@@ -4502,7 +4679,7 @@ export class RunQueue {
       const lengthCounterKey = this.keys.queueLengthCounterKeyFromQueue(message.queue);
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(message.queue);
 
-      await this.redis.nackMessageCkTracked(
+      await this.#gateCommand("nackMessageCkTracked")(
         //keys
         masterQueueKey,
         messageKey,
@@ -4526,7 +4703,7 @@ export class RunQueue {
         String(this.counterTtlSeconds)
       );
     } else {
-      await this.redis.nackMessage(
+      await this.#gateCommand("nackMessage")(
         //keys
         masterQueueKey,
         messageKey,
@@ -4568,7 +4745,7 @@ export class RunQueue {
       const lengthCounterKey = this.keys.queueLengthCounterKeyFromQueue(message.queue);
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(message.queue);
 
-      await this.redis.moveToDeadLetterQueueCkTracked(
+      await this.#gateCommand("moveToDeadLetterQueueCkTracked")(
         masterQueueKey,
         messageKey,
         messageQueue,
@@ -4588,7 +4765,7 @@ export class RunQueue {
         this.options.redis.keyPrefix ?? ""
       );
     } else {
-      await this.redis.moveToDeadLetterQueue(
+      await this.#gateCommand("moveToDeadLetterQueue")(
         masterQueueKey,
         messageKey,
         messageQueue,
@@ -4941,8 +5118,56 @@ export class RunQueue {
     });
   }
 
-  #registerCommands() {
-    this.redis.defineCommand("migrateLegacyMasterQueues", {
+  /**
+   * Whether this call runs the gate-parking scripts. Read per call so the switch needs no
+   * restart; while off, a call runs exactly the scripts and arguments it runs without parking.
+   */
+  #gateParkOn(): boolean {
+    if (!this.gatePark) return false;
+    try {
+      return this.gatePark.active();
+    } catch {
+      return false;
+    }
+  }
+
+  #gateParkMaxMs(): number | undefined {
+    try {
+      return this.gatePark?.maxMs();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The command to call for a script that gate parking changes: its parking variant while on. */
+  #gateCommand<K extends GateParkCommand>(name: K, parking = this.#gateParkOn()): Redis[K] {
+    const command = parking
+      ? (this.redis as unknown as Record<string, Redis[K]>)[`${name}${GATE_PARK_SUFFIX}`]
+      : this.redis[name];
+    return (command as (...args: unknown[]) => unknown).bind(this.redis) as Redis[K];
+  }
+
+  /**
+   * Defines every script; with `park`, defines the gate-parking variant (named with
+   * GATE_PARK_SUFFIX) of each script whose text parking changes, and only those.
+   */
+  #registerCommands(park: boolean) {
+    const gatesLua = park ? QUEUE_GATES_PARK_LUA_HELPERS : QUEUE_GATES_LUA_HELPERS;
+    const parkLua = (lua: string) => (park ? lua : "");
+    const parkVariants = new Set<string>();
+    const defineCommand = (name: string, definition: { numberOfKeys?: number; lua: string }) => {
+      if (!park) {
+        this.#baseScripts.set(name, definition.lua);
+        this.redis.defineCommand(name, definition);
+      } else if (this.#baseScripts.get(name) !== definition.lua) {
+        if (!(GATE_PARK_COMMANDS as readonly string[]).includes(name)) {
+          throw new Error(`Gate parking changes ${name}, which is not in GATE_PARK_COMMANDS`);
+        }
+        this.redis.defineCommand(`${name}${GATE_PARK_SUFFIX}`, definition);
+        parkVariants.add(name);
+      }
+    };
+    defineCommand("migrateLegacyMasterQueues", {
       numberOfKeys: 1,
       lua: `
 local masterQueueKey = KEYS[1]
@@ -4981,7 +5206,7 @@ end
     //
     // When enableFastPath == '0', the script skips the fast-path check entirely and behaves
     // identically to the pre-fast-path version (with the addition of returning 0).
-    this.redis.defineCommand("enqueueMessage", {
+    defineCommand("enqueueMessage", {
       numberOfKeys: 14,
       lua: `
 local masterQueueKey = KEYS[1]
@@ -5024,7 +5249,7 @@ local totalConcurrencyEnabled = ARGV[12] == '1'
 local concurrencyKeyLimitsEnabled = ARGV[13] == '1'
 
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Fast path: check if we can skip the queue and go directly to worker queue
 if enableFastPath == '1' then
@@ -5128,7 +5353,7 @@ return __qmret(0)
     // On fast path, the TTL sorted set is intentionally skipped — the expireRun worker job
     // (scheduled independently before enqueue) handles TTL expiry. This mirrors what
     // dequeueMessagesFromQueue does: it removes from the TTL set when dequeuing.
-    this.redis.defineCommand("enqueueMessageWithTtl", {
+    defineCommand("enqueueMessageWithTtl", {
       numberOfKeys: 15,
       lua: `
 local masterQueueKey = KEYS[1]
@@ -5174,7 +5399,7 @@ local totalConcurrencyEnabled = ARGV[14] == '1'
 local concurrencyKeyLimitsEnabled = ARGV[15] == '1'
 
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Fast path: check if we can skip the queue and go directly to worker queue
 if enableFastPath == '1' then
@@ -5281,7 +5506,7 @@ return __qmret(0)
     // CK-aware enqueue: adds to CK index + master queue with :ck:* member.
     // Same fast-path logic as enqueueMessage. For CK queues, the fast-path checks the
     // per-CK sub-queue for available messages and the per-CK concurrency limit.
-    this.redis.defineCommand("enqueueMessageCk", {
+    defineCommand("enqueueMessageCk", {
       numberOfKeys: 13,
       lua: `
 local masterQueueKey = KEYS[1]
@@ -5385,7 +5610,7 @@ return __qmret(0)
 
     // CK-aware enqueue with TTL tracking. Combines CK and TTL behavior with fast path.
     // On fast path: skips both the CK sub-queue and TTL sorted set.
-    this.redis.defineCommand("enqueueMessageWithTtlCk", {
+    defineCommand("enqueueMessageWithTtlCk", {
       numberOfKeys: 14,
       lua: `
 local masterQueueKey = KEYS[1]
@@ -5501,18 +5726,18 @@ return __qmret(0)
     // ckIndex variants + the base queue zset. The runningCounter is touched in the
     // *Tracked variants of dequeueMessageFromKey and the ack/nack/dlq/release/clear
     // scripts.
-    this.redis.defineCommand("enqueueMessageCkTracked", {
+    defineCommand("enqueueMessageCkTracked", {
       numberOfKeys: 17,
-      lua: ckEnqueueLua(),
+      lua: ckEnqueueLua(gatesLua, park),
     });
 
-    this.redis.defineCommand("enqueueMessageWithTtlCkTracked", {
+    defineCommand("enqueueMessageWithTtlCkTracked", {
       numberOfKeys: 18,
-      lua: ckEnqueueWithTtlLua(),
+      lua: ckEnqueueWithTtlLua(gatesLua, park),
     });
 
     // Expire TTL runs - atomically removes from TTL set, acknowledges from normal queue, and enqueues to TTL worker
-    this.redis.defineCommand("expireTtlRuns", {
+    defineCommand("expireTtlRuns", {
       numberOfKeys: 1,
       lua: `
 local ttlQueueKey = KEYS[1]
@@ -5634,7 +5859,7 @@ return results
     // Tracked variant: same as expireTtlRuns, with floored DECRs of the
     // per-base-queue lengthCounter (for every successful ZREM from a CK variant)
     // and runningCounter (when SREM from currentDequeued actually removed something).
-    this.redis.defineCommand("expireTtlRunsTracked", {
+    defineCommand("expireTtlRunsTracked", {
       numberOfKeys: 1,
       lua: `
 local ttlQueueKey = KEYS[1]
@@ -5651,7 +5876,7 @@ local function decrFloored(key)
     redis.call('DECR', key)
   end
 end
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 local expiredMembers = redis.call('ZRANGEBYSCORE', ttlQueueKey, '-inf', currentTime, 'LIMIT', 0, batchSize)
 
@@ -5768,7 +5993,7 @@ return results
       `,
     });
 
-    this.redis.defineCommand("dequeueMessagesFromQueue", {
+    defineCommand("dequeueMessagesFromQueue", {
       numberOfKeys: 12,
       lua: `
 local queueKey = KEYS[1]
@@ -5806,7 +6031,7 @@ local reconcileScanCount = tonumber(ARGV[11]) or 100
 local reconcileLockTtl = tonumber(ARGV[12]) or 10
 local reconcileMaxPasses = tonumber(ARGV[13]) or 2
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 local __reconcile = __reconcileNew(reconcileEnabled, reconcileScanCount, reconcileLockTtl, reconcileMaxPasses)
 -- Sample-at-return: the gauge is computed once, by the return wrapper, so every
 -- exit emits the state as of that exit (post-admission on the success path) and
@@ -5966,7 +6191,7 @@ return __qmret(results)
     });
 
     // CK-aware dequeue: iterates CK sub-queues from CK index
-    this.redis.defineCommand("dequeueMessagesFromCkQueue", {
+    defineCommand("dequeueMessagesFromCkQueue", {
       numberOfKeys: 9,
       lua: `
 local ckIndexKey = KEYS[1]
@@ -6119,7 +6344,7 @@ return results
     // per-base-queue lengthCounter for every message removed from a CK variant
     // (normal dequeue, TTL-expired, or stale-orphan path — all of which were
     // counted at enqueue time).
-    this.redis.defineCommand("dequeueMessagesFromCkQueueTracked", {
+    defineCommand("dequeueMessagesFromCkQueueTracked", {
       numberOfKeys: 13,
       lua: `
 local ckIndexKey = KEYS[1]
@@ -6168,7 +6393,40 @@ local RECONCILE_PASS_CEILING = 30
 local __skipExhausted = false
 local gateSkipped = 0
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}${parkLua(`
+-- Gate parking: a gate-blocked sub-queue comes back after parked / parkRate seconds, 1s to
+-- parkMaxMs and no later than its head's TTL, where parked is how many sub-queues of this
+-- queue are not yet due (counted once a call). It also waits on its pool (see __poolWake).
+-- A block with no pool to wait on, or at a pool its own check just pruned, keeps the 1s retry.
+local parkRate, parkMaxMs = tonumber(ARGV[15]), tonumber(ARGV[16])
+local parkedCount = nil
+local function __park(candidate, ckQueueName, messageScore)
+  if not __parkPool then
+    redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)
+    return
+  end
+  if parkedCount == nil then
+    parkedCount = redis.call('ZCOUNT', ckIndexKey, '(' .. currentTime, '+inf')
+  end
+  local parkMs = math.min(parkMaxMs, math.max(1000, math.floor(parkedCount * 1000 / parkRate)))
+  -- Spread above the 1s floor, +-25% by candidate, so one call's parks do not come due together.
+  parkMs = math.min(parkMaxMs, 1000 + math.floor((parkMs - 1000) * (0.75 + 0.5 * ((candidate * 0.6180339887) % 1))))
+  local parkUntil = currentTime + parkMs
+  if type(__parkTtl) == 'number' and __parkTtl > 0 and __parkTtl < parkUntil then parkUntil = __parkTtl end
+  redis.call('ZADD', ckIndexKey, parkUntil, ckQueueName)
+  local q = string.find(ckQueueName, ':queue:', 1, true)
+  if q then
+    local waitersKey = __waitersKey(__parkPool)
+    -- A pool that stays full keeps its oldest 1000 waiters; the rest are found when their park ends.
+    if redis.call('ZADD', waitersKey, messageScore, string.sub(masterQueueKey, #keyPrefix + 1) .. '|' .. string.sub(ckQueueName, q + 7)) == 1 then
+      redis.call('ZREMRANGEBYRANK', waitersKey, 1000, -1)
+    end
+    -- Never shorten the expiry: keys parked under a longer max still need their waiter entry.
+    if redis.call('PTTL', waitersKey) < 2 * parkMaxMs then
+      redis.call('PEXPIRE', waitersKey, 2 * parkMaxMs)
+    end
+  end
+end`)}
 -- A call that reads further backs off more saturated pools at once, so its reconcile work
 -- is bounded by members scanned rather than by passes alone. It always gets
 -- RECONCILE_SCAN_PASSES passes; beyond those it may go on, over at most
@@ -6284,7 +6542,8 @@ local dequeuedCount = 0
 for candidate, ckQueueName in ipairs(ckQueues) do
   if dequeuedCount >= actualMaxCount or windowLeft <= 0 or candidate > readCount then
     break
-  end
+  end${parkLua(`
+  local admittedBefore = dequeuedCount`)}
 
   local fullQueueKey = keyPrefix .. ckQueueName
   local blockedByGates = false
@@ -6394,7 +6653,7 @@ for candidate, ckQueueName in ipairs(ckQueues) do
       end
 
       if blockedByGates then
-        redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)
+        ${parkLua("__park(candidate, ckQueueName, messageScore)") || "redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)"}
       else
         local earliest = redis.call('ZRANGE', fullQueueKey, 0, 0, 'WITHSCORES')
         if #earliest == 0 then
@@ -6412,7 +6671,12 @@ for candidate, ckQueueName in ipairs(ckQueues) do
       end
     end
   end
-  if __hints and blockedByGates then gateSkipped = gateSkipped + 1 else windowLeft = windowLeft - 1 end
+${parkLua(`  -- Its hint's pool had room that this run did not take: pass the slot to the next waiter there.
+  if __parkRoom and __parkRoom ~= __parkPool and dequeuedCount == admittedBefore then
+    __poolWake(__parkRoom, keyPrefix, 1)
+  end
+  __parkPool, __parkTtl, __parkRoom = nil, nil, nil
+`)}  if __hints and blockedByGates then gateSkipped = gateSkipped + 1 else windowLeft = windowLeft - 1 end
 end
 if gateSkipped > 0 and #ckQueues > readCount and dequeuedCount < actualMaxCount and windowLeft > 0 then
   __skipExhausted = true
@@ -6429,7 +6693,7 @@ return __qmret(results)
       `,
     });
 
-    this.redis.defineCommand("dequeueMessageFromWorkerQueueNonBlocking", {
+    defineCommand("dequeueMessageFromWorkerQueueNonBlocking", {
       lua: `
 for index, workerQueueKey in ipairs(KEYS) do
   local messageId = redis.call('LPOP', workerQueueKey)
@@ -6450,7 +6714,7 @@ return nil
       `,
     });
 
-    this.redis.defineCommand("dequeueMessageFromKey", {
+    defineCommand("dequeueMessageFromKey", {
       numberOfKeys: 1,
       lua: `
 -- Keys:
@@ -6489,7 +6753,7 @@ return message
     // so the init misses any variant that's "running-only" (all messages
     // dequeued, none queued). Those are reabsorbed naturally as messages ack
     // (floored DECR) and new dequeues land.
-    this.redis.defineCommand("dequeueMessageFromKeyTracked", {
+    defineCommand("dequeueMessageFromKeyTracked", {
       numberOfKeys: 1,
       lua: `
 local messageKey = KEYS[1]
@@ -6551,7 +6815,7 @@ return message
       `,
     });
 
-    this.redis.defineCommand("acknowledgeMessage", {
+    defineCommand("acknowledgeMessage", {
       numberOfKeys: 10,
       lua: `
 -- Keys:
@@ -6572,7 +6836,7 @@ local messageQueueName = ARGV[2]
 local messageKeyValue = ARGV[3]
 local removeFromWorkerQueue = ARGV[4]
 local keyPrefix = ARGV[5]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 local rawPayload = redis.call('GET', messageKey)
 
@@ -6612,7 +6876,7 @@ end
 `,
     });
 
-    this.redis.defineCommand("nackMessage", {
+    defineCommand("nackMessage", {
       numberOfKeys: 9,
       lua: `
 -- Keys:
@@ -6632,7 +6896,7 @@ local messageQueueName = ARGV[2]
 local messageData = ARGV[3]
 local messageScore = tonumber(ARGV[4])
 local keyPrefix = ARGV[5]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Update the message data
 redis.call('SET', messageKey, messageData)
@@ -6665,7 +6929,7 @@ end
 `,
     });
 
-    this.redis.defineCommand("moveToDeadLetterQueue", {
+    defineCommand("moveToDeadLetterQueue", {
       numberOfKeys: 10,
       lua: `
 -- Keys:
@@ -6684,7 +6948,7 @@ local groupConcurrencyKey = KEYS[10]
 local messageId = ARGV[1]
 local messageQueueName = ARGV[2]
 local keyPrefix = ARGV[3]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 local rawPayload = redis.call('GET', messageKey)
 
@@ -6720,7 +6984,7 @@ __gatesRelease(keyPrefix, rawPayload, messageId)
     });
 
     // CK-aware acknowledge: rebalances CK index and master queue with :ck:* member
-    this.redis.defineCommand("acknowledgeMessageCk", {
+    defineCommand("acknowledgeMessageCk", {
       numberOfKeys: 10,
       lua: `
 -- Keys:
@@ -6787,7 +7051,7 @@ end
     });
 
     // CK-aware nack: rebalances CK index and master queue with :ck:* member
-    this.redis.defineCommand("nackMessageCk", {
+    defineCommand("nackMessageCk", {
       numberOfKeys: 9,
       lua: `
 -- Keys:
@@ -6846,7 +7110,7 @@ end
     });
 
     // CK-aware move to dead letter queue
-    this.redis.defineCommand("moveToDeadLetterQueueCk", {
+    defineCommand("moveToDeadLetterQueueCk", {
       numberOfKeys: 10,
       lua: `
 -- Keys:
@@ -6909,27 +7173,27 @@ redis.call('SREM', envCurrentDequeuedKey, messageId)
     // per-base-queue lengthCounter (defensive — only fires when the ZREM actually
     // removed something) and runningCounter (when SREM currentDequeued actually
     // removed something).
-    this.redis.defineCommand("acknowledgeMessageCkTracked", {
+    defineCommand("acknowledgeMessageCkTracked", {
       numberOfKeys: 13,
-      lua: ckAcknowledgeLua(),
+      lua: ckAcknowledgeLua(gatesLua),
     });
 
     // Tracked variant: same as nackMessageCk. SREM currentDequeued may DECR
     // runningCounter (floored); ZADD back to the variant zset INCRs
     // lengthCounter only when ZADD reported a new entry.
-    this.redis.defineCommand("nackMessageCkTracked", {
+    defineCommand("nackMessageCkTracked", {
       numberOfKeys: 12,
-      lua: ckNackLua(),
+      lua: ckNackLua(gatesLua),
     });
 
     // Tracked variant: same as moveToDeadLetterQueueCk. ZREM may DECR
     // lengthCounter (defensive); SREM currentDequeued may DECR runningCounter.
-    this.redis.defineCommand("moveToDeadLetterQueueCkTracked", {
+    defineCommand("moveToDeadLetterQueueCkTracked", {
       numberOfKeys: 13,
-      lua: ckDeadLetterLua(),
+      lua: ckDeadLetterLua(gatesLua),
     });
 
-    this.redis.defineCommand("releaseConcurrency", {
+    defineCommand("releaseConcurrency", {
       numberOfKeys: 6,
       lua: `
 -- Keys:
@@ -6943,7 +7207,7 @@ local groupConcurrencyKey = KEYS[6]
 -- Args:
 local messageId = ARGV[1]
 local keyPrefix = ARGV[2]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Update the concurrency keys. The groupConcurrency SREM mirrors the base SREM
 -- unconditionally (no flag check) so a disabled flag still drains the group set.
@@ -6962,7 +7226,7 @@ __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
     // base-queue runningCounter when SREM currentDequeued actually removed
     // something. Caller should only invoke this variant for CK queues — non-CK
     // queues should keep calling releaseConcurrency.
-    this.redis.defineCommand("releaseConcurrencyTracked", {
+    defineCommand("releaseConcurrencyTracked", {
       numberOfKeys: 8,
       lua: `
 -- Keys:
@@ -6980,7 +7244,7 @@ local messageId = ARGV[1]
 local keyPrefix = ARGV[2]
 -- TTL (seconds) applied to counter lazy-init SETs
 local counterTtl = ARGV[3]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Lazy-init runningCounter if missing (e.g. expired via 24h TTL). Runs BEFORE
 -- the SREM so the seed captures pre-release state; the subsequent DECR accounts
@@ -7013,7 +7277,7 @@ __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
 `,
     });
 
-    this.redis.defineCommand("updateEnvironmentConcurrencyLimits", {
+    defineCommand("updateEnvironmentConcurrencyLimits", {
       numberOfKeys: 2,
       lua: `
 -- Keys: envConcurrencyLimitKey, envConcurrencyLimitBurstFactorKey
@@ -7029,7 +7293,7 @@ redis.call('SET', envConcurrencyLimitBurstFactorKey, envConcurrencyLimitBurstFac
       `,
     });
 
-    this.redis.defineCommand("markCompletedRunsForAck", {
+    defineCommand("markCompletedRunsForAck", {
       numberOfKeys: 1,
       lua: `
 -- Keys:
@@ -7050,7 +7314,7 @@ return #ARGV / 2
       `,
     });
 
-    this.redis.defineCommand("getMarkedRunsForAck", {
+    defineCommand("getMarkedRunsForAck", {
       numberOfKeys: 1,
       lua: `
 -- Keys:
@@ -7092,7 +7356,7 @@ return results
       `,
     });
 
-    this.redis.defineCommand("clearMessageFromConcurrencySets", {
+    defineCommand("clearMessageFromConcurrencySets", {
       numberOfKeys: 6,
       lua: `
 -- Keys:
@@ -7106,7 +7370,7 @@ local groupConcurrencyKey = KEYS[6]
 -- Args:
 local messageId = ARGV[1]
 local keyPrefix = ARGV[2]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Update the concurrency keys. The groupConcurrency SREM mirrors the base SREM
 -- unconditionally (no flag check) so a disabled flag still drains the group set.
@@ -7123,7 +7387,7 @@ __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
 
     // Tracked variant of clearMessageFromConcurrencySets — see releaseConcurrencyTracked
     // for the contract. Only invoke for CK queues.
-    this.redis.defineCommand("clearMessageFromConcurrencySetsTracked", {
+    defineCommand("clearMessageFromConcurrencySetsTracked", {
       numberOfKeys: 8,
       lua: `
 -- Keys:
@@ -7141,7 +7405,7 @@ local messageId = ARGV[1]
 local keyPrefix = ARGV[2]
 -- TTL (seconds) applied to counter lazy-init SETs
 local counterTtl = ARGV[3]
-${QUEUE_GATES_LUA_HELPERS}
+${gatesLua}
 
 -- Lazy-init runningCounter if missing — see releaseConcurrencyTracked for rationale.
 if redis.call('EXISTS', runningCounterKey) == 0 then
@@ -7169,6 +7433,10 @@ end
 __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
 `,
     });
+    const missing = GATE_PARK_COMMANDS.filter((name) => !parkVariants.has(name));
+    if (park && missing.length > 0) {
+      throw new Error(`Gate parking leaves ${missing.join(", ")} unchanged`);
+    }
   }
 }
 
@@ -7673,8 +7941,10 @@ declare module "@internal/redis" {
       reconcileLockTtlSeconds: string,
       reconcileMaxPasses: string,
       gateSkipAheadMultiplier: string,
-      metricsEnabled: string,
-      callback?: Callback<[string[] | null, number[] | null, number[] | null, number?]>
+      // The parking variant takes the park rate and longest park before metricsEnabled.
+      ...tail:
+        | [metricsEnabled: string]
+        | [gateParkRate: string, gateParkMaxMs: string, metricsEnabled: string]
     ): Result<[string[] | null, number[] | null, number[] | null, number?], Context>;
 
     dequeueMessageFromKeyTracked(

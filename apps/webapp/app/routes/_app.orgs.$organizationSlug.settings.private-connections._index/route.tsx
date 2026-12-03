@@ -10,14 +10,11 @@ import { tryCatch } from "@trigger.dev/core/utils";
 import type { PrivateLinkConnectionStatus } from "@trigger.dev/platform";
 import { useMemo, useState } from "react";
 import { redirect, typedjson, useTypedLoaderData } from "remix-typedjson";
-import {
-  MainHorizontallyCenteredContainer,
-  PageBody,
-  PageContainer,
-} from "~/components/layout/AppLayout";
+import { PageBody, PageContainer } from "~/components/layout/AppLayout";
 import { LinkButton } from "~/components/primitives/Buttons";
 import { Header2 } from "~/components/primitives/Headers";
 import { NavBar, PageAccessories, PageTitle } from "~/components/primitives/PageHeader";
+import { SettingsContainer } from "~/components/primitives/SettingsLayout";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { prisma } from "~/db.server";
 import { rbac } from "~/services/rbac.server";
@@ -226,7 +223,7 @@ export default function Page() {
         </PageAccessories>
       </NavBar>
       <PageBody scrollable={true}>
-        <MainHorizontallyCenteredContainer className="max-w-3xl">
+        <SettingsContainer>
           <div>
             <div className="mb-4 border-b border-grid-dimmed pb-3">
               <Header2 spacing>Private Connections</Header2>
@@ -352,7 +349,7 @@ export default function Page() {
               </div>
             )}
           </div>
-        </MainHorizontallyCenteredContainer>
+        </SettingsContainer>
       </PageBody>
     </PageContainer>
   );

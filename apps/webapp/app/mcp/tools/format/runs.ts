@@ -8,13 +8,19 @@ import type {
 } from "@trigger.dev/core/v3/schemas";
 import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
 import { escapeUntrusted, fenceUntrusted } from "../../gate/fence.server";
-import { capText, untrusted } from "./logFields";
+import { capText, quoted, untrusted } from "./logFields";
+import { formatStatus, renderRunStatus } from "./runStatus";
+
+export { formatStatus };
 import { echo, notFoundIn, searchedEnvironment, type SearchedEnvironment } from "./toolErrors";
 
 const METADATA_CHARS = 4_000;
 const ERROR_CHARS = 4_000;
 export const INLINE_PACKET_CHARS = 16_000;
 const TRACE_FIELD_CHARS = 2_000;
+const SPAN_FIELD_CHARS = 256;
+const TAG_CHARS = 128;
+const SPAN_RESULT_MARGIN_CHARS = 1_000;
 
 // Escape first so the cap counts the characters actually returned.
 const capVisible = (text: string, maxChars: number) => capText(escapeUntrusted(text), maxChars);
@@ -52,13 +58,17 @@ function fencedError(error: NonNullable<RunShape["error"]>, extra: string[] = []
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 
 function packetLines(label: "Payload" | "Output", value: unknown, source: string): string[] {
-  const json = escapeUntrusted(JSON.stringify(value, null, 2));
-  if (json.length <= INLINE_PACKET_CHARS) return [`${label}: ${fenceUntrusted(json, source)}`];
+  return cutLines(label, JSON.stringify(value, null, 2), source, `${label}: `);
+}
+
+function cutLines(label: string, text: string, source: string, lead = ""): string[] {
+  const json = escapeUntrusted(text);
+  if (json.length <= INLINE_PACKET_CHARS) return [`${lead}${fenceUntrusted(json, source)}`];
   const end = isHighSurrogate(json.charCodeAt(INLINE_PACKET_CHARS - 1))
     ? INLINE_PACKET_CHARS - 1
     : INLINE_PACKET_CHARS;
   return [
-    `${label}: ${fenceUntrusted(json.slice(0, end), source)}`,
+    `${lead}${fenceUntrusted(json.slice(0, end), source)}`,
     `${label} cut: showing the first ${end.toLocaleString("en-US")} of ${json.length.toLocaleString("en-US")} characters. Open the run in the dashboard to see all of it.`,
   ];
 }
@@ -235,10 +245,6 @@ export const traceNotFound = (id: string) =>
 
 export const spanNotFound = (spanId: string, runId: string) =>
   `Span ${SPAN_ID.test(spanId) ? spanId : untrusted(spanId, "span-id", 64)} was not found in run ${fencedRunId(runId)}. Use get_run_details to list its spans.`;
-
-export function formatStatus(status: string): string {
-  return status.toLowerCase().replace(/_/g, " ");
-}
 
 function formatTiming(run: RetrieveRunResponse): string | null {
   const parts: string[] = [];
@@ -502,9 +508,9 @@ function formatRunSummary(run: ListRunResponseItem): string {
   }
 
   if (run.tags && run.tags.length > 0) {
-    const shown = run.tags.slice(0, 2).map((tag) => echo(tag, "run-tags"));
+    const shown = run.tags.slice(0, 2).map((tag) => quoted(tag, TAG_CHARS));
     const more = run.tags.length > 2 ? `+${run.tags.length - 2}` : "";
-    parts.push(`tags:[${shown.join(", ")}${more}]`);
+    parts.push(`tags:[${fenceUntrusted(shown.join(", "), "run-tags")}${more}]`);
   }
 
   if (run.isTest) {
@@ -533,21 +539,32 @@ export function formatSpanDetail(span: RetrieveSpanDetailResponseBody): string {
         ? "[IN PROGRESS]"
         : "[COMPLETED]";
 
-  lines.push(`## Span: ${fenceUntrusted(span.message, "span-message")} ${statusIndicator}`);
+  lines.push(
+    `## Span: ${fenceUntrusted(capVisible(span.message, TRACE_FIELD_CHARS), "span-message")} ${statusIndicator}`
+  );
   lines.push(`Span ID: ${span.spanId}`);
   if (span.parentId) lines.push(`Parent ID: ${span.parentId}`);
   lines.push(`Run ID: ${span.runId}`);
   lines.push(`Level: ${span.level}`);
   lines.push(`Started: ${formatDateTime(span.startTime)}`);
   lines.push(`Duration: ${formatDuration(span.durationMs)}`);
-  if (span.entityType) lines.push(`Entity Type: ${fenceUntrusted(span.entityType, "span-entity")}`);
+  if (span.entityType)
+    lines.push(
+      `Entity Type: ${fenceUntrusted(capVisible(span.entityType, SPAN_FIELD_CHARS), "span-entity")}`
+    );
 
   if (span.ai) {
     lines.push("");
     lines.push("### AI Details");
-    lines.push(`Model: ${fenceUntrusted(String(span.ai.model), "span-ai")}`);
-    lines.push(`Provider: ${fenceUntrusted(String(span.ai.provider), "span-ai")}`);
-    lines.push(`Operation: ${fenceUntrusted(String(span.ai.operationName), "span-ai")}`);
+    lines.push(
+      `Model: ${fenceUntrusted(capVisible(String(span.ai.model), SPAN_FIELD_CHARS), "span-ai")}`
+    );
+    lines.push(
+      `Provider: ${fenceUntrusted(capVisible(String(span.ai.provider), SPAN_FIELD_CHARS), "span-ai")}`
+    );
+    lines.push(
+      `Operation: ${fenceUntrusted(capVisible(String(span.ai.operationName), SPAN_FIELD_CHARS), "span-ai")}`
+    );
     lines.push(
       `Tokens: ${span.ai.inputTokens} in / ${span.ai.outputTokens} out (${span.ai.totalTokens} total)`
     );
@@ -572,19 +589,23 @@ export function formatSpanDetail(span: RetrieveSpanDetailResponseBody): string {
       lines.push(`Time to first chunk: ${span.ai.msToFirstChunk.toFixed(0)}ms`);
     }
     if (span.ai.finishReason) {
-      lines.push(`Finish reason: ${fenceUntrusted(String(span.ai.finishReason), "span-ai")}`);
+      lines.push(
+        `Finish reason: ${fenceUntrusted(capVisible(String(span.ai.finishReason), SPAN_FIELD_CHARS), "span-ai")}`
+      );
     }
     if (span.ai.responseText) {
       lines.push("");
       lines.push("### AI Response");
-      lines.push(fenceUntrusted(span.ai.responseText, "span-ai-response"));
+      lines.push(...cutLines("AI response", span.ai.responseText, "span-ai-response"));
     }
   }
 
   if (span.properties && Object.keys(span.properties).length > 0) {
     lines.push("");
     lines.push("### Properties");
-    lines.push(fenceUntrusted(JSON.stringify(span.properties, null, 2), "span-properties"));
+    lines.push(
+      ...cutLines("Properties", JSON.stringify(span.properties, null, 2), "span-properties")
+    );
   }
 
   if (span.events && span.events.length > 0) {
@@ -599,7 +620,7 @@ export function formatSpanDetail(span: RetrieveSpanDetailResponseBody): string {
       }
     }
     if (events.length > 0) {
-      lines.push(fenceUntrusted(events.join("\n"), "span-events"));
+      lines.push(...cutLines("Events", events.join("\n"), "span-events"));
     }
     if (span.events.length > maxEvents) {
       lines.push(`... and ${span.events.length - maxEvents} more events`);
@@ -609,11 +630,20 @@ export function formatSpanDetail(span: RetrieveSpanDetailResponseBody): string {
   if (span.triggeredRuns && span.triggeredRuns.length > 0) {
     lines.push("");
     lines.push("### Triggered Runs");
-    for (const run of span.triggeredRuns) {
-      lines.push(
-        `- ${run.runId} (${fenceUntrusted(run.taskIdentifier, "run-task")}) - ${run.status.toLowerCase()}`
-      );
-    }
+    const bound = RUN_DETAILS_RESULT_CHARS - SPAN_RESULT_MARGIN_CHARS;
+    const rows = span.triggeredRuns.map(
+      (run) =>
+        `- ${run.runId} (${fenceUntrusted(capVisible(run.taskIdentifier, SPAN_FIELD_CHARS), "run-task")}) - ${renderRunStatus(run.status, "span-run-status", 64)}`
+    );
+    const sizes = rows.reduce<number[]>(
+      (acc, row) => [...acc, (acc.at(-1) ?? lines.join("\n").length) + row.length + 1],
+      []
+    );
+    const kept = sizes.filter((size) => size <= bound).length;
+    lines.push(
+      ...rows.slice(0, kept),
+      ...(kept < rows.length ? [`... and ${rows.length - kept} more triggered runs`] : [])
+    );
   }
 
   return lines.join("\n");

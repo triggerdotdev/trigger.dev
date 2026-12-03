@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 
-// Terminal escapes, bidi overrides, invisible and tag characters; tab and newlines stay.
+// Terminal escapes, bidi overrides, invisible and tag characters; tab and line feed stay.
 const HIDDEN_CONTROLS =
   // oxlint-disable-next-line no-misleading-character-class -- Selectors are kept only after a base, below.
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\u206a-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 
 // One four-digit escape per UTF-16 unit, so escaped JSON still parses.
 const unitEscapes = (c: string) =>

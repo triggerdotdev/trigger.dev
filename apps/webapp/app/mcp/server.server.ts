@@ -23,6 +23,7 @@ import {
   userAgentOf,
 } from "./sessionTelemetry";
 import { logger } from "~/services/logger.server";
+import { remoteMcpOpen, userHasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
 import type { McpPreAuthRateLimit } from "./preAuthRateLimit.server";
 import {
   mcpTools,
@@ -88,10 +89,21 @@ export type McpRouterOptions = {
   preAuth?: McpPreAuthRateLimit;
   tools?: McpToolDefinition[];
   report?: ReportToolCall;
+  remoteMcpOpen?: () => boolean;
+  userHasRemoteMcp?: (userId: string) => Promise<boolean>;
 };
+
+export function whenRemoteMcpOpen(
+  handler: RequestHandler,
+  isOpen: () => boolean = remoteMcpOpen
+): RequestHandler {
+  return (req, res, next) => (isOpen() ? handler(req, res, next) : next());
+}
 
 export function createMcpRouter(options: McpRouterOptions): express.Router {
   const tools = options.tools ?? mcpTools;
+  const isOpen = options.remoteMcpOpen ?? remoteMcpOpen;
+  const userEligible = options.userHasRemoteMcp ?? userHasRemoteMcp;
   const router = express.Router();
   const buildServer = (ctx: McpToolContext) => {
     const server = new McpServer(MCP_SERVER_INFO, {
@@ -102,6 +114,7 @@ export function createMcpRouter(options: McpRouterOptions): express.Router {
     registerMcpTools(server, tools, ctx);
     return server;
   };
+  router.use((_req, _res, next) => (isOpen() ? next() : next("router")));
   router.all("/", hostOriginGuard(options.allowedOrigin));
   const modernContexts = new WeakMap<Request, Omit<McpToolContext, "era">>();
   const modern = createMcpHandler(
@@ -123,6 +136,15 @@ export function createMcpRouter(options: McpRouterOptions): express.Router {
         if (!auth.ok) {
           await options.preAuth?.recordFailure(req);
           await sendFetchResponse(res, auth.response);
+          return;
+        }
+        const eligible = await userEligible(auth.identity.userId).catch((error) => {
+          logger.error("mcp.eligibility.failed", { error });
+          return false;
+        });
+        if (!eligible) {
+          await options.preAuth?.recordFailure(req);
+          next("router");
           return;
         }
         res.locals.mcpIdentity = auth.identity;

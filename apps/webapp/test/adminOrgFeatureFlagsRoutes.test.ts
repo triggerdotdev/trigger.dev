@@ -618,3 +618,43 @@ describe("v1 org flags API", () => {
     }
   );
 });
+
+// Catches: an org writer restamping a store flag whose last change is still in its grace.
+describe("org store flag changes inside the grace", () => {
+  const KEY = "waitpointStoreEnabled";
+
+  postgresTest("v1 refuses a second change with 409 and allows a resave", async ({ prisma }) => {
+    const orgId = await seedOrg(prisma, undefined);
+    expect((await callV1(v1Action, orgId, { [KEY]: true })).status).toBe(200);
+
+    const refused = await callV1(v1Action, orgId, { [KEY]: false });
+    expect(refused.status).toBe(409);
+    const body = await refused.json();
+    expect(body.flag).toBe(KEY);
+    const stored = (await storedFlags(prisma, orgId)) as Record<string, unknown>;
+    expect(stored[KEY]).toBe(true);
+    expect(Date.parse(body.changeableAt)).toBeGreaterThan(
+      Date.parse(stored[`${KEY}FlippedAt`] as string)
+    );
+
+    expect((await callV1(v1Action, orgId, { [KEY]: true, hasLogsPageAccess: true })).status).toBe(
+      200
+    );
+  });
+
+  postgresTest("v2 refuses a pin while a global change is pending", async ({ prisma }) => {
+    const orgId = await seedOrg(prisma, undefined);
+    await seedGlobalFlags(prisma, {
+      [KEY]: true,
+      [`${KEY}Prev`]: false,
+      [`${KEY}FlippedAt`]: new Date(await dbNowMs(prisma)).toISOString(),
+    });
+
+    const refused = await callV2Action(orgId, { [KEY]: false });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).flag).toBe(KEY);
+    expect(await storedFlags(prisma, orgId)).toBeNull();
+
+    expect((await callV2Action(orgId, { hasLogsPageAccess: true })).status).toBe(200);
+  });
+});

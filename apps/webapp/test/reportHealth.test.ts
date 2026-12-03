@@ -189,8 +189,19 @@ describe("snapshot fallback path flags the estimated backlog trend", () => {
 });
 
 describe("liveness trust guard (telemetry freshness)", () => {
+  it.each([
+    { ageMs: 522_000, severity: "warn", recommended: false },
+    { ageMs: 900_000, severity: "warn", recommended: false },
+    { ageMs: 900_001, severity: "crit", recommended: true },
+  ])("telemetry age $ageMs ms is $severity", ({ ageMs, severity, recommended }) => {
+    const vm = interpret({ ...INPUT_A, liveness: { telemetryAgeMs: ageMs } });
+    const liveness = vm.findings.find((f) => f.type === "liveness")!;
+    expect(liveness.severity).toBe(severity);
+    expect(liveness.recommendation?.code === "check_control_plane").toBe(recommended);
+  });
+
   it("stale telemetry forces execution unknown + crit summary + control-plane footer", () => {
-    const stale: HealthInput = { ...INPUT_A, liveness: { telemetryAgeMs: 600_000 } };
+    const stale: HealthInput = { ...INPUT_A, liveness: { telemetryAgeMs: 1_000_000 } };
     const vm = interpret(stale);
     const execution = vm.findings.find((f) => f.type === "execution")!;
     expect(execution.reason).toBe("unknown");
@@ -460,7 +471,7 @@ describe("exclusions are proven, not assumed", () => {
 });
 
 describe("stale-telemetry trust guard covers flow (not just execution)", () => {
-  const stale = interpret({ ...INPUT_A, liveness: { telemetryAgeMs: 600_000 } });
+  const stale = interpret({ ...INPUT_A, liveness: { telemetryAgeMs: 1_000_000 } });
   const flow = stale.findings.find((f) => f.type === "flow")!;
   const execution = stale.findings.find((f) => f.type === "execution")!;
 

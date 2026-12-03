@@ -2,7 +2,9 @@ import type { AgentActivity } from "~/presenters/v3/AgentDetailPresenter.server"
 import type { DeploymentPresenter } from "~/presenters/v3/DeploymentPresenter.server";
 import type { TaskDetail } from "~/presenters/v3/TaskDetailPresenter.server";
 import { plainError } from "./insights";
+import { deploymentTaskLines } from "./deploymentTasks";
 import { untrusted } from "./logFields";
+import { formatStatus } from "./runStatus";
 import { notFoundIn, type SearchedEnvironment } from "./toolErrors";
 
 type Deployment = NonNullable<Awaited<ReturnType<DeploymentPresenter["call"]>>>["deployment"];
@@ -11,7 +13,6 @@ type AgentDetail = Pick<TaskDetail, "slug" | "filePath" | "createdAt" | "config"
 const VALUE_CHARS = 512;
 const ERROR_CHARS = 8_000;
 const CONFIG_CHARS = 8_000;
-const MAX_TASKS = 200;
 
 const SHORT_CODE = /^[0-9A-Za-z_-]{1,32}$/;
 const VERSION = /^\d{8}\.\d{1,6}$/;
@@ -79,29 +80,6 @@ function errorLines(errorData: Deployment["errorData"]): string[] {
   ];
 }
 
-function taskLines(tasks: NonNullable<Deployment["tasks"]>): string[] {
-  if (tasks.length === 0) return [];
-  return [
-    "",
-    "Tasks (slug, file):",
-    ...tasks
-      .slice(0, MAX_TASKS)
-      .map(
-        (task) =>
-          `- ${untrusted(task.slug, "deploy-task", VALUE_CHARS)} ${untrusted(
-            task.filePath,
-            "deploy-task-file",
-            VALUE_CHARS
-          )}`
-      ),
-    ...(tasks.length > MAX_TASKS
-      ? [
-          `… ${tasks.length - MAX_TASKS} more tasks not shown. Use get_current_worker for the current version's full task list.`,
-        ]
-      : []),
-  ];
-}
-
 export function formatDeploymentDetails(deployment: Deployment): string {
   const git = deployment.git;
   const deployedBy =
@@ -164,7 +142,7 @@ export function formatDeploymentDetails(deployment: Deployment): string {
       ["Linked Vercel deployment", field(deployment.vercelDeploymentUrl, "deploy-vercel")],
     ]),
     ...errorLines(deployment.errorData),
-    ...taskLines(deployment.tasks ?? []),
+    ...deploymentTaskLines(deployment.tasks ?? []),
   ].join("\n");
 }
 
@@ -183,7 +161,7 @@ function totals(activity: AgentActivity): string {
   return activity.statuses
     .map((status) => {
       const sum = activity.data.reduce((total, point) => total + (point[status] ?? 0), 0);
-      return `${status} ${sum}`;
+      return `${formatStatus(status)} ${sum}`;
     })
     .join(", ");
 }

@@ -30,7 +30,7 @@ NODE_OPTIONS=--conditions=@triggerdotdev/source pnpm exec tsx harness/waitpointR
   --out /secure/rollback-plan.json
 ```
 
-Connection URLs come from named environment variables and never appear in the manifest. Example single-database topology:
+Connection URLs come from named environment variables and never appear in the manifest. `flagFlipGraceMs` is the deployment's store flags grace, `RUN_ENGINE_STORE_FLAGS_GRACE_MS` (15000 by default): after a disable, cleanup waits until the change time plus this. Example single-database topology:
 
 ```json
 {
@@ -38,6 +38,7 @@ Connection URLs come from named environment variables and never appear in the ma
   "controlPlaneUrlEnv": "DATABASE_URL",
   "redisUrlEnv": "RUN_ENGINE_WAITPOINT_STORE_REDIS_URL",
   "redisCluster": true,
+  "flagFlipGraceMs": 15000,
   "runStores": { "mode": "single", "urlEnv": "DATABASE_URL" }
 }
 ```

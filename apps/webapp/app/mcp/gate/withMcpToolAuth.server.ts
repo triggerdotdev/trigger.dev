@@ -30,7 +30,12 @@ import {
 import { mcpAccessRefusal, type McpAccessDecision } from "./accessRefusal.server";
 import { orgCanSkipConfirmation, requiresApproval } from "./approval.server";
 import { reportToolCall, type ReportToolCall } from "./reportToolCall.server";
-import { echo, environmentUnavailable, projectRefMissing } from "../tools/format/toolErrors";
+import {
+  echo,
+  environmentUnavailable,
+  projectNotFound,
+  projectRefMissing,
+} from "../tools/format/toolErrors";
 import { fenceUntrusted } from "./fence.server";
 import { LIST_PROJECTS_AUTH, listUsableProjects } from "../tools/projectsList.server";
 import { LIST_ENVIRONMENTS_AUTH, listedEnvironmentsWhere } from "../tools/environmentsList.server";
@@ -251,6 +256,7 @@ type Authorization = {
   subject: McpSubject | null;
   ability?: RbacAbility;
   missingProjectRef?: true;
+  unknownProject?: true;
   missingEnvironment?: "environment" | "branch";
 };
 
@@ -305,7 +311,10 @@ async function authorize(
     return authorizeMissingEnvironment(auth, args, identity, request, resolution);
   }
   const subject = "subject" in resolution ? resolution.subject : null;
-  if (!subject) return { denial: "denied", subject: null };
+  if (!subject) {
+    const unknownProject = !auth.resolveSubject && hasProjectRef(args);
+    return { denial: "denied", subject: null, ...(unknownProject ? { unknownProject } : {}) };
+  }
   if (outsideTokenScope(identity, subject)) return { denial: "denied", subject };
 
   const ability = await authenticate(identity, request, {
@@ -640,6 +649,10 @@ export function withMcpToolAuth<TArgs>(
             "missing_project"
           );
         }
+        if (authorization.unknownProject && !boundToken(identity)) {
+          const { projectRef } = args as { projectRef: string };
+          return answer(errorText(projectNotFound(tool, projectRef)), "not_found");
+        }
         return answer(denialResult(authorization.denial, auth), DENIAL_KINDS[authorization.denial]);
       }
 
@@ -764,6 +777,7 @@ export function withMcpToolAuth<TArgs>(
         ability: authorization.ability,
         signal: extra.signal,
         requestId: extra.requestId,
+        era: extra.era,
         confirmation,
         authorizeFor,
       });

@@ -1,13 +1,4 @@
-import { json } from "@remix-run/server-runtime";
-import { env } from "~/env.server";
-import { authorizationServerMetadata } from "~/services/oauth/metadata.server";
+import { oauthAvailability } from "~/services/oauth/availability.server";
+import { metadataLoader } from "~/services/oauth/metadataRoute.server";
 
-export function loader() {
-  if (!env.MCP_SERVER_ENABLED) {
-    return new Response(null, { status: 404 });
-  }
-
-  return json(authorizationServerMetadata(), {
-    headers: { "Cache-Control": "public, max-age=3600", "Access-Control-Allow-Origin": "*" },
-  });
-}
+export const loader = () => metadataLoader(oauthAvailability);

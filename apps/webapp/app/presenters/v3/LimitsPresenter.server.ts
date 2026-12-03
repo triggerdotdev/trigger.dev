@@ -64,6 +64,39 @@ export type FeatureInfo = {
   value?: string | number;
 };
 
+export function dayQuotas(input: {
+  logRetentionDays: number | null;
+  queryPeriodDays: number | null;
+  webhookDeliveryRetention: QuotaInfo | null;
+}) {
+  const days = (name: string, description: string, limit: number | null): QuotaInfo | null =>
+    limit === null
+      ? null
+      : {
+          name,
+          description,
+          limit,
+          currentUsage: 0, // Not applicable - this is a duration, not a count
+          source: "plan",
+          unit: "days",
+        };
+  return {
+    logRetentionDays: days(
+      "Log retention",
+      "Number of days logs are retained",
+      input.logRetentionDays
+    ),
+    queryPeriodDays: days(
+      "Query period",
+      "Maximum number of days a query can look back",
+      input.queryPeriodDays
+    ),
+    webhookDeliveryRetentionDays: input.webhookDeliveryRetention
+      ? { ...input.webhookDeliveryRetention, unit: "days" }
+      : null,
+  };
+}
+
 export type LimitsResult = {
   rateLimits: {
     api: RateLimitInfo;
@@ -284,6 +317,16 @@ export class LimitsPresenter extends BasePresenter {
     const metricWidgetsPerDashboardLimit = limits?.metricWidgetsPerDashboard?.number ?? null;
     const queryPeriodDaysLimit = limits?.queryPeriodDays?.number ?? null;
     const includedUsage = limits?.includedUsage ?? null;
+    const dayQuotaSet = dayQuotas({
+      logRetentionDays: logRetentionDaysLimit,
+      queryPeriodDays: queryPeriodDaysLimit,
+      webhookDeliveryRetention: webhookQuota(
+        "deliveryRetentionDays",
+        "Webhook delivery retention",
+        "Number of days of webhook deliveries you can see, including their bodies and headers.",
+        0
+      ),
+    });
     const hasStagingEnvironment = limits?.hasStagingEnvironment ?? false;
     const supportLevel = limits?.support ?? "community";
 
@@ -381,16 +424,7 @@ export class LimitsPresenter extends BasePresenter {
                 isUpgradable: true,
               }
             : null,
-        logRetentionDays:
-          logRetentionDaysLimit !== null
-            ? {
-                name: "Log retention",
-                description: "Number of days logs are retained",
-                limit: logRetentionDaysLimit,
-                currentUsage: 0, // Not applicable - this is a duration, not a count
-                source: "plan",
-              }
-            : null,
+        logRetentionDays: dayQuotaSet.logRetentionDays,
         realtimeConnections:
           realtimeConnectionsLimit !== null
             ? {
@@ -445,16 +479,7 @@ export class LimitsPresenter extends BasePresenter {
                 isUpgradable: true,
               }
             : null,
-        queryPeriodDays:
-          queryPeriodDaysLimit !== null
-            ? {
-                name: "Query period",
-                description: "Maximum number of days a query can look back",
-                limit: queryPeriodDaysLimit,
-                currentUsage: 0, // Not applicable - this is a duration, not a count
-                source: "plan",
-              }
-            : null,
+        queryPeriodDays: dayQuotaSet.queryPeriodDays,
         webhookWaitersPerEnvironment: webhookQuota(
           "maxWaitersPerEnvironment",
           "Webhook waiters",
@@ -473,12 +498,7 @@ export class LimitsPresenter extends BasePresenter {
           "Maximum webhook deliveries and waiter resumes being processed at once in this environment. More wait their turn.",
           0
         ),
-        webhookDeliveryRetentionDays: webhookQuota(
-          "deliveryRetentionDays",
-          "Webhook delivery retention",
-          "Number of days of webhook deliveries you can see, including their bodies and headers.",
-          0
-        ),
+        webhookDeliveryRetentionDays: dayQuotaSet.webhookDeliveryRetentionDays,
         webhookEndpointRateLimit: (() => {
           const quota = webhookQuota(
             "endpointRateLimitTokens",

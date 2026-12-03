@@ -56,6 +56,9 @@ import {
   requireEnvVarConsentMfa,
 } from "~/services/oauth/consent.server";
 import { AUTHORIZATION_CODE_TTL_MS } from "~/services/personalAccessToken.server";
+import { createReloadingRegistry } from "~/utils/reloadingRegistry.server";
+import { remoteMcpOpen, userHasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
+import type { FeatureFlagCatalog } from "~/v3/featureFlags";
 
 const REDIRECT_URI = "https://app.example.com/callback";
 const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
@@ -66,11 +69,54 @@ function suffix() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-async function seedUser(prisma: PrismaClient) {
+async function seedUser(prisma: PrismaClient, hasRemoteMcp = true) {
   db.client = prisma;
-  return prisma.user.create({
+  const user = await prisma.user.create({
     data: { email: `u-${suffix()}@test.local`, authenticationMethod: "MAGIC_LINK" },
   });
+  await prisma.organization.create({
+    data: {
+      slug: `org-${suffix()}`,
+      title: "Org",
+      featureFlags: { hasRemoteMcp },
+      members: { create: { userId: user.id, role: "MEMBER" } },
+    },
+  });
+  await setSurfaceOpen(prisma, true);
+  return user;
+}
+
+async function setSurfaceOpen(prisma: PrismaClient, open: boolean) {
+  const key = "hasRemoteMcpEndpoints";
+  await prisma.featureFlag.upsert({
+    where: { key },
+    create: { key, value: open },
+    update: { value: open },
+  });
+  await globalFlags.reload();
+}
+
+const globalFlags = createReloadingRegistry<Partial<FeatureFlagCatalog>>({
+  name: "test-oauth-consent-flags",
+  intervalMs: 60_000,
+  autoStart: false,
+  load: async () =>
+    Object.fromEntries(
+      (await db.client.featureFlag.findMany()).map((row) => [row.key, row.value])
+    ) as Partial<FeatureFlagCatalog>,
+});
+
+const access = {
+  isOpen: () => remoteMcpOpen(globalFlags),
+  userHasAccess: (userId: string) => userHasRemoteMcp(userId, db.client),
+};
+
+function loadConsent(request: Request, code: string, userId: string, isImpersonating = false) {
+  return loadOAuthConsent(request, code, userId, isImpersonating, db.client, access);
+}
+
+function decideConsent(request: Request, params: Parameters<typeof decideOAuthConsent>[1]) {
+  return decideOAuthConsent(request, params, db.client, access);
 }
 
 type CodeOverrides = Partial<{
@@ -140,7 +186,7 @@ async function decide(
 ) {
   const { token, post } = await csrfSession();
   const { request, formData } = post({ csrfToken: token, decision });
-  return decideOAuthConsent(request, {
+  return decideConsent(request, {
     code: code.code,
     userId,
     formData,
@@ -167,7 +213,7 @@ describe("OAuth consent", () => {
       const code = await seedCode(prisma, user, preregistered());
       const request = new Request(`${PAGE}?clientName=Evil&source=mcp`);
 
-      const view = await loadOAuthConsent(request, code.code, user.id);
+      const view = await loadConsent(request, code.code, user.id);
 
       expect(view).toMatchObject({
         status: "consent",
@@ -204,7 +250,7 @@ describe("OAuth consent", () => {
     );
 
     const [cimdView, dcrView] = await Promise.all(
-      [cimd, dcr].map((c) => loadOAuthConsent(new Request(PAGE), c.code, user.id))
+      [cimd, dcr].map((c) => loadConsent(new Request(PAGE), c.code, user.id))
     );
 
     expect(cimdView).toMatchObject({
@@ -250,7 +296,7 @@ describe("OAuth consent", () => {
       { redirectUri: CLAUDE_CALLBACK }
     );
 
-    const view = await loadOAuthConsent(new Request(PAGE), code.code, user.id);
+    const view = await loadConsent(new Request(PAGE), code.code, user.id);
 
     expect(view).toMatchObject({
       client: { selfReported: "a\\u200bb\\u202ec\\u{e0041}d\\u00ade" },
@@ -271,7 +317,7 @@ describe("OAuth consent", () => {
       },
       { redirectUri: CLAUDE_CALLBACK }
     );
-    const view = await loadOAuthConsent(new Request(PAGE), code.code, user.id);
+    const view = await loadConsent(new Request(PAGE), code.code, user.id);
 
     expect(view).toMatchObject({ client: { primary: "Ac\\u200bme" } });
     const unverified = await seedCode(
@@ -285,7 +331,7 @@ describe("OAuth consent", () => {
       },
       { redirectUri: CLAUDE_CALLBACK }
     );
-    expect(await loadOAuthConsent(new Request(PAGE), unverified.code, user.id)).toMatchObject({
+    expect(await loadConsent(new Request(PAGE), unverified.code, user.id)).toMatchObject({
       client: { selfReported: "x\\\\u202e" },
     });
   });
@@ -300,7 +346,7 @@ describe("OAuth consent", () => {
       { redirectUri }
     );
 
-    const view = await loadOAuthConsent(new Request(PAGE), code.code, user.id);
+    const view = await loadConsent(new Request(PAGE), code.code, user.id);
 
     expect(view).toMatchObject({
       client: { primary: "Unverified application (http://127.0.0.1:8080)" },
@@ -312,7 +358,7 @@ describe("OAuth consent", () => {
     const client = preregistered();
     const code = await seedCode(prisma, user, client);
 
-    const view = await loadOAuthConsent(new Request(`${PAGE}?state=st%201`), code.code, user.id);
+    const view = await loadConsent(new Request(`${PAGE}?state=st%201`), code.code, user.id);
 
     const path = (view as { reauthorizePath: string }).reauthorizePath;
     expect(path.startsWith("/oauth/authorize?")).toBe(true);
@@ -360,7 +406,7 @@ describe("OAuth consent", () => {
     ];
     for (const fields of attempts) {
       const { request, formData } = post(fields);
-      const result = await decideOAuthConsent(request, {
+      const result = await decideConsent(request, {
         code: code.code,
         userId: user.id,
         formData,
@@ -404,7 +450,7 @@ describe("OAuth consent", () => {
       };
 
       for (const [name, code] of Object.entries(cases)) {
-        expect(await loadOAuthConsent(new Request(PAGE), code.code, user.id), name).toEqual({
+        expect(await loadConsent(new Request(PAGE), code.code, user.id), name).toEqual({
           status: "invalid",
         });
         for (const decision of ["approve", "deny"] as const) {
@@ -429,7 +475,7 @@ describe("OAuth consent", () => {
     ];
     for (const fields of attempts) {
       const { request, formData } = post(fields);
-      const result = await decideOAuthConsent(request, {
+      const result = await decideConsent(request, {
         code: code.code,
         userId: user.id,
         formData,
@@ -447,11 +493,11 @@ describe("OAuth consent", () => {
     const cli = await prisma.authorizationCode.create({ data: { code: `cli_${suffix()}` } });
     flags.mcpEnabled = false;
     try {
-      expect(await loadOAuthConsent(new Request(PAGE), code.code, user.id)).toEqual({
+      expect(await loadConsent(new Request(PAGE), code.code, user.id)).toEqual({
         status: "invalid",
       });
       expect((await decide(code, user.id, "approve")).status).toBe("invalid");
-      expect(await loadOAuthConsent(new Request(PAGE), cli.code, user.id)).toEqual({
+      expect(await loadConsent(new Request(PAGE), cli.code, user.id)).toEqual({
         status: "not_oauth",
       });
     } finally {
@@ -467,10 +513,10 @@ describe("OAuth consent", () => {
     const { token, post } = await csrfSession();
     const { request, formData } = post({ csrfToken: token, decision: "approve" });
 
-    expect(await loadOAuthConsent(new Request(PAGE), code.code, user.id, true)).toEqual({
+    expect(await loadConsent(new Request(PAGE), code.code, user.id, true)).toEqual({
       status: "impersonating",
     });
-    const result = await decideOAuthConsent(request, {
+    const result = await decideConsent(request, {
       code: code.code,
       userId: user.id,
       formData,
@@ -489,7 +535,7 @@ describe("OAuth consent", () => {
     const b = await seedUser(prisma);
     const code = await seedCode(prisma, a, preregistered());
 
-    expect(await loadOAuthConsent(new Request(PAGE), code.code, b.id)).toEqual({
+    expect(await loadConsent(new Request(PAGE), code.code, b.id)).toEqual({
       status: "invalid",
     });
     expect((await decide(code, b.id, "approve")).status).toBe("invalid");
@@ -504,7 +550,7 @@ describe("OAuth consent", () => {
     const b = await seedUser(prisma);
     const first = await seedCode(prisma, a, preregistered());
 
-    const view = await loadOAuthConsent(new Request(PAGE), first.code, a.id);
+    const view = await loadConsent(new Request(PAGE), first.code, a.id);
     const path = (view as { reauthorizePath: string }).reauthorizePath;
     const validated = await validateAuthorizationRequest(new URL(path, "https://x").searchParams);
     if (!validated.ok) throw new Error("reauthorize request rejected");
@@ -539,9 +585,7 @@ describe("OAuth consent", () => {
         const validated = await validateAuthorizationRequest(params);
         if (!validated.ok) throw new Error("authorize request rejected");
         const code = await createOAuthAuthorizationCode(validated.request, user.id);
-        expect((await loadOAuthConsent(new Request(PAGE), code.code, user.id)).status).toBe(
-          "consent"
-        );
+        expect((await loadConsent(new Request(PAGE), code.code, user.id)).status).toBe("consent");
         expect((await decide(code, user.id, "approve")).status).toBe("redirect");
         const result = await exchangeAuthorizationCode(
           new URLSearchParams({
@@ -569,7 +613,7 @@ describe("OAuth consent", () => {
     db.client = prisma;
     const cli = await prisma.authorizationCode.create({ data: { code: `cli_${suffix()}` } });
 
-    expect(await loadOAuthConsent(new Request(PAGE), cli.code, "user_1")).toEqual({
+    expect(await loadConsent(new Request(PAGE), cli.code, "user_1")).toEqual({
       status: "not_oauth",
     });
   });
@@ -602,7 +646,7 @@ describe("consent approval with read:envvars", () => {
         const formData = new FormData();
         formData.set("csrfToken", token);
         formData.set("decision", "approve");
-        const outcome = await decideOAuthConsent(request, {
+        const outcome = await decideConsent(request, {
           code: code.code,
           userId: user.id,
           formData,
@@ -634,5 +678,49 @@ describe("consent document headers", () => {
       "cache-control": "no-store",
       "set-cookie": "a=b",
     });
+  });
+});
+
+describe("consent before the MCP server is enabled for the user", () => {
+  async function attempt(prisma: PrismaClient, code: { id: string; code: string }, userId: string) {
+    const view = await loadConsent(new Request(PAGE), code.code, userId);
+    const decision = await decide(code, userId, "approve");
+    const row = await prisma.authorizationCode.findUniqueOrThrow({ where: { id: code.id } });
+    return { view, decision, approvedByUserId: row.approvedByUserId };
+  }
+
+  async function envOff(prisma: PrismaClient, code: { id: string; code: string }, userId: string) {
+    flags.mcpEnabled = false;
+    try {
+      return await attempt(prisma, code, userId);
+    } finally {
+      flags.mcpEnabled = true;
+    }
+  }
+
+  postgresTest(
+    "an ineligible user gets the env-off answer and approves nothing",
+    async ({ prisma }) => {
+      const user = await seedUser(prisma, false);
+      const code = await seedCode(prisma, user, preregistered());
+
+      const expected = await envOff(prisma, code, user.id);
+      expect(await attempt(prisma, code, user.id)).toEqual(expected);
+      expect(expected).toEqual({
+        view: { status: "invalid" },
+        decision: { status: "invalid" },
+        approvedByUserId: null,
+      });
+    }
+  );
+
+  postgresTest("a closed surface refuses an eligible user like env-off", async ({ prisma }) => {
+    const user = await seedUser(prisma);
+    const code = await seedCode(prisma, user, preregistered());
+    await setSurfaceOpen(prisma, false);
+
+    const expected = await envOff(prisma, code, user.id);
+    expect(await attempt(prisma, code, user.id)).toEqual(expected);
+    expect(expected.approvedByUserId).toBeNull();
   });
 });

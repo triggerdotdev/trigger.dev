@@ -1068,12 +1068,12 @@ describe("requestBuilds", () => {
     }
   });
 
-  // Catches: a build node-proxy timed out on being recorded as failed while it carries on.
-  postgresTest("asks again after node-proxy times out on a build", async ({ prisma }) => {
-    let calls = 0;
+  postgresTest("waits before asking again after a 504", async ({ prisma }) => {
+    const busyRetryMs = 200;
+    const requestTimes: number[] = [];
     const server = await builder((req, body, res) => {
-      calls += 1;
-      (calls < 2
+      requestTimes.push(performance.now());
+      (requestTimes.length === 1
         ? reply(504, { error: "no answer within 300s" })
         : reply(201, { template_id: TEMPLATE_KEY, template_source: "mirror" }))(req, body, res);
     });
@@ -1083,39 +1083,14 @@ describe("requestBuilds", () => {
         status: "DEPLOYED",
         imageReference: PINNED,
       });
-      const service = new TemplatePrebuildService(
-        prisma,
-        config({ url: server.url, busyRetryMs: 10 })
-      );
+      const service = new TemplatePrebuildService(prisma, config({ url: server.url, busyRetryMs }));
 
       const [result] = await service.requestBuilds({ deploymentIds: [row.id] });
 
       expect(result).toMatchObject({ outcome: "already_there", templateKey: TEMPLATE_KEY });
-      expect(server.requests).toHaveLength(2);
-    } finally {
-      await server.close();
-    }
-  });
-
-  // Catches: a gateway answering 504 at once being retried with no wait until the budget ends.
-  postgresTest("waits before asking again after a 504", async ({ prisma }) => {
-    const server = await builder(reply(504, { error: "no answer" }));
-    try {
-      const project = await createProject(prisma);
-      const row = await createDeployment(prisma, project, {
-        status: "DEPLOYED",
-        imageReference: PINNED,
-      });
-      const service = new TemplatePrebuildService(
-        prisma,
-        config({ url: server.url, busyRetryMs: 1_000, timeoutMs: 2_000 })
-      );
-
-      const [result] = await service.requestBuilds({ deploymentIds: [row.id] });
-
-      expect(result).toMatchObject({ outcome: "failed" });
-      // Waits are 500 to 1,500 ms, so at most four requests fit in the 2,000 ms budget.
-      expect(server.requests.length).toBeLessThanOrEqual(4);
+      expect(requestTimes).toHaveLength(2);
+      // Jitter can halve the delay. Allow 1 ms for timer resolution.
+      expect(requestTimes[1]! - requestTimes[0]!).toBeGreaterThanOrEqual(busyRetryMs / 2 - 1);
     } finally {
       await server.close();
     }

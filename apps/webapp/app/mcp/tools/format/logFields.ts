@@ -24,6 +24,9 @@ export function capText(text: string, maxChars: number): string {
 export const untrusted = (value: string, source: string, maxChars: number) =>
   fenceUntrusted(capText(value, maxChars), source);
 
+/** A capped value as a one-line JSON string, for rows that share one fence. */
+export const quoted = (value: string, maxChars: number) => JSON.stringify(capText(value, maxChars));
+
 const isHexId = (value: string) => HEX_ID.test(value);
 const isClickhouseTime = (value: string) => CLICKHOUSE_TIME.test(value);
 const isPlainRunId = (value: string) => value.length <= ID_CHARS && isRunFriendlyId(value);

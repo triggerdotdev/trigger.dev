@@ -218,6 +218,8 @@ describe("RunEngine dequeuing", () => {
   containerTestWithIsolatedRedis(
     "passes the master-queue cooloff and dequeue-count options to the run queue",
     async ({ prisma, redisOptions }) => {
+      const parkActive = () => true;
+      const parkMaxMs = () => 30_000;
       const engine = new RunEngine({
         prisma,
         worker: { redis: redisOptions, workers: 1, tasksPerWorker: 10, pollIntervalMs: 100 },
@@ -227,7 +229,11 @@ describe("RunEngine dequeuing", () => {
           masterQueueCooloffPeriodMs: 12_345,
           masterQueueCooloffCountThreshold: 3,
           masterQueueConsumerDequeueCount: 7,
-          gateSkipAhead: { enabled: true, readMultiplier: 4 },
+          gateSkipAhead: {
+            enabled: true,
+            readMultiplier: 4,
+            park: { active: parkActive, rechecksPerSecond: 20, maxMs: parkMaxMs },
+          },
         },
         runLock: { redis: redisOptions },
         machines: {
@@ -245,7 +251,11 @@ describe("RunEngine dequeuing", () => {
           masterQueueCooloffPeriodMs: 12_345,
           masterQueueCooloffCountThreshold: 3,
           masterQueueConsumerDequeueCount: 7,
-          gateSkipAhead: { enabled: true, readMultiplier: 4 },
+          gateSkipAhead: {
+            enabled: true,
+            readMultiplier: 4,
+            park: { active: parkActive, rechecksPerSecond: 20, maxMs: parkMaxMs },
+          },
         });
       } finally {
         await engine.quit();

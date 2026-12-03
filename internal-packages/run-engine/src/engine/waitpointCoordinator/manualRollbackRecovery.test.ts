@@ -94,6 +94,7 @@ describe("manual rollback recovery", () => {
         expect(await redis.get(receiptKey)).toBe("pending");
 
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "probe",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -210,6 +211,7 @@ describe("manual rollback recovery", () => {
         await store.unregisterWatcher({ waitpointId: wp, runId, blockId: "blk1" });
         expect(await redis.pttl(waitpointRelatedRunsKey(wp))).toBe(-1);
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "probe",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -482,6 +484,7 @@ describe("manual rollback recovery", () => {
         for (const id of owned.filter((id) => id !== completedBeforeRollback.waitpoint.id))
           expect(await redis.hget(waitpointKeys(id).record, "status")).toBe("PENDING");
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "pending",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -534,6 +537,7 @@ describe("manual rollback recovery", () => {
               const limited = createRedisClient({ ...redisOptions, username, password });
               try {
                 const interrupted = new ManualWaitpointRollbackRecovery({
+                  flagFlipGraceMs: 90_000,
                   target: "pending",
                   controlPlane: prisma,
                   runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -688,6 +692,7 @@ describe("manual rollback recovery", () => {
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "expired",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -900,6 +905,7 @@ describe("manual rollback recovery", () => {
           .poll(() => Date.now() > acceptUntil, { timeout: 2000, interval: 20 })
           .toBe(true);
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "receipts",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -1035,6 +1041,7 @@ describe("manual rollback recovery", () => {
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "discovery",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -1210,6 +1217,7 @@ describe("manual rollback recovery", () => {
         await redis.unlink(runBlockKeys(runId).state);
         expect(await redis.zrange(runWithdrawalIndexKey(runId), 0, -1)).toEqual([blockId]);
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "discovery",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -1353,6 +1361,7 @@ describe("manual rollback recovery", () => {
           finalizeRun: true,
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "test",
           controlPlane: prisma,
           runStore,
@@ -1404,6 +1413,7 @@ describe("manual rollback recovery", () => {
           `~wp:v1:{${wp}}*`
         );
         const interrupted = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "test",
           controlPlane: prisma,
           runStore,
@@ -1420,6 +1430,7 @@ describe("manual rollback recovery", () => {
         expect((await recovery.verify(plan)).results[0]?.verified).toBe(false);
         await redis.acl("SETUSER", user, "resetkeys", "~*");
         const restarted = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "test",
           controlPlane: prisma,
           runStore,
@@ -1481,6 +1492,7 @@ describe("manual rollback recovery", () => {
       const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
       const other = await prisma.organization.create({ data: { slug: "other", title: "Other" } });
       const recovery = new ManualWaitpointRollbackRecovery({
+        flagFlipGraceMs: 90_000,
         target: "test",
         controlPlane: prisma,
         runStore,
@@ -1691,6 +1703,7 @@ describe("manual rollback recovery", () => {
             JSON.stringify({
               deployment: "test",
               controlPlaneUrlEnv: "ROLLBACK_TEST_DB",
+              flagFlipGraceMs: 90_000,
               redisUrlEnv: "ROLLBACK_TEST_REDIS",
               redisCluster: false,
               runStores: {
@@ -1817,6 +1830,7 @@ describe("manual rollback recovery", () => {
           },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "historical",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -1867,6 +1881,7 @@ describe("manual rollback recovery", () => {
       const store = new WaitpointStoreCoordinator({ client: redis });
       const limitedStore = new WaitpointStoreCoordinator({ client: restricted });
       const recovery = new ManualWaitpointRollbackRecovery({
+        flagFlipGraceMs: 90_000,
         target: "test",
         controlPlane: prisma,
         runStore,
@@ -1969,6 +1984,7 @@ describe("manual rollback recovery", () => {
       const runStore = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
       const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
       const recovery = new ManualWaitpointRollbackRecovery({
+        flagFlipGraceMs: 90_000,
         target: "test",
         controlPlane: prisma,
         runStore,
@@ -2100,6 +2116,7 @@ describe("manual rollback recovery", () => {
         runContributionKey(runId, "B1", `A${String(i).padStart(3, "0")}`)
       );
       const recovery = new ManualWaitpointRollbackRecovery({
+        flagFlipGraceMs: 90_000,
         target: "test",
         controlPlane: prisma,
         runStore,
@@ -2221,6 +2238,7 @@ describe("manual rollback recovery", () => {
         }
         expect(await redis.exists(runBlockKeys(runId).state)).toBe(0);
         const restarted = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "test",
           controlPlane: prisma,
           runStore,
@@ -2260,6 +2278,7 @@ describe("manual rollback recovery", () => {
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "held",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -2381,6 +2400,7 @@ describe("manual rollback recovery", () => {
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "held-datetime",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -2466,6 +2486,7 @@ describe("manual rollback recovery", () => {
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "held-keyed",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -2562,6 +2583,7 @@ describe("manual rollback recovery", () => {
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "held-permanent-key",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -2643,6 +2665,71 @@ describe("manual rollback recovery", () => {
       } finally {
         await store.quit();
         redis.disconnect();
+      }
+    }
+  );
+  // Catches: cleanup starting while processes still serve the store through a disable's grace.
+  containerTest(
+    "a disable inside its change grace is refused, from the organization's stamp (also after an unset) or the global one",
+    async ({ prisma, redisOptions }) => {
+      const redis = createRedisClient(redisOptions);
+      const recovery = new ManualWaitpointRollbackRecovery({
+        flagFlipGraceMs: 60_000,
+        target: "test",
+        controlPlane: prisma,
+        runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+        redis,
+        store: new WaitpointStoreCoordinator({ client: redis }),
+      });
+      try {
+        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+        const setOrg = (featureFlags: Record<string, unknown>) =>
+          prisma.organization.update({ where: { id: env.organizationId }, data: { featureFlags } });
+        const disabled = (msAgo: number) => ({
+          waitpointStoreEnabled: false,
+          waitpointStoreEnabledPrev: true,
+          waitpointStoreEnabledFlippedAt: ago(msAgo),
+        });
+
+        await setOrg(disabled(1_000));
+        await expect(recovery.assertDisabled(env.organizationId)).rejects.toThrow("grace");
+        await setOrg(disabled(61_000));
+        await expect(recovery.assertDisabled(env.organizationId)).resolves.toBeUndefined();
+        await setOrg({
+          waitpointStoreEnabled: true,
+          waitpointStoreEnabledPrev: false,
+          waitpointStoreEnabledFlippedAt: ago(1_000),
+        });
+        await expect(recovery.assertDisabled(env.organizationId)).rejects.toThrow("enabled");
+
+        // An organization that stopped overriding an on value still serves on through the grace.
+        await setOrg({
+          waitpointStoreEnabledPrev: true,
+          waitpointStoreEnabledFlippedAt: ago(1_000),
+        });
+        await expect(recovery.assertDisabled(env.organizationId)).rejects.toThrow("grace");
+
+        // No organization value: the global rows own the value and the stamp.
+        await setOrg({});
+        await prisma.featureFlag.createMany({
+          data: Object.entries(disabled(1_000)).map(([key, value]) => ({ key, value })),
+        });
+        await expect(recovery.assertDisabled(env.organizationId)).rejects.toThrow("grace");
+        await prisma.featureFlag.update({
+          where: { key: "waitpointStoreEnabledFlippedAt" },
+          data: { value: ago(61_000) },
+        });
+        await expect(recovery.assertDisabled(env.organizationId)).resolves.toBeUndefined();
+        // An organization value wins over a global stamp inside its grace.
+        await prisma.featureFlag.update({
+          where: { key: "waitpointStoreEnabledFlippedAt" },
+          data: { value: ago(1_000) },
+        });
+        await setOrg({ waitpointStoreEnabled: false });
+        await expect(recovery.assertDisabled(env.organizationId)).resolves.toBeUndefined();
+      } finally {
+        await redis.quit();
       }
     }
   );

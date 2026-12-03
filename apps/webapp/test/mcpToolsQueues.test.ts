@@ -75,7 +75,6 @@ vi.mock("~/services/rbac.server", () => ({
 }));
 
 import type { McpIdentity } from "~/mcp/types";
-import { resetConfirmations } from "./helpers/mcpConfirm";
 
 // get_limits reads the rate limiters, whose Redis clients are built from env at import time,
 // so the env points at the container before the dynamic import (as pauseEnvironment.server.test.ts).
@@ -147,9 +146,9 @@ async function seed(
   const clickhouse = new ClickHouse({ url: clickhouseUrl, name: "mcp-queues-test" });
   onTestFinished(() => clickhouse.close());
   mocks.clickhouse = clickhouse;
-  resetConfirmations({ autoApprove: true });
   const engine = useEngine(prisma, redisOptions);
   const loaded = await loadTools(redisOptions);
+  (await import("./helpers/mcpConfirm")).resetConfirmations({ autoApprove: true });
 
   const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION", "V2");
   await prisma.runtimeEnvironment.update({ where: { id: environment.id }, data: { slug: "prod" } });

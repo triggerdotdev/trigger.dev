@@ -18,7 +18,11 @@ import {
   SECRET_PROXY_MAX_RESPONSE_BYTES,
   type PlaceholderKeyring,
 } from "./placeholder.server";
-import { serviceCallerAuthenticated, type ServiceCaller } from "../workloadIdentity.server";
+import {
+  serviceCallerAuthenticated,
+  trustedIssuer,
+  type ServiceCaller,
+} from "../workloadIdentity.server";
 import {
   effectiveProxyValues,
   MAX_PROXY_VARIABLES,
@@ -65,6 +69,12 @@ type RunState = {
   annotations: unknown;
 };
 
+/** Run identity populated only after token verification. */
+export type SecretProxyResolveAudit = {
+  runId?: string;
+  attempt?: number;
+};
+
 type StoredProxyVariable = {
   variableId: string;
   environmentId: string;
@@ -99,6 +109,13 @@ export class SecretProxyService {
   async serviceAuthenticated(bearer: string | undefined) {
     if (!this.options.caller) return false;
     return serviceCallerAuthenticated(bearer, this.options.caller);
+  }
+
+  /** A bounded metric label for the caller: its trusted issuer's host, not verified. */
+  callerIssuerHost(bearer: string | undefined) {
+    if (this.options.caller?.kind !== "workload") return "none";
+    const issuer = bearer && trustedIssuer(bearer, this.options.caller.policy.issuers);
+    return issuer ? new URL(issuer).host : "untrusted";
   }
 
   #assertConfigured() {
@@ -215,10 +232,12 @@ export class SecretProxyService {
   }
 
   /** The caller must already have passed serviceAuthenticated. */
-  async resolve(token: string, input: unknown) {
+  async resolve(token: string, input: unknown, audit: SecretProxyResolveAudit = {}) {
     const startedAt = Date.now();
     const request = ResolveSecretProxyRequest.parse(input);
     const claims = await this.#claims(token);
+    audit.runId = claims.run_id;
+    audit.attempt = claims.attempt;
     const expiresAtMs = Math.min(
       startedAt + SECRET_PROXY_PLAINTEXT_CACHE_TTL_MS,
       claims.exp * 1000

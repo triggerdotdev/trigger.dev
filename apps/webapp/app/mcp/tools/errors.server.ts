@@ -25,6 +25,7 @@ import {
 } from "./format/errors";
 import { plainError } from "./format/insights";
 import { untrusted } from "./format/logFields";
+import { checkPeriod } from "./readArguments";
 import { startReadBudget } from "./readBudget.server";
 import { GetErrorDetailsInput, ListErrorsInput } from "./schemas/errors";
 
@@ -95,6 +96,9 @@ export function createErrorsTools({
       if (!found.ok) return stopped(found);
       const environment = found.value;
       if (!environment) return plainError("Environment not found");
+
+      const period = input.period === undefined ? undefined : checkPeriod(input.period);
+      if (period && !period.ok) return plainError(period.error);
 
       const searchParams: z.output<typeof ApiErrorListSearchParams> = {
         "page[size]": input.limit,

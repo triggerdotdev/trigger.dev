@@ -14,7 +14,6 @@ type ReadGlobalFlags = () => Partial<FeatureFlagCatalog> | undefined;
 // Other projects' flags, read by name until each project adds its own to the catalogue.
 export const OTHER_PROJECT_FLAGS = {
   activeRunStoreEnabled: "activeRunStoreEnabled",
-  checkpointStoreEnabled: "checkpointStoreEnabled",
   clickhouseFeedEnabled: "clickhouseFeedEnabled",
   realtimeNativeOnly: "realtimeNativeOnly",
   archiveStoreEnabled: "archiveStoreEnabled",
@@ -86,7 +85,10 @@ type RunResidencyAllowedDeps = {
   >;
   isSplitEnabled: () => Promise<boolean>;
   readGlobalFlags: ReadGlobalFlags;
+  /** The residency switch's grace. */
   graceMs: number;
+  /** The waitpoint and checkpoint store flags' grace, as their engine readers use it. */
+  storeFlagsGraceMs: number;
 };
 
 /** The switch and the enrolment rule, from memory only, in order; a throw reads as not allowed. */
@@ -96,15 +98,24 @@ export function createRunResidencyAllowedResolver(deps: RunResidencyAllowedDeps)
     try {
       const globalFlags = deps.readGlobalFlags();
       const read = (key: string) => readFlagByName(key, organizationFlags, () => globalFlags);
+      // The store flags are graced: enrol only once every process uses the stores.
+      const readGraced = (key: string) =>
+        readGracedBoolean(
+          key,
+          organizationFlags,
+          globalFlags as Record<string, unknown> | undefined,
+          Date.now(),
+          deps.storeFlagsGraceMs
+        );
 
       return (
         createRunResidencyEnabledResolver(() => globalFlags, deps.graceMs)(organizationFlags) &&
         (await deps.isSplitEnabled()) &&
         !!deps.env.RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL &&
         !!deps.env.RUN_ENGINE_WAITPOINT_STORE_REDIS_URL &&
-        read(FEATURE_FLAG.waitpointStoreEnabled) &&
+        readGraced(FEATURE_FLAG.waitpointStoreEnabled) &&
         read(OTHER_PROJECT_FLAGS.activeRunStoreEnabled) &&
-        read(OTHER_PROJECT_FLAGS.checkpointStoreEnabled) &&
+        readGraced(FEATURE_FLAG.checkpointStoreEnabled) &&
         read(OTHER_PROJECT_FLAGS.clickhouseFeedEnabled) &&
         (read(OTHER_PROJECT_FLAGS.realtimeNativeOnly) ||
           (deps.env.REALTIME_BACKEND_NATIVE_ENABLED === "1" &&

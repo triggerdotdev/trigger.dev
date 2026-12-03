@@ -5,7 +5,10 @@ import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { ListDeploysInput, ListPreviewBranchesInput } from "./schemas/deploys";
+import { untrusted } from "./format/logFields";
 import { ENVIRONMENT_NOT_FOUND, fence, invalidCursor } from "./format/toolErrors";
+
+const COMMIT_MESSAGE_CHARS = 256;
 
 function createdAtFilter(
   input: ListDeploysInput
@@ -84,9 +87,13 @@ const listDeploys = defineReadTool({
             .replace("T", " ")
             .replace(/\.\d+Z$/, " UTC")
         : "not deployed";
-      const git =
+      const message =
         deploy.git && typeof deploy.git === "object" && "commitMessage" in deploy.git
-          ? ` | ${fenceUntrusted(String(deploy.git.commitMessage), "deploy-commit-message")}`
+          ? deploy.git.commitMessage
+          : undefined;
+      const git =
+        typeof message === "string" && message.trim()
+          ? ` | ${untrusted(message, "deploy-commit-message", COMMIT_MESSAGE_CHARS)}`
           : "";
       lines.push(
         `- ${deploy.shortCode} | v${deploy.version} | ${deploy.status} | ${deployedAt}${git}`

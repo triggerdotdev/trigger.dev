@@ -67,7 +67,8 @@ import {
   exchangeRefreshToken,
   revokeToken,
 } from "~/services/oauth/token.server";
-import { action as tokenAction } from "~/routes/oauth.token";
+import { tokenAction as tokenActionFor } from "~/services/oauth/tokenRoute.server";
+import type { ActionFunctionArgs } from "@remix-run/server-runtime";
 import { auditLogs } from "~/services/auditLogs/auditLogs.server";
 import { revokePersonalAccessToken } from "~/services/personalAccessToken.server";
 import { runWithHttpContext } from "~/services/httpAsyncStorage.server";
@@ -81,6 +82,12 @@ import {
 const REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback";
 const RESOURCE = "https://mcp.example.com/mcp";
 const audit = { ip: null, userAgent: null };
+const tokenAction = (args: ActionFunctionArgs) =>
+  tokenActionFor(args, {
+    mcpServerEnabled: true,
+    remoteMcpOpen: () => true,
+    userHasRemoteMcp: async () => true,
+  });
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -92,6 +99,17 @@ async function setup(prisma: PrismaClient) {
     data: {
       email: `oauth-audit-${randomBytes(4).toString("hex")}@example.com`,
       authenticationMethod: "MAGIC_LINK",
+      orgMemberships: {
+        create: {
+          organization: {
+            create: {
+              slug: `oauth-audit-${randomBytes(4).toString("hex")}`,
+              title: "OAuth audit",
+              featureFlags: { hasRemoteMcp: true },
+            },
+          },
+        },
+      },
     },
   });
   return { plugin, user };

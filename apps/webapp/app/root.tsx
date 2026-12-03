@@ -26,8 +26,14 @@ import { resolveThemePreference, useSystemThemeSync } from "./hooks/useSystemThe
 import { clearImpersonation } from "./models/admin.server";
 import { getImpersonationState, getRawImpersonationId } from "./services/impersonation.server";
 import { getUser } from "./services/session.server";
-import { adminOriginForRequest } from "./services/adminOrigin.server";
+import { adminEnvForRequest, adminOriginForRequest } from "./services/adminOrigin.server";
+import { ADMIN_ENV_FAVICON } from "./utils/adminEnv";
 import { docsHintCookie } from "./services/docsReader.server";
+import { signupConversionsForPage } from "./services/signupConversions.server";
+import {
+  enteringSignupConversionPage,
+  isSignupConversionPage,
+} from "./utils/signupConversionPages";
 import {
   normalizeIconContrast,
   normalizeSystemDarkTheme,
@@ -61,7 +67,7 @@ export const meta: MetaFunction = ({ data }) => {
   const typedData = data as UseDataFunctionReturn<typeof loader>;
   return [
     // Pages declare their own title with `pageMeta`; this is the fallback.
-    { title: appTitle(typedData?.appEnv) },
+    { title: appTitle(typedData?.appEnv, typedData?.adminEnv) },
     {
       name: "viewport",
       content: "width=1024, initial-scale=1",
@@ -132,6 +138,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Every login, logout and ended session passes through a dashboard page.
   const docsHint = docsHintCookie(request, !!user);
   if (docsHint) headers.append("Set-Cookie", docsHint);
+
+  // Managed cloud only. Never throws; the plugin decides and queues any ad conversions.
+  if (user && features.isManagedCloud && isSignupConversionPage(new URL(request.url).pathname)) {
+    const { setCookies } = await signupConversionsForPage(request, user);
+    for (const cookie of setCookies) headers.append("Set-Cookie", cookie);
+  }
   const appOrigin = adminOriginForRequest(request) ?? env.APP_ORIGIN;
 
   return typedjson(
@@ -144,6 +156,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       posthogUiHost,
       features,
       appEnv: env.APP_ENV,
+      adminEnv: adminEnvForRequest(request),
       appOrigin,
       publicAppOrigin: env.PUBLIC_APP_ORIGIN,
       apiOrigin: env.API_ORIGIN ?? appOrigin,
@@ -169,6 +182,10 @@ export type LoaderType = typeof loader;
 export const shouldRevalidate: ShouldRevalidateFunction = (options) => {
   if (options.formAction === "/resources/environment") {
     return false;
+  }
+
+  if (enteringSignupConversionPage(options.currentUrl, options.nextUrl)) {
+    return true;
   }
 
   // A detail page tab switch: nothing here reads `?tab=`.
@@ -212,6 +229,7 @@ export default function App() {
     iconContrast,
     underlineLinks,
     systemThemes,
+    adminEnv,
   } = useTypedLoaderData<typeof loader>();
   usePostHog(posthogProjectKey, posthogUiHost);
   useSystemThemeSync(themePreference, systemThemes);
@@ -245,6 +263,7 @@ export default function App() {
         <StaleAssetRecovery isProduction={isProduction} />
         <Meta />
         <Links />
+        {adminEnv && <link rel="icon" type="image/svg+xml" href={ADMIN_ENV_FAVICON[adminEnv]} />}
       </head>
       <body className="h-full overflow-hidden bg-background-dimmed antialiased">
         <ShortcutsProvider>

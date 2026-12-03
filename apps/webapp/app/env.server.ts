@@ -518,6 +518,15 @@ const EnvironmentSchema = z
     // Instance-level switch for the /admin/api routes. When off they answer 404 for every
     // credential, so an instance that serves public traffic can refuse the admin API outright.
     ADMIN_API_ENABLED: BoolEnv.default(true),
+    // Comma-separated route groups this instance serves (see app/utils/routeGroups.ts); `*` is
+    // every group and `-name` removes one. Unset serves everything. Read directly from process.env
+    // in server.ts; declared here for discoverability.
+    ROUTE_GROUPS: z.string().optional(),
+    // Blank means unset, as in parseRouteGroups.
+    ROUTE_GROUPS_MODE: z.preprocess(
+      (value) => (typeof value === "string" ? value.trim() || undefined : value),
+      z.enum(["report", "enforce"]).optional()
+    ),
     MCP_SERVER_ENABLED: BoolEnv.default(false),
     MCP_CONFIRMATION_ERROR_MODE: z.enum(["rpc-error", "tool-error"]).default("rpc-error"),
     // Origin the MCP server is reached on. Defaults to APP_ORIGIN.
@@ -1751,8 +1760,16 @@ const EnvironmentSchema = z
       .int()
       .positive()
       .default(24 * 60 * 60 * 1_000),
-    // How long a fetched org snapshotStoreMode override is reused per process. 0 disables caching.
-    RUN_ENGINE_SNAPSHOT_STORE_DIAL_CACHE_MS: z.coerce.number().int().min(0).default(5000),
+    // How long an organization's feature flags, read from the replica for the waitpoint store,
+    // checkpoint store and snapshot store flags, are reused per process. 0 disables caching.
+    RUN_ENGINE_ORG_FLAGS_CACHE_MS: z.coerce.number().int().min(0).default(5000),
+    // How many organizations' flags that cache holds per process; the oldest goes first.
+    RUN_ENGINE_ORG_FLAGS_CACHE_MAX_ENTRIES: z.coerce.number().int().min(1).default(10_000),
+    // How long after a waitpoint or checkpoint store flag change every process keeps serving the
+    // previous value. Must exceed RUN_ENGINE_ORG_FLAGS_CACHE_MS plus GLOBAL_FLAGS_RELOAD_INTERVAL_MS
+    // plus replica lag, so every process switches together. Other graced flags use
+    // RUN_OPS_MINT_FLIP_GRACE_MS.
+    RUN_ENGINE_STORE_FLAGS_GRACE_MS: z.coerce.number().int().min(0).default(15_000),
     // How long a finished run's snapshot state stays in the store. Redis-primary runs fail closed
     // after it expires.
     RUN_ENGINE_SNAPSHOT_STORE_COMPLETED_TTL_MS: z.coerce
@@ -1890,6 +1907,14 @@ const EnvironmentSchema = z
       .min(2)
       .max(20)
       .default(10),
+    // Gate parking (needs skip-ahead) is switched by the gateParkEnabled global flag; this is
+    // how many parked sub-queues a queue re-reads a second.
+    RUN_ENGINE_QUEUE_GATE_PARK_RECHECKS_PER_SECOND: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10_000)
+      .default(50),
     RUN_ENGINE_TREAT_PRODUCTION_EXECUTION_STALLS_AS_OOM: z.string().default("0"),
     // Fallback for the deploymentStatusMode global flag: how dequeue treats a run whose
     // deployment hasn't finished deploying (off, shadow = log and count only, enforce).

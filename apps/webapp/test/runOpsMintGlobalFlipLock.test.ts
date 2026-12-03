@@ -5,7 +5,12 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { postgresTest } from "@internal/testcontainers";
 import { describe, expect, vi } from "vitest";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { applyGlobalGracedFlips, makeSetMultipleFlags } from "~/v3/featureFlags.server";
+import {
+  applyGlobalGracedFlips,
+  makeSetMultipleFlags,
+  replaceGlobalFeatureFlags,
+} from "~/v3/featureFlags.server";
+import { StoreFlagChangeRefusedError } from "~/v3/runOpsMigration/mintFlipGrace";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -29,7 +34,11 @@ describe("applyGlobalGracedFlips — transactional stamp + serialized flips", ()
   postgresTest("a genuine global flip stamps prev + flippedAt", async ({ prisma }) => {
     await makeSetMultipleFlags(prisma)({ [FEATURE_FLAG.runOpsMintKind]: "cuid" });
 
-    await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" }, 60_000);
+    await applyGlobalGracedFlips(
+      prisma,
+      { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" },
+      () => 60_000
+    );
 
     const m = await readGlobalMint(prisma);
     expect(m[FEATURE_FLAG.runOpsMintKind]).toBe("runOpsId");
@@ -56,13 +65,21 @@ describe("applyGlobalGracedFlips — transactional stamp + serialized flips", ()
     };
     await makeSetMultipleFlags(prisma)({ [FEATURE_FLAG.runResidencyEnabled]: false });
 
-    await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runResidencyEnabled]: true }, 60_000);
+    await applyGlobalGracedFlips(
+      prisma,
+      { [FEATURE_FLAG.runResidencyEnabled]: true },
+      () => 60_000
+    );
     const on = await readSwitch();
     expect(on[FEATURE_FLAG.runResidencyEnabled]).toBe(true);
     expect(on[FEATURE_FLAG.runResidencyEnabledPrev]).toBe(false);
     expect(typeof on[FEATURE_FLAG.runResidencyEnabledFlippedAt]).toBe("string");
 
-    await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runResidencyEnabled]: false }, 60_000);
+    await applyGlobalGracedFlips(
+      prisma,
+      { [FEATURE_FLAG.runResidencyEnabled]: false },
+      () => 60_000
+    );
     const off = await readSwitch();
     expect(off[FEATURE_FLAG.runResidencyEnabled]).toBe(false);
     expect(off[FEATURE_FLAG.runResidencyEnabledPrev]).toBe(true);
@@ -75,7 +92,11 @@ describe("applyGlobalGracedFlips — transactional stamp + serialized flips", ()
     async ({ prisma }) => {
       await makeSetMultipleFlags(prisma)({ [FEATURE_FLAG.runResidencyEnabled]: true });
 
-      await applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" }, 60_000);
+      await applyGlobalGracedFlips(
+        prisma,
+        { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" },
+        () => 60_000
+      );
 
       const rows = await prisma.featureFlag.findMany({
         where: { key: { startsWith: FEATURE_FLAG.runResidencyEnabled } },
@@ -94,7 +115,11 @@ describe("applyGlobalGracedFlips — transactional stamp + serialized flips", ()
 
       await Promise.all(
         Array.from({ length: 8 }, () =>
-          applyGlobalGracedFlips(prisma, { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" }, 60_000)
+          applyGlobalGracedFlips(
+            prisma,
+            { [FEATURE_FLAG.runOpsMintKind]: "runOpsId" },
+            () => 60_000
+          )
         )
       );
 
@@ -107,4 +132,43 @@ describe("applyGlobalGracedFlips — transactional stamp + serialized flips", ()
       expect(typeof m[FEATURE_FLAG.runOpsMintKindFlippedAt]).toBe("string");
     }
   );
+});
+
+// Catches: a global writer restamping a store flag whose last change is still in its grace.
+describe("global store flag changes inside the grace", () => {
+  const KEY = FEATURE_FLAG.waitpointStoreEnabled;
+  const graceMsFor = () => 60_000;
+  const replace = (prisma: PrismaClient, requestedFlags: Record<string, unknown>) =>
+    replaceGlobalFeatureFlags(prisma, {
+      requestedFlags,
+      catalogKeys: [
+        KEY,
+        FEATURE_FLAG.waitpointStoreEnabledPrev,
+        FEATURE_FLAG.waitpointStoreEnabledFlippedAt,
+      ],
+      isManagedCloud: false,
+      unlockLockedFlags: false,
+      graceMsFor,
+    });
+  const stored = async (prisma: PrismaClient) =>
+    (await prisma.featureFlag.findFirst({ where: { key: KEY }, select: { value: true } }))?.value;
+
+  postgresTest("the JSON API refuses a second change and allows a resave", async ({ prisma }) => {
+    await applyGlobalGracedFlips(prisma, { [KEY]: true }, graceMsFor);
+
+    await expect(applyGlobalGracedFlips(prisma, { [KEY]: false }, graceMsFor)).rejects.toThrow(
+      StoreFlagChangeRefusedError
+    );
+    expect(await stored(prisma)).toBe(true);
+    await applyGlobalGracedFlips(prisma, { [KEY]: true }, graceMsFor);
+  });
+
+  postgresTest("the admin page refuses a second change and a removal", async ({ prisma }) => {
+    await replace(prisma, { [KEY]: true });
+
+    await expect(replace(prisma, { [KEY]: false })).rejects.toThrow(StoreFlagChangeRefusedError);
+    await expect(replace(prisma, {})).rejects.toThrow(StoreFlagChangeRefusedError);
+    expect(await stored(prisma)).toBe(true);
+    await replace(prisma, { [KEY]: true });
+  });
 });

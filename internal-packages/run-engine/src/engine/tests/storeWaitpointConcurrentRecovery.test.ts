@@ -37,7 +37,14 @@ describe("storeWaitpointConcurrentRecovery", () => {
       single.$on("query", (event) => queries.push(event.query));
       const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
       const store = new WaitpointStoreCoordinator({ redisOptions });
-      const enabled = createWaitpointStoreEnabledResolver(() => undefined, single);
+      // A fresh read per call on the single connection, as the uncached resolver did.
+      const enabled = createWaitpointStoreEnabledResolver(
+        () => undefined,
+        async (id) =>
+          (await single.organization.findFirst({ where: { id }, select: { featureFlags: true } }))
+            ?.featureFlags ?? null,
+        0
+      );
       const engine = makeEngine(single, redisOptions, {
         store,
         snapshotStore,

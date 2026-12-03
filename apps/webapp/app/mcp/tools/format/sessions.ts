@@ -2,6 +2,7 @@ import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
 import { canonicalJson } from "../../confirm/confirmation.server";
 import { capText, untrusted } from "./logFields";
 import { escapeInvisible } from "./previewEscape";
+import { renderRunStatus as renderApiRunStatus } from "./runStatus";
 
 const ID_CHARS = 256;
 const TEXT_CHARS = 200;
@@ -15,7 +16,6 @@ const SESSION_ID = /^session_[A-Za-z0-9]{1,64}$/;
 const PLAIN_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
 const CHANNEL_NAME = /^[A-Za-z0-9._-]{1,128}$/;
 const RUN_REASON = /^[a-z][a-z_-]{0,31}$/;
-const RUN_STATUS = /^[A-Z_]{1,32}$/;
 const ROLES = new Set(["user", "assistant", "system"]);
 
 export type SessionStatus = "ACTIVE" | "CLOSED" | "EXPIRED";
@@ -29,7 +29,7 @@ const renderRunId = (id: string) =>
   id.length <= 128 && isRunFriendlyId(id) ? id : untrusted(id, "session-run-id", ID_CHARS);
 
 const renderRunStatus = (status: string) =>
-  RUN_STATUS.test(status) ? status : untrusted(status, "session-run-status", ID_CHARS);
+  renderApiRunStatus(status, "session-run-status", ID_CHARS);
 
 const renderToken = (value: string, source: string) =>
   PLAIN_TOKEN.test(value) ? `"${value}"` : untrusted(value, source, ID_CHARS);

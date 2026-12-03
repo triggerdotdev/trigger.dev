@@ -118,6 +118,7 @@ for (const clusterMode of [false, ...(hasLocalRedisServer() ? [true] : [])]) {
           JSON.stringify({
             deployment: "cluster-test",
             controlPlaneUrlEnv: "ROLLBACK_DB",
+            flagFlipGraceMs: 90_000,
             ...(!clusterMode && { redisCluster: false }),
             redisUrlEnv: "ROLLBACK_REDIS",
             workerQueue: {

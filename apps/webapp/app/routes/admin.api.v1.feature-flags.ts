@@ -2,15 +2,16 @@ import { withAdminApi } from "~/services/adminApi.server";
 import type { ActionFunctionArgs } from "@remix-run/server-runtime";
 import { json } from "@remix-run/server-runtime";
 import { prisma } from "~/db.server";
-import { env } from "~/env.server";
 import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 import {
   applyGlobalGracedFlips,
+  gracedFlagGraceMs,
   makeSetMultipleFlags,
   touchesGracedGroup,
   withoutDerivedKeys,
 } from "~/v3/featureFlags.server";
 import { validatePartialFeatureFlags } from "~/v3/featureFlags";
+import { StoreFlagChangeRefusedError } from "~/v3/runOpsMigration/mintFlipGrace";
 
 async function handleAction({ request }: ActionFunctionArgs) {
   await requireAdminApiRequest(request);
@@ -39,7 +40,7 @@ async function handleAction({ request }: ActionFunctionArgs) {
     >;
 
     const updatedFlags = touchesGracedGroup(requestedFlags)
-      ? await applyGlobalGracedFlips(prisma, requestedFlags, env.RUN_OPS_MINT_FLIP_GRACE_MS)
+      ? await applyGlobalGracedFlips(prisma, requestedFlags, gracedFlagGraceMs)
       : await makeSetMultipleFlags(prisma)(requestedFlags);
 
     return json({
@@ -48,6 +49,9 @@ async function handleAction({ request }: ActionFunctionArgs) {
       message: `Updated ${updatedFlags.length} feature flag(s)`,
     });
   } catch (error) {
+    if (error instanceof StoreFlagChangeRefusedError) {
+      return json(error.body, { status: 409 });
+    }
     return json(
       {
         error: error instanceof Error ? error.message : String(error),
