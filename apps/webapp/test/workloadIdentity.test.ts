@@ -133,6 +133,26 @@ describe("startWorkloadIdentityKeyRefresh", () => {
     );
   });
 
+  it("verifies simultaneous tokens signed with a new key using one fetch", async () => {
+    const burstIssuer = `${origin}/burst`;
+    await startWorkloadIdentityKeyRefresh([burstIssuer]);
+    const fetches = keyRequests.get("burst")!;
+    const next = await generateKeyPair("RS256");
+    published.set("burst", [{ ...(await exportJWK(next.publicKey)), kid: "k2", alg: "RS256" }]);
+
+    const burstPolicy = { issuers: [burstIssuer], audience, subject };
+    const tokens = await Promise.all(
+      [1, 2, 3].map(() => sign({ iss: burstIssuer }, { key: next.privateKey, kid: "k2" }))
+    );
+    expect(await Promise.all(tokens.map((t) => verifyWorkloadToken(t, burstPolicy)))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    // One discovery and one JWKS request.
+    expect(keyRequests.get("burst")).toBe(fetches + 2);
+  });
+
   it("fails closed once kept-warm keys reach the maximum age with the issuer down", async () => {
     const flakyIssuer = `${origin}/flaky`;
     const flakyPolicy = { issuers: [flakyIssuer], audience, subject };

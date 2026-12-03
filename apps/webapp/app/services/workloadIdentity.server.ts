@@ -71,13 +71,14 @@ export async function verifyWorkloadToken(
   if (!issuer) return false;
 
   const keys = issuerKeys(issuer);
+  const current = await keys.get();
   let payload: unknown;
   try {
-    payload = (await verify(token, await keys.get(), issuer, policy)).payload;
+    payload = (await verify(token, current, issuer, policy)).payload;
   } catch (error) {
     if (!(error instanceof errors.JWKSNoMatchingKey)) return rejected(error);
     // The issuer may have rotated its signing key.
-    const refreshed = await keys.refreshed();
+    const refreshed = await keys.refreshed(current);
     if (!refreshed) return false;
     try {
       payload = (await verify(token, refreshed, issuer, policy)).payload;
@@ -171,8 +172,13 @@ class IssuerKeys {
     return this.#fetch("request");
   }
 
-  /** Fresh keys, or undefined when an unknown key id already refetched within the cooldown. */
-  async refreshed(): Promise<JWTVerifyGetKey | undefined> {
+  /**
+   * Keys newer than `stale`: an in-flight or completed fetch, else a new one. Undefined when an
+   * unknown key id already started a fetch within the cooldown.
+   */
+  async refreshed(stale: JWTVerifyGetKey): Promise<JWTVerifyGetKey | undefined> {
+    if (this.#fetching) return this.#fetching;
+    if (this.#keys && this.#keys.get !== stale) return this.#keys.get;
     const now = Date.now();
     if (this.#rotationFetchedAt && now - this.#rotationFetchedAt < KEYS_REFETCH_COOLDOWN_MS) return;
     this.#rotationFetchedAt = now;
