@@ -1,6 +1,7 @@
 import { useFetcher } from "@remix-run/react";
 import { type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Layout } from "react-grid-layout";
+import { sideMenuPreferencesPath } from "~/utils/pathBuilder";
 
 /**
  * Generic hook for managing a reorderable list in the side menu.
@@ -95,7 +96,7 @@ export function useReorderableList<T>({
         formData.append("itemOrder", JSON.stringify(newOrder));
         orderFetcher.submit(formData, {
           method: "POST",
-          action: "/resources/preferences/sidemenu",
+          action: sideMenuPreferencesPath(),
         });
       }
     },

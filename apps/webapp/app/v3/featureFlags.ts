@@ -97,6 +97,8 @@ export const FEATURE_FLAG = {
   computeOnly: "computeOnly",
   auditLogsRecording: "auditLogsRecording",
   hasAuditLogsAccess: "hasAuditLogsAccess",
+  hasSlackSupportChannel: "hasSlackSupportChannel",
+  hasSlackSupportAccess: "hasSlackSupportAccess",
   outflowEnabled: "outflowEnabled",
 } as const;
 
@@ -325,6 +327,11 @@ export const FeatureFlagCatalog = {
   // on the Roles page. Independent of recording. Org override wins over the global value; off by
   // default. Strict z.boolean(), as for recording: the string "false" must not show the log.
   [FEATURE_FLAG.hasAuditLogsAccess]: z.boolean(),
+  // Set once the org has a shared Slack support channel; hides the side menu item that offers one.
+  [FEATURE_FLAG.hasSlackSupportChannel]: z.boolean(),
+  // Shows the shared Slack support channel offer (side menu, org settings, invite route). Org
+  // override wins over the global value; off by default. Strict z.boolean(), as above.
+  [FEATURE_FLAG.hasSlackSupportAccess]: z.boolean(),
   // Whether the outflow moves this org's completed runs from MemoryDB to the archive. It moves them only
   // when the archive's and the read path's flags are on as well. Org override wins over the global value;
   // off by default. Strict z.boolean(): coercion reads the string "false" as true.
