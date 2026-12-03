@@ -99,6 +99,7 @@ export const FEATURE_FLAG = {
   hasAuditLogsAccess: "hasAuditLogsAccess",
   hasSlackSupportChannel: "hasSlackSupportChannel",
   hasSlackSupportAccess: "hasSlackSupportAccess",
+  slackSupportChannelArchived: "slackSupportChannelArchived",
   outflowEnabled: "outflowEnabled",
 } as const;
 
@@ -332,6 +333,9 @@ export const FeatureFlagCatalog = {
   // Shows the shared Slack support channel offer (side menu, org settings, invite route). Org
   // override wins over the global value; off by default. Strict z.boolean(), as above.
   [FEATURE_FLAG.hasSlackSupportAccess]: z.boolean(),
+  // Set when the org's shared Slack support channel is archived after its plan lost Slack support;
+  // the dashboard then offers to contact us instead of an invite.
+  [FEATURE_FLAG.slackSupportChannelArchived]: z.boolean(),
   // Whether the outflow moves this org's completed runs from MemoryDB to the archive. It moves them only
   // when the archive's and the read path's flags are on as well. Org override wins over the global value;
   // off by default. Strict z.boolean(): coercion reads the string "false" as true.

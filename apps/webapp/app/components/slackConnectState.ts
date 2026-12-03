@@ -1,8 +1,13 @@
 export type SlackConnectState = {
-  /** What to offer: an invite (plan includes Slack support), an upgrade, or nothing at all. */
-  offer: "invite" | "upgrade" | undefined;
+  /**
+   * What to offer: an invite (plan includes Slack support), contact us (it does, but the channel was
+   * archived, so an invite can't work), an upgrade, or nothing at all.
+   */
+  offer: "invite" | "contact" | "upgrade" | undefined;
   /** The org already has its shared channel. */
   connected: boolean;
+  /** The org's shared channel was archived after its plan lost Slack support. */
+  archived: boolean;
 };
 
 /**
@@ -13,12 +18,21 @@ export function slackConnectState(input: {
   support: "community" | "slack" | undefined;
   hasAccess: boolean;
   connected: boolean;
+  archived: boolean;
 }): SlackConnectState {
-  const { support, hasAccess, connected } = input;
-  if (!hasAccess) return { offer: undefined, connected };
+  const { support, hasAccess, connected, archived } = input;
+  if (!hasAccess) return { offer: undefined, connected, archived };
   return {
-    offer: support === "slack" ? "invite" : support === "community" ? "upgrade" : undefined,
+    offer:
+      support === "slack"
+        ? archived
+          ? "contact"
+          : "invite"
+        : support === "community"
+          ? "upgrade"
+          : undefined,
     connected,
+    archived,
   };
 }
 

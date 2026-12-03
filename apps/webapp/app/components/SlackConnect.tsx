@@ -29,6 +29,8 @@ import {
 const TITLE = "Talk to us on Slack";
 const DESCRIPTION = "Get support from the Trigger.dev team in a private Slack Connect channel.";
 const CHANNEL = "a private Slack Connect channel with the Trigger.dev team";
+const ARCHIVED =
+  "Your Slack channel with the Trigger.dev team is archived. Contact us and we'll reopen it.";
 
 function useSlackConnect() {
   const featureFlags = useFeatureFlags();
@@ -36,6 +38,7 @@ function useSlackConnect() {
     support: useCurrentPlan()?.v3Subscription?.plan?.limits.support,
     hasAccess: featureFlags.hasSlackSupportAccess === true,
     connected: featureFlags.hasSlackSupportChannel === true,
+    archived: featureFlags.slackSupportChannelArchived === true,
   });
 }
 
@@ -79,7 +82,7 @@ export function SlackConnectSideMenuItem({ isCollapsed = false }: { isCollapsed?
 
 /** Org settings section. Always there with billing, whatever the side menu shows. */
 export function SlackConnectSettingsSection() {
-  const { offer, connected } = useSlackConnect();
+  const { offer, connected, archived } = useSlackConnect();
   const organization = useOrganization();
   const showSelfServe = useShowSelfServe();
   if (!offer) return null;
@@ -97,6 +100,8 @@ export function SlackConnectSettingsSection() {
         <SlackConnectDialog trigger={<Button variant="secondary/small">Invite me</Button>} />
       ) : null}
     </div>
+  ) : offer === "contact" ? (
+    <Feedback button={<Button variant="secondary/small">Contact us</Button>} defaultValue="help" />
   ) : upgrade ? (
     <LinkButton variant="secondary/small" to={v3BillingPath(organization)}>
       Upgrade
@@ -115,9 +120,13 @@ export function SlackConnectSettingsSection() {
         description={
           connected
             ? `Your team has ${CHANNEL}.`
-            : offer === "upgrade"
-              ? `${DESCRIPTION} Included on Pro.`
-              : DESCRIPTION
+            : offer === "contact"
+              ? ARCHIVED
+              : offer === "upgrade"
+                ? archived
+                  ? "Your Slack channel with the Trigger.dev team was archived when your plan changed. Upgrade to Pro to reopen it."
+                  : `${DESCRIPTION} Included on Pro.`
+                : DESCRIPTION
         }
       />
     </div>
@@ -144,7 +153,9 @@ function SlackConnectDialog({
 
   const email = <span className="text-text-bright">{user.email}</span>;
   const body =
-    offer === "invite" ? (
+    offer === "contact" ? (
+      ARCHIVED
+    ) : offer === "invite" ? (
       connected ? (
         <>
           Your team already has {CHANNEL}. We'll send an invite to join it to {email}.
@@ -161,7 +172,9 @@ function SlackConnectDialog({
     );
 
   const confirmButton =
-    offer === "invite" ? (
+    offer === "contact" ? (
+      <Feedback button={<Button variant="primary/medium">Contact us</Button>} defaultValue="help" />
+    ) : offer === "invite" ? (
       <Form
         method="post"
         action={slackSupportInvitePath(organization)}
