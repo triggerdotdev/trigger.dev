@@ -335,7 +335,7 @@ describe("legacy MCP write tools", () => {
 
     const captureFeedback = vi.fn();
     const result = await tool(createFeedbackTools({ captureFeedback }), "submit_feedback")(
-      { message: "list_runs returned a confusing error" },
+      { message: "list_runs returned a confusing error", type: "missing_capability" },
       identity,
       request
     );
@@ -347,6 +347,8 @@ describe("legacy MCP write tools", () => {
       message: "list_runs returned a confusing error",
       toolName: undefined,
       projectRef: undefined,
+      type: "missing_capability",
+      headers: expect.any(Headers),
     });
     expect(pending()).toHaveLength(0);
   });

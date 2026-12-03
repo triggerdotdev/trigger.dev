@@ -777,6 +777,7 @@ export function withMcpToolAuth<TArgs>(
         ability: authorization.ability,
         signal: extra.signal,
         requestId: extra.requestId,
+        era: extra.era,
         confirmation,
         authorizeFor,
       });

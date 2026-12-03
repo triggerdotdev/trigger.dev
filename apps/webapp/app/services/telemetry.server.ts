@@ -10,6 +10,7 @@ import { featuresForUrl } from "~/features.server";
 import { singleton } from "~/utils/singleton";
 import { enqueueAttioUserSync } from "./attio.server";
 import { loopsClient } from "./loops.server";
+import { feedbackProperties } from "~/mcp/sessionTelemetry";
 
 const OrgOnboardingDataSchema = z.object({ companyUrl: z.string().optional() });
 
@@ -341,19 +342,36 @@ class Telemetry {
       toolName,
       projectRef,
       projectId,
+      type,
     }: {
       userId: string;
       message: string;
       toolName?: string;
       projectRef?: string;
       projectId?: string;
+      type?: string;
     }) => {
       this.#capture({
         userId,
         event: "mcp_feedback_submitted",
         projectId,
-        eventProperties: { message, toolName, projectRef, source: "mcp" },
+        eventProperties: feedbackProperties({ message, toolName, projectRef, type }),
       });
+    },
+
+    missingCapability: ({
+      userId,
+      projectId,
+      event,
+      properties,
+    }: {
+      userId: string;
+      projectId?: string;
+      event: string;
+      properties: Record<string, unknown>;
+    }) => {
+      if (!IS_MANAGED_CLOUD) return;
+      this.#capture({ userId, event, projectId, eventProperties: properties });
     },
   };
 

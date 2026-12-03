@@ -256,6 +256,7 @@ const toJson = (shape: z.ZodRawShape) => z.toJSONSchema(z.object(shape), { io: "
 const REMOTE_DESCRIBED = ["projectRef", "environment", "branch"];
 const REMOTE_ONLY_ARGS: Record<string, string[]> = {
   list_projects: ["organization", "search"],
+  submit_feedback: ["type"],
 };
 const twinSchema = (shape: z.ZodRawShape, remoteOnly: string[] = []) => {
   const { configPath: _configPath, ...kept } = shape;

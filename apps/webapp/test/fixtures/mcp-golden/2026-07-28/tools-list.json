@@ -4696,6 +4696,17 @@
                   "maxLength": 4000,
                   "description": "What you were trying to do, what actually happened, and what you expected instead, in your own words. Summarise the failing call and error rather than pasting raw output, and leave out secrets, credentials, environment variables and the user's own data."
                 },
+                "type": {
+                  "description": "The kind of report. Use missing_capability when a tool or capability you needed does not exist.",
+                  "type": "string",
+                  "enum": [
+                    "missing_capability",
+                    "confusing_error",
+                    "docs_discrepancy",
+                    "workaround",
+                    "other"
+                  ]
+                },
                 "toolName": {
                   "description": "The MCP tool the problem happened in, if it was one tool in particular.",
                   "type": "string",

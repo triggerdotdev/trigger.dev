@@ -332,9 +332,11 @@ describe("MCP server", () => {
             userId,
             properties: {
               $mcp_tool_name: "probe",
-              $mcp_is_error: false,
+              $mcp_is_error: true,
               outcome: "insufficient_scope",
               denyReason: "scope",
+              refusalKind: "insufficient_scope",
+              $mcp_error_message: "insufficient_scope",
               tokenKind: "uat",
               clientId: "test",
               $mcp_client_name: "t",

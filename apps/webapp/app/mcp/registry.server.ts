@@ -249,6 +249,7 @@ function scopeChallengeFor(
         durationMs: 0,
         args: pickKeys(rpc.params?.arguments, schemaKeys),
         denyReason: "scope",
+        refusalKind: "insufficient_scope",
         tokenKind: identity.kind,
         clientId: identity.clientId,
         userAgent: userAgentOf(ctx.request.headers),

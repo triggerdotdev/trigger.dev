@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   clientInfoFromInitialize,
+  missingCapabilityEvent,
   newMcpSessionId,
   sanitizeMcpSessionId,
   sessionHandling,
@@ -72,22 +73,77 @@ describe("toolCalledProperties", () => {
 });
 
 describe("toolCalledProperties $mcp_is_error", () => {
-  // Catches: counting denials and confirmations as errors.
   it.each([
-    ["error", true],
-    ["ok", false],
-    ["denied", false],
-    ["insufficient_scope", false],
-    ["pending", false],
-  ])("%s", (outcome, isError) => {
+    ["error", undefined, true],
+    ["ok", undefined, false],
+    ["pending", undefined, false],
+    ["denied", "not_authorized", true],
+    ["insufficient_scope", "insufficient_scope", true],
+  ] as const)("%s with refusal kind %s", (outcome, refusalKind, isError) => {
     const props = toolCalledProperties({
       tool: "query",
       outcome,
+      refusalKind,
       durationMs: 1,
       args: {},
       tokenKind: "pat",
     });
     expect(props.$mcp_is_error).toBe(isError);
+  });
+});
+
+describe("toolCalledProperties $mcp_error_message", () => {
+  const base = { tool: "query", durationMs: 1, args: {}, tokenKind: "pat" };
+
+  it("is the refusal kind, never the deny reason", () => {
+    const props = toolCalledProperties({
+      ...base,
+      outcome: "denied",
+      refusalKind: "forbidden",
+      denyReason: "secret reason text",
+    });
+    expect(props.$mcp_error_message).toBe("forbidden");
+  });
+
+  it.each([
+    ["ok", undefined],
+    ["error", undefined],
+    ["error", "text that is not a kind"],
+  ])("is absent for %s without a refusal kind", (outcome, denyReason) => {
+    const props = toolCalledProperties({ ...base, outcome, denyReason });
+    expect("$mcp_error_message" in props).toBe(false);
+  });
+});
+
+describe("missingCapabilityEvent", () => {
+  const valid = newMcpSessionId();
+  const headers = new Headers({ "mcp-session-id": valid });
+
+  it("is the $mcp_missing_capability event with the message as $mcp_intent", () => {
+    const event = missingCapabilityEvent({
+      type: "missing_capability",
+      message: "need X",
+      headers: new Headers(),
+    });
+    expect(event?.event).toBe("$mcp_missing_capability");
+    expect(event?.properties.$mcp_intent).toBe("need X");
+  });
+
+  it.each([undefined, "other", "workaround"])("is absent for type %s", (type) => {
+    const event = missingCapabilityEvent({ type, message: "need X", headers: new Headers() });
+    expect(event).toBeUndefined();
+  });
+
+  it("carries the session header only for the legacy era", () => {
+    const input = { type: "missing_capability", message: "m", headers };
+    const legacy = missingCapabilityEvent({ ...input, era: "legacy" })?.properties;
+    expect(legacy?.$session_id).toBe(valid);
+    for (const era of ["modern", undefined]) {
+      const props = missingCapabilityEvent({ ...input, era })?.properties;
+      expect(props).toBeDefined();
+      expect("$session_id" in props!).toBe(false);
+      expect("$mcp_session_id" in props!).toBe(false);
+    }
   });
 });
 
