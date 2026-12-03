@@ -121,6 +121,19 @@ The key must belong to the target environment. Use a Production key with `--env 
   CLI login.
 </Note>
 
+## Use other CLI commands with an API key
+
+`dev`, `dev archive`, `env`, `runs`, `tasks trigger`, `webhooks secret` and `report` also accept an environment API key in `TRIGGER_ACCESS_TOKEN`. Each command acts on the key's environment, so pass a matching `--env`.
+
+For `dev`, use a key with no restrictions from a Development environment. Your tasks receive this key as `TRIGGER_SECRET_KEY` while they run, so it needs the same access as the environment's secret key. Dev branches created with `dev --branch` belong to the member who owns that Development environment, and count toward their branch limit. The key can archive only those branches.
+
+<CodeGroup>
+
+```bash npm
+TRIGGER_ACCESS_TOKEN="tr_dev_sk_…" npx trigger.dev@latest dev --branch agent-1
+```
+</CodeGroup>
+
 ## Restrict a key to IP addresses
 
 Give a key a list of allowed IP addresses to limit where it can be used. Requests using the key from any other address are rejected, so a leaked key is useless outside your network. They get the same `Invalid API key` error as a key that doesn't exist, so the response never confirms the key is real. If a working key suddenly returns that error, check its allowed IP addresses.

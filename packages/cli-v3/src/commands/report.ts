@@ -11,6 +11,7 @@ import { loadConfig } from "../config.js";
 import { ReportPeriodSchema } from "../mcp/schemas.js";
 import { getProjectClient } from "../utilities/session.js";
 import { login } from "./login.js";
+import { authenticateFromEnv } from "../utilities/projectAuth.js";
 
 const ReportOptions = CommonCommandOptions.extend({
   config: z.string().optional(),
@@ -53,11 +54,11 @@ async function reportCommand(key: string, options: unknown) {
 
 async function _reportCommand(key: string, options: ReportOptions) {
   // Clean output: no banner, just the report (so it can be piped).
-  const authorization = await login({
-    embedded: true,
-    defaultApiUrl: options.apiUrl,
+  const authorization = await authenticateFromEnv({
+    apiUrl: options.apiUrl,
     profile: options.profile,
     silent: true,
+    login,
   });
 
   if (!authorization.ok) {

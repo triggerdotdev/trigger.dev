@@ -98,26 +98,29 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
   const { branch, env, git } = parsed.data;
 
-  if (env === "development" && authenticationResult.type !== "personalAccessToken") {
+  if (env === "development" && authenticationResult.type === "organizationAccessToken") {
     return json(
-      {
-        error:
-          authenticationResult.type === "apiKey"
-            ? "API keys can only create Preview branches."
-            : "Cannot create dev branches with organization access tokens.",
-      },
+      { error: "Cannot create dev branches with organization access tokens." },
       { status: 400 }
     );
   }
 
+  // A key creates branches under its own root environment: Preview, or the dev
+  // environment it belongs to.
+  const requiredApiKeyEnvironmentType = env === "development" ? "DEVELOPMENT" : "PREVIEW";
   if (
     authenticationResult.type === "apiKey" &&
     (!apiKeyEnvironment ||
-      apiKeyEnvironment.type !== "PREVIEW" ||
+      apiKeyEnvironment.type !== requiredApiKeyEnvironmentType ||
       apiKeyEnvironment.parentEnvironmentId !== null)
   ) {
     return json(
-      { error: "API keys must belong to the parent Preview environment." },
+      {
+        error:
+          env === "development"
+            ? "API keys must belong to the root Development environment."
+            : "API keys must belong to the parent Preview environment.",
+      },
       { status: 403 }
     );
   }
@@ -153,7 +156,26 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (!apiKeyEnvironment) {
       return json({ error: "Invalid API key" }, { status: 401 });
     }
-    orgFilter = { type: "orgId", organizationId: apiKeyEnvironment.organizationId };
+    if (env === "development") {
+      // Dev branches belong to the member who owns the key's dev environment. Look the owner
+      // up by id: not every credential resolver loads the orgMember relation.
+      const owner = apiKeyEnvironment.orgMemberId
+        ? await prisma.orgMember.findFirst({
+            where: {
+              id: apiKeyEnvironment.orgMemberId,
+              organizationId: apiKeyEnvironment.organizationId,
+            },
+            select: { userId: true },
+          })
+        : null;
+      const ownerUserId = owner?.userId;
+      if (!ownerUserId) {
+        return json({ error: "Development environment has no owner." }, { status: 400 });
+      }
+      orgFilter = { type: "userMembership", userId: ownerUserId };
+    } else {
+      orgFilter = { type: "orgId", organizationId: apiKeyEnvironment.organizationId };
+    }
   }
 
   const service = new UpsertBranchService();

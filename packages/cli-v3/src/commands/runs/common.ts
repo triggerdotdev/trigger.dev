@@ -5,6 +5,7 @@ import { CommonCommandOptions } from "../../cli/common.js";
 import { loadConfig } from "../../config.js";
 import { resolveLocalEnvVars } from "../../utilities/localEnvVars.js";
 import { logger } from "../../utilities/logger.js";
+import { authenticateFromEnv } from "../../utilities/projectAuth.js";
 import { getProjectEnvApiClient } from "../../utilities/session.js";
 import { login } from "../login.js";
 
@@ -30,11 +31,11 @@ export function runsOptions(command: Command) {
 
 /** Resolves the project + environment and returns a core API client scoped to it. */
 export async function resolveRunsClient(options: RunsCommonOptions) {
-  const authorization = await login({
-    embedded: true,
-    defaultApiUrl: options.apiUrl,
+  const authorization = await authenticateFromEnv({
+    apiUrl: options.apiUrl,
     profile: options.profile,
     silent: true,
+    login,
   });
 
   if (!authorization.ok) {

@@ -14,7 +14,7 @@ import { getProjectClient } from "../utilities/session.js";
 import { login } from "./login.js";
 import { createGitMeta } from "../utilities/gitMeta.js";
 import { getBranch } from "@trigger.dev/core/v3";
-import { authenticateForDeploy } from "../deploy/auth.js";
+import { authenticateForProject } from "../utilities/projectAuth.js";
 import {
   promoteTrustedDeployment,
   shouldUseGithubOidc,
@@ -123,7 +123,7 @@ async function _promoteCommand(version: string, options: PromoteCommandOptions) 
     return;
   }
 
-  const authorization = await authenticateForDeploy({
+  const authorization = await authenticateForProject({
     accessToken: process.env.TRIGGER_ACCESS_TOKEN,
     apiUrl: process.env.TRIGGER_API_URL ?? options.apiUrl,
     profile: options.profile,
