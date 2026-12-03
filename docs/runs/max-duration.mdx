@@ -8,7 +8,7 @@ Runs have no maximum duration. You set a default `maxDuration` for your project 
 
 Trigger is built for long running AI agents and workflows and we have seen Trigger.dev users with runs lasting more than six months.
 
-The `maxDuration` parameter sets a maximum compute time limit for tasks. When a task exceeds this duration, it will be automatically stopped. This helps prevent runaway tasks and manage compute resources effectively.
+The `maxDuration` parameter limits how long a task can execute. When a task exceeds this duration, it will be automatically stopped. This helps prevent runaway tasks and manage compute resources effectively.
 
 You must set a default maxDuration in your `trigger.config.ts` file, which will apply to all tasks unless overridden:
 
@@ -33,14 +33,14 @@ You can set the `maxDuration` for a run in the following ways:
 
 ## How it works
 
-The `maxDuration` is set in seconds, and is compared to the CPU time elapsed since the start of a single execution (which we call [attempts](/runs#attempts)) of the task. The CPU time is the time that the task has been actively running on the CPU, and does not include time spent waiting during the following:
+The `maxDuration` is set in seconds, and is compared to the execution time of a single attempt (see [attempts](/runs#attempts)) of the task. Execution time is the wall-clock time since the attempt started, minus any time the run was paused. It includes time spent awaiting network calls such as LLM responses. It does not include time spent paused during the following:
 
-- `wait.for` calls
+- `wait.for` and `wait.until` calls longer than 5 seconds (shorter waits run in-process and count towards it)
 - `triggerAndWait` calls
 - `batchTriggerAndWait` calls
 - `wait.forToken` calls
 
-You can inspect the CPU time of a task inside the run function with our `usage` utility:
+You can inspect the execution time of a task inside the run function with our `usage` utility:
 
 ```ts /trigger/max-duration.ts
 import { task, usage } from "@trigger.dev/sdk";
@@ -51,7 +51,7 @@ export const maxDurationTask = task({
   run: async (payload: any, { ctx }) => {
     let currentUsage = usage.getCurrent();
 
-    currentUsage.compute.attempt.durationMs; // The CPU time in milliseconds since the start of this attempt
+    currentUsage.compute.attempt.durationMs; // Execution time in milliseconds since the start of this attempt, excluding paused waits
   },
 });
 ```
