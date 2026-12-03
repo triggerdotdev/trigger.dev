@@ -30,13 +30,13 @@ function generateHttpCallbackHash(waitpointId: string, apiKey: string) {
 
 export function verifyHttpCallbackHash(waitpointId: string, hash: string, apiKey: string) {
   const expectedHash = generateHttpCallbackHash(waitpointId, apiKey);
+  // Hex decoding stops at the first non-hex pair, so equal-length strings can decode to different byte lengths.
+  const given = Buffer.from(hash, "hex");
+  const expected = Buffer.from(expectedHash, "hex");
 
-  if (
+  return (
     hash.length === expectedHash.length &&
-    nodeCrypto.timingSafeEqual(Buffer.from(hash, "hex"), Buffer.from(expectedHash, "hex"))
-  ) {
-    return true;
-  }
-
-  return false;
+    given.length === expected.length &&
+    nodeCrypto.timingSafeEqual(given, expected)
+  );
 }
