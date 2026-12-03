@@ -166,7 +166,9 @@ describe("RedisSnapshotStore read retry", () => {
   redisTest("a write is never retried on a command timeout", async ({ redisOptions }) => {
     await withStore(redisOptions, async (store, client) => {
       const timeout = commandTimeout();
-      const spy = vi.spyOn(client, "finalizeSnapshotUnit").mockRejectedValueOnce(timeout);
+      const spy = vi
+        .spyOn(client, "finalizeSnapshotUnitStampingBirthFlag")
+        .mockRejectedValueOnce(timeout);
       await expect(store.finalize("run_1", "tok_1")).rejects.toBe(timeout);
       expect(attempts(spy, client)).toBe(1);
     });

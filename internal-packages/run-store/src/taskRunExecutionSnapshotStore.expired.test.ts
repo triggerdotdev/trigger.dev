@@ -5,6 +5,7 @@
 // the plain, retriable SnapshotReadUnavailableError. Real Postgres + real Redis, no mocks.
 import { describe, expect } from "vitest";
 import { containerTest } from "@internal/testcontainers";
+import { createRedisClient } from "@internal/redis";
 import { generateInternalId } from "@trigger.dev/core/v3/isomorphic";
 import { PostgresRunStore } from "./PostgresRunStore.js";
 import { RedisSnapshotStore, type PreparedPgUnit } from "./redisSnapshotStore.js";
@@ -15,6 +16,7 @@ import {
 } from "./taskRunExecutionSnapshotStore.js";
 import type { SnapshotResidencyResolver } from "./snapshotResidencyResolver.js";
 import type { SnapshotRouteWire } from "./snapshotResidency.js";
+import { residencyKey } from "./snapshotKeys.js";
 import {
   buildCreateRunData,
   seedSnapshotEnvironment,
@@ -282,6 +284,35 @@ describe("TaskRunExecutionSnapshotStore expired redis-primary state", () => {
         expectExpired(await rejection(reads.byId()), runId);
         expectExpired(await rejection(reads.window()), runId);
       } finally {
+        await store.quit();
+      }
+    }
+  );
+
+  containerTest(
+    "route-carried reads of a run with no state and no marker throw SnapshotStateExpiredError",
+    async ({ prisma, redisOptions }) => {
+      const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const raw = createRedisClient(redisOptions);
+      try {
+        const env = await seedSnapshotEnvironment(prisma);
+        const writer = new TaskRunExecutionSnapshotStore(delegate, {
+          store,
+          mode: "redis-only",
+          logicalRunStoreRoute: ROUTE,
+        });
+        const { runId, finishedId } = await finishedAndExpired(writer, store, env);
+        await raw.del(residencyKey(runId));
+        const reads = routeReads(writer, runId, finishedId, redisPrimaryRoute(env), prisma);
+
+        // The carried route proves the run is redis-primary, so a run with no state, marker or
+        // pending unit has lost its state for good: never the retriable miss.
+        expectExpired(await rejection(reads.latest()), runId);
+        expectExpired(await rejection(reads.byId()), runId);
+        expectExpired(await rejection(reads.window()), runId);
+      } finally {
+        await raw.quit();
         await store.quit();
       }
     }

@@ -280,6 +280,8 @@ export type PreparedEntry = {
   /** Fork guard: the head snapshot id this entry expects, or "" for none. */
   expectedCur?: string;
   cycle?: AppendCyclePayload;
+  /** Birth only: the TaskRun row records this redis-primary birth (see hasRedisPrimaryBirth). */
+  redisPrimaryBirthRecorded?: boolean;
 };
 
 /**
@@ -336,6 +338,8 @@ type StagedApply = {
   orderCount: string;
   distinctJson: string;
   birthMode: string;
+  /** "1" stamps the seq `bf` field: the run's TaskRun row records its redis-primary birth. */
+  birthFlag: string;
 };
 
 export type SnapshotStoreMetrics = {
@@ -917,6 +921,7 @@ export class RedisSnapshotStore {
       orderCount,
       distinctJson,
       birthMode: pe.kind === "birth" ? residency : "",
+      birthFlag: pe.kind === "birth" && pe.redisPrimaryBirthRecorded ? "1" : "",
     };
   }
 
@@ -998,7 +1003,7 @@ export class RedisSnapshotStore {
   async finalize(runId: string, transitionToken: string): Promise<FinalizeResult> {
     return this.#timed("finalize", async () => {
       const k = snapshotKeys(runId);
-      const reply = (await this.redis.finalizeSnapshotUnit(
+      const reply = (await this.redis.finalizeSnapshotUnitStampingBirthFlag(
         k.e,
         k.idx,
         k.cur,
@@ -1378,7 +1383,7 @@ export class RedisSnapshotStore {
     // Writes one entry with no guards; callers validate first. Include it after the eKey, idxKey,
     // curKey, seqKey, resKey and wpKey locals. Returns { seq, cycleSeq, ttl, mismatch }.
     const APPLY_FUNCTION = `
-      local function applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode)
+      local function applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode, birthFlag)
         local seq = redis.call('HINCRBY', seqKey, 'e', 1)
 
         -- Birth only: stamp the state version and residency.
@@ -1386,6 +1391,10 @@ export class RedisSnapshotStore {
           redis.call('HSET', seqKey, 'sv', '${SNAPSHOT_STATE_VERSION}')
           if birthMode ~= '' then
             redis.call('SET', resKey, birthMode)
+          end
+          -- bf: the run's TaskRun row records its redis-primary birth. Older scripts ignore it.
+          if birthFlag == '1' then
+            redis.call('HSET', seqKey, 'bf', '1')
           end
         end
 
@@ -1556,7 +1565,7 @@ export class RedisSnapshotStore {
           redis.call('HSET', seqKey, 'g', '1')
         end
 
-        local r = applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode)
+        local r = applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode, '')
         return { '${WRITTEN}', tostring(r[1]), tostring(r[2]), r[3], tostring(r[4]) }
       `,
     });
@@ -1606,7 +1615,7 @@ export class RedisSnapshotStore {
     });
 
     // See finalize().
-    this.redis.defineCommand("finalizeSnapshotUnit", {
+    this.redis.defineCommand("finalizeSnapshotUnitStampingBirthFlag", {
       numberOfKeys: 7,
       lua: `
         ${PRELUDE}
@@ -1638,7 +1647,7 @@ export class RedisSnapshotStore {
         end
         for i = 1, #staged do
           local e = staged[i]
-          applyEntry(e.kind, e.id, e.raw, e.valid, e.isTerminal, ttlMs, e.cycleMode, e.cycleSeqIn, e.orderJson, e.records, e.orderCount, e.distinctJson, e.birthMode)
+          applyEntry(e.kind, e.id, e.raw, e.valid, e.isTerminal, ttlMs, e.cycleMode, e.cycleSeqIn, e.orderJson, e.records, e.orderCount, e.distinctJson, e.birthMode, e.birthFlag)
         end
 
         local head = redis.call('GET', curKey) or ''
@@ -2062,7 +2071,7 @@ declare module "@internal/redis" {
       runId: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
-    finalizeSnapshotUnit(
+    finalizeSnapshotUnitStampingBirthFlag(
       eKey: string,
       idxKey: string,
       curKey: string,
