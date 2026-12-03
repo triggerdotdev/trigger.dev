@@ -70,7 +70,12 @@ import {
 } from "~/services/oauth/authorize.server";
 import { publicOnlyLookup, type MetadataTransport } from "~/services/oauth/cimdFetch.server";
 import { isPublicAddress } from "~/services/publicAddress.server";
-import { registerClient, resolveClient } from "~/services/oauth/clients.server";
+import {
+  familyKey,
+  fillClientFamilyKeys,
+  registerClient,
+  resolveClient,
+} from "~/services/oauth/clients.server";
 import { sweepOAuthClients } from "~/services/oauth/clientSweep.server";
 import { action as tokenRouteAction } from "~/routes/oauth.token";
 import { tokenAction as tokenActionFor } from "~/services/oauth/tokenRoute.server";
@@ -927,6 +932,128 @@ describe("OAuth authorization server", () => {
     expect(ids[1]).toBe(ids[0]);
   });
 
+  it.for([
+    [
+      "a loopback port",
+      ["http://localhost:1111/cb", "Codex"],
+      ["http://localhost:2222/cb", "Codex"],
+      true,
+    ],
+    [
+      "the loopback host",
+      ["http://localhost:1111/cb", "Codex"],
+      ["http://127.0.0.1:1111/cb", "Codex"],
+      false,
+    ],
+    [
+      "the name",
+      ["http://localhost:1111/cb", "Codex"],
+      ["http://localhost:1111/cb", "Cursor"],
+      false,
+    ],
+    [
+      "the path",
+      ["http://localhost:1111/cb", "Codex"],
+      ["http://localhost:1111/other", "Codex"],
+      false,
+    ],
+    [
+      "name case, spacing and NFKC form",
+      ["http://localhost:1111/cb", "My  Ｃｏｄｅｘ"],
+      ["http://localhost:1111/cb", " my codex"],
+      true,
+    ],
+    [
+      "a non-loopback port",
+      ["https://app.example.com:8443/cb", "Codex"],
+      ["https://app.example.com:9443/cb", "Codex"],
+      false,
+    ],
+  ] as Array<[string, [string, string], [string, string], boolean]>)(
+    "family key across %s",
+    ([, [uriA, nameA], [uriB, nameB], same]) => {
+      expect(familyKey([uriA], nameA) === familyKey([uriB], nameB)).toBe(same);
+    }
+  );
+
+  postgresTest(
+    "registrations on different loopback ports are two clients in one family",
+    async ({ prisma }) => {
+      db.client = prisma;
+      for (const port of [1111, 2222]) {
+        await registerClient({
+          redirect_uris: [`http://127.0.0.1:${port}/cb`],
+          client_name: "Codex",
+        });
+      }
+      const rows = await prisma.oAuthClient.findMany({ select: { familyKey: true } });
+      expect(rows).toHaveLength(2);
+      expect(rows[0].familyKey).toBeTruthy();
+      expect(rows[1].familyKey).toBe(rows[0].familyKey);
+    }
+  );
+
+  postgresTest(
+    "fills the family key of older clients the way registration computes it",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const registerAt = async (port: number, client_name?: string) => {
+        const result = await registerClient({
+          redirect_uris: [`http://localhost:${port}/cb`],
+          client_name,
+        });
+        if (!result.ok) throw new Error(result.body.error_description);
+        return prisma.oAuthClient.findFirstOrThrow({
+          where: { clientId: String(result.body.client_id) },
+        });
+      };
+      const named = await registerAt(1111, "Claude Code");
+      const nameless = await registerAt(1111);
+      await prisma.oAuthClient.updateMany({
+        where: { id: { in: [named.id, nameless.id] } },
+        data: { familyKey: null },
+      });
+      const cimd = await prisma.oAuthClient.create({
+        data: { kind: "CIMD", clientId: "https://tool.example/client.json" },
+      });
+      const keyed = await prisma.oAuthClient.create({
+        data: { kind: "DCR", clientId: "keyed", familyKey: "kept" },
+      });
+      // Stored before registration dropped VS Code's web redirect.
+      const vscode = await prisma.oAuthClient.create({
+        data: {
+          kind: "DCR",
+          clientId: "older-vscode",
+          redirectUris: ["http://localhost:1111/cb", "https://vscode.dev/redirect"],
+          selfReportedName: "Visual Studio Code",
+          updatedAt: new Date("2026-01-01T00:00:00Z"),
+        },
+      });
+
+      const filled = await fillClientFamilyKeys(prisma);
+      const row = (id: string) => prisma.oAuthClient.findFirstOrThrow({ where: { id } });
+      const keyOf = async (id: string) => (await row(id)).familyKey;
+
+      expect({
+        filled,
+        named: await keyOf(named.id),
+        nameless: await keyOf(nameless.id),
+        cimd: await keyOf(cimd.id),
+        keyed: await keyOf(keyed.id),
+        vscode: await keyOf(vscode.id),
+        vscodeUpdatedAt: (await row(vscode.id)).updatedAt,
+      }).toEqual({
+        filled: 4,
+        named: (await registerAt(2222, "Claude Code")).familyKey,
+        nameless: (await registerAt(2222)).familyKey,
+        cimd: cimd.clientId,
+        keyed: "kept",
+        vscode: (await registerAt(2222, "Visual Studio Code")).familyKey,
+        vscodeUpdatedAt: vscode.updatedAt,
+      });
+    }
+  );
+
   postgresTest("authorize refuses an impersonating session", async ({ prisma }) => {
     db.client = prisma;
     const user = await createUser(prisma);
@@ -1206,7 +1333,11 @@ describe("OAuth authorization server", () => {
     );
 
     const client = await resolveClient(clientId, transport);
-    expect(client).toMatchObject({ kind: "CIMD", redirectUris: [REDIRECT_URI] });
+    expect(client).toMatchObject({
+      kind: "CIMD",
+      redirectUris: [REDIRECT_URI],
+      familyKey: clientId,
+    });
     await resolveClient(clientId, transport);
     expect(transport).toHaveBeenCalledTimes(1);
   });

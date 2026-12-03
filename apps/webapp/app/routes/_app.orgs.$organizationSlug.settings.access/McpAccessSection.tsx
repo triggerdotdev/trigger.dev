@@ -51,7 +51,7 @@ export function McpAccessSection({
       <div>
         <Subsection
           title="Member connections"
-          description="AI tools your members have connected. Blocking a tool stops its calls in this organization until you unblock it. Connecting the same tool again does not lift the block."
+          description="AI tools your members have connected. Blocking a tool stops its calls in this organization until you unblock it. Connecting the same tool again does not lift the block. A tool that connects under a different name or address counts as a new tool."
           action={<ForwardPagination nextCursor={nextCursor} cursorParam={cursorParam} />}
         />
         <Table showTopBorder={false}>
