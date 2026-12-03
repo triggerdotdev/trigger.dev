@@ -1,9 +1,10 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT, type KeyLike } from "jose";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   serviceCallerAuthenticated,
+  startWorkloadIdentityKeyRefresh,
   verifyWorkloadToken,
   WorkloadIdentityUnavailableError,
 } from "~/services/workloadIdentity.server";
@@ -12,6 +13,12 @@ const subject = "system:serviceaccount:v4-infra:secret-proxy-relay";
 const audience = "secret-proxy-resolver.trigger.dev";
 let issuer: string;
 let brokenIssuer: string;
+const keyRequests = new Map<string, number>();
+/** Issuer prefixes whose keys endpoint currently fails. */
+const failing = new Set<string>();
+/** Extra keys an issuer prefix publishes alongside the shared one. */
+const published = new Map<string, object[]>();
+let origin: string;
 let server: Server;
 let keys: Awaited<ReturnType<typeof generateKeyPair>>;
 
@@ -22,18 +29,19 @@ beforeAll(async () => {
   server = createServer((request, response) => {
     const [, prefix, ...rest] = request.url!.split("/");
     const base = `${origin}/${prefix}`;
-    if (prefix === "broken" && rest.join("/") === "keys") {
+    keyRequests.set(prefix!, (keyRequests.get(prefix!) ?? 0) + 1);
+    if ((prefix === "broken" || failing.has(prefix!)) && rest.join("/") === "keys") {
       response.writeHead(503).end();
     } else if (rest.join("/") === ".well-known/openid-configuration") {
       response.end(JSON.stringify({ issuer: base, jwks_uri: `${base}/keys` }));
     } else if (rest.join("/") === "keys") {
-      response.end(JSON.stringify(jwks));
+      response.end(JSON.stringify({ keys: [...jwks.keys, ...(published.get(prefix!) ?? [])] }));
     } else {
       response.writeHead(404).end();
     }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   issuer = `${origin}/ok`;
   brokenIssuer = `${origin}/broken`;
 });
@@ -43,7 +51,11 @@ const policy = () => ({ issuers: [issuer, brokenIssuer], audience, subject });
 
 async function sign(
   overrides: Record<string, unknown> = {},
-  { lifetime = 600, key = keys.privateKey }: { lifetime?: number; key?: KeyLike } = {}
+  {
+    lifetime = 600,
+    key = keys.privateKey,
+    kid = "k",
+  }: { lifetime?: number; key?: KeyLike; kid?: string } = {}
 ) {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
@@ -59,7 +71,7 @@ async function sign(
     },
     ...overrides,
   })
-    .setProtectedHeader({ alg: "RS256", kid: "k" })
+    .setProtectedHeader({ alg: "RS256", kid })
     .sign(key);
 }
 
@@ -92,6 +104,54 @@ describe("verifyWorkloadToken", () => {
     await expect(
       verifyWorkloadToken(await sign({ iss: brokenIssuer }), policy())
     ).rejects.toBeInstanceOf(WorkloadIdentityUnavailableError);
+  });
+});
+
+describe("startWorkloadIdentityKeyRefresh", () => {
+  it("fetches trusted issuer keys before the first token arrives", async () => {
+    const warmIssuer = `${origin}/warm`;
+    await startWorkloadIdentityKeyRefresh([warmIssuer]);
+    const fetches = keyRequests.get("warm");
+    expect(fetches).toBe(2);
+
+    const token = await sign({ iss: warmIssuer });
+    expect(await verifyWorkloadToken(token, { issuers: [warmIssuer], audience, subject })).toBe(
+      true
+    );
+    expect(keyRequests.get("warm")).toBe(fetches);
+  });
+
+  it("accepts a key the issuer publishes right after a background refresh", async () => {
+    const rotatingIssuer = `${origin}/rotating`;
+    await startWorkloadIdentityKeyRefresh([rotatingIssuer]);
+    const next = await generateKeyPair("RS256");
+    published.set("rotating", [{ ...(await exportJWK(next.publicKey)), kid: "k2", alg: "RS256" }]);
+
+    const token = await sign({ iss: rotatingIssuer }, { key: next.privateKey, kid: "k2" });
+    expect(await verifyWorkloadToken(token, { issuers: [rotatingIssuer], audience, subject })).toBe(
+      true
+    );
+  });
+
+  it("fails closed once kept-warm keys reach the maximum age with the issuer down", async () => {
+    const flakyIssuer = `${origin}/flaky`;
+    const flakyPolicy = { issuers: [flakyIssuer], audience, subject };
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    try {
+      await startWorkloadIdentityKeyRefresh([flakyIssuer]);
+      failing.add("flaky");
+      const token = () => sign({ iss: flakyIssuer });
+
+      vi.setSystemTime(Date.now() + 9 * 60_000);
+      expect(await verifyWorkloadToken(await token(), flakyPolicy)).toBe(true);
+
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+      await expect(verifyWorkloadToken(await token(), flakyPolicy)).rejects.toBeInstanceOf(
+        WorkloadIdentityUnavailableError
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

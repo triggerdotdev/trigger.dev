@@ -18,6 +18,12 @@ const resolutionDuration = singleton("secretProxyResolutionDuration", () =>
     unit: "ms",
   })
 );
+const stepDuration = singleton("secretProxyResolveStepDuration", () =>
+  getMeter("secret-proxy").createHistogram("secret_proxy.resolve.step.duration_ms", {
+    description: "Secret proxy resolution time by step and caller issuer host",
+    unit: "ms",
+  })
+);
 
 async function boundedJson(request: Request) {
   if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
@@ -73,7 +79,9 @@ async function resolveRequest(service: SecretProxyService, request: Request) {
   // The relay's own credential: a workload identity token, or the shared service token. Only a
   // rejected relay credential is a 401; the relay treats it as transient, never as a run denial.
   const serviceBearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const step = { issuer_host: service.callerIssuerHost(serviceBearer) };
   // Check the internal service credential before reading the body or examining a run token.
+  let startedAt = performance.now();
   try {
     if (!(await service.serviceAuthenticated(serviceBearer))) {
       return failure("service_auth", "Unauthorized service", 401);
@@ -84,7 +92,18 @@ async function resolveRequest(service: SecretProxyService, request: Request) {
       return failure("dependency", "Service authentication unavailable", 503);
     }
     throw error;
+  } finally {
+    stepDuration.record(performance.now() - startedAt, { ...step, step: "service_auth" });
   }
+  startedAt = performance.now();
+  try {
+    return await resolveAuthenticated(service, request);
+  } finally {
+    stepDuration.record(performance.now() - startedAt, { ...step, step: "resolve" });
+  }
+}
+
+async function resolveAuthenticated(service: SecretProxyService, request: Request) {
   if (request.method !== "POST") return failure("policy", "Method not allowed", 405);
   const runToken = request.headers.get("x-trigger-run-token");
   if (!runToken) return failure("token", "Invalid run token", 403);

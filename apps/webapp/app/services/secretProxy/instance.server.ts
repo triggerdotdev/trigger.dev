@@ -7,7 +7,8 @@ import { environmentEncryption } from "../environmentEncryption/instance.server"
 import { internalRunSigningService } from "../oidc/instance.server";
 import { configuredPlaceholderKeyring } from "./placeholder.server";
 import { SecretProxyService } from "./service.server";
-import type { ServiceCaller } from "../workloadIdentity.server";
+import { startWorkloadIdentityKeyRefresh, type ServiceCaller } from "../workloadIdentity.server";
+import { parseRouteGroups, servesRouteGroup } from "~/utils/routeGroups";
 
 /** The audience the relay's projected ServiceAccount token is minted for. */
 const RELAY_AUDIENCE = "secret-proxy-resolver.trigger.dev";
@@ -67,5 +68,14 @@ function relayCaller(): ServiceCaller | undefined {
   }
   if (env.SECRET_PROXY_SERVICE_TOKEN) {
     return { kind: "sharedToken", token: env.SECRET_PROXY_SERVICE_TOKEN };
+  }
+}
+
+/** Keeps the relay's issuer keys warm on processes that answer resolve requests. */
+export function initSecretProxyKeyRefresh() {
+  if (!env.SECRET_PROXY_RESOLVER_ENABLED || process.env.HTTP_SERVER_DISABLED === "true") return;
+  const routeGroups = parseRouteGroups(env.ROUTE_GROUPS, env.ROUTE_GROUPS_MODE);
+  if (servesRouteGroup(routeGroups, "secret-proxy")) {
+    void startWorkloadIdentityKeyRefresh(env.WORKLOAD_IDENTITY_ISSUERS);
   }
 }

@@ -18,6 +18,7 @@ import { initApiRateLimitMetrics } from "~/services/apiRateLimitMetrics.server";
 import { initWebhookMetrics } from "~/services/webhookMetrics.server";
 import { initBufferConsumer } from "~/v3/buffer/bufferConsumer.server";
 import { initBufferIngestShutdown } from "~/v3/buffer/bufferIngest.server";
+import { initSecretProxyKeyRefresh } from "~/services/secretProxy/instance.server";
 import { bootstrap } from "./bootstrap";
 import { LocaleContextProvider } from "./components/primitives/LocaleProvider";
 import type { OperatingSystemPlatform } from "./components/primitives/OperatingSystemProvider";
@@ -341,6 +342,7 @@ initApiRateLimitMetrics();
 initWebhookMetrics();
 initBufferConsumer();
 initBufferIngestShutdown();
+initSecretProxyKeyRefresh();
 
 bootstrap().catch((error) => {
   logError(error);

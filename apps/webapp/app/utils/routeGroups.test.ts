@@ -7,6 +7,7 @@ import {
   parseRouteGroups,
   routeGroupFor,
   routeGroupsAllow,
+  servesRouteGroup,
   type RouteGroup,
 } from "./routeGroups";
 
@@ -146,6 +147,21 @@ describe("parseRouteGroups", () => {
   it("rejects unknown groups and modes", () => {
     expect(() => parseRouteGroups("secret-proxy,typo", undefined)).toThrow(/typo/);
     expect(() => parseRouteGroups("api", "warn")).toThrow(/ROUTE_GROUPS_MODE/);
+  });
+});
+
+describe("servesRouteGroup", () => {
+  it("is true unless an enforced config leaves the group out", () => {
+    expect(servesRouteGroup(undefined, "secret-proxy")).toBe(true);
+    expect(servesRouteGroup(parseRouteGroups("*,-secret-proxy", "report"), "secret-proxy")).toBe(
+      true
+    );
+    expect(servesRouteGroup(parseRouteGroups("*,-secret-proxy", "enforce"), "secret-proxy")).toBe(
+      false
+    );
+    expect(servesRouteGroup(parseRouteGroups("secret-proxy", "enforce"), "secret-proxy")).toBe(
+      true
+    );
   });
 });
 

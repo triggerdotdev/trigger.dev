@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { getMeter } from "@internal/tracing";
 import {
   createLocalJWKSet,
   decodeJwt,
@@ -8,6 +9,8 @@ import {
   type JWTVerifyGetKey,
 } from "jose";
 import { z } from "zod";
+import { logger } from "~/services/logger.server";
+import { singleton } from "~/utils/singleton";
 
 /**
  * Verifies projected Kubernetes ServiceAccount tokens from trusted clusters (workload identity),
@@ -19,10 +22,23 @@ const WORKLOAD_TOKEN_MAX_LIFETIME_SECONDS = 600;
 const CLOCK_TOLERANCE_SECONDS = 30;
 /** Covers the whole response, body included, so a stalled issuer cannot hold verifications. */
 const FETCH_TIMEOUT_MS = 5_000;
-// Also how long a key the issuer withdraws keeps verifying here.
+// Cached keys are never used past this age, even when refreshes fail: verification then fails
+// closed. Also bounds how long a key the issuer withdraws keeps verifying here.
 const KEYS_MAX_AGE_MS = 10 * 60_000;
 /** An unknown key id refetches at most this often, so forged key ids cannot hammer the issuer. */
 const KEYS_REFETCH_COOLDOWN_MS = 30_000;
+// At least three background attempts fit in KEYS_MAX_AGE_MS. Jitter spreads processes apart.
+const KEYS_REFRESH_INTERVAL_MS = 2 * 60_000;
+const KEYS_REFRESH_JITTER_MS = 60_000;
+
+const meter = getMeter("workload-identity");
+const keyFetchDuration = meter.createHistogram("workload_identity.keys.fetch.duration_ms", {
+  description: "Trusted issuer key fetches by issuer host, trigger and outcome",
+  unit: "ms",
+});
+const keyCacheMisses = meter.createCounter("workload_identity.keys.cache_misses", {
+  description: "Token verifications that waited for a key fetch, by issuer host and reason",
+});
 
 export type WorkloadIdentityPolicy = {
   /** Trusted cluster issuers, exactly as they appear in `iss`. */
@@ -51,14 +67,8 @@ export async function verifyWorkloadToken(
   token: string,
   policy: WorkloadIdentityPolicy
 ): Promise<boolean> {
-  let issuer: string | undefined;
-  try {
-    issuer = decodeJwt(token).iss;
-  } catch {
-    return false;
-  }
-  // Untrusted until verified: only selects which allowlisted issuer's keys to try.
-  if (!issuer || !policy.issuers.includes(issuer)) return false;
+  const issuer = trustedIssuer(token, policy.issuers);
+  if (!issuer) return false;
 
   const keys = issuerKeys(issuer);
   let payload: unknown;
@@ -82,6 +92,20 @@ export async function verifyWorkloadToken(
     claims.data.sub === policy.subject &&
     claims.data.exp - claims.data.iat <= WORKLOAD_TOKEN_MAX_LIFETIME_SECONDS
   );
+}
+
+/**
+ * The token's issuer when it is one of `issuers`. Unverified: only selects which issuer's keys to
+ * try, or labels a metric.
+ */
+export function trustedIssuer(token: string, issuers: readonly string[]) {
+  let issuer: string | undefined;
+  try {
+    issuer = decodeJwt(token).iss;
+  } catch {
+    return;
+  }
+  return issuer && issuers.includes(issuer) ? issuer : undefined;
 }
 
 function verify(
@@ -129,25 +153,78 @@ const Discovery = z.object({ issuer: z.string(), jwks_uri: z.string().url() });
 class IssuerKeys {
   #keys?: { get: JWTVerifyGetKey; fetchedAt: number };
   #fetching?: Promise<JWTVerifyGetKey>;
+  #warm = false;
+  // Separate from #keys.fetchedAt, so a routine refresh never delays fetching a newly published key.
+  #rotationFetchedAt?: number;
+  // Trusted issuers only, so a bounded metric label.
+  readonly #host: string;
 
-  constructor(private readonly issuer: string) {}
+  constructor(private readonly issuer: string) {
+    this.#host = new URL(issuer).host;
+  }
 
   get(): Promise<JWTVerifyGetKey> {
     if (this.#keys && Date.now() - this.#keys.fetchedAt < KEYS_MAX_AGE_MS) {
       return Promise.resolve(this.#keys.get);
     }
-    return this.#fetch();
+    keyCacheMisses.add(1, { issuer_host: this.#host, reason: this.#keys ? "expired" : "cold" });
+    return this.#fetch("request");
   }
 
-  /** Fresh keys, or undefined when the cached ones are too recent to refetch. */
+  /** Fresh keys, or undefined when an unknown key id already refetched within the cooldown. */
   async refreshed(): Promise<JWTVerifyGetKey | undefined> {
-    if (this.#keys && Date.now() - this.#keys.fetchedAt < KEYS_REFETCH_COOLDOWN_MS) return;
-    return this.#fetch();
+    const now = Date.now();
+    if (this.#rotationFetchedAt && now - this.#rotationFetchedAt < KEYS_REFETCH_COOLDOWN_MS) return;
+    this.#rotationFetchedAt = now;
+    return this.#fetch("rotation");
   }
 
-  #fetch() {
-    this.#fetching ??= this.#load().finally(() => (this.#fetching = undefined));
+  /** Fetches now, then ahead of expiry. A failed refresh keeps cached keys until they expire. */
+  keepWarm(): Promise<unknown> {
+    if (this.#warm) return Promise.resolve();
+    this.#warm = true;
+    const refresh = () =>
+      this.#fetch("background").catch((error: Error) =>
+        logger.warn("Workload identity key refresh failed", { error: error.message })
+      );
+    const schedule = () => {
+      setTimeout(
+        () => {
+          void refresh();
+          schedule();
+        },
+        KEYS_REFRESH_INTERVAL_MS + Math.random() * KEYS_REFRESH_JITTER_MS
+      ).unref();
+    };
+    schedule();
+    return refresh();
+  }
+
+  #fetch(trigger: "request" | "rotation" | "background") {
+    if (!this.#fetching) {
+      const startedAt = performance.now();
+      this.#fetching = this.#load()
+        .then(
+          (keys) => {
+            this.#record(trigger, "success", startedAt);
+            return keys;
+          },
+          (error) => {
+            this.#record(trigger, "error", startedAt);
+            throw error;
+          }
+        )
+        .finally(() => (this.#fetching = undefined));
+    }
     return this.#fetching;
+  }
+
+  #record(trigger: string, outcome: string, startedAt: number) {
+    keyFetchDuration.record(performance.now() - startedAt, {
+      issuer_host: this.#host,
+      trigger,
+      outcome,
+    });
   }
 
   async #load(): Promise<JWTVerifyGetKey> {
@@ -184,7 +261,17 @@ async function fetchJson(url: string): Promise<unknown> {
   return response.json();
 }
 
-const issuers = new Map<string, IssuerKeys>();
+// Survives dev reloads, so background refreshes are never duplicated.
+const issuers = singleton("workloadIdentityIssuerKeys", () => new Map<string, IssuerKeys>());
+
+/**
+ * Fetches each trusted issuer's keys now and keeps them fresh in the background, so verifying a
+ * token does not wait on the issuer. Keys are cached per process, so every process that verifies
+ * tokens should call this. Resolves once the first fetches settle; it never rejects.
+ */
+export function startWorkloadIdentityKeyRefresh(trustedIssuers: readonly string[]) {
+  return Promise.all(trustedIssuers.map((issuer) => issuerKeys(issuer).keepWarm()));
+}
 
 function issuerKeys(issuer: string) {
   let keys = issuers.get(issuer);

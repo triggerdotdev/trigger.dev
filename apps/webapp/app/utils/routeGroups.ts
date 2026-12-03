@@ -143,6 +143,11 @@ function isRouteGroup(value: string): value is RouteGroup {
   return (ROUTE_GROUPS as readonly string[]).includes(value);
 }
 
+/** True when a service with this config can receive requests for `group`. */
+export function servesRouteGroup(config: RouteGroupsConfig | undefined, group: RouteGroup) {
+  return !config || config.mode === "report" || config.groups.has(group);
+}
+
 export function routeGroupsAllow(config: RouteGroupsConfig, pathname: string | undefined) {
   if (!pathname) return false;
   const group = routeGroupFor(pathname);

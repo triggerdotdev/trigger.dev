@@ -18,7 +18,11 @@ import {
   SECRET_PROXY_MAX_RESPONSE_BYTES,
   type PlaceholderKeyring,
 } from "./placeholder.server";
-import { serviceCallerAuthenticated, type ServiceCaller } from "../workloadIdentity.server";
+import {
+  serviceCallerAuthenticated,
+  trustedIssuer,
+  type ServiceCaller,
+} from "../workloadIdentity.server";
 import {
   effectiveProxyValues,
   MAX_PROXY_VARIABLES,
@@ -99,6 +103,13 @@ export class SecretProxyService {
   async serviceAuthenticated(bearer: string | undefined) {
     if (!this.options.caller) return false;
     return serviceCallerAuthenticated(bearer, this.options.caller);
+  }
+
+  /** A bounded metric label for the caller: its trusted issuer's host, not verified. */
+  callerIssuerHost(bearer: string | undefined) {
+    if (this.options.caller?.kind !== "workload") return "none";
+    const issuer = bearer && trustedIssuer(bearer, this.options.caller.policy.issuers);
+    return issuer ? new URL(issuer).host : "untrusted";
   }
 
   #assertConfigured() {
