@@ -11,12 +11,23 @@ import {
 } from "@trigger.dev/core/v3/schemas";
 import { z } from "zod";
 
-const ProjectRefSchema = z
+export const ProjectRefSchema = z
   .string()
   .describe(
     "The trigger.dev project ref, starts with proj_. We will attempt to automatically detect the project ref if running inside a directory that includes a trigger.config.ts file, or if you pass the --project-ref option to the MCP server."
   )
   .optional();
+
+export const ListProjectsInput = z.object({
+  organization: z.string().min(1).describe("Organization slug, exact match.").optional(),
+  search: z
+    .string()
+    .min(1)
+    .describe("Case-insensitive text in a project name, slug or projectRef.")
+    .optional(),
+});
+
+export type ListProjectsInput = z.output<typeof ListProjectsInput>;
 
 export const CreateProjectInOrgInput = z.object({
   orgParam: z

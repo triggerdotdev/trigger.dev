@@ -42,19 +42,37 @@ describe("closeLegacyTraceDir", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  posixIt("closes the folder and leaves its trace files in place", () => {
+  posixIt("removes old trace files only and closes the folder", () => {
     const dir = path.join(root, "trigger-mcp-traces");
     fs.mkdirSync(dir);
     fs.chmodSync(dir, 0o755);
-    const expired = path.join(dir, "run_expired.txt");
-    fs.writeFileSync(expired, "x");
-    const anHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    fs.utimesSync(expired, anHourAgo, anHourAgo);
+    const trace = path.join(dir, "run_abc123.txt");
+    fs.writeFileSync(trace, "x");
+    const other = path.join(dir, "notes.txt");
+    fs.writeFileSync(other, "keep");
+    const target = path.join(root, "target.txt");
+    fs.writeFileSync(target, "keep");
+    const link = path.join(dir, "run_link.txt");
+    fs.symlinkSync(target, link);
 
     closeLegacyTraceDir(dir);
 
-    expect(fs.existsSync(expired)).toBe(true);
+    expect(fs.existsSync(trace)).toBe(false);
+    expect(fs.readFileSync(other, "utf-8")).toBe("keep");
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(target, "utf-8")).toBe("keep");
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  posixIt("keeps the closed folder once its trace files are gone", () => {
+    const dir = path.join(root, "trigger-mcp-traces");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "run_abc123.txt"), "x");
+
+    closeLegacyTraceDir(dir);
+
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(fs.lstatSync(dir).mode & 0o777).toBe(0o700);
   });
 
   const self = () => process.getuid!();

@@ -15,6 +15,7 @@ import type { FileLogger } from "./logger.js";
 import { rememberUserId } from "../utilities/knownUser.js";
 import { adoptProjectProfile } from "./startup.js";
 import { recordResolvedProjectRef } from "./callScope.js";
+import { kindedError } from "./errorKind.js";
 import { createAuthHolder, createProjectLookup } from "./projectLookup.js";
 import { createMcpTelemetry, type McpTelemetry } from "./telemetry.js";
 import { createTraceCache } from "./traceCache.js";
@@ -26,6 +27,29 @@ const MCP_CONFIG_FILE = "mcp.json";
 type McpProjectConfig = {
   profile?: string;
 };
+
+/**
+ * Resolves a configPath against `root` and splits it into the project directory and, when it
+ * names a file, that file's name. The filesystem decides; a missing path falls back to its extension.
+ */
+export function splitConfigPath(configPath: string, root?: string) {
+  const fullPath = root ? path.resolve(root, configPath) : configPath;
+  let isFile = path.extname(fullPath) !== "";
+  try {
+    isFile = fs.statSync(fullPath).isFile();
+  } catch {}
+  return isFile
+    ? { dir: path.dirname(fullPath), configFile: path.basename(fullPath) }
+    : { dir: fullPath, configFile: undefined };
+}
+
+/** The call's projectRef, else the --project-ref flag unless the call names a config path. */
+export function explicitProjectRef(
+  flagRef: string | undefined,
+  options: { projectRef?: string; cwd?: string }
+) {
+  return options.projectRef ?? (options.cwd ? undefined : flagRef);
+}
 
 function readMcpProjectConfig(projectDir: string): McpProjectConfig | undefined {
   try {
@@ -137,8 +161,16 @@ export class McpContext {
     });
 
     if (!jwt.success) {
-      throw new Error(
-        `Could not get the authentication token for the project ${options.projectRef} in the ${options.environment} environment. Please try again.`
+      if (jwt.statusCode === 401 || jwt.statusCode === 403 || jwt.statusCode === 404) {
+        throw kindedError(
+          "project_unavailable",
+          `The project ${options.projectRef}, its ${options.environment} environment or the branch may not exist, or your role may not allow it. Check the environment and branch, or call list_projects to see the projects you can use. If your login has expired, run "trigger login".`
+        );
+      }
+
+      throw kindedError(
+        "token_failed",
+        `Could not get the authentication token for the project ${options.projectRef} in the ${options.environment} environment. This may be temporary, so retry once; if it keeps failing, call list_projects to check the projectRef.`
       );
     }
 
@@ -162,18 +194,25 @@ export class McpContext {
   }
 
   public async getProjectRef(options: { projectRef?: string; cwd?: string }) {
-    if (options.projectRef) {
-      recordResolvedProjectRef(options.projectRef);
-      return options.projectRef;
+    const explicitRef = explicitProjectRef(this.options.projectRef, options);
+
+    if (explicitRef) {
+      recordResolvedProjectRef(explicitRef);
+      return explicitRef;
     }
 
     const projectDir = await this.getProjectDir({ cwd: options.cwd });
 
     if (!projectDir.ok) {
-      throw new Error(projectDir.error);
+      throw kindedError(
+        "missing_project",
+        `${projectDir.error ?? ""} Or call list_projects and pass a projectRef.`
+      );
     }
 
-    const [_, config] = await tryCatch(loadConfig({ cwd: projectDir.cwd }));
+    const [_, config] = await tryCatch(
+      loadConfig({ cwd: projectDir.cwd, configFile: projectDir.configFile, warn: false })
+    );
 
     if (
       config?.configFile &&
@@ -184,12 +223,15 @@ export class McpContext {
       return config.project;
     }
 
-    throw new Error("No project ref found. Please provide a projectRef.");
+    throw kindedError(
+      "missing_project",
+      "No project ref found. Call list_projects to see the projects you can use, then call the tool again with a projectRef."
+    );
   }
 
   public async getProjectDir({ cwd }: { cwd?: string }) {
-    // If cwd is a path to the actual trigger.config.ts file, then we should set the cwd to the directory of the file
-    let $cwd = cwd ? (path.extname(cwd) !== "" ? path.dirname(cwd) : cwd) : undefined;
+    let split = cwd && !isRelativePath(cwd) ? splitConfigPath(cwd) : undefined;
+    let $cwd = split?.dir;
 
     function isRelativePath(filePath: string) {
       return !path.isAbsolute(filePath);
@@ -200,7 +242,7 @@ export class McpContext {
         return {
           ok: false,
           error:
-            "The current MCP server does not support the roots capability, so please call the tool again with a projectRef or an absolute path as cwd parameter",
+            "The server could not find the project directory because the client does not support roots. Call the tool again with configPath set to the absolute path of the project directory or its trigger config file.",
         };
       }
 
@@ -210,7 +252,7 @@ export class McpContext {
         return {
           ok: false,
           error:
-            "The current MCP server does not support the roots capability, so please call the tool again with a projectRef or an absolute path as cwd parameter",
+            "The server could not find the project directory because the client does not support roots. Call the tool again with configPath set to the absolute path of the project directory or its trigger config file.",
         };
       }
 
@@ -219,27 +261,32 @@ export class McpContext {
       if (!resolvedCwd) {
         return {
           ok: false,
-          error: "No current working directory found. Please provide a projectRef or a cwd.",
+          error:
+            "The server could not find the project directory. Call the tool again with configPath set to the absolute path of the project directory or its trigger config file.",
         };
       }
 
-      $cwd = path.resolve(resolvedCwd, cwd);
+      split = splitConfigPath(cwd, resolvedCwd);
+      $cwd = split.dir;
     }
 
     if (!$cwd) {
       return {
         ok: false,
-        error: "No current working directory found. Please provide a projectRef or a cwd.",
+        error:
+          "The server could not find the project directory. Call the tool again with configPath set to the absolute path of the project directory or its trigger config file.",
       };
     }
 
     return {
       ok: true,
       cwd: $cwd,
+      configFile: split?.configFile,
     };
   }
 
   public switchProfile(profile: string, projectDir?: string) {
+    if (this.options.profileFromFlag) return;
     this.options.profile = profile;
     this._authInFlight = undefined;
     this._auth.clear();

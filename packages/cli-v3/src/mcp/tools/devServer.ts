@@ -3,7 +3,8 @@ import { x, type Result } from "tinyexec";
 import stripAnsi from "strip-ansi";
 import { toolsMetadata } from "../config.js";
 import { respondWithError, toolHandler } from "../utils.js";
-import { resolveCLIExec } from "./deploys.js";
+import { ProjectRefSchema } from "../schemas.js";
+import { configFileArgs, projectRefArgs, resolveCLIExec } from "./deploys.js";
 
 type DevState = "stopped" | "starting" | "ready" | "error";
 
@@ -26,6 +27,7 @@ function pushLog(line: string) {
 }
 
 const StartDevServerInput = {
+  projectRef: ProjectRefSchema,
   configPath: z
     .string()
     .describe(
@@ -33,6 +35,21 @@ const StartDevServerInput = {
     )
     .optional(),
 };
+
+export function devArgs(
+  input: { projectRef?: string; configPath?: string },
+  options: { apiUrl: string; profile?: string; flagRef?: string; configFile?: string }
+) {
+  return [
+    "dev",
+    "--api-url",
+    options.apiUrl,
+    "--skip-mcp-install",
+    ...(options.profile ? ["--profile", options.profile] : []),
+    ...projectRefArgs(options.flagRef, input),
+    ...configFileArgs(options.configFile),
+  ];
+}
 
 export const startDevServerTool = {
   name: toolsMetadata.start_dev_server.name,
@@ -61,11 +78,12 @@ export const startDevServerTool = {
 
     const auth = await ctx.getAuth();
 
-    const args = ["dev", "--api-url", auth.auth.apiUrl, "--skip-mcp-install"];
-
-    if (ctx.options.profile) {
-      args.push("--profile", ctx.options.profile);
-    }
+    const args = devArgs(input, {
+      apiUrl: auth.auth.apiUrl,
+      profile: ctx.options.profile,
+      flagRef: ctx.options.projectRef,
+      configFile: cwd.configFile,
+    });
 
     const [nodePath, cliPath] = await resolveCLIExec(ctx, cwd.cwd);
 

@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createAlertTool,
   formatCapabilityLine,
+  listAlertCapabilitiesTool,
   listAlertsTool,
   resolveAlertTool,
 } from "./alerts.js";
 import { AlertSchema, ListAlertCapabilitiesResponseBody } from "../../apiClient.js";
+import { errorKindOfResult } from "../errorKind.js";
 import { CreateAlertInput } from "../schemas.js";
 
 describe("formatCapabilityLine", () => {
@@ -96,6 +98,55 @@ describe("alert API response schemas", () => {
 
     expect(parsed.params.scope).toMatchObject({ type: "errorGroup", fingerprint: "fp" });
   });
+});
+
+describe("alert tools when alerts are not enabled", () => {
+  const notEnabled = {
+    success: false,
+    error: "Monitoring alerts are not enabled for this project",
+    statusCode: 403,
+  };
+
+  const cases = [
+    ["list_alerts", listAlertsTool, "listAlerts"],
+    ["list_alert_capabilities", listAlertCapabilitiesTool, "listAlertCapabilities"],
+  ] as const;
+
+  for (const [name, tool, method] of cases) {
+    it(`${name} refuses without retry wording`, async () => {
+      const ctx = {
+        options: {},
+        getProjectRef: vi.fn().mockResolvedValue("proj_1"),
+        getCliApiClient: vi
+          .fn()
+          .mockResolvedValue({ [method]: vi.fn().mockResolvedValue(notEnabled) }),
+      };
+      const res: any = await (tool.handler as any)({ projectRef: "proj_1" }, { ctx });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toContain("not enabled for this project.");
+      expect(res.content[0].text).toContain("Do not retry");
+      expect(errorKindOfResult(res)).toBe("alerts_not_enabled");
+    });
+
+    it(`${name} keeps a 403 without "not enabled" on the generic path`, async () => {
+      const forbidden = {
+        success: false,
+        error: "You don't have permission to view alerts in this environment",
+        statusCode: 403,
+      };
+      const ctx = {
+        options: {},
+        getProjectRef: vi.fn().mockResolvedValue("proj_1"),
+        getCliApiClient: vi
+          .fn()
+          .mockResolvedValue({ [method]: vi.fn().mockResolvedValue(forbidden) }),
+      };
+      const res: any = await (tool.handler as any)({ projectRef: "proj_1" }, { ctx });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toContain("permission");
+      expect(res.content[0].text).not.toContain("Do not retry");
+    });
+  }
 });
 
 describe("alert tools with --dev-only", () => {

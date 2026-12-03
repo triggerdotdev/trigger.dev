@@ -1,7 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { GetProjectsResponseBody } from "@trigger.dev/core/v3";
 import { toolsMetadata } from "../config.js";
-import { CreateProjectInOrgInput, InitializeProjectInput } from "../schemas.js";
+import { CreateProjectInOrgInput, InitializeProjectInput, ListProjectsInput } from "../schemas.js";
 import type { ToolMeta } from "../types.js";
 import { respondWithError, toolHandler } from "../utils.js";
 import { loadConfig } from "../../config.js";
@@ -35,12 +35,39 @@ export const listOrgsTool = {
   },
 };
 
+export function filterProjects(
+  projects: GetProjectsResponseBody,
+  { organization, search }: ListProjectsInput
+): GetProjectsResponseBody {
+  const needle = search?.toLowerCase();
+  return projects.filter(
+    (project) =>
+      (organization === undefined || project.organization?.slug === organization) &&
+      (!needle ||
+        [project.name, project.slug, project.externalRef].some((value) =>
+          value.toLowerCase().includes(needle)
+        ))
+  );
+}
+
+export function emptyProjectsMessage(
+  projects: GetProjectsResponseBody,
+  { organization }: ListProjectsInput
+): string {
+  if (projects.length === 0) return "";
+  if (organization !== undefined && !projects.some((p) => p.organization?.slug === organization)) {
+    const slugs = [...new Set(projects.map((p) => p.organization?.slug).filter(Boolean))];
+    return `No organization with that slug among yours that has projects. Organization slugs with projects: ${slugs.map((slug) => JSON.stringify(slug)).join(", ")}`;
+  }
+  return "No projects match.";
+}
+
 export const listProjectsTool = {
   name: toolsMetadata.list_projects.name,
   title: toolsMetadata.list_projects.title,
   description: toolsMetadata.list_projects.description,
-  inputSchema: {},
-  handler: async (input: unknown, { ctx }: ToolMeta): Promise<CallToolResult> => {
+  inputSchema: ListProjectsInput.shape,
+  handler: toolHandler(ListProjectsInput.shape, async (input, { ctx }) => {
     ctx.logger?.log("calling list_projects", { input });
 
     const cliApiClient = await ctx.getCliApiClient();
@@ -53,7 +80,15 @@ export const listProjectsTool = {
 
     ctx.logger?.log("list_projects", { projects: projects.data });
 
-    const groupedByOrg = projects.data.reduce(
+    const filtered = filterProjects(projects.data, input);
+
+    if (filtered.length === 0) {
+      return {
+        content: [{ type: "text", text: emptyProjectsMessage(projects.data, input) }],
+      };
+    }
+
+    const groupedByOrg = filtered.reduce(
       (acc, project) => {
         if (!project.organization) {
           return acc;
@@ -100,7 +135,7 @@ export const listProjectsTool = {
         },
       ],
     };
-  },
+  }),
 };
 
 export const createProjectInOrgTool = {

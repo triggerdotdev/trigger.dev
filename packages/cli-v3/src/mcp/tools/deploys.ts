@@ -5,9 +5,65 @@ import { x } from "tinyexec";
 import { getPackageJson, tryResolveTriggerPackageVersion } from "../../commands/update.js";
 import { VERSION } from "../../version.js";
 import { toolsMetadata } from "../config.js";
-import type { McpContext } from "../context.js";
+import { explicitProjectRef, type McpContext } from "../context.js";
 import { DeployInput, ListDeploysInput } from "../schemas.js";
 import { respondWithError, toolHandler } from "../utils.js";
+
+export function projectRefArgs(
+  flagRef: string | undefined,
+  input: { projectRef?: string; configPath?: string }
+) {
+  const ref = explicitProjectRef(flagRef, { projectRef: input.projectRef, cwd: input.configPath });
+  return ref ? ["--project-ref", ref] : [];
+}
+
+// `configFile` comes from getProjectDir; the spawn runs in its directory, so the name selects it.
+export function configFileArgs(configFile: string | undefined) {
+  return configFile ? ["--config", configFile] : [];
+}
+
+export function deployArgs(
+  input: DeployInput,
+  options: { apiUrl: string; profile?: string; flagRef?: string; configFile?: string }
+) {
+  return [
+    "deploy",
+    "--env",
+    input.environment,
+    "--api-url",
+    options.apiUrl,
+    ...(input.environment === "preview" && input.branch ? ["--branch", input.branch] : []),
+    ...(options.profile ? ["--profile", options.profile] : []),
+    ...projectRefArgs(options.flagRef, input),
+    ...configFileArgs(options.configFile),
+    ...(input.skipPromotion ? ["--skip-promotion"] : []),
+    ...(input.skipSyncEnvVars ? ["--skip-sync-env-vars"] : []),
+    ...(input.skipUpdateCheck ? ["--skip-update-check"] : []),
+  ];
+}
+
+export function deployAnnouncement(target: {
+  environment: string;
+  branch?: string;
+  projectRef?: string;
+  configPath?: string;
+  flagRef?: string;
+  dir: string;
+}) {
+  const { environment, branch, projectRef, configPath, flagRef, dir } = target;
+  const forwardedRef = explicitProjectRef(flagRef, { projectRef, cwd: configPath });
+  const progress = `Starting deploy to ${environment}${branch ? ` on branch ${branch}` : ""}${
+    forwardedRef ? ` of project ${forwardedRef}` : ""
+  }`;
+
+  const note =
+    projectRef || !flagRef
+      ? undefined
+      : forwardedRef
+        ? `The project comes from the server's --project-ref, not from the config in ${dir}. Pass projectRef or configPath to choose explicitly.`
+        : `The server was started with --project-ref ${flagRef}, but this call gives configPath, so the project is chosen in ${dir}: TRIGGER_PROJECT_REF if it is set there or in the environment, otherwise its config. Pass projectRef to deploy to a specific project.`;
+  return { progress, note };
+}
 
 export const deployTool = {
   name: toolsMetadata.deploy.name,
@@ -31,27 +87,21 @@ export const deployTool = {
 
     const auth = await ctx.getAuth();
 
-    const args = ["deploy", "--env", input.environment, "--api-url", auth.auth.apiUrl];
+    const args = deployArgs(input, {
+      apiUrl: auth.auth.apiUrl,
+      profile: ctx.options.profile,
+      flagRef: ctx.options.projectRef,
+      configFile: cwd.configFile,
+    });
 
-    if (input.environment === "preview" && input.branch) {
-      args.push("--branch", input.branch);
-    }
-
-    if (ctx.options.profile) {
-      args.push("--profile", ctx.options.profile);
-    }
-
-    if (input.skipPromotion) {
-      args.push("--skip-promotion");
-    }
-
-    if (input.skipSyncEnvVars) {
-      args.push("--skip-sync-env-vars");
-    }
-
-    if (input.skipUpdateCheck) {
-      args.push("--skip-update-check");
-    }
+    const { progress, note } = deployAnnouncement({
+      environment: input.environment,
+      branch: input.branch,
+      projectRef: input.projectRef,
+      configPath: input.configPath,
+      flagRef: ctx.options.projectRef,
+      dir: cwd.cwd ?? "",
+    });
 
     const [nodePath, cliPath] = await resolveCLIExec(ctx, cwd.cwd);
 
@@ -63,10 +113,7 @@ export const deployTool = {
     });
 
     const progressTracker = createProgressTracker(100);
-    await progressTracker.updateProgress(
-      5,
-      `Starting deploy to ${input.environment}${input.branch ? ` on branch ${input.branch}` : ""}`
-    );
+    await progressTracker.updateProgress(5, progress);
 
     const deployProcess = x(nodePath, [cliPath, ...args], {
       nodeOptions: {
@@ -99,12 +146,14 @@ export const deployTool = {
       logs,
     });
 
+    const output = [...(note ? [note, ""] : []), ...logs].join("\n");
+
     if (deployProcess.exitCode !== 0) {
-      return respondWithError(logs.join("\n"));
+      return respondWithError(output);
     }
 
     return {
-      content: [{ type: "text", text: logs.join("\n") }],
+      content: [{ type: "text", text: output }],
     };
   }),
 };
