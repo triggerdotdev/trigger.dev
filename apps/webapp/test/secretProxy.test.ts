@@ -1199,28 +1199,28 @@ describe("secret proxy integration", () => {
       const metadata = await effectiveEnvironmentVariables(prisma, f.project.id, f.environment.id);
       const token = await f.sign();
       const proxyValues = metadata.filter((value) => value.isProxyOnly);
-      const hosts = await f.service.preflightRuntime(
+      const runtime = new SecretProxyService({ ...f.options, enabled: true, caller: undefined });
+      const hosts = await runtime.preflightRuntime(
         f.project.id,
         f.environment.id,
         proxyValues,
         true,
         true
       );
-      const delivery = f.service.finalizeRuntime(proxyValues, hosts, {
+      const delivery = runtime.finalizeRuntime(proxyValues, hosts, {
         runId: f.run.friendlyId,
         attempt: 1,
         expiresAtMs: decodeJwt(token).exp! * 1000,
       });
-      expect(delivery.placeholders).toEqual([
-        {
-          key: "API_TOKEN",
-          value: placeholderForVariable(
-            placeholderKeys,
-            { runId: f.run.friendlyId, attempt: 1 },
-            protectedValue.variable.id
-          ),
-        },
-      ]);
+      const handle = placeholderForVariable(
+        placeholderKeys,
+        { runId: f.run.friendlyId, attempt: 1 },
+        protectedValue.variable.id
+      );
+      expect(delivery.placeholders).toEqual([{ key: "API_TOKEN", value: handle }]);
+      await expect(runtime.resolve(token, requestFor(handle))).rejects.toMatchObject({
+        reason: "disabled",
+      });
       expect(delivery.secretProxy).toMatchObject({
         runId: f.run.friendlyId,
         attempt: 1,
