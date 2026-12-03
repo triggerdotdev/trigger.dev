@@ -53,13 +53,23 @@ export class WireTap {
         partId: header(r.headers, "x-part-id"),
         authorization: header(r.headers, "authorization"),
         status: r.status,
-        body: r.body ? JSON.parse(r.body) : undefined,
+        body: parseBody(r.body),
       }));
   }
 
   /** The `.out` SSE subscriptions a client opened (not its `.out/records` reads). */
   outSubscriptions(): TappedRequest[] {
     return this.requests.filter((r) => r.method === "GET" && /\/out(\?|$)/.test(r.path));
+  }
+
+  /** `.out/records` reads (the lookup and the read-back), as the webapp answered them. */
+  outRecordReads(): Array<{ authorization: string | undefined; status: number | undefined }> {
+    return this.requests
+      .filter((r) => r.method === "GET" && /\/out\/records(\?|$)/.test(r.path))
+      .map((r) => ({
+        authorization: header(r.headers, "authorization"),
+        status: r.status,
+      }));
   }
 
   /** `POST /api/v1/sessions` calls: the session starts a client made. */
@@ -95,6 +105,9 @@ export class WireTap {
           method: req.method,
           path: req.url,
           headers: { ...req.headers, host: target.host },
+          // A fresh connection per request: the webapp closes the one it answered early
+          // (a 413 before the body was read), and a reused one would fail the next request.
+          agent: false,
         },
         (upstreamRes) => {
           entry.status = upstreamRes.statusCode;
@@ -115,6 +128,16 @@ export class WireTap {
     });
     await new Promise<void>((resolve) => this.server!.listen(0, "127.0.0.1", resolve));
     this.url_ = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+  }
+}
+
+/** A request body, or undefined when it is not JSON: one the webapp refused unread arrives cut off. */
+function parseBody(body: string): any {
+  if (!body) return undefined;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return undefined;
   }
 }
 

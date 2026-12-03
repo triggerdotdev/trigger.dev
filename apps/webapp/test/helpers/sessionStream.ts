@@ -69,9 +69,14 @@ export class SessionStreamProducer {
   }
 
   /** Append a `trigger-control: turn-complete` record (empty body). */
-  async appendTurnComplete(publicAccessToken?: string): Promise<number> {
+  async appendTurnComplete(
+    publicAccessToken?: string,
+    /** The `.in` seq the turn consumed through, as the agent's boundary carries it. */
+    inCursor?: number
+  ): Promise<number> {
     const headers: Array<[string, string]> = [["trigger-control", "turn-complete"]];
     if (publicAccessToken) headers.push(["public-access-token", publicAccessToken]);
+    if (inCursor !== undefined) headers.push(["session-in-event-id", String(inCursor)]);
     const ack = await this.stream.append(
       AppendInput.create([AppendRecord.string({ body: "", headers })])
     );

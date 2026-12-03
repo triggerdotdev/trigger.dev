@@ -784,6 +784,13 @@ type ChatSessionState = {
   skipToTurnComplete?: boolean;
   /** `.in` seq of the turn the gate supersedes; only its boundary (or a later one) clears the gate. */
   supersededInputSeq?: number;
+  /**
+   * How many sends that write a user record to `.in` (a message, an action or a
+   * steering message) have begun on this session, whatever became of them. Only ever
+   * goes up. Not persisted: a stop still on its way for an earlier turn compares it to
+   * the count it recorded to know a newer record may have landed since, and gives up.
+   */
+  turnSends?: number;
   /** Whether the agent is currently streaming a response. Set on first chunk, cleared on turn-complete. */
   isStreaming?: boolean;
   /**
@@ -1038,6 +1045,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     };
 
     const state = await this.ensureSessionState(chatId);
+    this.countTurnSend(state);
 
     // Generated outside the closure so auth-retries reuse the same part id
     // and the server-side dedupe sees one logical append.
@@ -1334,6 +1342,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   ): Promise<boolean> => {
     const state = this.sessions.get(chatId);
     if (!state) return false;
+    this.countTurnSend(state);
 
     const mergedMetadata =
       this.defaultMetadata || metadata
@@ -1540,6 +1549,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     }
 
     const state = await this.ensureSessionState(chatId);
+    this.countTurnSend(state);
 
     const wirePayload: ChatTaskWirePayload = {
       chatId,
@@ -1699,6 +1709,32 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     } catch {
       // observability must never break the chat
     }
+  }
+
+  /**
+   * Counts a send that writes a user record to `.in` (a message, an action or a steering
+   * message; `ChatSessionState.turnSends`) before its append goes out: a stop's renewal
+   * that finishes between the append landing and the count would otherwise still see the
+   * older turn and fire into the new one (or into the steered one).
+   * The count never goes back, whatever becomes of the send: a failure status can
+   * follow an attempt that landed (the app's `fetch` may have retried after losing a
+   * response, and the append route answers 413 for a request with no length as well
+   * as for a body over its limit), so no status proves that no turn started.
+   */
+  private countTurnSend(state: ChatSessionState): void {
+    state.turnSends = (state.turnSends ?? 0) + 1;
+  }
+
+  /**
+   * For a stop written now, which waits on a token renewal that nobody waits for
+   * and so must not fire into a later turn. Returns `isCurrent`: whether the
+   * session is still the one it was written for and no send has begun since,
+   * whatever that send's outcome. A stop that gives up when it should not is the
+   * safe side; one that goes out after a send that landed cancels that turn's reply.
+   */
+  private stopIsCurrent(chatId: string, state: ChatSessionState): () => boolean {
+    const recorded = state.turnSends ?? 0;
+    return () => this.sessions.get(chatId) === state && (state.turnSends ?? 0) === recorded;
   }
 
   /** Run a send op, emitting the terminal message-sent / message-send-failed event. */
@@ -2098,22 +2134,54 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * `fetch` override: the turn-start lookup, and the read-back of a turn a
    * stream dropped as another's.
    */
-  private outRecordsPages(chatId: string, state: ChatSessionState) {
+  private outRecordsPages(
+    chatId: string,
+    state: ChatSessionState,
+    /**
+     * Renews the session token, once per page, when a read is refused for it:
+     * the fresh token, or undefined when the caller is no longer current.
+     */
+    renewToken: () => Promise<string | undefined>
+  ) {
     const ctx: ChatTransportEndpointContext = { endpoint: "out", chatId };
     const outUrl = sessionOutUrl(this.resolveBaseURL(ctx), chatId);
     const fetchClient = this.sseFetchClient(ctx);
+    const headersFor = (token: string) => ({
+      ...this.extraHeaders,
+      Authorization: `Bearer ${token}`,
+      "x-trigger-source": "sdk",
+    });
     return (afterEventId: string | undefined, signal: AbortSignal) =>
       drainOutRecordsPage({
         outUrl,
         afterEventId,
-        headers: {
-          ...this.extraHeaders,
-          Authorization: `Bearer ${state.publicAccessToken}`,
-          "x-trigger-source": "sdk",
+        headers: headersFor(state.publicAccessToken),
+        renewHeaders: async () => {
+          const fresh = await renewToken();
+          return fresh === undefined ? undefined : headersFor(fresh);
         },
         signal,
         fetchClient,
       });
+  }
+
+  /**
+   * Renew the session token through `accessToken`. It is async, so the caller
+   * (a stream, or a turn-start lookup) may have been cancelled, or the chat's
+   * session replaced, by the time it resolves: `isCurrent` says whether the
+   * result is still its to publish. Returns the fresh token, or undefined when
+   * it is not, leaving the newer state alone.
+   */
+  private async renewSessionToken(
+    chatId: string,
+    state: ChatSessionState,
+    isCurrent: () => boolean
+  ): Promise<string | undefined> {
+    const fresh = await this.resolveAccessToken({ chatId });
+    if (!isCurrent()) return undefined;
+    state.publicAccessToken = fresh;
+    this.notifySessionChange(chatId, state);
+    return fresh;
   }
 
   /**
@@ -2144,7 +2212,13 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     const found = await searchTurnStart(
       inSeq,
       abortSignal,
-      this.outRecordsPages(chatId, state),
+      this.outRecordsPages(chatId, state, () =>
+        this.renewSessionToken(
+          chatId,
+          state,
+          () => abortSignal?.aborted !== true && this.sessions.get(chatId) === state
+        )
+      ),
       "own"
     );
     // A stop can land while the lookup is in flight; a caller abort is the same,
@@ -2227,7 +2301,16 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   private async callWithAuthRetry<T>(
     chatId: string,
     state: ChatSessionState,
-    op: (token: string) => Promise<T>
+    op: (token: string) => Promise<T>,
+    /**
+     * Set for the stop written when a send is aborted, which nobody waits on and
+     * which is not worth a fresh agent: a 404 is final for it (no recreate), and
+     * `isCurrent` says whether it is still its to send when a renewal resolves,
+     * so a renewed token is not stored or published, nor the stop retried, nor
+     * a 409 taken as the session closing, for a session the app replaced or
+     * after a newer turn began.
+     */
+    abortStop?: { isCurrent: () => boolean }
   ): Promise<T> {
     if (state.closed) {
       throw sessionClosedError(chatId, state.closedReason);
@@ -2241,7 +2324,10 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       try {
         return await op(token);
       } catch (err) {
-        if (isSessionClosedError(err)) {
+        // A stop that is no longer current (the app replaced its session, or a
+        // newer send began) says nothing about the session now in place:
+        // closing `state` would emit and publish the old one as closed over it.
+        if (isSessionClosedError(err) && (abortStop?.isCurrent() ?? true)) {
           // Terminal. Retrying, refreshing the PAT, or recreating the session
           // would all be wrong: the conversation is over.
           this.markSessionClosed(chatId, state, sessionClosedReasonOf(err), "append");
@@ -2251,6 +2337,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     };
 
     // 1) Try with the current PAT.
+    let authError: unknown;
     try {
       return await attempt(state.publicAccessToken);
     } catch (err) {
@@ -2258,21 +2345,27 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       if (isSessionNotFoundError(err)) {
         // The cached PAT authenticated but the session doesn't exist here —
         // recreate it and retry.
+        if (abortStop) throw err;
         await this.recreateSession(chatId, state);
         return await attempt(state.publicAccessToken);
       }
       if (!isAuthError(err)) throw err;
+      authError = err;
     }
 
     // 2) Auth error — refresh the PAT and retry. (A cross-environment cached
     //    PAT fails auth here because it was signed by another env's keys.)
-    const fresh = await this.resolveAccessToken({ chatId });
-    state.publicAccessToken = fresh;
-    this.notifySessionChange(chatId, state);
+    const fresh = await this.renewSessionToken(chatId, state, abortStop?.isCurrent ?? (() => true));
+    // The stop is no longer current (the session was replaced, or a newer turn
+    // began) while the token was being renewed: there is nothing to retry.
+    if (fresh === undefined) throw authError;
+    // Publishing the token runs the app's `onSessionChange`, which may have started
+    // a send of its own: the check inside the renewal ran before it.
+    if (abortStop && !abortStop.isCurrent()) throw authError;
     try {
       return await attempt(fresh);
     } catch (err) {
-      if (!isSessionNotFoundError(err)) throw err;
+      if (!isSessionNotFoundError(err) || abortStop) throw err;
     }
 
     // 3) PAT is now valid but the session still 404s — the hydrated session
@@ -2382,10 +2475,25 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
           stoppedTurn = true;
           state.skipToTurnComplete = true;
           state.supersededInputSeq = state.activeInputSeq;
-          this.appendInputChunk(
+          // Through the auth retry, as `stopGeneration` sends it, so an expired
+          // token doesn't lose it. One part id for every attempt: a refused
+          // append writes nothing, so a retry can't write the stop twice.
+          const partId = crypto.randomUUID();
+          const serializedStop = this.serializeInputChunk({ kind: "stop" });
+          this.callWithAuthRetry(
             chatId,
-            state.publicAccessToken,
-            this.serializeInputChunk({ kind: "stop" })
+            state,
+            async (token) => {
+              await this.appendInputChunk(chatId, token, serializedStop, partId);
+            },
+            // The stop is for the turn being aborted. The agent's stop listener
+            // aborts whatever turn is running (a stop carries no turn id), so one
+            // that waits out its renewal and lands after the user's next send would
+            // cancel that reply: give up once a newer turn may have begun, or once the
+            // app replaced the session (its renewal is then dropped, not stored on
+            // the old state and published, and the stop is not retried with the new
+            // session's token). A 404 is final: a stop must not start an agent.
+            { isCurrent: this.stopIsCurrent(chatId, state) }
           ).catch(() => {});
         }
         internalAbort.abort();
@@ -2524,16 +2632,16 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
         // not overwrite the newer state or be published. Returns the fresh token,
         // or undefined when this stream is no longer current, which also ends it.
         const renewSessionToken = async (): Promise<string | undefined> => {
-          const fresh = await this.resolveAccessToken({ chatId });
-          if (combinedSignal.aborted) return undefined;
-          if (!ownsSession()) {
+          const fresh = await this.renewSessionToken(
+            chatId,
+            state,
+            () => !combinedSignal.aborted && ownsSession()
+          );
+          if (fresh === undefined && !combinedSignal.aborted) {
             // Replaced without being aborted (the app set a new session): end this
             // stream instead of reconnecting on a token that nobody renews for it.
             internalAbort.abort();
-            return undefined;
           }
-          state.publicAccessToken = fresh;
-          this.notifySessionChange(chatId, state);
           return fresh;
         };
 
@@ -2913,7 +3021,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
                   readBackFrom,
                   Number(value.id),
                   combinedSignal,
-                  this.outRecordsPages(chatId, state)
+                  this.outRecordsPages(chatId, state, renewSessionToken)
                 );
                 // A stop or a newer send ended this stream during the read: its
                 // result and the turn's end are not this stream's to deliver.

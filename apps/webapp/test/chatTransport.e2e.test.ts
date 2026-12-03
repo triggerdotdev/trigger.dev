@@ -11,7 +11,9 @@
  *
  * Requires a pre-built webapp: pnpm run build --filter webapp
  */
-import type { UIMessage } from "ai";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { UIMessage, UIMessageChunk } from "ai";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { sessions } from "@trigger.dev/sdk";
 import {
@@ -27,6 +29,7 @@ import {
   mintToken,
   outProducer,
   readIn,
+  rotateEnvironmentKey,
   seedChatEnv,
   uniqueChatId,
   withApiClient,
@@ -331,82 +334,308 @@ describe("append retries keep one part id", () => {
   });
 });
 
-describe("the stop written when an owning send is aborted", () => {
-  // The send lands, then the environment's key is rotated, so the public token the
-  // transport holds stops verifying (the webapp answers it with a 401), then the
-  // send is aborted and useChat's abort writes the stop with that token. Runs once;
-  // both tests read it.
-  let ran: ReturnType<typeof abortAfterASend> | undefined;
-  const scenario = () => (ran ??= abortAfterASend());
-  // The tap stays open past the first test, so a retried stop still reaches it.
-  let ownedTap: WireTap | undefined;
-
-  afterAll(async () => {
-    await ownedTap?.stop();
+const sendHi = (transport: TriggerChatTransport, chatId: string, abortSignal?: AbortSignal) =>
+  transport.sendMessages({
+    trigger: "submit-message",
+    chatId,
+    messageId: undefined,
+    messages: [userMessage("hi")],
+    abortSignal,
   });
 
-  async function abortAfterASend() {
+/** Collects a stream's chunks in the background; `done()` says it has ended. */
+function collect(stream: ReadableStream<UIMessageChunk>) {
+  const chunks: UIMessageChunk[] = [];
+  let ended = false;
+  const reader = stream.getReader();
+  const finished = (async () => {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+      }
+    } finally {
+      ended = true;
+    }
+  })();
+  return { chunks, finished, ended: () => ended };
+}
+
+/** A server that answers every request with `status`: a gateway the webapp can't be made to be. */
+async function serveStatus(status: number) {
+  const server = createServer((_req, res) => {
+    res.writeHead(status).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
+    close: () => server.close(),
+  };
+}
+
+/** `text` as a stream body: sent with `duplex: "half"`, it goes out without a `Content-Length`. */
+function streamOf(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
+/** Whether a request is a `.in` append of the stop chunk. */
+function isStopAppend(init: RequestInit | undefined): boolean {
+  if (typeof init?.body !== "string") return false;
+  try {
+    return JSON.parse(init.body).kind === "stop";
+  } catch {
+    return false;
+  }
+}
+
+const deltas = (chunks: UIMessageChunk[]) =>
+  chunks.flatMap((c) => (c.type === "text-delta" ? [c.delta] : []));
+
+describe("the stop written when an owning send is aborted", () => {
+  const ownedTaps: WireTap[] = [];
+
+  afterAll(async () => {
+    await Promise.all(ownedTaps.map((tap) => tap.stop()));
+  });
+
+  // The send lands, then the environment's key is rotated, so the public token the
+  // transport holds stops verifying (the webapp answers it with a 401), then the
+  // send is aborted and useChat's abort writes the stop with that token.
+  async function abortAfterASend(
+    options: {
+      /** Leave the key alone, so the held token stays valid. Default: rotate it. */
+      keepKey?: boolean;
+      /** Delete the session after the send, so the webapp answers the stop with a 404. */
+      deleteSession?: boolean;
+      /** Gives the app a `startSession` (the real API) and counts its calls. */
+      startCalls?: { count: number };
+      /** What the app's `accessToken` answers on its `call`th call; default: the rotated key's token. */
+      accessToken?: (call: number, renewed: string, original: string) => string | Promise<string>;
+      onSessionChange?: (chatId: string, session: ChatSessionPersistedState | null) => void;
+      /** While `active()`, appends other than the stop go to this URL instead of the webapp. */
+      detour?: { url: string; active: () => boolean };
+      /**
+       * While `active()`, an append other than the stop lands on the webapp, its response is
+       * dropped, and the app's retry goes to `url` (default: the webapp again): an app's `fetch` that retries
+       * after losing a response. With `asStream`, the retry sends the same bytes as a stream
+       * body, which carries no `Content-Length`: an app that re-frames a request it retries.
+       */
+      lostResponse?: { url?: string; asStream?: boolean; active: () => boolean };
+      /** While `active()`, holds an append other than the stop until `until`; `onHeld` runs as it is held. */
+      hold?: { active: () => boolean; until: Promise<void>; onHeld: () => void };
+      /** Runs after the key is rotated, just before the send is aborted. */
+      beforeAbort?: (ctx: { transport: TriggerChatTransport; chatId: string }) => Promise<void>;
+      /** Close the session after the send, so the webapp answers the stop with a 409. */
+      closeSession?: boolean;
+      /**
+       * Holds the `nth` (1-based) stop request in the app's `fetch` until `until`, before it
+       * reaches the webapp; `onHeld` runs as it is held. With `nth` 1 the scenario returns
+       * while that first stop is still held, so `stops()` is empty then.
+       */
+      holdStop?: { nth: number; until: Promise<void>; onHeld: () => void };
+      onEvent?: (event: ChatTransportEvent) => void;
+    } = {}
+  ) {
+    // The tap stays open for the whole describe, so a retried stop still reaches it.
     const { env, tap, baseURL, chatId } = await setup({ tapOut: true, ownTap: true });
-    ownedTap = tap;
+    ownedTaps.push(tap);
     await createSession(env, chatId);
     const original = await mintToken(env, chatId);
-    let refreshes = 0;
-    let renewed: string | undefined;
+    let calls = 0;
+    let renewed = original;
+    // The statuses of the stop's responses the transport has been handed.
+    const stopResponses: number[] = [];
+    // Every stop append the app's `fetch` was asked for, settled once it is answered or fails.
+    const stopRequests: Promise<void>[] = [];
+    // The app's own `fetch`. A stop's response is read in full before the transport
+    // gets it, so what the transport does with it next (a retry, or a recreate through
+    // `startSession`) is only promise continuations on a body already in memory.
+    let stopsAsked = 0;
+    const appFetch = async (url: string, init: RequestInit | undefined): Promise<Response> => {
+      if (options.holdStop && isStopAppend(init) && ++stopsAsked === options.holdStop.nth) {
+        options.holdStop.onHeld();
+        await options.holdStop.until;
+      }
+      if (options.hold?.active() && url.endsWith("/in/append") && !isStopAppend(init)) {
+        options.hold.onHeld();
+        await options.hold.until;
+      }
+      if (options.lostResponse?.active() && url.endsWith("/in/append") && !isStopAppend(init)) {
+        const first = await fetch(url, init);
+        // A refused attempt (the stale token's 401) is the answer; one that landed is lost.
+        if (!first.ok) return first;
+        await first.arrayBuffer();
+        const retry = options.lostResponse.asStream
+          ? ({ ...init, body: streamOf(String(init?.body)), duplex: "half" } as RequestInit)
+          : init;
+        return fetch(options.lostResponse.url ?? url, retry);
+      }
+      if (options.detour?.active() && url.endsWith("/in/append") && !isStopAppend(init)) {
+        return fetch(options.detour.url, init);
+      }
+      const response = await fetch(url, init);
+      if (!isStopAppend(init)) return response;
+      const delivered = new Response(await response.arrayBuffer(), {
+        status: response.status,
+        headers: response.headers,
+      });
+      stopResponses.push(response.status);
+      return delivered;
+    };
     const transport = new TriggerChatTransport({
       task: "my-chat-task",
       baseURL,
       accessToken: async () => {
-        refreshes++;
-        return renewed!;
+        const call = ++calls;
+        return options.accessToken ? options.accessToken(call, renewed, original) : renewed;
       },
+      fetch: (url, init) => {
+        const answered = appFetch(url, init);
+        if (isStopAppend(init)) {
+          stopRequests.push(
+            answered.then(
+              () => {},
+              () => {}
+            )
+          );
+        }
+        return answered;
+      },
+      ...(options.startCalls
+        ? {
+            startSession: (args: Parameters<ReturnType<typeof realStartSession>>[0]) => {
+              options.startCalls!.count++;
+              return realStartSession(env)(args);
+            },
+          }
+        : {}),
       sessions: { [chatId]: { publicAccessToken: original } },
+      ...(options.onSessionChange ? { onSessionChange: options.onSessionChange } : {}),
+      ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     });
 
     const abort = new AbortController();
-    const stream = await transport.sendMessages({
-      trigger: "submit-message",
-      chatId,
-      messageId: undefined,
-      messages: [userMessage("hi")],
-      abortSignal: abort.signal,
-    });
+    const stream = await sendHi(transport, chatId, abort.signal);
     const drained = drain(stream);
-    // The subscription is open on the original token before the key changes.
+    // The subscription is open on the original token before anything changes.
     await vi.waitFor(() => expect(tap.outSubscriptions().map((r) => r.status)).toEqual([200]), {
       timeout: 15_000,
     });
 
-    const rotatedKey = `tr_dev_rotated${Date.now().toString(16)}${chatId.slice(-6)}`;
-    await server.prisma.runtimeEnvironment.update({
-      where: { id: env.envId },
-      data: { apiKey: rotatedKey },
-    });
-    renewed = await mintToken({ apiKey: rotatedKey, envId: env.envId }, chatId);
-    // Poll until the webapp itself refuses the old token.
-    await vi.waitFor(
-      async () => {
-        const res = await fetch(
-          `${env.baseUrl}/realtime/v1/sessions/${encodeURIComponent(chatId)}/out/records`,
-          { headers: { Authorization: `Bearer ${original}` } }
-        );
-        expect(res.status).toBe(401);
-      },
-      { timeout: 15_000, interval: 200 }
-    );
+    let rotated: ChatEnv = env;
+    if (!options.keepKey) {
+      const rotation = await rotateEnvironmentKey(env, chatId, original);
+      rotated = rotation.env;
+      renewed = rotation.renewed;
+    }
+    if (options.deleteSession) {
+      await server.prisma.session.deleteMany({
+        where: { externalId: chatId, runtimeEnvironmentId: env.envId },
+      });
+    }
 
+    if (options.closeSession) {
+      await server.prisma.session.updateMany({
+        where: { externalId: chatId, runtimeEnvironmentId: env.envId },
+        data: { closedAt: new Date(), closedReason: "done" },
+      });
+    }
+
+    await options.beforeAbort?.({ transport, chatId });
     abort.abort();
     await drained;
     const stops = () => tap.appends().filter((a) => a.body?.kind === "stop");
-    await vi.waitFor(() => expect(stops()[0]?.status).toBeDefined(), { timeout: 15_000 });
-    // The environment's key is the rotated one now, for reading `.in` back.
-    const rotated = { ...env, apiKey: rotatedKey };
-    return { env: rotated, tap, chatId, original, renewed, refreshes: () => refreshes, stops };
+    // A held first stop has not reached the wire yet.
+    if (options.holdStop?.nth !== 1) {
+      await vi.waitFor(() => expect(stops()[0]?.status).toBeDefined(), { timeout: 15_000 });
+    }
+    // Settles the pending stop, then sends a request after the one under test and waits for
+    // its answer, so what a stray stop or retry would have written has reached the wire
+    // by then. The stop is settled first because the request's own answer says nothing
+    // about it: a retry that reaches the wire after that answer would be read as no retry.
+    // The renewal a stop waits on resumes as promise continuations, so once a turn of the
+    // event loop has run after it was released, the stop has either given up or handed its
+    // retry to the app's `fetch`; waiting on the stop requests then covers the retry
+    // itself, however late it reaches the wire. The request goes through a transport of its
+    // own, with the renewed token: a steering message on the transport under test counts
+    // as a send there, and would make the stop give up whatever the send under test did.
+    const flush = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      await Promise.all(stopRequests);
+      return new TriggerChatTransport({
+        task: "my-chat-task",
+        baseURL,
+        accessToken: async () => renewed,
+        sessions: { [chatId]: { publicAccessToken: renewed } },
+      }).sendPendingMessage(chatId, userMessage("flush"));
+    };
+    return {
+      flush,
+      // The environment under the key it has now, for reading `.in` back.
+      env: rotated,
+      tap,
+      transport,
+      chatId,
+      original,
+      renewed,
+      calls: () => calls,
+      stops,
+      stopResponses,
+    };
   }
+
+  /**
+   * Resolves once the transport has been handed the stop's responses with these
+   * statuses, and has run what follows from the last one. That is only promise
+   * continuations on a buffered body, so one turn of the event loop after it, nothing
+   * the transport is going to do about the stop is left: a recreate calls
+   * `startSession` in that chain.
+   */
+  async function stopHandled(stopResponses: number[], statuses: number[]) {
+    await vi.waitFor(() => expect(stopResponses).toEqual(statuses), { timeout: 3_000 });
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  /**
+   * The abort's stop waits on its token renewal (the app's first `accessToken` call, held),
+   * `later` runs while it waits, then the renewal is released. Resolves once a request
+   * sent after the release has been answered, so a stray stop would have reached the wire.
+   */
+  async function stopOutlastedBy(
+    options: Parameters<typeof abortAfterASend>[0],
+    later: (ctx: { transport: TriggerChatTransport; chatId: string; env: ChatEnv }) => Promise<void>
+  ) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const scenario = await abortAfterASend({
+      ...options,
+      accessToken: async (call, renewed, original) => {
+        if (call === 1) await gate;
+        return options?.accessToken ? options.accessToken(call, renewed, original) : renewed;
+      },
+    });
+    await vi.waitFor(() => expect(scenario.calls()).toBe(1));
+    await later(scenario);
+    release();
+    // A session the test deleted refuses this too: only the wire matters here.
+    await scenario.flush().catch(() => {});
+    return scenario;
+  }
+
+  // Runs once; the two tests below read it.
+  let ran: ReturnType<typeof abortAfterASend> | undefined;
+  const scenario = () => (ran ??= abortAfterASend());
 
   it("writes the stop with a fresh part id and the session's token", async () => {
     // Catches: the abort path writing no stop, or reusing the send's part id (the
-    // server would dedupe the stop away). It also pins the steps the known failure
-    // below starts from, so a throw in them can't pass its `it.fails`.
+    // server would dedupe the stop away). It also pins the steps the test below
+    // starts from, so a throw in them can't hide behind it.
     const { tap, original, stops } = await scenario();
 
     const appends = tap.appends();
@@ -419,15 +648,13 @@ describe("the stop written when an owning send is aborted", () => {
     expect(stops()[0]!.status).toBe(401);
   });
 
-  it.fails("refreshes the token once on a 401 and lands the stop once", async () => {
+  it("refreshes the token once on a 401 and lands the stop once", async () => {
     // Catches: the abort path's stop giving up on a 401. The server refuses a 401
     // before it appends anything or claims the part id, so the retry with a refreshed
-    // token writes the only stop; without it the stopped turn keeps generating. Today
-    // the abort path sends the stop once and drops the error, where stopGeneration
-    // retries; this becomes `it` once the abort path retries too.
-    const { env, chatId, original, renewed, refreshes, stops } = await scenario();
+    // token writes the only stop; without it the stopped turn keeps generating.
+    const { env, chatId, original, renewed, calls, stops } = await scenario();
 
-    await vi.waitFor(() => expect(refreshes()).toBe(1), { timeout: 3_000 });
+    await vi.waitFor(() => expect(calls()).toBe(1), { timeout: 3_000 });
     // The refused attempt, then the one that lands, under one part id.
     await vi.waitFor(() => expect(stops().map((s) => s.status)).toEqual([401, 200]), {
       timeout: 3_000,
@@ -438,5 +665,660 @@ describe("the stop written when an owning send is aborted", () => {
     ]);
     expect(stops()[1]!.partId).toBe(stops()[0]!.partId);
     expect((await readIn(env, chatId)).filter((r) => r.body.kind === "stop")).toHaveLength(1);
+  });
+
+  it("gives up after one renewal when the renewed token is refused too", async () => {
+    // Catches: a stop whose renewed token is refused again looping on `accessToken`,
+    // or retrying a second time.
+    const { flush, chatId, env, calls, stops } = await abortAfterASend({
+      // The app hands back the token the webapp already refuses.
+      accessToken: (_call, _renewed, original) => original,
+    });
+
+    await vi.waitFor(() => expect(stops().map((s) => s.status)).toEqual([401, 401]), {
+      timeout: 3_000,
+    });
+    // Only the stop renewed; the flush runs on a transport of its own.
+    expect(calls()).toBe(1);
+    await flush();
+
+    expect(stops()).toHaveLength(2);
+    expect((await readIn(env, chatId)).filter((r) => r.body.kind === "stop")).toEqual([]);
+  });
+
+  it.each(["sendMessages", "sendAction", "sendPendingMessage"])(
+    "does not stop the next reply when its renewal outlasts a newer %s",
+    async (sender) => {
+      // Catches: the stop retried after the user sent the next message, as a message, as an
+      // action or as a steering message. The agent's stop listener aborts whatever turn is
+      // running (a stop carries no turn id), so the stale stop lands during the next reply
+      // (or the steered one) and cancels it.
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { flush, transport, chatId, env, calls, stops } = await abortAfterASend({
+        // Only the stop's renewal waits; the next send renews on its own.
+        accessToken: async (call, renewed) => {
+          if (call === 1) await gate;
+          return renewed;
+        },
+      });
+      await vi.waitFor(() => expect(calls()).toBe(1));
+
+      // The newer send finishes its reply while the stop's renewal is still held.
+      await senders[sender]({ transport, chatId, env });
+      release();
+      await flush();
+
+      // No second stop on the wire, landed or not, and none on `.in` after the newer send.
+      expect(stops().map((s) => s.status)).toEqual([401]);
+      const records = await readIn(env, chatId);
+      expect(records.filter((r) => r.body.kind === "stop")).toEqual([]);
+      expect(records).toHaveLength(3);
+    }
+  );
+
+  it.each(["sendMessages", "sendAction"])(
+    "gives up the stop when the newer %s is refused with a 413",
+    async (sender) => {
+      // Catches: the stop going out after a follow-up that was refused (here a 413 for a body
+      // over the append limit). A 413 can follow an attempt that landed (see the retry sent
+      // without a length below), so a refused send is no proof that no turn started. Losing a
+      // stop is the safe side; cancelling the newer reply is not.
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { flush, transport, chatId, env, calls, stops } = await abortAfterASend({
+        accessToken: async (call, renewed) => {
+          if (call === 1) await gate;
+          return renewed;
+        },
+      });
+      await vi.waitFor(() => expect(calls()).toBe(1));
+
+      const refused =
+        sender === "sendMessages"
+          ? transport.sendMessages({
+              trigger: "submit-message",
+              chatId,
+              messageId: undefined,
+              messages: [userMessage("x".repeat(1_050_000))],
+              abortSignal: undefined,
+            })
+          : transport.sendAction(chatId, { type: "undo", payload: "x".repeat(1_050_000) });
+      await expect(refused).rejects.toMatchObject({ status: 413 });
+      release();
+      await flush();
+
+      expect(stops().map((s) => s.status)).toEqual([401]);
+      expect((await readIn(env, chatId)).filter((r) => r.body.kind === "stop")).toEqual([]);
+    }
+  );
+
+  it("does not stop the next reply when a send in flight at the abort is refused after it", async () => {
+    // Catches: taking a failed send's count back so that, while the stop waits on its
+    // renewal, the next send counts the same number again and the stop takes it for the
+    // turn it was written for, then lands during that reply and cancels it.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let releaseP!: () => void;
+    const hold = new Promise<void>((resolve) => (releaseP = resolve));
+    let holding = false;
+    let heldP!: () => void;
+    const pHeld = new Promise<void>((resolve) => (heldP = resolve));
+    let refused!: Promise<unknown>;
+    const { flush, transport, chatId, env, calls, stops } = await abortAfterASend({
+      // The stop's renewal waits; the refused send's own renewal does not.
+      accessToken: async (call, renewed) => {
+        if (call === 1) await gate;
+        return renewed;
+      },
+      hold: {
+        active: () => holding,
+        until: hold,
+        onHeld: () => {
+          holding = false;
+          heldP();
+        },
+      },
+      beforeAbort: async ({ transport, chatId }) => {
+        // Counted, and on its way, when the turn is aborted.
+        holding = true;
+        refused = transport.sendMessages({
+          trigger: "submit-message",
+          chatId,
+          messageId: undefined,
+          messages: [userMessage("x".repeat(1_050_000))],
+          abortSignal: undefined,
+        });
+        refused.catch(() => {});
+        await pHeld;
+      },
+    });
+    await vi.waitFor(() => expect(calls()).toBe(1));
+
+    // The server refuses it, then the next message lands and is answered, with the stop's
+    // renewal still held.
+    releaseP();
+    await expect(refused).rejects.toMatchObject({ status: 413 });
+    await senders.sendMessages!({ transport, chatId, env });
+    release();
+    await flush();
+
+    expect(stops().map((s) => s.status)).toEqual([401]);
+    const records = await readIn(env, chatId);
+    expect(records.filter((r) => r.body.kind === "stop")).toEqual([]);
+    expect(records).toHaveLength(3);
+  });
+
+  it("gives up the stop when the newer send's append landed but its retry is refused", async () => {
+    // Catches: the stop going out because the last attempt of the newer send got a 4xx, when
+    // an earlier attempt of it landed and lost its response (an app's `fetch` that retries):
+    // the stop would cancel the reply that attempt started. No status proves nothing landed.
+    // The webapp answers a retry of a landed append with a 200 and no new record, so this
+    // server stands in for a refusal on the retry.
+    const refusal = await serveStatus(429);
+    try {
+      let lost = false;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { flush, transport, chatId, env, calls, stops } = await abortAfterASend({
+        accessToken: async (call, renewed) => {
+          if (call === 1) await gate;
+          return renewed;
+        },
+        lostResponse: { url: refusal.url, active: () => lost },
+      });
+      await vi.waitFor(() => expect(calls()).toBe(1));
+
+      lost = true;
+      await expect(
+        transport.sendMessages({
+          trigger: "submit-message",
+          chatId,
+          messageId: undefined,
+          messages: [userMessage("again")],
+          abortSignal: undefined,
+        })
+      ).rejects.toMatchObject({ status: 429 });
+      lost = false;
+      release();
+      await flush();
+
+      expect(stops().map((s) => s.status)).toEqual([401]);
+      const records = await readIn(env, chatId);
+      expect(records.filter((r) => r.body.kind === "stop")).toEqual([]);
+      // The message that landed is on `.in`, though its send failed.
+      expect(records.map((r) => r.body.kind)).toEqual(["message", "message", "message"]);
+    } finally {
+      refusal.close();
+    }
+  });
+
+  it("gives up the stop when the newer send's landed append is retried without a length and refused with a 413", async () => {
+    // Catches: a 413 taken as proof that nothing landed, so the stop goes out after an append
+    // that did land and cancels the newer reply. The append route answers 413 as well when a
+    // request carries no `Content-Length` (an app's `fetch` that re-frames a retry as a
+    // stream, or a proxy), and then an earlier attempt may have landed already.
+    let lost = false;
+    const { env, chatId, tap, stops } = await stopOutlastedBy(
+      { lostResponse: { asStream: true, active: () => lost } },
+      async ({ transport, chatId }) => {
+        lost = true;
+        await expect(
+          transport.sendMessages({
+            trigger: "submit-message",
+            chatId,
+            messageId: undefined,
+            messages: [userMessage("again")],
+            abortSignal: undefined,
+          })
+        ).rejects.toMatchObject({ status: 413 });
+        lost = false;
+      }
+    );
+
+    // The webapp's own answers: the first send; the follow-up's attempt with the rotated
+    // key's token (401), the one that landed after the renewal (200), and its retry (413).
+    const sends = tap.appends().filter((a) => a.body?.kind !== "stop");
+    expect(sends.slice(0, 4).map((a) => a.status)).toEqual([200, 401, 200, 413]);
+    expect(stops().map((s) => s.status)).toEqual([401]);
+    const records = await readIn(env, chatId);
+    expect(records.filter((r) => r.body.kind === "stop")).toEqual([]);
+    // The follow-up that landed is on `.in`, though its send failed.
+    expect(records.filter((r) => r.body.kind === "message")).toHaveLength(3);
+  });
+
+  // A later send that fails after a stop is pending, and what each outcome does to that stop.
+  // This table holds the outcomes only it covers; the rest have a test of their own, which
+  // also reads the wire: a 413 for a body over the limit, in the follow-up test over both
+  // senders; a 413 for a retry sent without a length, in "gives up the stop when the newer
+  // send's landed append is retried without a length"; a 429, in the lost-response 429 test;
+  // a 502, in the 502 gateway test.
+  it.each([
+    {
+      name: "a 401 that its renewed token gets again",
+      // The stop's renewal is the first `accessToken` call; this send's is the second.
+      refusedToken: true,
+      rejects: { status: 401 },
+    },
+    // The webapp answers an append to a missing session with a 404, and the transport,
+    // having no `startSession` to recreate it with, throws its stale-session error.
+    { name: "a 404", deleteSession: true, rejects: { message: /startSession/ } },
+    // The webapp can't be made to answer this, so a server that is gone stands in for it.
+    { name: "a network error", unreachable: true, rejects: { name: "TypeError" } },
+  ] as Array<{
+    name: string;
+    refusedToken?: boolean;
+    deleteSession?: boolean;
+    unreachable?: boolean;
+    rejects: Record<string, unknown>;
+  }>)("never lets the pending stop go out when a later send fails with $name", async (row) => {
+    // Catches: a failure status read as proof that no turn started, so the stop goes out
+    // after a later send whose attempt may have landed and cancels its reply. Whatever
+    // the outcome, once a later send has started the stop gives up: losing a stop is the
+    // safe side. No agent runs here, so "keeps running" is read off the wire: the
+    // messages that landed are answered 200 and no stop follows them.
+    const standIn = row.unreachable ? await serveStatus(200) : undefined;
+    // A server that is gone by the time the send reaches it.
+    standIn?.close();
+    try {
+      let live = false;
+      const { tap, stops } = await stopOutlastedBy(
+        {
+          detour: standIn && { url: standIn.url, active: () => live },
+          accessToken: row.refusedToken
+            ? (call, renewed, original) => (call === 2 ? original : renewed)
+            : undefined,
+        },
+        async ({ transport, chatId, env }) => {
+          if (row.deleteSession) {
+            await server.prisma.session.deleteMany({
+              where: { externalId: chatId, runtimeEnvironmentId: env.envId },
+            });
+          }
+          live = true;
+          await expect(
+            transport.sendMessages({
+              trigger: "submit-message",
+              chatId,
+              messageId: undefined,
+              messages: [userMessage("again")],
+              abortSignal: undefined,
+            })
+          ).rejects.toMatchObject(row.rejects);
+          live = false;
+        }
+      );
+
+      expect(stops().map((s) => s.status)).toEqual([401]);
+      const landed = tap.appends().filter((a) => a.body?.kind === "message" && a.status === 200);
+      // The first send and the flush (refused when the session is gone): no later send landed.
+      expect(landed).toHaveLength(row.deleteSession ? 1 : 2);
+    } finally {
+      standIn?.close();
+    }
+  });
+
+  it("answers a retried append that already landed with a 200 and no new record", async () => {
+    // Catches: the answer to a duplicate part id turning into a 4xx, which the stop's
+    // give-up rule would then have to read as "landed, then refused".
+    let lost = false;
+    const { transport, chatId, env, tap, calls } = await abortAfterASend({
+      lostResponse: { active: () => lost },
+    });
+    await vi.waitFor(() => expect(calls()).toBe(1));
+
+    lost = true;
+    const abort = new AbortController();
+    await sendHi(transport, chatId, abort.signal);
+    lost = false;
+    abort.abort();
+
+    const sends = tap.appends().filter((a) => a.body?.kind === "message");
+    // The last two are the follow-up's landed attempt and its retry, under one part id.
+    expect(sends.slice(-2).map((a) => a.status)).toEqual([200, 200]);
+    expect(sends.at(-1)!.partId).toBe(sends.at(-2)!.partId);
+    expect((await readIn(env, chatId)).filter((r) => r.body.kind === "message")).toHaveLength(2);
+  });
+
+  it("still gives up the stop when the newer send fails with a 502, as that append may have landed", async () => {
+    // Catches: a 5xx from a gateway in front of the append being taken for a refusal, so
+    // the stop lands after an append that did, cancelling the turn it started.
+    // The webapp can't answer an append with a 5xx, so this server stands in for a gateway
+    // failure: it tests how a 502 is treated, not an append that landed behind a proxy.
+    const gateway = await serveStatus(502);
+    try {
+      let diverted = false;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { flush, transport, chatId, env, calls, stops } = await abortAfterASend({
+        accessToken: async (call, renewed) => {
+          if (call === 1) await gate;
+          return renewed;
+        },
+        detour: { url: gateway.url, active: () => diverted },
+      });
+      await vi.waitFor(() => expect(calls()).toBe(1));
+
+      diverted = true;
+      await expect(
+        transport.sendMessages({
+          trigger: "submit-message",
+          chatId,
+          messageId: undefined,
+          messages: [userMessage("again")],
+          abortSignal: undefined,
+        })
+      ).rejects.toMatchObject({ status: 502 });
+      diverted = false;
+      release();
+      await flush();
+
+      expect(stops().map((s) => s.status)).toEqual([401]);
+      expect((await readIn(env, chatId)).filter((r) => r.body.kind === "stop")).toEqual([]);
+    } finally {
+      gateway.close();
+    }
+  });
+
+  it.each([
+    { name: "a 404", keepKey: true, statuses: [404] },
+    { name: "a 401, then a 404 after its renewal", keepKey: false, statuses: [401, 404] },
+  ])("does not start a session when the stop meets $name", async ({ keepKey, statuses }) => {
+    // Catches: the abort-path stop recreating a missing session through the app's
+    // `startSession`, which starts a fresh agent when the user only asked to stop.
+    const startCalls = { count: 0 };
+    const { stops, stopResponses } = await abortAfterASend({
+      keepKey,
+      deleteSession: true,
+      startCalls,
+    });
+
+    await stopHandled(stopResponses, statuses);
+
+    expect(startCalls.count).toBe(0);
+    expect(stops().map((s) => s.status)).toEqual(statuses);
+  });
+
+  it("gives up quietly when the session was replaced while its token was renewing", async () => {
+    // Catches: the stop's renewal storing and publishing its token on the replaced
+    // session's state, then sending the stop to the chat the app has moved on from.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const published: Array<string | undefined> = [];
+    const { flush, transport, chatId, env, renewed, calls, stops } = await abortAfterASend({
+      accessToken: async (_call, token) => {
+        await gate;
+        return token;
+      },
+      onSessionChange: (_id, session) => published.push(session?.publicAccessToken),
+    });
+    await vi.waitFor(() => expect(calls()).toBe(1));
+    const replacement = await mintToken(env, chatId, "2h");
+    transport.setSession(chatId, { publicAccessToken: replacement });
+    release();
+    await flush();
+
+    expect(stops().map((s) => s.status)).toEqual([401]);
+    expect(published).not.toContain(renewed);
+    expect(transport.getSession(chatId)?.publicAccessToken).toBe(replacement);
+    expect((await readIn(env, chatId)).filter((r) => r.body.kind === "stop")).toEqual([]);
+  });
+
+  it("does not stop the next reply when the app starts a send as the stop's renewed token is published", async () => {
+    // Catches: the stop checking it is current only before it publishes its renewed token,
+    // so a send the app's `onSessionChange` starts on that very publish counts after the
+    // check and the stop still goes out, cancelling the reply it just asked for.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let renewedToken: string | undefined;
+    let steerWith: TriggerChatTransport | undefined;
+    let steering: Promise<boolean> | undefined;
+    let started = false;
+    const { flush, transport, chatId, env, renewed, calls, stops } = await abortAfterASend({
+      accessToken: async (call, token) => {
+        if (call === 1) await gate;
+        return token;
+      },
+      onSessionChange: (id, session) => {
+        if (started || !renewedToken || session?.publicAccessToken !== renewedToken) return;
+        started = true;
+        steering = steerWith!.sendPendingMessage(id, userMessage("steer"));
+      },
+    });
+    await vi.waitFor(() => expect(calls()).toBe(1));
+    renewedToken = renewed;
+    steerWith = transport;
+    release();
+    await vi.waitFor(() => expect(steering).toBeDefined(), { timeout: 3_000 });
+    expect(await steering).toBe(true);
+    await flush();
+
+    expect(stops().map((s) => s.status)).toEqual([401]);
+    const records = await readIn(env, chatId);
+    expect(records.filter((r) => r.body.kind === "stop")).toEqual([]);
+    expect(records).toHaveLength(3);
+  });
+
+  it.each([
+    { name: "first attempt", keepKey: true, nth: 1, statuses: [409] },
+    { name: "retry after its renewal", keepKey: false, nth: 2, statuses: [401, 409] },
+  ])(
+    "does not close the session the app put in place of the one its $name was sent for",
+    async ({ keepKey, nth, statuses }) => {
+      // Catches: the stop's 409 marking the replaced state closed after `setSession`, so a
+      // `session-closed` event fires on a session still open, and `onSessionChange` gets the old
+      // token with `closed: true` after the replacement, which an app that persists it stores
+      // over the new session.
+      let release!: () => void;
+      const until = new Promise<void>((resolve) => (release = resolve));
+      let held = false;
+      const events: ChatTransportEvent[] = [];
+      const published: Array<ChatSessionPersistedState | null> = [];
+      const { transport, chatId, env, stopResponses } = await abortAfterASend({
+        keepKey,
+        closeSession: true,
+        holdStop: { nth, until, onHeld: () => (held = true) },
+        onEvent: (event) => events.push(event),
+        onSessionChange: (_id, session) => published.push(session),
+      });
+      await vi.waitFor(() => expect(held).toBe(true), { timeout: 15_000 });
+
+      const replacement = await mintToken(env, chatId, "2h");
+      transport.setSession(chatId, { publicAccessToken: replacement });
+      const publishedBefore = published.length;
+      release();
+      await stopHandled(stopResponses, statuses);
+
+      expect(events.filter((e) => e.type === "session-closed")).toEqual([]);
+      expect(published.slice(publishedBefore).filter((s) => s?.closed)).toEqual([]);
+    }
+  );
+});
+
+describe("when the saved token has expired", () => {
+  // An answered message on `.in` (seq 0, its reply and a boundary carrying that
+  // cursor), the key rotated when `rotate()` runs, and a transport holding the
+  // token from before it, so the webapp refuses it with a real 401.
+  async function prepare(
+    options: {
+      accessToken?: (call: number, renewed: string, original: string) => string | Promise<string>;
+      /** Rotate the key when the first `.out/records` read is about to go out. */
+      rotateAtFirstRecordsRead?: boolean;
+    } = {}
+  ) {
+    const { env, tap, baseURL, chatId } = await setup({ tapOut: true });
+    await createSession(env, chatId);
+    const original = await mintToken(env, chatId);
+    let rotation: ReturnType<typeof rotateEnvironmentKey> | undefined;
+    const rotate = () => (rotation ??= rotateEnvironmentKey(env, chatId, original));
+    let calls = 0;
+    const transport = new TriggerChatTransport({
+      task: "my-chat-task",
+      baseURL,
+      accessToken: async () => {
+        const call = ++calls;
+        const { renewed } = await rotate();
+        return options.accessToken ? options.accessToken(call, renewed, original) : renewed;
+      },
+      // The app's own `fetch`: holds the first records read until the key is rotated, as
+      // the token would expire between the append that landed and the read.
+      fetch: async (url, init) => {
+        if (options.rotateAtFirstRecordsRead && url.includes("/out/records")) await rotate();
+        return fetch(url, init);
+      },
+      sessions: { [chatId]: { publicAccessToken: original } },
+    });
+
+    expect(await transport.sendPendingMessage(chatId, userMessage("first"))).toBe(true);
+    const producer = outProducer(env, chatId);
+    const answered = await writeReply(producer, "first answer", undefined, 0);
+    expect((await readIn(env, chatId)).map((r) => r.seqNum)).toEqual([0]);
+    return {
+      env,
+      tap,
+      transport,
+      chatId,
+      original,
+      producer,
+      answeredBoundary: answered.boundary,
+      rotate,
+      calls: () => calls,
+    };
+  }
+
+  const reads = (tap: WireTap) => tap.outRecordReads().map((r) => [r.status, r.authorization]);
+
+  it("renews once and streams the reply live when the turn-start lookup is refused", async () => {
+    // Catches: the lookup on `.out/records` using the expired token with no renewal, so
+    // it fails and the stream holds the reply back until the turn ends instead of
+    // streaming it from the located turn start.
+    const { env, tap, transport, chatId, original, producer, answeredBoundary, rotate, calls } =
+      await prepare({ rotateAtFirstRecordsRead: true });
+
+    const sent = collect(await sendHi(transport, chatId));
+    // The reply is on `.out` and its boundary is not: only a live stream has it now.
+    await producer.appendData({ type: "text-start", id: "r" }, "r-s");
+    await producer.appendData({ type: "text-delta", id: "r", delta: "streamed" }, "r-d");
+    await vi.waitFor(() => expect(deltas(sent.chunks)).toEqual(["streamed"]), { timeout: 10_000 });
+    await producer.appendData({ type: "text-end", id: "r" }, "r-e");
+    await producer.appendTurnComplete(undefined, 1);
+    await sent.finished;
+
+    const { renewed } = await rotate();
+    expect(calls()).toBe(1);
+    expect(reads(tap).slice(0, 2)).toEqual([
+      [401, `Bearer ${original}`],
+      [200, `Bearer ${renewed}`],
+    ]);
+    // Streamed from the located turn start: the boundary of the answered message.
+    expect(tap.outSubscriptions()[0]!.headers["last-event-id"]).toBe(String(answeredBoundary));
+    void env;
+  });
+
+  it("gives up after one renewal when the lookup is refused again, and the reply still arrives", async () => {
+    // Catches: a lookup whose renewed token is refused too renewing again, and again, until
+    // its deadline, so every send holds the reply back for seconds on an app that hands
+    // out a stale token.
+    const { tap, transport, chatId, original, producer } = await prepare({
+      rotateAtFirstRecordsRead: true,
+      // The app's first answer is the token the webapp already refuses; later ones are good.
+      accessToken: (call, renewed, stale) => (call === 1 ? stale : renewed),
+    });
+
+    const sent = collect(await sendHi(transport, chatId));
+    await vi.waitFor(() => expect(reads(tap).length).toBeGreaterThanOrEqual(2), {
+      timeout: 5_000,
+    });
+    // The renewal came back with the same refused token: one retry, then it stops.
+    expect(reads(tap)).toEqual([
+      [401, `Bearer ${original}`],
+      [401, `Bearer ${original}`],
+    ]);
+
+    await producer.appendData({ type: "text-start", id: "r" }, "r-s");
+    await producer.appendData({ type: "text-delta", id: "r", delta: "streamed" }, "r-d");
+    await producer.appendData({ type: "text-end", id: "r" }, "r-e");
+    await producer.appendTurnComplete(undefined, 1);
+    await sent.finished;
+
+    // The reply was held to its boundary: the earlier answer is not in it.
+    expect(deltas(sent.chunks)).toEqual(["streamed"]);
+    expect(reads(tap)).toHaveLength(2);
+  });
+
+  it("ends the lookup at once when the send is aborted while its renewal is pending", async () => {
+    // Catches: a turn-start lookup waiting out a stalled `accessToken` for its whole
+    // deadline after the caller aborted, so a stop pressed in that window hangs the send.
+    const { transport, chatId, calls } = await prepare({
+      rotateAtFirstRecordsRead: true,
+      accessToken: () => new Promise<string>(() => {}),
+    });
+
+    const abort = new AbortController();
+    let settled = false;
+    const sending = sendHi(transport, chatId, abort.signal).finally(() => (settled = true));
+    await vi.waitFor(() => expect(calls()).toBe(1), { timeout: 5_000 });
+    expect(settled).toBe(false);
+
+    abort.abort();
+    // Well inside the lookup's own 3 s deadline, which it would otherwise wait out.
+    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1_500, interval: 50 });
+    const sent = collect(await sending);
+    await sent.finished;
+    expect(sent.chunks).toEqual([]);
+  });
+
+  it("renews once and returns the turn when its read-back is refused", async () => {
+    // Catches: the read-back of a dropped turn using the expired token with no renewal,
+    // so it returns no chunks and that reply ends empty.
+    const { env, tap, transport, chatId, original, producer, rotate, calls } = await prepare();
+    const sent = collect(await sendHi(transport, chatId));
+    await vi.waitFor(() => expect(tap.outSubscriptions().map((r) => r.status)).toEqual([200]), {
+      timeout: 15_000,
+    });
+    const { renewed } = await rotate();
+
+    // The agent answers the first message's turn, then folds this send's message in:
+    // the stream drops the turn as another's, and reads it back at its boundary.
+    await producer.appendTurnStart(0);
+    await producer.appendData({ type: "text-start", id: "d" }, "d-s");
+    await producer.appendData({ type: "text-delta", id: "d", delta: "dropped" }, "d-d");
+    await producer.appendData({ type: "text-end", id: "d" }, "d-e");
+    await producer.appendTurnComplete(undefined, 1);
+    await sent.finished;
+
+    expect(deltas(sent.chunks)).toEqual(["dropped"]);
+    expect(calls()).toBe(1);
+    const refused = tap.outRecordReads().filter((r) => r.status === 401);
+    expect(refused.map((r) => r.authorization)).toEqual([`Bearer ${original}`]);
+    expect(tap.outRecordReads().at(-1)).toEqual({
+      status: 200,
+      authorization: `Bearer ${renewed}`,
+    });
+    void env;
+  });
+
+  it("completes with what it has when the read-back's renewal never answers", async () => {
+    // Catches: a read-back refused for its token waiting on a stalled `accessToken` with
+    // no deadline and no abort, so the chat stays streaming for good.
+    const { tap, transport, chatId, producer, rotate, calls } = await prepare({
+      accessToken: () => new Promise<string>(() => {}),
+    });
+    const sent = collect(await sendHi(transport, chatId));
+    await vi.waitFor(() => expect(tap.outSubscriptions().map((r) => r.status)).toEqual([200]), {
+      timeout: 15_000,
+    });
+    await rotate();
+
+    await producer.appendTurnStart(0);
+    await producer.appendData({ type: "text-start", id: "d" }, "d-s");
+    await producer.appendData({ type: "text-delta", id: "d", delta: "dropped" }, "d-d");
+    await producer.appendData({ type: "text-end", id: "d" }, "d-e");
+    await producer.appendTurnComplete(undefined, 1);
+
+    // No abort: the read-back gives up by itself, within its deadline.
+    await vi.waitFor(() => expect(sent.ended()).toBe(true), { timeout: 6_000, interval: 100 });
+    expect(deltas(sent.chunks)).toEqual([]);
+    expect(calls()).toBe(1);
   });
 });

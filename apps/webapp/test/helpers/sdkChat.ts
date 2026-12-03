@@ -1,4 +1,5 @@
 import { randomBytes } from "crypto";
+import { expect, vi } from "vitest";
 import { apiClientManager } from "@trigger.dev/core/v3";
 import type { SessionStreamTestServer } from "@internal/testcontainers/webapp";
 import { seedTestEnvironment } from "./seedTestEnvironment";
@@ -89,6 +90,32 @@ export function mintExpiredToken(env: Pick<ChatEnv, "apiKey" | "envId">, chatId:
   return mintToken(env, chatId, Math.floor(Date.now() / 1000) - 60);
 }
 
+/**
+ * Rotates the environment's key in Postgres, so a token signed with the old one
+ * stops verifying, and polls until the webapp itself answers `staleToken` with a
+ * 401. Returns the environment under its new key and a token for `chatId` signed
+ * with it.
+ */
+export async function rotateEnvironmentKey(env: ChatEnv, chatId: string, staleToken: string) {
+  const apiKey = `tr_dev_rotated${Date.now().toString(16)}${chatId.slice(-6)}`;
+  await env.server.prisma.runtimeEnvironment.update({
+    where: { id: env.envId },
+    data: { apiKey },
+  });
+  const renewed = await mintToken({ apiKey, envId: env.envId }, chatId);
+  await vi.waitFor(
+    async () => {
+      const res = await fetch(
+        `${env.baseUrl}/realtime/v1/sessions/${encodeURIComponent(chatId)}/out/records`,
+        { headers: { Authorization: `Bearer ${staleToken}` } }
+      );
+      expect(res.status).toBe(401);
+    },
+    { timeout: 15_000, interval: 100 }
+  );
+  return { env: { ...env, apiKey }, renewed };
+}
+
 /** Creates the session through the public API (which also triggers its first run). */
 export async function createSession(env: ChatEnv, chatId: string, taskIdentifier = "chat-agent") {
   const res = await fetch(`${env.baseUrl}/api/v1/sessions`, {
@@ -141,11 +168,13 @@ export function outProducer(env: ChatEnv, chatId: string) {
 export async function writeReply(
   producer: SessionStreamProducer,
   text: string,
-  id = randomBytes(4).toString("hex")
+  id = randomBytes(4).toString("hex"),
+  /** The boundary's `.in` cursor: the seq of the message this turn answered. */
+  inCursor?: number
 ) {
   const start = await producer.appendData({ type: "text-start", id }, `${id}-s`);
   const delta = await producer.appendData({ type: "text-delta", id, delta: text }, `${id}-d`);
   const end = await producer.appendData({ type: "text-end", id }, `${id}-e`);
-  const boundary = await producer.appendTurnComplete();
+  const boundary = await producer.appendTurnComplete(undefined, inCursor);
   return { start, delta, end, boundary };
 }
