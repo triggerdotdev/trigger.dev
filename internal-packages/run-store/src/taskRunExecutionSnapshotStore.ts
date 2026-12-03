@@ -29,6 +29,7 @@ import type {
   CreateRunInput,
   ExpireSnapshotInput,
   LatestExecutionSnapshotRead,
+  LockedRun,
   LockRunData,
   ReadClient,
   SnapshotReadWaitpoint,
@@ -429,7 +430,7 @@ class CapturingTxStore extends DelegatingRunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>> {
+  ): Promise<LockedRun> {
     const organizationId = this.deps.organizationId ?? data.snapshot.organizationId;
     this.#assertBoundRun(runId);
     const residency = await this.#residencyFor(
@@ -809,7 +810,7 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>> {
+  ): Promise<LockedRun> {
     const organizationId = this.#organizationId ?? data.snapshot.organizationId;
     const residency = await this.#writeResidency(
       runId,

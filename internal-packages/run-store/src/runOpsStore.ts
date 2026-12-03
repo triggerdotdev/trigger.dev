@@ -25,6 +25,7 @@ import type {
   ForWaitpointCompletionContext,
   IdempotencyKeyRunMatch,
   LatestExecutionSnapshotRead,
+  LockedRun,
   LockRunData,
   PromotePendingVersionArgs,
   ReadClient,
@@ -1161,7 +1162,7 @@ export class RoutingRunStore implements RunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>> {
+  ): Promise<LockedRun> {
     return (await this.#routeForWrite(runId)).lockRunToWorker(runId, data);
   }
 
