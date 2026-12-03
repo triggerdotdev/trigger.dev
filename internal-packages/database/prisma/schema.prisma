@@ -638,6 +638,7 @@ model RuntimeEnvironment {
   @@unique([projectId, slug, orgMemberId])
   @@unique([projectId, shortcode])
   @@index([parentEnvironmentId])
+  @@index([parentEnvironmentId, branchName])
   @@index([projectId])
   @@index([organizationId])
 }
