@@ -69,6 +69,12 @@ type RunState = {
   annotations: unknown;
 };
 
+/** Run identity populated only after token verification. */
+export type SecretProxyResolveAudit = {
+  runId?: string;
+  attempt?: number;
+};
+
 type StoredProxyVariable = {
   variableId: string;
   environmentId: string;
@@ -226,10 +232,12 @@ export class SecretProxyService {
   }
 
   /** The caller must already have passed serviceAuthenticated. */
-  async resolve(token: string, input: unknown) {
+  async resolve(token: string, input: unknown, audit: SecretProxyResolveAudit = {}) {
     const startedAt = Date.now();
     const request = ResolveSecretProxyRequest.parse(input);
     const claims = await this.#claims(token);
+    audit.runId = claims.run_id;
+    audit.attempt = claims.attempt;
     const expiresAtMs = Math.min(
       startedAt + SECRET_PROXY_PLAINTEXT_CACHE_TTL_MS,
       claims.exp * 1000
