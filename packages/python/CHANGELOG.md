@@ -1,5 +1,12 @@
 # @trigger.dev/python
 
+## 4.9.3
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.3`
+
 ## 4.9.2
 
 ### Patch Changes
