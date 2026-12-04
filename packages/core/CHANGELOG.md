@@ -1,5 +1,11 @@
 # internal-platform
 
+## 4.9.3
+
+### Patch Changes
+
+- Add `trigger.dev dev list` to list your active dev branches, with when each was last used and whether a dev CLI is connected. Use `--json` to script cleanup with `trigger.dev dev archive --branch <name>`. `GET /api/v1/projects/{ref}/branches?env=development` returns the same list. ([`81c363441148d3cef53d47a9287a5adf2c030780`](https://github.com/triggerdotdev/trigger.dev/commit/81c363441148d3cef53d47a9287a5adf2c030780))
+
 ## 4.9.2
 
 ### Patch Changes

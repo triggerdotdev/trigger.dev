@@ -1,5 +1,18 @@
 # trigger.dev
 
+## 4.9.3
+
+### Patch Changes
+
+- Add `trigger.dev dev list` to list your active dev branches, with when each was last used and whether a dev CLI is connected. Use `--json` to script cleanup with `trigger.dev dev archive --branch <name>`. `GET /api/v1/projects/{ref}/branches?env=development` returns the same list. ([`81c363441148d3cef53d47a9287a5adf2c030780`](https://github.com/triggerdotdev/trigger.dev/commit/81c363441148d3cef53d47a9287a5adf2c030780))
+- MCP server: tool descriptions no longer point to a tool that does not exist. ([`cb60133e6b584ddc7f3ea4c31ea04661e1f40175`](https://github.com/triggerdotdev/trigger.dev/commit/cb60133e6b584ddc7f3ea4c31ea04661e1f40175))
+- With `processKeepAlive` on, a new process that replaces one that suspended now imports the init file and the last run's task file while the machine waits, so the next run of that task starts without the import. Set `TRIGGER_PRELOAD_DISABLED=1` in your environment to turn it off. ([`c906338f0fe8a0c38d194ba9d011ea110454bb22`](https://github.com/triggerdotdev/trigger.dev/commit/c906338f0fe8a0c38d194ba9d011ea110454bb22))
+- Fix runs on a preloaded task process exporting their spans and logs without the environment, project and machine, so their traces showed only the root span and no logs. ([`aacf1c8e01b5cc5f554fa99ce608c58240e05e64`](https://github.com/triggerdotdev/trigger.dev/commit/aacf1c8e01b5cc5f554fa99ce608c58240e05e64))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.3`
+  - `@trigger.dev/build@4.9.3`
+  - `@trigger.dev/schema-to-json@4.9.3`
+
 ## 4.9.2
 
 ### Patch Changes
