@@ -66,7 +66,7 @@ export const deploymentCheckJob = {
 export function deploymentCheckTelemetry(meter: Meter) {
   return {
     decisions: meter.createCounter("deployment_checks.decisions_total", {
-      description: "Deployment check decisions by mode, selection and outcome",
+      description: "Deployment check decisions by mode, selection, outcome and reason",
     }),
     duration: meter.createHistogram("deployment_checks.duration_ms", {
       description: "Deployment check duration",
@@ -380,6 +380,7 @@ export async function runDeploymentCheck(
     telemetry.noPlugin.add(1);
     return "no_plugin";
   }
+  const reasons = pluginReasons(controller);
 
   const deployment = await prisma.workerDeployment.findFirst({
     where: { id: deploymentId },
@@ -415,6 +416,7 @@ export async function runDeploymentCheck(
       selected_by: "decision_failed",
       outcome: "skipped",
       stage: "job",
+      reason: "none",
     });
     logger.error("deploymentChecks.result", {
       deploymentId: deployment.id,
@@ -445,13 +447,23 @@ export async function runDeploymentCheck(
     outcome: DeploymentCheckJobOutcome,
     details: Record<string, unknown> = {}
   ): DeploymentCheckJobOutcome => {
+    // Only an answer that isn't a pass has a reason. The line carries the one it's counted under.
+    const refused = outcome === "fail" || outcome === "unavailable";
+    const counted = refused ? reasonLabel(details, reasons) : "none";
     telemetry.decisions.add(1, {
       mode: decision.plan,
       selected_by: decision.selectedBy,
       outcome,
       stage: "job",
+      reason: counted,
     });
-    const line = { ...log, outcome, attempt, ...details };
+    const line = {
+      ...log,
+      outcome,
+      attempt,
+      ...details,
+      ...(refused && { countedReason: counted }),
+    };
     // Log a deployment that was selected for a check but could not be checked.
     const selectedButSkipped = outcome === "skipped" && decision.plan !== "skip";
     if (outcome === "unavailable" || outcome === "fail" || selectedButSkipped)
@@ -575,17 +587,103 @@ export async function runDeploymentCheck(
     // pass waits for the lookup, tried again on a later attempt; on the last one the lookup's
     // answer stands, so the monitors for checks without an answer see it.
     if (result.outcome !== "pass") {
-      return finish(result.outcome, { checkId: result.id, durationMs, ...lookupDetails });
+      return finish(result.outcome, {
+        checkId: result.id,
+        durationMs,
+        ...answerReason(result),
+        ...lookupDetails,
+      });
     }
     const checked = { checkId: result.id, checkOutcome: result.outcome };
     retryLater(tag, "image tag", checked);
     const [outcome, details] = imageNotRead(tag);
     return finish(outcome, { ...details, step: "tag", ...checked, durationMs });
   }
-  return finish(result.outcome, { checkId: result.id, durationMs });
+  return finish(result.outcome, { checkId: result.id, durationMs, ...answerReason(result) });
 }
 
 type ImageNotRead = DeploymentCheckNotRead;
+
+/**
+ * The webapp's own reasons (a result line's `reason`), as `deployment_checks.decisions_total`
+ * counts them. `error` there is the gate failing in the webapp: counted as `webapp_error`, apart
+ * from any reason of the plugin's.
+ */
+const WEBAPP_REASONS: ReadonlyMap<string, string> = new Map([
+  ...[
+    "image_not_read",
+    "image_unreadable",
+    "image_read_not_configured",
+    "image_missing",
+    "image_unknown",
+    "no_image_reference",
+    "not_a_single_image",
+    "digest_mismatch",
+  ].map((reason) => [reason, reason] as const),
+  ["error", "webapp_error"],
+]);
+
+/** The plugin's reasons counted by name: listed, short and lowercase, and only so many. */
+const PLUGIN_REASON = /^[a-z][a-z0-9_]{0,39}$/;
+const MAX_PLUGIN_REASONS = 32;
+
+const pluginReasonsByController = new WeakMap<DeploymentChecksController, ReadonlySet<string>>();
+
+/**
+ * The plugin's own reasons the count may name: the ones its controller lists, never one of the
+ * webapp's labels, `none` or `other`, read once per controller. Any other reason a plugin sends
+ * counts as `other`, so the label stays bounded whatever it sends.
+ */
+function pluginReasons(controller: DeploymentChecksController): ReadonlySet<string> {
+  const known = pluginReasonsByController.get(controller);
+  if (known) return known;
+  const taken = new Set([...WEBAPP_REASONS.values(), "none", "other"]);
+  let listed: readonly unknown[] = [];
+  try {
+    if (Array.isArray(controller.reasons)) listed = controller.reasons;
+  } catch {
+    // A plugin's list can't stop a check: its reasons then count as `other`.
+  }
+  const reasons = new Set(
+    listed
+      .filter(
+        (reason): reason is string =>
+          typeof reason === "string" && PLUGIN_REASON.test(reason) && !taken.has(reason)
+      )
+      .slice(0, MAX_PLUGIN_REASONS)
+  );
+  pluginReasonsByController.set(controller, reasons);
+  return reasons;
+}
+
+/**
+ * What `deployment_checks.decisions_total` counts a refused or unanswered decision under: the
+ * webapp's own reason, else the plugin's (`checkReason`). One it doesn't know, or none at all,
+ * counts as `other`. Every other decision counts as `none`.
+ */
+function reasonLabel(details: Record<string, unknown>, plugin: ReadonlySet<string>): string {
+  const { reason, checkReason } = details;
+  if (reason !== undefined) {
+    return (typeof reason === "string" && WEBAPP_REASONS.get(reason)) || "other";
+  }
+  if (checkReason !== undefined) {
+    return typeof checkReason === "string" && plugin.has(checkReason) ? checkReason : "other";
+  }
+  return "other";
+}
+
+/**
+ * The plugin's reason for an answer, for the result line and the count. It goes on the line as
+ * `checkReason`, apart from the webapp's own `reason`; one that isn't short and lowercase as
+ * `other`.
+ */
+function answerReason(answer: DeploymentCheckResult): { checkReason?: string } {
+  if (answer.reason === undefined || answer.outcome === "pass" || answer.outcome === "flagged") {
+    return {};
+  }
+  const valid = typeof answer.reason === "string" && PLUGIN_REASON.test(answer.reason);
+  return { checkReason: valid ? answer.reason : "other" };
+}
 
 const IMAGE_NOT_READ_REASONS: Record<ImageNotRead["kind"], string> = {
   retry: "image_not_read",
@@ -734,6 +832,7 @@ export async function gateDeployment(
     return { kind: "proceed", checked: false };
   }
   const checks = controller;
+  const reasons = pluginReasons(checks);
 
   const log = {
     deploymentId: deployment.id,
@@ -769,6 +868,7 @@ export async function gateDeployment(
       selected_by: "decision_failed",
       outcome: "skipped",
       stage: "finalize",
+      reason: "none",
     });
     logger.error("deploymentChecks.result", {
       ...log,
@@ -788,6 +888,7 @@ export async function gateDeployment(
         selected_by: decision.selectedBy,
         outcome: "skipped",
         stage: "finalize",
+        reason: "none",
       });
       logger.warn("deploymentChecks.result", {
         ...log,
@@ -807,18 +908,24 @@ export async function gateDeployment(
   }
 
   const gateLog = { ...log, mode: decision.plan, selectedBy: decision.selectedBy };
+  // Counted under `counted`'s reason: the refusing image's, which may be a machine image's while
+  // the line's top level is the deployment image's.
   const refuse = (
     outcome: "fail" | "unavailable",
     deployAgain: boolean,
-    details: Record<string, unknown>
+    details: Record<string, unknown>,
+    counted: Record<string, unknown> = details
   ): DeploymentGateResult => {
+    const countedReason = reasonLabel(counted, reasons);
     telemetry.decisions.add(1, {
       mode: "gate",
       selected_by: decision.selectedBy,
       outcome,
       stage: "finalize",
+      reason: countedReason,
     });
-    logger.warn("deploymentChecks.result", { ...gateLog, outcome, ...details });
+    // The line carries the reason it's counted under, so queries group refusals as the metric does.
+    logger.warn("deploymentChecks.result", { ...gateLog, outcome, ...details, countedReason });
     return refusal(outcome === "unavailable" && deployAgain);
   };
 
@@ -917,7 +1024,7 @@ export async function gateDeployment(
       return {
         outcome: answer.outcome,
         deployAgain: answer.retryable,
-        details: { checkId: answer.id, durationMs },
+        details: { checkId: answer.id, durationMs, ...answerReason(answer) },
       };
     };
 
@@ -991,8 +1098,9 @@ export async function gateDeployment(
     const refusals = answers.filter(isRefusal);
     if (refusals.length > 0) {
       const worst = mostFinalRefusal(refusals);
-      // The message depends on whether retrying may help.
-      return refuse(worst.outcome, worst.deployAgain, details);
+      // The message depends on whether retrying may help. Counted under the refusing image's
+      // reason, which may be a machine image's.
+      return refuse(worst.outcome, worst.deployAgain, details, worst.details);
     }
 
     const outcome = answers.some((answer) => answer.outcome === "flagged") ? "flagged" : "pass";
@@ -1001,6 +1109,7 @@ export async function gateDeployment(
       selected_by: decision.selectedBy,
       outcome,
       stage: "finalize",
+      reason: "none",
     });
     logger.info("deploymentChecks.result", { ...gateLog, outcome, ...details });
     return {
@@ -1012,6 +1121,7 @@ export async function gateDeployment(
       ),
     };
   } catch (error) {
+    // Counted as `webapp_error`.
     return refuse("unavailable", true, { reason: "error", error: errorMessage(error) });
   }
 }

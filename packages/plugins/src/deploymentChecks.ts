@@ -58,6 +58,11 @@ export type DeploymentCheckResult = {
   id: string;
   /** Only for unavailable: asking again later may get an answer. */
   retryable: boolean;
+  /**
+   * Why the answer isn't a pass, as a short label for logs and metrics: one of the controller's
+   * `reasons`. Left out for pass and flagged.
+   */
+  reason?: string;
 };
 
 export type DeploymentChecksPluginConfig = {
@@ -71,6 +76,11 @@ export interface DeploymentChecksController {
   decide(input: DeploymentCheckDecisionInput): Promise<DeploymentCheckDecision>;
   /** Never throws. */
   check(input: DeploymentCheckInput): Promise<DeploymentCheckResult>;
+  /**
+   * Every `reason` this controller's answers can carry. The host counts a reason that isn't listed
+   * as `other`, and keeps only a bounded number of short ones, so its metrics stay bounded.
+   */
+  readonly reasons?: readonly string[];
 }
 
 export interface DeploymentChecksPlugin {

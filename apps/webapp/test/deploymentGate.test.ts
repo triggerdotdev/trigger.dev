@@ -66,6 +66,9 @@ function plugin(
   const checks: DeploymentCheckInput[] = [];
   let decided = 0;
   const controller: DeploymentChecksController = {
+    // Plugin reasons the count may name; tests use made-up ones. Listing a webapp label doesn't
+    // let a plugin use it.
+    reasons: ["test_busy", "test_blocked", "image_missing", "webapp_error"],
     async decide() {
       decided++;
       if (decision instanceof Error) throw decision;
@@ -289,6 +292,71 @@ describe("gateDeployment", () => {
     expect(result).toEqual(TRY_AGAIN);
   });
 
+  it("counts each gate decision under its reason, bounded by the plugin's own list", async () => {
+    // Catches: a no-answer the image caused counted like a scanner outage, the webapp's own
+    // failure counted as the plugin's `error`, a plugin's reason counted when it isn't listed or is
+    // one of the webapp's labels, or one counted as is (unbounded).
+    const count = (d: ReturnType<typeof deps>, reason: string) =>
+      decisions(d.metrics, { mode: "gate", stage: "finalize", reason });
+
+    const passed = deps(plugin(GATE).controller);
+    expect(await gateDeployment(deployment, DIGEST, passed.value)).toEqual(CHECKED);
+    expect(await count(passed, "none")).toBe(1);
+
+    const busy: DeploymentCheckResult = {
+      outcome: "unavailable",
+      id: "check_1",
+      retryable: true,
+      reason: "test_busy",
+    };
+    const noAnswer = deps(plugin(GATE, busy).controller);
+    expect(await gateDeployment(deployment, DIGEST, noAnswer.value)).toEqual(TRY_AGAIN);
+    expect(await count(noAnswer, "test_busy")).toBe(1);
+
+    for (const reason of ["test_unlisted", "Not a label!", "image_missing", "webapp_error"]) {
+      const odd = deps(
+        plugin(GATE, { outcome: "fail", id: "check_1", retryable: false, reason }).controller
+      );
+      expect(await gateDeployment(deployment, DIGEST, odd.value)).toEqual(REFUSED);
+      expect(await count(odd, "other")).toBe(1);
+    }
+
+    // A refusal without a reason isn't counted like a pass.
+    const unexplained = deps(
+      plugin(GATE, { outcome: "fail", id: "check_1", retryable: false }).controller
+    );
+    expect(await gateDeployment(deployment, DIGEST, unexplained.value)).toEqual(REFUSED);
+    expect(await count(unexplained, "other")).toBe(1);
+
+    // Only the first 32 reasons a plugin lists are counted by name.
+    const many = Array.from({ length: 40 }, (_, i) => `test_reason_${i}`);
+    for (const [reason, label] of [
+      ["test_reason_31", "test_reason_31"],
+      ["test_reason_32", "other"],
+    ] as const) {
+      const capped = deps({
+        reasons: many,
+        decide: async () => GATE,
+        check: async () => ({ outcome: "fail", id: "check_1", retryable: false, reason }),
+      });
+      expect(await gateDeployment(deployment, DIGEST, capped.value)).toEqual(REFUSED);
+      expect(await count(capped, label)).toBe(1);
+    }
+
+    const missing = deps(plugin().controller, { resolved: { kind: "missing" } });
+    expect(await gateDeployment(deployment, DIGEST, missing.value)).toEqual(TRY_AGAIN);
+    expect(await count(missing, "image_missing")).toBe(1);
+
+    const thrown = deps(plugin().controller, {
+      readImage: async () => {
+        throw new Error("registry down");
+      },
+    });
+    expect(await gateDeployment(deployment, DIGEST, thrown.value)).toEqual(TRY_AGAIN);
+    expect(await count(thrown, "webapp_error")).toBe(1);
+    expect(await count(thrown, "error")).toBe(0);
+  });
+
   it("continues and records a failed decision", async () => {
     // Catches: a failed decision blocking every deploy, or going unrecorded.
     const broken = plugin(new Error("decide broke"));
@@ -305,6 +373,7 @@ describe("gateDeployment", () => {
         selected_by: "decision_failed",
         outcome: "skipped",
         stage: "finalize",
+        reason: "none",
       })
     ).toBe(1);
     expect(await decisions(d.metrics, { mode: "gate" })).toBe(0);
@@ -342,6 +411,7 @@ describe("gateDeployment", () => {
           selected_by: selectedBy,
           outcome: "skipped",
           stage: "finalize",
+          reason: "none",
         })
       ).toBe(1);
     }
@@ -506,6 +576,19 @@ describe("gateDeployment", () => {
         verdicts({ [DIGEST]: noAnswer, [OTHER]: fail })
       )
     ).toEqual(REFUSED);
+
+    // Counted under the refusing machine image's reason, not the passing deployment image's.
+    const blocked = deps(
+      {
+        reasons: ["test_blocked"],
+        decide: async () => GATE,
+        check: async (input) =>
+          input.imageDigest === OTHER ? { ...fail, reason: "test_blocked" } : PASS,
+      },
+      { resolveImage: tags(OTHER) }
+    );
+    expect(await gateDeployment(machineDeployment, DIGEST, blocked.value)).toEqual(REFUSED);
+    expect(await decisions(blocked.metrics, { outcome: "fail", reason: "test_blocked" })).toBe(1);
   });
 
   it("does nothing off Cloud, and records a missing plugin", async () => {
