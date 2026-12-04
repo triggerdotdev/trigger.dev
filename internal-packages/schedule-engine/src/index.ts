@@ -21,7 +21,9 @@ export type {
   SchedulePhaseInput,
 } from "./engine/scheduleTiming.js";
 export type {
+  ResolveSchedulingEnvironment,
   ScheduleEngineOptions,
+  SchedulingEnvironment,
   TriggerScheduleParams,
   TriggerScheduledTaskCallback,
   TriggerScheduledTaskErrorType,
