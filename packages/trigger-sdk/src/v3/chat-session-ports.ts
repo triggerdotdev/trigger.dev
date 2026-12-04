@@ -64,10 +64,36 @@ type SessionAuthPort = {
   recreate(chatId: string): Promise<StartSessionResult>;
 };
 
+/** What a `.out` subscription asks of the browser when it wakes. */
+type SessionWakeKind =
+  /** The tab was hidden only briefly: wake any in-flight backoff. */
+  | "retry"
+  /** The connection is likely dead (a long-hidden tab, a network return, a bfcache restore): reconnect. */
+  | "reconnect";
+
+/** Where a `.out` subscription hears the page wake: the browser's visibility, network and bfcache events. */
+type SessionWakePort = {
+  /**
+   * Starts listening and returns what stops it. A page with no `document` or no
+   * `window` has nothing to hear, and the returned function does nothing.
+   */
+  listen(onWake: (kind: SessionWakeKind) => void): () => void;
+};
+
+/** Where a chat's tab claim goes: the host's multi-tab coordinator, when it has one. */
+type SessionTabsPort = {
+  /** Gives up the chat's claim so another tab can take it. */
+  release(chatId: string): void;
+  /** Tells the other tabs where this one's `.out` cursor is. */
+  broadcastSession(chatId: string, session: { lastEventId?: string }): void;
+};
+
 export type SessionPorts = {
   endpoint: SessionEndpointPort;
   auth: SessionAuthPort;
   starter: SessionStarterPort;
+  wake: SessionWakePort;
+  tabs: SessionTabsPort;
 };
 
 /**
@@ -88,6 +114,8 @@ export type BrowserSessionHost = {
     | ((params: StartSessionParams<Record<string, unknown>>) => Promise<StartSessionResult>)
     | undefined;
   clientData(): Record<string, unknown> | undefined;
+  /** The multi-tab coordinator, read on each call: `dispose` drops it, and a transport without `multiTab` has none. */
+  coordinator(): SessionTabsPort | null;
 };
 
 /** The wire form of a record written to `.in`. */
@@ -177,6 +205,60 @@ export function browserSessionPorts(host: BrowserSessionHost): SessionPorts {
           "TriggerChatTransport: `startSession` is required to call `start()` / `preload()`. Either provide it or pre-hydrate the session via `sessions: { ... }`."
         ),
     },
+    wake: { listen: listenForBrowserWake },
+    tabs: {
+      release: (chatId) => host.coordinator()?.release(chatId),
+      broadcastSession: (chatId, session) => host.coordinator()?.broadcastSession(chatId, session),
+    },
+  };
+}
+
+/** A tab hidden at least this long likely lost its TCP socket to the OS. */
+const FORCE_RECONNECT_AFTER_HIDDEN_MS = 30_000;
+
+/**
+ * Hears the browser's wake events for a live `.out` subscription:
+ *   - `online`: the network came back. The connection might be silently dead:
+ *     reconnect.
+ *   - `visibilitychange` to visible after a long hidden spell: reconnect.
+ *   - `visibilitychange` to visible after a short one: a cheap wake of any
+ *     in-flight backoff.
+ *   - `pageshow` with `event.persisted`: a bfcache restore (mobile Safari
+ *     back/forward, app-switcher resume). The socket is definitely dead:
+ *     reconnect.
+ */
+function listenForBrowserWake(onWake: (kind: SessionWakeKind) => void): () => void {
+  if (typeof document === "undefined" || typeof window === "undefined") return () => {};
+
+  let hiddenSince: number | null = null;
+
+  const onVisibilityChange = () => {
+    if (typeof document === "undefined") return;
+    if (document.visibilityState === "hidden") {
+      hiddenSince = Date.now();
+      return;
+    }
+    const wasHiddenForMs = hiddenSince ? Date.now() - hiddenSince : 0;
+    hiddenSince = null;
+    onWake(wasHiddenForMs >= FORCE_RECONNECT_AFTER_HIDDEN_MS ? "reconnect" : "retry");
+  };
+
+  const onPageShow = (event: Event) => {
+    // PageTransitionEvent in browsers; type guard via `persisted`.
+    if ((event as PageTransitionEvent).persisted) {
+      onWake("reconnect");
+    }
+  };
+
+  const onOnline = () => onWake("reconnect");
+
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("online", onOnline);
+  window.addEventListener("pageshow", onPageShow);
+  return () => {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("online", onOnline);
+    window.removeEventListener("pageshow", onPageShow);
   };
 }
 
@@ -197,6 +279,16 @@ function startWithHost(
     chatId,
     clientData: host.clientData() ?? {},
   });
+}
+
+/**
+ * Detect 401/403 from realtime/input-stream calls without relying on `instanceof`
+ * (Vitest can load duplicate `@trigger.dev/core` copies, which breaks subclass checks).
+ */
+export function isAuthError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const e = error as { name?: string; status?: number };
+  return e.name === "TriggerApiError" && (e.status === 401 || e.status === 403);
 }
 
 /** The refusal of an append, in the `TriggerApiError` shape callers classify by `name` and `status`. */
