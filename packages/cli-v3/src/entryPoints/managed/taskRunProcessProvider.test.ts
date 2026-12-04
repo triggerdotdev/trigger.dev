@@ -1,5 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { WorkerManifest } from "@trigger.dev/core/v3";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { SemanticInternalAttributes, type WorkerManifest } from "@trigger.dev/core/v3";
 import {
   createPreloadWorkerDir,
   PRELOAD_TASK_ID,
@@ -93,20 +95,55 @@ const attemptEnv = {
 describe("preloadEnvFromAttemptEnv", () => {
   // Catches: a run credential or the previous run's identity reaching customer code before a run exists.
   it("keeps the environment's vars and drops run credentials and identity", () => {
-    expect(preloadEnvFromAttemptEnv(attemptEnv)).toEqual({
+    const { TRIGGER_OTEL_RESOURCE_ATTRIBUTES, ...env } =
+      preloadEnvFromAttemptEnv(attemptEnv, preloadTaskExecution()) ?? {};
+
+    expect(env).toEqual({
       CUSTOMER_SETTING: "customer-value",
       TRIGGER_API_URL: "http://127.0.0.1:9",
+    });
+    expect(TRIGGER_OTEL_RESOURCE_ATTRIBUTES).toBeDefined();
+  });
+
+  // Catches: the preload's telemetry losing the attempt's resource attributes, or missing the
+  // environment, project and machine the process will run in.
+  it("adds the last run's environment, project and machine to the attempt's resource attributes", () => {
+    const env = preloadEnvFromAttemptEnv(
+      {
+        ...attemptEnv,
+        TRIGGER_OTEL_RESOURCE_ATTRIBUTES: JSON.stringify({
+          [SemanticInternalAttributes.TASK_EVENT_STORE]: "taskEventPartitioned",
+        }),
+      },
+      preloadTaskExecution()
+    );
+
+    expect(JSON.parse(env?.TRIGGER_OTEL_RESOURCE_ATTRIBUTES ?? "{}")).toEqual({
+      [SemanticInternalAttributes.TASK_EVENT_STORE]: "taskEventPartitioned",
+      [SemanticInternalAttributes.ENVIRONMENT_ID]: "env_1",
+      [SemanticInternalAttributes.ENVIRONMENT_TYPE]: "PRODUCTION",
+      [SemanticInternalAttributes.ORGANIZATION_ID]: "org_1",
+      [SemanticInternalAttributes.ORGANIZATION_SLUG]: "org",
+      [SemanticInternalAttributes.ORGANIZATION_NAME]: "Org",
+      [SemanticInternalAttributes.PROJECT_ID]: "proj_1",
+      [SemanticInternalAttributes.PROJECT_REF]: "proj_ref",
+      [SemanticInternalAttributes.PROJECT_NAME]: "Project",
+      [SemanticInternalAttributes.MACHINE_PRESET_NAME]: "small-1x",
+      [SemanticInternalAttributes.MACHINE_PRESET_CPU]: 0.5,
+      [SemanticInternalAttributes.MACHINE_PRESET_MEMORY]: 0.5,
+      [SemanticInternalAttributes.MACHINE_PRESET_CENTS_PER_MS]: 0,
     });
   });
 
   // Catches: the escape hatch not turning preloading off.
   it("turns preloading off when the environment sets TRIGGER_PRELOAD_DISABLED", () => {
-    expect(preloadEnvFromAttemptEnv({ ...attemptEnv, TRIGGER_PRELOAD_DISABLED: "1" })).toBe(
-      undefined
-    );
-    expect(preloadEnvFromAttemptEnv({ ...attemptEnv, TRIGGER_PRELOAD_DISABLED: "true" })).toBe(
-      undefined
-    );
+    const execution = preloadTaskExecution();
+    expect(
+      preloadEnvFromAttemptEnv({ ...attemptEnv, TRIGGER_PRELOAD_DISABLED: "1" }, execution)
+    ).toBe(undefined);
+    expect(
+      preloadEnvFromAttemptEnv({ ...attemptEnv, TRIGGER_PRELOAD_DISABLED: "true" }, execution)
+    ).toBe(undefined);
   });
 });
 
@@ -161,13 +198,51 @@ function captureStdout() {
 }
 
 function preload(env: Record<string, string>) {
-  const preloadEnv = preloadEnvFromAttemptEnv(env);
+  const preloadEnv = preloadEnvFromAttemptEnv(env, preloadTaskExecution());
   if (!preloadEnv) throw new Error("preload turned off");
   return { taskId: PRELOAD_TASK_ID, env: SecretEnv.takeFrom(preloadEnv) };
 }
 
 function count(haystack: string, needle: string) {
   return haystack.split(needle).length - 1;
+}
+
+type OtlpResource = { attributes?: Array<{ key: string; value: Record<string, unknown> }> };
+
+// Receives the worker's OTLP/HTTP JSON exports and keeps each span and log batch's resource.
+async function startOtlpCollector() {
+  const resources = {
+    traces: [] as Record<string, unknown>[],
+    logs: [] as Record<string, unknown>[],
+  };
+
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      const signal =
+        req.url === "/v1/traces" ? "traces" : req.url === "/v1/logs" ? "logs" : undefined;
+      if (signal) {
+        const parsed = JSON.parse(body) as Record<string, Array<{ resource?: OtlpResource }>>;
+        for (const { resource } of parsed.resourceSpans ?? parsed.resourceLogs ?? []) {
+          resources[signal].push(
+            Object.fromEntries(
+              (resource?.attributes ?? []).map(({ key, value }) => [key, Object.values(value)[0]])
+            )
+          );
+        }
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end("{}");
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, resources };
 }
 
 describe("TaskRunProcessProvider preload", () => {
@@ -236,6 +311,48 @@ describe("TaskRunProcessProvider preload", () => {
 
     expect(result.ok).toBe(true);
     expect(stdout()).toContain(`Imported task ${PRELOAD_TASK_ID}`);
+  }, 60_000);
+
+  // Catches: the preload building the process's telemetry before any run exists, so the next run's
+  // spans and logs carry no environment and are stored under none (its trace shows only the root).
+  it("exports the next run's spans and logs with its environment, project and machine", async () => {
+    const collector = await startOtlpCollector();
+    const { workerManifest } = await inWorkerDir();
+    const stdout = captureStdout();
+    const { provider } = createProvider(workerManifest, true);
+    const env = { ...attemptEnv, TRIGGER_OTEL_EXPORTER_OTLP_ENDPOINT: collector.url };
+
+    const taskRunProcess = await provider.getProcess({
+      taskRunEnv: {},
+      isWarmStart: true,
+      preload: preload(env),
+    });
+    expect(await provider.awaitPreload(taskRunProcess)).toBe(true);
+
+    const result = await taskRunProcess.execute({
+      payload: { execution: preloadTaskExecution(), traceContext: {}, metrics: [] },
+      messageId: "msg_1",
+      env,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(stdout()).toContain("[fixture] task run");
+    await vi.waitFor(
+      () => {
+        expect(collector.resources.traces.length).toBeGreaterThan(0);
+        expect(collector.resources.logs.length).toBeGreaterThan(0);
+      },
+      { timeout: 10_000 }
+    );
+
+    for (const resource of [...collector.resources.traces, ...collector.resources.logs]) {
+      expect(resource).toMatchObject({
+        [SemanticInternalAttributes.ENVIRONMENT_ID]: "env_1",
+        [SemanticInternalAttributes.ORGANIZATION_ID]: "org_1",
+        [SemanticInternalAttributes.PROJECT_ID]: "proj_1",
+        [SemanticInternalAttributes.MACHINE_PRESET_NAME]: "small-1x",
+      });
+    }
   }, 60_000);
 
   // Catches: preloading, and holding the previous run's env, without processKeepAlive.
@@ -344,7 +461,10 @@ describe("TaskRunProcessProvider preload", () => {
     const { provider } = createProvider(workerManifest, true);
 
     const taskRunProcess = await provider.getProcess({ taskRunEnv: {}, isWarmStart: true });
-    const env = preloadEnvFromAttemptEnv({ ...attemptEnv, FIXTURE_INIT_HANGS: "1" })!;
+    const env = preloadEnvFromAttemptEnv(
+      { ...attemptEnv, FIXTURE_INIT_HANGS: "1" },
+      preloadTaskExecution()
+    )!;
 
     const result = await taskRunProcess.preload({ taskId: PRELOAD_TASK_ID, env }, 3_000);
 
@@ -359,7 +479,10 @@ describe("TaskRunProcessProvider preload", () => {
     const { provider } = createProvider(workerManifest, true);
 
     const taskRunProcess = await provider.getProcess({ taskRunEnv: {}, isWarmStart: true });
-    const env = preloadEnvFromAttemptEnv({ ...attemptEnv, FIXTURE_INIT_HANGS: "1" })!;
+    const env = preloadEnvFromAttemptEnv(
+      { ...attemptEnv, FIXTURE_INIT_HANGS: "1" },
+      preloadTaskExecution()
+    )!;
 
     const pending = taskRunProcess.preload({ taskId: PRELOAD_TASK_ID, env }, 30_000);
     await taskRunProcess.kill("SIGKILL");

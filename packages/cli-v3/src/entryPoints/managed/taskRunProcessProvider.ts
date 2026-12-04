@@ -1,5 +1,5 @@
-import type { WorkerManifest } from "@trigger.dev/core/v3";
-import { generateFriendlyId } from "@trigger.dev/core/v3";
+import type { TaskRunExecution, WorkerManifest } from "@trigger.dev/core/v3";
+import { generateFriendlyId, taskRunResourceAttributes } from "@trigger.dev/core/v3";
 import {
   type TaskPreloadResult,
   TaskRunProcess,
@@ -92,12 +92,16 @@ const PRELOAD_TIMEOUT_MS = 60_000;
 /** What a fresh process imports while it waits: the last run's task, with that run's env. */
 export type TaskPreload = { taskId: string; env: SecretEnv };
 
+const RESOURCE_ATTRIBUTES_ENV_KEY = "TRIGGER_OTEL_RESOURCE_ATTRIBUTES";
+
 /**
  * The env a preload imports with: the attempt env without run credentials, or undefined when the
- * environment turned preloading off.
+ * environment turned preloading off. The preload builds the process's telemetry before any run
+ * exists, so it also carries the last run's environment, project and machine as resource attributes.
  */
 export function preloadEnvFromAttemptEnv(
-  attemptEnv: Record<string, string>
+  attemptEnv: Record<string, string>,
+  execution: TaskRunExecution
 ): Record<string, string> | undefined {
   const disabled = attemptEnv[PRELOAD_DISABLED_ENV_KEY];
   if (disabled === "1" || disabled === "true") {
@@ -114,6 +118,13 @@ export function preloadEnvFromAttemptEnv(
     }
     env[key] = value;
   }
+
+  const resourceAttributes = env[RESOURCE_ATTRIBUTES_ENV_KEY];
+  env[RESOURCE_ATTRIBUTES_ENV_KEY] = JSON.stringify({
+    ...(resourceAttributes ? JSON.parse(resourceAttributes) : {}),
+    ...taskRunResourceAttributes(execution),
+  });
+
   return env;
 }
 

@@ -59,7 +59,7 @@ export async function createPreloadWorkerDir() {
     [
       `import core from ${JSON.stringify(pathToFileURL(coreV3).href)};`,
       `console.log("[fixture] task file evaluated " + ${seen});`,
-      `core.resourceCatalog.registerTaskMetadata({ id: ${JSON.stringify(PRELOAD_TASK_ID)}, fns: { run: async () => "done" } });`,
+      `core.resourceCatalog.registerTaskMetadata({ id: ${JSON.stringify(PRELOAD_TASK_ID)}, fns: { run: async () => { console.log("[fixture] task run"); return "done"; } } });`,
       "",
     ].join("\n")
   );

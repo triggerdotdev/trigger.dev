@@ -774,7 +774,7 @@ export class RunExecution {
     this.attemptEnv.zero();
 
     if (this.taskRunProcessProvider.preloadEnabled) {
-      const preloadEnv = preloadEnvFromAttemptEnv(env);
+      const preloadEnv = preloadEnvFromAttemptEnv(env, execution);
       if (preloadEnv) {
         this.preload = { taskId: execution.task.id, env: SecretEnv.takeFrom(preloadEnv) };
       } else {
