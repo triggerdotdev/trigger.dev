@@ -138,6 +138,7 @@ export const SETTINGS_ROW_TITLE_GAP = "space-y-0.5";
 
 /**
  * A single settings row: title + description on the left, action on the right.
+ * An `icon` sits before the title group, centred on it.
  *
  * Pass `title`/`description` for the common case, or `children` to supply
  * custom left-hand content (the built-in title group is skipped when `children`
@@ -147,6 +148,7 @@ export function SettingsRow({
   title,
   description,
   action,
+  icon,
   htmlFor,
   children,
   className,
@@ -158,6 +160,7 @@ export function SettingsRow({
   title?: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
+  icon?: ReactNode;
   htmlFor?: string;
   children?: ReactNode;
   className?: string;
@@ -166,6 +169,17 @@ export function SettingsRow({
   align?: "center" | "start" | "end";
   bordered?: boolean;
 }) {
+  const titleGroup = (
+    <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
+      {title ? (
+        <SettingsRowTitle htmlFor={htmlFor} className={titleClassName}>
+          {title}
+        </SettingsRowTitle>
+      ) : null}
+      {description ? <SettingsRowDescription>{description}</SettingsRowDescription> : null}
+    </div>
+  );
+
   return (
     <div
       className={cn(
@@ -176,16 +190,15 @@ export function SettingsRow({
         className
       )}
     >
-      {children ?? (
-        <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
-          {title ? (
-            <SettingsRowTitle htmlFor={htmlFor} className={titleClassName}>
-              {title}
-            </SettingsRowTitle>
-          ) : null}
-          {description ? <SettingsRowDescription>{description}</SettingsRowDescription> : null}
-        </div>
-      )}
+      {children ??
+        (icon ? (
+          <div className="flex flex-1 items-center gap-3">
+            {icon}
+            {titleGroup}
+          </div>
+        ) : (
+          titleGroup
+        ))}
       {action ? <div className="flex flex-none items-center">{action}</div> : null}
     </div>
   );

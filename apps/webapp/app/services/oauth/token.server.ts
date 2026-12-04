@@ -21,6 +21,7 @@ import {
   updateLastAccessedAtIfStale,
 } from "~/services/personalAccessToken.server";
 import { hashToken } from "~/utils/tokens.server";
+import { userHasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
 import { oauthCodeKey } from "./authorize.server";
 import { clientDisplayName } from "./clients.server";
 import { mcpResource, oauthError, type OAuthError } from "./metadata.server";
@@ -131,7 +132,8 @@ async function issueTokens(
 export async function exchangeAuthorizationCode(
   params: URLSearchParams,
   auditSource: AdminAuditSourceEndpoint,
-  sign: MintAccessToken = mintMcpAccessToken
+  sign: MintAccessToken = mintMcpAccessToken,
+  hasRemoteMcp = userHasRemoteMcp
 ): Promise<TokenResult> {
   const codeValue = params.get("code");
   const clientId = params.get("client_id");
@@ -173,6 +175,9 @@ export async function exchangeAuthorizationCode(
   const resource = params.get("resource");
   if (resource !== null && resource !== code.resource) {
     return { ok: false, body: oauthError("invalid_target", "resource does not match the code") };
+  }
+  if (!(await hasRemoteMcp(code.approvedByUserId))) {
+    return invalidGrant("Invalid, expired or unapproved code");
   }
   if (code.personalAccessTokenId) {
     await revokeGrant(code.personalAccessTokenId, "code_replay");
@@ -337,7 +342,8 @@ async function revokeGrantsBeyondCap(
 /** Rotates a refresh handle. Presenting a used handle revokes the whole grant. */
 export async function exchangeRefreshToken(
   params: URLSearchParams,
-  sign: MintAccessToken = mintMcpAccessToken
+  sign: MintAccessToken = mintMcpAccessToken,
+  hasRemoteMcp = userHasRemoteMcp
 ): Promise<TokenResult> {
   const refreshToken = params.get("refresh_token");
   const clientId = params.get("client_id");
@@ -353,6 +359,9 @@ export async function exchangeRefreshToken(
     include: { personalAccessToken: true, oauthClient: true },
   });
   if (!row || row.oauthClient.clientId !== clientId) {
+    return invalidGrant("Invalid refresh token");
+  }
+  if (!(await hasRemoteMcp(row.personalAccessToken.userId))) {
     return invalidGrant("Invalid refresh token");
   }
 

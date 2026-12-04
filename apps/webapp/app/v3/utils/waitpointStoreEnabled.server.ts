@@ -1,28 +1,27 @@
-import type { PrismaClient } from "@trigger.dev/database";
 import { FEATURE_FLAG, FeatureFlagCatalog } from "../featureFlags";
+import { readGracedBoolean } from "../runOpsMigration/mintFlipGrace";
+import type { ReadOrganizationFlags } from "./organizationFlags.server";
 
-/** The normal organization override, then global default, then off. No rollout history. */
+/**
+ * The organization override, then the global value, then off, read through the flag's grace stamp:
+ * after a change every process serves the previous value until `FlippedAt + graceMs`, so a cached
+ * or replica copy of the flags decides the same way as a fresh one. Passed flags skip the read.
+ */
 export function createWaitpointStoreEnabledResolver(
-  readFlags: () => { waitpointStoreEnabled?: boolean } | undefined,
-  prisma: Pick<PrismaClient, "organization">
+  readFlags: () => Record<string, unknown> | undefined,
+  readOrganizationFlags: ReadOrganizationFlags,
+  graceMs: number
 ) {
-  return async (organizationId: string, organizationFlags?: unknown): Promise<boolean> => {
-    const overrides =
+  return async (organizationId: string, organizationFlags?: unknown): Promise<boolean> =>
+    readGracedBoolean(
+      FEATURE_FLAG.waitpointStoreEnabled,
       organizationFlags === undefined
-        ? (
-            await prisma.organization.findFirst({
-              where: { id: organizationId },
-              select: { featureFlags: true },
-            })
-          )?.featureFlags
-        : organizationFlags;
-    const value =
-      typeof overrides === "object" && overrides !== null && "waitpointStoreEnabled" in overrides
-        ? overrides.waitpointStoreEnabled
-        : undefined;
-    const parsed = FeatureFlagCatalog[FEATURE_FLAG.waitpointStoreEnabled].safeParse(value);
-    return parsed.success ? parsed.data : (readFlags()?.waitpointStoreEnabled ?? false);
-  };
+        ? await readOrganizationFlags(organizationId)
+        : organizationFlags,
+      readFlags(),
+      Date.now(),
+      graceMs
+    );
 }
 
 /**

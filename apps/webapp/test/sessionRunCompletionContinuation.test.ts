@@ -180,12 +180,9 @@ vi.mock("~/v3/services/triggerTask.server", () => ({
   },
 }));
 
-const cancelState = vi.hoisted(() => ({ runIds: [] as string[] }));
-
 vi.mock("~/v3/services/cancelTaskRun.server", () => ({
   CancelTaskRunService: class {
     async call(run: { id: string }) {
-      cancelState.runIds.push(run.id);
       await primaryHolder.client.taskRun.update({
         where: { id: run.id },
         data: { status: "CANCELED", completedAt: new Date() },
@@ -303,7 +300,6 @@ async function setup(prisma: PrismaClient) {
   storeHolder.store = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
   triggerState.calls.length = 0;
   triggerState.seed = seed;
-  cancelState.runIds.length = 0;
   s2.beforeAppendLands = undefined;
   s2.afterAppendLands = undefined;
   s2.outUnreadable = false;
@@ -903,15 +899,24 @@ describe("a session's input that no run read", () => {
 
         expect(appended.ok).toBe(true);
         const sessionRuns = await prisma.sessionRun.findMany({ where: { sessionId: session.id } });
+        expect(sessionRuns).toHaveLength(1);
+        // The losing claim cancels its run in the background.
+        await expect
+          .poll(
+            () =>
+              prisma.taskRun.count({
+                where: { projectId: ctx.seed.projectId, status: "CANCELED" },
+              }),
+            { timeout: 5_000, message: "unclaimed session runs did not finish cancelling" }
+          )
+          .toBe(triggerState.calls.length - 1);
+
         const after = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
         const winner = await prisma.taskRun.findFirstOrThrow({
           where: { id: after.currentRunId! },
         });
         expect(after.currentRunId).not.toBe(run.id);
         expect(winner.status).toBe("PENDING");
-        // One claim won; every other run triggered for the message was cancelled.
-        expect(sessionRuns).toHaveLength(1);
-        expect(cancelState.runIds).toHaveLength(triggerState.calls.length - 1);
       }
     }
   );

@@ -32,6 +32,7 @@ import { InputGroup } from "~/components/primitives/InputGroup";
 import { InputNumberStepper } from "~/components/primitives/InputNumberStepper";
 import { Label } from "~/components/primitives/Label";
 import { NavBar, PageAccessories, PageTitle } from "~/components/primitives/PageHeader";
+import { SettingsContainer } from "~/components/primitives/SettingsLayout";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import * as Property from "~/components/primitives/PropertyTable";
 import { Select, SelectItem, SelectLinkItem } from "~/components/primitives/Select";
@@ -480,7 +481,7 @@ export default function Page() {
       <PageBody scrollable={false}>
         <div className="grid max-h-full min-h-full grid-rows-[1fr_auto]">
           <div className="overflow-y-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
-            <div className="mx-auto max-w-3xl px-4 pb-4 pt-20">
+            <SettingsContainer className="pb-4">
               {invites.length > 0 && (
                 <>
                   <Header2 className="mb-3 mt-4">Pending invites</Header2>
@@ -581,7 +582,7 @@ export default function Page() {
                   </div>
                 ))}
               </div>
-            </div>
+            </SettingsContainer>
           </div>
 
           <div className="flex h-fit w-full items-center gap-3 border-t border-grid-bright bg-background-bright p-[0.86rem] pl-4">

@@ -103,6 +103,7 @@ import { cachedFlag, resolveOrganizationFeatureFlags } from "~/v3/featureFlags.s
 import { requireUser } from "~/services/session.server";
 import { emailSchema, MAX_EMAIL_LENGTH } from "~/utils/emailValidation";
 import { pageMeta } from "~/utils/pageTitle";
+import { sideMenuPreferencesPath } from "~/utils/pathBuilder";
 import { cn } from "~/utils/cn";
 
 export const meta = pageMeta("Your profile");
@@ -818,7 +819,7 @@ function CustomizeSidebarButton({
             submitSeenRef.current = false;
             fetcher.submit(
               { customization: JSON.stringify(payload) },
-              { method: "POST", action: "/resources/preferences/sidemenu" }
+              { method: "POST", action: sideMenuPreferencesPath() }
             );
           }}
           isConfirming={isConfirming}

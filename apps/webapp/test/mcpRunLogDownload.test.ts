@@ -293,7 +293,13 @@ async function body(response: Response) {
 const mint = (s: Seeded, overrides: Record<string, unknown> = {}, now?: Date) =>
   mintRunLogDownloadToken(
     SECRET,
-    { runId: s.run.friendlyId, environmentId: s.envA.id, format: "log", ...overrides } as any,
+    {
+      runId: s.run.friendlyId,
+      environmentId: s.envA.id,
+      format: "log",
+      identity: s.identity,
+      ...overrides,
+    } as any,
     now
   ).then((r) => r.token);
 
@@ -441,7 +447,7 @@ describe("run log download route", () => {
   );
 
   containerTestWithClickhouse(
-    "answers 404 outside the token's live environment and a note for a queued run",
+    "answers 404 for a run outside the token's environment and a note for a queued run",
     async ({ prisma, clickhouseContainer, redisOptions }) => {
       const s = await seed(prisma, clickhouseContainer.getConnectionUrl(), redisOptions);
       try {
@@ -458,43 +464,6 @@ describe("run log download route", () => {
         const queued = await download(s, await mint(s, { runId: queuedRun }), queuedRun);
         expect(await body(queued)).toContain("has not started executing yet");
 
-        const archive = [
-          () =>
-            prisma.runtimeEnvironment.update({
-              where: { id: s.envA.id },
-              data: { archivedAt: new Date() },
-            }),
-          () =>
-            prisma.project.update({
-              where: { id: s.a.project.id },
-              data: { deletedAt: new Date() },
-            }),
-          () =>
-            prisma.organization.update({
-              where: { id: s.a.organization.id },
-              data: { deletedAt: new Date() },
-            }),
-        ];
-        const restore = [
-          () =>
-            prisma.runtimeEnvironment.update({
-              where: { id: s.envA.id },
-              data: { archivedAt: null },
-            }),
-          () => prisma.project.update({ where: { id: s.a.project.id }, data: { deletedAt: null } }),
-          () =>
-            prisma.organization.update({
-              where: { id: s.a.organization.id },
-              data: { deletedAt: null },
-            }),
-        ];
-        const gone = [];
-        for (const [i, remove] of archive.entries()) {
-          await remove();
-          gone.push(await status(s.run.friendlyId));
-          await restore[i]();
-        }
-        expect(gone).toEqual([404, 404, 404]);
         expect(await status(s.run.friendlyId)).toBe(200);
       } finally {
         await s.close();
@@ -962,4 +931,160 @@ describe("export stream", () => {
     }
     expect([read.length, fetched]).toEqual([3, [2, 1]]);
   });
+});
+
+describe("run log download link use", () => {
+  containerTestWithClickhouse(
+    "answers a queued run's link once",
+    async ({ prisma, clickhouseContainer, redisOptions }) => {
+      const s = await seed(prisma, clickhouseContainer.getConnectionUrl(), redisOptions);
+      try {
+        const queuedRun = await bufferRun(s.buffer, s.envA);
+        const token = await mint(s, { runId: queuedRun });
+        expect(await body(await download(s, token, queuedRun))).toContain(
+          "has not started executing yet"
+        );
+        expect((await download(s, token, queuedRun)).status).toBe(401);
+      } finally {
+        await s.close();
+      }
+    }
+  );
+
+  containerTestWithClickhouse(
+    "answers every unusable link like a bad token, and serves a good one once",
+    async ({ prisma, clickhouseContainer, redisOptions }) => {
+      const s = await seed(prisma, clickhouseContainer.getConnectionUrl(), redisOptions);
+      try {
+        const organizationId = s.a.organization.id;
+        const userId = s.a.user.id;
+        const noop = async () => undefined;
+        const answer = async (response: Response) => ({
+          status: response.status,
+          headers: Object.fromEntries(response.headers),
+          body: await response.text(),
+        });
+        const cases: Array<{
+          name: string;
+          revoke?: () => Promise<unknown>;
+          restore?: () => Promise<unknown>;
+          token?: () => Promise<string>;
+        }> = [
+          {
+            name: "member removed",
+            revoke: () => prisma.orgMember.deleteMany({ where: { organizationId, userId } }),
+            restore: () =>
+              prisma.orgMember.create({ data: { organizationId, userId, role: "ADMIN" } }),
+          },
+          {
+            name: "organization MCP off",
+            revoke: () =>
+              prisma.mcpOrganizationPolicy.create({ data: { organizationId, allowMcp: false } }),
+            restore: () => prisma.mcpOrganizationPolicy.deleteMany({ where: { organizationId } }),
+          },
+          {
+            name: "remote MCP flag off",
+            revoke: () =>
+              prisma.organization.update({
+                where: { id: organizationId },
+                data: { featureFlags: { hasRemoteMcp: false } },
+              }),
+            restore: () =>
+              prisma.organization.update({
+                where: { id: organizationId },
+                data: { featureFlags: { hasRemoteMcp: true } },
+              }),
+          },
+          {
+            name: "token revoked",
+            revoke: () =>
+              prisma.personalAccessToken.updateMany({
+                where: { userId },
+                data: { revokedAt: new Date() },
+              }),
+            restore: () =>
+              prisma.personalAccessToken.updateMany({
+                where: { userId },
+                data: { revokedAt: null },
+              }),
+          },
+          {
+            name: "environment archived",
+            revoke: () =>
+              prisma.runtimeEnvironment.update({
+                where: { id: s.envA.id },
+                data: { archivedAt: new Date() },
+              }),
+            restore: () =>
+              prisma.runtimeEnvironment.update({
+                where: { id: s.envA.id },
+                data: { archivedAt: null },
+              }),
+          },
+          {
+            name: "project deleted",
+            revoke: () =>
+              prisma.project.update({
+                where: { id: s.a.project.id },
+                data: { deletedAt: new Date() },
+              }),
+            restore: () =>
+              prisma.project.update({ where: { id: s.a.project.id }, data: { deletedAt: null } }),
+          },
+          {
+            name: "organization deleted",
+            revoke: () =>
+              prisma.organization.update({
+                where: { id: organizationId },
+                data: { deletedAt: new Date() },
+              }),
+            restore: () =>
+              prisma.organization.update({
+                where: { id: organizationId },
+                data: { deletedAt: null },
+              }),
+          },
+          {
+            name: "no user claim",
+            token: () =>
+              generateJWT({
+                secretKey: runLogDownloadKey(SECRET),
+                payload: {
+                  run: s.run.friendlyId,
+                  env: s.envA.id,
+                  fmt: "log",
+                  jti: uniqueId("jti"),
+                },
+                expirationTime: Math.floor(Date.now() / 1000) + RUN_LOG_DOWNLOAD_TTL_SECONDS,
+                audience: RUN_LOG_DOWNLOAD_AUDIENCE,
+              }),
+          },
+          {
+            name: "already used",
+            token: async () => {
+              const token = await mint(s);
+              await (await download(s, token)).arrayBuffer();
+              return token;
+            },
+          },
+        ];
+
+        const badToken = await answer(await download(s, "not-a-token"));
+        expect(badToken.body).toBe("This download link is invalid or has expired.");
+        const answers = [];
+        for (const { name, revoke = noop, restore = noop, token = () => mint(s) } of cases) {
+          const link = await token();
+          await revoke();
+          answers.push([name, await answer(await download(s, link))]);
+          await restore();
+        }
+        expect(answers).toEqual(cases.map(({ name }) => [name, badToken]));
+
+        const token = await mint(s);
+        expect((await download(s, token)).status).toBe(200);
+      } finally {
+        await s.close();
+      }
+    }
+  );
 });

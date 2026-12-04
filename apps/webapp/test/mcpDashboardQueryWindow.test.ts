@@ -233,3 +233,17 @@ containerTestWithClickhouse(
     });
   }
 );
+
+containerTestWithClickhouse(
+  "run_dashboard_query refuses a period that is not a duration",
+  async ({ prisma, clickhouseContainer }) => {
+    const { run } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+
+    const outcomes = [await run({ period: "abc" }), await run({ period: "0d" })];
+
+    expect(outcomes.map((o) => [o.isError, o.text])).toEqual([
+      [true, expect.stringMatching(/^The period argument .*abc.* is not a duration\. .*Nothing/)],
+      [true, expect.stringMatching(/^The period argument .*0d.* is not a duration/)],
+    ]);
+  }
+);

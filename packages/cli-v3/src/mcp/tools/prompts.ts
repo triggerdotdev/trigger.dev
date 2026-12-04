@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { toolsMetadata } from "../config.js";
 import { CommonProjectsInput } from "../schemas.js";
+import { fenceUntrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
+
+const fence = (text: string) => fenceUntrusted(text, "prompt");
 
 // ---------------------------------------------------------------------------
 // Input schemas
@@ -81,9 +84,9 @@ export const listPromptsTool = {
     for (const p of result.data) {
       const status = p.hasOverride ? " (override active)" : "";
       const version = p.currentVersion != null ? `v${p.currentVersion}` : "no current";
-      lines.push(`- **${p.slug}** — ${version}${status}`);
-      if (p.description) lines.push(`  ${p.description}`);
-      if (p.defaultModel) lines.push(`  Model: ${p.defaultModel}`);
+      lines.push(`- **${fence(p.slug)}** — ${version}${status}`);
+      if (p.description) lines.push(`  ${fence(p.description)}`);
+      if (p.defaultModel) lines.push(`  Model: ${fence(p.defaultModel)}`);
     }
 
     return { content: [{ type: "text" as const, text: lines.join("\n") }] };
@@ -120,16 +123,16 @@ export const getPromptVersionsTool = {
       return { content: [{ type: "text" as const, text: "No versions found." }] };
     }
 
-    const lines = [`## Versions for "${input.slug}"\n`];
+    const lines = [`## Versions for ${fence(input.slug)}\n`];
     for (const v of result.data) {
       const labels = v.labels.length > 0 ? ` [${v.labels.join(", ")}]` : "";
-      const model = v.model ? ` · ${v.model}` : "";
-      const msg = v.commitMessage ? ` — "${v.commitMessage}"` : "";
+      const model = v.model ? ` · ${fence(v.model)}` : "";
+      const msg = v.commitMessage ? ` — ${fence(v.commitMessage)}` : "";
       lines.push(`- **v${v.version}**${labels} (${v.source})${model}${msg}`);
       if (v.textContent) {
         const preview =
           v.textContent.length > 120 ? v.textContent.slice(0, 120) + "..." : v.textContent;
-        lines.push(`  Content: ${preview}`);
+        lines.push(`  Content: ${fence(preview)}`);
       }
     }
 

@@ -463,6 +463,7 @@ async function cutoverWorld({ legacyPrisma, newPrisma, shardPrismas }: any) {
         isSplitEnabled: async () => true,
         readGlobalFlags: () => globalFlagsRegistry.current(),
         graceMs: GRACE_MS,
+        storeFlagsGraceMs: GRACE_MS,
       })(flags),
     readGlobalFlags: () => globalFlagsRegistry.current(),
     readUnsupportedGroups: () => [],
@@ -564,7 +565,7 @@ async function cutoverWorld({ legacyPrisma, newPrisma, shardPrismas }: any) {
         catalogKeys: Object.keys(getAllFlagControlTypes()) as FeatureFlagKey[],
         isManagedCloud: false,
         unlockLockedFlags: false,
-        graceMs: GRACE_MS,
+        graceMsFor: () => GRACE_MS,
       });
       return new Response(null, { status: 200 });
     },

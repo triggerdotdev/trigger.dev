@@ -25,10 +25,12 @@ import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { CONNECTIONS_CURSOR_PARAM } from "~/utils/mcpClient";
 import { organizationPath } from "~/utils/pathBuilder";
+import { remoteMcpOpen } from "~/v3/canUseRemoteMcp.server";
 
 export type AccessPageOptions = {
   mcpServerEnabled: boolean;
   canUseRemoteMcp: (organizationId: string) => Promise<boolean>;
+  remoteMcpOpen?: () => boolean;
 };
 
 const Params = z.object({ organizationSlug: z.string() });
@@ -80,12 +82,16 @@ export type ToolRowData = Omit<McpWriteToolEntry, "approval" | "orgConfigurable"
   revision: string;
 };
 
-export const accessLoader = ({ mcpServerEnabled, canUseRemoteMcp }: AccessPageOptions) =>
+export const accessLoader = ({
+  mcpServerEnabled,
+  canUseRemoteMcp,
+  remoteMcpOpen: isOpen = remoteMcpOpen,
+}: AccessPageOptions) =>
   dashboardLoader(
     { params: Params, context, authorization },
     async ({ request, params, context, user }) => {
       const home = organizationPath({ slug: params.organizationSlug });
-      if (!mcpServerEnabled) throw redirect(home);
+      if (!mcpServerEnabled || !isOpen()) throw redirect(home);
       if (!context.organizationId) throw new Response("Not Found", { status: 404 });
       if (!(await canUseRemoteMcp(context.organizationId))) throw redirect(home);
       await requireRecentMfa(request, {
@@ -139,7 +145,7 @@ export const accessLoader = ({ mcpServerEnabled, canUseRemoteMcp }: AccessPageOp
             block: block ? { id: block.id, scope: block.scope } : null,
           })),
           nextCursor: connectionPage.nextCursor
-            ? `${connectionPage.nextCursor.userId}:${connectionPage.nextCursor.oauthClientId}`
+            ? `${connectionPage.nextCursor.userId}:${connectionPage.nextCursor.familyKey}`
             : undefined,
         },
         areas,
@@ -148,12 +154,16 @@ export const accessLoader = ({ mcpServerEnabled, canUseRemoteMcp }: AccessPageOp
     }
   );
 
-export const accessAction = ({ mcpServerEnabled, canUseRemoteMcp }: AccessPageOptions) =>
+export const accessAction = ({
+  mcpServerEnabled,
+  canUseRemoteMcp,
+  remoteMcpOpen: isOpen = remoteMcpOpen,
+}: AccessPageOptions) =>
   dashboardAction(
     { params: Params, context, authorization },
     async ({ request, params, context, user }) => {
       const home = organizationPath({ slug: params.organizationSlug });
-      if (!mcpServerEnabled) throw redirect(home);
+      if (!mcpServerEnabled || !isOpen()) throw redirect(home);
       const organizationId = context.organizationId;
       if (!organizationId) throw new Response("Not Found", { status: 404 });
       if (!(await canUseRemoteMcp(organizationId))) throw redirect(home);
@@ -274,8 +284,11 @@ export const accessAction = ({ mcpServerEnabled, canUseRemoteMcp }: AccessPageOp
   );
 
 function parseConnectionCursor(value: string | null): McpConnectionCursor | null {
-  const [userId, oauthClientId, ...rest] = value?.split(":") ?? [];
-  return userId && oauthClientId && rest.length === 0 ? { userId, oauthClientId } : null;
+  // A metadata-URL family key contains colons; a user id never does.
+  const at = value?.indexOf(":") ?? -1;
+  const userId = value?.slice(0, at);
+  const familyKey = value?.slice(at + 1);
+  return at > 0 && userId && familyKey ? { userId, familyKey } : null;
 }
 
 function switchableTools() {

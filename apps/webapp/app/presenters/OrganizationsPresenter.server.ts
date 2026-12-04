@@ -11,7 +11,7 @@ import { SelectBestEnvironmentPresenter } from "./SelectBestEnvironmentPresenter
 import { sortEnvironments } from "~/utils/environmentSort";
 import { defaultAvatar, parseAvatar } from "~/components/primitives/Avatar";
 import { bufferedTasksEnabled } from "~/v3/buffer/bufferedTasksFlag.server";
-import { hasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
+import { hasRemoteMcp } from "~/v3/remoteMcpFlag";
 import { globalFeatureFlags, mergeOrgFeatureFlags } from "~/v3/featureFlags.server";
 import { hydrateEnvsWithActivity } from "./v3/BranchesPresenter.server";
 

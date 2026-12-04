@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
 import { isFinalRunStatus } from "~/v3/taskStatus";
+import { renderRunStatus } from "./format/runStatus";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { S2RealtimeStreams } from "~/services/realtime/s2realtimeStreams.server";
 import {
@@ -34,6 +35,7 @@ import {
 } from "~/services/realtime/sessions.server";
 import type { StreamRecord } from "~/services/realtime/types";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
+import { findCurrentWorkerFromEnvironment } from "~/v3/models/workerDeployment.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { runStore } from "~/v3/runStore.server";
 import {
@@ -64,6 +66,7 @@ import {
   echo,
   fence,
   invalidArguments,
+  notFoundIn,
   sessionNotFound,
 } from "./format/toolErrors";
 
@@ -415,7 +418,7 @@ async function sendAgentTurn({
     const partial = replyText(turn.parts);
     const detail = fenceUntrusted(turn.failed.error ?? "no error message", "agent-run-error");
     return errorResult(
-      `The agent run ${state.runId} failed (${turn.failed.status}): ${detail}${partial ? `\n\n${partial}` : ""}`
+      `The agent run ${state.runId} failed (${renderRunStatus(turn.failed.status, "agent-run-status", 64)}): ${detail}${partial ? `\n\n${partial}` : ""}`
     );
   }
 
@@ -661,6 +664,16 @@ const canTriggerTask =
   (ctx: McpToolContext, envType: AuthenticatedEnvironment["type"]) => (taskIdentifier: string) =>
     ctx.ability?.can("trigger", { type: "tasks", id: taskIdentifier, envType }) ?? false;
 
+async function agentExists(environment: AuthenticatedEnvironment, slug: string) {
+  const worker = await findCurrentWorkerFromEnvironment(environment, $replica, "current");
+  if (!worker) return false;
+  const agent = await $replica.backgroundWorkerTask.findFirst({
+    where: { workerId: worker.id, slug, triggerSource: "AGENT" },
+    select: { id: true },
+  });
+  return agent !== null;
+}
+
 const noActiveChat = (chatId: string) =>
   errorResult(
     `No active chat with chatId ${echo(chatId, "chat-id")}. Use start_agent_chat to start one.`
@@ -780,6 +793,12 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
           );
         }
 
+        if (!(await agentExists(environment, input.agentId))) {
+          return errorResult(
+            `${notFoundIn(`Agent ${echo(input.agentId, "agent-id")}`, input, "Use list_agents to see the agents.")} Nothing was created.`
+          );
+        }
+
         const session = await createSession(environment, {
           chatId,
           agentId: input.agentId,
@@ -880,27 +899,37 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
       missing: (chatId) => noActiveChat(chatId),
       run: async (input, handle, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
-        if (environment && handle.runId) {
-          await tryCatch(
-            resolveSessionWithWriterFallback(environment.id, handle.sessionId).then(
-              (session) =>
-                session &&
-                appendServerSessionRecord({
-                  environment,
-                  session,
-                  addressingKey: canonicalSessionAddressingKey(session, handle.sessionId),
-                  io: "in",
-                  part: JSON.stringify({
-                    kind: "message",
-                    payload: { chatId: input.chatId, trigger: "close" },
-                  }),
-                })
-            )
-          );
-        }
+        const [, sent] =
+          environment && handle.runId
+            ? await tryCatch(
+                resolveSessionWithWriterFallback(environment.id, handle.sessionId).then(
+                  (session) =>
+                    !!session &&
+                    appendServerSessionRecord({
+                      environment,
+                      session,
+                      addressingKey: canonicalSessionAddressingKey(session, handle.sessionId),
+                      io: "in",
+                      part: JSON.stringify({
+                        kind: "message",
+                        payload: { chatId: input.chatId, trigger: "close" },
+                      }),
+                    })
+                )
+              )
+            : ([null, false] as const);
 
         await store().delete(ctx.identity.userId, chatHandleScope(ctx.identity), input.chatId);
-        return textResult(`Chat ${input.chatId} closed.`);
+        return textResult(
+          [
+            !handle.runId
+              ? `Chat ${input.chatId} has no agent run to tell, so no close was sent.`
+              : sent
+                ? `Asked the agent of chat ${input.chatId} to stop; it exits when it reads the request.`
+                : `Could not send a close to the agent of chat ${input.chatId}; its run ends on its own at its idle timeout.`,
+            `Session ${handle.sessionId} stays open: use close_session to close it for good.`,
+          ].join(" ")
+        );
       },
     }),
   ];

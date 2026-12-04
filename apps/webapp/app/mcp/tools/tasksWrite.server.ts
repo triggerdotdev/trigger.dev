@@ -1,4 +1,7 @@
 import { TriggerTaskRequestBody } from "@trigger.dev/core/v3";
+import { prisma } from "~/db.server";
+import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
+import { hasLiveIdempotentRun } from "~/runEngine/concerns/idempotencyKeys.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { MCP_REMOTE_TRIGGER_SOURCE } from "~/utils/triggerSource";
 import { confirmationPreview, PREVIEW_LIMIT } from "../confirm/confirmation.server";
@@ -6,6 +9,8 @@ import type { McpToolDefinition } from "../registry.server";
 import { defineWriteTool } from "./defineWrite.server";
 import { dashboardUrl, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { ENVIRONMENT_NOT_FOUND, echo, invalidArguments } from "./format/toolErrors";
+import { READ_BUDGET_MS, startReadBudget } from "./readBudget.server";
+import { checkTaskVersions } from "./taskVersions.server";
 import { triggerRefusal } from "./triggerRefusal.server";
 import { TriggerTaskInput } from "./schemas/write";
 
@@ -17,6 +22,11 @@ export type TasksWriteOptions = {
     triggerSource: string
   ) => Promise<{ id: string } | undefined>;
   isDevConnected?: (environmentId: string) => Promise<boolean>;
+  hasLiveIdempotentRun?: (
+    taskId: string,
+    environmentId: string,
+    idempotencyKey: string
+  ) => Promise<boolean>;
 };
 
 const defaultTriggerTask: NonNullable<TasksWriteOptions["triggerTask"]> = async (
@@ -46,6 +56,17 @@ const defaultIsDevConnected = async (environmentId: string) => {
   return devPresence.isConnected(environmentId);
 };
 
+const defaultHasLiveIdempotentRun: NonNullable<TasksWriteOptions["hasLiveIdempotentRun"]> = async (
+  taskId,
+  environmentId,
+  idempotencyKey
+) => {
+  const environment = await findEnvironmentById(environmentId);
+  return environment
+    ? hasLiveIdempotentRun({ taskId, environment, body: { options: { idempotencyKey } } }, prisma)
+    : false;
+};
+
 function parsePayload(payload: unknown) {
   if (typeof payload !== "string") return payload;
   try {
@@ -53,6 +74,24 @@ function parsePayload(payload: unknown) {
   } catch {
     return payload;
   }
+}
+
+async function versionRefusal(
+  input: TriggerTaskInput,
+  environment: Pick<AuthenticatedEnvironment, "id" | "type">,
+  hasLiveRun: NonNullable<TasksWriteOptions["hasLiveIdempotentRun"]>,
+  read: ReturnType<typeof startReadBudget>["read"]
+): Promise<string | undefined> {
+  const checked = await checkTaskVersions(environment, input.environment, [input], read);
+  if (!("refuse" in checked)) return undefined;
+  const idempotencyKey = input.options?.idempotencyKey;
+  if (
+    idempotencyKey !== undefined &&
+    (await hasLiveRun(input.taskId, environment.id, idempotencyKey))
+  ) {
+    return undefined;
+  }
+  return checked.refuse;
 }
 
 export function describeConcurrency(limits: string[] | undefined) {
@@ -67,6 +106,7 @@ export function describeConcurrency(limits: string[] | undefined) {
 export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolDefinition[] {
   const triggerTask = options.triggerTask ?? defaultTriggerTask;
   const isDevConnected = options.isDevConnected ?? defaultIsDevConnected;
+  const hasLiveRun = options.hasLiveIdempotentRun ?? defaultHasLiveIdempotentRun;
 
   return [
     defineWriteTool({
@@ -83,6 +123,16 @@ export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolD
       },
       confirm: {
         preview: async (input, subject) => {
+          if (!subject?.environmentId || !subject.environmentType) {
+            return { refuse: ENVIRONMENT_NOT_FOUND };
+          }
+          const refuse = await versionRefusal(
+            input,
+            { id: subject.environmentId, type: subject.environmentType },
+            hasLiveRun,
+            startReadBudget(READ_BUDGET_MS, new AbortController().signal).read
+          );
+          if (refuse) return { refuse };
           const result = await confirmationPreview("trigger_task", true, input, subject);
           if (result.truncated) {
             return {
@@ -113,6 +163,14 @@ export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolD
           options: input.options,
         });
         if (!body.success) return errorResult(invalidArguments(body.error.issues));
+
+        const refuse = await versionRefusal(
+          input,
+          environment,
+          hasLiveRun,
+          startReadBudget(READ_BUDGET_MS, ctx.signal).read
+        );
+        if (refuse) return errorResult(refuse);
 
         let run: { id: string } | undefined;
         try {

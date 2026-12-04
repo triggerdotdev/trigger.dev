@@ -21,11 +21,18 @@ The `useRun` hook allows you to fetch a run by its ID.
 
 import { useRun } from "@trigger.dev/react-hooks";
 
-export function MyComponent({ runId }: { runId: string }) {
-  const { run, error, isLoading } = useRun(runId);
+export function MyComponent({
+  runId,
+  publicAccessToken,
+}: {
+  runId: string;
+  publicAccessToken: string;
+}) {
+  const { run, error, isLoading } = useRun(runId, { accessToken: publicAccessToken });
 
   if (isLoading) return <div>Loading...</div>;
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading...</div>;
 
   return <div>Run: {run.id}</div>;
 }
@@ -37,13 +44,21 @@ The `run` object returned is the same as the [run object](/management/runs/retri
 import { useRun } from "@trigger.dev/react-hooks";
 import type { myTask } from "@/trigger/myTask";
 
-export function MyComponent({ runId }: { runId: string }) {
+export function MyComponent({
+  runId,
+  publicAccessToken,
+}: {
+  runId: string;
+  publicAccessToken: string;
+}) {
   const { run, error, isLoading } = useRun<typeof myTask>(runId, {
+    accessToken: publicAccessToken,
     refreshInterval: 0, // Disable polling
   });
 
   if (isLoading) return <div>Loading...</div>;
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading...</div>;
 
   // Now run.payload and run.output are correctly typed
 

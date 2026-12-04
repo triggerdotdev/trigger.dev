@@ -19,6 +19,7 @@ import {
   createSnapshotRolloutResolver,
   type SnapshotRolloutFlags,
 } from "./snapshotStoreRollout.server";
+import { createOrganizationFlagsReader } from "./organizationFlags.server";
 
 function countOrganizationReads<T extends { $extends: (...args: any[]) => any }>(prisma: T) {
   const counter = { reads: 0 };
@@ -48,7 +49,10 @@ postgresTest(
     const { counter, observed } = countOrganizationReads(prisma);
 
     // Two hits within the TTL make one DB call, even after the org row changes.
-    const cached = createSnapshotRolloutResolver(() => undefined, observed, { dialCacheMs: 200 });
+    const cached = createSnapshotRolloutResolver(
+      () => undefined,
+      createOrganizationFlagsReader({ prisma: observed, ttlMs: 200, maxEntries: 10 })
+    );
     expect(await cached.resolveDial(org.id)).toBe("redis-only");
     await prisma.organization.update({
       where: { id: org.id },
@@ -69,8 +73,7 @@ postgresTest(
     });
     const absent = createSnapshotRolloutResolver(
       () => ({ snapshotStoreMode: "redis-read" }),
-      observed,
-      { dialCacheMs: 200 }
+      createOrganizationFlagsReader({ prisma: observed, ttlMs: 200, maxEntries: 10 })
     );
     counter.reads = 0;
     expect(await absent.resolveDial(org.id)).toBe("redis-read");
@@ -78,7 +81,10 @@ postgresTest(
     expect(counter.reads).toBe(1);
 
     // Supplied organization flags bypass the cache and are never stored in it.
-    const supplied = createSnapshotRolloutResolver(() => undefined, observed, { dialCacheMs: 200 });
+    const supplied = createSnapshotRolloutResolver(
+      () => undefined,
+      createOrganizationFlagsReader({ prisma: observed, ttlMs: 200, maxEntries: 10 })
+    );
     counter.reads = 0;
     expect(await supplied.resolveDial(org.id, { snapshotStoreMode: "redis-only" })).toBe(
       "redis-only"
@@ -93,7 +99,10 @@ postgresTest(
     expect(counter.reads).toBe(1);
 
     // TTL 0 disables caching: every read makes a DB call.
-    const uncached = createSnapshotRolloutResolver(() => undefined, observed, { dialCacheMs: 0 });
+    const uncached = createSnapshotRolloutResolver(
+      () => undefined,
+      createOrganizationFlagsReader({ prisma: observed, ttlMs: 0, maxEntries: 10 })
+    );
     counter.reads = 0;
     await uncached.resolveDial(org.id);
     await uncached.resolveDial(org.id);
@@ -119,7 +128,10 @@ postgresTest(
       },
     });
     let published: SnapshotRolloutFlags | undefined;
-    const rollout = createSnapshotRolloutResolver(() => published, observed);
+    const rollout = createSnapshotRolloutResolver(
+      () => published,
+      createOrganizationFlagsReader({ prisma: observed, ttlMs: 0, maxEntries: 1 })
+    );
     expect(await rollout.resolveDial(org.id)).toBe("off");
 
     for (const mode of ["off", "dual-write", "redis-read", "redis-only"] as const) {
@@ -168,7 +180,10 @@ containerTest(
         },
       },
     });
-    const rollout = createSnapshotRolloutResolver(() => published, observed);
+    const rollout = createSnapshotRolloutResolver(
+      () => published,
+      createOrganizationFlagsReader({ prisma: observed, ttlMs: 0, maxEntries: 1 })
+    );
     const postgres = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
     const redis = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
     const readSources: string[] = [];

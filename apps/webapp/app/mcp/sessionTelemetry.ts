@@ -1,6 +1,6 @@
 import { CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
-import type { McpFoundBy } from "./gate/types";
+import type { McpFoundBy, McpRefusalKind } from "./gate/types";
 
 const SESSION_PATTERN = /^mcps_[0-9a-f-]{36}$/;
 
@@ -100,6 +100,50 @@ export function sessionStartedProperties(input: {
   };
 }
 
+export function feedbackProperties(input: {
+  message: string;
+  toolName?: string;
+  projectRef?: string;
+  type?: string;
+}) {
+  return {
+    message: input.message,
+    toolName: input.toolName,
+    projectRef: input.projectRef,
+    type: input.type,
+    source: "mcp",
+  };
+}
+
+export function missingCapabilityEvent(input: {
+  type?: string;
+  message: string;
+  toolName?: string;
+  projectRef?: string;
+  era?: string;
+  headers: Headers;
+}) {
+  if (input.type !== "missing_capability") return undefined;
+  const mcpSessionId =
+    input.era === "legacy"
+      ? sanitizeMcpSessionId(input.headers.get(MCP_SESSION_HEADER))
+      : undefined;
+  return {
+    event: "$mcp_missing_capability",
+    properties: {
+      ...(mcpSessionId ? sessionIds(mcpSessionId) : {}),
+      $mcp_intent: input.message,
+      $mcp_server_name: MCP_SERVER_INFO.name,
+      $mcp_server_version: MCP_SERVER_INFO.version,
+      $mcp_source: MCP_ANALYTICS_SOURCE,
+      $mcp_client_user_agent: userAgentOf(input.headers),
+      toolName: input.toolName,
+      projectRef: input.projectRef,
+      surface: "remote",
+    },
+  };
+}
+
 export function toolCalledProperties(input: {
   mcpSessionId?: string;
   tool: string;
@@ -108,7 +152,7 @@ export function toolCalledProperties(input: {
   args: unknown;
   environmentType?: string;
   denyReason?: string;
-  refusalKind?: string;
+  refusalKind?: McpRefusalKind;
   resultChars?: number;
   foundBy?: McpFoundBy;
   approvalDecision?: string;
@@ -121,7 +165,7 @@ export function toolCalledProperties(input: {
     ...sessionIds(input.mcpSessionId),
     $mcp_tool_name: input.tool,
     $mcp_duration_ms: input.durationMs,
-    $mcp_is_error: input.outcome === "error",
+    $mcp_is_error: input.outcome === "error" || input.refusalKind !== undefined,
     $mcp_server_name: MCP_SERVER_INFO.name,
     $mcp_server_version: MCP_SERVER_INFO.version,
     $mcp_source: MCP_ANALYTICS_SOURCE,
@@ -136,6 +180,7 @@ export function toolCalledProperties(input: {
     environmentType: input.environmentType,
     denyReason: input.denyReason,
     refusalKind: input.refusalKind,
+    ...(input.refusalKind ? { $mcp_error_message: input.refusalKind } : {}),
     resultChars: input.resultChars,
     foundBy: input.foundBy,
     approvalDecision: input.approvalDecision,

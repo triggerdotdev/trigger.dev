@@ -1,6 +1,8 @@
 import { prisma } from "~/db.server";
 import type { McpToolDefinition } from "../registry.server";
+import type { McpIdentity } from "../types";
 import { fenceUntrusted } from "../gate/fence.server";
+import { projectListText } from "./format/projectList";
 import { defineReadTool, textResult } from "./define.server";
 import { LIST_PROJECTS_AUTH, listUsableProjects, withoutRefused } from "./projectsList.server";
 import { ListOrgsInput, ListProjectsInput } from "./schemas/orgs";
@@ -14,6 +16,16 @@ const notAvailableText = (count: number) =>
 const withHidden = (text: string, hidden: number) =>
   hidden === 0 ? text : [text, notAvailableText(hidden)].filter(Boolean).join("\n\n");
 
+const memberOrganizations = async (identity: McpIdentity) => {
+  const member = await prisma.organization.findMany({
+    where: {
+      deletedAt: null,
+      members: { some: { userId: identity.userId } },
+    },
+  });
+  return withoutRefused(member, (org) => org.id, identity);
+};
+
 const listOrgs = defineReadTool({
   name: "list_orgs",
   title: "List Organizations",
@@ -22,13 +34,7 @@ const listOrgs = defineReadTool({
   shape: ListOrgsInput.shape,
   auth: { user: true, action: "read", subject: "organizations" },
   run: async (_input, { identity }) => {
-    const member = await prisma.organization.findMany({
-      where: {
-        deletedAt: null,
-        members: { some: { userId: identity.userId } },
-      },
-    });
-    const { items: orgs, hidden } = await withoutRefused(member, (org) => org.id, identity);
+    const { items: orgs, hidden } = await memberOrganizations(identity);
     return textResult(
       withHidden(
         orgs
@@ -50,39 +56,13 @@ const listProjects = defineReadTool({
     "List all projects for the current user, useful for when searching for a project and for looking up a projectRef",
   shape: ListProjectsInput.shape,
   auth: LIST_PROJECTS_AUTH,
-  run: async (_input, { identity }) => {
+  run: async (input, { identity }) => {
     const { items: projects, hidden } = await listUsableProjects(identity);
-
-    const groupedByOrg = new Map<
-      string,
-      { organization: (typeof projects)[number]["organization"]; projects: typeof projects }
-    >();
-    for (const project of projects) {
-      const group = groupedByOrg.get(project.organization.id) ?? {
-        organization: project.organization,
-        projects: [],
-      };
-      group.projects.push(project);
-      groupedByOrg.set(project.organization.id, group);
-    }
-
-    const contents = [...groupedByOrg.values()]
-      .map((group) => {
-        const parts = [
-          `## Organization ${fenceUntrusted(group.organization.title, "org-title")} (id=${group.organization.id}) (slug=${group.organization.slug}) projects:`,
-        ];
-
-        for (const project of group.projects) {
-          parts.push(
-            `- ${fenceUntrusted(project.name, "project-name")} (projectRef=${project.externalRef}) (slug=${project.slug}) (createdAt=${project.createdAt.toISOString()})`
-          );
-        }
-
-        return parts.join("\n");
-      })
-      .join("\n");
-
-    return textResult(withHidden(contents, hidden));
+    const organizations =
+      input.organization !== undefined
+        ? (await memberOrganizations(identity)).items.map((org) => org.slug)
+        : [];
+    return textResult(withHidden(projectListText(projects, input, organizations), hidden));
   },
 });
 

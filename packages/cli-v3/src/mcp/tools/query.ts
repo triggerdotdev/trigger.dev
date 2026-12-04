@@ -1,6 +1,7 @@
 import type { QuerySchemaResponseBody, QuerySchemaTable } from "@trigger.dev/core/v3/schemas";
 import { toolsMetadata } from "../config.js";
-import { formatQueryResults } from "../formatters.js";
+import { fencedQueryResults, QUERY_RESULT_CHARS } from "../formatters.js";
+import { capText, escapeUntrusted, fenceUntrusted } from "../untrusted.js";
 import { QueryInput, QuerySchemaInput } from "../schemas.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
@@ -44,7 +45,7 @@ export const queryTool = {
 
     if (result.format === "json") {
       const rowCount = result.results.length;
-      const formatted = formatQueryResults(result.results as Record<string, unknown>[]);
+      const formatted = fencedQueryResults(result.results as Record<string, unknown>[], "query");
 
       const content = [
         `## Query Results (${rowCount} row${rowCount === 1 ? "" : "s"})`,
@@ -58,7 +59,15 @@ export const queryTool = {
     }
 
     return {
-      content: [{ type: "text" as const, text: result.results }],
+      content: [
+        {
+          type: "text" as const,
+          text: fenceUntrusted(
+            capText(escapeUntrusted(result.results), QUERY_RESULT_CHARS),
+            "query"
+          ),
+        },
+      ],
     };
   }),
 };

@@ -5,6 +5,8 @@
 // carries only the version, residency, and organizationId (the run id is always available on the message
 // itself, so it is never duplicated on the wire).
 
+import type { Prisma } from "@trigger.dev/database";
+
 /** A run's fixed storage residency. */
 export type SnapshotResidency = "postgres" | "mirrored" | "redis-primary";
 
@@ -43,6 +45,29 @@ export function metadataWithSnapshotResidency(
     throw new Error("Snapshot storage metadata requires an object");
   }
   return { ...metadata, snapshotStore: { version: 1, residency } };
+}
+
+/**
+ * Set on a run's TaskRun annotations, in the INSERT that creates the run, when it is born
+ * redis-primary. Once the run's MemoryDB state and residency marker age out, this is the durable
+ * proof the run was redis-primary. Code that predates it ignores the key.
+ */
+export function annotationsWithRedisPrimaryBirth(annotations: unknown): Prisma.InputJsonObject {
+  const base =
+    typeof annotations === "object" && annotations !== null && !Array.isArray(annotations)
+      ? (annotations as Prisma.InputJsonObject)
+      : {};
+  return { ...base, redisPrimaryBirth: true };
+}
+
+/** True when the run's annotations record a redis-primary birth. */
+export function hasRedisPrimaryBirth(annotations: unknown): boolean {
+  return (
+    typeof annotations === "object" &&
+    annotations !== null &&
+    !Array.isArray(annotations) &&
+    (annotations as Record<string, unknown>).redisPrimaryBirth === true
+  );
 }
 
 /** Operation-local server context derived from a stored snapshot. Never sent to a runner. */

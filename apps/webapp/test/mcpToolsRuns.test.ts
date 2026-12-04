@@ -74,6 +74,7 @@ import {
   traceLinesPage,
 } from "~/mcp/tools/format/runs";
 import { createRunsTools } from "~/mcp/tools/runs.server";
+import { encodeRunsCursor } from "~/services/runsRepository/runsCursor.server";
 import { runNotFoundAnswer } from "~/mcp/tools/runElsewhere.server";
 import type { McpAuthorizeFor } from "~/mcp/gate/types";
 import { RunsListQueryError } from "~/services/runsRepository/runsRepository.server";
@@ -281,7 +282,9 @@ describe("mcp read tools", () => {
 
       const denied = await list({ ...scope, projectRef: b.project.externalRef }, identity, request);
       expect(denied.isError).toBe(true);
-      expect(textOf(denied)).toBe("Not authorized");
+      expect(textOf(denied)).toBe(
+        `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call list_runs again.`
+      );
     }
   );
 
@@ -399,10 +402,27 @@ describe("mcp read tools", () => {
     const text = textOf(await tool(orgsTools, "list_projects")({}, identity, request));
 
     expect(text).toContain(a.project.externalRef);
-    expect(text).toContain(`<untrusted-data source="org-title"`);
-    expect(text).toContain(`<untrusted-data source="project-name"`);
+    expect(text).toContain(`<untrusted-data source="project-list"`);
+    expect(text).toContain(`${JSON.stringify(a.project.name)} projectRef=${a.project.externalRef}`);
     expect(text).not.toContain(b.project.externalRef);
   });
+
+  postgresTest(
+    "list_projects answers a foreign and a random organization slug alike",
+    async ({ prisma }) => {
+      const { b, identity, request } = await seed(prisma);
+      await prisma.project.updateMany({ where: { id: b.project.id }, data: { version: "V3" } });
+      const list = async (organization: string) =>
+        textOf(await tool(orgsTools, "list_projects")({ organization }, identity, request));
+
+      const foreign = await list(b.organization.slug);
+      const random = await list("no-such-organization");
+
+      expect(foreign).toBe(random);
+      expect(foreign).not.toContain(b.organization.title);
+      expect(foreign).not.toContain(b.project.externalRef);
+    }
+  );
 
   postgresTest("run tools do not reach another environment's run", async ({ prisma }) => {
     const { runB, identity, request, scope } = await seed(prisma);
@@ -969,7 +989,9 @@ describe("mcp read tools", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("Not authorized");
+    expect(textOf(result)).toBe(
+      `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call list_preview_branches again.`
+    );
   });
 
   postgresTest("get_task_schema returns the task's payload schema", async ({ prisma }) => {
@@ -1391,6 +1413,44 @@ describe("mcp read tools", () => {
     expect(text).toContain("abc123 | v20250101.1 | DEPLOYED | 2025-01-01 00:00:00 UTC");
   });
 
+  postgresTest(
+    "list_deploys fences only a non-empty commit message, capped",
+    async ({ prisma }) => {
+      const { ids, identity, request, scope } = await seed(prisma);
+      const messages = {
+        nullmsg: null,
+        emptymsg: "",
+        blankmsg: "  \n",
+        longmsg: "m".repeat(5_000),
+      };
+      for (const [n, [shortCode, commitMessage]] of Object.entries(messages).entries()) {
+        await prisma.workerDeployment.create({
+          data: {
+            friendlyId: uniqueId("deployment"),
+            contentHash: "hash",
+            shortCode,
+            version: `20250401.${n}`,
+            status: "DEPLOYED",
+            projectId: ids.projectId,
+            environmentId: ids.environmentId,
+            git: { commitMessage },
+          },
+        });
+      }
+
+      const text = textOf(await tool(deploysTools, "list_deploys")(scope, identity, request));
+      const row = (code: string) => text.split("\n").find((line) => line.startsWith(`- ${code} `));
+
+      expect({
+        nullmsg: row("nullmsg")?.includes("untrusted-data"),
+        emptymsg: row("emptymsg")?.includes("untrusted-data"),
+        blankmsg: row("blankmsg")?.includes("untrusted-data"),
+        capped:
+          text.includes("truncated, 5000 characters in total") && !text.includes("m".repeat(300)),
+      }).toEqual({ nullmsg: false, emptymsg: false, blankmsg: false, capped: true });
+    }
+  );
+
   postgresTest("list_deploys pages by cursor and rejects an invalid one", async ({ prisma }) => {
     const { ids, identity, request, scope } = await seed(prisma);
     for (let n = 0; n < 7; n++) {
@@ -1638,7 +1698,9 @@ describe("list_runs dashboard filters", () => {
         identity,
         request
       );
-      expect(textOf(denied)).toBe("Not authorized");
+      expect(textOf(denied)).toBe(
+        `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call list_runs again.`
+      );
     }
   );
 
@@ -1796,4 +1858,37 @@ describe("list_run_tags", () => {
       expect(textOf(invalid)).toContain("period must be a duration");
     }
   );
+});
+
+describe("list_runs unreadable arguments", () => {
+  postgresTest("refuses a bad period or cursor and reads nothing", async ({ prisma }) => {
+    const { identity, request, scope } = await seed(prisma);
+    const listRuns = vi.fn(listRunsFromDb(prisma));
+    const list = tool(createRunsTools({ listRuns }), "list_runs");
+
+    const texts = [];
+    for (const args of [
+      { period: "abc" },
+      { period: "0d" },
+      { cursor: "garbage" },
+      { before: "notarealcursor" },
+    ]) {
+      const result = await list({ ...scope, ...args }, identity, request);
+      texts.push([result.isError, textOf(result)]);
+    }
+    const valid = await list(
+      { ...scope, period: "7d", cursor: encodeRunsCursor(Date.now(), "cursor-run") },
+      identity,
+      request
+    );
+
+    expect(texts).toEqual([
+      [true, expect.stringMatching(/^The period argument .*abc.* is not a duration\. .*Nothing/)],
+      [true, expect.stringMatching(/^The period argument .*0d.* is not a duration/)],
+      [true, expect.stringMatching(/^The cursor argument is invalid\. The cursor is not valid\./)],
+      [true, expect.stringMatching(/^The before argument is invalid\. The cursor is not valid\./)],
+    ]);
+    expect(listRuns).toHaveBeenCalledTimes(1);
+    expect(valid.isError).toBeFalsy();
+  });
 });

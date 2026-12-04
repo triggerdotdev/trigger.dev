@@ -657,7 +657,7 @@ const MISSING_ARGS: Array<{
     tool: "trigger_task",
     args: { ...project, taskId: "my-task", payload: {} },
     scope: "write:tasks",
-    names: ["The trigger was refused", "trigger_task"],
+    names: ["no current version", "Nothing was triggered"],
   },
   {
     tool: "get_current_worker",
@@ -813,20 +813,37 @@ async function seed(prisma: PrismaClient) {
   const setRemoteMcp = (featureFlags: object) =>
     prisma.organization.update({ where: { id: a.organization.id }, data: { featureFlags } });
 
-  return { outsiderCall, uatCall, bareCall, setRemoteMcp, organization: a.organization };
+  return {
+    outsiderCall,
+    uatCall,
+    bareCall,
+    setRemoteMcp,
+    organization: a.organization,
+    projectRef: a.project.externalRef,
+  };
 }
 
 describe("mcp tools authorization matrix", () => {
   // Catches: a tool whose gate resolves the subject but skips the org-membership check.
   postgresTest("every tool denies a non-member of the org", async ({ prisma }) => {
-    const { outsiderCall } = await seed(prisma);
+    const { outsiderCall, projectRef } = await seed(prisma);
 
     const outcomes: Record<string, string> = {};
     for (const { tool, args } of TOOLS) {
       outcomes[tool] = textOf(await outsiderCall(tool, args));
     }
 
-    expect(outcomes).toEqual(Object.fromEntries(TOOLS.map(({ tool }) => [tool, "Not authorized"])));
+    expect(outcomes).toEqual(
+      Object.fromEntries(
+        TOOLS.map(({ tool }) => [
+          tool,
+          expect.toBeOneOf([
+            "Not authorized",
+            `Project ${projectRef} was not found among the projects you can use. Call list_projects to find the project, then call ${tool} again.`,
+          ]),
+        ])
+      )
+    );
   });
 
   postgresTest(
@@ -959,9 +976,11 @@ describe("mcp tools authorization matrix", () => {
   postgresTest(
     "a member's call to a missing environment names it, an outsider's does not",
     async ({ prisma }) => {
-      const { uatCall, outsiderCall } = await seed(prisma);
+      const { uatCall, outsiderCall, projectRef } = await seed(prisma);
       resetConfirmations({ autoApprove: false });
       const args = { runId: "run_1" };
+      const notFound = (tool: string) =>
+        `Project ${projectRef} was not found among the projects you can use. Call list_projects to find the project, then call ${tool} again.`;
 
       const outcomes = {
         defaulted: textOf(await uatCall("cancel_run", args, ["write:runs"])),
@@ -979,8 +998,8 @@ describe("mcp tools authorization matrix", () => {
           "cancel_run could not use the dev environment of this project: environment was not given, so dev was used, and it does not exist for you. Pass environment (list them with list_environments).",
         explicit:
           "get_run_details could not use the staging environment of this project: it does not exist for you. Pass environment (list them with list_environments).",
-        outsiderDefaulted: "Not authorized",
-        outsiderExplicit: "Not authorized",
+        outsiderDefaulted: notFound("cancel_run"),
+        outsiderExplicit: notFound("get_run_details"),
       });
       expect(pending()).toEqual([]);
     }

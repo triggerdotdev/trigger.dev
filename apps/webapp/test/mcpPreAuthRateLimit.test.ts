@@ -37,10 +37,13 @@ async function withServer(
     "/mcp",
     createMcpRouter({
       allowedOrigin: origin,
+      remoteMcpOpen: () => true,
+      userHasRemoteMcp: async (userId) => userId === "Bearer valid",
       authenticate: async (request) => {
         authCalls++;
-        if (request.headers.get("authorization") === "Bearer valid") {
-          return { ok: true, identity: {} as McpIdentity };
+        const bearer = request.headers.get("authorization");
+        if (bearer === "Bearer valid" || bearer === "Bearer ineligible") {
+          return { ok: true, identity: { userId: bearer } as McpIdentity };
         }
         return { ok: false, response: new Response("unauthorized", { status: 401 }) };
       },
@@ -130,6 +133,33 @@ describe("MCP pre-auth IP rate limit", () => {
     await withServer(preAuth, async (post) => {
       const res = await post({ authorization: "Bearer forged", "x-forwarded-for": "3.3.3.3" });
       expect(res.status).toBe(401);
+    });
+  });
+
+  // Catches: an eligibility refusal not counted against the pre-auth budget.
+  redisTest("counts refused ineligible users like failed auth", async ({ redisOptions }) => {
+    const preAuth = createMcpPreAuthRateLimit({ redis: { ...redisOptions, tlsDisabled: true } });
+    await withServer(preAuth, async (post, calls) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-01-01T00:00:01Z"));
+      try {
+        for (let i = 0; i < 120; i++) {
+          const res = await post({
+            authorization: "Bearer ineligible",
+            "x-forwarded-for": "5.5.5.5",
+          });
+          expect(res.status).toBe(404);
+        }
+        const before = calls();
+        const limited = await post({
+          authorization: "Bearer ineligible",
+          "x-forwarded-for": "5.5.5.5",
+        });
+        expect(limited.status).toBe(429);
+        expect(calls()).toBe(before);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

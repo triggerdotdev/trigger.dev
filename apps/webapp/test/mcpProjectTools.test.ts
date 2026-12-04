@@ -412,7 +412,9 @@ describe("delete_project", () => {
     expect(result.isError).toBeUndefined();
     expect((await project()).deletedAt).toBeInstanceOf(Date);
     expect(await masterQueueMembers(a.project.id)).toEqual([]);
-    expect(textOf(again)).toBe("Not authorized");
+    expect(textOf(again)).toBe(
+      `Project ${a.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call delete_project again.`
+    );
   });
 
   // Catches: live run counts in the approval binding, or a stable fact (schedules, environments) left out of it.
@@ -625,7 +627,7 @@ describe("delete_project", () => {
       missingScope: "Insufficient scope: this tool requires manage:project",
       environmentToken: "Not authorized",
       otherOrgToken: "Not authorized",
-      nonMember: "Not authorized",
+      nonMember: `Project ${a.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call delete_project again.`,
     });
     expect(pending()).toEqual([]);
     expect((await project()).deletedAt).toBeNull();

@@ -8,6 +8,7 @@ import {
 } from "@trigger.dev/core/v3";
 import { toolsMetadata } from "../config.js";
 import { CommonProjectsInput } from "../schemas.js";
+import { fenceUntrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
 // ─── In-memory chat sessions ──────────────────────────────────────
@@ -284,7 +285,7 @@ export const sendAgentMessageTool = {
     // Track the assistant response for continuation payloads
     session.messages.push(assistantMessage);
 
-    const formatted = formatAssistantParts(assistantMessage.parts);
+    const formatted = replyText(assistantMessage.parts);
     const footer = `\n\n---\nRun: ${session.runId}`;
 
     return {
@@ -497,6 +498,11 @@ async function collectAgentResponse(
 }
 
 // ─── Response formatter ──────────────────────────────────────────
+
+export function replyText(parts: Array<{ type: string; [key: string]: unknown }>): string {
+  const formatted = formatAssistantParts(parts);
+  return formatted ? fenceUntrusted(formatted, "agent") : "";
+}
 
 function formatAssistantParts(parts: Array<{ type: string; [key: string]: unknown }>): string {
   const sections: string[] = [];

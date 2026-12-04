@@ -254,8 +254,12 @@ function classifyHostedTools(hosted: string[], cli: string[], remoteOnly: string
 const toJson = (shape: z.ZodRawShape) => z.toJSONSchema(z.object(shape), { io: "input" });
 
 const REMOTE_DESCRIBED = ["projectRef", "environment", "branch"];
-const twinSchema = (shape: z.ZodRawShape) => {
-  const { configPath: _configPath, ...rest } = shape;
+const REMOTE_ONLY_ARGS: Record<string, string[]> = {};
+const twinSchema = (shape: z.ZodRawShape, remoteOnly: string[] = []) => {
+  const { configPath: _configPath, ...kept } = shape;
+  const rest = Object.fromEntries(
+    Object.entries(kept).filter(([key]) => !remoteOnly.includes(key))
+  );
   const json = toJson(rest) as {
     properties?: Record<string, { description?: string; default?: unknown }>;
   };
@@ -323,7 +327,20 @@ describe("MCP remote/CLI contract", () => {
     expect(remote.annotations?.title).toBe(cli.annotations?.title);
     expect(remote.annotations?.readOnlyHint).toBe(cli.annotations?.readOnlyHint);
     expect(remote.annotations?.destructiveHint).toBe(cli.annotations?.destructiveHint);
-    expect(twinSchema(remote.inputSchema)).toEqual(twinSchema(cli.inputSchema));
+    expect(twinSchema(remote.inputSchema, REMOTE_ONLY_ARGS[name])).toEqual(
+      twinSchema(cli.inputSchema)
+    );
+  });
+
+  it("lists only arguments the remote tool has and the CLI twin lacks as remote-only", () => {
+    for (const [name, args] of Object.entries(REMOTE_ONLY_ARGS)) {
+      const remote = mcpTools.find((t) => t.name === name)!;
+      const cli = cliAll.get(name)!;
+      for (const arg of args) {
+        expect(Object.keys(remote.inputSchema)).toContain(arg);
+        expect(Object.keys(cli.inputSchema)).not.toContain(arg);
+      }
+    }
   });
 
   // Catches: a CLI or remote-only write tool advertised as read-only.

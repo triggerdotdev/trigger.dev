@@ -11,10 +11,11 @@ import { isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import pLimit from "p-limit";
 import { z } from "zod";
-import { Counter, Gauge } from "prom-client";
+import { Counter, Gauge, Histogram } from "prom-client";
 import { register } from "../metrics.js";
 import { type K8sApi, withTimeout } from "../clients/kubernetes.js";
 import { attemptOfRunnerId } from "../util.js";
+import { fromContext, setExtra } from "../wideEvents/index.js";
 
 const CONTROL_TIMEOUT_MS = 2_000;
 const MAX_CONTROL_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -56,6 +57,53 @@ const continuedBindings = new Counter({
 });
 for (const trigger of ["continue", "suspend"]) {
   for (const outcome of ["bound", "lost"]) continuedBindings.inc({ trigger, outcome }, 0);
+}
+
+const PLACEMENT_MISS_REASONS = [
+  "not_ready",
+  "interceptor_unavailable",
+  "caller_mismatch",
+  "allocation_not_empty",
+  "allocation_mismatch",
+  "lookup_failed",
+  "superseded",
+  "allocation_busy",
+] as const;
+type PlacementMissReason = (typeof PLACEMENT_MISS_REASONS)[number];
+
+const placementMisses = new Counter({
+  name: "supervisor_secret_proxy_placement_misses_total",
+  help: "Placement lookups for a proxy VM's start, continue or rebind that returned none, by reason",
+  labelNames: ["reason"],
+  registers: [register],
+});
+for (const reason of PLACEMENT_MISS_REASONS) placementMisses.inc({ reason }, 0);
+
+export function missed(reason: PlacementMissReason): undefined {
+  placementMisses.inc({ reason });
+  setExtra(fromContext(), "secret_proxy.placement_miss", reason);
+  return undefined;
+}
+
+const stepDuration = new Histogram({
+  name: "supervisor_secret_proxy_step_duration_seconds",
+  help: "Time a proxy VM's start or continue spends on secret proxy work, by step (placement, binding)",
+  labelNames: ["step"],
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
+  registers: [register],
+});
+
+/** Times `work` as one secret proxy step, whether it resolves or throws. */
+export async function timeSecretProxyStep<T>(
+  step: "placement" | "binding",
+  work: () => Promise<T>
+): Promise<T> {
+  const end = stepDuration.startTimer({ step });
+  try {
+    return await work();
+  } finally {
+    end();
+  }
 }
 
 function readinessMetric(): Gauge {
@@ -207,6 +255,13 @@ export class SecretProxyAllocationBusyError extends Error {
     readonly discovered?: { runId: string; guestId: string; bindingId: string }
   ) {
     super("Secret proxy allocation is busy");
+  }
+}
+
+/** The interceptor's allocation for this Pod is not the VM the Runner describes. */
+class AllocationMismatchError extends Error {
+  constructor() {
+    super("Secret proxy allocation does not match the Runner");
   }
 }
 
@@ -686,7 +741,7 @@ export class SecretProxyBindings {
       (publishedGuestId && allocation.guestId !== publishedGuestId) ||
       !!allocation.restrictedNetwork !== !!placement.restrictedNetwork
     )
-      return denied();
+      throw new AllocationMismatchError();
     if (!recovering) await this.requireEmpty(allocation, placement);
     return {
       ...placement,
@@ -779,14 +834,9 @@ export class SecretProxyBindings {
     caller: SecretProxyCaller,
     { continuing = false } = {}
   ): Promise<SecretProxyPlacement | undefined> {
-    if (
-      !this.ready ||
-      this.stopped ||
-      !caller.claims ||
-      !caller.runnerId ||
-      !sourceIp(caller.sourceIp)
-    )
-      return;
+    if (!this.ready || this.stopped) return missed("not_ready");
+    if (!caller.claims || !caller.runnerId || !sourceIp(caller.sourceIp))
+      return missed("caller_mismatch");
     let cached = this.placements.get(this.runnerPlacements.get(caller.runnerId) ?? "");
     let allocation: z.infer<typeof Allocation> | undefined;
     try {
@@ -794,21 +844,21 @@ export class SecretProxyBindings {
     } catch {
       // The interceptor stayed down for the whole restart budget: keep the cached placement and
       // don't wait a second budget on a fresh lookup.
-      return;
+      return missed("interceptor_unavailable");
     }
     if (cached && !allocation) {
       this.forgetPlacement(cached);
       cached = undefined;
     }
     if (cached && allocation) {
-      if (!matchesPlacementCaller(cached, caller)) return;
+      if (!matchesPlacementCaller(cached, caller)) return missed("caller_mismatch");
       if (!cached.bindingId) {
         try {
           await this.requireEmpty(allocation, cached);
         } catch (error) {
           if (error instanceof SecretProxyAllocationBusyError) throw error;
           this.forgetPlacement(cached);
-          return;
+          return missed("allocation_not_empty");
         }
       }
     }
@@ -830,7 +880,9 @@ export class SecretProxyBindings {
             })
             .catch((error) => {
               if (error instanceof SecretProxyAllocationBusyError) throw error;
-              return undefined;
+              return missed(
+                error instanceof AllocationMismatchError ? "allocation_mismatch" : "lookup_failed"
+              );
             })
             .finally(() => {
               if (this.placementLookups.get(caller.runnerId!) === pending)
@@ -849,19 +901,19 @@ export class SecretProxyBindings {
           owner.claims?.environment_id !== caller.claims.environment_id ||
           owner.claims?.deployment !== caller.claims.deployment
         )
-          return;
+          return missed("caller_mismatch");
         throw error;
       }
     }
+    // A failed lookup was counted where it failed.
+    if (!cached) return;
+    if (this.stopped || !this.ready) return missed("not_ready");
+    if (this.placements.get(cached.podUid) !== cached) return missed("superseded");
     if (
-      !cached ||
-      this.stopped ||
-      !this.ready ||
-      this.placements.get(cached.podUid) !== cached ||
       !matchesPlacementCaller(cached, caller) ||
       (cached.pinned && caller.runId !== cached.bootstrapRunId)
     )
-      return;
+      return missed("caller_mismatch");
     if (cached.bindingId || (cached.pinned && cached.hasBeenBound && !continuing))
       throw new SecretProxyAllocationBusyError(cached);
     this.placements.delete(cached.podUid);

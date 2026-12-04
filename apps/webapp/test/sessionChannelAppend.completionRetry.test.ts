@@ -13,6 +13,7 @@ import { Redis, type RedisOptions } from "ioredis";
 import { describe, expect, vi } from "vitest";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { createWaitpointStoreEnabledResolver } from "~/v3/utils/waitpointStoreEnabled.server";
+import { createOrganizationFlagsReader } from "~/v3/utils/organizationFlags.server";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -54,7 +55,11 @@ async function setup(prisma: PrismaClient, redisOptions: RedisOptions, storeEnab
     },
     tracer: trace.getTracer("test", "0.0.0"),
     // The production resolver: the organization's featureFlags row decides.
-    waitpointStoreEnabled: createWaitpointStoreEnabledResolver(() => undefined, prisma),
+    waitpointStoreEnabled: createWaitpointStoreEnabledResolver(
+      () => undefined,
+      createOrganizationFlagsReader({ prisma: prisma, ttlMs: 0, maxEntries: 1 }),
+      0
+    ),
     waitpointStore: store,
     waitpointFanoutStore: store,
     waitpointRouting: {

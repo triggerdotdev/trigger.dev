@@ -70,7 +70,7 @@ Some levels grant more than their name suggests:
 
 A deploy only writes environment variables when your build uses [`syncEnvVars`](/config/extensions/syncEnvVars) or another extension that syncs them. Only then does the key need **Env vars: Read and write**. Without it, the deploy fails when it syncs.
 
-A backend or CI key that creates or completes [waitpoint tokens](/wait-for-token) with `wait.createToken()` or `wait.completeToken()` needs **Waitpoints: Read and write**. The **Operator** preset includes it. The public access token returned with each waitpoint token can complete that token without an API key.
+A backend or CI key that creates or completes [waitpoint tokens](/wait-for-token) with `wait.createToken()` or `wait.completeToken()` needs **Waitpoints: Read and write**. If that's all the key does, use the **Waitpoints only** [preset](/apikeys#access-presets). The **Operator** preset includes it too. The public access token returned with each waitpoint token can complete that token without an API key.
 
 ## Use the key from CI
 

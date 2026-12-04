@@ -42,6 +42,8 @@ curl -X POST "https://api.trigger.dev/api/v1/webhooks/endpoints/stripe/disable" 
 | `FILTERED` | No subscriber's filter matched, or the endpoint has no subscribers. The reason shows the failed clause. |
 | `UNMATCHED` | Runs were waiting on the endpoint, but none matched and no subscriber took it. |
 
+For example, a run waits for a GitHub pull request to close, and GitHub sends that pull request's `opened` event first. The waiter doesn't match `opened`, so if no other waiter or subscriber takes it, the delivery is `UNMATCHED`.
+
 Delivery status tracks routing. Each run it started has its own status and retry history.
 
 ## Where a delivery went

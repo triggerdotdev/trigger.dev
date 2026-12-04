@@ -14,11 +14,7 @@ import { redirect, typedjson, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { GlobeLinesIcon } from "~/assets/icons/GlobeLinesIcon";
 import { InlineCode } from "~/components/code/InlineCode";
-import {
-  MainHorizontallyCenteredContainer,
-  PageBody,
-  PageContainer,
-} from "~/components/layout/AppLayout";
+import { PageBody, PageContainer } from "~/components/layout/AppLayout";
 import {
   Avatar,
   AvatarData,
@@ -35,11 +31,13 @@ import { Fieldset } from "~/components/primitives/Fieldset";
 import { FormButtons } from "~/components/primitives/FormButtons";
 import { FormError } from "~/components/primitives/FormError";
 import { Header2 } from "~/components/primitives/Headers";
+import { SettingsContainer, SettingsHeader } from "~/components/primitives/SettingsLayout";
 import { Hint } from "~/components/primitives/Hint";
 import { Input } from "~/components/primitives/Input";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
 import { NavBar, PageTitle } from "~/components/primitives/PageHeader";
+import { SlackConnectSettingsSection } from "~/components/SlackConnect";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/primitives/Popover";
 import { SpinnerWhite } from "~/components/primitives/Spinner";
 import { prisma } from "~/db.server";
@@ -389,7 +387,7 @@ export default function Page() {
       </NavBar>
 
       <PageBody>
-        <MainHorizontallyCenteredContainer>
+        <SettingsContainer>
           <div className="mb-3 border-b border-grid-dimmed pb-3">
             <Header2>Settings</Header2>
           </div>
@@ -435,8 +433,10 @@ export default function Page() {
               </Form>
             </div>
 
+            <SlackConnectSettingsSection />
+
             <div>
-              <Header2 spacing>Danger zone</Header2>
+              <SettingsHeader title="Danger zone" className="mb-3" />
               <Form
                 method="post"
                 {...getFormProps(deleteForm)}
@@ -484,7 +484,7 @@ export default function Page() {
               </Form>
             </div>
           </div>
-        </MainHorizontallyCenteredContainer>
+        </SettingsContainer>
       </PageBody>
     </PageContainer>
   );

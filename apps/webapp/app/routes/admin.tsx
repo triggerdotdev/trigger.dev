@@ -1,8 +1,12 @@
 import { Outlet, useSearchParams } from "@remix-run/react";
 import { typedjson } from "remix-typedjson";
+import { AdminEnvBanner } from "~/components/admin/AdminEnvBanner";
 import { LinkButton } from "~/components/primitives/Buttons";
 import { Tabs } from "~/components/primitives/Tabs";
 import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
+import { pageMeta } from "~/utils/pageTitle";
+
+export const meta = pageMeta("Admin");
 
 export const loader = dashboardLoader({ authorization: { requireSuper: true } }, async ({ user }) =>
   typedjson({ user })
@@ -15,6 +19,7 @@ export default function Page() {
 
   return (
     <div className="flex h-full w-full flex-col">
+      <AdminEnvBanner />
       <div className="flex items-center justify-between p-4">
         <Tabs
           tabs={[

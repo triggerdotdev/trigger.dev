@@ -1126,6 +1126,14 @@ export function v3BillingLimitsPath(organization: OrgForPath) {
   return `${organizationPath(organization)}/settings/billing-limits`;
 }
 
+export function sideMenuPreferencesPath() {
+  return `/resources/preferences/sidemenu`;
+}
+
+export function slackSupportInvitePath(organization: OrgForPath) {
+  return `/resources/orgs/${organizationParam(organization)}/slack-support-invite`;
+}
+
 export function v3PrivateConnectionsPath(organization: OrgForPath) {
   return `${organizationPath(organization)}/settings/private-connections`;
 }

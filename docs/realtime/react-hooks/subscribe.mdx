@@ -38,6 +38,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   return <div>Run: {run.id}</div>;
 }
@@ -61,6 +62,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   // Now run.payload and run.output are correctly typed
 
@@ -88,6 +90,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   return <div>Run: {run.id}</div>;
 }
@@ -139,8 +142,14 @@ The `useRealtimeRunsWithTag` hook allows you to subscribe to multiple runs with 
 
 import { useRealtimeRunsWithTag } from "@trigger.dev/react-hooks";
 
-export function MyComponent({ tag }: { tag: string }) {
-  const { runs, error } = useRealtimeRunsWithTag(tag);
+export function MyComponent({
+  tag,
+  publicAccessToken,
+}: {
+  tag: string;
+  publicAccessToken: string;
+}) {
+  const { runs, error } = useRealtimeRunsWithTag(tag, { accessToken: publicAccessToken });
 
   if (error) return <div>Error: {error.message}</div>;
 
@@ -160,8 +169,16 @@ To correctly type the runs payload and output, you can provide the type of your 
 import { useRealtimeRunsWithTag } from "@trigger.dev/react-hooks";
 import type { myTask } from "@/trigger/myTask";
 
-export function MyComponent({ tag }: { tag: string }) {
-  const { runs, error } = useRealtimeRunsWithTag<typeof myTask>(tag);
+export function MyComponent({
+  tag,
+  publicAccessToken,
+}: {
+  tag: string;
+  publicAccessToken: string;
+}) {
+  const { runs, error } = useRealtimeRunsWithTag<typeof myTask>(tag, {
+    accessToken: publicAccessToken,
+  });
 
   if (error) return <div>Error: {error.message}</div>;
 
@@ -183,8 +200,16 @@ If `useRealtimeRunsWithTag` could return multiple different types of tasks, you 
 import { useRealtimeRunsWithTag } from "@trigger.dev/react-hooks";
 import type { myTask1, myTask2 } from "@/trigger/myTasks";
 
-export function MyComponent({ tag }: { tag: string }) {
-  const { runs, error } = useRealtimeRunsWithTag<typeof myTask1 | typeof myTask2>(tag);
+export function MyComponent({
+  tag,
+  publicAccessToken,
+}: {
+  tag: string;
+  publicAccessToken: string;
+}) {
+  const { runs, error } = useRealtimeRunsWithTag<typeof myTask1 | typeof myTask2>(tag, {
+    accessToken: publicAccessToken,
+  });
 
   if (error) return <div>Error: {error.message}</div>;
 
@@ -211,6 +236,7 @@ You can also pass an array of tags, and use the `createdAt` option to only subsc
 
 ```tsx
 const { runs, error } = useRealtimeRunsWithTag(["user:123", "report"], {
+  accessToken: publicAccessToken,
   createdAt: "1h", // Only runs created in the last hour
 });
 ```
@@ -224,8 +250,14 @@ The `useRealtimeBatch` hook allows you to subscribe to a batch of runs by its th
 
 import { useRealtimeBatch } from "@trigger.dev/react-hooks";
 
-export function MyComponent({ batchId }: { batchId: string }) {
-  const { runs, error } = useRealtimeBatch(batchId);
+export function MyComponent({
+  batchId,
+  publicAccessToken,
+}: {
+  batchId: string;
+  publicAccessToken: string;
+}) {
+  const { runs, error } = useRealtimeBatch(batchId, { accessToken: publicAccessToken });
 
   if (error) return <div>Error: {error.message}</div>;
 
@@ -605,6 +637,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>Loading…</div>;
 
   return <div>Run: {run.id}</div>;
 }
@@ -632,6 +665,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>{enabled ? "Loading…" : "Not subscribed"}</div>;
 
   return <div>Run: {run.id}</div>;
 }
@@ -664,6 +698,7 @@ export function MyComponent({
   });
 
   if (error) return <div>Error: {error.message}</div>;
+  if (!run) return <div>{enabled ? "Loading…" : "Not subscribed"}</div>;
 
   return <div>Run: {run.id}</div>;
 }

@@ -1,5 +1,6 @@
 import { toolsMetadata } from "../config.js";
 import { CommonProjectsInput } from "../schemas.js";
+import { fenceUntrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
 export const listAgentsTool = {
@@ -53,7 +54,9 @@ export const listAgentsTool = {
     ];
 
     for (const agent of agents) {
-      contents.push(`- **${agent.slug}** (${agent.filePath})`);
+      contents.push(
+        `- **${fenceUntrusted(agent.slug, "agent-slug")}** (${fenceUntrusted(agent.filePath, "agent")})`
+      );
     }
 
     contents.push("");

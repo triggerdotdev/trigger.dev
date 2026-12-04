@@ -8,7 +8,6 @@ import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { v3BatchPath } from "~/utils/pathBuilder";
 import { MCP_REMOTE_TRIGGER_SOURCE } from "~/utils/triggerSource";
-import { findCurrentWorkerFromEnvironment } from "~/v3/models/workerDeployment.server";
 import { confirmationPreview, PREVIEW_LIMIT } from "../confirm/confirmation.server";
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpSubject } from "../gate/types";
@@ -22,16 +21,12 @@ import { escapeText } from "./format/runsEditPreview";
 import { READ_BUDGET_MS, startReadBudget } from "./readBudget.server";
 import { BATCH_TRIGGER_MAX_ITEMS, BatchTriggerTasksInput } from "./schemas/write";
 import { describeConcurrency } from "./tasksWrite.server";
+import { checkTaskVersions, namedTask } from "./taskVersions.server";
 
 type Item = BatchTriggerTasksInput["items"][number];
 type Plan = { preview: string } | { refuse: string };
 type CreatedRun = { id: string; taskId: string; reused: boolean; failure?: string };
 type CreatedBatch = { id: string; runCount: number; runs: CreatedRun[] | undefined };
-
-const TASK_ID_LIKE = /^[A-Za-z0-9][\w.:/-]{0,127}$/;
-
-const namedTask = (taskId: string) =>
-  TASK_ID_LIKE.test(taskId) ? taskId : fenceUntrusted(taskId, "task-id");
 
 const distinctTasks = (items: Item[]) => [...new Set(items.map((item) => item.taskId))];
 
@@ -67,43 +62,9 @@ async function planBatch(
   }
   const environment = { id: subject.environmentId, type: subject.environmentType };
   const { read } = startReadBudget(READ_BUDGET_MS, signal);
-  const tooSlow = { refuse: "Reading the environment's tasks took too long. Try again." };
-
-  // Primary reads: a promotion the replica has not applied must still make an approval stale.
-  const current = await read(() => findCurrentWorkerFromEnvironment(environment, prisma));
-  if (!current.ok) return tooSlow;
-  const currentVersion = current.value?.version;
-  const versions = [
-    ...new Set(input.items.flatMap((item) => item.options?.lockToVersion ?? currentVersion ?? [])),
-  ];
-  const known = await read(() =>
-    versions.length === 0
-      ? Promise.resolve([])
-      : prisma.backgroundWorkerTask.findMany({
-          where: {
-            runtimeEnvironmentId: environment.id,
-            slug: { in: boundedIn(distinctTasks(input.items)) },
-            worker: { version: { in: boundedIn(versions) } },
-          },
-          select: { slug: true, worker: { select: { version: true } } },
-        })
-  );
-  if (!known.ok) return tooSlow;
-
-  const found = new Set(known.value.map((task) => `${task.worker.version}\n${task.slug}`));
-  for (const item of input.items) {
-    const version = item.options?.lockToVersion ?? currentVersion;
-    if (version === undefined) {
-      return {
-        refuse: `${input.environment} has no current version yet, so no task can be triggered. Deploy, or run the dev command for the dev environment. Nothing was triggered.`,
-      };
-    }
-    if (!found.has(`${version}\n${item.taskId}`)) {
-      return {
-        refuse: `Task ${namedTask(item.taskId)} was not found in version ${version} of ${input.environment}, see list_tasks; nothing was triggered.`,
-      };
-    }
-  }
+  const checked = await checkTaskVersions(environment, input.environment, input.items, read);
+  if ("refuse" in checked) return checked;
+  const { currentVersion } = checked;
 
   const lines = [
     `batch_trigger_tasks in ${input.branch ? `${input.environment} branch ${escapeText(input.branch)}` : input.environment}: submits ${plural(input.items.length, "item")} in one batch. Each item creates a run, unless its idempotency or debounce key returns an existing run.`,

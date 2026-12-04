@@ -37,7 +37,7 @@ import {
 } from "@remix-run/react";
 import { json } from "@remix-run/server-runtime";
 import dotenv from "dotenv";
-import { useState } from "react";
+import { useReducer, useState } from "react";
 import invariant from "tiny-invariant";
 import { z } from "zod";
 import { EnvironmentLabel, environmentFullTitle } from "~/components/environments/EnvironmentLabel";
@@ -52,6 +52,8 @@ import { Input } from "~/components/primitives/Input";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
+import { ValueKindPicker } from "./ValueKindPicker";
+import { selectValueKind, type ValueKind } from "~/v3/environmentVariables/valueKind";
 import { Select, SelectItem } from "~/components/primitives/Select";
 import { Switch } from "~/components/primitives/Switch";
 import { TextLink } from "~/components/primitives/TextLink";
@@ -360,7 +362,6 @@ export default function Page() {
     allowEmptyEnvironmentVariableValues,
     vaultEnabled,
   } = parentData;
-  const [vault, setVault] = useState(false);
   const [domains, setDomains] = useState<string[]>([]);
   const [headers, setHeaders] = useState<string[]>(DEFAULT_PROXY_ALLOWED_HEADERS);
   // Creating a variable is a write, so gate the targets on write access.
@@ -375,10 +376,15 @@ export default function Page() {
   const { keyParam } = useParams();
   const searchParams = new URLSearchParams(location.search);
   // Secret by default; the key panel passes "0" to match a non-secret key.
-  const [isSecret, setIsSecret] = useState(
-    () => searchParams.get(NEW_VARIABLE_SECRET_PARAM) !== NEW_VARIABLE_NOT_SECRET
-  );
-  const [secretTouched, setSecretTouched] = useState(false);
+  const [{ visibility, vault, secretTouched }, setValueKind] = useReducer(selectValueKind, {
+    visibility:
+      searchParams.get(NEW_VARIABLE_SECRET_PARAM) === NEW_VARIABLE_NOT_SECRET
+        ? "readable"
+        : "secret",
+    vault: false,
+    secretTouched: false,
+  });
+  const valueKind = vault ? "proxy" : visibility;
   // The view this dialog sits on: the list with its filter, search and page, or the key panel
   // open on it.
   const attentionPath = attentionPagePath(location.pathname);
@@ -692,44 +698,25 @@ export default function Page() {
               </InputGroup>
             )}
 
-            {vaultEnabled && (
-              <InputGroup fullWidth>
-                <Switch
-                  name="vault"
-                  variant="medium"
-                  value="true"
-                  checked={vault}
-                  onCheckedChange={setVault}
-                  disabled={!vault && hasSeveralRows}
-                  className="-ml-2 inline-flex w-fit"
-                  label={<span className="text-text-bright">Secret Proxy</span>}
-                />
-                <Hint className="-mt-1">
-                  {!vault && hasSeveralRows
-                    ? "Secret Proxy adds one variable at a time. Remove the other rows to use it."
-                    : "This makes the value secret, only inserted into configured requests, and unavailable at build time."}
-                </Hint>
-              </InputGroup>
-            )}
             <InputGroup fullWidth>
-              {vault && <input type="hidden" name="isSecret" value="true" />}
+              <Label id="value-kind-label">Values</Label>
+              {vault && <input type="hidden" name="vault" value="true" />}
+              {valueKind !== "readable" && <input type="hidden" name="isSecret" value="true" />}
               {secretTouched && <input type="hidden" name="secretTouched" value="true" />}
-              <Switch
-                name={vault ? undefined : "isSecret"}
-                variant="medium"
-                checked={vault || isSecret}
-                onCheckedChange={(checked) => {
-                  setIsSecret(checked);
-                  setSecretTouched(true);
-                }}
-                disabled={vault}
-                value="true"
-                className="-ml-2 inline-flex w-fit"
-                label={<span className="text-text-bright">Secret value</span>}
+              <ValueKindPicker
+                value={valueKind}
+                onChange={setValueKind}
+                proxyEnabled={vaultEnabled ?? false}
+                hasSeveralRows={hasSeveralRows}
               />
-              <Hint className="-mt-1">
-                If enabled, you and your team will not be able to view the values after creation.
+              <Hint>
+                <span id="value-kind-hint">{VALUE_KIND_HINTS[valueKind]}</span>
               </Hint>
+              {vaultEnabled && !vault && hasSeveralRows && (
+                <Hint>
+                  <span id="proxy-unavailable">Remove the other rows to use Proxy.</span>
+                </Hint>
+              )}
             </InputGroup>
             <InputGroup fullWidth>
               <FieldLayout>
@@ -800,6 +787,12 @@ export default function Page() {
     </Dialog>
   );
 }
+
+const VALUE_KIND_HINTS: Record<ValueKind, string> = {
+  readable: "Your team can view these values after saving.",
+  secret: "Your team can’t view these values after saving.",
+  proxy: "No one can view them, not even your tasks. Inserted into valid requests only",
+};
 
 function FieldLayout({ children }: { children: React.ReactNode }) {
   return <div className="grid w-full grid-cols-[1fr_1fr] gap-1.5">{children}</div>;

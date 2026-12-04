@@ -1,128 +1,123 @@
-// The Project alerts table on the Alerts page, in Production, with the webhook row's menu open on
-// Disable and Delete. The side menu is cropped off. Drawn from source (the test dashboard has no
-// alerts); the webapp files it mirrors are its `sources` in lib/dashboard-figures.ts.
-import {
-  BellAlertIcon,
-  BellSlashIcon,
-  EnvelopeIcon,
-  LockClosedIcon,
-} from "@heroicons/react/20/solid";
-import { ClipboardIcon } from "lucide-react";
+// The Alerts page list, side menu cropped off: the header, the filters with New alert, and the
+// alerts table with one alert per status. Drawn from source and a reference screenshot; the
+// webapp files it mirrors are its `sources` in lib/dashboard-figures.ts.
+import { Square3Stack3DIcon } from "@heroicons/react/20/solid";
 import type { ReactNode } from "react";
-import { Button, EnvCombo, RowMenuItem, tableHeader, tableRow, th } from "./chrome";
+import {
+  AskTriggerButton,
+  Button,
+  PageHeader,
+  SearchField,
+  tableHeader,
+  tableRow,
+  td,
+  th,
+} from "./chrome";
 import * as I from "./icons";
 
-// app/assets/icons/TrashIcon.tsx (the menu's Delete icon; not heroicons' TrashIcon).
-function TrashIcon({ className }: { className?: string }) {
+type Status = "needs_attention" | "active" | "inactive";
+type Area = "limits" | "query" | "errors" | "health" | "grouped" | "runs";
+
+// AlertStatusBadge.tsx: STYLES and LABELS.
+const STATUS: Record<Status, { label: string; className: string }> = {
+  needs_attention: { label: "Needs attention", className: "bg-error/10 text-error" },
+  active: { label: "Active", className: "bg-success/10 text-success" },
+  inactive: { label: "Inactive", className: "bg-charcoal-600/20 text-text-dimmed" },
+};
+
+// domainIcons.ts: AREA_LABEL and AREA_ICON.
+const AREA: Record<Area, { label: string; icon: (props: { className?: string }) => ReactNode }> = {
+  limits: { label: "Limits", icon: I.LimitsIcon },
+  query: { label: "Custom", icon: I.CodeSquareIcon },
+  errors: { label: "Errors", icon: I.ErrorsIcon },
+  health: { label: "Health", icon: I.RadarPulseIcon },
+  grouped: { label: "Grouped", icon: Square3Stack3DIcon },
+  runs: { label: "Runs", icon: I.RunsIcon },
+};
+
+type Row = {
+  status: Status;
+  name: string;
+  area: Area;
+  last: string;
+  /** The 24 activity buckets with a raise, if any. */
+  raised?: number;
+  /** Groups and inactive alerts can't be grouped, so they have no checkbox. */
+  groupable: boolean;
+};
+
+const rows: Row[] = [
+  {
+    status: "needs_attention",
+    name: "Any of 5 limits",
+    area: "limits",
+    last: "2 days ago",
+    groupable: true,
+  },
+  { status: "active", name: "Failed runs per hour", area: "query", last: "–", groupable: true },
+  { status: "active", name: "A new error appearing", area: "errors", last: "–", groupable: true },
+  {
+    status: "active",
+    name: "Execution health degrading",
+    area: "health",
+    last: "–",
+    groupable: true,
+  },
+  {
+    status: "active",
+    name: "Limits & health",
+    area: "grouped",
+    last: "quiet for 3 minutes",
+    raised: 12,
+    groupable: false,
+  },
+  {
+    status: "active",
+    name: "Runs taking too long",
+    area: "runs",
+    last: "quiet for 3 minutes",
+    raised: 12,
+    groupable: true,
+  },
+  {
+    status: "inactive",
+    name: "Group of 2 alerts",
+    area: "grouped",
+    last: "2 hours ago",
+    groupable: false,
+  },
+];
+
+const checkbox =
+  "inline-block size-4 align-middle rounded-sm border border-border-bright bg-transparent";
+// secondary/small SelectTrigger (the Status and Watching filters).
+const chip =
+  "flex h-6 items-center gap-1 rounded border border-border-bright/50 shadow-xs bg-secondary pl-1.5 pr-2 text-xs text-text-bright";
+
+/** TableHeaderCell with a tooltip: the label, then an info icon. */
+function Info({ children }: { children: ReactNode }) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" className={className}>
-      <path
-        d="M17.9355 7L17.1777 19.125C17.1117 20.179 16.2377 21 15.1816 21H8.81836C7.76231 21 6.88826 20.179 6.82227 19.125L6.06445 7H17.9355Z"
-        stroke="currentColor"
-        strokeWidth="2"
-      />
-      <rect x="4" y="6" width="16" height="2" rx="1" fill="currentColor" />
-      <rect
-        x="11"
-        y="10"
-        width="7"
-        height="2"
-        rx="1"
-        transform="rotate(90 11 10)"
-        fill="currentColor"
-      />
-      <rect
-        x="15"
-        y="10"
-        width="7"
-        height="2"
-        rx="1"
-        transform="rotate(90 15 10)"
-        fill="currentColor"
-      />
-      <rect x="9" y="2" width="6" height="2" rx="1" fill="currentColor" />
-    </svg>
-  );
-}
-
-const ALERT_TYPES = "Task run failure, Deployment failure, Deployment success";
-
-// Table.tsx, default "dimmed" variant. align-middle: a real <td> is vertically centered by default.
-const td = "table-cell align-middle text-xs text-text-dimmed text-left";
-
-/** DetailCell.tsx (small): an icon in a box, then the label over the description. */
-function DetailCell({
-  icon,
-  label,
-  description,
-  className = "",
-}: {
-  icon: ReactNode;
-  label: string;
-  description: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={`group flex h-11 w-full items-center gap-3 rounded-md p-1 pr-3 ${className}`}>
-      <div className="grid h-9 w-9 place-content-center rounded-sm border border-grid-dimmed bg-background-dimmed flex-none">
-        {icon}
-      </div>
-      <div className="flex flex-1 flex-col">
-        <div className="font-sans text-sm font-medium text-text-dimmed flex-1 text-left m-0 leading-[1.1rem]">
-          {label}
-        </div>
-        <div className="font-sans text-xs font-medium flex-1 text-left text-text-dimmed m-0">
-          {description}
-        </div>
-      </div>
-      <div className="flex flex-none items-center gap-1" />
+    <div className="flex items-center gap-1">
+      {children}
+      <span className="h-fit">
+        <I.InformationCircleIcon className="size-3.5 text-text-dimmed flex-0" />
+      </span>
     </div>
   );
 }
 
-// TableCellMenu is `sticky right-0` in the dashboard. Not here: in the scaled canvas it would stick
-// to the shrunken viewport's edge, and nothing scrolls, so the column is at the right edge anyway.
-function Menu({ open }: { open?: boolean }) {
+/** StateBarsCell: one bar per bucket (minPointSize 1) over the reference line. */
+function Activity({ raised }: { raised?: number }) {
   return (
-    <div className={`${td} px-3 py-3 bg-background-dimmed`}>
-      <div className="relative h-full p-1">
-        <div className="absolute right-0 top-1/2 mr-1 flex -translate-y-1/2 items-center justify-end gap-0.5 rounded-[0.25rem] p-0.5 bg-background-dimmed">
-          <div
-            data-mark={open ? "row-menu" : undefined}
-            data-mark-badge={open ? "left" : undefined}
-            className={`flex items-center justify-center size-6 rounded-[3px] ${open ? "text-text-bright" : "text-text-dimmed"}`}
-          >
-            <I.EllipsisVerticalIcon className="size-5" />
-          </div>
-        </div>
-        {open && (
-          // PopoverContent, align="end" under the trigger (sideOffset 4).
-          <div className="absolute right-1 top-[calc(50%+1rem)] z-50 rounded border border-grid-bright bg-background-bright shadow-md min-w-40 max-w-80 p-0">
-            <div className="flex flex-col gap-1 p-1">
-              <RowMenuItem
-                markInner
-                className="h-[1.8rem] px-[0.4rem] rounded-sm text-xs"
-                markBadge="left"
-                icon={BellSlashIcon}
-                iconClassName="text-dimmed"
-                mark="disable"
-              >
-                Disable
-              </RowMenuItem>
-              <RowMenuItem
-                markInner
-                className="h-[1.8rem] px-[0.4rem] rounded-sm text-xs"
-                markBadge="left"
-                icon={TrashIcon}
-                iconClassName="text-rose-500"
-                mark="delete"
-              >
-                Delete
-              </RowMenuItem>
-            </div>
-          </div>
-        )}
-      </div>
+    <div className="relative flex h-6 w-28 items-end gap-px rounded-sm">
+      {[...Array(24)].map((_, index) => (
+        <div
+          key={index}
+          // EVENT_CHART_COLOR in ActivityBars.tsx, the bars' fill.
+          className={`flex-1 bg-[#6c5ce7] ${index === raised ? "h-full" : "h-px"}`}
+        />
+      ))}
+      <div className="absolute inset-x-0 bottom-0 h-px bg-border-bright" />
     </div>
   );
 }
@@ -130,94 +125,115 @@ function Menu({ open }: { open?: boolean }) {
 export function AlertsFigure() {
   return (
     <div className="h-full bg-background-dimmed">
-      <div className="flex h-fit items-end justify-between p-2 pl-3">
-        <div className="font-sans text-base leading-6 font-semibold tracking-tight text-text-bright">
-          Project alerts
+      <PageHeader title="Alerts">
+        <AskTriggerButton />
+      </PageHeader>
+      {/* FiltersBar */}
+      <div className="flex items-start justify-between gap-x-2 border-b border-grid-bright p-2">
+        <div className="flex flex-row flex-wrap items-center gap-1.5">
+          <SearchField placeholder="Search alerts…" />
+          <div className={chip}>
+            <div className="grid size-4 place-items-center">
+              <div className="size-[75%] rounded-full border-2 border-text-bright" />
+            </div>
+            <span className="ml-1">Status</span>
+          </div>
+          <div className={chip}>
+            <I.CodeSquareIcon className="size-4" />
+            <span className="ml-1">Watching</span>
+          </div>
+          <div className="flex items-center h-6 bg-secondary rounded pl-1.5 gap-1.5 text-xs shadow-xs text-text-bright border border-border-bright/50 pr-2">
+            <div className="flex items-start leading-4 gap-0.5">
+              <div className="mt-[-0.5px] flex items-center gap-1.5">
+                <I.CalendarIcon className="size-4" />
+                <div className="text-text-bright">
+                  <span>Occurred</span>:
+                </div>
+              </div>
+              <div className="text-text-dimmed">7 days</div>
+            </div>
+          </div>
         </div>
-        <Button variant="primary" icon={I.PlusIcon} shortcut="n" mark="new-alert" markBadge="left">
-          New alert
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button variant="primary" icon={I.PlusIcon} mark="new-alert" markBadge="left">
+            New alert
+          </Button>
+          <div
+            data-mark="more"
+            data-mark-badge="below"
+            className="flex size-6 items-center justify-center rounded-[3px] text-text-dimmed"
+          >
+            <I.EllipsisVerticalIcon className="size-5" />
+          </div>
+        </div>
       </div>
-      <div className="whitespace-nowrap border-t">
+      <div className="whitespace-nowrap">
         <div className="table w-full">
           <div className={tableHeader}>
             <div className="table-row relative w-full">
-              <div className={th}>Name</div>
-              <div className={th}>Alert types</div>
-              <div className={th}>Channel</div>
-              <div className={th}>Enabled</div>
-              <div className={th}>Environments</div>
+              <div className={th.replace("px-3", "pl-3 pr-0")} />
+              <div className={th}>
+                <Info>Status</Info>
+              </div>
+              <div className={th}>
+                <Info>Alert</Info>
+              </div>
+              <div className={th}>
+                <Info>Watching</Info>
+              </div>
+              <div className={th}>Expires</div>
+              <div className={th}>Last occurred</div>
+              <div className={th}>Activity</div>
               <div className={th} />
             </div>
           </div>
           <div className="table-row-group relative">
-            <div className={tableRow}>
-              <div className={`${td} px-3 py-3`}>Email to sam@example.com</div>
-              <div className={`${td} px-3 py-3`}>{ALERT_TYPES}</div>
-              <div className={`${td} px-3 py-1`}>
-                <DetailCell
-                  icon={<EnvelopeIcon className="size-5 text-text-dimmed" />}
-                  label="Email"
-                  description="sam@example.com"
-                  className="h-12"
-                />
-              </div>
-              <div className={`${td} px-3 py-3`}>
-                <Enabled />
-              </div>
-              <div className={`${td} px-3 py-3`}>
-                <div className="flex items-center gap-3">
-                  <EnvCombo env="prod" className="text-xs" />
-                </div>
-              </div>
-              <Menu />
-            </div>
-            <div className={tableRow}>
-              <div className={`${td} px-3 py-3`}>Webhook to example.com</div>
-              <div className={`${td} px-3 py-3`}>{ALERT_TYPES}</div>
-              <div className={`${td} px-3 py-1`}>
-                <DetailCell
-                  icon={<I.RegionsIcon className="size-5 text-text-dimmed" />}
-                  label="https://example.com/webhook"
-                  description={
-                    // ClipboardField secondary/small with a lock icon, masked, w-80.
-                    <span className="flex items-center text-text-dimmed font-mono rounded border border-border-bright/50 shadow-xs bg-input-bg text-xs w-full mt-1 w-80">
-                      <span className="flex items-center pl-1">
-                        <LockClosedIcon className="size-4" />
-                      </span>
-                      <span className="shrink grow w-full min-w-0 bg-transparent border-0 text-xs px-2 rounded-l h-6 leading-6">
-                        {"•".repeat(32)}
-                      </span>
-                      <span className="flex size-6 shrink-0 items-center justify-center rounded border border-border-bright bg-background-hover text-text-dimmed rounded-l-none border-l border-grid-dimmed">
-                        <ClipboardIcon className="size-3.5" />
+            {rows.map((row, index) => {
+              const status = STATUS[row.status];
+              const area = AREA[row.area];
+              return (
+                <div key={row.name + row.status} className={tableRow}>
+                  <div className={`${td} w-8 pl-3 pr-0 py-3`}>
+                    {row.groupable && <span className={checkbox} />}
+                  </div>
+                  <div className={`${td} px-3 py-3`}>
+                    <span className="flex items-center gap-1.5">
+                      <span
+                        className={`contrast-chip inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ${status.className}`}
+                      >
+                        {status.label}
                       </span>
                     </span>
-                  }
-                />
-              </div>
-              <div className={`${td} px-3 py-3`}>
-                <Enabled />
-              </div>
-              <div className={`${td} px-3 py-3`}>
-                <div className="flex items-center gap-3">
-                  <EnvCombo env="prod" className="text-xs" />
+                  </div>
+                  <div className={`${td} px-3 py-3 font-mono`}>
+                    <span className="flex w-full items-center gap-1.5">{row.name}</span>
+                  </div>
+                  <div className={`${td} px-3 py-3`}>
+                    <span className="inline-flex items-center gap-1.5 text-xs text-text-dimmed">
+                      <area.icon className="size-3.5 shrink-0" />
+                      {area.label}
+                    </span>
+                  </div>
+                  <div className={`${td} px-3 py-3`}>–</div>
+                  <div className={`${td} px-3 py-3`}>{row.last}</div>
+                  <div className={`${td} px-3 py-1.5`}>
+                    <Activity raised={row.raised} />
+                  </div>
+                  <div className={`${td} px-3 py-3`}>
+                    <div
+                      data-mark={index === 0 ? "row-menu" : undefined}
+                      data-mark-badge={index === 0 ? "left" : undefined}
+                      className="ml-auto flex size-6 items-center justify-center rounded-[3px] text-text-dimmed"
+                    >
+                      <I.EllipsisVerticalIcon className="size-5" />
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <Menu open />
-            </div>
+              );
+            })}
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-/** EnabledStatus.tsx with the bell icons. */
-function Enabled() {
-  return (
-    <div className="flex items-center gap-1 text-xs text-success">
-      <BellAlertIcon className="size-4" />
-      Enabled
     </div>
   );
 }

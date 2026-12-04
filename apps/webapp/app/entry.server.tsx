@@ -18,6 +18,7 @@ import { initApiRateLimitMetrics } from "~/services/apiRateLimitMetrics.server";
 import { initWebhookMetrics } from "~/services/webhookMetrics.server";
 import { initBufferConsumer } from "~/v3/buffer/bufferConsumer.server";
 import { initBufferIngestShutdown } from "~/v3/buffer/bufferIngest.server";
+import { initSecretProxyKeyRefresh } from "~/services/secretProxy/instance.server";
 import { bootstrap } from "./bootstrap";
 import { LocaleContextProvider } from "./components/primitives/LocaleProvider";
 import type { OperatingSystemPlatform } from "./components/primitives/OperatingSystemProvider";
@@ -29,7 +30,7 @@ import { logger } from "./services/logger.server";
 import { createMcpBearerAuthenticator } from "./mcp/auth/bearer.server";
 import { MCP_SCOPES, mcpResource } from "./services/oauth/metadata.server";
 import { createMcpProtectedResourceHandler } from "./mcp/protectedResource.server";
-import { createMcpRouter } from "./mcp/server.server";
+import { createMcpRouter, whenRemoteMcpOpen } from "./mcp/server.server";
 import { telemetrySessionStore } from "./mcp/telemetrySessionStore.server";
 import { warmTelemetrySessionStore } from "./mcp/telemetrySessionStore";
 import { telemetry } from "./services/telemetry.server";
@@ -341,6 +342,7 @@ initApiRateLimitMetrics();
 initWebhookMetrics();
 initBufferConsumer();
 initBufferIngestShutdown();
+initSecretProxyKeyRefresh();
 
 bootstrap().catch((error) => {
   logError(error);
@@ -460,11 +462,13 @@ if (env.MCP_SERVER_ENABLED) {
   });
 }
 export const mcpProtectedResource = env.MCP_SERVER_ENABLED
-  ? createMcpProtectedResourceHandler({
-      origin: env.MCP_ORIGIN,
-      authorizationServers: [env.APP_ORIGIN],
-      scopes: MCP_SCOPES,
-    })
+  ? whenRemoteMcpOpen(
+      createMcpProtectedResourceHandler({
+        origin: env.MCP_ORIGIN,
+        authorizationServers: [env.APP_ORIGIN],
+        scopes: MCP_SCOPES,
+      })
+    )
   : undefined;
 
 if (env.EVENT_LOOP_MONITOR_ENABLED === "1") {

@@ -26,7 +26,7 @@
         "content": [
           {
             "type": "text",
-            "text": "## Organization <untrusted-data source=\"org-title\" boundary=\"<BOUNDARY>\">Test Org</untrusted-data boundary=\"<BOUNDARY>\"> (id=<ORG_ID>) (slug=<ORG_SLUG>) projects:\n- <untrusted-data source=\"project-name\" boundary=\"<BOUNDARY>\">Test Project</untrusted-data boundary=\"<BOUNDARY>\"> (projectRef=<PROJECT_REF>) (slug=<PROJECT_SLUG>) (createdAt=<TIMESTAMP>)"
+            "text": "## Organization id=<ORG_ID> projects:\n<untrusted-data source=\"project-list\" boundary=\"<BOUNDARY>\">\norganization \"Test Org\" slug=\"<ORG_SLUG>\"\n- \"Test Project\" projectRef=<PROJECT_REF> slug=\"<PROJECT_SLUG>\"\n</untrusted-data boundary=\"<BOUNDARY>\">"
           }
         ],
         "resultType": "complete",

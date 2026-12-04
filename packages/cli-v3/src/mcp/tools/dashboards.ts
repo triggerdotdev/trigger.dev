@@ -1,13 +1,21 @@
 import type { DashboardObject, ListDashboardsResponseBody } from "@trigger.dev/core/v3/schemas";
 import { toolsMetadata } from "../config.js";
-import { formatQueryResults } from "../formatters.js";
+import { fencedQueryResults } from "../formatters.js";
 import {
   CreateDashboardInput,
   ListDashboardsInput,
   RunDashboardQueryInput,
   SetDashboardWidgetsInput,
 } from "../schemas.js";
+import { echo, fenceUntrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
+
+const fence = (text: string) => fenceUntrusted(text, "dashboard");
+
+const plainError = (text: string) => ({
+  isError: true,
+  content: [{ type: "text" as const, text }],
+});
 
 // Cache dashboard listings keyed by project/environment.
 const dashboardCache = new Map<string, { data: ListDashboardsResponseBody; expiresAt: number }>();
@@ -53,13 +61,13 @@ export const listDashboardsTool = {
 
     for (const dashboard of result.dashboards) {
       const kind = dashboard.type === "custom" ? ", custom" : "";
-      content.push(`### ${dashboard.title} (key: \`${dashboard.key}\`${kind})`);
+      content.push(`### ${fence(dashboard.title)} (key: \`${dashboard.key}\`${kind})`);
       content.push("");
       content.push("| Widget ID | Title | Type |");
       content.push("|-----------|-------|------|");
 
       for (const widget of dashboard.widgets) {
-        content.push(`| \`${widget.id}\` | ${widget.title} | ${widget.type} |`);
+        content.push(`| \`${widget.id}\` | ${fence(widget.title)} | ${widget.type} |`);
       }
 
       content.push("");
@@ -115,17 +123,17 @@ export const runDashboardQueryTool = {
 
     if (!dashboard) {
       const available = dashboards.dashboards.map((d) => d.key).join(", ");
-      return respondWithError(
-        `Dashboard "${input.dashboardKey}" not found. Available dashboards: ${available}`
+      return plainError(
+        `Dashboard ${echo(input.dashboardKey, "dashboard-key")} was not found. Use one of the available dashboards: ${fence(available)}`
       );
     }
 
     const widget = dashboard.widgets.find((w) => w.id === input.widgetId);
 
     if (!widget) {
-      const available = dashboard.widgets.map((w) => `${w.id} (${w.title})`).join(", ");
-      return respondWithError(
-        `Widget "${input.widgetId}" not found in dashboard "${input.dashboardKey}". Available widgets: ${available}`
+      const available = dashboard.widgets.map((w) => `${w.id} (${fence(w.title)})`).join(", ");
+      return plainError(
+        `Widget ${echo(input.widgetId, "widget-id")} was not found in dashboard ${echo(input.dashboardKey, "dashboard-key")}. Use one of the available widgets: ${available}`
       );
     }
 
@@ -140,12 +148,15 @@ export const runDashboardQueryTool = {
 
     if (result.format === "json") {
       const rowCount = result.results.length;
-      const formatted = formatQueryResults(result.results as Record<string, unknown>[]);
+      const formatted = fencedQueryResults(
+        result.results as Record<string, unknown>[],
+        "dashboard"
+      );
 
       const content = [
-        `## ${widget.title}`,
+        `## ${fence(widget.title)}`,
         "",
-        `**Dashboard:** ${dashboard.title} | **Widget:** \`${widget.id}\` | **${rowCount} row${rowCount === 1 ? "" : "s"}**`,
+        `**Dashboard:** ${fence(dashboard.title)} | **Widget:** \`${widget.id}\` | **${rowCount} row${rowCount === 1 ? "" : "s"}**`,
         "",
         formatted,
       ];
@@ -169,14 +180,14 @@ function devOnlyError(environment: string) {
 
 function describeDashboard(dashboard: DashboardObject, verb: string, url: string) {
   const lines = [
-    `${verb} dashboard "${dashboard.title}" (id: \`${dashboard.id}\`, revision: \`${dashboard.revision}\`).`,
+    `${verb} dashboard "${fence(dashboard.title)}" (id: \`${dashboard.id}\`, revision: \`${dashboard.revision}\`).`,
     "",
   ];
 
   if (dashboard.widgets.length > 0) {
     lines.push("| Widget ID | Title | Type |", "|-----------|-------|------|");
     for (const widget of dashboard.widgets) {
-      lines.push(`| \`${widget.id}\` | ${widget.title} | ${widget.display.type} |`);
+      lines.push(`| \`${widget.id}\` | ${fence(widget.title)} | ${widget.display.type} |`);
     }
     lines.push("");
   }

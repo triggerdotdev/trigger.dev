@@ -77,6 +77,12 @@ const variations = {
     thumb: MEDIUM_THUMB,
     text: "text-sm text-text-dimmed",
   },
+  "minimal/warning": {
+    container: "flex items-center gap-x-2 rounded-md focus-custom",
+    root: cn("h-4 w-7.5", "group-data-[state=checked]:bg-warning"),
+    thumb: MEDIUM_THUMB,
+    text: "text-sm text-text-dimmed",
+  },
 };
 
 type SwitchProps = React.ComponentPropsWithoutRef<typeof SwitchPrimitives.Root> & {

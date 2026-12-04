@@ -204,6 +204,8 @@ export async function withServer(
     "/mcp",
     createMcpRouter({
       allowedOrigin: baseUrl,
+      remoteMcpOpen: () => true,
+      userHasRemoteMcp: async () => true,
       authenticate: createMcpBearerAuthenticator({
         rbac: plugin.create(prisma, { forceFallback: true }),
         failureBody: (failure) => ({ error: failure.error, code: failure.code }),

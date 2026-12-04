@@ -6,13 +6,17 @@ import { containerTest } from "@internal/testcontainers";
 import { createRedisClient } from "@internal/redis";
 import { generateInternalId } from "@trigger.dev/core/v3/isomorphic";
 import { PostgresRunStore } from "./PostgresRunStore.js";
-import { RedisSnapshotStore, type CompletedWaitpointRecord } from "./redisSnapshotStore.js";
+import {
+  RedisSnapshotStore,
+  type CompletedWaitpointRecord,
+  type PreparedPgUnit,
+} from "./redisSnapshotStore.js";
 import {
   SnapshotWriteUnavailableError,
   TaskRunExecutionSnapshotStore,
 } from "./taskRunExecutionSnapshotStore.js";
 import { SnapshotResidencyResolver } from "./snapshotResidencyResolver.js";
-import { snapshotKeys } from "./snapshotKeys.js";
+import { preparedUnitKey, snapshotKeys } from "./snapshotKeys.js";
 import {
   buildCreateRunData,
   seedSnapshotEnvironment,
@@ -359,6 +363,104 @@ describe("redis-primary lockRunToWorker carries the completed-waitpoint cycle (F
         // The head never advanced to the lock, and no lock snapshot exists.
         expect((await store.getLatest(runId))?.id).toBe(transitionId);
         expect(await store.getById(runId, lockId)).toBeNull();
+      } finally {
+        await raw.quit();
+        await store.quit();
+      }
+    }
+  );
+
+  // Catches: a carry that passes hydrated waitpoints (as startRunAttempt does) putting every output
+  // into the prepared unit's cycle refs, beside the records.
+  containerTest(
+    "a carry from hydrated waitpoints prepares only their ids and indexes, and keeps every record",
+    async ({ prisma, redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const raw = createRedisClient(redisOptions);
+      const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      let runId = "";
+      const preparedUnits: string[] = [];
+      const preparedStaged: string[] = [];
+      const decorator = new TaskRunExecutionSnapshotStore(delegate, {
+        store,
+        mode: "redis-only",
+        resolveDial: () => "redis-only",
+        residencyResolver: new SnapshotResidencyResolver({ store }),
+        logicalRunStoreRoute: ROUTE,
+        hooks: {
+          afterPrepare: async () => {
+            preparedUnits.push((await store.readPreparedUnitRaw(runId)) ?? "");
+            preparedStaged.push((await raw.hget(preparedUnitKey(runId), "staged")) ?? "");
+          },
+        },
+      });
+      try {
+        const env = await seedSnapshotEnvironment(prisma);
+        runId = generateInternalId();
+        const birthId = generateInternalId();
+        await decorator.createRun({
+          data: buildCreateRunData(runId, env),
+          snapshot: birthSnapshot(env, birthId),
+        });
+        const rec = (id: string): CompletedWaitpointRecord => ({
+          id,
+          friendlyId: `waitpoint_${id}`,
+          type: "RUN",
+          completedAt: "2026-01-01T00:00:00.000Z",
+          outputType: "application/json",
+          outputIsError: true,
+          output: { inline: `record of ${id}` },
+        });
+        const base = {
+          run: { id: runId, status: "EXECUTING" as const, attemptNumber: 1 },
+          environmentId: env.id,
+          environmentType: env.type,
+          projectId: env.projectId,
+          organizationId: env.organizationId,
+        };
+        const queuedId = generateInternalId();
+        await decorator.createExecutionSnapshot({
+          ...base,
+          id: queuedId,
+          createdAt: new Date(),
+          snapshot: { executionStatus: "QUEUED", description: "resumed" },
+          previousSnapshotId: birthId,
+          completedWaitpoints: [{ id: "A", index: 0 }, { id: "B" }],
+          resolveCompletedWaitpointRecords: async () => [rec("A"), rec("B")],
+        });
+        const hydrated = ["A", "B"].map((id, i) => ({
+          id,
+          ...(i === 0 ? { index: 0 } : {}),
+          friendlyId: `waitpoint_${id}`,
+          type: "RUN",
+          output: `hydrated output of ${id}`,
+          outputIsError: true,
+        }));
+        const executingId = generateInternalId();
+        await decorator.createExecutionSnapshot({
+          ...base,
+          id: executingId,
+          createdAt: new Date(),
+          snapshot: { executionStatus: "EXECUTING", description: "started" },
+          previousSnapshotId: queuedId,
+          completedWaitpoints: hydrated,
+        });
+
+        const last = preparedUnits.length - 1;
+        const carried = JSON.parse(preparedUnits[last]!) as PreparedPgUnit;
+        expect(carried.entries[0]!.cycle).toEqual({
+          kind: "carryForward",
+          cycleSeq: 1,
+          completedWaitpoints: [{ id: "A", index: 0 }, { id: "B" }],
+          records: [rec("A"), rec("B")],
+        });
+        expect(JSON.parse(preparedStaged[last]!)[0].records).toBe(
+          JSON.stringify([rec("A"), rec("B")])
+        );
+        for (const unitJson of preparedUnits) expect(unitJson).not.toContain("hydrated output");
+        const read = await store.getSnapshotCompletedWaitpoints(runId, executingId);
+        expect(read.order).toEqual(["A"]);
+        expect(read.records).toEqual([rec("A"), rec("B")]);
       } finally {
         await raw.quit();
         await store.quit();

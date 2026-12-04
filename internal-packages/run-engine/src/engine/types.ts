@@ -162,6 +162,14 @@ export type RunEngineOptions = {
     gateSkipAhead?: {
       enabled?: boolean;
       readMultiplier?: number;
+      /** Gate parking; see RunQueueOptions.gateSkipAhead.park. */
+      park?: {
+        /** Read per call, so parking can be switched without a restart. Off when unset. */
+        active?: () => boolean;
+        rechecksPerSecond?: number;
+        /** The longest park, read per parking dequeue. Defaults to 60,000 ms. */
+        maxMs?: () => number | undefined;
+      };
     };
     /** Optional queue-metrics emitter; enables gauge + counter emission from the RunQueue. */
     queueMetrics?: RunQueueMetricsEmitter;

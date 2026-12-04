@@ -39,6 +39,16 @@ describe("selectOrgBanner", () => {
     ).toBe(OrgBannerKind.NoLimitConfigured);
   });
 
+  it("hides no-limit for a Free org, which can't spend past its plan", () => {
+    expect(
+      selectOrgBanner({
+        billingLimit: { isConfigured: false, gracePeriodMs: 86_400_000 },
+        showSelfServe: true,
+        isFreePlan: true,
+      })
+    ).toBe(OrgBannerKind.None);
+  });
+
   it("hides no-limit when unconfigured but not self-serve", () => {
     expect(
       selectOrgBanner({

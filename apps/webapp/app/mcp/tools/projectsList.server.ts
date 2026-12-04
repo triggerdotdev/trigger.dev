@@ -18,12 +18,12 @@ export async function withoutRefused<T>(
   };
 }
 
-export async function listUsableProjects(identity: McpIdentity) {
-  const memberProjects = await prisma.project.findMany({
+export function memberProjects(userId: string) {
+  return prisma.project.findMany({
     where: {
       organization: {
         deletedAt: null,
-        members: { some: { userId: identity.userId } },
+        members: { some: { userId } },
       },
       version: "V3",
       deletedAt: null,
@@ -31,5 +31,9 @@ export async function listUsableProjects(identity: McpIdentity) {
     include: { organization: true },
     orderBy: [{ organizationId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
   });
-  return withoutRefused(memberProjects, (project) => project.organizationId, identity);
+}
+
+export async function listUsableProjects(identity: McpIdentity) {
+  const projects = await memberProjects(identity.userId);
+  return withoutRefused(projects, (project) => project.organizationId, identity);
 }

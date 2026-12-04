@@ -108,7 +108,7 @@ Slack's `url_verification` challenge is handled the same way by `@trigger.dev/sl
 
 ## Typing the event
 
-Stripe and GitHub sources provide default event shapes; other sources default to `unknown`. Pass an event type to the source function for typed handler parameters and autocomplete. This example uses `Stripe.Event` from the `stripe` package, which must be installed in your project:
+Stripe sources provide a default event shape. GitHub sources default to an open object, so every field you read needs its own check, and other sources default to `unknown`. Pass an event type to the source function for typed handler parameters and autocomplete. This example uses `Stripe.Event` from the `stripe` package, which must be installed in your project:
 
 ```ts /trigger/stripe.ts
 import type Stripe from "stripe";
@@ -125,7 +125,7 @@ export const stripeEvents = webhook({
 });
 ```
 
-For `webhooks.custom<T>()`, pass your own event type as `T`. The endpoint's event type flows to every subscriber: `webhook()` handlers, `chat.event` keys and filters, and [waiter](/webhooks/waiters) `match` paths are all checked against it.
+For GitHub, pass a type from `@octokit/openapi-webhooks-types`, as shown in [Type GitHub events](/webhooks/providers/github#type-github-events). For `webhooks.custom<T>()`, pass your own event type as `T`. The endpoint's event type flows to every subscriber: `webhook()` handlers, `chat.event` keys and filters, and [waiter](/webhooks/waiters) `match` paths are all checked against it.
 
 <Note>
   Event types are compile-time annotations. Signature verification doesn't validate the body against

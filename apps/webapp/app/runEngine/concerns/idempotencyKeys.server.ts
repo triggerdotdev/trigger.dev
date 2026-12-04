@@ -72,6 +72,117 @@ export type IdempotencyKeyConcernResult =
       claim?: ClaimedIdempotency;
     };
 
+type IdempotencyLookup = Pick<TriggerTaskRequest, "taskId" | "environment"> & {
+  body: {
+    options?: Pick<
+      NonNullable<TriggerTaskRequest["body"]["options"]>,
+      "idempotencyKey" | "parentRunId" | "resumeParentOnCompletion"
+    >;
+  };
+  options?: Pick<NonNullable<TriggerTaskRequest["options"]>, "idempotencyKey">;
+};
+
+function dedupClientFor(request: IdempotencyLookup, fallbackClient: PrismaClientOrTransaction) {
+  return resolveIdempotencyDedupClient(
+    {
+      environmentForMint: {
+        organizationId: request.environment.organizationId,
+        id: request.environment.id,
+        orgFeatureFlags: request.environment.organization?.featureFlags,
+      },
+      parentRunFriendlyId: request.body.options?.parentRunId,
+    },
+    {
+      isSplitEnabled,
+      fallbackClient,
+      clientFor: idempotencyClientFor,
+      resolveMintKind: resolveRunIdMintKind,
+      logger,
+    }
+  );
+}
+
+function findRunWithIdempotencyKey(
+  request: IdempotencyLookup,
+  idempotencyKey: string,
+  dedupClient: PrismaClientOrTransaction
+) {
+  return runStore.findRun(
+    {
+      runtimeEnvironmentId: request.environment.id,
+      idempotencyKey,
+      taskIdentifier: request.taskId,
+    },
+    {
+      include: {
+        associatedWaitpoint: true,
+      },
+    },
+    dedupClient
+  );
+}
+
+async function readBufferedRunWithIdempotency(
+  environmentId: string,
+  organizationId: string,
+  taskIdentifier: string,
+  idempotencyKey: string
+) {
+  const buffer = getMollifierBuffer();
+  if (!buffer) return null;
+
+  let bufferedRunId: string | null;
+  try {
+    bufferedRunId = await buffer.lookupIdempotency({
+      envId: environmentId,
+      taskIdentifier,
+      idempotencyKey,
+    });
+  } catch (err) {
+    logger.error("IdempotencyKeyConcern: buffer lookupIdempotency failed", {
+      environmentId,
+      taskIdentifier,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+  if (!bufferedRunId) return null;
+
+  return findRunByIdWithMollifierFallback({
+    runId: bufferedRunId,
+    environmentId,
+    organizationId,
+  });
+}
+
+const idempotencyKeyExpired = (run: { idempotencyKeyExpiresAt?: Date | null }) =>
+  !!run.idempotencyKeyExpiresAt && run.idempotencyKeyExpiresAt < new Date();
+
+export async function hasLiveIdempotentRun(
+  request: IdempotencyLookup,
+  fallbackClient: PrismaClientOrTransaction
+): Promise<boolean> {
+  const idempotencyKey = request.options?.idempotencyKey ?? request.body.options?.idempotencyKey;
+  if (!idempotencyKey) return false;
+
+  const dedupClient = await dedupClientFor(request, fallbackClient);
+  const existingRun = await findRunWithIdempotencyKey(request, idempotencyKey, dedupClient);
+  if (existingRun) {
+    return (
+      !idempotencyKeyExpired(existingRun) && !shouldIdempotencyKeyBeCleared(existingRun.status)
+    );
+  }
+  if (request.body.options?.resumeParentOnCompletion) return false;
+
+  const buffered = await readBufferedRunWithIdempotency(
+    request.environment.id,
+    request.environment.organizationId,
+    request.taskId,
+    idempotencyKey
+  );
+  return buffered !== null && !idempotencyKeyExpired(buffered);
+}
+
 export class IdempotencyKeyConcern {
   constructor(
     private readonly prisma: PrismaClientOrTransaction,
@@ -91,31 +202,12 @@ export class IdempotencyKeyConcern {
     taskIdentifier: string,
     idempotencyKey: string
   ): Promise<TaskRun | null> {
-    const buffer = getMollifierBuffer();
-    if (!buffer) return null;
-
-    let bufferedRunId: string | null;
-    try {
-      bufferedRunId = await buffer.lookupIdempotency({
-        envId: environmentId,
-        taskIdentifier,
-        idempotencyKey,
-      });
-    } catch (err) {
-      logger.error("IdempotencyKeyConcern: buffer lookupIdempotency failed", {
-        environmentId,
-        taskIdentifier,
-        err: err instanceof Error ? err.message : String(err),
-      });
-      return null;
-    }
-    if (!bufferedRunId) return null;
-
-    const synthetic = await findRunByIdWithMollifierFallback({
-      runId: bufferedRunId,
+    const synthetic = await readBufferedRunWithIdempotency(
       environmentId,
       organizationId,
-    });
+      taskIdentifier,
+      idempotencyKey
+    );
     if (!synthetic) return null;
     // PG-resident path enforces idempotency-key expiry below
     // (`existingRun.idempotencyKeyExpiresAt < new Date()` clears the key
@@ -171,23 +263,7 @@ export class IdempotencyKeyConcern {
     }
 
     // Probe and clears must hit the DB where the would-be run will physically live.
-    const dedupClient = await resolveIdempotencyDedupClient(
-      {
-        environmentForMint: {
-          organizationId: request.environment.organizationId,
-          id: request.environment.id,
-          orgFeatureFlags: request.environment.organization?.featureFlags,
-        },
-        parentRunFriendlyId: request.body.options?.parentRunId,
-      },
-      {
-        isSplitEnabled,
-        fallbackClient: this.prisma,
-        clientFor: idempotencyClientFor,
-        resolveMintKind: resolveRunIdMintKind,
-        logger,
-      }
-    );
+    const dedupClient = await dedupClientFor(request, this.prisma);
 
     // `global`-scope (or scope-absent) keys under the split have no per-run salt, so the Redis claim is
     // their only cross-DB dedup mutex. Computed here (not just in the claim block below) because the
@@ -198,19 +274,7 @@ export class IdempotencyKeyConcern {
       (await isSplitEnabled());
 
     const existingRun = idempotencyKey
-      ? await runStore.findRun(
-          {
-            runtimeEnvironmentId: request.environment.id,
-            idempotencyKey,
-            taskIdentifier: request.taskId,
-          },
-          {
-            include: {
-              associatedWaitpoint: true,
-            },
-          },
-          dedupClient
-        )
+      ? await findRunWithIdempotencyKey(request, idempotencyKey, dedupClient)
       : undefined;
 
     // Buffer fallback per the mollifier-idempotency design. PG missed —

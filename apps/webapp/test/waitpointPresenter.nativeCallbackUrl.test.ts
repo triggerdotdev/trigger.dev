@@ -16,6 +16,7 @@ import { generateScopedHttpCallbackHash } from "~/services/httpCallbackHash.serv
 import { ControlPlaneCache } from "~/v3/runOpsMigration/controlPlaneCache.server";
 import { ControlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import { createWaitpointStoreEnabledResolver } from "~/v3/utils/waitpointStoreEnabled.server";
+import { createOrganizationFlagsReader } from "~/v3/utils/organizationFlags.server";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -79,7 +80,11 @@ describe("waitpoint presenter native callback URL", () => {
         tracer: trace.getTracer("waitpoint-presenter-native-callback-url-test"),
         waitpointStore: store,
         waitpointRouting: { store: adapter },
-        waitpointStoreEnabled: createWaitpointStoreEnabledResolver(() => undefined, prisma),
+        waitpointStoreEnabled: createWaitpointStoreEnabledResolver(
+          () => undefined,
+          createOrganizationFlagsReader({ prisma: prisma, ttlMs: 0, maxEntries: 1 }),
+          0
+        ),
       });
       try {
         const { waitpoint } = await adapter.createDateTimeWaitpoint({

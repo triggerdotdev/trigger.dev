@@ -35,7 +35,18 @@
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",
-              "properties": {}
+              "properties": {
+                "organization": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Organization slug, exact match."
+                },
+                "search": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Case-insensitive text in a project name, slug or projectRef."
+                }
+              }
             },
             "annotations": {
               "readOnlyHint": true,
@@ -111,7 +122,7 @@
           {
             "name": "list_tasks",
             "title": "List Tasks",
-            "description": "List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent, webhook or buffered), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns 100 tasks per page.",
+            "description": "List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent, webhook or buffered), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns 50 tasks per page.",
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -133,8 +144,8 @@
                 "page": {
                   "type": "integer",
                   "minimum": 1,
-                  "maximum": 100,
-                  "description": "The page to return, 100 tasks per page (default 1)"
+                  "maximum": 200,
+                  "description": "The page to return, 50 tasks per page (default 1)"
                 }
               }
             },
@@ -4675,6 +4686,17 @@
                   "minLength": 1,
                   "maxLength": 4000,
                   "description": "What you were trying to do, what actually happened, and what you expected instead, in your own words. Summarise the failing call and error rather than pasting raw output, and leave out secrets, credentials, environment variables and the user's own data."
+                },
+                "type": {
+                  "description": "The kind of report. Use missing_capability when a tool or capability you needed does not exist.",
+                  "type": "string",
+                  "enum": [
+                    "missing_capability",
+                    "confusing_error",
+                    "docs_discrepancy",
+                    "workaround",
+                    "other"
+                  ]
                 },
                 "toolName": {
                   "description": "The MCP tool the problem happened in, if it was one tool in particular.",

@@ -529,11 +529,11 @@ describe("get_session_details", () => {
 
       const text = await s.text("get_session_details", { sessionId: "chat-1" });
 
-      expect(text).toContain(`Current run: ${live.friendlyId} (EXECUTING)`);
+      expect(text).toContain(`Current run: ${live.friendlyId} (executing)`);
       expect(text).toMatch(/Metadata: <untrusted-data[^>]*>\{"plan":"string"\}</);
       expect(text).toContain('Channels: "screen"');
       expect(text).toContain(
-        `- ${live.friendlyId} · continuation · triggered 1970-01-01T00:00:00.002Z · EXECUTING\n- ${done.friendlyId} · initial · triggered 1970-01-01T00:00:00.001Z · COMPLETED_SUCCESSFULLY`
+        `- ${live.friendlyId} · continuation · triggered 1970-01-01T00:00:00.002Z · executing\n- ${done.friendlyId} · initial · triggered 1970-01-01T00:00:00.001Z · completed`
       );
     }
   );
@@ -935,7 +935,7 @@ describe("list_playground_conversations", () => {
       const full = await s.text("list_playground_conversations", { agentSlug: "my-agent" });
 
       expect([text, capped, full].map((t) => t.includes("may exist"))).toEqual([false, true, true]);
-      expect(text).toContain(`Run: ${run.friendlyId} (EXECUTING, active)`);
+      expect(text).toContain(`Run: ${run.friendlyId} (executing, active)`);
       expect(missing).toContain("was not found in this environment. Use list_agents");
     }
   );
@@ -1397,6 +1397,30 @@ describe("session read deadline", () => {
       expect(details).toContain(`Session ${session.friendlyId}`);
       expect(details).toContain("Channels: could not be listed. Try again.");
       expect([transcript, playground]).toEqual([timedOut, timedOut]);
+    }
+  );
+});
+
+describe("list_sessions unreadable arguments", () => {
+  containerTestWithClickhouse(
+    "refuses a bad period or cursor instead of listing nothing",
+    async ({ prisma, clickhouseContainer }) => {
+      const s = await seed(prisma, clickhouseContainer.getConnectionUrl());
+      const session = await s.addSession(s.dev);
+
+      const texts = [];
+      for (const args of [{ period: "0d" }, { cursor: "notarealcursor" }]) {
+        const result = await s.call("list_sessions", args);
+        texts.push([result.isError, textOf(result)]);
+      }
+
+      expect(texts).toEqual([
+        [true, expect.stringMatching(/^The period argument .*0d.* is not a duration/)],
+        [true, expect.stringMatching(/^The cursor is not valid\./)],
+      ]);
+      expect(sessionIdsIn(await s.text("list_sessions", { period: "1h" }))).toEqual([
+        session.friendlyId,
+      ]);
     }
   );
 });

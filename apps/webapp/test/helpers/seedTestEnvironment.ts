@@ -7,10 +7,15 @@ function randomHex(len = 12): string {
     .slice(0, len);
 }
 
-export async function seedTestEnvironment(prisma: PrismaClient) {
+export async function seedTestEnvironment(
+  prisma: PrismaClient,
+  options: { type?: "DEVELOPMENT" | "PRODUCTION" } = {}
+) {
+  const type = options.type ?? "DEVELOPMENT";
+  const stage = type === "PRODUCTION" ? "prod" : "dev";
   const suffix = randomHex(8);
-  const apiKey = `tr_dev_${randomHex(24)}`;
-  const pkApiKey = `pk_dev_${randomHex(24)}`;
+  const apiKey = `tr_${stage}_${randomHex(24)}`;
+  const pkApiKey = `pk_${stage}_${randomHex(24)}`;
 
   const organization = await prisma.organization.create({
     data: {
@@ -32,8 +37,8 @@ export async function seedTestEnvironment(prisma: PrismaClient) {
 
   const environment = await prisma.runtimeEnvironment.create({
     data: {
-      slug: "dev",
-      type: "DEVELOPMENT",
+      slug: stage,
+      type,
       apiKey,
       pkApiKey,
       shortcode: suffix.slice(0, 4),

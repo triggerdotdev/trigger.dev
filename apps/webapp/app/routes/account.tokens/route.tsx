@@ -62,7 +62,7 @@ import {
 import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { requireUserId } from "~/services/session.server";
 import { apiKeyExpiryDay, apiKeyExpiryTimestamp } from "~/utils/apiKeyExpiry";
-import { mcpClientKindLabel } from "~/utils/mcpClient";
+import { hasConnectionTypes, mcpClientKindLabel } from "~/utils/mcpClient";
 import { docsPath, personalAccessTokensPath } from "~/utils/pathBuilder";
 
 import { WhenAgentUnavailable } from "~/components/dashboard-agent/WhenAgentUnavailable";
@@ -295,6 +295,7 @@ export const action: ActionFunction = async ({ request }) => {
 export default function Page() {
   const { personalAccessTokens, roles, defaultRoleId, showMaxRole, expiryOptions } =
     useTypedLoaderData<typeof loader>();
+  const showConnectionType = hasConnectionTypes(personalAccessTokens);
 
   return (
     <PageContainer>
@@ -333,6 +334,7 @@ export default function Page() {
               <TableRow>
                 <TableHeaderCell>Name</TableHeaderCell>
                 <TableHeaderCell>Token</TableHeaderCell>
+                {showConnectionType && <TableHeaderCell>Connection type</TableHeaderCell>}
                 {showMaxRole && (
                   <TableHeaderCell tooltip={MAX_ROLE_EXPLANATION}>Maximum role</TableHeaderCell>
                 )}
@@ -348,19 +350,23 @@ export default function Page() {
                   return (
                     <TableRow key={personalAccessToken.id} className="group">
                       <TableCell>
-                        {personalAccessToken.mcpClient ? (
-                          <div className="flex flex-col gap-1">
-                            <span>{personalAccessToken.name}</span>
-                            <McpClientLabel
-                              client={personalAccessToken.mcpClient}
-                              blockedIn={personalAccessToken.blockedIn}
-                            />
-                          </div>
-                        ) : (
-                          personalAccessToken.name
-                        )}
+                        <span className="inline-flex items-center gap-1.5">
+                          {personalAccessToken.name}
+                          {personalAccessToken.blockedIn.length > 0 && (
+                            <McpBlockedIndicator blockedIn={personalAccessToken.blockedIn} />
+                          )}
+                        </span>
                       </TableCell>
                       <TableCell>{personalAccessToken.obfuscatedToken}</TableCell>
+                      {showConnectionType && (
+                        <TableCell>
+                          {personalAccessToken.mcpClient ? (
+                            <McpClientLabel client={personalAccessToken.mcpClient} />
+                          ) : (
+                            <span className="text-text-dimmed">-</span>
+                          )}
+                        </TableCell>
+                      )}
                       {showMaxRole && <TableCell>{personalAccessToken.maxRole ?? "-"}</TableCell>}
                       <TableCell>
                         <DateTime date={personalAccessToken.createdAt} />
@@ -409,7 +415,7 @@ export default function Page() {
                   );
                 })
               ) : (
-                <TableBlankRow colSpan={showMaxRole ? 7 : 6}>
+                <TableBlankRow colSpan={6 + Number(showMaxRole) + Number(showConnectionType)}>
                   <Paragraph
                     variant="base/bright"
                     className="flex items-center justify-center py-8"
@@ -430,20 +436,47 @@ type SystemRole = { id: string; name: string; description: string };
 
 function McpClientLabel({
   client,
-  blockedIn,
 }: {
   client: Omit<NonNullable<ObfuscatedPersonalAccessToken["mcpClient"]>, "id">;
-  blockedIn: string[];
 }) {
   return (
-    <span className="flex items-center gap-1.5 text-xs text-text-dimmed">
-      <Badge variant="extra-small">MCP connection</Badge>
-      <McpClientName client={client} />
-      <span>· {mcpClientKindLabel(client.kind)}</span>
-      {blockedIn.length > 0 && (
-        <span className="text-warning">· Blocked in {blockedIn.join(", ")}</span>
-      )}
-    </span>
+    <SimpleTooltip
+      tabbable
+      asChild
+      button={
+        <button type="button" className="cursor-default">
+          <Badge variant="extra-small">MCP</Badge>
+        </button>
+      }
+      content={
+        <span className="flex items-center gap-1.5">
+          <McpClientName client={client} />
+          <span>· {mcpClientKindLabel(client.kind)}</span>
+        </span>
+      }
+    />
+  );
+}
+
+function McpBlockedIndicator({ blockedIn }: { blockedIn: string[] }) {
+  const where = blockedIn.join(", ");
+  const text = `Blocked in ${where}. This connection can't use MCP tools for ${
+    blockedIn.length === 1 ? "that organization" : "those organizations"
+  } until an admin unblocks it on the Access page.`;
+  return (
+    <SimpleTooltip
+      tabbable
+      button={
+        <ExclamationTriangleIcon
+          role="img"
+          aria-label={text}
+          className="size-3.5 shrink-0 text-warning"
+        />
+      }
+      content={text}
+      className="max-w-[260px]"
+      disableHoverableContent
+    />
   );
 }
 

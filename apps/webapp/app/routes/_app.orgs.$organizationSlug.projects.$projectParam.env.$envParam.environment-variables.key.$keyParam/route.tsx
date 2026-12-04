@@ -49,7 +49,7 @@ import {
 } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/EnvironmentVariableControls";
 import {
   EditVaultValueButton,
-  VaultDomain,
+  VaultPill,
 } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/SecretProxy";
 import type { EnvironmentVariablesOutletContext } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/route";
 import { recordDashboardEnvironmentVariableKeyRead } from "~/services/auditLogs/envVarReadAudit.server";
@@ -584,14 +584,9 @@ export default function Page() {
                       <Property.Label className="flex min-w-0 items-center gap-1">
                         <EnvironmentCombo environment={variable.environment} className="text-sm" />
                       </Property.Label>
-                      <Property.Value>
-                        <ul className="flex flex-wrap gap-1 py-1">
-                          {variable.vaultHosts?.map((host) => (
-                            <li key={host}>
-                              <VaultDomain host={host} />
-                            </li>
-                          ))}
-                        </ul>
+                      <Property.Value className="grid gap-1 py-1">
+                        <VaultPolicyList label="Domains" items={variable.vaultHosts} />
+                        <VaultPolicyList label="Headers" items={variable.vaultHeaders} />
                       </Property.Value>
                     </Property.Item>
                   ))}
@@ -603,6 +598,22 @@ export default function Page() {
       </div>
       {/* The create dialog, when it is opened from the panel. */}
       <Outlet context={outletContext} />
+    </div>
+  );
+}
+
+function VaultPolicyList({ label, items }: { label: string; items?: string[] }) {
+  if (!items?.length) return null;
+  return (
+    <div className="grid gap-1">
+      <span className="text-xs">{label}</span>
+      <ul className="flex flex-wrap gap-1">
+        {items.map((item) => (
+          <li key={item}>
+            <VaultPill value={item} />
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

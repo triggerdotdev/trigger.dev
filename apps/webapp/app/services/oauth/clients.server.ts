@@ -1,4 +1,4 @@
-import { type OAuthClient, Prisma } from "@trigger.dev/database";
+import { type OAuthClient, Prisma, type PrismaClientOrTransaction } from "@trigger.dev/database";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { prisma } from "~/db.server";
@@ -25,9 +25,6 @@ const REDIRECT_URI_ALLOW_LIST: ReadonlyArray<{
   { protocol: "https:", hostname: "claude.ai", pathname: "/api/mcp/auth_callback" },
   // Same callback on Claude's other domain.
   { protocol: "https:", hostname: "claude.com", pathname: "/api/mcp/auth_callback" },
-  // VS Code: the hosted redirect its client document and registration list next to the loopback one.
-  { protocol: "https:", hostname: "vscode.dev", pathname: "/redirect" },
-  { protocol: "https:", hostname: "insiders.vscode.dev", pathname: "/redirect" },
   // Editor callbacks; no real registration sample yet, so any authority and path.
   { protocol: "cursor:" },
   { protocol: "vscode:" },
@@ -36,6 +33,16 @@ const REDIRECT_URI_ALLOW_LIST: ReadonlyArray<{
   { protocol: "http:", hostname: "127.0.0.1", anyPort: true },
   { protocol: "http:", hostname: "[::1]", anyPort: true },
 ];
+
+// VS Code lists these next to its loopback URI; dropped rather than refused so it can still register.
+const DROPPED_REDIRECT_URIS = new Set([
+  "https://vscode.dev/redirect",
+  "https://insiders.vscode.dev/redirect",
+]);
+
+function dropKnownRedirects(uris: string[]): string[] {
+  return uris.filter((uri) => !DROPPED_REDIRECT_URIS.has(uri));
+}
 
 const CIMD_CACHE_MS = 60 * 60 * 1000;
 
@@ -81,6 +88,38 @@ export function redirectUriMatches(registered: string, requested: string): boole
   );
 }
 
+/** Groups registrations of one client: loopback ports are dropped and the name is normalised. */
+export function familyKey(redirectUris: string[], name: string | null | undefined): string {
+  const uris = dropKnownRedirects(redirectUris).map((uri) => {
+    const url = loopbackUrl(uri);
+    return url ? `http://${url.hostname}${url.pathname}${url.search}` : uri;
+  });
+  const normalisedName =
+    name == null ? null : name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+  return hashToken(JSON.stringify([[...new Set(uris)].sort(), normalisedName]));
+}
+
+/** Sets the family key of clients stored before it existed; returns how many it set. */
+export async function fillClientFamilyKeys(
+  db: PrismaClientOrTransaction,
+  { batch = 500 } = {}
+): Promise<number> {
+  const rows = await db.oAuthClient.findMany({
+    where: { familyKey: null },
+    select: { id: true, kind: true, clientId: true, redirectUris: true, selfReportedName: true },
+    take: batch,
+  });
+  if (rows.length === 0) return 0;
+  const keys = rows.map((row) =>
+    row.kind === "DCR" ? familyKey(row.redirectUris, row.selfReportedName) : row.clientId
+  );
+  // Raw, so `updatedAt` (the unused-client clock) stays as it is.
+  return db.$executeRaw`
+    UPDATE "OAuthClient" c SET "familyKey" = v."key"
+    FROM unnest(${rows.map((row) => row.id)}::text[], ${keys}::text[]) AS v("id", "key")
+    WHERE c."id" = v."id" AND c."familyKey" IS NULL`;
+}
+
 /** The name shown for a client: a verified name first, then what the client says it is. */
 export function clientDisplayName(client: Pick<OAuthClient, "displayName" | "selfReportedName">) {
   return client.displayName ?? client.selfReportedName ?? "MCP client";
@@ -106,10 +145,14 @@ export async function registerClient(
   if (!parsed.success) {
     return { ok: false, body: oauthError("invalid_client_metadata", parsed.error.message) };
   }
-  const { redirect_uris, client_name } = parsed.data;
+  const { client_name } = parsed.data;
+  const redirect_uris = dropKnownRedirects(parsed.data.redirect_uris);
 
-  const rejected = redirect_uris.find((uri) => !isAllowedRedirectUri(uri));
-  if (rejected) {
+  const rejected =
+    redirect_uris.length === 0
+      ? parsed.data.redirect_uris[0]
+      : redirect_uris.find((uri) => !isAllowedRedirectUri(uri));
+  if (rejected !== undefined) {
     return {
       ok: false,
       body: oauthError("invalid_redirect_uri", `Redirect URI not allowed: ${rejected}`),
@@ -118,6 +161,7 @@ export async function registerClient(
 
   const redirectUris = [...new Set(redirect_uris)].sort();
   const dedupeKey = hashToken(JSON.stringify([redirectUris, client_name ?? null]));
+  const family = familyKey(redirectUris, client_name);
 
   const client = await prisma.oAuthClient
     .upsert({
@@ -128,8 +172,9 @@ export async function registerClient(
         redirectUris,
         selfReportedName: client_name,
         dedupeKey,
+        familyKey: family,
       },
-      update: { updatedAt: new Date() },
+      update: { updatedAt: new Date(), familyKey: family },
     })
     .catch(async (error) => {
       // A concurrent registration of the same client won the insert.
@@ -181,8 +226,9 @@ async function fetchClientMetadataDocument(
     if (text === null) return null;
     const parsed = ClientMetadataDocumentSchema.safeParse(JSON.parse(text));
     if (!parsed.success || parsed.data.client_id !== url.href) return null;
-    if (!parsed.data.redirect_uris.every(isAllowedRedirectUri)) return null;
-    return parsed.data;
+    const redirect_uris = dropKnownRedirects(parsed.data.redirect_uris);
+    if (redirect_uris.length === 0 || !redirect_uris.every(isAllowedRedirectUri)) return null;
+    return { ...parsed.data, redirect_uris };
   } catch (error) {
     logger.info("OAuth client metadata document fetch failed", {
       clientId: url.href,
@@ -219,6 +265,7 @@ export async function resolveClient(
     redirectUris: [...new Set(document.redirect_uris)],
     selfReportedName: document.client_name ?? null,
     metadataExpiresAt: new Date(Date.now() + CIMD_CACHE_MS),
+    familyKey: clientId,
   };
   return prisma.oAuthClient.upsert({
     where: { clientId },

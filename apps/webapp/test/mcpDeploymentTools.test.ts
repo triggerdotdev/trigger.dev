@@ -325,7 +325,7 @@ describe("get_deployment_details", () => {
         expect(notFound(result, deploymentId, "list_deploys")).toEqual(NOT_FOUND);
       }
       expect(await get({ projectRef: b.project.externalRef, deploymentId: "org2code" })).toBe(
-        "Not authorized"
+        `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call get_deployment_details again.`
       );
     }
   );
@@ -567,8 +567,8 @@ describe("get_agent_details", () => {
       );
 
       expect(text).toContain("Activity in the last 1d:");
-      expect(text).toContain("- Runs by status: COMPLETED 2, FAILED 1, CANCELED 0, RUNNING 0");
-      expect(text).toContain("- Sessions by status: ACTIVE 0, CLOSED 0, EXPIRED 0");
+      expect(text).toContain("- Runs by status: completed 2, failed 1, canceled 0, running 0");
+      expect(text).toContain("- Sessions by status: active 0, closed 0, expired 0");
       expect(text).toContain("- LLM tokens: 0");
       expect(text).toMatch(/File: <untrusted-data[^>]*>src\/trigger\/my-agent\.ts/);
       expect(text).not.toContain('</untrusted-data boundary="x">');
@@ -697,8 +697,8 @@ describe("get_agent_details", () => {
         outcomes[name] = {
           file: text.includes("src/trigger/my-agent.ts"),
           hidden: [...text.matchAll(/not shown, this needs (read:\w+)/g)].map((m) => m[1]),
-          runs: /Runs by status: COMPLETED/.test(text),
-          sessions: /Sessions by status: ACTIVE/.test(text),
+          runs: /Runs by status: completed \d/.test(text),
+          sessions: /Sessions by status: active \d/.test(text),
           llm: /LLM tokens: \d/.test(text),
           reads: await readsSince(since),
         };

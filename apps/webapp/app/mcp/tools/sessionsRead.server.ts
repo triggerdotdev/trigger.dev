@@ -43,6 +43,7 @@ import {
   SessionDetailsInput,
 } from "./schemas/sessions";
 import { ENVIRONMENT_NOT_FOUND, notFound, sessionNotFound } from "./format/toolErrors";
+import { INVALID_CURSOR, checkPeriod, isSessionsCursor } from "./readArguments";
 
 const READ_ALLOWANCE_MS = 10_000;
 const PLAYGROUND_CONVERSATIONS = 10;
@@ -154,6 +155,12 @@ export function createSessionsReadTools(deps: SessionsReadDeps): McpToolDefiniti
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
         if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
+
+        if (input.cursor !== undefined && !isSessionsCursor(input.cursor)) {
+          return errorResult(INVALID_CURSOR);
+        }
+        const period = input.period === undefined ? undefined : checkPeriod(input.period);
+        if (period && !period.ok) return errorResult(period.error);
 
         const list = await bounded("list_sessions", ctx, startDeadline(), async (checkpoint) => {
           const clickhouse = await deps.clickhouse(environment.organizationId);

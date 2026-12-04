@@ -14,6 +14,7 @@ import {
 } from "../utilities/productAnalytics.js";
 import { POSTHOG_INGEST_HOST, POSTHOG_PROJECT_KEY } from "../consts.js";
 import { serverMetadata } from "./config.js";
+import type { McpErrorKind } from "./errorKind.js";
 import { NO_CREDENTIALS } from "./projectLookup.js";
 import type { McpContextOptions } from "./context.js";
 
@@ -33,6 +34,10 @@ const MCP_ANALYTICS_SOURCE = "posthog_mcp_analytics";
 const PROJECT_LOOKUP_TIMEOUT_MS = 2000;
 const MAX_LOOKUPS = 50;
 const PROJECT_REF = /^proj_[a-z0-9]+$/;
+
+export function errorKindProperty(call: { ok: boolean; errorKind: McpErrorKind }) {
+  return call.ok ? {} : { $mcp_error_message: call.errorKind };
+}
 
 export type ProjectIds = { organizationId: string; projectId: string };
 
@@ -163,6 +168,14 @@ export function createMcpTelemetry(
 
   return {
     sessionId,
+    identity: () => ({
+      ...ids,
+      $mcp_client_name: client?.name,
+      $mcp_client_version: client?.version,
+      ...server,
+      surface: "local",
+      cliVersion: VERSION,
+    }),
     sessionStarted(info?: { name?: string; version?: string }) {
       const bound = (value: unknown) =>
         typeof value === "string" ? value.slice(0, 100) : undefined;
@@ -173,6 +186,7 @@ export function createMcpTelemetry(
     toolCalled(call: {
       tool: string;
       ok: boolean;
+      errorKind: McpErrorKind;
       durationMs: number;
       input: unknown;
       resolvedProjectRef?: string;
@@ -193,6 +207,7 @@ export function createMcpTelemetry(
             $mcp_tool_name: call.tool,
             $mcp_duration_ms: call.durationMs,
             $mcp_is_error: !call.ok,
+            ...errorKindProperty(call),
             ...server,
             $mcp_client_name: client?.name,
             $mcp_client_version: client?.version,
@@ -227,10 +242,25 @@ export function createMcpTelemetry(
 export type FeedbackEvent = {
   userId: string;
   message: string;
+  type?: string;
   toolName?: string;
   projectRef?: string;
   cliVersion: string;
+  identity?: Record<string, unknown>;
 };
+
+export function missingCapabilityEvent(event: FeedbackEvent) {
+  if (event.type !== "missing_capability") return undefined;
+  return {
+    event: "$mcp_missing_capability",
+    properties: {
+      ...event.identity,
+      $mcp_intent: event.message,
+      toolName: event.toolName,
+      projectRef: event.projectRef,
+    },
+  };
+}
 
 /**
  * Captures a feedback report and waits for it to leave the machine. A stdio MCP server dies
@@ -255,6 +285,7 @@ export async function captureFeedback(event: FeedbackEvent): Promise<void> {
     event: "mcp_feedback_submitted",
     properties: {
       message: event.message,
+      type: event.type,
       toolName: event.toolName,
       projectRef: event.projectRef,
       cliVersion: event.cliVersion,
@@ -262,6 +293,19 @@ export async function captureFeedback(event: FeedbackEvent): Promise<void> {
     },
     groups: event.projectRef ? { project: event.projectRef } : undefined,
   });
+
+  try {
+    const missing = missingCapabilityEvent(event);
+    if (missing) {
+      posthog.capture({
+        distinctId: event.userId,
+        ...missing,
+        groups: event.projectRef ? { project: event.projectRef } : undefined,
+      });
+    }
+  } catch {
+    // The report is already queued; this extra event is best effort.
+  }
 
   await posthog.shutdown();
 

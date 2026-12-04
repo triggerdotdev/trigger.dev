@@ -1,6 +1,6 @@
 In the Trigger.dev Cloud we automatically pause execution of tasks when they are waiting for
 longer than a few seconds.
 
-When triggering and waiting for subtasks, the parent is checkpointed and while waiting does not count towards compute usage. When waiting for a time period (`wait.for` or `wait.until`), a wait longer than 5 seconds does not count towards compute usage.
+When triggering and waiting for subtasks (`triggerAndWait`, `batchTriggerAndWait`) or waiting on a [waitpoint token](/wait-for-token) (`wait.forToken`), the run is checkpointed and the wait does not count towards compute usage, however long it lasts. When waiting for a time period (`wait.for` or `wait.until`), a wait longer than 5 seconds does not count towards compute usage at all, and a wait of 5 seconds or less is billed in full.
 
 Free compute isn't the same as freed concurrency: the concurrency slot is only released once we've snapshotted the machine and shut it down. For `wait.for` and `wait.until` that happens 60 seconds into the wait, so anything shorter stays `EXECUTING` and holds its slot for the whole wait.

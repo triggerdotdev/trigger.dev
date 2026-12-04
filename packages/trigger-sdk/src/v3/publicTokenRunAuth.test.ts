@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { apiClientManager } from "@trigger.dev/core/v3";
 import { runInMockTaskContext } from "@trigger.dev/core/v3/test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chat } from "./ai.js";
 import { auth } from "./auth.js";
 import { AgentChat } from "./chat-client.js";
@@ -42,6 +42,8 @@ describe("public token minting with run credentials", () => {
   let publicTokenStatus: number;
   let reconnectToken: string | undefined;
   let disconnectStream: boolean;
+  let holdFirstStream: Promise<void> | undefined;
+  let releaseHold: (() => void) | undefined;
   let streamStatus: number;
   let streamRequests: { authorization?: string; operation?: string; reason?: string }[];
   let previousEnv: Record<string, string | undefined>;
@@ -53,6 +55,8 @@ describe("public token minting with run credentials", () => {
     publicTokenStatus = 200;
     reconnectToken = undefined;
     disconnectStream = false;
+    holdFirstStream = undefined;
+    releaseHold = undefined;
     streamStatus = 200;
     streamRequests = [];
     server = createServer(async (request, response) => {
@@ -112,6 +116,9 @@ describe("public token minting with run credentials", () => {
             response.write(
               `event: batch\ndata: ${JSON.stringify({ records: [{ body: JSON.stringify({ type: "text-start", id: "part-1" }), seq_num: 1, timestamp: Date.now() }] })}\n\n`
             );
+            // Keeps the first read open until the test lets it end, so the reconnect
+            // cannot happen before then.
+            if (holdFirstStream) await holdFirstStream;
             if (disconnectStream) setTimeout(() => response.destroy(), 10);
             else response.end();
             return;
@@ -149,6 +156,8 @@ describe("public token minting with run credentials", () => {
   });
 
   afterEach(async () => {
+    // A test that failed before it let the held read end would leave the handler parked.
+    releaseHold?.();
     apiClientManager.disable();
     for (const key of ENV_KEYS) {
       const value = previousEnv[key];
@@ -370,6 +379,36 @@ describe("public token minting with run credentials", () => {
         );
       })
   );
+
+  it("sends no credential telemetry label on a reconnection whose credential carries none", async () => {
+    // Catches: the `.out` fetch resolving its credential headers once, so a reconnection
+    // that no longer selects a run token (here: the read finishes after the task context
+    // is gone) reports a stale `x-trigger-sdk-*` selection for a credential it never used.
+    reconnectToken = RUN_TOKEN;
+    holdFirstStream = new Promise<void>((resolve) => (releaseHold = resolve));
+    const stream = await runInMockTaskContext(async () => {
+      const client = new AgentChat({ agent: "chat-task", id: "chat-test", baseURL });
+      const sent = await client.sendMessage("hello");
+      await vi.waitFor(() => expect(streamRequests).toHaveLength(1));
+      return sent;
+    });
+
+    // The task context is gone and the first read is still open: only now may it end
+    // and the stream reconnect.
+    expect(streamRequests).toHaveLength(1);
+    releaseHold!();
+    await stream.text();
+
+    expect(streamRequests).toHaveLength(2);
+    expect(streamRequests[0]).toEqual({
+      authorization: `Bearer ${RUN_TOKEN}`,
+      operation: "subscribeToSessionStream",
+      reason: "selected",
+    });
+    expect(streamRequests[1]!.authorization).toBe(`Bearer ${ROOT_KEY}`);
+    expect(streamRequests[1]!.operation).toBeUndefined();
+    expect(streamRequests[1]!.reason).toBeUndefined();
+  });
 
   it.each([401, 403])("does not escalate AgentChat auth failures (%s)", async (code) =>
     runInMockTaskContext(async () => {

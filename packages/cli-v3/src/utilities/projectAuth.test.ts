@@ -4,14 +4,14 @@ vi.mock("../utilities/configFiles.js", () => ({
   readAuthConfigProfile: vi.fn(() => undefined),
 }));
 
-import { authenticateForDeploy, userIdForDeploy } from "./auth.js";
+import { authenticateForProject, userIdForDeploy } from "./projectAuth.js";
 import { readAuthConfigProfile } from "../utilities/configFiles.js";
 
-describe("authenticateForDeploy", () => {
+describe("authenticateForProject", () => {
   it("uses an API key from TRIGGER_ACCESS_TOKEN without logging in", async () => {
     let loginCalled = false;
 
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       accessToken: "tr_prod_sk_deploy",
       apiUrl: "https://example.trigger.dev",
       profile: "default",
@@ -36,7 +36,7 @@ describe("authenticateForDeploy", () => {
   });
 
   it("derives hosted dashboard links without user metadata", async () => {
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       accessToken: "tr_preview_sk_deploy",
       apiUrl: "https://api.example.trigger.dev",
       profile: "default",
@@ -51,7 +51,7 @@ describe("authenticateForDeploy", () => {
   });
 
   it("uses the normal cloud URLs when no API URL is set", async () => {
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       accessToken: "tr_prod_sk_deploy",
       profile: "default",
       silent: true,
@@ -69,7 +69,7 @@ describe("authenticateForDeploy", () => {
       apiUrl: "https://trigger.internal.example.com",
     });
 
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       accessToken: "tr_prod_sk_deploy",
       profile: "selfhosted",
       silent: true,
@@ -87,7 +87,7 @@ describe("authenticateForDeploy", () => {
       apiUrl: "https://trigger.internal.example.com",
     });
 
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       accessToken: "tr_prod_sk_deploy",
       apiUrl: "https://api.trigger.dev",
       profile: "selfhosted",
@@ -102,7 +102,7 @@ describe("authenticateForDeploy", () => {
 
   it("passes a PAT through to the login path", async () => {
     let loginOptions: unknown;
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       accessToken: "tr_pat_abc123",
       apiUrl: "https://example.trigger.dev",
       profile: "ci",
@@ -124,7 +124,7 @@ describe("authenticateForDeploy", () => {
 
   it("passes an OAT through to the login path", async () => {
     let loginOptions: unknown;
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       accessToken: "tr_oat_abc123",
       apiUrl: "https://example.trigger.dev",
       profile: "ci",
@@ -146,7 +146,7 @@ describe("authenticateForDeploy", () => {
 
   it("keeps login authentication when no access token is set", async () => {
     let loginOptions: unknown;
-    const result = await authenticateForDeploy({
+    const result = await authenticateForProject({
       apiUrl: "https://example.trigger.dev",
       profile: "ci",
       silent: false,
@@ -167,7 +167,7 @@ describe("authenticateForDeploy", () => {
 
   it("throws a descriptive error for an invalid API URL", async () => {
     await expect(
-      authenticateForDeploy({
+      authenticateForProject({
         accessToken: "tr_prod_sk_deploy",
         apiUrl: "not-a-url",
         profile: "default",

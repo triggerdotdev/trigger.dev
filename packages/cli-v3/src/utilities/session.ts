@@ -1,5 +1,6 @@
 import { ApiClient, type GitMeta } from "@trigger.dev/core/v3";
 import { CliApiClient } from "../apiClient.js";
+import { environmentFromApiKey } from "../deploy/environment.js";
 import { readAuthConfigProfile } from "./configFiles.js";
 import { knownUserGeneration, rememberUserId } from "./knownUser.js";
 import { logger } from "./logger.js";
@@ -106,6 +107,14 @@ export async function getProjectClient(options: GetEnvOptions) {
     `Initializing ${options.env} environment for project ${options.projectRef}`,
     options.apiUrl
   );
+
+  const apiKeyEnv = environmentFromApiKey(options.accessToken);
+  if (apiKeyEnv && apiKeyEnv !== options.env) {
+    logger.error(
+      `TRIGGER_ACCESS_TOKEN is a ${apiKeyEnv} API key, but the command targets ${options.env}. Pass --env ${apiKeyEnv}, or use a ${options.env} API key.`
+    );
+    return;
+  }
 
   const apiClient = new CliApiClient(options.apiUrl, options.accessToken);
 

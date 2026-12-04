@@ -71,7 +71,7 @@ export const HEALTH_THRESHOLDS = {
     floor: { warn: 0.02, crit: 0.05 },
   },
   duration: { warnMult: 1.5, critMult: 3, floor: { warn: 60_000, crit: 600_000 } },
-  liveness: { freshMs: 60_000, staleMs: 300_000 },
+  liveness: { freshMs: 60_000, staleMs: 900_000 },
   flowPolicy: { drainCritMinutes: 60 },
   flowCause: {
     stallRunningShare: 0.3, // dequeue_stall: running/limit below this while pending grows

@@ -44,6 +44,10 @@ export class BoundedTtlCache<V> {
     this.#entries.set(key, { value, expiresAt: Date.now() + this.ttlMs });
   }
 
+  delete(key: string): void {
+    this.#entries.delete(key);
+  }
+
   get size(): number {
     return this.#entries.size;
   }

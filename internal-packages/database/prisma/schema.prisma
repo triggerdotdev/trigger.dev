@@ -226,6 +226,7 @@ model OAuthClient {
   selfReportedName String?
   redirectUris     String[]
   dedupeKey        String?  @unique
+  familyKey        String?
 
   metadataExpiresAt DateTime?
   lastUsedAt        DateTime?
@@ -638,6 +639,7 @@ model RuntimeEnvironment {
   @@unique([projectId, slug, orgMemberId])
   @@unique([projectId, shortcode])
   @@index([parentEnvironmentId])
+  @@index([parentEnvironmentId, branchName])
   @@index([projectId])
   @@index([organizationId])
 }

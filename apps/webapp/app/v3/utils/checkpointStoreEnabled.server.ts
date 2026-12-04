@@ -1,23 +1,22 @@
-import type { PrismaClient } from "@trigger.dev/database";
-import { FEATURE_FLAG, FeatureFlagCatalog } from "../featureFlags";
+import { FEATURE_FLAG } from "../featureFlags";
+import { readGracedBoolean } from "../runOpsMigration/mintFlipGrace";
+import type { ReadOrganizationFlags } from "./organizationFlags.server";
 
-/** The normal organization override, then global default, then off. Read once per suspend. */
+/**
+ * The organization override, then the global value, then off, read through the flag's grace stamp
+ * (see createWaitpointStoreEnabledResolver). Read once per suspend.
+ */
 export function createCheckpointStoreEnabledResolver(
-  readFlags: () => { checkpointStoreEnabled?: boolean } | undefined,
-  prisma: Pick<PrismaClient, "organization">
+  readFlags: () => Record<string, unknown> | undefined,
+  readOrganizationFlags: ReadOrganizationFlags,
+  graceMs: number
 ) {
-  return async (organizationId: string): Promise<boolean> => {
-    const overrides = (
-      await prisma.organization.findFirst({
-        where: { id: organizationId },
-        select: { featureFlags: true },
-      })
-    )?.featureFlags;
-    const value =
-      typeof overrides === "object" && overrides !== null && "checkpointStoreEnabled" in overrides
-        ? overrides.checkpointStoreEnabled
-        : undefined;
-    const parsed = FeatureFlagCatalog[FEATURE_FLAG.checkpointStoreEnabled].safeParse(value);
-    return parsed.success ? parsed.data : (readFlags()?.checkpointStoreEnabled ?? false);
-  };
+  return async (organizationId: string): Promise<boolean> =>
+    readGracedBoolean(
+      FEATURE_FLAG.checkpointStoreEnabled,
+      await readOrganizationFlags(organizationId),
+      readFlags(),
+      Date.now(),
+      graceMs
+    );
 }

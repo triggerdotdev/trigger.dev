@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { toolsMetadata } from "../config.js";
 import { CommonProjectsInput, TriggerTaskInput } from "../schemas.js";
+import { echo, fenceUntrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
 export const getCurrentWorker = {
@@ -45,7 +46,9 @@ export const getCurrentWorker = {
 
       for (const task of worker.tasks) {
         const label = task.triggerSource === "AGENT" ? " [agent]" : "";
-        contents.push(`- ${task.slug}${label} in ${task.filePath}`);
+        contents.push(
+          `- ${fenceUntrusted(task.slug, "task-slug")}${label} in ${fenceUntrusted(task.filePath, "task-file-path")}`
+        );
       }
 
       contents.push("");
@@ -196,17 +199,32 @@ export const getTaskSchemaTool = {
 
     if (!task) {
       const available = workerResult.data.worker.tasks.map((t) => t.slug).join(", ");
-      return respondWithError(`Task "${input.taskSlug}" not found. Available tasks: ${available}`);
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Task ${echo(input.taskSlug, "task-slug")} was not found in the current worker. Pick one of the available tasks: ${fenceUntrusted(available, "task-slug")}`,
+          },
+        ],
+      };
     }
 
-    const content = [`## ${task.slug}`, "", `**File:** ${task.filePath}`];
+    const content = [
+      `## ${fenceUntrusted(task.slug, "task-slug")}`,
+      "",
+      `**File:** ${fenceUntrusted(task.filePath, "task-file-path")}`,
+    ];
 
     if (task.payloadSchema) {
       content.push("");
       content.push("**Payload schema:**");
-      content.push("```json");
-      content.push(JSON.stringify(task.payloadSchema, null, 2));
-      content.push("```");
+      content.push(
+        fenceUntrusted(
+          `\n\n\`\`\`json\n${JSON.stringify(task.payloadSchema, null, 2)}\n\`\`\`\n\n`,
+          "task-payload-schema"
+        )
+      );
     } else {
       content.push("");
       content.push("No payload schema defined — this task accepts any payload.");

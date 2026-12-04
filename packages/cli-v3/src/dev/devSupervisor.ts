@@ -251,6 +251,7 @@ class DevSupervisor implements WorkerRuntime {
           WATCHDOG_PARENT_PID: process.pid.toString(),
           WATCHDOG_API_URL: this.config?.engineUrl ?? this.options.client.apiURL,
           WATCHDOG_API_KEY: this.options.client.accessToken ?? "",
+          WATCHDOG_BRANCH: this.options.client.branch ?? "",
           WATCHDOG_ACTIVE_RUNS: this.activeRunsPath,
           WATCHDOG_PID_FILE: this.watchdogPidPath,
           WATCHDOG_TMP_DIR: getTmpRoot(this.options.config.workingDir, this.options.branch),
@@ -723,6 +724,7 @@ class DevSupervisor implements WorkerRuntime {
       transports: ["websocket"],
       extraHeaders: {
         Authorization: `Bearer ${this.options.client.accessToken}`,
+        ...this.options.client.getBranchHeader(),
       },
     });
 

@@ -129,13 +129,14 @@ function EnableVaultButton() {
 }
 
 const vaultPillClassName =
-  "inline-flex h-6 items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2 font-mono text-xs text-indigo-300";
+  "inline-flex min-h-6 items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2 font-mono text-xs text-indigo-300";
 
-export function VaultDomain({ host }: { host: string }) {
+/** One allowed domain or header of a Secret Proxy value. */
+export function VaultPill({ value }: { value: string }) {
   return (
     <span className={cn(vaultPillClassName, "max-w-full")}>
       <AgentVaultIcon className="size-3 shrink-0" />
-      <span className="truncate">{host}</span>
+      <span className="min-w-0 wrap-anywhere">{value}</span>
     </span>
   );
 }
@@ -216,7 +217,7 @@ export function HeaderInput({
         onChange={onChange}
       />
       {invalid.length > 0 && (
-        <p role="alert" className="text-xs text-error">
+        <p role="alert" className="text-xs text-error wrap-anywhere">
           Can't use {invalid.join(", ")}. Enter header names like <code>authorization</code> or{" "}
           <code>x-api-key</code>. Routing and proxy headers such as <code>host</code> aren't
           allowed.
@@ -299,9 +300,9 @@ function PillListInput({
         {values.map((value) => (
           <span
             key={value}
-            className={cn(vaultPillClassName, "h-7 min-w-0 max-w-full gap-0.5 pr-0.5 text-sm")}
+            className={cn(vaultPillClassName, "min-h-7 min-w-0 max-w-full gap-0.5 pr-0.5 text-sm")}
           >
-            <span className="min-w-0 truncate">{value}</span>
+            <span className="min-w-0 wrap-anywhere">{value}</span>
             <button
               type="button"
               aria-label={`Remove ${value}`}
@@ -424,7 +425,9 @@ function RemoveFromVaultButton({
         </Button>
       </DialogTrigger>
       <DialogContent>
-        <DialogHeader>Remove {variable.key} from Secret Proxy?</DialogHeader>
+        <DialogHeader className="wrap-anywhere">
+          Remove {variable.key} from Secret Proxy?
+        </DialogHeader>
         <div className="mt-3 grid gap-3 text-sm">
           <Callout variant="error">
             <Paragraph variant="small" className="font-normal text-callout-error-text">
@@ -440,7 +443,7 @@ function RemoveFromVaultButton({
             <li>The domain restriction is removed.</li>
           </ul>
           {fetcher.data?.error && (
-            <p role="alert" className="text-error">
+            <p role="alert" className="text-error wrap-anywhere">
               {fetcher.data.error}
             </p>
           )}
@@ -509,7 +512,7 @@ export function VaultValueDialog({
       }}
     >
       <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent closeOnOutsideClick={false}>
+      <DialogContent closeOnOutsideClick={false} className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>{isVault ? "Edit Secret Proxy value" : "Move to Secret Proxy"}</DialogHeader>
         <fetcher.Form className="mt-3 grid gap-4 text-sm" method="post" action={actionPath}>
           <input type="hidden" name="action" value="save-vault" />
@@ -528,7 +531,7 @@ export function VaultValueDialog({
               />
             </div>
           ) : (
-            <p>
+            <p className="wrap-anywhere">
               Secret Proxy will only send <strong>{variable.key}</strong> in the headers below, in
               requests to the domains below.
             </p>
@@ -544,7 +547,7 @@ export function VaultValueDialog({
             </Callout>
           )}
           {fetcher.data?.error && (
-            <p role="alert" className="text-error">
+            <p role="alert" className="text-error wrap-anywhere">
               {fetcher.data.error}
             </p>
           )}

@@ -1,14 +1,15 @@
 import { useFetcher, useLocation } from "@remix-run/react";
 import type { ReactNode } from "react";
-import { InlineCode } from "~/components/code/InlineCode";
-import { McpClientName } from "~/components/mcp/McpClientName";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
 import { DateTime } from "~/components/primitives/DateTime";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { InformationCircleIcon } from "@heroicons/react/20/solid";
-import { Header3 } from "~/components/primitives/Headers";
 import { SimpleTooltip } from "~/components/primitives/Tooltip";
-import { SettingsRow, SettingsRowDescription } from "~/components/primitives/SettingsLayout";
+import {
+  SETTINGS_SECTION_GAP,
+  SettingsHeader,
+  SettingsRow,
+} from "~/components/primitives/SettingsLayout";
 import { Switch } from "~/components/primitives/Switch";
 import {
   Table,
@@ -20,6 +21,7 @@ import {
   TableRow,
 } from "~/components/primitives/Table";
 import type { McpConnectionListItem } from "~/mcp/policy/mcpAccess.server";
+import { mcpClientName } from "~/utils/mcpClient";
 
 type Connection = Omit<McpConnectionListItem, "block"> & {
   block: { id: string; scope: "CONNECTION" | "ORGANIZATION_CLIENT" } | null;
@@ -49,15 +51,14 @@ export function McpAccessSection({
       <div>
         <Subsection
           title="Member connections"
-          description="MCP clients that members of this organization have connected. Blocking a connection is not a hard stop: a client that registers again gets a new identity."
+          description="AI tools connected by your members. Blocking a tool prevents it from making calls in this organization, even if reconnected. Tools connecting under a different name or address are treated as new tools."
           action={<ForwardPagination nextCursor={nextCursor} cursorParam={cursorParam} />}
         />
-        <Table>
+        <Table showTopBorder={false}>
           <TableHeader>
             <TableRow>
               <TableHeaderCell>Member</TableHeaderCell>
               <TableHeaderCell>Client</TableHeaderCell>
-              <TableHeaderCell>First connected</TableHeaderCell>
               <TableHeaderCell>State</TableHeaderCell>
               <TableHeaderCell hiddenLabel>Actions</TableHeaderCell>
             </TableRow>
@@ -72,7 +73,7 @@ export function McpAccessSection({
                 />
               ))
             ) : (
-              <TableBlankRow colSpan={5}>
+              <TableBlankRow colSpan={4}>
                 <Paragraph variant="small" className="py-4 text-center">
                   No members have connected an MCP client.
                 </Paragraph>
@@ -82,6 +83,22 @@ export function McpAccessSection({
         </Table>
       </div>
     </>
+  );
+}
+
+function InfoTip({ label, content }: { label: string; content: ReactNode }) {
+  return (
+    <SimpleTooltip
+      tabbable
+      asChild
+      button={
+        <button type="button" aria-label={label} className="h-fit">
+          <InformationCircleIcon className="size-3.5 text-text-dimmed" />
+        </button>
+      }
+      content={content}
+      className="max-w-lg"
+    />
   );
 }
 
@@ -99,27 +116,17 @@ export function Subsection({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex w-full items-end justify-between gap-8 pb-2 pt-8">
-      <div className="space-y-0.5">
-        <div className="flex items-center gap-1.5">
-          <Header3>{title}</Header3>
-          {info && (
-            <SimpleTooltip
-              tabbable
-              asChild
-              button={
-                <button type="button" aria-label={info} className="h-fit">
-                  <InformationCircleIcon className="size-3.5 text-text-dimmed" />
-                </button>
-              }
-              content={info}
-            />
-          )}
-        </div>
-        {description ? <SettingsRowDescription>{description}</SettingsRowDescription> : null}
-      </div>
-      {action ? <div className="flex flex-none items-center">{action}</div> : null}
-    </div>
+    <SettingsHeader
+      className={SETTINGS_SECTION_GAP}
+      title={
+        <span className="flex items-center gap-1.5">
+          {title}
+          {info && <InfoTip label={info} content={info} />}
+        </span>
+      }
+      description={description}
+      action={action}
+    />
   );
 }
 
@@ -137,17 +144,23 @@ function AllowMcpRow({
   const fetcher = useFetcher();
   return (
     <SettingsRow
-      title={ALLOW_MCP_TITLE}
-      description={
+      size="sm"
+      className="min-h-16"
+      title={
         <>
-          When off, every call to the remote MCP server in this organization is refused. The local{" "}
-          <InlineCode variant="extra-small">trigger mcp</InlineCode> server uses the API with a
-          personal access token and is not affected.
+          {ALLOW_MCP_TITLE}
+          <InfoTip
+            label={ALLOW_MCP_TITLE}
+            content={
+              "When off, every call to the remote MCP server in this organization is refused. The local trigger MCP server uses the API with a personal access token and is not affected."
+            }
+          />
         </>
       }
       action={
         <Switch
-          variant="medium"
+          variant="minimal/medium"
+          className="cursor-pointer disabled:cursor-not-allowed"
           aria-label={ALLOW_MCP_TITLE}
           checked={enabled}
           disabled={readOnly || fetcher.state !== "idle"}
@@ -160,6 +173,28 @@ function AllowMcpRow({
         />
       }
     />
+  );
+}
+
+function ClientLabel({
+  client,
+}: {
+  client: { displayName: string | null; selfReportedName: string | null };
+}) {
+  const { name, selfReported } = mcpClientName(client);
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      {name ? (
+        <span className="max-w-[16rem] truncate text-text-bright" title={name}>
+          {name}
+        </span>
+      ) : (
+        <span>Unnamed client</span>
+      )}
+      {selfReported ? (
+        <InfoTip label="Name provided by the client" content="Name provided by the client" />
+      ) : null}
+    </span>
   );
 }
 
@@ -180,15 +215,19 @@ function ConnectionRow({ connection, readOnly }: { connection: Connection; readO
         )}
       </TableCell>
       <TableCell>
-        <McpClientName
-          client={{
-            displayName: connection.clientDisplayName,
-            selfReportedName: connection.clientSelfReportedName,
-          }}
-        />
-      </TableCell>
-      <TableCell>
-        {connection.firstConnectedAt ? <DateTime date={connection.firstConnectedAt} /> : "–"}
+        <span className="flex flex-col">
+          <ClientLabel
+            client={{
+              displayName: connection.clientDisplayName,
+              selfReportedName: connection.clientSelfReportedName,
+            }}
+          />
+          {connection.firstConnectedAt ? (
+            <span className="text-xs text-text-dimmed">
+              First connected <DateTime date={connection.firstConnectedAt} includeTime={false} />
+            </span>
+          ) : null}
+        </span>
       </TableCell>
       <TableCell>
         {block === null
@@ -197,7 +236,7 @@ function ConnectionRow({ connection, readOnly }: { connection: Connection; readO
             ? "Blocked for everyone"
             : "Blocked"}
       </TableCell>
-      <TableCell alignment="right">
+      <TableCell alignment="right" className="whitespace-nowrap">
         {block === null ? (
           <IntentButton
             label="Block"

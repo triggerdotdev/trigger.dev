@@ -141,6 +141,30 @@ export function Button({
   );
 }
 
+/** Button variant "ask-trigger/small": the sparkles, then the label ("Ask Trigger" by default). */
+export function AskTriggerButton({
+  children = "Ask Trigger",
+  mark,
+  markBadge,
+}: {
+  children?: ReactNode;
+  mark?: string;
+  markBadge?: "below" | "left";
+}) {
+  return (
+    <div
+      data-mark={mark}
+      data-mark-badge={markBadge}
+      className="flex w-fit font-normal text-center font-sans justify-center items-center shrink-0 rounded-[3px] h-6 text-xs bg-secondary border border-primary/50 px-1 pr-1.5 whitespace-nowrap"
+    >
+      <div className="flex w-full items-center gap-x-1.5 text-text-bright">
+        <I.AISparkleIcon className="shrink-0 size-4" />
+        <span>{children}</span>
+      </div>
+    </div>
+  );
+}
+
 // ---- Environments (environments/EnvironmentLabel.tsx) ----
 
 export type Env = "dev" | "staging" | "preview" | "prod";

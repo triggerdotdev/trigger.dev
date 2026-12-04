@@ -1,8 +1,9 @@
 import { generateJWT, validateJWT } from "@trigger.dev/core/v3/jwt";
 import type { MollifierBuffer } from "@trigger.dev/redis-worker";
+import { isPersonalAccessTokenActive } from "@trigger.dev/rbac";
 import { hkdfSync, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { $replica } from "~/db.server";
+import { $replica, prisma } from "~/db.server";
 import { authIncludeWithParent, toAuthenticated } from "~/models/runtimeEnvironment.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { Ratelimit } from "@upstash/ratelimit";
@@ -12,6 +13,8 @@ import { streamGzipText, streamRunTraceExport } from "~/v3/eventRepository/runTr
 import { getTraceExportFormat } from "~/v3/eventRepository/traceExport.server";
 import { findRunByIdWithMollifierFallback } from "~/v3/mollifier/readFallback.server";
 import { runStore } from "~/v3/runStore.server";
+import { decideMcpAccess } from "./policy/mcpAccess.server";
+import type { McpIdentity } from "./types";
 
 export const RUN_LOG_DOWNLOAD_AUDIENCE = "https://trigger.dev/mcp/run-log-download";
 export const RUN_LOG_DOWNLOAD_TTL_SECONDS = 60;
@@ -28,6 +31,9 @@ const Claims = z.object({
   run: z.string().min(1),
   env: z.string().min(1),
   fmt: z.enum(RUN_LOG_DOWNLOAD_FORMATS),
+  sub: z.string().min(1),
+  kind: z.enum(["pat", "uat"]),
+  tok: z.string().min(1),
   jti: z.string().min(1),
   exp: z.number(),
 });
@@ -36,6 +42,7 @@ export type RunLogDownloadClaims = {
   runId: string;
   environmentId: string;
   format: (typeof RUN_LOG_DOWNLOAD_FORMATS)[number];
+  identity: McpIdentity;
 };
 
 type VerifiedClaims = RunLogDownloadClaims & { linkId: string; expiresAt: number };
@@ -118,6 +125,9 @@ export async function mintRunLogDownloadToken(
       run: claims.runId,
       env: claims.environmentId,
       fmt: claims.format,
+      sub: claims.identity.userId,
+      kind: claims.identity.kind,
+      tok: claims.identity.kind === "pat" ? claims.identity.tokenId : claims.identity.sourceTokenId,
       jti: randomUUID(),
     },
     expirationTime: exp,
@@ -134,10 +144,13 @@ async function verifyRunLogDownloadToken(
   if (!result.ok) return undefined;
   const claims = Claims.safeParse(result.payload);
   if (!claims.success) return undefined;
+  const { sub: userId, kind, tok } = claims.data;
   return {
     runId: claims.data.run,
     environmentId: claims.data.env,
     format: claims.data.fmt,
+    identity:
+      kind === "pat" ? { kind, userId, tokenId: tok } : { kind, userId, sourceTokenId: tok },
     linkId: claims.data.jti,
     expiresAt: claims.data.exp,
   };
@@ -189,6 +202,23 @@ async function findLiveEnvironment(id: string): Promise<AuthenticatedEnvironment
   return environment ? toAuthenticated(environment) : null;
 }
 
+async function mayStillDownload(identity: McpIdentity, organizationId: string): Promise<boolean> {
+  try {
+    const tokenId = identity.kind === "pat" ? identity.tokenId : identity.sourceTokenId;
+    const [member, tokenActive, access] = await Promise.all([
+      prisma.orgMember.findFirst({
+        where: { organizationId, userId: identity.userId },
+        select: { id: true },
+      }),
+      isPersonalAccessTokenActive(prisma, tokenId),
+      decideMcpAccess(organizationId, identity),
+    ]);
+    return member !== null && tokenActive && access.allowed;
+  } catch {
+    return false;
+  }
+}
+
 export const runQueuedMessage = (runId: string) =>
   `Run ${runId} is queued and has not started executing yet, so it has no logs to download.`;
 
@@ -196,6 +226,8 @@ const FETCH_NEW_LINK = `A link lasts ${RUN_LOG_DOWNLOAD_TTL_SECONDS} seconds, so
 
 const text = (body: string, status: number, headers?: Record<string, string>) =>
   new Response(body, { status, headers: { "Content-Type": "text/plain", ...headers } });
+
+const invalidLink = () => text("This download link is invalid or has expired.", 401);
 
 export type RunLogDownloadDeps = {
   secret: string;
@@ -233,9 +265,7 @@ async function runLogDownloadResponse(
 
   const token = new URL(request.url).searchParams.get("token");
   const claims = token ? await verifyRunLogDownloadToken(deps.secret, token) : undefined;
-  if (!claims || claims.runId !== runIdParam) {
-    return text("This download link is invalid or has expired.", 401);
-  }
+  if (!claims || claims.runId !== runIdParam) return invalidLink();
 
   if (!(await withinRateLimit(deps.limiter, claims.environmentId))) {
     return text(`Too many log downloads. Try again in a minute. ${FETCH_NEW_LINK}`, 429, {
@@ -244,20 +274,22 @@ async function runLogDownloadResponse(
   }
 
   const environment = await findLiveEnvironment(claims.environmentId);
-  const found = environment
-    ? await findRunForLogDownload(claims.runId, environment, deps.getBuffer)
-    : null;
-  if (!environment || !found) return text("Not found", 404);
+  if (!environment) return invalidLink();
+  if (!(await mayStillDownload(claims.identity, environment.organizationId))) {
+    return invalidLink();
+  }
+  const found = await findRunForLogDownload(claims.runId, environment, deps.getBuffer);
+  if (!found) return text("Not found", 404);
 
   const format = getTraceExportFormat(claims.format);
   const filename = `${claims.runId}.${format.extension}`;
-  if (found.source === "buffer") {
-    return streamGzipText(`${runQueuedMessage(claims.runId)}\n`, filename);
+
+  if (found.source === "pg" && deps.signal.aborted) {
+    return text("The request was closed.", 499);
   }
 
-  if (deps.signal.aborted) return text("The request was closed.", 499);
-
-  const release = deps.slots.acquire(claims.environmentId);
+  const release =
+    found.source === "pg" ? deps.slots.acquire(claims.environmentId) : () => undefined;
   if (!release) {
     return text(
       `Too many log downloads in progress. Try again when one finishes. ${FETCH_NEW_LINK}`,
@@ -280,7 +312,11 @@ async function runLogDownloadResponse(
   }
   if (!redeemed) {
     release();
-    return text("This download link was already used. Get a new one.", 401);
+    return invalidLink();
+  }
+
+  if (found.source === "buffer") {
+    return streamGzipText(`${runQueuedMessage(claims.runId)}\n`, filename);
   }
 
   const deadline = AbortSignal.timeout(deps.deadlineMs ?? RUN_LOG_DOWNLOAD_DEADLINE_MS);

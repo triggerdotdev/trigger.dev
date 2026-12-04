@@ -1,7 +1,9 @@
 import type { ComponentType } from "react";
 import type { DashboardFigureName } from "@/lib/dashboard-figures";
+import { AlertDetailFigure } from "./alert-detail";
 import { AlertsFigure } from "./alerts";
-import { AlertsEmptyFigure } from "./alerts-empty";
+import { AlertsChannelsFigure } from "./alerts-channels";
+import { AlertsLegacyFigure } from "./alerts-legacy";
 import { AlertsNewFigure } from "./alerts-new";
 import { ApiKeysFigure } from "./api-keys";
 import { ApiKeysNewFigure } from "./api-keys-new";
@@ -56,8 +58,10 @@ import { WebhookEndpointSettingsFigure, WebhookEndpointTestFigure } from "./webh
 
 /** Each registry entry (lib/dashboard-figures.ts) and the component that draws it. */
 export const figureComponents: Record<DashboardFigureName, ComponentType> = {
+  "alert-detail": AlertDetailFigure,
   alerts: AlertsFigure,
-  "alerts-empty": AlertsEmptyFigure,
+  "alerts-channels": AlertsChannelsFigure,
+  "alerts-legacy": AlertsLegacyFigure,
   "alerts-new": AlertsNewFigure,
   "api-keys": ApiKeysFigure,
   "api-keys-new": ApiKeysNewFigure,

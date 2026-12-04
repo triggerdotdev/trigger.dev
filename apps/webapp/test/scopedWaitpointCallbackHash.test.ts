@@ -46,6 +46,14 @@ describe("scoped waitpoint callback hash", () => {
     }
   });
 
+  it("rejects a legacy hash of the right length that is not all hex, without throwing", () => {
+    const waitpointId = "c".repeat(25);
+    const valid = new URL(generateHttpCallbackUrl(waitpointId, key)).pathname.split("/").pop()!;
+    for (const hash of [`${valid.slice(0, -2)}xx`, "g".repeat(64), `${valid.slice(0, -1)}z`]) {
+      expect(verifyHttpCallbackHash(waitpointId, hash, key)).toBe(false);
+    }
+  });
+
   it("preserves a URL-safe opaque hash bound to both the waitpoint and its environment", () => {
     const hash = generateScopedHttpCallbackHash(scope, key);
     expect(hash).toMatch(/^[A-Za-z0-9_.-]+$/);

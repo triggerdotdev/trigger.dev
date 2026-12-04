@@ -193,6 +193,7 @@ describe("native batch and run-bound manual lifecycle", () => {
               data: { featureFlags: { waitpointStoreEnabled: false } },
             });
             const deps = {
+              flagFlipGraceMs: 90_000,
               target: "catalog-rollback",
               controlPlane: prisma,
               runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -210,6 +211,7 @@ describe("native batch and run-bound manual lifecycle", () => {
             ]);
             expect(rejected.errors[0]?.error).toContain("workerQueue scheduler");
             const withScheduler = new ManualWaitpointRollbackRecovery({
+              flagFlipGraceMs: 90_000,
               ...deps,
               catalogMaintenance: {
                 schedule: async (item, availableAt) =>
@@ -262,6 +264,7 @@ describe("native batch and run-bound manual lifecycle", () => {
               .toBe(0);
           if (!permanent) {
             const recovery = new ManualWaitpointRollbackRecovery({
+              flagFlipGraceMs: 90_000,
               target: "catalog-rollback",
               controlPlane: prisma,
               runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -367,6 +370,7 @@ describe("native batch and run-bound manual lifecycle", () => {
           mintContext: { organizationId: env.organization.id },
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           catalogMaintenance: {
             schedule: async (payload, availableAt) =>
               queue.enqueue({
@@ -501,6 +505,7 @@ describe("native batch and run-bound manual lifecycle", () => {
         // Fault injection: a lost manifest sends a pending MANUAL without finite TTL to "datetime".
         await redis.hdel(manualWaitpointCatalogManifestKey(env.organization.id, id), id);
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "isolated-test",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -577,6 +582,7 @@ describe("native batch and run-bound manual lifecycle", () => {
           evidence: "!request:held",
         });
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           catalogMaintenance: {
             schedule: async (payload, availableAt) =>
               queue.enqueue({
@@ -686,6 +692,7 @@ describe("native batch and run-bound manual lifecycle", () => {
         expect(await redis.hget(record, "ka")).toBe("1");
         expect(await redis.hget(record, "status")).toBe("PENDING");
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "isolated-test",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -760,6 +767,7 @@ describe("native batch and run-bound manual lifecycle", () => {
         expect(await redis.hget(record, "ka")).toBeNull();
         expect(await redis.hget(record, "status")).toBe("PENDING");
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "isolated-test",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -950,6 +958,7 @@ describe("native batch and run-bound manual lifecycle", () => {
           .toBe(true);
 
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "standalone-rollback",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -1179,6 +1188,7 @@ describe("native batch and run-bound manual lifecycle", () => {
 
           enabled = false;
           const recovery = new ManualWaitpointRollbackRecovery({
+            flagFlipGraceMs: 90_000,
             target: "isolated-test",
             controlPlane: prisma,
             runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
@@ -2507,6 +2517,7 @@ describe("native batch and run-bound manual lifecycle", () => {
 
         enabled = false;
         const recovery = new ManualWaitpointRollbackRecovery({
+          flagFlipGraceMs: 90_000,
           target: "isolated-test",
           controlPlane: prisma,
           runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
