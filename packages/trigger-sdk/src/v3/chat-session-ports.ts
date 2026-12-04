@@ -123,6 +123,11 @@ export function serializeInputChunk(chunk: ChatInputChunk): string {
   return JSON.stringify(chunk);
 }
 
+/** The size of a serialized record's body on the wire, for the send events. */
+export function byteLength(body: string): number {
+  return new TextEncoder().encode(body).byteLength;
+}
+
 /** The ports a `TriggerChatTransport` gives its sessions: its `accessToken`, `startSession` and `clientData` callbacks and its `fetch`, each read live on every call. */
 export function browserSessionPorts(host: BrowserSessionHost): SessionPorts {
   return {

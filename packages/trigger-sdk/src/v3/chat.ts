@@ -31,17 +31,20 @@ import type {
   ChatRequestOptions,
 } from "ai";
 
-function byteLength(body: string): number {
-  return new TextEncoder().encode(body).byteLength;
-}
 import {
   ChatSessionClient,
+  countTurnSend,
   persistedStateOf,
+  replacesUnfinishedTurn,
+  runAction,
+  sendTurnStart,
   type ChatSessionState,
+  type SessionCommandHost,
   type TranscriptCursor,
 } from "./chat-session.js";
 import {
   browserSessionPorts,
+  byteLength,
   isAuthError,
   serializeInputChunk,
   type SessionPorts,
@@ -49,8 +52,9 @@ import {
 import {
   ActiveStreams,
   closedStream,
+  linkSignals,
   subscribeToSessionStream,
-  type SessionStreamHost,
+  type LocatedTurnStart,
 } from "./chat-session-stream.js";
 import { ChatTabCoordinator } from "./chat-tab-coordinator.js";
 import { OutRecordsUnsupportedWarning, searchTurnStart } from "./chat-turn-reader.js";
@@ -794,8 +798,8 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   private readonly ports: SessionPorts;
   private sessions: Map<string, ChatSessionClient> = new Map();
   private pendingResumeCursors: Map<string, TranscriptCursor> = new Map();
-  /** The `.out` read loop's view of this transport (`subscribeToSessionStream`). */
-  private readonly streamHost: SessionStreamHost;
+  /** What the session clients' commands and the `.out` read loop read from this transport. */
+  private readonly host: SessionCommandHost;
   private readonly streams: ActiveStreams;
   private pendingStarts: Map<string, Promise<ChatSessionState>> = new Map();
   // Last turn-producing send per chat — attribution source for the
@@ -838,7 +842,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       coordinator: () => this.coordinator,
     });
     this.streams = new ActiveStreams(this.ports.tabs);
-    this.streamHost = {
+    this.host = {
       ports: this.ports,
       streams: this.streams,
       extraHeaders: this.extraHeaders,
@@ -860,6 +864,11 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
         this.renewSessionToken(chatId, state, isCurrent),
       outRecordsPages: (chatId, state, renewToken) =>
         this.outRecordsPages(chatId, state, renewToken),
+      clientData: () => this.defaultMetadata,
+      sendWithEvents: (chatId, source, extras, op) =>
+        this.sendWithEvents(chatId, source, extras, op),
+      locateTurnStart: (chatId, state, inSeq, abortSignal) =>
+        this.locateTurnStart(chatId, state, inSeq, abortSignal),
     };
 
     if (options.multiTab && !this.watchMode) {
@@ -874,7 +883,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
 
     if (options.sessions) {
       for (const [chatId, session] of Object.entries(options.sessions)) {
-        this.registerClient(new ChatSessionClient(chatId, session));
+        this.registerClient(new ChatSessionClient(chatId, this.host, session));
       }
     }
   }
@@ -1013,7 +1022,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     };
 
     const state = await this.ensureSessionState(chatId);
-    this.countTurnSend(state);
+    countTurnSend(state);
 
     // Generated outside the closure so auth-retries reuse the same part id
     // and the server-side dedupe sees one logical append.
@@ -1039,10 +1048,10 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     const turnAbort = this.streams.supersede(chatId);
 
     // Read before `activeInputSeq` is overwritten below.
-    const replacesUnfinishedTurn = this.replacesUnfinishedTurn(state, inSeq);
+    const replacesUnfinished = replacesUnfinishedTurn(state, inSeq);
     state.activeInputSeq = inSeq;
     state.isStreaming = true;
-    state.turnStart = this.sendTurnStart(state, replacesUnfinishedTurn);
+    state.turnStart = sendTurnStart(state, replacesUnfinished);
     state.outstandingTurnAbandoned = false;
     this.notifySessionChange(chatId, state);
 
@@ -1059,12 +1068,12 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     if (turnAbort.signal.aborted) return closedStream();
 
     // Owning turn: aborting this live send stops the turn the user drives.
-    return subscribeToSessionStream(this.streamHost, state, abortSignal, chatId, {
+    return subscribeToSessionStream(this.host, state, abortSignal, chatId, {
       streamAbort: turnAbort,
       sinceInSeq: inSeq,
       sendStopOnAbort: true,
       ...located,
-      holdUntilBoundary: located.holdUntilBoundary || replacesUnfinishedTurn,
+      holdUntilBoundary: located.holdUntilBoundary || replacesUnfinished,
     });
   };
 
@@ -1298,44 +1307,13 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * it. The agent's `pendingMessages` config decides whether to inject
    * between tool-call steps or buffer for the next turn.
    */
-  sendPendingMessage = async (
+  sendPendingMessage = (
     chatId: string,
     message: UIMessage,
     metadata?: Record<string, unknown>
   ): Promise<boolean> => {
-    const state = this.sessionState(chatId);
-    if (!state) return false;
-    this.countTurnSend(state);
-
-    const mergedMetadata =
-      this.defaultMetadata || metadata
-        ? { ...(this.defaultMetadata ?? {}), ...(metadata ?? {}) }
-        : undefined;
-
-    const wirePayload: ChatTaskWirePayload = {
-      message,
-      chatId,
-      trigger: "submit-message" as const,
-      metadata: mergedMetadata,
-    };
-
-    const partId = crypto.randomUUID();
-    const serializedBody = serializeInputChunk({ kind: "message", payload: wirePayload });
-    const send = async (token: string) => {
-      await this.ports.endpoint.appendInput({ chatId, token, body: serializedBody, partId });
-    };
-
-    try {
-      await this.sendWithEvents(
-        chatId,
-        "steer",
-        { messageId: message.id, partId, bodyBytes: byteLength(serializedBody) },
-        () => this.callWithAuthRetry(chatId, state, send)
-      );
-      return true;
-    } catch {
-      return false;
-    }
+    const client = this.sessions.get(chatId);
+    return client ? client.steer(message, metadata) : Promise.resolve(false);
   };
 
   /**
@@ -1405,7 +1383,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     // would take both back.
     if (abortController.signal.aborted) return null;
 
-    return subscribeToSessionStream(this.streamHost, state, abortSignal, options.chatId, {
+    return subscribeToSessionStream(this.host, state, abortSignal, options.chatId, {
       streamAbort: abortController,
       resumed: true,
       sendStopOnAbort: options.stopOnAbort ?? false,
@@ -1426,52 +1404,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * agent aborts its `streamText` call but stays alive for the next
    * message.
    */
-  stopGeneration = async (chatId: string): Promise<boolean> => {
-    const state = this.sessionState(chatId);
-    if (!state) return false;
-
-    const partId = crypto.randomUUID();
-    const serializedBody = serializeInputChunk({ kind: "stop" });
-    const send = async (token: string) => {
-      await this.ports.endpoint.appendInput({ chatId, token, body: serializedBody, partId });
-    };
-
-    try {
-      await this.sendWithEvents(
-        chatId,
-        "stop",
-        { partId, bodyBytes: byteLength(serializedBody) },
-        () => this.callWithAuthRetry(chatId, state, send)
-      );
-    } catch {
-      return false;
-    }
-
-    // Only gate when a sent turn is still outstanding. A stop at a boundary has
-    // nothing to supersede, and gating it would swallow the next turn.
-    if (
-      !state.outstandingTurnAbandoned &&
-      (state.isStreaming || state.activeInputSeq !== undefined)
-    ) {
-      state.skipToTurnComplete = true;
-      state.supersededInputSeq = state.activeInputSeq;
-    }
-
-    this.streams.abortAndForget(chatId);
-    // Release here, not in the stream teardown: that only releases while it
-    // still owns the map entry, and we just deleted it. Unlike a supersede,
-    // no successor stream follows a stop, so the claim would never be freed
-    // and other tabs would stay read-only until this one closes.
-    this.coordinator?.release(chatId);
-
-    // The turn won't reach its turn-complete on this client (we just
-    // aborted the reader), so clear the streaming flag here and persist —
-    // otherwise a reload resumes mid-turn and replays the chunks the user
-    // explicitly stopped.
-    state.isStreaming = false;
-    state.turnStart = undefined;
-    this.notifySessionChange(chatId, state);
-    return true;
+  stopGeneration = (chatId: string): Promise<boolean> => {
+    const client = this.sessions.get(chatId);
+    return client ? client.stop() : Promise.resolve(false);
   };
 
   /**
@@ -1480,11 +1415,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * otherwise the next turn stays gated forever.
    */
   clearSupersedeGate = (chatId: string): void => {
-    const state = this.sessionState(chatId);
-    if (!state) return;
-    state.skipToTurnComplete = false;
-    state.supersededInputSeq = undefined;
-    state.outstandingTurnAbandoned = true;
+    this.sessions.get(chatId)?.clearStopGate();
   };
 
   /**
@@ -1495,79 +1426,25 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * returns `chat.turn()` the turn's response follows on the same stream.
    * Per-action `metadata` is merged over the transport's `clientData`.
    */
-  sendAction = async (
+  sendAction = (
     chatId: string,
     action: unknown,
     options?: ChatActionOptions
   ): Promise<ReadableStream<UIMessageChunk>> => {
-    if (this.coordinator) {
-      if (this.coordinator.isReadOnly(chatId)) {
-        throw new Error("This chat is active in another tab");
-      }
-      this.coordinator.claim(chatId);
-    }
-
-    const state = await this.ensureSessionState(chatId);
-    this.countTurnSend(state);
-
-    const wirePayload: ChatTaskWirePayload = {
-      chatId,
-      trigger: "action" as const,
-      action,
-      metadata:
-        this.defaultMetadata || options?.metadata
-          ? { ...(this.defaultMetadata ?? {}), ...(options?.metadata ?? {}) }
-          : undefined,
-    };
-
-    const body = serializeInputChunk({ kind: "message", payload: wirePayload });
-    const partId = crypto.randomUUID();
-    const send = (token: string) =>
-      this.ports.endpoint.appendInput({ chatId, token, body, partId });
-
-    const inSeq = await this.sendWithEvents(
-      chatId,
-      "action",
-      { partId, bodyBytes: byteLength(body) },
-      () => this.callWithAuthRetry(chatId, state, send)
-    );
-
-    // Supersede any in-flight reader before subscribing — same as
-    // `sendMessages`. Two concurrent readers both write `state.lastEventId`
-    // and the slower one can regress the cursor, replaying records on the
-    // next reconnect.
-    // Registered before the lookup below, so a stop or reconnect in that window
-    // finds this action's stream.
-    const turnAbort = this.streams.supersede(chatId);
-
-    // Mark streaming + persist so a reload mid-action resumes (reconnectToStream
-    // no-ops when the persisted session says isStreaming: false).
-    const replacesUnfinishedTurn = this.replacesUnfinishedTurn(state, inSeq);
-    state.activeInputSeq = inSeq;
-    state.isStreaming = true;
-    state.turnStart = this.sendTurnStart(state, replacesUnfinishedTurn);
-    state.outstandingTurnAbandoned = false;
-    this.notifySessionChange(chatId, state);
-
-    const lookup = linkSignals(options?.abortSignal, turnAbort.signal);
-    let located: Awaited<ReturnType<typeof this.locateTurnStart>>;
+    // Not `async`, and `runAction` awaits the start itself: the action settles on the
+    // same microtask turns, and acts on the state this start returns.
     try {
-      located = await this.locateTurnStart(chatId, state, inSeq, lookup.signal);
-    } finally {
-      lookup.dispose();
+      if (this.coordinator) {
+        if (this.coordinator.isReadOnly(chatId)) {
+          throw new Error("This chat is active in another tab");
+        }
+        this.coordinator.claim(chatId);
+      }
+    } catch (error) {
+      return Promise.reject(error);
     }
-    // Same as `sendMessages`: a stop or a newer send already ended this stream.
-    if (turnAbort.signal.aborted) return closedStream();
 
-    // Owning action: aborting this send stops the turn the user drives.
-    return subscribeToSessionStream(this.streamHost, state, options?.abortSignal, chatId, {
-      streamAbort: turnAbort,
-      sinceInSeq: inSeq,
-      sendStopOnAbort: true,
-      onSettled: options?.onSettled,
-      ...located,
-      holdUntilBoundary: located.holdUntilBoundary || replacesUnfinishedTurn,
-    });
+    return runAction(this.host, chatId, this.ensureSessionState(chatId), action, options);
   };
 
   // -------------------------------------------------------------------------
@@ -1650,7 +1527,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   ): ChatSessionState {
     const existing = this.sessions.get(chatId);
     if (existing) return existing.hydrate(record, cursor);
-    const client = new ChatSessionClient(chatId, record, cursor);
+    const client = new ChatSessionClient(chatId, this.host, record, cursor);
     const installed = client.state;
     this.registerClient(client).commit();
     return installed;
@@ -1675,20 +1552,6 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     } catch {
       // observability must never break the chat
     }
-  }
-
-  /**
-   * Counts a send that writes a user record to `.in` (a message, an action or a steering
-   * message; `ChatSessionState.turnSends`) before its append goes out: a stop's renewal
-   * that finishes between the append landing and the count would otherwise still see the
-   * older turn and fire into the new one (or into the steered one).
-   * The count never goes back, whatever becomes of the send: a failure status can
-   * follow an attempt that landed (the app's `fetch` may have retried after losing a
-   * response, and the append route answers 413 for a request with no length as well
-   * as for a body over its limit), so no status proves that no turn started.
-   */
-  private countTurnSend(state: ChatSessionState): void {
-    state.turnSends = (state.turnSends ?? 0) + 1;
   }
 
   /**
@@ -1977,44 +1840,6 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   }
 
   /**
-   * Whether a send now replaces a turn that is still outstanding and was not
-   * stopped: a resumed reply the user stopped reading (which writes no stop), or
-   * a reader the send itself supersedes. That turn keeps writing to `.out`, and
-   * the session's cursor sits partway into it, past its `turn-start` marker, so
-   * its remaining chunks would reach the send's answer. The send's stream holds
-   * them until that turn's boundary instead (`holdUntilBoundary`). A stream error
-   * leaves the turn's `.in` seq set (it may still be running), so a send after
-   * one is held too. A stop arms the gate, which skips them already, and an
-   * abandoned turn is not coming back. With no cursor the send's own lookup
-   * decides (`findTurnStart`), so this is for a send that reads on from one.
-   * Without the send's `.in` seq (an older webapp reports none) a stream can't
-   * tell the turns apart, so holding would only delay the answer. Call before the
-   * send overwrites `activeInputSeq`.
-   */
-  private replacesUnfinishedTurn(state: ChatSessionState, inSeq: number | undefined): boolean {
-    return (
-      inSeq !== undefined &&
-      state.lastEventId !== undefined &&
-      !state.skipToTurnComplete &&
-      !state.outstandingTurnAbandoned &&
-      (state.isStreaming === true || state.activeInputSeq !== undefined)
-    );
-  }
-
-  /**
-   * The resume point persisted for a send's turn. A send that replaces an
-   * unfinished turn reads from partway into it, which a reload must not resume
-   * from: with no cursor it finds where the turn starts the way a cursorless send
-   * does, and drops the earlier turn's records.
-   */
-  private sendTurnStart(
-    state: ChatSessionState,
-    replacesUnfinishedTurn: boolean
-  ): { lastEventId: string | undefined } {
-    return { lastEventId: replacesUnfinishedTurn ? undefined : state.lastEventId };
-  }
-
-  /**
    * A send, action or reconnect with no `.out` cursor reads from the oldest
    * retained record, so the previous turn's chunks would reach the UI ahead of
    * the turn it asked for. Find where that turn starts (`searchTurnStart` in
@@ -2031,11 +1856,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     state: ChatSessionState,
     inSeq: number | undefined,
     abortSignal: AbortSignal | undefined
-  ): Promise<{
-    holdUntilBoundary: boolean;
-    startCursor: string | undefined;
-    abortedWhileLocating: boolean;
-  }> {
+  ): Promise<LocatedTurnStart> {
     // A function, so the check after the lookup isn't narrowed by the one before it.
     const isAborted = () => abortSignal?.aborted === true;
     const abortedBefore = isAborted();
@@ -2243,35 +2064,6 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     this.sessions.get(chatId)?.adopt(state);
     this.notifySessionChange(chatId, state);
   }
-}
-
-/**
- * One signal that aborts when either input does, without `AbortSignal.any`, which
- * keeps a listener on the caller's long-lived signal for as long as that lives.
- * `dispose` removes ours once the work it covered has settled.
- */
-function linkSignals(
-  callerSignal: AbortSignal | undefined,
-  own: AbortSignal
-): { signal: AbortSignal; dispose: () => void } {
-  if (!callerSignal) return { signal: own, dispose: () => {} };
-  const linked = new AbortController();
-  const abortFrom = (source: AbortSignal) => () => linked.abort(source.reason);
-  const onCaller = abortFrom(callerSignal);
-  const onOwn = abortFrom(own);
-  if (callerSignal.aborted) onCaller();
-  else if (own.aborted) onOwn();
-  else {
-    callerSignal.addEventListener("abort", onCaller, { once: true });
-    own.addEventListener("abort", onOwn, { once: true });
-  }
-  return {
-    signal: linked.signal,
-    dispose: () => {
-      callerSignal.removeEventListener("abort", onCaller);
-      own.removeEventListener("abort", onOwn);
-    },
-  };
 }
 
 /**

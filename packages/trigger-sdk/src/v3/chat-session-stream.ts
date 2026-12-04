@@ -150,6 +150,42 @@ export type SessionStreamHost = {
   ) => ReturnType<typeof drainOutRecordsPage>;
 };
 
+/** Where a send's turn starts on `.out`, as found by the lookup that precedes its subscription. */
+export type LocatedTurnStart = {
+  holdUntilBoundary: boolean;
+  startCursor: string | undefined;
+  abortedWhileLocating: boolean;
+};
+
+/**
+ * One signal that aborts when either input does, without `AbortSignal.any`, which
+ * keeps a listener on the caller's long-lived signal for as long as that lives.
+ * `dispose` removes ours once the work it covered has settled.
+ */
+export function linkSignals(
+  callerSignal: AbortSignal | undefined,
+  own: AbortSignal
+): { signal: AbortSignal; dispose: () => void } {
+  if (!callerSignal) return { signal: own, dispose: () => {} };
+  const linked = new AbortController();
+  const abortFrom = (source: AbortSignal) => () => linked.abort(source.reason);
+  const onCaller = abortFrom(callerSignal);
+  const onOwn = abortFrom(own);
+  if (callerSignal.aborted) onCaller();
+  else if (own.aborted) onOwn();
+  else {
+    callerSignal.addEventListener("abort", onCaller, { once: true });
+    own.addEventListener("abort", onOwn, { once: true });
+  }
+  return {
+    signal: linked.signal,
+    dispose: () => {
+      callerSignal.removeEventListener("abort", onCaller);
+      own.removeEventListener("abort", onOwn);
+    },
+  };
+}
+
 /** A stream that is already done: what a superseded or stopped send hands back. */
 export function closedStream(): ReadableStream<UIMessageChunk> {
   return new ReadableStream<UIMessageChunk>({
