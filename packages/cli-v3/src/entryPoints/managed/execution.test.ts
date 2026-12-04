@@ -2,7 +2,11 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { io } from "socket.io-client";
-import type { WorkerManifest } from "@trigger.dev/core/v3";
+import {
+  TaskRunErrorCodes,
+  type TaskRunExecutionResult,
+  type WorkerManifest,
+} from "@trigger.dev/core/v3";
 import {
   WorkloadHttpClient,
   type WorkloadDebugLogRequestBody,
@@ -13,6 +17,8 @@ import { RunnerEnv } from "./env.js";
 import { RunExecution } from "./execution.js";
 import { ManagedRunLogger } from "./logger.js";
 import { SnapshotManager } from "./snapshot.js";
+import { SecretEnv } from "./secretEnv.js";
+import type { TaskRunProcess } from "../../executions/taskRunProcess.js";
 import { TaskRunProcessProvider } from "./taskRunProcessProvider.js";
 
 const runFriendlyId = "run_logtest1";
@@ -264,5 +270,210 @@ describe("RunExecution start attempt logging", () => {
     });
     expect(JSON.stringify(supervisor.debugLogs)).not.toContain(overrideValues.EXTRA_SETTING);
     expect(consoleLog.mock.calls.flat().join(" ")).not.toContain(overrideValues.EXTRA_SETTING);
+  });
+});
+
+describe("RunExecution with a prepared process", () => {
+  // Catches: a kept-alive process that exited while idle got the next run's EXECUTE and never answered.
+  it("gets a fresh process when the prepared one exited while idle", async () => {
+    const supervisor = await startSupervisor();
+    const execution = createExecution(supervisor.port);
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => consoleLog.mockRestore());
+
+    execution["currentTaskRunEnv"] = {};
+    execution["attemptEnv"] = SecretEnv.takeFrom({});
+    execution["taskRunProcess"] = {
+      isHealthy: false,
+      isBeingKilled: false,
+    } as unknown as TaskRunProcess;
+
+    const fresh = new Error("fresh process requested");
+    const provider = execution["taskRunProcessProvider"];
+    const getProcess = vi.spyOn(provider, "getProcess").mockRejectedValue(fresh);
+
+    await expect(
+      execution["executeRun"]({ ...startResponse(), metrics: [], isWarmStart: true })
+    ).rejects.toBe(fresh);
+    expect(getProcess).toHaveBeenCalledOnce();
+  });
+
+  // Catches: a run cancelled or requeued while it waited for a preload still being sent to a
+  // fresh process, with its zeroed env.
+  it("never sends a run whose execution shut down while it waited for the preload", async () => {
+    const supervisor = await startSupervisor();
+    const execution = createExecution(supervisor.port);
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => consoleLog.mockRestore());
+
+    execution["currentTaskRunEnv"] = {};
+    execution["attemptEnv"] = SecretEnv.takeFrom({});
+    execution["taskRunProcess"] = {
+      isHealthy: true,
+      unsafeDetachEvtHandlers: () => {},
+    } as unknown as TaskRunProcess;
+
+    const execute = vi.fn();
+    const fresh = { isHealthy: true, execute } as unknown as TaskRunProcess;
+    const provider = execution["taskRunProcessProvider"];
+    vi.spyOn(provider, "awaitPreload").mockImplementation(async () => {
+      execution["shutdownExecution"]("re-queued");
+      return false;
+    });
+    vi.spyOn(provider, "getProcess").mockResolvedValue(fresh);
+    const handleProcessAbort = vi.spyOn(provider, "handleProcessAbort").mockResolvedValue();
+
+    await expect(
+      execution["executeRun"]({ ...startResponse(), metrics: [], isWarmStart: true })
+    ).rejects.toMatchObject({ name: "ExecutionAbortError" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(handleProcessAbort).toHaveBeenCalledWith(fresh);
+  });
+
+  // Catches: a requeued run sent to a fresh process when its preload ended while the old
+  // process was still flushing, before the execution shut down.
+  it("never sends a run requeued while it waits for the preload", async () => {
+    const supervisor = await startSupervisor();
+    const execution = createExecution(supervisor.port);
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => consoleLog.mockRestore());
+
+    let finishPreload!: () => void;
+    const preloaded = new Promise<void>((resolve) => (finishPreload = resolve));
+    let finishFlush!: () => void;
+    const flushed = new Promise<void>((resolve) => (finishFlush = resolve));
+
+    execution["currentTaskRunEnv"] = {};
+    execution["attemptEnv"] = SecretEnv.takeFrom({});
+    execution["taskRunProcess"] = {
+      isHealthy: true,
+      unsafeDetachEvtHandlers: () => {},
+    } as unknown as TaskRunProcess;
+
+    const execute = vi.fn();
+    const fresh = {
+      isHealthy: true,
+      execute,
+      unsafeDetachEvtHandlers: () => {},
+    } as unknown as TaskRunProcess;
+    const provider = execution["taskRunProcessProvider"];
+    // The flushing process is marked unhealthy, so the preload ends without it.
+    vi.spyOn(provider, "awaitPreload").mockImplementation(async () => {
+      await preloaded;
+      return false;
+    });
+    vi.spyOn(provider, "suspendProcess").mockImplementation(() => flushed);
+    vi.spyOn(provider, "getProcess").mockResolvedValue(fresh);
+    const handleProcessAbort = vi.spyOn(provider, "handleProcessAbort").mockResolvedValue();
+
+    const start = startResponse();
+    const running = execution["executeRun"]({ ...start, metrics: [], isWarmStart: true });
+    const requeueing = execution["processSnapshotChange"](
+      {
+        version: "1",
+        run: start.run,
+        snapshot: { ...start.snapshot, executionStatus: "QUEUED" },
+        completedWaitpoints: [],
+      },
+      false
+    );
+
+    finishPreload();
+    await expect(running).rejects.toMatchObject({ name: "ExecutionAbortError" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(handleProcessAbort).toHaveBeenCalledWith(fresh);
+
+    finishFlush();
+    await requeueing;
+  });
+
+  // Catches: a run cancelled while its process was still importing a preload being sent anyway,
+  // then crashing when the cancel terminated the process (the child can't ack CANCEL mid-import).
+  it("ends the attempt as cancelled when the run is cancelled while it waits for the preload", async () => {
+    const supervisor = await startSupervisor();
+    const execution = createExecution(supervisor.port);
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => consoleLog.mockRestore());
+
+    let finishPreload!: () => void;
+    const preloaded = new Promise<void>((resolve) => (finishPreload = resolve));
+    let ackCancel!: () => void;
+    const cancelAcked = new Promise<void>((resolve) => (ackCancel = resolve));
+
+    const execute = vi.fn().mockRejectedValue(new Error("Unexpected exit with code -1"));
+    const preloading = {
+      isHealthy: true,
+      execute,
+      cancel: vi.fn(() => cancelAcked),
+      unsafeDetachEvtHandlers: () => {},
+      onTaskRunHeartbeat: { attach: () => {} },
+      onSendDebugLog: { attach: () => {} },
+      onSetSuspendable: { attach: () => {} },
+    } as unknown as TaskRunProcess;
+
+    execution["currentTaskRunEnv"] = {};
+    execution["attemptEnv"] = SecretEnv.takeFrom({});
+    execution["taskRunProcess"] = preloading;
+
+    const provider = execution["taskRunProcessProvider"];
+    vi.spyOn(provider, "awaitPreload").mockImplementation(async () => {
+      await preloaded;
+      return true;
+    });
+    const handleProcessAbort = vi.spyOn(provider, "handleProcessAbort").mockResolvedValue();
+    const complete = vi
+      .spyOn(
+        execution as unknown as {
+          complete: (opts: { completion: TaskRunExecutionResult }) => Promise<void>;
+        },
+        "complete"
+      )
+      .mockResolvedValue();
+
+    const start = startResponse();
+    const running = execution["executeRunWrapper"]({ ...start, metrics: [], isWarmStart: true });
+    const cancelling = execution["processSnapshotChange"](
+      {
+        version: "1",
+        run: start.run,
+        snapshot: { ...start.snapshot, executionStatus: "PENDING_CANCEL" },
+        completedWaitpoints: [],
+      },
+      false
+    );
+
+    finishPreload();
+    await running;
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(handleProcessAbort).toHaveBeenCalledWith(preloading);
+    expect(complete).toHaveBeenCalledWith({
+      completion: expect.objectContaining({
+        ok: false,
+        error: { type: "INTERNAL_ERROR", code: TaskRunErrorCodes.TASK_RUN_CANCELLED },
+      }),
+    });
+
+    ackCancel();
+    await cancelling;
+  });
+});
+
+describe("RunExecution preload handover", () => {
+  // Catches: an older attempt's preload env outliving a newer attempt that never got a process.
+  it("drops and zeroes the last attempt's preload when a new attempt starts", async () => {
+    const supervisor = await startSupervisor();
+    const execution = createExecution(supervisor.port);
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => consoleLog.mockRestore());
+
+    const oldEnv = SecretEnv.takeFrom({ CUSTOMER_SETTING: "old-attempt-value" });
+    const zero = vi.spyOn(oldEnv, "zero");
+    execution["preload"] = { taskId: "log-task", env: oldEnv };
+
+    await execution["startAttempt"]({ isWarmStart: false });
+
+    expect(zero).toHaveBeenCalled();
+    expect(execution.takePreload()).toBeUndefined();
   });
 });

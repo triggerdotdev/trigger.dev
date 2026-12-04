@@ -372,6 +372,30 @@ async function bootstrap() {
   return bootstrapCache;
 }
 
+// Imports the init file, then the task's file. Imports are cached, so the init file runs once per process.
+async function importTaskFiles(
+  workerManifest: WorkerManifest,
+  taskManifest: WorkerManifest["tasks"][number]
+) {
+  resourceCatalog.setCurrentFileContext(taskManifest.filePath, taskManifest.entryPoint);
+
+  if (workerManifest.initEntryPoint) {
+    try {
+      await import(workerImportPath(workerManifest, workerManifest.initEntryPoint));
+      console.log(`Loaded init file from ${workerManifest.initEntryPoint}`);
+    } catch (err) {
+      console.error(`Failed to load init file`, err);
+      throw err;
+    }
+  }
+
+  await import(workerImportPath(workerManifest, taskManifest.entryPoint));
+  resourceCatalog.clearCurrentFileContext();
+}
+
+// Set when a preload imported a task, until the first run reports it on its timeline.
+let _preloaded: { taskId: string; durationMs: number } | undefined;
+
 let _execution: TaskRunExecution | undefined;
 let _prodUsageManager: ProdUsageManager | undefined;
 let _isRunning = false;
@@ -499,6 +523,20 @@ const zodIpc = new ZodIpcConnection({
 
       standardRunTimelineMetricsManager.registerMetricsFromExecution(metrics, isWarmStart);
 
+      if (_preloaded?.taskId === execution.task.id) {
+        // No duration: the import ran before the run, so it takes no time on this run's timeline.
+        standardRunTimelineMetricsManager.registerMetric({
+          name: "trigger.dev/start",
+          event: "preloaded",
+          timestamp: Date.now(),
+          attributes: {
+            preloadedTaskId: _preloaded.taskId,
+            preloadDurationMs: Math.round(_preloaded.durationMs),
+          },
+        });
+      }
+      _preloaded = undefined;
+
       if (_isRunning) {
         console.error("Worker is already running a task");
 
@@ -574,24 +612,7 @@ const zodIpc = new ZodIpcConnection({
               },
               async () => {
                 const beforeImport = performance.now();
-                resourceCatalog.setCurrentFileContext(
-                  taskManifest.filePath,
-                  taskManifest.entryPoint
-                );
-
-                // Load init file if it exists
-                if (workerManifest.initEntryPoint) {
-                  try {
-                    await import(workerImportPath(workerManifest, workerManifest.initEntryPoint));
-                    console.log(`Loaded init file from ${workerManifest.initEntryPoint}`);
-                  } catch (err) {
-                    console.error(`Failed to load init file`, err);
-                    throw err;
-                  }
-                }
-
-                await import(workerImportPath(workerManifest, taskManifest.entryPoint));
-                resourceCatalog.clearCurrentFileContext();
+                await importTaskFiles(workerManifest, taskManifest);
                 const durationMs = performance.now() - beforeImport;
 
                 console.log(
@@ -740,6 +761,40 @@ const zodIpc = new ZodIpcConnection({
             flushedMetadata: await runMetadataManager.stopAndReturnLastFlush(),
           },
         });
+      }
+    },
+    PRELOAD_TASK: async ({ taskId, env }) => {
+      const startedAt = performance.now();
+
+      try {
+        populateEnv(env, { override: true, previousEnv: _lastEnv });
+        _lastEnv = env;
+
+        const { workerManifest } = await bootstrap();
+        const taskManifest = workerManifest.tasks.find((t) => t.id === taskId);
+
+        if (!taskManifest) {
+          return { ok: false, durationMs: 0, error: "task not in the worker manifest" };
+        }
+
+        if (!resourceCatalog.getTask(taskId)) {
+          await importTaskFiles(workerManifest, taskManifest);
+          process.title = `trigger-dev-worker: ${taskId}`;
+        }
+
+        const durationMs = performance.now() - startedAt;
+        _preloaded = { taskId, durationMs };
+        console.log(`Preloaded task ${taskId} [${taskManifest.entryPoint}] in ${durationMs}ms`);
+
+        return { ok: true, durationMs };
+      } catch (err) {
+        console.error(`Failed to preload task ${taskId}`, err);
+
+        return {
+          ok: false,
+          durationMs: performance.now() - startedAt,
+          error: err instanceof Error ? err.message : String(err),
+        };
       }
     },
     CANCEL: async ({ timeoutInMs }) => {

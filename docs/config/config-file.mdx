@@ -460,6 +460,39 @@ export default defineConfig({
 });
 ```
 
+### Preloading after a suspend
+
+With `processKeepAlive` enabled, a process can't be reused when its run suspends (for example during a long `wait`), crashes, or reaches `maxExecutionsPerProcess`, so it's replaced. In deployed environments, the new process imports your init file and the last run's task file while the machine waits for its next run. If that run is for the same task, it starts without paying for the import. With `processKeepAlive` off (the default), nothing is preloaded.
+
+The import happens before the next run exists, using the previous run's environment variables. This affects code at the top level of your task files and init file:
+
+- Environment variables read at import time hold the previous run's values. This is already true for a process kept alive between runs.
+- Run credentials such as `TRIGGER_SECRET_KEY` are not set during the import, so code that copies them into a variable at the top level gets `undefined`. Read them inside your task's `run` function, or leave them to the SDK, which reads them when it makes a request.
+- Side effects (opening connections, starting timers, logging) run while no run is active.
+- Some [secret environment variables](/deploy-environment-variables#secret-environment-variables) have a value that is only valid for the run it was given to. A client built at the top level from one of these keeps the previous run's value, so later runs fail with an authentication error from that service (for example a 401).
+
+To avoid stale values, build clients that use secrets inside your task's `run` function:
+
+```ts trigger/ask-user.ts
+import { task, wait } from "@trigger.dev/sdk";
+import OpenAI from "openai";
+
+// Before: built at import time, can keep a previous run's API key
+// const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+export const askUser = task({
+  id: "ask-user",
+  run: async (payload: { question: string }) => {
+    // After: built for each run, from this run's environment variables
+    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    await wait.for({ minutes: 10 });
+    return openai.responses.create({ model: "gpt-4.1", input: payload.question });
+  },
+});
+```
+
+To turn preloading off and import task files only when a run starts, add a `TRIGGER_PRELOAD_DISABLED` environment variable with the value `1` to the environment. Set in the dashboard, it applies from the next run without a redeploy. Set with [`syncEnvVars`](/deploy-environment-variables#using-the-syncenvvars-build-extension), it applies from your next deploy.
+
 ## Development behavior
 
 You can control the working directory behavior in development:

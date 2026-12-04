@@ -1,9 +1,14 @@
 import type { WorkerManifest } from "@trigger.dev/core/v3";
 import { generateFriendlyId } from "@trigger.dev/core/v3";
-import { TaskRunProcess, TRUST_STORE_ENV_KEYS } from "../../executions/taskRunProcess.js";
+import {
+  type TaskPreloadResult,
+  TaskRunProcess,
+  TRUST_STORE_ENV_KEYS,
+} from "../../executions/taskRunProcess.js";
 import { OWN_CGROUP_OOM_KILL_COUNTER } from "../../executions/oomKills.js";
 import type { RunnerEnv } from "./env.js";
 import type { RunLogger, SendDebugLogOptions } from "./logger.js";
+import type { SecretEnv } from "./secretEnv.js";
 
 // Run env keys the task process needs in its fork env: it reads them before its first
 // EXECUTE_TASK_RUN message, or that message does not carry them. None of them are secrets.
@@ -69,6 +74,49 @@ export function forkEnvFromRunEnv(runEnv: Record<string, string>): Record<string
   return env;
 }
 
+// A preload runs before any run exists, so it never gets a run's credentials or identity.
+const PRELOAD_STRIPPED_ENV_KEYS = [
+  "TRIGGER_RUN_TOKEN",
+  "TRIGGER_SECRET_KEY",
+  "TRIGGER_JWT",
+  "TRIGGER_RUN_ID",
+] as const;
+const PRELOAD_STRIPPED_ENV_PREFIXES = ["USAGE_"] as const;
+
+/** Set to "1" or "true" in the environment's env vars to import task files only when a run starts. */
+export const PRELOAD_DISABLED_ENV_KEY = "TRIGGER_PRELOAD_DISABLED";
+
+// Generous next to a normal import: a timeout replaces the process, which then imports again.
+const PRELOAD_TIMEOUT_MS = 60_000;
+
+/** What a fresh process imports while it waits: the last run's task, with that run's env. */
+export type TaskPreload = { taskId: string; env: SecretEnv };
+
+/**
+ * The env a preload imports with: the attempt env without run credentials, or undefined when the
+ * environment turned preloading off.
+ */
+export function preloadEnvFromAttemptEnv(
+  attemptEnv: Record<string, string>
+): Record<string, string> | undefined {
+  const disabled = attemptEnv[PRELOAD_DISABLED_ENV_KEY];
+  if (disabled === "1" || disabled === "true") {
+    return undefined;
+  }
+
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(attemptEnv)) {
+    if (
+      (PRELOAD_STRIPPED_ENV_KEYS as readonly string[]).includes(key) ||
+      PRELOAD_STRIPPED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
+      continue;
+    }
+    env[key] = value;
+  }
+  return env;
+}
+
 export interface TaskRunProcessProviderOptions {
   workerManifest: WorkerManifest;
   env: RunnerEnv;
@@ -81,6 +129,8 @@ export interface GetProcessOptions {
   taskRunEnv: Record<string, string>;
   isWarmStart?: boolean;
   requiresRunToken?: boolean;
+  /** Imported in the process if this call creates one. Zeroed either way. */
+  preload?: TaskPreload;
 }
 
 export class TaskRunProcessProvider {
@@ -94,6 +144,7 @@ export class TaskRunProcessProvider {
   // Process keep-alive state
   private persistentProcess: TaskRunProcess | null = null;
   private executionCount = 0;
+  private preloads = new WeakMap<TaskRunProcess, Promise<TaskPreloadResult>>();
 
   constructor(opts: TaskRunProcessProviderOptions) {
     this.workerManifest = opts.workerManifest;
@@ -105,6 +156,11 @@ export class TaskRunProcessProvider {
 
   get hasPersistentProcess(): boolean {
     return !!this.persistentProcess;
+  }
+
+  /** Only a reused process has its task imported between runs, so only keep-alive preloads. */
+  get preloadEnabled(): boolean {
+    return this.processKeepAliveEnabled;
   }
 
   async handleImmediateRetry(): Promise<void> {
@@ -127,6 +183,15 @@ export class TaskRunProcessProvider {
    * Gets a TaskRunProcess, either by reusing an existing one or creating a new one
    */
   async getProcess(opts: GetProcessOptions): Promise<TaskRunProcess> {
+    try {
+      return await this.getOrCreateProcess(opts);
+    } finally {
+      // startPreload copies what it sends first, so this covers every path, a throw included.
+      opts.preload?.env.zero();
+    }
+  }
+
+  private async getOrCreateProcess(opts: GetProcessOptions): Promise<TaskRunProcess> {
     this.sendDebugLog("Getting TaskRunProcess", {
       processKeepAliveEnabled: this.processKeepAliveEnabled,
       hasPersistentProcess: !!this.persistentProcess,
@@ -146,6 +211,7 @@ export class TaskRunProcessProvider {
       this.shouldReusePersistentProcess() &&
       !(opts.requiresRunToken && this.persistentProcess?.hasReceivedRootKey)
     ) {
+      // The reused process already has the last run's task imported, so its preload is dropped.
       this.sendDebugLog("Reusing persistent TaskRunProcess", {
         executionCount: this.executionCount,
       });
@@ -171,7 +237,68 @@ export class TaskRunProcessProvider {
     this.persistentProcess = this.createTaskRunProcess(opts);
     this.executionCount = 0;
 
+    if (opts.preload) {
+      this.startPreload(this.persistentProcess, opts.preload);
+    }
+
     return this.persistentProcess;
+  }
+
+  /**
+   * Waits for a preload in flight, so the run never imports alongside it. Returns false when the
+   * process failed its preload, or exited while idle after it: the caller gets a fresh one.
+   */
+  async awaitPreload(process: TaskRunProcess): Promise<boolean> {
+    const preload = this.preloads.get(process);
+    if (!preload) {
+      return true;
+    }
+
+    const startedAt = performance.now();
+    const result = await preload;
+    const waitedMs = performance.now() - startedAt;
+
+    if (waitedMs >= 1) {
+      this.sendDebugLog("Waited for preload", { waitedMs: Math.round(waitedMs) });
+    }
+
+    if (result.ok && !process.isHealthy) {
+      this.sendDebugLog("Preloaded process exited while idle", { pid: process.pid });
+      return false;
+    }
+
+    return result.ok;
+  }
+
+  private startPreload(process: TaskRunProcess, preload: TaskPreload) {
+    const env = preload.env.toRecord();
+    preload.env.zero();
+
+    this.sendDebugLog("Preload sent", { pid: process.pid, taskId: preload.taskId });
+
+    const result = process
+      .preload({ taskId: preload.taskId, env }, PRELOAD_TIMEOUT_MS)
+      .then(async (result) => {
+        if (result.ok) {
+          this.sendDebugLog("Preload done", {
+            pid: process.pid,
+            taskId: preload.taskId,
+            durationMs: Math.round(result.durationMs),
+          });
+          return result;
+        }
+
+        this.sendDebugLog("Preload failed, replacing process", {
+          pid: process.pid,
+          taskId: preload.taskId,
+          durationMs: Math.round(result.durationMs),
+          error: result.error ?? "unknown",
+        });
+        await this.killProcess(process);
+        return result;
+      });
+
+    this.preloads.set(process, result);
   }
 
   /**

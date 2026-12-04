@@ -4,6 +4,7 @@ import {
   type WorkerManifest,
   type CompleteRunAttemptResult,
   type RunExecutionData,
+  CancelledProcessError,
   SuspendedProcessError,
   type TaskRunExecutionMetrics,
   type TaskRunExecutionResult,
@@ -26,7 +27,12 @@ import { type SnapshotState, SnapshotManager, snapshotStatusForAttemptStatus } f
 import { measureExecutionMetrics } from "./executionMetrics.js";
 import type { SupervisorSocket } from "./controller.js";
 import { RunNotifier } from "./notifier.js";
-import { forkEnvFromRunEnv, type TaskRunProcessProvider } from "./taskRunProcessProvider.js";
+import {
+  forkEnvFromRunEnv,
+  preloadEnvFromAttemptEnv,
+  type TaskPreload,
+  type TaskRunProcessProvider,
+} from "./taskRunProcessProvider.js";
 import { hasUsableRunToken, RunTokenRefresher, type RunTokenUpdate } from "./runTokenRefresh.js";
 import { SecretEnv } from "./secretEnv.js";
 import { UsageJwtRefresher } from "./usageJwtRefresh.js";
@@ -57,6 +63,7 @@ type RunExecutionOptions = {
 
 type RunExecutionPrepareOptions = {
   taskRunEnv: Record<string, string>;
+  preload?: TaskPreload;
 };
 
 type RunExecutionRunOptions = {
@@ -78,6 +85,8 @@ export class RunExecution {
   // Only the non-secret part of the run env, used to fork the task process.
   private currentTaskRunEnv?: Record<string, string>;
   private attemptEnv?: SecretEnv;
+  // The last attempt's env without credentials, for the process that replaces this one's.
+  private preload?: TaskPreload;
   private snapshotManager?: SnapshotManager;
 
   private dequeuedAt?: Date;
@@ -99,6 +108,8 @@ export class RunExecution {
   private lastHeartbeat?: Date;
   private isShuttingDown = false;
   private shutdownReason?: string;
+  private cancelRequested = false;
+  private exitRequested = false;
 
   private isCompletingRun = false;
   private ignoreSnapshotChanges = false;
@@ -142,6 +153,8 @@ export class RunExecution {
    * Kills the current execution.
    */
   public async kill({ exitExecution = true }: { exitExecution?: boolean } = {}) {
+    this.takePreload()?.env.zero();
+
     if (this.taskRunProcess) {
       await this.taskRunProcessProvider.handleProcessAbort(this.taskRunProcess);
     }
@@ -152,6 +165,8 @@ export class RunExecution {
   }
 
   public async shutdown() {
+    this.takePreload()?.env.zero();
+
     if (this.taskRunProcess) {
       await this.taskRunProcessProvider.handleProcessAbort(this.taskRunProcess);
     }
@@ -164,21 +179,36 @@ export class RunExecution {
    * This should be called before executing, typically after a successful run to prepare for the next one.
    */
   public async prepareForExecution(opts: RunExecutionPrepareOptions) {
-    if (this.isShuttingDown) {
-      throw new Error("prepareForExecution called after execution shut down");
+    try {
+      if (this.isShuttingDown) {
+        throw new Error("prepareForExecution called after execution shut down");
+      }
+
+      if (this.taskRunProcess) {
+        throw new Error("prepareForExecution called after process was already created");
+      }
+
+      // Set the task run environment so canExecute returns true
+      this.currentTaskRunEnv = opts.taskRunEnv;
+
+      this.taskRunProcess = await this.taskRunProcessProvider.getProcess({
+        taskRunEnv: opts.taskRunEnv,
+        isWarmStart: true,
+        preload: opts.preload,
+      });
+    } finally {
+      opts.preload?.env.zero();
     }
+  }
 
-    if (this.taskRunProcess) {
-      throw new Error("prepareForExecution called after process was already created");
-    }
-
-    // Set the task run environment so canExecute returns true
-    this.currentTaskRunEnv = opts.taskRunEnv;
-
-    this.taskRunProcess = await this.taskRunProcessProvider.getProcess({
-      taskRunEnv: opts.taskRunEnv,
-      isWarmStart: true,
-    });
+  /**
+   * Hands over what the next process should preload. It outlives this execution's shutdown, since
+   * a suspend shuts the execution down before the controller prepares the next process.
+   */
+  public takePreload(): TaskPreload | undefined {
+    const preload = this.preload;
+    this.preload = undefined;
+    return preload;
   }
 
   private attachTaskRunProcessHandlers(taskRunProcess: TaskRunProcess): void {
@@ -308,6 +338,9 @@ export class RunExecution {
       case "PENDING_CANCEL": {
         this.sendDebugLog("run was cancelled", snapshotMetadata);
 
+        // Set before awaiting the cancel: a process still importing a preload can't ack it until
+        // the import ends, and executeRun must not send the run in the meantime.
+        this.cancelRequested = true;
         const [error] = await tryCatch(this.cancel());
 
         if (error) {
@@ -519,6 +552,9 @@ export class RunExecution {
     this.currentTaskRunEnv = forkEnvFromRunEnv(start.data.envVars);
     this.attemptEnv?.zero();
     this.attemptEnv = SecretEnv.takeFrom(start.data.envVars);
+    // A new attempt supersedes the last one's preload, even if this attempt never gets a process.
+    this.preload?.env.zero();
+    this.preload = undefined;
 
     return { ...start.data, metrics };
   }
@@ -689,7 +725,14 @@ export class RunExecution {
       await this.taskRunProcess.kill("SIGKILL");
       this.taskRunProcess = undefined;
     }
-    if (!this.taskRunProcess || this.taskRunProcess.isBeingKilled) {
+    if (
+      this.taskRunProcess &&
+      !(await this.taskRunProcessProvider.awaitPreload(this.taskRunProcess))
+    ) {
+      this.taskRunProcess = undefined;
+    }
+    // A kept-alive process can exit while idle, and an exited one never answers EXECUTE.
+    if (!this.taskRunProcess || !this.taskRunProcess.isHealthy) {
       this.sendDebugLog("getting new task run process", { runId: execution.run.id });
       this.taskRunProcess = await this.taskRunProcessProvider.getProcess({
         taskRunEnv: { ...taskRunEnv, TRIGGER_PROJECT_REF: execution.project.ref },
@@ -698,6 +741,16 @@ export class RunExecution {
       });
     } else {
       this.sendDebugLog("using prepared task run process", { runId: execution.run.id });
+    }
+
+    // A cancel or requeue can land while we waited for a preload or a process; the abort handler
+    // below isn't attached yet, so never send EXECUTE for a run this execution gave up.
+    if (this.cancelRequested || this.exitRequested || this.isShuttingDown) {
+      await this.taskRunProcessProvider.handleProcessAbort(this.taskRunProcess);
+      if (this.cancelRequested) {
+        throw new CancelledProcessError();
+      }
+      throw new ExecutionAbortError("execution shut down before the run was sent");
     }
 
     this.attachTaskRunProcessHandlers(this.taskRunProcess);
@@ -719,6 +772,15 @@ export class RunExecution {
 
     const env = this.attemptEnv.toRecord();
     this.attemptEnv.zero();
+
+    if (this.taskRunProcessProvider.preloadEnabled) {
+      const preloadEnv = preloadEnvFromAttemptEnv(env);
+      if (preloadEnv) {
+        this.preload = { taskId: execution.task.id, env: SecretEnv.takeFrom(preloadEnv) };
+      } else {
+        this.sendDebugLog("preload turned off by the environment");
+      }
+    }
 
     if (
       this.requiresRunToken &&
@@ -985,6 +1047,9 @@ export class RunExecution {
     flush: boolean;
     reason: string;
   }) {
+    // Set before awaiting the flush: shutdownExecution only runs after it, and executeRun must not
+    // send the run to a fresh process in the meantime.
+    this.exitRequested = true;
     await this.taskRunProcessProvider.suspendProcess(flush, this.taskRunProcess);
 
     // No services should be left running after this line - let's make sure of it
