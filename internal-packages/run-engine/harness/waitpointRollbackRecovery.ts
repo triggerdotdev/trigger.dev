@@ -27,6 +27,8 @@ const configSchema = z
     controlPlaneUrlEnv: z.string(),
     redisUrlEnv: z.string(),
     redisCluster: z.boolean().default(true),
+    // The deployment's RUN_ENGINE_STORE_FLAGS_GRACE_MS: cleanup waits out a disable's grace.
+    flagFlipGraceMs: z.number().int().min(0),
     workerQueue: z.object({ redisUrlEnv: z.string(), keyPrefix: z.string() }).strict().optional(),
     // Must match the deployed read topology, even while creation/split flags are off.
     runStores: z.discriminatedUnion("mode", [
@@ -194,6 +196,7 @@ async function main() {
       }
       const queue = maintenanceQueue;
       const recovery = new ManualWaitpointRollbackRecovery({
+        flagFlipGraceMs: config.flagFlipGraceMs,
         ...(queue
           ? {
               catalogMaintenance: {

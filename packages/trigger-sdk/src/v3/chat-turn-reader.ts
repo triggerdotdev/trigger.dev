@@ -127,16 +127,24 @@ type TurnStartSearch =
  * the search's deadline without widening core's public API. The response is
  * checked with the same schema core uses for it.
  *
+ * A 401 or 403 renews once through `renewHeaders` and retries at once with what
+ * it returns; with no `renewHeaders`, when it returns nothing, or when it takes
+ * longer than the search's deadline, it fails like any other refusal.
+ *
  * `outUrl` is the session's `.out` URL; `fetchClient` is how the caller reaches it.
  */
 export async function drainOutRecordsPage(args: {
   outUrl: string;
   afterEventId: string | undefined;
   headers: Record<string, string>;
+  /** Fresh headers after the token was refused, or undefined when it can't be renewed. */
+  renewHeaders?: () => Promise<Record<string, string> | undefined>;
   signal: AbortSignal;
   fetchClient: typeof fetch;
 }): Promise<OutRecord[]> {
-  const { outUrl, afterEventId, headers, signal, fetchClient } = args;
+  const { outUrl, afterEventId, signal, fetchClient, renewHeaders } = args;
+  let headers = args.headers;
+  let renewed = false;
   const query =
     afterEventId !== undefined ? `?afterEventId=${encodeURIComponent(afterEventId)}` : "";
   const url = `${outUrl}/records${query}`;
@@ -158,6 +166,29 @@ export async function drainOutRecordsPage(args: {
         return body.data.records;
       }
       await response.body?.cancel().catch(() => {});
+      if ((response.status === 401 || response.status === 403) && renewHeaders && !renewed) {
+        renewed = true;
+        retryable = false;
+        // Raced against `signal` and a deadline: a slow `accessToken` must not hold
+        // the search past its own deadline or a caller's abort, nor a read-back (whose
+        // only signal is its stream's) for good. Past it the read fails like a
+        // refused one, and the caller falls back to what it has.
+        const renewal = AbortSignal.any([signal, AbortSignal.timeout(TURN_START_DEADLINE_MS)]);
+        const fresh = await new Promise<Record<string, string> | undefined>((resolve, reject) => {
+          const onAbort = () => reject(renewal.reason ?? new DOMException("aborted", "AbortError"));
+          if (renewal.aborted) return onAbort();
+          renewal.addEventListener("abort", onAbort, { once: true });
+          renewHeaders()
+            .then(resolve, reject)
+            .finally(() => renewal.removeEventListener("abort", onAbort));
+        });
+        if (fresh) {
+          headers = fresh;
+          // Not a retry of a failed read: it doesn't use the one quick retry.
+          attempt--;
+          continue;
+        }
+      }
       if (RECORDS_UNSUPPORTED_STATUSES.has(response.status)) {
         retryable = false;
         throw new OutRecordsUnsupportedError(`No .out/records endpoint: ${response.status}`);

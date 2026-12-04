@@ -327,6 +327,11 @@ export default function Page() {
         <MainHorizontallyCenteredContainer>
           {canAddConcurrency ? (
             <Upgradable
+              // Remount on project switch so the allocation form doesn't keep the previous project's state
+              key={environments
+                .map((e) => e.id)
+                .sort()
+                .join(",")}
               canAddConcurrency={canAddConcurrency}
               extraConcurrency={extraConcurrency}
               extraAllocatedConcurrency={extraAllocatedConcurrency}

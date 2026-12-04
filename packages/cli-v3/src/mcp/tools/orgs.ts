@@ -1,11 +1,14 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { GetProjectsResponseBody } from "@trigger.dev/core/v3";
 import { toolsMetadata } from "../config.js";
-import { CreateProjectInOrgInput, InitializeProjectInput } from "../schemas.js";
+import { CreateProjectInOrgInput, InitializeProjectInput, ListProjectsInput } from "../schemas.js";
 import type { ToolMeta } from "../types.js";
 import { respondWithError, toolHandler } from "../utils.js";
 import { loadConfig } from "../../config.js";
 import { tryCatch } from "@trigger.dev/core/utils";
+import { fenceUntrusted, quoted } from "../untrusted.js";
+
+const VALUE_CHARS = 256;
 
 export const listOrgsTool = {
   name: toolsMetadata.list_orgs.name,
@@ -26,7 +29,7 @@ export const listOrgsTool = {
     ctx.logger?.log("list_orgs", { orgs: orgs.data });
 
     const contents = orgs.data.map((org) => {
-      return `- ${org.title} (id=${org.id}) (slug=${org.slug}) (createdAt=${org.createdAt})`;
+      return `- ${fenceUntrusted(org.title, "org-title")} (id=${org.id}) (slug=${org.slug}) (createdAt=${org.createdAt})`;
     });
 
     return {
@@ -35,12 +38,39 @@ export const listOrgsTool = {
   },
 };
 
+export function filterProjects(
+  projects: GetProjectsResponseBody,
+  { organization, search }: ListProjectsInput
+): GetProjectsResponseBody {
+  const needle = search?.toLowerCase();
+  return projects.filter(
+    (project) =>
+      (organization === undefined || project.organization?.slug === organization) &&
+      (!needle ||
+        [project.name, project.slug, project.externalRef].some((value) =>
+          value.toLowerCase().includes(needle)
+        ))
+  );
+}
+
+export function emptyProjectsMessage(
+  projects: GetProjectsResponseBody,
+  { organization }: ListProjectsInput
+): string {
+  if (projects.length === 0) return "";
+  if (organization !== undefined && !projects.some((p) => p.organization?.slug === organization)) {
+    const slugs = [...new Set(projects.map((p) => p.organization?.slug).filter(Boolean))];
+    return `No organization with that slug among yours that has projects. Organization slugs with projects: ${slugs.map((slug) => quoted(slug as string, VALUE_CHARS)).join(", ")}`;
+  }
+  return "No projects match.";
+}
+
 export const listProjectsTool = {
   name: toolsMetadata.list_projects.name,
   title: toolsMetadata.list_projects.title,
   description: toolsMetadata.list_projects.description,
-  inputSchema: {},
-  handler: async (input: unknown, { ctx }: ToolMeta): Promise<CallToolResult> => {
+  inputSchema: ListProjectsInput.shape,
+  handler: toolHandler(ListProjectsInput.shape, async (input, { ctx }) => {
     ctx.logger?.log("calling list_projects", { input });
 
     const cliApiClient = await ctx.getCliApiClient();
@@ -53,7 +83,15 @@ export const listProjectsTool = {
 
     ctx.logger?.log("list_projects", { projects: projects.data });
 
-    const groupedByOrg = projects.data.reduce(
+    const filtered = filterProjects(projects.data, input);
+
+    if (filtered.length === 0) {
+      return {
+        content: [{ type: "text", text: emptyProjectsMessage(projects.data, input) }],
+      };
+    }
+
+    const groupedByOrg = filtered.reduce(
       (acc, project) => {
         if (!project.organization) {
           return acc;
@@ -77,19 +115,23 @@ export const listProjectsTool = {
     );
 
     const contents = Object.values(groupedByOrg)
-      .map((org) => {
-        const parts = [
-          `## Organization ${org.organization.title} (id=${org.organization.id}) (slug=${org.organization.slug}) projects:`,
-        ];
-
-        for (const project of org.projects) {
-          parts.push(
-            `- ${project.name} (projectRef=${project.externalRef}) (slug=${project.slug}) (createdAt=${project.createdAt})`
-          );
-        }
-
-        return parts.join("\n");
-      })
+      .map(({ organization, projects }) =>
+        [
+          `## Organization id=${organization.id} projects:`,
+          fenceUntrusted(
+            [
+              "",
+              `organization ${quoted(organization.title, VALUE_CHARS)} slug=${quoted(organization.slug, VALUE_CHARS)}`,
+              ...projects.map(
+                (project) =>
+                  `- ${quoted(project.name, VALUE_CHARS)} projectRef=${project.externalRef} slug=${quoted(project.slug, VALUE_CHARS)}`
+              ),
+              "",
+            ].join("\n"),
+            "project-list"
+          ),
+        ].join("\n")
+      )
       .join("\n");
 
     return {
@@ -100,7 +142,7 @@ export const listProjectsTool = {
         },
       ],
     };
-  },
+  }),
 };
 
 export const createProjectInOrgTool = {

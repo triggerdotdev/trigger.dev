@@ -27,6 +27,7 @@ import {
   SECRET_PROXY_MAX_CREDENTIAL_BYTES,
 } from "~/services/secretProxy/placeholder.server";
 import { resolveSecretProxyRequest } from "~/services/secretProxy/resolveAction.server";
+import { logger } from "~/services/logger.server";
 import { SecretProxyService, SecretProxyDeniedError } from "~/services/secretProxy/service.server";
 import { effectiveEnvironmentVariables, isInVault } from "~/services/secretProxy/variables.server";
 import {
@@ -1022,6 +1023,7 @@ describe("secret proxy integration", () => {
         expiresAtMs: expect.any(Number),
         credentials: [],
       });
+      const logged = vi.spyOn(logger, "info");
       const response = await resolveSecretProxyRequest(
         f.service,
         new Request("https://platform.example.com/engine/v1/secret-proxy/resolve", {
@@ -1035,6 +1037,25 @@ describe("secret proxy integration", () => {
         })
       );
       expect(response.status).toBe(200);
+      const decision = logged.mock.calls.find(([message]) => message === "Secret proxy resolution");
+      expect(decision?.[1]).toMatchObject({
+        outcome: "resolved",
+        runId: f.run.friendlyId,
+        attempt: 1,
+      });
+      expect(JSON.stringify(decision)).not.toContain("api.example.com");
+      for (const field of [
+        "bindingId",
+        "hostnames",
+        "organizationId",
+        "projectId",
+        "environmentId",
+      ]) {
+        expect(decision?.[1]).not.toHaveProperty(field);
+      }
+      expect(JSON.stringify(decision)).not.toContain(handle);
+      expect(JSON.stringify(decision)).not.toContain(token);
+      logged.mockRestore();
       expect(response.headers.get("cache-control")).toBe("no-store");
       const exported = (await telemetry.getMetrics()).flatMap((resource) =>
         resource.scopeMetrics.flatMap((scope) =>
@@ -1178,28 +1199,28 @@ describe("secret proxy integration", () => {
       const metadata = await effectiveEnvironmentVariables(prisma, f.project.id, f.environment.id);
       const token = await f.sign();
       const proxyValues = metadata.filter((value) => value.isProxyOnly);
-      const hosts = await f.service.preflightRuntime(
+      const runtime = new SecretProxyService({ ...f.options, enabled: true, caller: undefined });
+      const hosts = await runtime.preflightRuntime(
         f.project.id,
         f.environment.id,
         proxyValues,
         true,
         true
       );
-      const delivery = f.service.finalizeRuntime(proxyValues, hosts, {
+      const delivery = runtime.finalizeRuntime(proxyValues, hosts, {
         runId: f.run.friendlyId,
         attempt: 1,
         expiresAtMs: decodeJwt(token).exp! * 1000,
       });
-      expect(delivery.placeholders).toEqual([
-        {
-          key: "API_TOKEN",
-          value: placeholderForVariable(
-            placeholderKeys,
-            { runId: f.run.friendlyId, attempt: 1 },
-            protectedValue.variable.id
-          ),
-        },
-      ]);
+      const handle = placeholderForVariable(
+        placeholderKeys,
+        { runId: f.run.friendlyId, attempt: 1 },
+        protectedValue.variable.id
+      );
+      expect(delivery.placeholders).toEqual([{ key: "API_TOKEN", value: handle }]);
+      await expect(runtime.resolve(token, requestFor(handle))).rejects.toMatchObject({
+        reason: "disabled",
+      });
       expect(delivery.secretProxy).toMatchObject({
         runId: f.run.friendlyId,
         attempt: 1,

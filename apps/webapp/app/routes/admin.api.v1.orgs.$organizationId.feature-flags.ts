@@ -11,6 +11,8 @@ import {
   selectMintBaselineSource,
   stampBooleanFlagGroups,
   stampMintKindFlip,
+  StoreFlagChangeRefusedError,
+  storeFlagChangeRefusal,
   withoutBooleanFlagStamps,
 } from "~/v3/runOpsMigration/mintFlipGrace";
 import {
@@ -18,7 +20,7 @@ import {
   parseStoredOrgFlags,
   validatePartialFeatureFlags,
 } from "~/v3/featureFlags";
-import { flags as getGlobalFlags } from "~/v3/featureFlags.server";
+import { flags as getGlobalFlags, gracedFlagGraceMs } from "~/v3/featureFlags.server";
 
 const ParamsSchema = z.object({
   organizationId: z.string(),
@@ -117,9 +119,17 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
         globalFlags,
         mintStamped,
         controlPlaneNow.getTime(),
-        env.RUN_OPS_MINT_FLIP_GRACE_MS,
+        gracedFlagGraceMs,
         { replace: false }
       );
+      const refusal = storeFlagChangeRefusal(
+        existingRaw,
+        mergedFlags,
+        globalFlags,
+        controlPlaneNow.getTime(),
+        gracedFlagGraceMs
+      );
+      if (refusal) throw refusal;
 
       return tx.organization.update({
         where: {
@@ -150,6 +160,9 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
       featureFlags: parseStoredOrgFlags(updatedOrganization.featureFlags).valid,
     });
   } catch (error) {
+    if (error instanceof StoreFlagChangeRefusedError) {
+      return json(error.body, { status: 409 });
+    }
     return json(
       {
         error: error instanceof Error ? error.message : String(error),

@@ -96,6 +96,7 @@ export const rootResidency = createRootResidencyDecision({
       isSplitEnabled: () => isSplitEnabled(),
       readGlobalFlags: () => globalFlagsRegistry.current(),
       graceMs: env.RUN_OPS_MINT_FLIP_GRACE_MS,
+      storeFlagsGraceMs: env.RUN_ENGINE_STORE_FLAGS_GRACE_MS,
     })(organizationFlags),
   readGlobalFlags: () => globalFlagsRegistry.current(),
   // Nothing is published yet, so only simple roots are admitted.

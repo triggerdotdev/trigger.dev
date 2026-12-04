@@ -39,6 +39,7 @@ import type {
   ForWaitpointCompletionContext,
   IdempotencyKeyRunMatch,
   LatestExecutionSnapshotRead,
+  LockedRun,
   LockRunData,
   PromotePendingVersionArgs,
   ReadClient,
@@ -210,7 +211,7 @@ export class DelegatingRunStore implements RunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>> {
+  ): Promise<LockedRun> {
     return this.delegate.lockRunToWorker(runId, data, tx);
   }
 

@@ -1,5 +1,4 @@
-import { relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { relative, resolve } from "node:path";
 import { beforeEach } from "vitest";
 import { aiSdkMajors } from "./aiSdkMajors.js";
 
@@ -11,7 +10,9 @@ import { aiSdkMajors } from "./aiSdkMajors.js";
  * as usual, and any unlisted test that fails on this major fails the run.
  */
 const major = Number(process.env.AI_SDK_MAJOR);
-const root = fileURLToPath(new URL("..", import.meta.url));
+// Not `new URL("..", import.meta.url)`: under jsdom `URL` is jsdom's, which
+// `fileURLToPath` refuses.
+const root = resolve(import.meta.dirname, "..");
 const known = aiSdkMajors.knownFailures.filter((entry) => entry.major === major);
 
 type Named = { name: string; suite?: Named; filepath?: string };

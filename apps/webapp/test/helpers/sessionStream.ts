@@ -29,6 +29,8 @@ export function mintSessionToken(p: {
   apiKey: string;
   envId: string;
   addressingKey: string;
+  /** Defaults to one hour. A past epoch-seconds value mints an already-expired token. */
+  expirationTime?: number | string;
 }): Promise<string> {
   return generateJWT({
     secretKey: p.apiKey,
@@ -37,7 +39,7 @@ export function mintSessionToken(p: {
       sub: p.envId,
       scopes: [`read:sessions:${p.addressingKey}`, `write:sessions:${p.addressingKey}`],
     },
-    expirationTime: "1h",
+    expirationTime: p.expirationTime ?? "1h",
   });
 }
 
@@ -67,11 +69,35 @@ export class SessionStreamProducer {
   }
 
   /** Append a `trigger-control: turn-complete` record (empty body). */
-  async appendTurnComplete(publicAccessToken?: string): Promise<number> {
+  async appendTurnComplete(
+    publicAccessToken?: string,
+    /** The `.in` seq the turn consumed through, as the agent's boundary carries it. */
+    inCursor?: number
+  ): Promise<number> {
     const headers: Array<[string, string]> = [["trigger-control", "turn-complete"]];
     if (publicAccessToken) headers.push(["public-access-token", publicAccessToken]);
+    if (inCursor !== undefined) headers.push(["session-in-event-id", String(inCursor)]);
     const ack = await this.stream.append(
       AppendInput.create([AppendRecord.string({ body: "", headers })])
+    );
+    return Number(ack.start.seqNum);
+  }
+
+  /**
+   * Append the `turn-start` marker an agent writes when it begins answering the
+   * `.in` message at `inSeq`. Returns its seq_num.
+   */
+  async appendTurnStart(inSeq: number): Promise<number> {
+    const ack = await this.stream.append(
+      AppendInput.create([
+        AppendRecord.string({
+          body: "",
+          headers: [
+            ["trigger-control", "turn-start"],
+            ["turn-start-in-seq", String(inSeq)],
+          ],
+        }),
+      ])
     );
     return Number(ack.start.seqNum);
   }

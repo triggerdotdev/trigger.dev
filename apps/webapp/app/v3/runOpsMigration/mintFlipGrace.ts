@@ -1,10 +1,11 @@
 import { z } from "zod";
 import {
+  FEATURE_FLAG,
   FeatureFlagCatalog,
   type FeatureFlagKey,
   GRACED_FLAG_GROUPS,
   isPlainFlagObject,
-} from "~/v3/featureFlags";
+} from "../featureFlags";
 import type { RunIdMintKind } from "./runOpsMintKind.server";
 
 export type { RunIdMintKind };
@@ -155,7 +156,38 @@ function servedBoolean(key: string, flags: unknown, nowMs: number, graceMs: numb
   return nowMs < flippedAtMs + graceMs ? prev : value;
 }
 
+function booleanRuleOf(key: string) {
+  return GRACED_FLAG_GROUPS.find((group) => group.primary === key)?.booleanRule;
+}
+
+// When the record's stamp of `key` stops counting, if it counts now, else undefined.
+function liveStampDeadline(
+  key: string,
+  flags: unknown,
+  nowMs: number,
+  graceMs: number
+): number | undefined {
+  if (!isPlainFlagObject(flags) || typeof flags[`${key}Prev`] !== "boolean") return undefined;
+  const flippedAtRaw = flags[`${key}FlippedAt`];
+  const deadline = (typeof flippedAtRaw === "string" ? Date.parse(flippedAtRaw) : NaN) + graceMs;
+  return nowMs < deadline ? deadline : undefined;
+}
+
+// The stamp's previous value while its grace runs, else undefined.
+function liveStampValue(
+  key: string,
+  flags: unknown,
+  nowMs: number,
+  graceMs: number
+): boolean | undefined {
+  return liveStampDeadline(key, flags, nowMs, graceMs) !== undefined
+    ? ((flags as Record<string, unknown>)[`${key}Prev`] as boolean)
+    : undefined;
+}
+
 // Source-consistent, as resolveMintFlag: a valid organisation value owns the value AND the stamp.
+// For a "served" flag, an organisation that stopped overriding serves its own stamp until the
+// grace ends, then the global flags.
 export function readGracedBoolean(
   key: string,
   organizationFlags: unknown,
@@ -163,6 +195,10 @@ export function readGracedBoolean(
   nowMs: number,
   graceMs: number
 ): boolean {
+  if (booleanRuleOf(key) === "served" && readValidBoolean(key, organizationFlags) === undefined) {
+    const unsetValue = liveStampValue(key, organizationFlags, nowMs, graceMs);
+    if (unsetValue !== undefined) return unsetValue;
+  }
   const source =
     readValidBoolean(key, organizationFlags) !== undefined
       ? organizationFlags
@@ -192,8 +228,9 @@ function copyDefinedStamp(key: string, from: FlagRecord, outgoingFlags: Record<s
   }
 }
 
-// stampMintKindFlip's shape with the keep-on rule: a change to off always records on, and a save
-// that does not change the value keeps an own stamp that records on.
+// stampMintKindFlip's shape. "served": resaving the record's own value keeps its stamp; any other
+// write that changes what is served records the served value with a fresh change time. "keepOn": a change records the served value when turning on and
+// on when turning off, and a save that does not change the value keeps an own stamp recording on.
 export function stampBooleanFlip(
   key: string,
   ownFlags: FlagRecord,
@@ -208,6 +245,22 @@ export function stampBooleanFlip(
   const baseline = readValidBoolean(key, ownFlags) !== undefined ? ownFlags : globalFlags;
   const stored = readValidBoolean(key, baseline) ?? false;
 
+  if (booleanRuleOf(key) === "served") {
+    // Resaving the record's own value (an unrelated edit) keeps its pending change and deadline.
+    if (readValidBoolean(key, ownFlags) === outgoing) {
+      copyDefinedStamp(key, ownFlags, outgoingFlags);
+      return outgoingFlags;
+    }
+    // Any other write that changes what is served starts a fresh grace from the served value, so
+    // no earlier deadline is reused. One that changes nothing needs no stamp.
+    const servedNow = readGracedBoolean(key, ownFlags, globalFlags ?? undefined, nowMs, graceMs);
+    if (outgoing !== stored || outgoing !== servedNow) {
+      outgoingFlags[`${key}Prev`] = servedNow;
+      outgoingFlags[`${key}FlippedAt`] = new Date(nowMs).toISOString();
+    }
+    return outgoingFlags;
+  }
+
   if (outgoing !== stored) {
     outgoingFlags[`${key}Prev`] = outgoing ? servedBoolean(key, baseline, nowMs, graceMs) : true;
     outgoingFlags[`${key}FlippedAt`] = new Date(nowMs).toISOString();
@@ -218,13 +271,27 @@ export function stampBooleanFlip(
   return outgoingFlags;
 }
 
-// A replace save that drops the key: an own value of on records on; otherwise the own stamp stays.
+// A replace save that drops the key. An own value records the served value ("served") or, for
+// "keepOn", an own value of on records on. Otherwise the own stamp stays.
 export function stampBooleanRemoval(
   key: string,
   ownFlags: FlagRecord,
   outgoingFlags: Record<string, unknown>,
-  nowMs: number
+  nowMs: number,
+  globalFlags?: FlagRecord,
+  graceMs = 0
 ): Record<string, unknown> {
+  if (booleanRuleOf(key) === "served" && readValidBoolean(key, ownFlags) !== undefined) {
+    outgoingFlags[`${key}Prev`] = readGracedBoolean(
+      key,
+      ownFlags,
+      globalFlags ?? undefined,
+      nowMs,
+      graceMs
+    );
+    outgoingFlags[`${key}FlippedAt`] = new Date(nowMs).toISOString();
+    return outgoingFlags;
+  }
   if (readValidBoolean(key, ownFlags) === true) {
     outgoingFlags[`${key}Prev`] = true;
     outgoingFlags[`${key}FlippedAt`] = new Date(nowMs).toISOString();
@@ -247,21 +314,75 @@ export function withoutBooleanFlagStamps(flags: Record<string, unknown>): Record
   return out;
 }
 
-// The one call every admin writer makes for the boolean groups.
+/** The grace of a graced group, by its primary key. Readers of that flag must use the same one. */
+export type GraceMsFor = (primary: string) => number;
+
+// The one call every admin writer makes for the boolean groups. Each group stamps against its
+// own grace, the one its readers use, so the value recorded as served is the one they serve.
 export function stampBooleanFlagGroups(
   ownFlags: FlagRecord,
   globalFlags: FlagRecord,
   outgoingFlags: Record<string, unknown>,
   nowMs: number,
-  graceMs: number,
+  graceMsFor: GraceMsFor,
   options: { replace: boolean }
 ): Record<string, unknown> {
   for (const group of BOOLEAN_GRACED_GROUPS) {
+    const graceMs = graceMsFor(group.primary);
     if (readValidBoolean(group.primary, outgoingFlags) !== undefined) {
       stampBooleanFlip(group.primary, ownFlags, globalFlags, outgoingFlags, nowMs, graceMs);
-    } else if (options.replace && group.booleanRule === "keepOn") {
-      stampBooleanRemoval(group.primary, ownFlags, outgoingFlags, nowMs);
+    } else if (options.replace) {
+      stampBooleanRemoval(group.primary, ownFlags, outgoingFlags, nowMs, globalFlags, graceMs);
     }
   }
   return outgoingFlags;
+}
+
+/** The flags the run engine reads per organization; their changes must not overlap. */
+export const STORE_FLAG_KEYS: readonly string[] = [
+  FEATURE_FLAG.waitpointStoreEnabled,
+  FEATURE_FLAG.checkpointStoreEnabled,
+];
+
+export class StoreFlagChangeRefusedError extends Error {
+  constructor(
+    readonly flag: string,
+    readonly changeableAt: Date
+  ) {
+    super(
+      `${flag} is still in the grace of its last change. It can change again at ${changeableAt.toISOString()}.`
+    );
+    this.name = "StoreFlagChangeRefusedError";
+  }
+
+  get body() {
+    return { error: this.message, flag: this.flag, changeableAt: this.changeableAt.toISOString() };
+  }
+}
+
+// A store flag can't change while the change it is served from is in its grace. A second change
+// restamps the record, but a process still holding the old copy switches at the old deadline, so
+// the two would disagree for up to the cache TTL. `before` and `after` are the record a writer
+// changes (an organization's flags, or the global rows with `globalFlags` undefined). A write that
+// leaves the flag's value and stamp as they were (a resave, an unrelated key) is never refused.
+export function storeFlagChangeRefusal(
+  before: FlagRecord,
+  after: FlagRecord,
+  globalFlags: FlagRecord,
+  nowMs: number,
+  graceMsFor: GraceMsFor
+): StoreFlagChangeRefusedError | undefined {
+  for (const key of STORE_FLAG_KEYS) {
+    const fields = [key, `${key}Prev`, `${key}FlippedAt`];
+    if (fields.every((f) => JSON.stringify(before?.[f]) === JSON.stringify(after?.[f]))) continue;
+
+    const graceMs = graceMsFor(key);
+    // The record the value is served from, as readGracedBoolean picks it.
+    const servedFromOwn =
+      readValidBoolean(key, before) !== undefined ||
+      liveStampDeadline(key, before, nowMs, graceMs) !== undefined;
+    const deadline = liveStampDeadline(key, servedFromOwn ? before : globalFlags, nowMs, graceMs);
+    if (deadline !== undefined) return new StoreFlagChangeRefusedError(key, new Date(deadline));
+  }
+  return undefined;
 }

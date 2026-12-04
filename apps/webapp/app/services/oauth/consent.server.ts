@@ -5,6 +5,7 @@ import { getCsrfToken, verifyCsrfToken } from "~/services/csrf.server";
 import { escapeName } from "~/mcp/tools/format/previewEscape";
 import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { AUTHORIZATION_CODE_TTL_MS } from "~/services/personalAccessToken.server";
+import { remoteMcpOpen, userHasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
 import {
   authorizationRedirectUrl,
   buildOAuthRedirect,
@@ -201,6 +202,21 @@ export async function requireEnvVarConsentMfa(
   });
 }
 
+type RemoteMcpAccess = {
+  isOpen: () => boolean;
+  userHasAccess: (userId: string) => Promise<boolean>;
+};
+
+const remoteMcpAccess: RemoteMcpAccess = {
+  isOpen: () => remoteMcpOpen(),
+  userHasAccess: (userId) => userHasRemoteMcp(userId),
+};
+
+async function consentClosed(userId: string, access: RemoteMcpAccess) {
+  if (!env.MCP_SERVER_ENABLED || !access.isOpen()) return true;
+  return !(await access.userHasAccess(userId));
+}
+
 export type OAuthConsentView =
   | { status: "not_oauth" }
   | { status: "invalid" }
@@ -221,12 +237,13 @@ export async function loadOAuthConsent(
   code: string,
   userId: string,
   isImpersonating = false,
-  prismaClient = prisma
+  prismaClient = prisma,
+  access = remoteMcpAccess
 ): Promise<OAuthConsentView> {
   const row = await findOAuthCode(code, prismaClient);
 
   if (!row || !row.oauthClientId) return { status: "not_oauth" };
-  if (!env.MCP_SERVER_ENABLED) return { status: "invalid" };
+  if (await consentClosed(userId, access)) return { status: "invalid" };
   if (isImpersonating) return { status: "impersonating" };
 
   if (
@@ -272,11 +289,12 @@ export async function decideOAuthConsent(
     /** Runs before a pending code is approved; may throw a redirect, e.g. to MFA. */
     beforeApprove: (grant: { scope: string[] }) => Promise<void>;
   },
-  prismaClient = prisma
+  prismaClient = prisma,
+  access = remoteMcpAccess
 ): Promise<OAuthConsentDecision> {
   const row = await findOAuthCode(params.code, prismaClient);
   if (!row || !row.oauthClientId) return { status: "not_oauth" };
-  if (!env.MCP_SERVER_ENABLED) return { status: "invalid" };
+  if (await consentClosed(params.userId, access)) return { status: "invalid" };
   if (params.isImpersonating) return { status: "impersonating" };
 
   if (!(await verifyCsrfToken(request, params.formData.get("csrfToken")))) {

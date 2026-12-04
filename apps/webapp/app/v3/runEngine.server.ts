@@ -1,5 +1,4 @@
-import { createCheckpointStoreEnabledResolver } from "./utils/checkpointStoreEnabled.server";
-import { createWaitpointStoreEnabledResolver } from "./utils/waitpointStoreEnabled.server";
+import { checkpointStoreEnabled, waitpointStoreEnabled } from "./engineOrganizationFlags.server";
 import { FEATURE_FLAG } from "./featureFlags";
 import { globalFlagsRegistry } from "./globalFlagsRegistry.server";
 import { RunEngine, StoreWaitpointCoordinator } from "@internal/run-engine";
@@ -44,14 +43,8 @@ function createRunEngine() {
           },
         }
       : undefined,
-    waitpointStoreEnabled: createWaitpointStoreEnabledResolver(
-      () => globalFlagsRegistry.current(),
-      prisma
-    ),
-    checkpointStoreEnabled: createCheckpointStoreEnabledResolver(
-      () => globalFlagsRegistry.current(),
-      prisma
-    ),
+    waitpointStoreEnabled,
+    checkpointStoreEnabled,
     prisma,
     readOnlyPrisma: $replica,
     crossSeamGuard: pickRunOpsStoreForCompletion,
@@ -116,6 +109,12 @@ function createRunEngine() {
       gateSkipAhead: {
         enabled: env.RUN_ENGINE_QUEUE_GATE_SKIP_AHEAD_ENABLED === "1",
         readMultiplier: env.RUN_ENGINE_QUEUE_GATE_SKIP_AHEAD_READ_MULTIPLIER,
+        // Switched by global flags, read per call from the in-memory flag snapshot, so no query.
+        park: {
+          active: () => globalFlagsRegistry.current()?.[FEATURE_FLAG.gateParkEnabled] ?? false,
+          rechecksPerSecond: env.RUN_ENGINE_QUEUE_GATE_PARK_RECHECKS_PER_SECOND,
+          maxMs: () => globalFlagsRegistry.current()?.[FEATURE_FLAG.gateParkMaxMs],
+        },
       },
       logLevel: env.RUN_ENGINE_RUN_QUEUE_LOG_LEVEL,
       redis: {

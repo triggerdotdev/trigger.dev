@@ -40,8 +40,10 @@ import {
   type WorkloadDeploymentTokenClaims,
 } from "@trigger.dev/core/v3";
 import {
+  missed,
   SecretProxyAllocationBusyError,
   type SecretProxyBindings,
+  timeSecretProxyStep,
 } from "../services/secretProxyBindings.js";
 import {
   ComputeSnapshotService,
@@ -49,7 +51,9 @@ import {
 } from "../services/computeSnapshotService.js";
 import {
   emitOneShot,
+  fromContext,
   runWideEvent,
+  setExtra,
   setMeta,
   type State,
   type WideEventOptions,
@@ -67,6 +71,28 @@ const unplacedSecretProxyContinues = new Counter({
   help: "Proxy continues refused because neither placement nor a tracked binding was available",
   registers: [register],
 });
+
+const secretProxyExecutions = new Counter({
+  name: "supervisor_secret_proxy_executions_total",
+  help: "Starts and continues on a proxy VM, by phase (start, continue), outcome (bound, ordinary, unbound, attach_failed, busy, refused), warm or cold, and kind (task, sandbox). ordinary means placed but the execution needed no secret proxy.",
+  labelNames: ["phase", "outcome", "warm", "kind"],
+  registers: [register],
+});
+
+function countSecretProxyExecution(
+  phase: "start" | "continue",
+  outcome: "bound" | "ordinary" | "unbound" | "attach_failed" | "busy" | "refused",
+  warm: boolean,
+  sandbox: boolean
+) {
+  secretProxyExecutions.inc({
+    phase,
+    outcome,
+    warm: String(warm),
+    kind: sandbox ? "sandbox" : "task",
+  });
+  setExtra(fromContext(), "secret_proxy.outcome", outcome);
+}
 
 const unsupportedSecretProxyStarts = new Counter({
   name: "supervisor_secret_proxy_unsupported_starts_total",
@@ -666,9 +692,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   sourceIp: req.socket.remoteAddress,
                   claims: auth.claims,
                 };
+                const proxy = this.secretProxyFor(auth.workloadNetwork);
                 try {
-                  const proxy = this.secretProxyFor(auth.workloadNetwork);
-                  const placement = await proxy?.prepareStart(caller);
+                  const placement =
+                    proxy &&
+                    (await timeSecretProxyStep("placement", () => proxy.prepareStart(caller)));
                   const supportsSecretProxy = !!placement;
                   if (proxy && !supportsSecretProxy) {
                     unsupportedSecretProxyStarts.inc({ reason: "unavailable" });
@@ -696,7 +724,9 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                       const response = startResponse;
                       try {
                         if (!placement || !proxy) throw new Error("Secret proxy unavailable");
-                        await proxy.activateStart(caller, placement, response.data);
+                        await timeSecretProxyStep("binding", () =>
+                          proxy.activateStart(caller, placement, response.data)
+                        );
                       } catch {
                         const complete = () =>
                           this.workerClient.completeRunAttempt(
@@ -744,6 +774,22 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     placement && proxy ? await proxy.withStart(placement, start) : await start();
                   if (attachmentFailed && placement)
                     await proxy?.retryFailedStart(placement.bindingId);
+                  if (proxy) {
+                    countSecretProxyExecution(
+                      "start",
+                      attachmentFailed
+                        ? "attach_failed"
+                        : !startResponse.success
+                          ? "refused"
+                          : !placement
+                            ? "unbound"
+                            : startResponse.data.secretProxy
+                              ? "bound"
+                              : "ordinary",
+                      placement?.isWarmStart ?? !!body.isWarmStart,
+                      !!auth.sandboxRunId
+                    );
+                  }
 
                   if (!startResponse.success) {
                     this.logger.error("Failed to start run", {
@@ -758,6 +804,12 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   return;
                 } catch (error) {
                   if (error instanceof SecretProxyAllocationBusyError) {
+                    countSecretProxyExecution(
+                      "start",
+                      "busy",
+                      !!body.isWarmStart,
+                      !!auth.sandboxRunId
+                    );
                     ctx.res.setHeader("x-should-retry", "false");
                     const { runnerId, runnerUid } = error.runner;
                     try {
@@ -1068,13 +1120,23 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const tracked = proxy?.tracks(params.runFriendlyId);
                 const placement =
                   proxy && !tracked
-                    ? await proxy.prepareStart(caller, { continuing: true }).catch(() => undefined)
+                    ? await timeSecretProxyStep("placement", () =>
+                        proxy.prepareStart(caller, { continuing: true })
+                      ).catch((error) =>
+                        // Other misses were counted where they happened.
+                        error instanceof SecretProxyAllocationBusyError
+                          ? missed("allocation_busy")
+                          : undefined
+                      )
                     : undefined;
                 // Fail closed: a proxy VM that continued unbound would run without its secrets.
                 if (auth.workloadNetwork === "proxy" && !placement && !tracked) {
                   unplacedSecretProxyContinues.inc();
+                  countSecretProxyExecution("continue", "unbound", false, !!auth.sandboxRunId);
+                  // supervisor_secret_proxy_placement_misses_total and the wide event carry the reason.
                   this.logger.error("Not continuing a proxy run without secret proxy placement", {
                     params,
+                    runnerId: caller.runnerId,
                   });
                   reply.json(
                     { ok: false, error: "Secret proxy placement unavailable" },
@@ -1104,6 +1166,9 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 }
 
                 if (!continuationResult.success) {
+                  if (placement || tracked) {
+                    countSecretProxyExecution("continue", "refused", false, !!auth.sandboxRunId);
+                  }
                   this.logger.error("Failed to continue run execution", {
                     params,
                     statusCode: continuationResult.statusCode,
@@ -1127,15 +1192,23 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const { runToken, secretProxy, ...continuation } = continuationResult.data;
                 if (placement && proxy && secretProxy) {
                   try {
-                    await proxy.activateContinue(caller, placement, {
-                      ...continuation,
-                      runToken,
-                      secretProxy,
-                    });
+                    await timeSecretProxyStep("binding", () =>
+                      proxy.activateContinue(caller, placement, {
+                        ...continuation,
+                        runToken,
+                        secretProxy,
+                      })
+                    );
                   } catch (error) {
                     // Fail closed: the VM waits for this reply, so it stays paused rather than
                     // running unbound. The runner retries a 5xx, and the platform answers a repeated
                     // continue from the same snapshot with the same result.
+                    countSecretProxyExecution(
+                      "continue",
+                      "attach_failed",
+                      false,
+                      !!auth.sandboxRunId
+                    );
                     this.logger.error("Failed to bind continued secret proxy execution", {
                       params,
                       error,
@@ -1147,6 +1220,14 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     );
                     return;
                   }
+                }
+                if (placement || tracked) {
+                  countSecretProxyExecution(
+                    "continue",
+                    tracked || secretProxy ? "bound" : "ordinary",
+                    false,
+                    !!auth.sandboxRunId
+                  );
                 }
                 const { executionData } = continuation;
                 reply.json({

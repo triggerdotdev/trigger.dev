@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { toolsMetadata } from "../config.js";
+import { markErrorKind } from "../errorKind.js";
 import { respondWithError, toolHandler } from "../utils.js";
 import {
   listAuthConfigProfiles,
@@ -79,6 +80,9 @@ export const listProfilesTool = {
   }),
 };
 
+const PROFILE_FIXED_MESSAGE =
+  "The profile was fixed when the server was started with --profile. Restart the server without --profile to switch profiles.";
+
 const SwitchProfileInput = {
   profile: z
     .string()
@@ -92,6 +96,16 @@ export const switchProfileTool = {
   inputSchema: SwitchProfileInput,
   handler: toolHandler(SwitchProfileInput, async (input, { ctx }) => {
     ctx.logger?.log("calling switch_profile", { input });
+
+    if (ctx.options.profileFromFlag) {
+      return markErrorKind(
+        {
+          isError: true,
+          content: [{ type: "text" as const, text: PROFILE_FIXED_MESSAGE }],
+        },
+        "profile_fixed"
+      );
+    }
 
     const profiles = listAuthConfigProfiles();
 

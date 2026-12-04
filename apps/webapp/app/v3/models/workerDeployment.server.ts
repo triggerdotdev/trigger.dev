@@ -168,6 +168,24 @@ export async function getCurrentWorkerDeploymentEngineVersion(
   return undefined;
 }
 
+export async function findCurrentWorkerVersion(
+  environment: Pick<AuthenticatedEnvironment, "id" | "type">,
+  prismaClient: PrismaClientOrTransaction = prisma
+): Promise<{ id: string; version: string } | null> {
+  if (environment.type === "DEVELOPMENT") {
+    return prismaClient.backgroundWorker.findFirst({
+      where: { runtimeEnvironmentId: environment.id },
+      select: { id: true, version: true },
+      orderBy: { createdAt: "desc" },
+    });
+  }
+  const promotion = await prismaClient.workerDeploymentPromotion.findFirst({
+    where: { environmentId: environment.id, label: CURRENT_DEPLOYMENT_LABEL },
+    select: { deployment: { select: { worker: { select: { id: true, version: true } } } } },
+  });
+  return promotion?.deployment.worker ?? null;
+}
+
 export async function findCurrentWorkerFromEnvironment(
   environment: Pick<AuthenticatedEnvironment, "id" | "type">,
   prismaClient: PrismaClientOrTransaction = prisma,

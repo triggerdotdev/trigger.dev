@@ -2311,7 +2311,7 @@ export class WebhookEngine {
     const { record } = payload;
     const status = override?.status ?? (record.status === "PENDING" ? "PROCESSING" : record.status);
     try {
-      const delivery = await this.prisma.webhookDelivery.create({
+      const row = await this.prisma.webhookDelivery.create({
         data: {
           id: payload.deliveryId,
           createdAt,
@@ -2334,13 +2334,16 @@ export class WebhookEngine {
           targets: record.targets as Prisma.InputJsonValue,
           ...(override ? { processedAt: override.processedAt } : {}),
         },
+        omit: { parsedEvent: true },
       });
       if (!override && record.status === "FILTERED") {
         this.#recordSettled(createdAt, "FILTERED", parseDeliveryTargets(record.targets));
       }
-      return { delivery, inserted: true };
+      return { delivery: withPayloadEvent(row, record), inserted: true };
     } catch (error) {
       if ((error as { code?: unknown }).code !== "P2002") throw error;
+      // A re-run reads the stored row in full: a provider retry can queue a new request under the
+      // same delivery id, and the delivery must keep routing the event it stored first.
       const delivery = await this.prisma.webhookDelivery.findFirst({
         where: deliveryKey(payload.deliveryId, createdAt),
       });
@@ -2509,6 +2512,19 @@ function deriveSimulateIdempotencyKey(
     timestampValue: "",
     signatureValue: "simulate",
   });
+}
+
+/**
+ * The row just inserted, with its event taken from the deliver job's payload it was written from.
+ * Reading the event back from the insert would return up to the full body size again for nothing.
+ * Headers (capped small) still come from the row, so their stored key order is what routing sees.
+ */
+function withPayloadEvent(
+  row: Omit<WebhookDelivery, "parsedEvent">,
+  record: DeliveryRecord
+): WebhookDelivery {
+  // JSON.parse output (the payload is decoded from the job queue), so it is a JSON value.
+  return { ...row, parsedEvent: (record.parsedEvent ?? null) as Prisma.JsonValue };
 }
 
 /**

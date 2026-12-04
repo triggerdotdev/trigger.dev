@@ -84,6 +84,9 @@ export const projectRefMissing = (
   return `${missing} Projects you can use: ${shown}.${more} ${again}`;
 };
 
+export const projectNotFound = (tool: string, projectRef: string) =>
+  `Project ${echo(projectRef, "project-ref")} was not found among the projects you can use. Call list_projects to find the project, then call ${tool} again.`;
+
 export type MissingEnvironment = {
   failed: "environment" | "branch";
   environment: string;

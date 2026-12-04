@@ -56,15 +56,21 @@ type Handler = (args: {
   user: { id: string };
 }) => Promise<Response>;
 
-const loader = accessLoader({ mcpServerEnabled: true, canUseRemoteMcp });
-const action = accessAction({ mcpServerEnabled: true, canUseRemoteMcp });
+const open = { mcpServerEnabled: true, canUseRemoteMcp, remoteMcpOpen: () => true };
+const loader = accessLoader(open);
+const action = accessAction(open);
 const disabled = {
-  loader: accessLoader({ mcpServerEnabled: false, canUseRemoteMcp }),
-  action: accessAction({ mcpServerEnabled: false, canUseRemoteMcp }),
+  loader: accessLoader({ ...open, mcpServerEnabled: false }),
+  action: accessAction({ ...open, mcpServerEnabled: false }),
 };
-// The global switch off, or on for an organization without the feature flag.
+const closed = {
+  loader: accessLoader({ ...open, remoteMcpOpen: () => false }),
+  action: accessAction({ ...open, remoteMcpOpen: () => false }),
+};
+// The global switch off, the surface closed, or on for an organization without the feature flag.
 const offCases = [
   { handlers: disabled, featureFlags: { hasRemoteMcp: true } },
+  { handlers: closed, featureFlags: { hasRemoteMcp: true } },
   { handlers: { loader, action }, featureFlags: {} },
 ];
 

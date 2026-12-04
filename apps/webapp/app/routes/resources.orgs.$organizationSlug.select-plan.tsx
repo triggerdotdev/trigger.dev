@@ -15,6 +15,8 @@ import React, { useEffect, useState } from "react";
 import { z } from "zod";
 import { DefinitionTip } from "~/components/DefinitionTooltip";
 import { Feedback } from "~/components/Feedback";
+import { Callout } from "~/components/primitives/Callout";
+import { useFeatureFlags } from "~/hooks/useFeatureFlags";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
 import { CheckboxWithLabel } from "~/components/primitives/Checkbox";
 import { DateTime } from "~/components/primitives/DateTime";
@@ -23,6 +25,7 @@ import {
   DialogContent,
   DialogFooter,
   DialogHeader,
+  DialogTitle,
   DialogTrigger,
 } from "~/components/primitives/Dialog";
 import { Header2 } from "~/components/primitives/Headers";
@@ -357,6 +360,24 @@ function shuffleArray<T>(items: readonly T[]): T[] {
   return shuffled;
 }
 
+// An org with a shared Slack support channel loses it some time after moving to a plan without Slack
+// support, so say when. Keyed on the plan's feature, not its name, so new plans need no change here.
+function SlackChannelNotice({ limits, className }: { limits: Limits; className: string }) {
+  const { hasSlackSupportChannel, hasSlackSupportAccess } = useFeatureFlags();
+  if (
+    limits.support === "slack" ||
+    hasSlackSupportChannel !== true ||
+    hasSlackSupportAccess !== true
+  )
+    return null;
+  return (
+    <Callout variant="warning" className={className}>
+      Your private Slack Connect channel with the Trigger.dev team will be archived 30 days after
+      your plan changes.
+    </Callout>
+  );
+}
+
 /** A stable id per reason, so ids don't move when the list order does. */
 function reasonId(reason: string) {
   return `reason-${reason.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
@@ -419,6 +440,7 @@ export function TierFree({
                   <DateTime includeTime={false} date={new Date(periodEnd.getTime() + 86400000)} />.
                 </Paragraph>
               </div>
+              <SlackChannelNotice limits={plan.limits} className="mb-4" />
               <div>
                 <div className="mb-4">
                   <Header2 className="mb-1">Why are you thinking of downgrading?</Header2>
@@ -597,6 +619,7 @@ export function TierHobby({
                   )}
                 </Paragraph>
               </div>
+              <SlackChannelNotice limits={plan.limits} className="mb-2" />
               <DialogFooter>
                 <Button
                   type="button"
@@ -616,6 +639,15 @@ export function TierHobby({
               </DialogFooter>
             </DialogContent>
           </Dialog>
+        ) : button.confirm === "upgrade" ? (
+          <UpgradeDialog
+            plan={plan}
+            formId="subscribe-hobby"
+            open={isDialogOpen}
+            onOpenChange={setIsDialogOpen}
+            isLoading={isLoading}
+            triggerVariant={isHighlighted ? "primary/large" : "secondary/large"}
+          />
         ) : (
           <Button
             variant={isHighlighted ? "primary/large" : "secondary/large"}
@@ -719,42 +751,14 @@ export function TierPro({
           <input type="hidden" name="planCode" value={plan.code} />
           <input type="hidden" name="callerPath" value={location.pathname} />
           {button.confirm === "upgrade" ? (
-            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen} key="upgrade">
-              <DialogTrigger asChild>
-                <Button variant="secondary/large" fullWidth className="text-md font-medium">
-                  {`Upgrade to ${plan.title}`}
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-md">
-                <DialogHeader>Upgrade plan</DialogHeader>
-                <div className="mb-2 mt-4 flex items-start gap-3">
-                  <span>
-                    <ArrowUpCircleIcon className="size-12 text-primary" />
-                  </span>
-                  <Paragraph variant="base/bright" className="text-text-bright">
-                    Upgrade to get instant access to all the Pro features. You will be charged the
-                    new plan price for the remainder of this month on a pro rata basis.
-                  </Paragraph>
-                </div>
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    variant="secondary/medium"
-                    onClick={() => setIsDialogOpen(false)}
-                  >
-                    Dismiss
-                  </Button>
-                  <Button
-                    variant="primary/medium"
-                    disabled={isLoading}
-                    LeadingIcon={isLoading ? WhiteSpinnerIcon : undefined}
-                    form="subscribe-pro"
-                  >
-                    {`Upgrade to ${plan.title}`}
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+            <UpgradeDialog
+              plan={plan}
+              formId="subscribe-pro"
+              open={isDialogOpen}
+              onOpenChange={setIsDialogOpen}
+              isLoading={isLoading}
+              triggerVariant="secondary/large"
+            />
           ) : (
             <Button
               variant="secondary/large"
@@ -830,6 +834,58 @@ export function TierPro({
         </HIPAAAddOn>
       </ul>
     </TierContainer>
+  );
+}
+
+function UpgradeDialog({
+  plan,
+  formId,
+  open,
+  onOpenChange,
+  isLoading,
+  triggerVariant,
+}: {
+  plan: PaidPlanDefinition;
+  formId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  isLoading: boolean;
+  triggerVariant: "primary/large" | "secondary/large";
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogTrigger asChild>
+        <Button variant={triggerVariant} fullWidth className="text-md font-medium">
+          {`Upgrade to ${plan.title}`}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="font-medium">{`Upgrade to ${plan.title}?`}</DialogTitle>
+        </DialogHeader>
+        <div className="mb-2 mt-4 flex items-start gap-3">
+          <span>
+            <ArrowUpCircleIcon className="size-12 text-primary" />
+          </span>
+          <Paragraph variant="base/bright" className="text-text-bright">
+            {`The ${plan.title} plan is $${plan.tierPrice}/month. You get its features straight away and pay for the rest of this month pro rata.`}
+          </Paragraph>
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="secondary/medium" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary/medium"
+            disabled={isLoading}
+            LeadingIcon={isLoading ? WhiteSpinnerIcon : undefined}
+            form={formId}
+          >
+            Confirm
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

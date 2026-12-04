@@ -23,3 +23,7 @@ export function mcpClientName(client: {
 }
 
 export const CONNECTIONS_CURSOR_PARAM = "connections";
+
+export function hasConnectionTypes(tokens: { mcpClient: unknown }[]) {
+  return tokens.some((token) => token.mcpClient !== null);
+}

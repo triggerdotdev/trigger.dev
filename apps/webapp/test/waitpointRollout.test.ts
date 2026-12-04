@@ -9,6 +9,7 @@ import {
   createWaitpointStoreEnabledResolver,
   waitpointStoreStandaloneTokensEnabled,
 } from "~/v3/utils/waitpointStoreEnabled.server";
+import { createOrganizationFlagsReader } from "~/v3/utils/organizationFlags.server";
 
 describe("waitpoint rollout", () => {
   // Catches: standalone tokens following the store flag instead of their own.
@@ -31,7 +32,11 @@ describe("waitpoint rollout", () => {
         data: { title: "Waitpoints", slug: "waitpoints" },
       });
       let global: { waitpointStoreEnabled?: boolean } | undefined;
-      const enabled = createWaitpointStoreEnabledResolver(() => global, prisma);
+      const enabled = createWaitpointStoreEnabledResolver(
+        () => global,
+        createOrganizationFlagsReader({ prisma: prisma, ttlMs: 0, maxEntries: 1 }),
+        0
+      );
       expect(await enabled(org.id)).toBe(false);
       await prisma.organization.update({
         where: { id: org.id },
@@ -66,7 +71,11 @@ describe("waitpoint rollout", () => {
         },
       });
       let global: { waitpointStoreEnabled?: boolean } | undefined = { waitpointStoreEnabled: true };
-      const enabled = createWaitpointStoreEnabledResolver(() => global, prisma);
+      const enabled = createWaitpointStoreEnabledResolver(
+        () => global,
+        createOrganizationFlagsReader({ prisma: prisma, ttlMs: 0, maxEntries: 1 }),
+        0
+      );
       expect(await enabled(org.id)).toBe(true);
       global = { waitpointStoreEnabled: false };
       expect(await enabled(org.id)).toBe(false);
@@ -153,7 +162,11 @@ describe("checkpoint store rollout", () => {
         },
       } as unknown as Pick<PrismaClient, "organization">;
       let global: { checkpointStoreEnabled?: boolean } | undefined;
-      const resolve = createCheckpointStoreEnabledResolver(() => global, client);
+      const resolve = createCheckpointStoreEnabledResolver(
+        () => global,
+        createOrganizationFlagsReader({ prisma: client, ttlMs: 0, maxEntries: 1 }),
+        0
+      );
       let calls = 0;
       const enabled = () => {
         calls++;
@@ -203,7 +216,11 @@ describe("checkpoint store rollout", () => {
       const second = await prisma.organization.create({
         data: { title: "Checkpoints B", slug: "checkpoints-b" },
       });
-      const resolve = createCheckpointStoreEnabledResolver(() => undefined, prisma);
+      const resolve = createCheckpointStoreEnabledResolver(
+        () => undefined,
+        createOrganizationFlagsReader({ prisma: prisma, ttlMs: 0, maxEntries: 1 }),
+        0
+      );
       const setFlag = (id: string, checkpointStoreEnabled: boolean) =>
         prisma.organization.update({
           where: { id },

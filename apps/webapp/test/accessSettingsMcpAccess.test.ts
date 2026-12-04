@@ -53,8 +53,9 @@ type Handler = (args: {
   user: { id: string };
 }) => Promise<Response>;
 
-const loader = accessLoader({ mcpServerEnabled: true, canUseRemoteMcp });
-const action = accessAction({ mcpServerEnabled: true, canUseRemoteMcp });
+const open = { mcpServerEnabled: true, canUseRemoteMcp, remoteMcpOpen: () => true };
+const loader = accessLoader(open);
+const action = accessAction(open);
 
 const suffix = () => Math.random().toString(36).slice(2, 10);
 

@@ -64,9 +64,17 @@ async function setup() {
       slug: `org-${suffix()}`,
       title: "Org",
       mfaStepUpActions: ["environmentVariables"],
+      featureFlags: { hasRemoteMcp: true },
       members: { create: { userId: user.id, role: "MEMBER" } },
     },
   });
+  await prisma.featureFlag.upsert({
+    where: { key: "hasRemoteMcpEndpoints" },
+    create: { key: "hasRemoteMcpEndpoints", value: true },
+    update: { value: true },
+  });
+  const { globalFlagsRegistry } = await import("~/v3/globalFlagsRegistry.server");
+  await globalFlagsRegistry.reload();
   const oauthClient = await prisma.oAuthClient.create({
     data: {
       kind: "PREREGISTERED",

@@ -10,6 +10,7 @@ import {
   stampBooleanFlip,
   stampBooleanRemoval,
   stampMintKindFlip,
+  storeFlagChangeRefusal,
   withoutBooleanFlagStamps,
   type MintFlagResolution,
 } from "./mintFlipGrace";
@@ -493,7 +494,7 @@ describe("stampBooleanFlagGroups", () => {
       null,
       { runResidencyEnabled: true },
       T,
-      GRACE_MS,
+      () => GRACE_MS,
       { replace: false }
     );
     expect(out).toEqual({
@@ -506,11 +507,42 @@ describe("stampBooleanFlagGroups", () => {
   // Catches: a merge save, which cannot remove a key, treated as a removal.
   it("applies the removal stamp only with replace", () => {
     const own = { runResidencyEnabled: true };
-    expect(stampBooleanFlagGroups(own, null, {}, T, GRACE_MS, { replace: false })).toEqual({});
-    expect(stampBooleanFlagGroups(own, null, {}, T, GRACE_MS, { replace: true })).toEqual({
+    expect(stampBooleanFlagGroups(own, null, {}, T, () => GRACE_MS, { replace: false })).toEqual(
+      {}
+    );
+    expect(stampBooleanFlagGroups(own, null, {}, T, () => GRACE_MS, { replace: true })).toEqual({
       runResidencyEnabledPrev: true,
       runResidencyEnabledFlippedAt: at(T),
     });
+  });
+
+  // Catches: one grace for every group, so a store flag stamps the value served under the
+  // residency switch's grace and serves the previous value for it.
+  it("stamps and serves each group with its own grace", () => {
+    const graceMsFor = (primary: string) => (primary === "waitpointStoreEnabled" ? 15_000 : 90_000);
+    // Enabled 20s ago: served on under its 15s grace, but would still be off under 90s.
+    const own = {
+      waitpointStoreEnabled: true,
+      waitpointStoreEnabledPrev: false,
+      waitpointStoreEnabledFlippedAt: at(T - 20_000),
+    };
+    const out = stampBooleanFlagGroups(
+      own,
+      {},
+      { waitpointStoreEnabled: false, runResidencyEnabled: true },
+      T,
+      graceMsFor,
+      { replace: false }
+    );
+    const read = (key: string, nowMs: number) =>
+      readGracedBoolean(key, out, {}, nowMs, graceMsFor(key));
+
+    expect(out.waitpointStoreEnabledPrev).toBe(true);
+    expect(read("waitpointStoreEnabled", T + 14_999)).toBe(true);
+    expect(read("waitpointStoreEnabled", T + 15_000)).toBe(false);
+    expect(read("runResidencyEnabled", T + 15_000)).toBe(false);
+    expect(read("runResidencyEnabled", T + 89_999)).toBe(false);
+    expect(read("runResidencyEnabled", T + 90_000)).toBe(true);
   });
 
   // Catches: the helper stamping, or carrying the stamps of, a group with no booleanRule.
@@ -525,9 +557,9 @@ describe("stampBooleanFlagGroups", () => {
     };
     const outgoing = { runOpsMintKind: "runOpsId", runOpsMintShardSet: "a,b" };
     for (const replace of [false, true]) {
-      expect(stampBooleanFlagGroups(own, own, { ...outgoing }, T, GRACE_MS, { replace })).toEqual(
-        outgoing
-      );
+      expect(
+        stampBooleanFlagGroups(own, own, { ...outgoing }, T, () => GRACE_MS, { replace })
+      ).toEqual(outgoing);
     }
   });
 });
@@ -646,5 +678,192 @@ describe("hasBooleanBeenOn", () => {
     ["no switch and no stamp", {}, undefined],
   ])("is false for %s", (_name, org, global) => {
     expect(hasBooleanBeenOn(SWITCH, org, global)).toBe(false);
+  });
+});
+
+// Saves pass stamp-free payloads, as the admin routes do, so a stamp only survives if the helper
+// carries it. The store flags record the value served at each write, so a write never serves a value no
+// process was serving, and an organization that stops overriding keeps its value for the grace.
+describe('the "served" rule', () => {
+  const STORE = "waitpointStoreEnabled";
+  const read = (org: unknown, global: Record<string, unknown> | undefined, nowMs: number) =>
+    readGracedBoolean(STORE, org, global, nowMs, GRACE_MS);
+  const save = (
+    own: Record<string, unknown>,
+    global: Record<string, unknown>,
+    to: boolean,
+    nowMs: number
+  ) =>
+    stampBooleanFlagGroups(own, global, { [STORE]: to }, nowMs, () => GRACE_MS, {
+      replace: false,
+    });
+
+  // Catches: cancelling an organization's activation inside its grace stamping on.
+  it("an organization activation cancelled inside its grace stays off", () => {
+    const pending = save({}, {}, true, T);
+    const cancelled = save(pending, {}, false, T + 10_000);
+    expect(cancelled.waitpointStoreEnabledPrev).toBe(false);
+    for (const t of [T + 10_000, T + GRACE_MS, T + 10_000 + GRACE_MS]) {
+      expect(read(cancelled, {}, t)).toBe(false);
+    }
+  });
+
+  // Catches: the global writer (stored rows as baseline and record) stamping on for a cancel.
+  it("a global activation cancelled inside its grace stays off", () => {
+    const pending = save({}, {}, true, T);
+    const cancelled = save(pending, pending, false, T + 10_000);
+    expect(cancelled.waitpointStoreEnabledPrev).toBe(false);
+    for (const t of [T + 10_000, T + GRACE_MS, T + 10_000 + GRACE_MS]) {
+      expect(read({}, cancelled, t)).toBe(false);
+    }
+  });
+
+  // Catches: a disable of a served on value losing its grace under the new rule.
+  it("a disable of an on value still serves on for the grace", () => {
+    const off = save({ [STORE]: true }, {}, false, T);
+    expect(read(off, {}, T + 1_000)).toBe(true);
+    expect(read(off, {}, T + GRACE_MS)).toBe(false);
+  });
+
+  // Catches: an unset switching to the global value at once.
+  it("an unset override serves the organization's value for the grace, in both directions", () => {
+    const unset = (own: Record<string, unknown>, global: Record<string, unknown>) =>
+      stampBooleanFlagGroups(own, global, {}, T, () => GRACE_MS, { replace: true });
+    const fromOff = unset({ [STORE]: false }, { [STORE]: true });
+    expect(read(fromOff, { [STORE]: true }, T + 1_000)).toBe(false);
+    expect(read(fromOff, { [STORE]: true }, T + GRACE_MS)).toBe(true);
+    const fromOn = unset({ [STORE]: true }, { [STORE]: false });
+    expect(read(fromOn, { [STORE]: false }, T + 1_000)).toBe(true);
+    expect(read(fromOn, { [STORE]: false }, T + GRACE_MS)).toBe(false);
+  });
+
+  // Catches: re-setting the global value inside an unset's grace reusing the unset's deadline.
+  it("a save matching the global value inside an unset's grace starts a fresh grace", () => {
+    const fromOff = stampBooleanFlagGroups(
+      { [STORE]: false },
+      { [STORE]: true },
+      {},
+      T,
+      () => GRACE_MS,
+      {
+        replace: true,
+      }
+    );
+    const reset = save(fromOff, { [STORE]: true }, true, T + 10_000);
+    expect(read(reset, { [STORE]: true }, T + GRACE_MS)).toBe(false);
+    expect(read(reset, { [STORE]: true }, T + 10_000 + GRACE_MS)).toBe(true);
+  });
+
+  // Catches: an override set during a pending global activation activating at an older deadline.
+  it("an override set inside an unset's grace while a global activation is pending waits a full grace", () => {
+    const unset = stampBooleanFlagGroups({ [STORE]: false }, {}, {}, T, () => GRACE_MS, {
+      replace: true,
+    });
+    const global = save({}, {}, true, T + 30_000);
+    const on = save(unset, global, true, T + 60_000);
+    for (const t of [T + 60_000, T + GRACE_MS, T + 30_000 + GRACE_MS]) {
+      expect(read(on, global, t)).toBe(false);
+    }
+    expect(read(on, global, T + 60_000 + GRACE_MS)).toBe(true);
+  });
+
+  // Catches: an unrelated save during a pending change postponing its cutover.
+  it("resaving a pending value keeps the original deadline, for an organization and globally", () => {
+    const pending = save({}, {}, true, T);
+    const resaved = save(pending, {}, true, T + 60_000);
+    expect(resaved.waitpointStoreEnabledFlippedAt).toBe(pending.waitpointStoreEnabledFlippedAt);
+    expect(read(resaved, {}, T + GRACE_MS - 1)).toBe(false);
+    expect(read(resaved, {}, T + GRACE_MS)).toBe(true);
+    const globalResaved = save(pending, pending, true, T + 60_000);
+    expect(read({}, globalResaved, T + GRACE_MS - 1)).toBe(false);
+    expect(read({}, globalResaved, T + GRACE_MS)).toBe(true);
+  });
+
+  // Catches: a save that changes nothing restarting or adding a grace.
+  it("a save that changes nothing writes no stamp", () => {
+    const out = save({ [STORE]: true }, {}, true, T);
+    expect(out.waitpointStoreEnabledPrev).toBeUndefined();
+    expect(read(out, {}, T)).toBe(true);
+  });
+});
+
+describe("storeFlagChangeRefusal", () => {
+  const KEY = "waitpointStoreEnabled";
+  const STORE_GRACE_MS = 15_000;
+  const graceMsFor = () => STORE_GRACE_MS;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  // On since T, its grace running until T + STORE_GRACE_MS.
+  const PENDING_ON = { [KEY]: true, [`${KEY}Prev`]: false, [`${KEY}FlippedAt`]: iso(T) };
+
+  // What the v1 org route stores: the stored flags, the request on top, then the stamps.
+  const write = (
+    own: Record<string, unknown>,
+    global: Record<string, unknown>,
+    requested: Record<string, unknown>,
+    nowMs: number
+  ) =>
+    stampBooleanFlagGroups(own, global, { ...own, ...requested }, nowMs, graceMsFor, {
+      replace: false,
+    });
+
+  const refusal = (
+    own: Record<string, unknown>,
+    global: Record<string, unknown>,
+    requested: Record<string, unknown>,
+    nowMs: number
+  ) => storeFlagChangeRefusal(own, write(own, global, requested, nowMs), global, nowMs, graceMsFor);
+
+  it("refuses undoing an organization's own change inside its grace", () => {
+    const refused = refusal(PENDING_ON, {}, { [KEY]: false }, T + STORE_GRACE_MS - 3_000);
+    expect(refused?.flag).toBe(KEY);
+    expect(refused?.changeableAt.getTime()).toBe(T + STORE_GRACE_MS);
+    expect(refused?.body).toEqual({
+      error: refused?.message,
+      flag: KEY,
+      changeableAt: iso(T + STORE_GRACE_MS),
+    });
+  });
+
+  it("refuses an organization override equal to a pending global value", () => {
+    expect(refusal({}, PENDING_ON, { [KEY]: true }, T + 1_000)?.flag).toBe(KEY);
+  });
+
+  it("refuses pinning an organization to the old value while a global change is pending", () => {
+    expect(refusal({}, PENDING_ON, { [KEY]: false }, T + 1_000)?.flag).toBe(KEY);
+  });
+
+  it("refuses a global change inside the global grace", () => {
+    const after = { ...PENDING_ON, [KEY]: false };
+    const stamped = stampBooleanFlagGroups(PENDING_ON, PENDING_ON, after, T + 1_000, graceMsFor, {
+      replace: false,
+    });
+    expect(
+      storeFlagChangeRefusal(PENDING_ON, stamped, undefined, T + 1_000, graceMsFor)?.flag
+    ).toBe(KEY);
+  });
+
+  it("allows resaving the value, which keeps the stamp", () => {
+    expect(refusal(PENDING_ON, {}, { [KEY]: true }, T + 1_000)).toBeUndefined();
+  });
+
+  it("allows an unrelated key", () => {
+    expect(refusal(PENDING_ON, PENDING_ON, { hasLogsPageAccess: true }, T + 1_000)).toBeUndefined();
+  });
+
+  it("allows a change once the grace ends", () => {
+    expect(refusal(PENDING_ON, {}, { [KEY]: false }, T + STORE_GRACE_MS)).toBeUndefined();
+  });
+
+  it("ignores the global grace for an organization serving its own value", () => {
+    expect(refusal({ [KEY]: false }, PENDING_ON, { [KEY]: true }, T + 1_000)).toBeUndefined();
+  });
+
+  it("leaves the other graced flags alone", () => {
+    const pendingSwitch = {
+      runResidencyEnabled: true,
+      runResidencyEnabledPrev: false,
+      runResidencyEnabledFlippedAt: iso(T),
+    };
+    expect(refusal(pendingSwitch, {}, { runResidencyEnabled: false }, T + 1_000)).toBeUndefined();
   });
 });

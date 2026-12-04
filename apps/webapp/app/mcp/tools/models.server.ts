@@ -21,6 +21,7 @@ import {
   plural,
 } from "./format/insights";
 import { subjectEnvironment } from "./query.server";
+import { checkPeriod } from "./readArguments";
 import { NONE_FOUND, READ_BUDGET_MS, startReadBudget, stoppedText } from "./readBudget.server";
 import { GetModelInput, ListModelsInput, ModelUsageInput } from "./schemas/models";
 
@@ -202,6 +203,9 @@ export function createModelsTools({
       shape: ModelUsageInput.shape,
       auth: { action: "read", subject: "query" },
       run: async (input, ctx) => {
+        const period = checkPeriod(input.period);
+        if (!period.ok) return plainError(period.error);
+
         const budget = startReadBudget(budgetMs, ctx.signal);
         const found = await budget.read(() => subjectEnvironment(ctx));
         if (!found.ok) return plainError(stoppedText(found));

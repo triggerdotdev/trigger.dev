@@ -31,6 +31,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
         catalogKeys: CATALOG_KEYS,
         isManagedCloud: false,
         unlockLockedFlags: false,
+        graceMsFor: () => 60_000,
       });
 
       expect(await readFlag(prisma, FEATURE_FLAG.defaultWorkerInstanceGroupId)).toBe(
@@ -50,6 +51,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
       catalogKeys: CATALOG_KEYS,
       isManagedCloud: false,
       unlockLockedFlags: true,
+      graceMsFor: () => 60_000,
     });
 
     expect(await readFlag(prisma, FEATURE_FLAG.defaultWorkerInstanceGroupId)).toBeUndefined();
@@ -67,6 +69,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
         catalogKeys: CATALOG_KEYS,
         isManagedCloud: true,
         unlockLockedFlags: true,
+        graceMsFor: () => 60_000,
       });
 
       expect(await readFlag(prisma, FEATURE_FLAG.defaultWorkerInstanceGroupId)).toBe(
@@ -86,6 +89,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
       catalogKeys: CATALOG_KEYS,
       isManagedCloud: true,
       unlockLockedFlags: false,
+      graceMsFor: () => 60_000,
     });
 
     expect(await readFlag(prisma, FEATURE_FLAG.defaultWorkerInstanceGroupId)).toBe(WORKER_GROUP_ID);
@@ -109,6 +113,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
       catalogKeys: CATALOG_KEYS,
       isManagedCloud: false,
       unlockLockedFlags: true,
+      graceMsFor: () => 60_000,
     });
 
     // Both submitted keys survive with their new values rather than being swept by the same
@@ -126,6 +131,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
       catalogKeys: [],
       isManagedCloud: false,
       unlockLockedFlags: false,
+      graceMsFor: () => 60_000,
     });
 
     expect(await readFlag(prisma, FEATURE_FLAG.mollifierEnabled)).toBe(true);
@@ -142,6 +148,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
       catalogKeys: CATALOG_KEYS,
       isManagedCloud: false,
       unlockLockedFlags: false,
+      graceMsFor: () => 60_000,
     });
 
     expect(await readFlag(prisma, FEATURE_FLAG.mollifierEnabled)).toBe(false);

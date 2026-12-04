@@ -90,3 +90,29 @@ postgresTest("moves past candidates it cannot delete within one run", async ({ p
   const left = await prisma.oAuthClient.findMany({ select: { id: true }, orderBy: { id: "asc" } });
   expect(left.map((c) => c.id)).toEqual(["a-stuck-1", "a-stuck-2"]);
 });
+
+postgresTest("keeps a blocked client and deletes the same client unblocked", async ({ prisma }) => {
+  const mk = (clientId: string) =>
+    prisma.oAuthClient.create({
+      data: { kind: "DCR", clientId, redirectUris: [], createdAt: old, updatedAt: old },
+    });
+  const blocked = await mk("blocked-unused");
+  await mk("unblocked-unused");
+  const organization = await prisma.organization.create({
+    data: { title: "client-sweep-org", slug: "client-sweep-org" },
+  });
+  await prisma.mcpClientBlock.create({
+    data: {
+      organizationId: organization.id,
+      oauthClientId: blocked.id,
+      scope: "ORGANIZATION_CLIENT",
+      scopeKey: "*",
+    },
+  });
+
+  expect(await sweepOAuthClients(prisma, NOW)).toEqual({ deleted: 1, failedChunks: 0 });
+
+  const left = await prisma.oAuthClient.findMany({ select: { clientId: true } });
+  expect(left.map((c) => c.clientId)).toEqual(["blocked-unused"]);
+  expect(await prisma.mcpClientBlock.count({ where: { oauthClientId: blocked.id } })).toBe(1);
+});

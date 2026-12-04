@@ -319,6 +319,37 @@ export type LockRunData = {
   snapshot: LockSnapshotInput;
 };
 
+/**
+ * Columns `lockRunToWorker` returns. Dequeue runs this update for every run, so it returns only
+ * what the dequeue result and `runLocked` event read, not payload, output or metadata.
+ */
+export const lockedRunSelect = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  attemptNumber: true,
+  isTest: true,
+  replayedFromTaskRunFriendlyId: true,
+  workerQueue: true,
+  traceContext: true,
+  annotations: true,
+  planType: true,
+  runTags: true,
+  batchId: true,
+  projectId: true,
+  runtimeEnvironmentId: true,
+  maxAttempts: true,
+  maxDurationInSeconds: true,
+  lockedAt: true,
+  lockedById: true,
+  lockedToVersionId: true,
+  lockedQueueId: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies Prisma.TaskRunSelect;
+
+export type LockedRun = Prisma.TaskRunGetPayload<{ select: typeof lockedRunSelect }>;
+
 export type RewriteDebouncedRunData = {
   payload: string;
   payloadType: string;
@@ -630,7 +661,7 @@ export interface RunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>>;
+  ): Promise<LockedRun>;
   parkPendingVersion<S extends Prisma.TaskRunSelect>(
     runId: string,
     data: { statusReason: string },

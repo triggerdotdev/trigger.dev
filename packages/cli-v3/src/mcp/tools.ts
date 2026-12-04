@@ -1,4 +1,6 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { McpContext } from "./context.js";
+import { errorKindOfResult, errorKindOfThrown, type McpErrorKind } from "./errorKind.js";
 import { deployTool, listDeploysTool } from "./tools/deploys.js";
 import { searchDocsTool } from "./tools/docs.js";
 import { submitFeedbackTool } from "./tools/feedback.js";
@@ -56,6 +58,7 @@ import {
   setWebhookSecretTool,
 } from "./tools/webhooks.js";
 import { respondWithError } from "./utils.js";
+import { callTimeSchema } from "./toolArguments.js";
 import { runInCallScope } from "./callScope.js";
 import { isTelemetryEnabled } from "./telemetry.js";
 
@@ -85,6 +88,20 @@ const WRITE_TOOLS = new Set([
   createDashboardTool.name,
   setDashboardWidgetsTool.name,
 ]);
+
+export async function runToolCall(
+  run: () => CallToolResult | Promise<CallToolResult>
+): Promise<{ result: CallToolResult; ok: boolean; errorKind: McpErrorKind }> {
+  try {
+    // await so a rejected async handler (e.g. a network failure in get_report) is caught
+    // here and wrapped, not surfaced as an unhandled rejection.
+    const result = await run();
+    const ok = !result?.isError;
+    return { result, ok, errorKind: ok ? "error" : errorKindOfResult(result) };
+  } catch (error) {
+    return { result: respondWithError(error), ok: false, errorKind: errorKindOfThrown(error) };
+  }
+}
 
 export function registerTools(context: McpContext) {
   const tools = [
@@ -158,7 +175,7 @@ export function registerTools(context: McpContext) {
 
     const isWrite = WRITE_TOOLS.has(tool.name);
 
-    context.server.registerTool(
+    const registered = context.server.registerTool(
       tool.name,
       {
         annotations: {
@@ -172,27 +189,22 @@ export function registerTools(context: McpContext) {
       async (input, extra) => {
         const startedAt = performance.now();
         const scope: { projectRef?: string } = {};
-        let ok = false;
-        try {
-          // await so a rejected async handler (e.g. a network failure in get_report) is caught
-          // here and wrapped, not surfaced as an unhandled rejection.
-          const result = await runInCallScope(scope, () =>
-            tool.handler(input, { ...extra, ctx: context })
-          );
-          ok = !result?.isError;
-          return result;
-        } catch (error) {
-          return respondWithError(error);
-        } finally {
-          context.telemetry.toolCalled({
-            tool: tool.name,
-            ok,
-            durationMs: Math.round(performance.now() - startedAt),
-            input,
-            resolvedProjectRef: scope.projectRef,
-          });
-        }
+        const { result, ok, errorKind } = await runToolCall(() =>
+          runInCallScope(scope, () => tool.handler(input, { ...extra, ctx: context }))
+        );
+        context.telemetry.toolCalled({
+          tool: tool.name,
+          ok,
+          errorKind,
+          durationMs: Math.round(performance.now() - startedAt),
+          input,
+          resolvedProjectRef: scope.projectRef,
+        });
+        return result;
       }
     );
+    // update({ paramsSchema }) only builds a stripping object, so the strict one is set directly.
+    const strict = callTimeSchema(tool.inputSchema);
+    if (registered && strict) registered.inputSchema = strict;
   }
 }

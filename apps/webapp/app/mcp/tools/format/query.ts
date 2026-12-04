@@ -59,7 +59,11 @@ export function formatSchemaTable(table: QuerySchemaTable): string {
     }
 
     const core = col.coreColumn ? " *" : "";
-    const desc = parts.join(". ").replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
+    const desc = parts
+      .map((part, i) => (i < parts.length - 1 ? part.replace(/\.$/, "") : part))
+      .join(". ")
+      .replace(/\\/g, "\\\\")
+      .replace(/\|/g, "\\|");
 
     lines.push(`| \`${col.name}\`${core} | ${col.type} | ${desc} |`);
   }
@@ -68,4 +72,11 @@ export function formatSchemaTable(table: QuerySchemaTable): string {
   lines.push("\\* = core column (included in default queries)");
 
   return lines.join("\n");
+}
+
+export function columnAllowedValues(col: {
+  allowedValues?: string[];
+  valueMap?: Record<string, string>;
+}) {
+  return col.valueMap ? [...new Set(Object.values(col.valueMap))] : col.allowedValues;
 }

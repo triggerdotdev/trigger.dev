@@ -149,7 +149,7 @@ function steeringAgent(extra: Record<string, unknown> = {}, options: { viaPipe?:
       return undefined;
     },
   });
-  return { agent, release, started, modelCalls: () => calls };
+  return { agent, release, started, model, modelCalls: () => calls };
 }
 
 /**
@@ -568,6 +568,38 @@ describe("AgentChat against a chat.agent run", () => {
       await first.text();
       expect(modelCalls()).toBe(2);
       expect(completed).toHaveLength(2);
+    });
+  });
+  it("injects AgentChat.steer() at the next step boundary and answers it in the same turn", async () => {
+    // Catches: steer() breaking under AgentChat in a refactor of the send paths: the
+    // message must reach the running turn (folded at the step boundary, answered
+    // within it), not start a turn of its own or be dropped.
+    let markReceived!: () => void;
+    const received = new Promise<void>((resolve) => {
+      markReceived = resolve;
+    });
+    const { agent, release, started, model, modelCalls } = steeringAgent({
+      pendingMessages: { shouldInject: () => true, onReceived: () => markReceived() },
+    });
+    const h = start(agent);
+    const completed: Array<string | undefined> = [];
+
+    await withApiContext(async () => {
+      const client = connect(h.chatId, {}, completed);
+      const first = await client.sendMessage("start");
+      await started;
+
+      expect(await client.steer("steer")).toBe(true);
+      // The agent has the message while the tool still runs.
+      await received;
+      release();
+
+      expect(await first.text()).toBe("plansteered");
+      expect(modelCalls()).toBe(2);
+      // The second step saw the steered message, injected into the running turn.
+      expect(lastUserText(model.doStreamCalls[1]!.prompt)).toBe("steer");
+      expect(boundaries(h)).toBe(1);
+      expect(completed).toHaveLength(1);
     });
   });
   it("appends the turn-start marker while run() is still setting up", async () => {

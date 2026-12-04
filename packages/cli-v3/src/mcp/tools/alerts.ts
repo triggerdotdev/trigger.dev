@@ -6,12 +6,29 @@ import {
   ListAlertsInput,
   ResolveAlertInput,
 } from "../schemas.js";
+import { markErrorKind } from "../errorKind.js";
+import { untrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
 function devOnlyError(devOnly: boolean | undefined, environment: string) {
   return devOnly && environment !== "dev"
     ? respondWithError(
         `This MCP server is only available for the dev environment. You tried to access the ${environment} environment. Remove the --dev-only flag to access other environments.`
+      )
+    : undefined;
+}
+
+const ALERTS_NOT_ENABLED_MESSAGE =
+  "Monitoring alerts are not enabled for this project. Do not retry; there is nothing to fix in the arguments.";
+
+function alertsUnavailable(result: { statusCode?: number; error: string }) {
+  return result.statusCode === 403 && result.error.includes("not enabled")
+    ? markErrorKind(
+        {
+          isError: true,
+          content: [{ type: "text", text: ALERTS_NOT_ENABLED_MESSAGE }],
+        } satisfies CallToolResult,
+        "alerts_not_enabled"
       )
     : undefined;
 }
@@ -73,7 +90,7 @@ export const listAlertCapabilitiesTool = {
       const result = await cliApiClient.listAlertCapabilities(projectRef, input.area);
 
       if (!result.success) {
-        return respondWithError(result.error);
+        return alertsUnavailable(result) ?? respondWithError(result.error);
       }
 
       const contents = result.data.capabilities.map(formatCapabilityLine);
@@ -116,12 +133,12 @@ export const listAlertsTool = {
     });
 
     if (!result.success) {
-      return respondWithError(result.error);
+      return alertsUnavailable(result) ?? respondWithError(result.error);
     }
 
     const contents = result.data.alerts.map(
       (alert) =>
-        `- ${alert.name ?? "(unnamed)"} (id=${alert.id}) capability=${alert.capabilityKey} lifecycle=${alert.lifecycle} attention=${alert.attention}`
+        `- ${alert.name ? untrusted(alert.name, "alert-name", 200) : "(unnamed)"} (id=${alert.id}) capability=${alert.capabilityKey} lifecycle=${alert.lifecycle} attention=${alert.attention}`
     );
 
     return {

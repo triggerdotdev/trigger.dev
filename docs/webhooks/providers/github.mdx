@@ -32,15 +32,85 @@ export const githubEvents = webhook({
 | Event type | `header.x-github-event` |
 | GitHub docs | [GitHub webhook docs](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) |
 
+## Type GitHub events
+
+`webhooks.github()` types `event` as an open object. Pass a type from `@octokit/openapi-webhooks-types`, which must be installed in your project, for typed fields and autocomplete:
+
+```ts /trigger/github.ts
+import type { components } from "@octokit/openapi-webhooks-types";
+import { webhook, webhooks } from "@trigger.dev/sdk";
+
+type PullRequestEvent =
+  | components["schemas"]["webhook-pull-request-opened"]
+  | components["schemas"]["webhook-pull-request-closed"];
+
+export const github = webhooks.endpoint.define({
+  id: "github",
+  source: webhooks.github<PullRequestEvent>(),
+});
+
+export const pullRequestClosed = webhook({
+  id: "pull-request-closed",
+  endpoint: github,
+  filter: "header.x-github-event == 'pull_request' && event.action == 'closed'",
+  onEvent: async ({ event }) => {
+    console.log("Pull request closed", event.pull_request.number, event.pull_request.merged);
+  },
+});
+```
+
+## Wait for a pull request event
+
+A [waiter](/webhooks/waiters) pauses a run until a matching delivery arrives. This task uses the typed `github` endpoint above and waits until a pull request closes:
+
+```ts /trigger/wait-for-pull-request.ts
+import { AbortTaskRunError, task, webhooks } from "@trigger.dev/sdk";
+import { github } from "./github";
+
+export const waitForPullRequest = task({
+  id: "wait-for-pull-request",
+  run: async ({ pullRequestNumber }: { pullRequestNumber: number }) => {
+    const waiter = await webhooks.waiter.create(github, {
+      match: {
+        "header.x-github-event": "pull_request",
+        "event.pull_request.number": pullRequestNumber,
+        "event.action": "closed",
+      },
+      timeout: "7d",
+      // A retried attempt gets this waiter (and its event) back instead of making a new one
+      idempotencyKey: `pr-${pullRequestNumber}-closed`,
+    });
+
+    const result = await webhooks.waiter.wait(waiter);
+
+    if (!result.ok) {
+      // A cancelled waiter says nothing about the pull request. Fail without retrying,
+      // since a retry gets the same cancelled waiter back
+      if (result.error.name !== "WaitpointTimeoutError") throw new AbortTaskRunError(result.error.message);
+      // Timed out: the pull request didn't close within 7 days
+      return { closed: false };
+    }
+
+    return { closed: true, merged: result.output.event.pull_request.merged };
+  },
+});
+```
+
+A waiter only matches deliveries that arrive after it is created. Create it before the step that opens or closes the pull request, or check the pull request's state after creating it, so a close that happens first isn't missed. This assumes a repository webhook. With an organization webhook or a GitHub App, pull request numbers repeat across repositories, so also match `event.repository.full_name`. To wait on a branch instead, match `event.pull_request.head.ref`. Branch names aren't unique across forks, so the first pull request from that branch name to close resumes the run.
+
 ## Set up GitHub
 
 1. Start `trigger dev` or deploy, then copy the endpoint's **Webhook URL** from the **Webhooks** page.
-2. Choose **Generate secret** on the Trigger.dev endpoint and copy the value. GitHub accepts a secret you choose.
-3. Create the webhook. For a repository webhook with the `gh` CLI:
+2. On the endpoint's **Settings** tab, choose **Generate secret** and copy the value. GitHub accepts a secret you choose.
+3. Create the webhook. In the repository, go to **Settings** > **Webhooks** > **Add webhook**. Paste the webhook URL as the **Payload URL**, set **Content type** to `application/json`, and paste the secret. Under the events, choose **Let me select individual events** and select the events your subscribers need, such as **Pull requests**. GitHub selects **Pushes** by default, so untick it unless a subscriber needs push events. GitHub's first delivery is a `ping`, which shows as **Filtered** for subscribers that don't match it. Or create a repository webhook with the `gh` CLI:
 
    ```bash
-   gh api repos/OWNER/REPO/hooks -f name=web -f "config[url]=<webhook URL>" -f "config[content_type]=json" -f "config[secret]=<secret>" -f "events[]=issues" -F active=true
+   gh api repos/OWNER/REPO/hooks -f name=web -f "config[url]=<webhook URL>" -f "config[content_type]=json" -f "config[secret]=<secret>" -f "events[]=issues" -f "events[]=pull_request" -F active=true
    ```
 
-   Use `orgs/ORG/hooks` for an organization webhook. For a GitHub App, set the webhook URL and secret in the app's settings. Set the content type to `json`.
+   Use `orgs/ORG/hooks` for an organization webhook. For a GitHub App, set the webhook URL and secret in the app's settings. If you configure an App's webhook through the API, set `content_type` to `json`.
 4. Trigger an event in the repository, or use the endpoint's **Test** tab, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+
+## Example project
+
+The [API change notifier example](/guides/example-projects/api-change-notifier) starts an AI agent when a merged pull request changes an OpenAPI spec, then uses a [waiter](/webhooks/waiters) to pause the run until a second GitHub event, the docs PR being closed, arrives.

@@ -21,7 +21,7 @@ import { createGitMeta } from "../utilities/gitMeta.js";
 import { resolveLocalEnvVars } from "../utilities/localEnvVars.js";
 import { VERSION } from "../version.js";
 import { spinner } from "../utilities/windows.js";
-import { dashboardUrlForApiUrl } from "./auth.js";
+import { dashboardUrlForApiUrl } from "../utilities/projectAuth.js";
 
 type GithubActionsEnvironment = {
   GITHUB_ACTIONS?: string;

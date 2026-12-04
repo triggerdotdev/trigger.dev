@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { VERSION } from "@trigger.dev/core";
 import { tryCatch } from "@trigger.dev/core/utils";
 import type { Command } from "commander";
+import type { Writable } from "node:stream";
 import { z } from "zod";
 import {
   CommonCommandOptions,
@@ -11,16 +12,17 @@ import {
   isExplicitProfile,
   wrapCommandAction,
 } from "../cli/common.js";
-import { serverMetadata } from "../mcp/config.js";
+import { buildInstructions, checkLatestVersion, serverMetadata } from "../mcp/config.js";
 import { McpContext } from "../mcp/context.js";
 import { toMcpContextOptions } from "../mcp/contextOptions.js";
 import { FileLogger } from "../mcp/logger.js";
 import { registerPrompts } from "../mcp/prompts.js";
 import { registerTools } from "../mcp/tools.js";
-import { printStandloneInitialBanner } from "../utilities/initialBanner.js";
+import { printStandloneInitialBanner, updateCheck } from "../utilities/initialBanner.js";
 import { logger } from "../utilities/logger.js";
 import { handleInitialized } from "../mcp/startup.js";
 import { closeLegacyTraceDir } from "../mcp/traceCache.js";
+import { claimStdout } from "../mcp/stdout.js";
 import { installMcpServer } from "./install-mcp.js";
 import { initiateSkillsInstallWizard } from "./skills.js";
 
@@ -34,7 +36,11 @@ const McpCommandOptions = CommonCommandOptions.extend({
 
 export type McpCommandOptions = z.infer<typeof McpCommandOptions>;
 
-export function configureMcpCommand(program: Command, run = mcpCommand) {
+export function configureMcpCommand(
+  program: Command,
+  run = mcpCommand,
+  claim: () => Writable = claimStdout
+) {
   return commonOptions(
     program
       .command("mcp")
@@ -54,13 +60,19 @@ export function configureMcpCommand(program: Command, run = mcpCommand) {
         "Run the interactive install wizard instead of starting the server. Bare `mcp` always starts the server (so clients that spawn it over a PTY don't get stuck in the wizard)."
       )
   ).action(async (options, command: Command) => {
+    // Before the first log line; the install wizard keeps the terminal.
+    const transportStdout = options.install ? undefined : claim();
     wrapCommandAction("mcp", McpCommandOptions, options, async (opts) => {
-      await run(opts, isExplicitProfile(command));
+      await run(opts, isExplicitProfile(command), transportStdout);
     });
   });
 }
 
-async function mcpCommand(options: McpCommandOptions, profileFromFlag: boolean) {
+async function mcpCommand(
+  options: McpCommandOptions,
+  profileFromFlag: boolean,
+  transportStdout?: Writable
+) {
   // The install wizard runs ONLY when explicitly requested (`trigger mcp --install`).
   // Bare `trigger mcp` always starts the server — MCP hosts (e.g. Claude Code) spawn it
   // over a PTY, so `process.stdout.isTTY` is true even though no human is there; gating
@@ -92,8 +104,11 @@ async function mcpCommand(options: McpCommandOptions, profileFromFlag: boolean) 
     return;
   }
 
+  const protocolStdout = transportStdout ?? claimStdout();
   logger.loggerLevel = "none";
   closeLegacyTraceDir();
+
+  const latestVersion = await checkLatestVersion(updateCheck);
 
   const server = new McpServer(
     {
@@ -101,7 +116,7 @@ async function mcpCommand(options: McpCommandOptions, profileFromFlag: boolean) 
       version: serverMetadata.version,
     },
     {
-      instructions: serverMetadata.instructions,
+      instructions: buildInstructions(serverMetadata.version, latestVersion),
     }
   );
 
@@ -114,7 +129,7 @@ async function mcpCommand(options: McpCommandOptions, profileFromFlag: boolean) 
   };
 
   // Start receiving messages on stdin and sending messages on stdout
-  const transport = new StdioServerTransport();
+  const transport = new StdioServerTransport(process.stdin, protocolStdout);
 
   const fileLogger: FileLogger | undefined = options.logFile
     ? new FileLogger(options.logFile, server)

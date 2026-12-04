@@ -51,7 +51,7 @@ export const checkout = task({
 });
 ```
 
-While the run waits it is suspended, so it uses no compute. The endpoint's other subscribers still receive the delivery.
+While a deployed run waits it is normally suspended, so it uses no compute. In dev, the `trigger.dev dev` process keeps the run alive and it shows as executing, but the wait still doesn't count toward [`maxDuration`](/runs/max-duration). The endpoint's other subscribers still receive the delivery.
 
 ## Create before you act
 

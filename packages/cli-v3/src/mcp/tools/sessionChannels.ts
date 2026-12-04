@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { toolsMetadata } from "../config.js";
 import { CommonProjectsInput } from "../schemas.js";
+import { fenceUntrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
 const SESSION_CHANNEL_NAME_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
@@ -108,11 +109,13 @@ export const readSessionChannelTool = {
         ? `\n\nMore records available. Read again with afterEventId "${nextCursor}" to continue.`
         : "";
 
+    const body = lines.length > 0 ? [fenceUntrusted(lines.join("\n"), "session")] : [];
+
     return {
       content: [
         {
           type: "text",
-          text: [header, "", ...lines].join("\n") + footer,
+          text: [header, "", ...body].join("\n") + footer,
         },
       ],
     };

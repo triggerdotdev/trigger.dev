@@ -247,6 +247,49 @@ export const AlertWebhookErrorGroupObject = z.object({
 
 export type AlertWebhookErrorGroupObject = z.infer<typeof AlertWebhookErrorGroupObject>;
 
+/** Represents an alert raised webhook payload, sent by alerts such as Limits alerts */
+export const AlertWebhookAlertRaisedObject = z.object({
+  /** Alert information */
+  alert: z.object({
+    /** Alert ID */
+    id: z.string(),
+    /** Alert name, if one was set */
+    name: z.string().nullable(),
+    /** What the alert watches, for example `limits.api` */
+    capabilityKey: z.string(),
+  }),
+  /** Event information */
+  event: z.object({
+    /** Event ID */
+    id: z.string(),
+    /** Event type, for example `raised` */
+    type: z.string(),
+    /** When the event happened */
+    at: z.coerce.date(),
+    /** Details about the event. The keys vary by alert. */
+    facts: z.record(z.string(), z.unknown()),
+    /** One-line summary of the event */
+    summary: z.string().optional(),
+  }),
+  /** Environment information */
+  environment: z.object({
+    /** Environment ID */
+    id: z.string(),
+  }),
+  /** Organization information */
+  organization: z.object({
+    /** Organization ID */
+    id: z.string(),
+  }),
+  /** Project information */
+  project: z.object({
+    /** Project ID */
+    id: z.string(),
+  }),
+});
+
+export type AlertWebhookAlertRaisedObject = z.infer<typeof AlertWebhookAlertRaisedObject>;
+
 /** Common properties for all webhooks */
 const commonProperties = {
   /** Webhook ID */
@@ -283,6 +326,12 @@ export const Webhook = discriminatedUnion("type", [
     type: z.literal("alert.error"),
     object: AlertWebhookErrorGroupObject,
   }),
+  /** Alert raised webhook */
+  z.object({
+    ...commonProperties,
+    type: z.literal("alert.raised"),
+    object: AlertWebhookAlertRaisedObject,
+  }),
 ]);
 
 export type Webhook = z.infer<typeof Webhook>;
@@ -290,6 +339,7 @@ export type RunFailedWebhook = Extract<Webhook, { type: "alert.run.failed" }>;
 export type DeploymentSuccessWebhook = Extract<Webhook, { type: "alert.deployment.success" }>;
 export type DeploymentFailedWebhook = Extract<Webhook, { type: "alert.deployment.failed" }>;
 export type ErrorWebhook = Extract<Webhook, { type: "alert.error" }>;
+export type AlertRaisedWebhook = Extract<Webhook, { type: "alert.raised" }>;
 
 // The ingress webhook verification schemas live in ./webhookConfig.ts (a leaf module),
 // re-exported via schemas/index.ts. They are deliberately NOT here: this file imports

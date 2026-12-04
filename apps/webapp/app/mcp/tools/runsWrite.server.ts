@@ -9,7 +9,7 @@ import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolDefinition } from "../registry.server";
 import { dashboardUrl, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { defineWriteTool } from "./defineWrite.server";
-import { runNotFound } from "./format/runs";
+import { formatStatus, runNotFound } from "./format/runs";
 import { ENVIRONMENT_NOT_FOUND, echo } from "./format/toolErrors";
 import { CommonRunsInput } from "./schemas/common";
 import { ReplayRunInput } from "./schemas/write";
@@ -153,7 +153,10 @@ export function createRunsWriteTools(options: RunsWriteOptions = {}): McpToolDef
           [
             `Run ${input.runId} canceled.`,
             ...(run
-              ? [`Status: ${run.status}`, `Task: ${fenceUntrusted(run.taskIdentifier, "run-task")}`]
+              ? [
+                  `Status: ${formatStatus(run.status)}`,
+                  `Task: ${fenceUntrusted(run.taskIdentifier, "run-task")}`,
+                ]
               : []),
             `[View in dashboard](${dashboardUrl(`/projects/v3/${environment.project.externalRef}/runs/${input.runId}`)})`,
           ].join("\n")

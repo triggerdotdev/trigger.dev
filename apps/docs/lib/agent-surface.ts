@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { docsUrl } from "./source";
 import { basePath } from "./base-path";
+import docsJson from "../../../docs/docs.json";
 
-export const siteDescription =
-  "Trigger.dev is an open source background jobs framework that lets you write reliable workflows in plain async code. Run long-running AI tasks, handle complex background jobs, and build AI agents with built-in queuing, automatic retries, and real-time monitoring. No timeouts, elastic scaling, and zero infrastructure management required.";
+export const siteDescription = docsJson.description;
 
 /** Read at build time: every route that uses it is static. */
 export const skill = readFileSync(path.join(process.cwd(), "content/skill.md"), "utf8");

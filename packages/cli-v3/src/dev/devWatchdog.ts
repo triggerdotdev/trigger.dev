@@ -14,6 +14,7 @@
  *   WATCHDOG_PARENT_PID    - The PID of the parent dev CLI process
  *   WATCHDOG_API_URL       - The Trigger.dev API/engine URL
  *   WATCHDOG_API_KEY       - The API key for authentication
+ *   WATCHDOG_BRANCH        - The dev branch the session runs on, if any
  *   WATCHDOG_ACTIVE_RUNS   - Path to the active-runs JSON file
  *   WATCHDOG_PID_FILE      - Path to write the watchdog PID file
  */
@@ -31,6 +32,7 @@ const MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const parentPid = parseInt(process.env.WATCHDOG_PARENT_PID!, 10);
 const apiUrl = process.env.WATCHDOG_API_URL!;
 const apiKey = process.env.WATCHDOG_API_KEY!;
+const branch = process.env.WATCHDOG_BRANCH;
 const activeRunsPath = process.env.WATCHDOG_ACTIVE_RUNS!;
 const pidFilePath = process.env.WATCHDOG_PID_FILE!;
 const tmpDir = process.env.WATCHDOG_TMP_DIR;
@@ -128,6 +130,7 @@ async function callDisconnect(runFriendlyIds: string[]): Promise<void> {
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
+      ...(branch ? { "x-trigger-branch": branch } : {}),
     },
     body: JSON.stringify({ runFriendlyIds }),
     signal: AbortSignal.timeout(10_000),

@@ -2,19 +2,21 @@ import { QueryError } from "@internal/clickhouse";
 import { logger } from "~/services/logger.server";
 import { executeQuery, isQueryConcurrencyRejection } from "~/services/queryService.server";
 import { env } from "~/env.server";
-import { listableQuerySchemas } from "~/v3/querySchemas";
 import { resolveQueryScope, type QueryScopeCeiling } from "~/v3/queryScope";
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpToolContext, McpToolResult } from "../gate/withMcpToolAuth.server";
 import type { McpToolDefinition } from "../registry.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
-import { formatQueryResults, formatSchemaTable } from "./format/query";
+import { agentQueryTables, queryErrorText, unknownTableText } from "./format/queryTables";
+import { columnAllowedValues, formatQueryResults, formatSchemaTable } from "./format/query";
 import { QueryInput, QuerySchemaInput } from "./schemas/query";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { ENVIRONMENT_NOT_FOUND, echo, fence } from "./format/toolErrors";
+import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
 
 // Same ceiling the query route applies to a delegated (non-secret-key) credential.
 const MCP_QUERY_SCOPE_CEILING: QueryScopeCeiling = "environment";
+
+const queryTablesVisible = () => env.QUEUE_METRICS_QUERY_TABLES_VISIBLE === "1";
 
 export async function runScopedQuery(
   environment: AuthenticatedEnvironment,
@@ -56,7 +58,7 @@ export async function runScopedQuery(
       logger.warn("MCP query error", { error: queryResult.error.message });
       return {
         ok: false,
-        error: `The query could not be run: ${fence(queryResult.error.message, "query-error", 1_000)}`,
+        error: queryErrorText(queryResult.error.message, queryTablesVisible()),
         invalidQuery: true,
       };
     }
@@ -89,16 +91,11 @@ export const queryTools: McpToolDefinition[] = [
     shape: QuerySchemaInput.shape,
     auth: { action: "read", subject: "query" },
     run: async (input) => {
-      const tables = listableQuerySchemas({
-        includeQueueMetrics: env.QUEUE_METRICS_QUERY_TABLES_VISIBLE === "1",
-      }).map(serializeTable);
+      const tables = agentQueryTables(queryTablesVisible()).map(serializeTable);
       const table = tables.find((t) => t.name === input.table);
 
       if (!table) {
-        const available = tables.map((t) => `${t.name} (${t.description ?? ""})`).join(", ");
-        return errorResult(
-          `Table ${echo(input.table, "table-name")} was not found. Use one of the available tables: ${available}`
-        );
+        return errorResult(unknownTableText(input.table, queryTablesVisible()));
       }
 
       return textResult(formatSchemaTable(table));
@@ -134,7 +131,7 @@ export const queryTools: McpToolDefinition[] = [
   }),
 ];
 
-function serializeTable(table: ReturnType<typeof listableQuerySchemas>[number]) {
+function serializeTable(table: ReturnType<typeof agentQueryTables>[number]) {
   return {
     name: table.name,
     description: table.description,
@@ -145,11 +142,7 @@ function serializeTable(table: ReturnType<typeof listableQuerySchemas>[number]) 
       description: col.description,
       example: col.example,
       allowedValues:
-        col.allowedValues && col.allowedValues.length > 0
-          ? col.valueMap
-            ? Object.values(col.valueMap)
-            : col.allowedValues
-          : undefined,
+        col.allowedValues && col.allowedValues.length > 0 ? columnAllowedValues(col) : undefined,
       coreColumn: col.coreColumn ? true : undefined,
     })),
   };

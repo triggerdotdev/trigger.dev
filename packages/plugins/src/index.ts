@@ -178,6 +178,16 @@ export type {
 export { SSO_FLOWS } from "./sso.js";
 
 export type {
+  SignupConversionContext,
+  SignupConversionJob,
+  SignupConversionJson,
+  SignupConversionPage,
+  SignupConversionUser,
+  SignupConversionsController,
+  SignupConversionsPlugin,
+} from "./signupConversions.js";
+
+export type {
   BillingPlugin,
   BillingPluginConfig,
   BillingController,

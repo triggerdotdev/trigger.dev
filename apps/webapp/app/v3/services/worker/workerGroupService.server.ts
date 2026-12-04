@@ -6,6 +6,7 @@ import { WorkerGroupTokenService } from "./workerGroupTokenService.server";
 import { logger } from "~/services/logger.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import { makeFlag, makeSetFlag } from "~/v3/featureFlags.server";
+import { readEngineOrganizationFlags } from "~/v3/engineOrganizationFlags.server";
 import { isComputeRegionAccessible, resolveComputeAccess } from "~/v3/regionAccess.server";
 
 export class WorkerGroupService extends WithRunEngine {
@@ -223,9 +224,12 @@ export class WorkerGroupService extends WithRunEngine {
   async getDefaultWorkerGroupForProject({
     projectId,
     regionOverride,
+    organizationFeatureFlags,
   }: {
     projectId: string;
     regionOverride?: string;
+    /** The org's flags when the caller already has them; otherwise read from the cached replica reader. */
+    organizationFeatureFlags?: unknown;
   }): Promise<WorkerInstanceGroup | undefined> {
     const project = await this._prisma.project.findFirst({
       where: {
@@ -233,7 +237,6 @@ export class WorkerGroupService extends WithRunEngine {
       },
       include: {
         defaultWorkerGroup: true,
-        organization: { select: { featureFlags: true } },
       },
     });
 
@@ -280,7 +283,9 @@ export class WorkerGroupService extends WithRunEngine {
       if (workerGroup.workloadType === "MICROVM") {
         const hasComputeAccess = await resolveComputeAccess(
           this._prisma,
-          project.organization.featureFlags
+          organizationFeatureFlags !== undefined
+            ? organizationFeatureFlags
+            : await readEngineOrganizationFlags(project.organizationId)
         );
 
         if (!isComputeRegionAccessible(workerGroup, hasComputeAccess)) {

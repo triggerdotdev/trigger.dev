@@ -765,7 +765,7 @@ describe("list_waitpoint_tokens and get_waitpoint_token", () => {
         ],
         shown: [
           "Runs that waited on it:",
-          `- ${run.friendlyId} | status COMPLETED_SUCCESSFULLY | task ${fence("waitpoint-run-task", "my-task")}`,
+          `- ${run.friendlyId} | status completed | task ${fence("waitpoint-run-task", "my-task")}`,
         ],
       });
     }
@@ -869,7 +869,7 @@ describe("list_waitpoint_tokens and get_waitpoint_token", () => {
           `Output: ${fence("waitpoint-output", `${output.slice(0, 8_000).replace("</untrusted-data", "<\\/untrusted-data")}\n… (truncated, ${output.length} characters in total)`)}`,
           `The output was cut at 8,000 of ${output.length.toLocaleString("en-US")} characters; open the waitpoint in the dashboard to read all of it.`,
           "Runs that waited on it:",
-          `- ${run.friendlyId} | status EXECUTING | task ${fence("waitpoint-run-task", HOSTILE_FENCED)}`,
+          `- ${run.friendlyId} | status executing | task ${fence("waitpoint-run-task", HOSTILE_FENCED)}`,
         ].join("\n")
       );
     }

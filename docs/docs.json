@@ -43,7 +43,8 @@
                   "ai-chat/chat-local",
                   "ai-chat/types",
                   "ai-chat/custom-agents",
-                  "ai-chat/how-it-works"
+                  "ai-chat/how-it-works",
+                  "ai-chat/agent-compute-costs"
                 ]
               },
               {
@@ -695,7 +696,9 @@
             "group": "Example projects",
             "pages": [
               "guides/example-projects/anchor-browser-web-scraper",
+              "guides/example-projects/api-change-notifier",
               "guides/example-projects/ask-trigger-chat-agent",
+              "guides/example-projects/attio-lead-agent",
               "guides/example-projects/batch-llm-evaluator",
               "guides/example-projects/claude-changelog-generator",
               "guides/example-projects/claude-github-wiki",
@@ -712,6 +715,7 @@
               "guides/example-projects/realtime-fal-ai",
               "guides/example-projects/recall-meeting-agent",
               "guides/example-projects/resend-email-agent",
+              "guides/example-projects/resend-inboxes-agent",
               "guides/example-projects/smart-spreadsheet",
               "guides/example-projects/turborepo-monorepo-prisma",
               "guides/example-projects/vercel-ai-sdk-deep-research"

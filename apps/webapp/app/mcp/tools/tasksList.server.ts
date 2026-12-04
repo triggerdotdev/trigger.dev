@@ -12,12 +12,15 @@ import { findCurrentWorkerFromEnvironment } from "~/v3/models/workerDeployment.s
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, resolveToolEnvironment, textResult } from "./define.server";
 import { plainError } from "./format/insights";
-import { untrusted } from "./format/logFields";
+import { fenceUntrusted } from "../gate/fence.server";
+import { quoted, untrusted } from "./format/logFields";
 import { startReadBudget } from "./readBudget.server";
 import { CommonProjectsInput } from "./schemas/common";
 
 const READ_BUDGET_MS = 10_000;
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 50;
+const REACHABLE_TASKS = 10_000;
+export const MAX_PAGE = REACHABLE_TASKS / PAGE_SIZE;
 const STATUSES = new Set<string>(Object.values(TaskRunStatus));
 const KINDS: Record<UnifiedTaskListItem["kind"], string> = {
   STANDARD: "standard",
@@ -27,12 +30,12 @@ const KINDS: Record<UnifiedTaskListItem["kind"], string> = {
   BUFFERED: "buffered",
 };
 
-const ListTasksInput = CommonProjectsInput.extend({
+export const ListTasksInput = CommonProjectsInput.extend({
   page: z
     .number()
     .int()
     .min(1)
-    .max(100)
+    .max(MAX_PAGE)
     .describe(`The page to return, ${PAGE_SIZE} tasks per page (default 1)`)
     .optional(),
 });
@@ -42,6 +45,18 @@ type Details = { description: string | null; exportName: string | null };
 /** The tasks on one page of the list. */
 const pageOf = <T>(items: T[], page: number) =>
   items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+/** The page count the tool reports and the hint to the next page, never past MAX_PAGE. */
+export function pagingOf(total: number, page: number) {
+  const pages = Math.min(Math.ceil(total / PAGE_SIZE), MAX_PAGE);
+  const next =
+    page * PAGE_SIZE >= total
+      ? undefined
+      : page < MAX_PAGE
+        ? `More tasks exist: call list_tasks with page ${page + 1}.`
+        : `The environment has ${total} tasks but list_tasks stops at page ${MAX_PAGE} (${REACHABLE_TASKS} tasks); the remaining ${total - REACHABLE_TASKS} cannot be listed.`;
+  return { pages, next };
+}
 
 function activityLine(slug: string, activity: HourlyTaskActivity | undefined) {
   const buckets = activity?.[slug];
@@ -83,16 +98,17 @@ function renderTask(
   activity: HourlyTaskActivity | undefined,
   running: UnifiedRunningStates | undefined
 ) {
+  const customer = [
+    `id: ${quoted(item.slug, 128)}`,
+    ...(item.agentType ? [`agent type: ${quoted(item.agentType, 64)}`] : []),
+    `file: ${quoted(item.filePath, 512)}`,
+    ...(details?.exportName ? [`export: ${quoted(details.exportName, 128)}`] : []),
+    ...(details?.description ? [`description: ${quoted(details.description, 1_000)}`] : []),
+  ];
   return [
-    `- ${untrusted(item.slug, "task-slug", 128)}`,
-    `  kind: ${KINDS[item.kind]}${item.isSandbox ? " (sandboxed)" : ""}${
-      item.agentType ? `, agent type ${untrusted(item.agentType, "task-agent-type", 64)}` : ""
-    }`,
-    `  file: ${untrusted(item.filePath, "task-file-path", 512)}`,
-    `  export: ${details?.exportName ? untrusted(details.exportName, "task-export-name", 128) : "unknown"}`,
-    ...(details?.description
-      ? [`  description: ${untrusted(details.description, "task-description", 1_000)}`]
-      : []),
+    `- ${fenceUntrusted(customer.join(", "), "task")}`,
+    `  kind: ${KINDS[item.kind]}${item.isSandbox ? " (sandboxed)" : ""}`,
+    ...(details?.exportName ? [] : ["  export: unknown"]),
     `  ${activityLine(item.slug, activity)}`,
     `  ${runningLine(item, running, activity?.[item.slug] !== undefined)}`,
   ];
@@ -152,7 +168,7 @@ export function createTaskListTools({
 
         const page = input.page ?? 1;
         const shown = pageOf(items, page);
-        const lastPage = Math.ceil(items.length / PAGE_SIZE);
+        const { pages: lastPage, next } = pagingOf(items.length, page);
         if (shown.length === 0) {
           return textResult(
             `No tasks on page ${page}: the list has ${lastPage} page${lastPage === 1 ? "" : "s"} (${items.length} tasks in total). Call list_tasks with page ${lastPage} or lower.`
@@ -180,7 +196,7 @@ export function createTaskListTools({
 
         const bySlug = new Map((details.ok ? details.value : []).map((d) => [d.slug, d]));
         const lines = [
-          `Tasks in ${input.environment}, page ${page} of ${Math.ceil(items.length / PAGE_SIZE)} (${items.length} in total):`,
+          `Tasks in ${input.environment}, page ${page} of ${lastPage} (${items.length} in total):`,
           ...shown.flatMap((item) =>
             renderTask(
               item,
@@ -191,9 +207,7 @@ export function createTaskListTools({
           ),
         ];
         if (!details.ok) lines.push("Export names and descriptions could not be read in time.");
-        if (page * PAGE_SIZE < items.length) {
-          lines.push(`More tasks exist: call list_tasks with page ${page + 1}.`);
-        }
+        if (next) lines.push(next);
         return textResult(lines.join("\n"));
       },
     }),

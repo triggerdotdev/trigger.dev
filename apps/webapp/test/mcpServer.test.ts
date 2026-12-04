@@ -9,7 +9,9 @@ import { createMcpBearerAuthenticator } from "~/mcp/auth/bearer.server";
 import { createMcpProtectedResourceHandler } from "~/mcp/protectedResource.server";
 import { mcpTools, type McpToolDefinition } from "~/mcp/registry.server";
 import type { ReportToolCall } from "~/mcp/gate/reportToolCall.server";
-import { createMcpRouter } from "~/mcp/server.server";
+import { createMcpRouter, whenRemoteMcpOpen } from "~/mcp/server.server";
+import { userHasRemoteMcp } from "~/v3/canUseRemoteMcp.server";
+import { createTestOrgProjectWithMember } from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -26,12 +28,21 @@ const AUDIENCE = `${ORIGIN}/mcp`;
 
 type TestServer = { baseUrl: string; origin: string; limited: string[]; touched: string[] };
 
+type Gates = {
+  remoteMcpOpen?: () => boolean;
+  userHasRemoteMcp?: (userId: string) => Promise<boolean>;
+  fallback?: express.RequestHandler;
+};
+
+const OPEN: Gates = { remoteMcpOpen: () => true, userHasRemoteMcp: async () => true };
+
 async function withServer(
   prisma: PrismaClient,
   fn: (server: TestServer) => Promise<void>,
   tools?: McpToolDefinition[],
   allowedOrigin?: string | ((origin: string) => string),
-  report?: ReportToolCall
+  report?: ReportToolCall,
+  gates: Gates = OPEN
 ) {
   const limited: string[] = [];
   const touched: string[] = [];
@@ -41,11 +52,14 @@ async function withServer(
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   app.get(
     PRM_PATH,
-    createMcpProtectedResourceHandler({
-      origin: ORIGIN,
-      authorizationServers: [],
-      scopes: ["read:runs"],
-    })
+    whenRemoteMcpOpen(
+      createMcpProtectedResourceHandler({
+        origin: ORIGIN,
+        authorizationServers: [],
+        scopes: ["read:runs"],
+      }),
+      gates.remoteMcpOpen
+    )
   );
   app.use(
     "/mcp",
@@ -72,12 +86,15 @@ async function withServer(
       }),
       tools,
       report,
+      remoteMcpOpen: gates.remoteMcpOpen,
+      userHasRemoteMcp: gates.userHasRemoteMcp,
       rateLimit: (req, _res, next) => {
         limited.push(req.headers.authorization ?? "");
         next();
       },
     })
   );
+  if (gates.fallback) app.use(gates.fallback);
   try {
     await fn({ baseUrl: origin, origin, limited, touched });
   } finally {
@@ -315,9 +332,11 @@ describe("MCP server", () => {
             userId,
             properties: {
               $mcp_tool_name: "probe",
-              $mcp_is_error: false,
+              $mcp_is_error: true,
               outcome: "insufficient_scope",
               denyReason: "scope",
+              refusalKind: "insufficient_scope",
+              $mcp_error_message: "insufficient_scope",
               tokenKind: "uat",
               clientId: "test",
               $mcp_client_name: "t",
@@ -513,5 +532,92 @@ describe("MCP server", () => {
       expect(prm.resource).toBe(`${ORIGIN}/mcp`);
       expect(prm.authorization_servers).toEqual([]);
     });
+  });
+});
+
+describe("MCP surface gated on the remote MCP flag", () => {
+  const sentinel: express.RequestHandler = (req, res) => {
+    res.status(418).json({ path: req.originalUrl, headers: res.getHeaderNames() });
+  };
+  const gatesFor = (prisma: PrismaClient, open: boolean): Gates => ({
+    remoteMcpOpen: () => open,
+    userHasRemoteMcp: (userId) => userHasRemoteMcp(userId, prisma),
+    fallback: sentinel,
+  });
+  const serve = (prisma: PrismaClient, open: boolean, fn: (server: TestServer) => Promise<void>) =>
+    withServer(prisma, fn, undefined, undefined, undefined, gatesFor(prisma, open));
+  const initialize = {
+    jsonrpc: "2.0",
+    id: 0,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" },
+    },
+  };
+
+  async function expectFellThrough(res: Response, path: string) {
+    expect(res.status).toBe(418);
+    expect(res.headers.get("www-authenticate")).toBeNull();
+    expect(await res.json()).toEqual({ path, headers: ["x-powered-by"] });
+  }
+
+  // Mutation: answer a closed surface from the router or the metadata handler.
+  postgresTest("a closed surface falls through without writing", async ({ prisma }) => {
+    await serve(prisma, false, async ({ baseUrl, limited }) => {
+      await expectFellThrough(await postMcp(baseUrl, toolsList), "/mcp");
+      await expectFellThrough(await fetch(`${baseUrl}${PRM_PATH}`), PRM_PATH);
+      expect(limited).toEqual([]);
+    });
+  });
+
+  // Mutation: drop the user check after authentication.
+  postgresTest("a PAT user with no eligible organization falls through", async ({ prisma }) => {
+    const { token, userId } = await seedPat(prisma, null);
+    const { organization } = await createTestOrgProjectWithMember(prisma, { userId });
+    await prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { hasRemoteMcp: false } },
+    });
+    await serve(prisma, true, async ({ baseUrl, limited }) => {
+      for (const body of [initialize, toolsList]) {
+        await expectFellThrough(await postMcp(baseUrl, body, token), "/mcp");
+      }
+      expect(limited).toEqual([]);
+    });
+  });
+
+  // Mutation: block an eligible user.
+  postgresTest("an eligible user gets MCP replies", async ({ prisma }) => {
+    const { token, userId } = await seedPat(prisma, null);
+    await createTestOrgProjectWithMember(prisma, { userId });
+    await serve(prisma, true, async ({ baseUrl }) => {
+      await expectRegisteredTools(await postMcp(baseUrl, toolsList, token));
+    });
+  });
+
+  // Mutation: gate before authentication when the surface is open.
+  postgresTest("an open surface still answers no bearer with 401", async ({ prisma }) => {
+    await serve(prisma, true, async ({ baseUrl }) => {
+      const res = await postMcp(baseUrl, toolsList);
+      expect(res.status).toBe(401);
+      expect(res.headers.get("www-authenticate")).toContain("resource_metadata=");
+    });
+  });
+
+  postgresTest("the default gates keep the surface closed with no flags", async ({ prisma }) => {
+    await withServer(
+      prisma,
+      async ({ baseUrl, limited }) => {
+        await expectFellThrough(await postMcp(baseUrl, toolsList), "/mcp");
+        await expectFellThrough(await fetch(`${baseUrl}${PRM_PATH}`), PRM_PATH);
+        expect(limited).toEqual([]);
+      },
+      undefined,
+      undefined,
+      undefined,
+      { fallback: sentinel }
+    );
   });
 });

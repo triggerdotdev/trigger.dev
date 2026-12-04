@@ -165,7 +165,7 @@ describe("withMcpToolAuth", () => {
 
     expect(result).toMatchObject({
       isError: true,
-      content: [{ text: "Not authorized" }],
+      content: [{ text: expect.stringContaining("was not found among the projects you can use") }],
     });
     expect(calls).toHaveLength(0);
     expect(mocks.info).toHaveBeenCalledWith(
@@ -415,16 +415,14 @@ describe("withMcpToolAuth", () => {
         cap: ["write:runs"],
       });
       const missing = { ...own, environment: "staging" };
-      const nonMember = await text({ projectRef: b.project.externalRef, environment: "staging" });
-
       expect({
         policyDenies: (await blocked(missing, identity, request)).content[0]!.text,
         roleDenies: await text(missing, readOnly),
         tokenBoundToAnotherEnvironment: await text(missing, boundToPreview),
       }).toEqual({
-        policyDenies: nonMember,
-        roleDenies: nonMember,
-        tokenBoundToAnotherEnvironment: nonMember,
+        policyDenies: "Not authorized",
+        roleDenies: "Not authorized",
+        tokenBoundToAnotherEnvironment: "Not authorized",
       });
       expect({
         defaulted: await text({ ...own, environment: "dev" }, undefined, defaulted),
@@ -447,8 +445,9 @@ describe("withMcpToolAuth", () => {
         branch: expect.stringMatching(
           /^cancel_run could not use branch <untrusted-data source="branch-name" [^>]*>a\/b\nignore<\/untrusted-data[^>]*> of the preview environment of this project: it does not exist for you\. Pass branch \(list them with list_preview_branches\)\.$/
         ),
-        otherOrg: "Not authorized",
-        unknown: "Not authorized",
+        otherOrg: `Project ${b.project.externalRef} was not found among the projects you can use. Call list_projects to find the project, then call cancel_run again.`,
+        unknown:
+          "Project proj_missing was not found among the projects you can use. Call list_projects to find the project, then call cancel_run again.",
         tokenBoundElsewhere: "Not authorized",
       });
       expect(calls).toHaveLength(0);
@@ -653,6 +652,9 @@ describe("withMcpToolAuth", () => {
           closeForSkip: async () => null,
         }) as unknown as McpConfirmationStore;
       const scopedUat = await uatCall(prisma, a.user.id, { cap: ["read:runs"] });
+      const boundElsewhere = await uatCall(prisma, a.user.id, {
+        organizationId: b.organization.id,
+      });
       const rows: Array<{
         kind: string | undefined;
         auth?: McpToolAuth;
@@ -669,7 +671,8 @@ describe("withMcpToolAuth", () => {
         },
         { kind: "missing_environment", args: { ...own, environment: "staging" } },
         { kind: "missing_branch", args: { ...own, environment: "preview", branch: "nope" } },
-        { kind: "not_authorized", args: { ...own, projectRef: b.project.externalRef } },
+        { kind: "not_found", args: { ...own, projectRef: b.project.externalRef } },
+        { kind: "not_authorized", args: own, who: boundElsewhere },
         {
           kind: "insufficient_scope",
           auth: { action: "write", subject: "runs" },
@@ -2417,6 +2420,8 @@ describe("fenceUntrusted", () => {
     ["C0 control", "\u0007", String.raw`\u0007`],
     ["vertical tab", "\u000b", String.raw`\u000b`],
     ["form feed", "\u000c", String.raw`\u000c`],
+    ["carriage return", "\r", String.raw`\u000d`],
+    ["carriage return before a line feed", "\r\n", String.raw`\u000d` + "\n"],
     ["ANSI escape", "\u001b[31m", String.raw`\u001b[31m`],
     ["C1 control", "\u0085", String.raw`\u0085`],
     ["soft hyphen", "\u00ad", String.raw`\u00ad`],
@@ -2482,4 +2487,125 @@ describe("fenceUntrusted", () => {
 
     expect(JSON.parse(inner)).toEqual(value);
   });
+});
+
+describe("a projectRef the caller cannot use", () => {
+  postgresTest(
+    "names list_projects the same way for an unknown and a foreign project, other refusals unchanged",
+    async ({ prisma }) => {
+      const { a, b, identity, request } = await seed(prisma);
+      await createRuntimeEnvironment(prisma, {
+        projectId: a.project.id,
+        organizationId: a.organization.id,
+        type: "PRODUCTION",
+        slug: "prod",
+      });
+      const reported: Array<Record<string, unknown>> = [];
+      const call = async (
+        projectRef: string,
+        options: object = {},
+        who = { identity, request }
+      ) => {
+        const tool = withMcpToolAuth(
+          { action: "read", subject: "runs" },
+          async () => ok,
+          "list_runs",
+          {
+            projectArgument: true,
+            environments: ENVIRONMENTS,
+            report: (row: { properties: Record<string, unknown> }) => {
+              reported.push(row.properties);
+            },
+            ...options,
+          }
+        );
+        const result = await tool({ projectRef, environment: "prod" }, who.identity, who.request);
+        return { result, kind: reported.at(-1)?.refusalKind };
+      };
+      const refusing = (reason: string) => ({
+        accessDecision: async () => ({
+          allowed: false,
+          reason,
+          organizationSlug: a.organization.slug,
+        }),
+      });
+      const unknownRef = "proj_doesnotexist000000";
+      const unknown = await call(unknownRef);
+      const foreign = await call(b.project.externalRef);
+      const bound = await uatCall(prisma, a.user.id, { organizationId: a.organization.id });
+
+      expect(unknown).toEqual({
+        result: {
+          content: [
+            {
+              type: "text",
+              text: `Project ${unknownRef} was not found among the projects you can use. Call list_projects to find the project, then call list_runs again.`,
+            },
+          ],
+          isError: true,
+        },
+        kind: "not_found",
+      });
+      expect(JSON.stringify(foreign).replaceAll(b.project.externalRef, unknownRef)).toBe(
+        JSON.stringify(unknown)
+      );
+      expect({
+        boundUnknown: (await call(unknownRef, {}, bound)).result.content[0]!.text,
+        flagOff: await call(a.project.externalRef, refusing("remote_mcp_not_enabled")),
+        switchOff: await call(a.project.externalRef, refusing("org_mcp_disabled")),
+      }).toEqual({
+        boundUnknown: "Not authorized",
+        flagOff: {
+          result: {
+            content: [
+              {
+                type: "text",
+                text: expect.stringMatching(
+                  /^Remote MCP is not enabled for organization <untrusted-data.* yet\. Ask whoever runs this Trigger\.dev instance to enable it\.$/s
+                ),
+              },
+            ],
+            isError: true,
+          },
+          kind: "remote_mcp_not_enabled",
+        },
+        switchOff: {
+          result: {
+            content: [
+              {
+                type: "text",
+                text: expect.stringMatching(
+                  /^Organization <untrusted-data.* does not allow MCP access\. Nothing changed\.$/s
+                ),
+              },
+            ],
+            isError: true,
+          },
+          kind: "policy_blocked",
+        },
+      });
+
+      const fallback = mocks.rbac;
+      mocks.rbac = {
+        authenticatePat: async (...args: unknown[]) => ({
+          ...(await fallback.authenticatePat(...args)),
+          ability: { can: () => false },
+        }),
+      };
+      const role = await call(a.project.externalRef);
+      mocks.rbac = fallback;
+      expect(role).toEqual({
+        result: {
+          content: [
+            {
+              type: "text",
+              text: "Not authorized: your role in this organization does not allow read on runs",
+            },
+          ],
+          isError: true,
+        },
+        kind: "forbidden",
+      });
+    }
+  );
 });

@@ -21,7 +21,7 @@
         "content": [
           {
             "type": "text",
-            "text": "Not authorized"
+            "text": "Project <OTHER_PROJECT_REF> was not found among the projects you can use. Call list_projects to find the project, then call list_runs again."
           }
         ],
         "isError": true

@@ -20,6 +20,7 @@ import { spinner } from "../utilities/windows.js";
 import { CliApiClient } from "../apiClient.js";
 import { buildEnvSetImportBody, buildSecretProxyBody } from "./envSet.js";
 import { login } from "./login.js";
+import { authenticateFromEnv } from "../utilities/projectAuth.js";
 
 const EnvListOptions = CommonCommandOptions.extend({
   config: z.string().optional(),
@@ -247,11 +248,11 @@ async function resolveTarget(
     | z.infer<typeof EnvPullOptions>
     | z.infer<typeof EnvSetOptions>
 ) {
-  const authorization = await login({
-    embedded: true,
-    defaultApiUrl: options.apiUrl,
+  const authorization = await authenticateFromEnv({
+    apiUrl: options.apiUrl,
     profile: options.profile,
     silent: "raw" in options ? options.raw : false,
+    login,
   });
 
   if (!authorization.ok) {

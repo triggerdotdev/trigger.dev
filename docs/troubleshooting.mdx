@@ -64,6 +64,20 @@ If a request fails with `401` and one of these codes, the token has expired:
 
 If runs sit in the queue and never start while running `trigger.dev dev`, check whether you have more than one local instance running against the same project. Each project has a single dev environment, and only one `trigger.dev dev` instance can consume from it at a time, so a second instance causes runs to be split between them and some appear stuck. Keep a single `trigger.dev dev` running per project. [Upvote isolated dev sessions](https://triggerdev.featurebase.app/p/isolated-dev-sessions-for-multiple-local-trigger-dev-instances) if you need to run multiple local instances.
 
+### Install scripts blocked by npm 12
+
+npm 12 blocks dependency install scripts by default, so installing `trigger.dev` warns that install scripts were blocked for packages such as `esbuild` and `@depot/cli`. You can ignore it. Both find their binaries through optional platform packages, so `trigger dev` and `trigger deploy` work without the scripts. Don't install with `--omit=optional`, which removes those packages.
+
+### `localStorage` warning on Node 25 and later
+
+On Node 25 and later, `trigger dev` can print a warning about `localStorage` when it starts, sometimes prefixed with `Error:`. On Node 25.9 it reads ``Warning: `--localstorage-file` was provided without a valid path``. A dependency of the SDK checks for `localStorage` when it's imported, and Node warns about it. If `trigger dev` still reaches "Local worker ready", the warning is harmless.
+
+To hide it, turn off Node's web storage in the shell you run `trigger dev` from. This also turns off `localStorage` inside your tasks while they run locally:
+
+```bash
+export NODE_OPTIONS="${NODE_OPTIONS:-} --no-experimental-webstorage"
+```
+
 ## Deployment
 
 Running the [trigger.dev deploy] command builds and deploys your code. Sometimes there can be issues building your code.
@@ -275,7 +289,7 @@ If you see a `TASK_RUN_STALLED_EXECUTING` error it means that we didn't receive 
 
 <Note>
 
-If this was a dev run, then most likely the `trigger.dev dev` CLI was stopped, and it wasn't an issue with your code.
+If this was a dev run, then most likely the `trigger.dev dev` CLI was stopped or lost its connection, and it wasn't an issue with your code. A dev run that stalls while it waits on a waitpoint, such as `wait.forToken()`, fails with `TASK_RUN_STALLED_EXECUTING_WITH_WAITPOINTS`. The run stays in the CLI process while it waits, so keep `trigger.dev dev` running until the run resumes.
 
 </Note>
 
