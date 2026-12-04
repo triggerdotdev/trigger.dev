@@ -50,6 +50,11 @@ import {
   type ChatSessionState,
   type TranscriptCursor,
 } from "./chat-session.js";
+import {
+  browserSessionPorts,
+  serializeInputChunk,
+  type SessionPorts,
+} from "./chat-session-ports.js";
 import { ChatTabCoordinator } from "./chat-tab-coordinator.js";
 import {
   drainOutRecordsPage,
@@ -60,7 +65,6 @@ import {
   TurnOwnership,
 } from "./chat-turn-reader.js";
 import {
-  appendedInSeq,
   boundaryInCursor,
   isBoundaryBeforeSend,
   MAX_EOF_RESUBSCRIBES,
@@ -812,6 +816,8 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     | undefined;
   private _onEvent: ((event: ChatTransportEvent) => void) | undefined;
 
+  /** The endpoint and credentials every session's `.in` path goes through. */
+  private readonly ports: SessionPorts;
   private sessions: Map<string, ChatSessionClient> = new Map();
   private pendingResumeCursors: Map<string, TranscriptCursor> = new Map();
   private activeStreams: Map<string, AbortController> = new Map();
@@ -840,6 +846,19 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     this._onEvent = options.onEvent;
     this.watchMode = options.watch ?? false;
     this.headStart = options.headStart;
+    this.ports = browserSessionPorts({
+      taskId: this.taskId,
+      extraHeaders: this.extraHeaders,
+      resolveBaseURL: (ctx) => this.resolveBaseURL(ctx),
+      fetch: (ctx, url, init) => this.doFetch(ctx, url, init),
+      emitEvent: (event) => this.emitEvent(event),
+      accessToken: (params) => this.resolveAccessToken(params),
+      // Called as a method of the transport, as the first start does, so a `function` callback sees
+      // it as `this`. Not through `.bind`: the app's callable may shadow it.
+      startSession: () =>
+        this.resolveStartSession ? (params) => this.resolveStartSession!(params) : undefined,
+      clientData: () => this.defaultMetadata,
+    });
 
     if (options.multiTab && !this.watchMode) {
       this.coordinator = new ChatTabCoordinator();
@@ -997,9 +1016,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     // Generated outside the closure so auth-retries reuse the same part id
     // and the server-side dedupe sees one logical append.
     const partId = crypto.randomUUID();
-    const serializedBody = this.serializeInputChunk({ kind: "message", payload: wirePayload });
+    const serializedBody = serializeInputChunk({ kind: "message", payload: wirePayload });
     const sendChatMessage = (token: string) =>
-      this.appendInputChunk(chatId, token, serializedBody, partId);
+      this.ports.endpoint.appendInput({ chatId, token, body: serializedBody, partId });
 
     const inSeq = await this.sendWithEvents(
       chatId,
@@ -1299,9 +1318,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     };
 
     const partId = crypto.randomUUID();
-    const serializedBody = this.serializeInputChunk({ kind: "message", payload: wirePayload });
+    const serializedBody = serializeInputChunk({ kind: "message", payload: wirePayload });
     const send = async (token: string) => {
-      await this.appendInputChunk(chatId, token, serializedBody, partId);
+      await this.ports.endpoint.appendInput({ chatId, token, body: serializedBody, partId });
     };
 
     try {
@@ -1410,9 +1429,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     if (!state) return false;
 
     const partId = crypto.randomUUID();
-    const serializedBody = this.serializeInputChunk({ kind: "stop" });
+    const serializedBody = serializeInputChunk({ kind: "stop" });
     const send = async (token: string) => {
-      await this.appendInputChunk(chatId, token, serializedBody, partId);
+      await this.ports.endpoint.appendInput({ chatId, token, body: serializedBody, partId });
     };
 
     try {
@@ -1503,9 +1522,10 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
           : undefined,
     };
 
-    const body = this.serializeInputChunk({ kind: "message", payload: wirePayload });
+    const body = serializeInputChunk({ kind: "message", payload: wirePayload });
     const partId = crypto.randomUUID();
-    const send = (token: string) => this.appendInputChunk(chatId, token, body, partId);
+    const send = (token: string) =>
+      this.ports.endpoint.appendInput({ chatId, token, body, partId });
 
     const inSeq = await this.sendWithEvents(
       chatId,
@@ -1809,10 +1829,6 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   // Internal helpers
   // -------------------------------------------------------------------------
 
-  private serializeInputChunk(chunk: ChatInputChunk): string {
-    return JSON.stringify(chunk);
-  }
-
   /**
    * Flip a session to closed and tell listeners once. Terminal: sends and
    * reconnects stop from here on, and there is no reopening.
@@ -2115,7 +2131,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     state: ChatSessionState,
     isCurrent: () => boolean
   ): Promise<string | undefined> {
-    const fresh = await this.resolveAccessToken({ chatId });
+    const fresh = await this.ports.auth.renewToken(chatId);
     if (!isCurrent()) return undefined;
     state.publicAccessToken = fresh;
     this.notifySessionChange(chatId, state);
@@ -2178,62 +2194,6 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       this.notifySessionChange(chatId, state);
     }
     return noCursor(false);
-  }
-
-  private async appendInputChunk(
-    chatId: string,
-    token: string,
-    body: string,
-    partId?: string
-  ): Promise<number | undefined> {
-    const ctx: ChatTransportEndpointContext = { endpoint: "in", chatId };
-    const url = `${this.resolveBaseURL(ctx)}/realtime/v1/sessions/${encodeURIComponent(chatId)}/in/append`;
-    // extraHeaders first so the fixed headers below win — a transport-wide
-    // X-Part-Id must not override the per-append idempotency key.
-    const headers: Record<string, string> = {
-      ...this.extraHeaders,
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      "x-trigger-source": "sdk",
-      "X-Part-Id": partId ?? crypto.randomUUID(),
-    };
-    const response = await this.doFetch(ctx, url, { method: "POST", headers, body });
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      const err = new Error(`appendToSessionStream failed: ${response.status} ${text}`) as Error & {
-        name: string;
-        status: number;
-        code?: string;
-        closedReason?: string;
-      };
-      err.name = "TriggerApiError";
-      err.status = response.status;
-      let parsed: { code?: unknown; closedReason?: unknown } | undefined;
-      try {
-        parsed = JSON.parse(text) as { code?: unknown; closedReason?: unknown };
-      } catch {
-        parsed = undefined;
-      }
-      if (typeof parsed?.code === "string") err.code = parsed.code;
-      if (typeof parsed?.closedReason === "string") err.closedReason = parsed.closedReason;
-      throw err;
-    }
-    // The appended record's `.in` seq, for correlating the response stream to
-    // this send. Omitted by older webapps / a lost idempotency claim.
-    const data = (await response.json().catch(() => undefined)) as
-      | { seq?: unknown; pendingVersion?: unknown }
-      | undefined;
-
-    if (data?.pendingVersion === true) {
-      this.emitEvent({
-        type: "run-pending-version",
-        chatId,
-        timestamp: Date.now(),
-        source: "send",
-      });
-    }
-
-    return appendedInSeq(data);
   }
 
   private async callWithAuthRetry<T>(
@@ -2324,16 +2284,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * pointed at a different environment's stream.
    */
   private async recreateSession(chatId: string, state: ChatSessionState): Promise<void> {
-    if (!this.resolveStartSession) {
-      throw new Error(
-        "TriggerChatTransport: session not found and no `startSession` configured to recreate it. The stored session state for this chat may be stale (e.g. created in a different environment) — provide `startSession` or clear the stored session so a fresh one can be created."
-      );
-    }
-    const { publicAccessToken, pendingVersion } = await this.resolveStartSession({
-      taskId: this.taskId,
-      chatId,
-      clientData: (this.defaultMetadata ?? {}) as Record<string, unknown>,
-    });
+    const { publicAccessToken, pendingVersion } = await this.ports.auth.recreate(chatId);
     if (pendingVersion) {
       this.emitEvent({
         type: "run-pending-version",
@@ -2417,12 +2368,17 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
           // token doesn't lose it. One part id for every attempt: a refused
           // append writes nothing, so a retry can't write the stop twice.
           const partId = crypto.randomUUID();
-          const serializedStop = this.serializeInputChunk({ kind: "stop" });
+          const serializedStop = serializeInputChunk({ kind: "stop" });
           this.callWithAuthRetry(
             chatId,
             state,
             async (token) => {
-              await this.appendInputChunk(chatId, token, serializedStop, partId);
+              await this.ports.endpoint.appendInput({
+                chatId,
+                token,
+                body: serializedStop,
+                partId,
+              });
             },
             // The stop is for the turn being aborted. The agent's stop listener
             // aborts whatever turn is running (a stop carries no turn id), so one
