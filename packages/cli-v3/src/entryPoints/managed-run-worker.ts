@@ -263,17 +263,22 @@ async function doBootstrap() {
       workerImportPath(workerManifest, workerManifest.configPath)
     );
 
+    // A warmup runs with no network and its snapshot must hold no connection, so it exports
+    // nothing: an export attempt would only open sockets.
+    const warmingUp = process.argv.includes(WARMUP_FLAG);
+
     const tracingSDK = new TracingSDK({
       url: env.TRIGGER_OTEL_EXPORTER_OTLP_ENDPOINT ?? "http://0.0.0.0:4318",
       metricsUrl: env.TRIGGER_OTEL_METRICS_ENDPOINT,
+      noExport: warmingUp,
       instrumentations: config.telemetry?.instrumentations ?? config.instrumentations ?? [],
       diagLogLevel: (env.TRIGGER_OTEL_LOG_LEVEL as TracingDiagnosticLogLevel) ?? "none",
       forceFlushTimeoutMillis: 30_000,
-      exporters: config.telemetry?.exporters ?? [],
-      spanProcessors: config.telemetry?.spanProcessors ?? [],
-      logExporters: config.telemetry?.logExporters ?? [],
-      metricExporters: config.telemetry?.metricExporters ?? [],
-      metricReaders: config.telemetry?.metricReaders ?? [],
+      exporters: warmingUp ? [] : (config.telemetry?.exporters ?? []),
+      spanProcessors: warmingUp ? [] : (config.telemetry?.spanProcessors ?? []),
+      logExporters: warmingUp ? [] : (config.telemetry?.logExporters ?? []),
+      metricExporters: warmingUp ? [] : (config.telemetry?.metricExporters ?? []),
+      metricReaders: warmingUp ? [] : (config.telemetry?.metricReaders ?? []),
       resource: config.telemetry?.resource,
       hostMetrics: true,
       hostMetricGroups:
