@@ -97,7 +97,7 @@ export const TriggerTaskInput = CommonProjectsInput.extend({
   taskId: z
     .string()
     .describe(
-      "The ID/slug of the task to trigger. Use the get_tasks tool to get a list of tasks and ask the user to select one if it's not clear which one to use."
+      "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
     ),
   payload: z
     .any()

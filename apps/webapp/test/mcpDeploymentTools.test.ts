@@ -381,13 +381,15 @@ describe("get_deployment_details", () => {
     "rejects an id that is neither a deployment_ id nor a short code",
     async ({ prisma }) => {
       const { identity, request, scope } = await seed(prisma);
-      for (const deploymentId of ["Deployment_prod1", "prod code", "prodcod", "prodcode1"]) {
+      const malformed = ["Deployment_prod1", "prod code", "prodcod", "prodcode1", "a".repeat(21)];
+      for (const deploymentId of malformed) {
         const result = await tool("get_deployment_details")(
           { ...scope, deploymentId },
           identity,
           request
         );
         expect(textOf(result)).toContain("Invalid arguments");
+        expect(textOf(result)).toContain("list_deploys");
       }
     }
   );
