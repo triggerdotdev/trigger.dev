@@ -1,5 +1,6 @@
 import { toolsMetadata } from "../config.js";
 import { ListPreviewBranchesInput } from "../schemas.js";
+import { fenceUntrusted } from "../untrusted.js";
 import { respondWithError, toolHandler } from "../utils.js";
 
 export const listPreviewBranchesTool = {
@@ -37,7 +38,7 @@ export const listPreviewBranchesTool = {
       lines.push("");
       for (const branch of branchList) {
         const paused = branch.isPaused ? " (paused)" : "";
-        lines.push(`- ${branch.name}${paused}`);
+        lines.push(`- ${fenceUntrusted(branch.name, "branch-name")}${paused}`);
       }
     }
 

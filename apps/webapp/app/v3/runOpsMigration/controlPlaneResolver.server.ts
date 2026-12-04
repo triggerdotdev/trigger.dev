@@ -73,19 +73,22 @@ type CpClient = PrismaClient | PrismaReplicaClient;
 
 type WorkerVersionWheres = {
   taskWhere: { slug: string } | undefined;
-  queueWhere: { id: string } | { name: string } | undefined;
+  queueWhere: { id: string } | { runtimeEnvironmentId: string; name: string } | undefined;
 };
 
 function workerVersionWheres(filter: {
+  environmentId: string;
   taskIdentifier?: string;
   queue?: { lockedQueueId?: string | null; name: string };
 }): WorkerVersionWheres {
   return {
     taskWhere: filter.taskIdentifier ? { slug: filter.taskIdentifier } : undefined,
+    // A worker's queues live in its environment. Scoping the name match to it lets Postgres use
+    // the `(runtimeEnvironmentId, name)` unique index instead of probing every linked queue id.
     queueWhere: filter.queue
       ? filter.queue.lockedQueueId
         ? { id: filter.queue.lockedQueueId }
-        : { name: filter.queue.name }
+        : { runtimeEnvironmentId: filter.environmentId, name: filter.queue.name }
       : undefined,
   };
 }

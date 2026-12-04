@@ -78,24 +78,7 @@ export class TaskContextAPI {
   }
 
   get resourceAttributes(): Attributes {
-    if (this.ctx) {
-      return {
-        [SemanticInternalAttributes.ENVIRONMENT_ID]: this.ctx.environment.id,
-        [SemanticInternalAttributes.ENVIRONMENT_TYPE]: this.ctx.environment.type,
-        [SemanticInternalAttributes.ORGANIZATION_ID]: this.ctx.organization.id,
-        [SemanticInternalAttributes.PROJECT_ID]: this.ctx.project.id,
-        [SemanticInternalAttributes.PROJECT_REF]: this.ctx.project.ref,
-        [SemanticInternalAttributes.PROJECT_NAME]: this.ctx.project.name,
-        [SemanticInternalAttributes.ORGANIZATION_SLUG]: this.ctx.organization.slug,
-        [SemanticInternalAttributes.ORGANIZATION_NAME]: this.ctx.organization.name,
-        [SemanticInternalAttributes.MACHINE_PRESET_NAME]: this.ctx.machine?.name,
-        [SemanticInternalAttributes.MACHINE_PRESET_CPU]: this.ctx.machine?.cpu,
-        [SemanticInternalAttributes.MACHINE_PRESET_MEMORY]: this.ctx.machine?.memory,
-        [SemanticInternalAttributes.MACHINE_PRESET_CENTS_PER_MS]: this.ctx.machine?.centsPerMs,
-      };
-    }
-
-    return {};
+    return this.ctx ? taskRunResourceAttributes(this.ctx) : {};
   }
 
   get workerAttributes(): Attributes {
@@ -145,4 +128,27 @@ export class TaskContextAPI {
   #getTaskContext(): TaskContext | undefined {
     return getGlobal(API_NAME);
   }
+}
+
+/**
+ * The OpenTelemetry resource attributes for a run: its environment, organization, project and
+ * machine. Takes a run context or the execution it is parsed from.
+ */
+export function taskRunResourceAttributes(
+  ctx: Pick<TaskRunContext, "environment" | "organization" | "project" | "machine">
+): Attributes {
+  return {
+    [SemanticInternalAttributes.ENVIRONMENT_ID]: ctx.environment.id,
+    [SemanticInternalAttributes.ENVIRONMENT_TYPE]: ctx.environment.type,
+    [SemanticInternalAttributes.ORGANIZATION_ID]: ctx.organization.id,
+    [SemanticInternalAttributes.PROJECT_ID]: ctx.project.id,
+    [SemanticInternalAttributes.PROJECT_REF]: ctx.project.ref,
+    [SemanticInternalAttributes.PROJECT_NAME]: ctx.project.name,
+    [SemanticInternalAttributes.ORGANIZATION_SLUG]: ctx.organization.slug,
+    [SemanticInternalAttributes.ORGANIZATION_NAME]: ctx.organization.name,
+    [SemanticInternalAttributes.MACHINE_PRESET_NAME]: ctx.machine?.name,
+    [SemanticInternalAttributes.MACHINE_PRESET_CPU]: ctx.machine?.cpu,
+    [SemanticInternalAttributes.MACHINE_PRESET_MEMORY]: ctx.machine?.memory,
+    [SemanticInternalAttributes.MACHINE_PRESET_CENTS_PER_MS]: ctx.machine?.centsPerMs,
+  };
 }

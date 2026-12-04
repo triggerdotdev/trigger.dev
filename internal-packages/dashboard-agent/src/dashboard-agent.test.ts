@@ -188,6 +188,50 @@ describe("dashboardAgent (mock harness)", () => {
     expect(collectText(turn.chunks)).toBe("you have no errors");
   });
 
+  it("never fetches a URL a user message carries", async () => {
+    // A name that resolves inside a private network passes the SDK's own checks, which only
+    // refuse literal private IPs and localhost, so the fetch is the thing to watch.
+    const url = "http://files.internal.test/secret";
+    const realFetch = globalThis.fetch;
+    const fetched: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const target = input instanceof Request ? input.url : String(input);
+      if (!target.includes("internal.test")) return realFetch(input, init);
+      fetched.push(target);
+      return new Response("not for the model", { headers: { "content-type": "text/plain" } });
+    });
+
+    try {
+      const { store } = fakeStore();
+      const model = mockModel([textStep("only text reached me")]);
+      harness = mockChatAgent(dashboardAgent, {
+        chatId: "chat_file_part",
+        clientData: CLIENT_DATA,
+        setupLocals: ({ set }) => {
+          set(dashboardAgentStoreKey, store);
+          set(dashboardAgentModelKey, model);
+        },
+      });
+
+      const turn = await harness.sendMessage({
+        id: "u1",
+        role: "user",
+        parts: [
+          { type: "text", text: "summarize this" },
+          { type: "file", url, mediaType: "text/plain" },
+        ],
+      });
+
+      expect(fetched).toEqual([]);
+      expect(collectText(turn.chunks)).toBe("only text reached me");
+      const prompt = JSON.stringify(model.doStreamCalls[0]?.prompt ?? []);
+      expect(prompt).toContain("summarize this");
+      expect(prompt).not.toContain("internal.test");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("rolls an Anthropic cache breakpoint onto the last message", async () => {
     const { store } = fakeStore();
     const model = mockModel([textStep("cached")]);

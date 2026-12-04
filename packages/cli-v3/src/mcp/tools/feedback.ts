@@ -17,6 +17,12 @@ const SubmitFeedbackInput = {
     .describe(
       "What you were trying to do, what actually happened, and what you expected instead, in your own words. Summarise the failing call and error rather than pasting raw output, and leave out secrets, credentials, environment variables and the user's own data."
     ),
+  type: z
+    .enum(["missing_capability", "confusing_error", "docs_discrepancy", "workaround", "other"])
+    .optional()
+    .describe(
+      "The kind of report. Use missing_capability when a tool or capability you needed does not exist."
+    ),
   toolName: z
     .string()
     .max(MAX_TOOL_NAME_LENGTH)
@@ -51,9 +57,11 @@ export const submitFeedbackTool = {
       await captureFeedback({
         userId: auth.userId,
         message: input.message,
+        type: input.type,
         toolName: input.toolName,
         projectRef: input.projectRef,
         cliVersion: VERSION,
+        identity: ctx.telemetry.identity(),
       });
     } catch (error) {
       // Only this tool is affected - nothing else here reports anywhere.

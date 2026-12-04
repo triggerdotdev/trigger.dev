@@ -2,7 +2,7 @@ import { postgresTest } from "@internal/testcontainers";
 import type { PrismaClient } from "@trigger.dev/database";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import {
   blockMcpClient,
   blockMcpClientByClientId,
@@ -10,17 +10,43 @@ import {
   getMcpOrganizationPolicy,
   listMcpClients,
   listMcpConnections,
+  mcpBlockingOrganizations,
   mcpRefusedOrganizationIds,
   setMcpOrganizationPolicy,
   unblockMcpClient,
 } from "~/mcp/policy/mcpAccess.server";
 import { mcpAccessRefusal } from "~/mcp/gate/accessRefusal.server";
 import type { McpIdentity } from "~/mcp/types";
+import { sweepOAuthClients } from "~/services/oauth/clientSweep.server";
+import { registerClient } from "~/services/oauth/clients.server";
 import {
   createTestOrgProjectWithMember,
   createTestUser,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
+import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
+
+const db = vi.hoisted(() => ({ client: null as unknown }));
+vi.mock("~/db.server", () => ({
+  get prisma() {
+    return db.client;
+  },
+  get $replica() {
+    return db.client;
+  },
+  get sqlDatabaseSchema() {
+    return testSqlDatabaseSchema;
+  },
+}));
+
+const register = async (prisma: PrismaClient, name: string, redirectUri: string) => {
+  db.client = prisma;
+  const result = await registerClient({ redirect_uris: [redirectUri], client_name: name });
+  if (!result.ok) throw new Error(result.body.error_description);
+  return prisma.oAuthClient.findFirstOrThrow({
+    where: { clientId: String(result.body.client_id) },
+  });
+};
 
 const client = (prisma: PrismaClient, name = "Client") =>
   prisma.oAuthClient.create({
@@ -750,5 +776,201 @@ describe("MCP organization access", () => {
       all: [...names(first), ...names(second)].sort(),
       end: second.nextCursor,
     }).toEqual({ first: 2, second: 1, all: ["one", "three", "two"], end: null });
+  });
+});
+
+describe("MCP client families", () => {
+  const orgBlock = (organizationId: string, oauthClientId: string, blockedById: string) => ({
+    organizationId,
+    oauthClientId,
+    scope: "ORGANIZATION_CLIENT" as const,
+    blockedById,
+  });
+
+  postgresTest(
+    "a client block covers the same client registered on another port only",
+    async ({ prisma }) => {
+      const { organization, user } = await createTestOrgProjectWithMember(prisma);
+      const first = await register(prisma, "Claude Code", "http://localhost:1111/cb");
+      await grant(prisma, user.id, first.id);
+      await blockMcpClient(orgBlock(organization.id, first.id, user.id), prisma);
+      const connect = async (name: string, redirectUri: string) => {
+        const c = await register(prisma, name, redirectUri);
+        const token = await grant(prisma, user.id, c.id);
+        return {
+          id: c.id,
+          reason: await reasonOf(prisma, organization.id, uat(user.id, token.id)),
+        };
+      };
+      const otherPort = await connect("Claude Code", "http://localhost:2222/cb");
+      const otherName = await connect("Codex", "http://localhost:2222/cb");
+      const otherPath = await connect("Claude Code", "http://localhost:2222/other");
+      const blocking = await mcpBlockingOrganizations(
+        user.id,
+        [otherPort.id, otherName.id],
+        prisma
+      );
+
+      expect({
+        reasons: [otherPort.reason, otherName.reason, otherPath.reason],
+        blocking: [...blocking.keys()],
+      }).toEqual({
+        reasons: ["client_blocked", "allowed", "allowed"],
+        blocking: [otherPort.id],
+      });
+    }
+  );
+
+  postgresTest(
+    "a connection block covers that member's new registration only",
+    async ({ prisma }) => {
+      const { organization, user } = await createTestOrgProjectWithMember(prisma);
+      const other = await createTestUser(prisma);
+      await join(prisma, organization.id, other.id);
+      const first = await register(prisma, "Claude Code", "http://localhost:1111/cb");
+      await grant(prisma, user.id, first.id);
+      await blockMcpClient(
+        {
+          organizationId: organization.id,
+          oauthClientId: first.id,
+          scope: "CONNECTION",
+          userId: user.id,
+          blockedById: user.id,
+        },
+        prisma
+      );
+      const second = await register(prisma, "Claude Code", "http://localhost:2222/cb");
+      const own = await grant(prisma, user.id, second.id);
+      const others = await grant(prisma, other.id, second.id);
+
+      expect({
+        own: await reasonOf(prisma, organization.id, uat(user.id, own.id)),
+        other: await reasonOf(prisma, organization.id, uat(other.id, others.id)),
+      }).toEqual({ own: "connection_blocked", other: "allowed" });
+    }
+  );
+
+  postgresTest(
+    "one unblock clears every block of the family; a new block of it conflicts",
+    async ({ prisma }) => {
+      const { organization, user } = await createTestOrgProjectWithMember(prisma);
+      const first = await register(prisma, "Claude Code", "http://localhost:1111/cb");
+      const second = await register(prisma, "Claude Code", "http://localhost:2222/cb");
+      // Registrations from before family keys, each blocked on its own.
+      await prisma.oAuthClient.updateMany({
+        where: { id: { in: [first.id, second.id] } },
+        data: { familyKey: null },
+      });
+      const firstToken = await grant(prisma, user.id, first.id);
+      const secondToken = await grant(prisma, user.id, second.id);
+      const byRow = await blockMcpClient(orgBlock(organization.id, first.id, user.id), prisma);
+      const byClientId = await blockMcpClientByClientId(
+        { organizationId: organization.id, clientId: second.clientId, blockedById: user.id },
+        prisma
+      );
+      await register(prisma, "Claude Code", "http://localhost:1111/cb");
+      await register(prisma, "Claude Code", "http://localhost:2222/cb");
+      const third = await register(prisma, "Claude Code", "http://localhost:3333/cb");
+      await grant(prisma, user.id, third.id);
+      const thirdBlock = await blockMcpClient(orgBlock(organization.id, third.id, user.id), prisma);
+      const block = await prisma.mcpClientBlock.findFirstOrThrow({
+        where: { oauthClientId: first.id },
+      });
+      const unblocked = await unblockMcpClient(
+        { organizationId: organization.id, blockId: block.id },
+        prisma
+      );
+
+      expect({
+        byRow,
+        byClientId,
+        thirdBlock,
+        unblocked: unblocked.ok,
+        first: await reasonOf(prisma, organization.id, uat(user.id, firstToken.id)),
+        second: await reasonOf(prisma, organization.id, uat(user.id, secondToken.id)),
+        blocksLeft: await prisma.mcpClientBlock.count({
+          where: { organizationId: organization.id },
+        }),
+      }).toEqual({
+        byRow: { ok: true },
+        byClientId: { ok: true },
+        thirdBlock: { ok: false, reason: "conflict" },
+        unblocked: true,
+        first: "allowed",
+        second: "allowed",
+        blocksLeft: 0,
+      });
+    }
+  );
+
+  postgresTest(
+    "lists a family once, counting its members across registrations",
+    async ({ prisma }) => {
+      const { organization, user } = await createTestOrgProjectWithMember(prisma);
+      const other = await createTestUser(prisma);
+      await join(prisma, organization.id, other.id);
+      const first = await register(prisma, "Claude Code", "http://localhost:1111/cb");
+      const second = await register(prisma, "Claude Code", "http://localhost:2222/cb");
+      await grant(prisma, user.id, first.id);
+      await grant(prisma, user.id, second.id);
+      await grant(prisma, other.id, second.id);
+
+      const clients = await listMcpClients(organization.id, prisma);
+      const { connections } = await listMcpConnections(organization.id, null, prisma);
+
+      expect({
+        clients: clients.map((c) => [c.selfReportedName, c.memberCount]),
+        connections: connections.length,
+      }).toEqual({ clients: [["Claude Code", 2]], connections: 2 });
+    }
+  );
+
+  postgresTest(
+    "blocking another registration of a blocked family by its public id conflicts",
+    async ({ prisma }) => {
+      const { organization, user } = await createTestOrgProjectWithMember(prisma);
+      const first = await register(prisma, "Claude Code", "http://localhost:1111/cb");
+      await grant(prisma, user.id, first.id);
+      await blockMcpClient(orgBlock(organization.id, first.id, user.id), prisma);
+      const second = await register(prisma, "Claude Code", "http://localhost:2222/cb");
+
+      expect(
+        await blockMcpClientByClientId(
+          { organizationId: organization.id, clientId: second.clientId, blockedById: user.id },
+          prisma
+        )
+      ).toEqual({ ok: false, reason: "conflict" });
+    }
+  );
+
+  postgresTest(
+    "a client blocked before family keys stays blocked after the sweep fills them",
+    async ({ prisma }) => {
+      const { organization, user } = await createTestOrgProjectWithMember(prisma);
+      const legacy = await register(prisma, "Claude Code", "http://localhost:1111/cb");
+      await prisma.oAuthClient.update({ where: { id: legacy.id }, data: { familyKey: null } });
+      await grant(prisma, user.id, legacy.id);
+      await blockMcpClient(orgBlock(organization.id, legacy.id, user.id), prisma);
+      await sweepOAuthClients(prisma);
+      const next = await register(prisma, "Claude Code", "http://localhost:2222/cb");
+      const token = await grant(prisma, user.id, next.id);
+
+      expect(await reasonOf(prisma, organization.id, uat(user.id, token.id))).toBe(
+        "client_blocked"
+      );
+    }
+  );
+
+  postgresTest("a client without a family key is its own family", async ({ prisma }) => {
+    const { organization, user } = await createTestOrgProjectWithMember(prisma);
+    const [blocked, unrelated] = await Promise.all([client(prisma, "a"), client(prisma, "b")]);
+    const blockedToken = await grant(prisma, user.id, blocked.id);
+    const unrelatedToken = await grant(prisma, user.id, unrelated.id);
+    await blockMcpClient(orgBlock(organization.id, blocked.id, user.id), prisma);
+
+    expect([
+      await reasonOf(prisma, organization.id, uat(user.id, blockedToken.id)),
+      await reasonOf(prisma, organization.id, uat(user.id, unrelatedToken.id)),
+    ]).toEqual(["client_blocked", "allowed"]);
   });
 });

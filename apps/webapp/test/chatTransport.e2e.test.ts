@@ -1316,3 +1316,125 @@ describe("when the saved token has expired", () => {
     expect(calls()).toBe(1);
   });
 });
+
+// The app's `accessToken`, `startSession` and `fetch` are called as methods of the transport,
+// so one declared with `function` sees the transport as `this`. A real expired token is a 401
+// and a real missing session is a 404.
+describe("the app's callbacks are called with the transport as this", () => {
+  it("startSession, when a real 404 on an append recreates the session", async () => {
+    // Catches: the transport's session ports calling the app's `startSession` as a bare
+    // function, so a `function` callback sees `this` as undefined on the recreate path.
+    const { env, tap, baseURL, chatId } = await setup();
+    // The token is good; the session was never created in this environment.
+    const valid = await mintToken(env, chatId);
+    const receivers: unknown[] = [];
+    const transport: TriggerChatTransport = new TriggerChatTransport({
+      task: "my-chat-task",
+      baseURL,
+      accessToken: async () => valid,
+      startSession: async function (args) {
+        receivers.push(this);
+        return realStartSession(env)(args);
+      },
+      sessions: { [chatId]: { publicAccessToken: valid } },
+    });
+
+    expect(await transport.sendPendingMessage(chatId, userMessage("hi"))).toBe(true);
+
+    expect(tap.appends().map((a) => a.status)).toEqual([404, 200]);
+    expect(receivers).toHaveLength(1);
+    expect(receivers[0]).toBe(transport);
+  });
+
+  // A callable whose own `bind` is shadowed (a Proxy, or a function with `bind` reassigned) still
+  // works as a method call: the transport never goes through `.bind`, as `main` did not.
+  it("startSession with its own bind shadowed, on a real 404 recreate and on a first start", async () => {
+    // Catches: the session ports binding the app's `startSession` (`fn.bind(transport)`), so a
+    // callable with a shadowed `bind` throws on the recreate before it is called and the append
+    // is never retried. The first-start half pins what the base already did (`doStart` calls it
+    // as a method), so a `.bind` added there is caught too.
+    const { env, tap, baseURL, chatId } = await setup();
+    const valid = await mintToken(env, chatId);
+    const receivers: unknown[] = [];
+    const startSession = Object.assign(
+      async function (
+        this: unknown,
+        args: { taskId: string; chatId: string; clientData?: Record<string, unknown> }
+      ) {
+        receivers.push(this);
+        return realStartSession(env)(args);
+      },
+      {
+        bind: () => {
+          throw new Error("bind called");
+        },
+      }
+    );
+    const transport: TriggerChatTransport = new TriggerChatTransport({
+      task: "my-chat-task",
+      baseURL,
+      accessToken: async () => valid,
+      startSession,
+      sessions: { [chatId]: { publicAccessToken: valid } },
+    });
+
+    expect(await transport.sendPendingMessage(chatId, userMessage("hi"))).toBe(true);
+    expect(tap.appends().map((a) => a.status)).toEqual([404, 200]);
+
+    await transport.start(uniqueChatId());
+
+    expect(receivers).toHaveLength(2);
+    expect(receivers.every((receiver) => receiver === transport)).toBe(true);
+  });
+
+  it("accessToken, when a real 401 on an append renews the token", async () => {
+    // Catches: the transport's token renewal calling the app's `accessToken` as a bare
+    // function, so a `function` callback sees `this` as undefined.
+    const { env, tap, baseURL, chatId } = await setup();
+    await createSession(env, chatId);
+    const expired = await mintExpiredToken(env, chatId);
+    const fresh = await mintToken(env, chatId);
+    const receivers: unknown[] = [];
+    const transport: TriggerChatTransport = new TriggerChatTransport({
+      task: "my-chat-task",
+      baseURL,
+      accessToken: async function () {
+        receivers.push(this);
+        return fresh;
+      },
+      sessions: { [chatId]: { publicAccessToken: expired } },
+    });
+
+    expect(await transport.sendPendingMessage(chatId, userMessage("hi"))).toBe(true);
+
+    expect(tap.appends().map((a) => a.status)).toEqual([401, 200]);
+    expect(receivers).toHaveLength(1);
+    expect(receivers[0]).toBe(transport);
+  });
+
+  it("fetch, on an append to `.in`", async () => {
+    // Catches: the session ports calling the app's `fetch` override as a bare function, so a
+    // `function` override sees `this` as undefined. Only `.in` is pinned: the `.out`
+    // subscription's client (`sseFetchClient`) calls the override without a receiver too, as it
+    // did before the session ports.
+    const { env, baseURL, chatId } = await setup();
+    await createSession(env, chatId);
+    const valid = await mintToken(env, chatId);
+    const receivers: unknown[] = [];
+    const transport: TriggerChatTransport = new TriggerChatTransport({
+      task: "my-chat-task",
+      baseURL,
+      accessToken: async () => valid,
+      fetch: async function (url, init, ctx) {
+        if (ctx.endpoint === "in") receivers.push(this);
+        return fetch(url, init);
+      },
+      sessions: { [chatId]: { publicAccessToken: valid } },
+    });
+
+    expect(await transport.sendPendingMessage(chatId, userMessage("hi"))).toBe(true);
+
+    expect(receivers.length).toBeGreaterThan(0);
+    expect(receivers.every((receiver) => receiver === transport)).toBe(true);
+  });
+});

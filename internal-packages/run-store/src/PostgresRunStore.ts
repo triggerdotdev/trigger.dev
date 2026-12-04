@@ -31,6 +31,8 @@ import type {
   ForWaitpointCompletionContext,
   IdempotencyKeyRunMatch,
   LatestExecutionSnapshotRead,
+  LatestExecutionSnapshotReadOptions,
+  LockedRun,
   LockRunData,
   PromotePendingVersionArgs,
   ReadClient,
@@ -40,6 +42,7 @@ import type {
   StateHeldCheckpointInput,
   TaskRunWithWaitpoint,
 } from "./types.js";
+import { lockedRunSelect } from "./types.js";
 import { isReadReplicaClient } from "./readReplicaClient.js";
 import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import type { ShardKey } from "@trigger.dev/core/v3/isomorphic";
@@ -1177,7 +1180,7 @@ export class PostgresRunStore implements RunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>> {
+  ): Promise<LockedRun> {
     // The run-lock update (with its nested PENDING_EXECUTING snapshot) and the completed-waitpoint
     // connect must commit together, or a replica-served resume read can see the snapshot without its
     // links and drop the resume.
@@ -1188,7 +1191,7 @@ export class PostgresRunStore implements RunStore {
     runId: string,
     data: LockRunData,
     prisma: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>> {
+  ): Promise<LockedRun> {
     const dedicated = this.schemaVariant === "dedicated";
 
     // Resolve the snapshot-write decision ONCE for both the nested snapshot below and the join-row
@@ -1240,6 +1243,7 @@ export class PostgresRunStore implements RunStore {
           writesSnapshot
         ),
       },
+      select: lockedRunSelect,
     });
 
     // The join rows link to the snapshot row above. With snapshot writes off there is no such row,
@@ -1795,12 +1799,14 @@ export class PostgresRunStore implements RunStore {
     runId: string,
     client?: ReadClient,
     environmentId?: string,
-    _organizationId?: SnapshotReadContext
+    _organizationId?: SnapshotReadContext,
+    options?: LatestExecutionSnapshotReadOptions
   ): Promise<LatestExecutionSnapshotRead | null> {
     const prisma = client ?? this.readOnlyPrisma;
     const where = { runId, isValid: true, ...(environmentId ? { environmentId } : {}) };
+    const skipCompletedWaitpoints = options?.skipCompletedWaitpoints === true;
 
-    if (this.schemaVariant === "dedicated") {
+    if (this.schemaVariant === "dedicated" || skipCompletedWaitpoints) {
       const snapshot = await prisma.taskRunExecutionSnapshot.findFirst({
         where,
         include: { checkpoint: true },
@@ -1809,7 +1815,9 @@ export class PostgresRunStore implements RunStore {
       if (!snapshot) {
         return null;
       }
-      const completedWaitpoints = await this.#hydrateCompletedWaitpoints(prisma, snapshot.id);
+      const completedWaitpoints = skipCompletedWaitpoints
+        ? []
+        : await this.#hydrateCompletedWaitpoints(prisma, snapshot.id);
       return { ...snapshot, completedWaitpoints };
     }
 

@@ -1426,6 +1426,8 @@ const EnvironmentSchema = z
     ALERT_RATE_LIMITER_REDIS_CLUSTER_MODE_ENABLED: z.string().default("0"),
 
     LOOPS_API_KEY: z.string().optional(),
+    // Secret key for the project that sends Slack support invites. Unset = no invites (self-hosted).
+    SLACK_SUPPORT_INVITE_SECRET_KEY: z.string().optional(),
     ATTIO_API_KEY: z.string().optional(),
     // Syncs workspace memberships to Attio on join, leave and role change. On by default when
     // APP_ENV is production; "0" turns it off, "1" turns it on elsewhere.

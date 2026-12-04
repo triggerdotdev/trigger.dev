@@ -45,7 +45,7 @@ const { action, loader } = createActionApiRoute(
     corsStrategy: "all",
   },
   async ({ body, headers, params, authentication, subject }) => {
-    const allowStoredPayload = storedPayloadPointerPolicy(subject);
+    const allowStoredPayload = storedPayloadPointerPolicy(subject, authentication.environment);
     if (
       body.items.some(
         (item) =>

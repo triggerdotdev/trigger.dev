@@ -119,18 +119,16 @@ export class SecretProxyService {
   }
 
   #assertConfigured() {
-    if (
-      !this.options.enabled ||
-      !this.options.keyring ||
-      !this.options.issuer ||
-      !this.options.caller
-    ) {
+    if (!this.options.enabled || !this.options.keyring || !this.options.issuer) {
       throw new SecretProxyDeniedError("Secret proxy is disabled", "disabled");
     }
   }
 
   async #claims(token: string): Promise<RunTokenClaims & { exp: number }> {
     this.#assertConfigured();
+    if (!this.options.caller) {
+      throw new SecretProxyDeniedError("Secret proxy is disabled", "disabled");
+    }
     const claims = await verifyRunTokenWithExpiry({
       token,
       jwks: await this.options.publicJwks(),

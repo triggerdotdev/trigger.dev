@@ -3,6 +3,7 @@ import {
   checkMessageParts,
   declaredBodyBytes,
   exceedsMessageBodyBytes,
+  hasOnlyTextParts,
   MAX_MESSAGE_BODY_BYTES,
   MAX_MESSAGE_CHARS,
   MAX_MESSAGE_PARTS,
@@ -55,6 +56,39 @@ describe("message limits", () => {
   it("leaves a shape that isn't a parts array to the schema", () => {
     expect(checkMessageParts(undefined)).toBeNull();
     expect(checkMessageParts("nope")).toBeNull();
+  });
+
+  it("lets text parts through and refuses every other part type", () => {
+    expect(
+      hasOnlyTextParts([
+        { type: "text", text: "hi" },
+        { type: "text", text: "there" },
+      ])
+    ).toBe(true);
+    expect(hasOnlyTextParts([])).toBe(true);
+
+    const refused = [
+      { type: "file", url: "http://example.internal/x", mediaType: "text/plain" },
+      { type: "source-url", sourceId: "s1", url: "http://example.internal/x" },
+      { type: "data-anything", data: {} },
+      { type: "tool-get_run", toolCallId: "t1", state: "input-available", input: {} },
+      { type: "dynamic-tool", toolName: "x", toolCallId: "t1", state: "input-available" },
+      { type: "reasoning", text: "x" },
+      { type: "something-new" },
+      { text: "no type" },
+      null,
+      "text",
+    ];
+    for (const part of refused) {
+      expect(hasOnlyTextParts([{ type: "text", text: "hi" }, part])).toBe(false);
+    }
+  });
+
+  it("passes a turn with no parts and refuses parts that aren't an array", () => {
+    expect(hasOnlyTextParts(undefined)).toBe(true);
+    expect(hasOnlyTextParts("nope")).toBe(false);
+    expect(hasOnlyTextParts(null)).toBe(false);
+    expect(hasOnlyTextParts({ 0: { type: "file", url: "http://example.internal/x" } })).toBe(false);
   });
 
   it("reads the declared size, or nothing when it isn't declared", () => {

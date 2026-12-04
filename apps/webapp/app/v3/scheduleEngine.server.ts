@@ -10,6 +10,7 @@ import { singleton } from "~/utils/singleton";
 import { OutOfEntitlementError, TriggerTaskService } from "./services/triggerTask.server";
 import { meter, tracer } from "./tracer.server";
 import { ServiceValidationError } from "./services/common.server";
+import { controlPlaneResolver } from "./runOpsMigration/controlPlaneResolver.server";
 
 export const scheduleEngine = singleton("ScheduleEngine", createScheduleEngine);
 
@@ -45,6 +46,24 @@ async function isDevEnvironmentConnectedHandler(environmentId: string) {
   const v4Connected = await devPresence.isConnected(environmentId);
 
   return v4Connected;
+}
+
+// Both lookups are replica reads cached per process (when the run-ops split is on), so a fire
+// doesn't re-read the env, project, org and member rows from the writer.
+async function resolveScheduleEnvironment(environmentId: string) {
+  const [environment, tombstones] = await Promise.all([
+    controlPlaneResolver.resolveAuthenticatedEnv(environmentId),
+    controlPlaneResolver.resolveEnv(environmentId),
+  ]);
+
+  if (!environment || !tombstones) {
+    return null;
+  }
+
+  return {
+    ...environment,
+    organization: { ...environment.organization, deletedAt: tombstones.organizationDeletedAt },
+  };
 }
 
 function createScheduleEngine() {
@@ -148,6 +167,7 @@ function createScheduleEngine() {
       }
     },
     isDevEnvironmentConnectedHandler: isDevEnvironmentConnectedHandler,
+    resolveEnvironment: resolveScheduleEnvironment,
   });
 
   return engine;

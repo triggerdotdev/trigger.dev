@@ -69,7 +69,7 @@ const { action, loader } = createActionApiRoute(
     corsStrategy: "all",
   },
   async ({ body, headers, params, authentication, subject, ability }) => {
-    const allowStoredPayload = storedPayloadPointerPolicy(subject);
+    const allowStoredPayload = storedPayloadPointerPolicy(subject, authentication.environment);
     if (body.options?.payloadType === "application/store" && !allowStoredPayload(body.payload)) {
       return json({ error: STORED_PAYLOAD_FORBIDDEN_ERROR }, { status: 403 });
     }

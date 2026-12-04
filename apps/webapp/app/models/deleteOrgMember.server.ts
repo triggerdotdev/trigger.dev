@@ -2,7 +2,7 @@ import type { PrismaClientOrTransaction, PrismaTransactionClient } from "@trigge
 import type { AuditLogActor } from "@trigger.dev/plugins";
 import {
   type MemberRemovalCredentials,
-  saveRootApiKeyFingerprint,
+  saveRootApiKeyFingerprints,
 } from "~/services/credentialFingerprints.server";
 import { generateRootApiKey } from "~/utils/apiKeys";
 
@@ -10,9 +10,16 @@ import { generateRootApiKey } from "~/utils/apiKeys";
 export type MemberRemovalKeys = ReadonlyMap<string, string>;
 
 /**
+ * Timeout for a transaction that calls `deleteOrgMember`. A member can own any number of
+ * development environments, archived branches included, so the removal does a fixed number of
+ * statements whatever the count. This leaves room for tens of thousands of rows in each.
+ */
+export const MEMBER_REMOVAL_TRANSACTION_TIMEOUT_MS = 30_000;
+
+/**
  * Call before the removal transaction. Makes a new root key for each of the member's development
- * environments and saves its fingerprint. Throws when a save fails, so the removal fails before
- * anything changes. Pass the keys to `deleteOrgMember`, also when the transaction is retried.
+ * environments and saves their fingerprints. Throws when the save fails, so the removal fails
+ * before anything changes. Pass the keys to `deleteOrgMember`, also when the transaction is retried.
  *
  * Callers check the removal is allowed first. A removal that still fails afterwards, e.g. a
  * concurrent removal of the same member, leaves fingerprints for keys that were never issued.
@@ -34,14 +41,12 @@ export async function prepareMemberRemovalKeys(
   const keys = new Map(
     environments.map((environment) => [environment.id, generateRootApiKey("DEVELOPMENT").apiKey])
   );
-  await Promise.all(
-    environments.map((environment) =>
-      saveRootApiKeyFingerprint(
-        keys.get(environment.id)!,
-        { ...environment, organizationId: member.organizationId },
-        createdBy
-      )
-    )
+  await saveRootApiKeyFingerprints(
+    environments.map((environment) => ({
+      apiKey: keys.get(environment.id)!,
+      environment: { ...environment, organizationId: member.organizationId },
+    })),
+    createdBy
   );
   return keys;
 }
@@ -50,7 +55,13 @@ export async function prepareMemberRemovalKeys(
  * Returns the deleted member and the credentials the removal rotated and revoked. Uses the keys
  * from `prepareMemberRemovalKeys`; an environment created since then gets a new key here, whose
  * fingerprint is saved after commit. Pass the credentials to `recordMemberRemovalCredentials`
- * after the transaction commits.
+ * after the transaction commits. Run it with `MEMBER_REMOVAL_TRANSACTION_TIMEOUT_MS`.
+ *
+ * Every environment is rotated, every additional key revoked and every rotated key's grace period
+ * ended in one statement each, so the
+ * time this takes barely grows with the member's environment count, which the member controls.
+ * Archived branches are rotated too: their keys are never handed out, but root key auth doesn't
+ * check `archivedAt`.
  */
 export async function deleteOrgMember(
   tx: PrismaTransactionClient,
@@ -70,48 +81,68 @@ export async function deleteOrgMember(
       orgMemberId: member.id,
       type: "DEVELOPMENT",
     },
-    select: {
-      id: true,
-      projectId: true,
-      apiKey: true,
-      apiKeys: {
-        where: { revokedAt: null },
-        select: { id: true, name: true, lastFour: true, keyHash: true },
-      },
-    },
+    select: { id: true, projectId: true, apiKey: true },
   });
   const credentials: MemberRemovalCredentials = {
     organizationId: member.organizationId,
     rotatedRootApiKeys: [],
     revokedApiKeys: [],
+    graceEndedRootApiKeys: [],
   };
-  for (const environment of environments) {
-    const preparedKey = newKeys.get(environment.id);
-    const apiKey = preparedKey ?? generateRootApiKey("DEVELOPMENT").apiKey;
-    await tx.runtimeEnvironment.update({
-      where: { id: environment.id },
-      data: {
-        apiKey,
-        apiKeys: {
-          updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } },
-        },
-      },
-    });
-    credentials.rotatedRootApiKeys.push({
-      environmentId: environment.id,
-      projectId: environment.projectId,
-      previousApiKey: environment.apiKey,
-      apiKey,
-      fingerprintSaved: preparedKey !== undefined,
-    });
-    credentials.revokedApiKeys.push(
-      ...environment.apiKeys.map((key) => ({
-        ...key,
+
+  if (environments.length > 0) {
+    const rotatedAt = new Date();
+    const projectIds = new Map<string, string>();
+    for (const environment of environments) {
+      const preparedKey = newKeys.get(environment.id);
+      projectIds.set(environment.id, environment.projectId);
+      credentials.rotatedRootApiKeys.push({
         environmentId: environment.id,
         projectId: environment.projectId,
-      }))
-    );
+        previousApiKey: environment.apiKey,
+        apiKey: preparedKey ?? generateRootApiKey("DEVELOPMENT").apiKey,
+        fingerprintSaved: preparedKey !== undefined,
+      });
+    }
+    const ids = credentials.rotatedRootApiKeys.map((rotated) => rotated.environmentId);
+    const apiKeys = credentials.rotatedRootApiKeys.map((rotated) => rotated.apiKey);
+
+    // unnest pairs each environment with its own new key, so one UPDATE rotates them all.
+    await tx.$executeRaw`
+      UPDATE "RuntimeEnvironment" e
+      SET "apiKey" = rotation.api_key, "updatedAt" = ${rotatedAt}
+      FROM unnest(${ids}::text[], ${apiKeys}::text[]) AS rotation(id, api_key)
+      WHERE e.id = rotation.id AND e."orgMemberId" = ${member.id}
+    `;
+
+    const revoked = await tx.$queryRaw<
+      { id: string; name: string; lastFour: string; keyHash: string; environmentId: string }[]
+    >`
+      UPDATE "api_keys"
+      SET "revoked_at" = ${rotatedAt}, "updated_at" = ${rotatedAt}
+      WHERE "runtime_environment_id" = ANY(${ids}::text[]) AND "revoked_at" IS NULL
+      RETURNING "id", "name", "last_four" AS "lastFour", "key_hash" AS "keyHash",
+        "runtime_environment_id" AS "environmentId"
+    `;
+    credentials.revokedApiKeys = revoked.map((key) => ({
+      ...key,
+      projectId: projectIds.get(key.environmentId)!,
+    }));
+
+    // A root key rotated shortly before keeps working until its grace period ends. End it now,
+    // or the member keeps using it after they're removed.
+    const graceEnded = await tx.$queryRaw<{ apiKey: string; environmentId: string }[]>`
+      UPDATE "RevokedApiKey"
+      SET "expiresAt" = ${rotatedAt}
+      WHERE "runtimeEnvironmentId" = ANY(${ids}::text[]) AND "expiresAt" > ${rotatedAt}
+      RETURNING "apiKey", "runtimeEnvironmentId" AS "environmentId"
+    `;
+    credentials.graceEndedRootApiKeys = graceEnded.map((key) => ({
+      ...key,
+      projectId: projectIds.get(key.environmentId)!,
+    }));
   }
+
   const deleted = await tx.orgMember.delete({
     where: { id: member.id, organizationId: member.organizationId },
   });

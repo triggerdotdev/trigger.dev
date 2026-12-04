@@ -23,8 +23,11 @@ import {
   checkMessageParts,
   declaredBodyBytes,
   exceedsMessageBodyBytes,
+  hasOnlyTextParts,
   MESSAGE_TOO_LARGE_CODE,
   MESSAGE_TOO_LARGE_ERROR,
+  UNSUPPORTED_MESSAGE_PART_CODE,
+  UNSUPPORTED_MESSAGE_PART_ERROR,
 } from "~/components/dashboard-agent/message-limits";
 import { MESSAGE_QUOTA_REACHED_ERROR } from "~/components/dashboard-agent/message-quota";
 import { alertCreationOpeningMessage } from "~/components/alerts/alertCreatedCard";
@@ -284,6 +287,12 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       checkMessageParts(firstMessage.parts) !== null
     ) {
       return messageTooLarge();
+    }
+    if (!hasOnlyTextParts(firstMessage.parts)) {
+      return json(
+        { error: UNSUPPORTED_MESSAGE_PART_ERROR, code: UNSUPPORTED_MESSAGE_PART_CODE },
+        { status: 400 }
+      );
     }
 
     wellFormMessageText(firstMessage.parts);
@@ -569,6 +578,13 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         organizationId: project.organizationId,
       });
       if (!chat) return json({ error: "Chat not found" }, { status: 404 });
+      // A resumed run on an older agent version would replay and fetch a stored URL part.
+      if (chat.hasNonTextUserParts) {
+        return json(
+          { error: UNSUPPORTED_MESSAGE_PART_ERROR, code: UNSUPPORTED_MESSAGE_PART_CODE },
+          { status: 400 }
+        );
+      }
       let clientData: Record<string, unknown> | undefined;
       try {
         clientData = parsed.data.clientData

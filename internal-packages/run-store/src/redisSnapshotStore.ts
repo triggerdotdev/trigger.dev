@@ -54,6 +54,8 @@ export type QuarantinedRecord = {
   quarantinedAt: string;
   /** The raw, unparseable value, preserved verbatim when the unit was structurally invalid. */
   raw?: string;
+  /** The prepared unit's staged entries JSON, the copy of its cycle records that finalize applies. */
+  staged?: string;
 };
 
 /**
@@ -278,6 +280,8 @@ export type PreparedEntry = {
   /** Fork guard: the head snapshot id this entry expects, or "" for none. */
   expectedCur?: string;
   cycle?: AppendCyclePayload;
+  /** Birth only: the TaskRun row records this redis-primary birth (see hasRedisPrimaryBirth). */
+  redisPrimaryBirthRecorded?: boolean;
 };
 
 /**
@@ -334,6 +338,8 @@ type StagedApply = {
   orderCount: string;
   distinctJson: string;
   birthMode: string;
+  /** "1" stamps the seq `bf` field: the run's TaskRun row records its redis-primary birth. */
+  birthFlag: string;
 };
 
 export type SnapshotStoreMetrics = {
@@ -524,7 +530,8 @@ export class RedisSnapshotStore {
 
   /**
    * The raw pending unit JSON, or undefined. Recovery parses it, so a corrupt payload is a
-   * structural error it can quarantine, not a retriable availability error.
+   * structural error it can quarantine, not a retriable availability error. It may omit cycle
+   * records; finalize reads them from `staged`.
    */
   async readPreparedUnitRaw(runId: string): Promise<string | undefined> {
     return this.#timed("readPreparedUnitRaw", async () => {
@@ -544,7 +551,7 @@ export class RedisSnapshotStore {
     raw?: string
   ): Promise<{ moved: boolean }> {
     return this.#timed("quarantinePreparedUnit", async () => {
-      const moved = (await this.redis.quarantinePreparedUnit(
+      const moved = (await this.redis.quarantinePreparedUnitKeepingStaged(
         quarantineKey(unit.runId),
         preparedUnitKey(unit.runId),
         JSON.stringify(unit),
@@ -568,6 +575,7 @@ export class RedisSnapshotStore {
         reason: fields.reason ?? "",
         quarantinedAt: fields.quarantinedAt ?? "",
         ...(fields.raw !== undefined ? { raw: fields.raw } : {}),
+        ...(fields.staged !== undefined ? { staged: fields.staged } : {}),
       };
     });
   }
@@ -914,6 +922,7 @@ export class RedisSnapshotStore {
       orderCount,
       distinctJson,
       birthMode: pe.kind === "birth" ? residency : "",
+      birthFlag: pe.kind === "birth" && pe.redisPrimaryBirthRecorded ? "1" : "",
     };
   }
 
@@ -939,14 +948,22 @@ export class RedisSnapshotStore {
         }
       }
       const staged = unit.entries.map((pe) => this.#stageEntry(pe, unit.residency));
+      // Records travel and are stored once, in `staged`, the only field finalize reads. Readers of
+      // `unit` (recovery, quarantine, the idempotency check) never need them.
+      const unitWithoutRecords = {
+        ...unit,
+        entries: unit.entries.map((pe) =>
+          pe.cycle?.records ? { ...pe, cycle: { ...pe.cycle, records: undefined } } : pe
+        ),
+      };
       const first = unit.entries[0];
       const firstGuarded = first !== undefined && first.expectedCur !== undefined;
-      const reply = (await this.redis.prepareSnapshotUnit(
+      const reply = (await this.redis.prepareSnapshotUnitComparingStaged(
         snapshotKeys(runId).cur,
         preparedUnitKey(runId),
         pendingStreamKeyForRun(runId),
         unit.transitionToken,
-        JSON.stringify(unit),
+        JSON.stringify(unitWithoutRecords),
         JSON.stringify(staged),
         firstGuarded ? "1" : "0",
         first?.expectedCur ?? "",
@@ -995,7 +1012,7 @@ export class RedisSnapshotStore {
   async finalize(runId: string, transitionToken: string): Promise<FinalizeResult> {
     return this.#timed("finalize", async () => {
       const k = snapshotKeys(runId);
-      const reply = (await this.redis.finalizeSnapshotUnit(
+      const reply = (await this.redis.finalizeSnapshotUnitStampingBirthFlag(
         k.e,
         k.idx,
         k.cur,
@@ -1375,7 +1392,7 @@ export class RedisSnapshotStore {
     // Writes one entry with no guards; callers validate first. Include it after the eKey, idxKey,
     // curKey, seqKey, resKey and wpKey locals. Returns { seq, cycleSeq, ttl, mismatch }.
     const APPLY_FUNCTION = `
-      local function applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode)
+      local function applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode, birthFlag)
         local seq = redis.call('HINCRBY', seqKey, 'e', 1)
 
         -- Birth only: stamp the state version and residency.
@@ -1383,6 +1400,10 @@ export class RedisSnapshotStore {
           redis.call('HSET', seqKey, 'sv', '${SNAPSHOT_STATE_VERSION}')
           if birthMode ~= '' then
             redis.call('SET', resKey, birthMode)
+          end
+          -- bf: the run's TaskRun row records its redis-primary birth. Older scripts ignore it.
+          if birthFlag == '1' then
+            redis.call('HSET', seqKey, 'bf', '1')
           end
         end
 
@@ -1553,14 +1574,14 @@ export class RedisSnapshotStore {
           redis.call('HSET', seqKey, 'g', '1')
         end
 
-        local r = applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode)
+        local r = applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode, '')
         return { '${WRITTEN}', tostring(r[1]), tostring(r[2]), r[3], tostring(r[4]) }
       `,
     });
 
     // See prepare(). The pending stream shares the run's {pNNN} slot, so the unit and its stream
     // entry are written in one script.
-    this.redis.defineCommand("prepareSnapshotUnit", {
+    this.redis.defineCommand("prepareSnapshotUnitComparingStaged", {
       numberOfKeys: 3,
       lua: `
         local curKey = KEYS[1]
@@ -1579,7 +1600,8 @@ export class RedisSnapshotStore {
           if storedToken ~= token then
             return { 'busy' }
           end
-          if redis.call('HGET', prepKey, 'unit') == unitJson then
+          -- unit holds no records, so staged is compared too: a records-only change is a conflict.
+          if redis.call('HGET', prepKey, 'unit') == unitJson and redis.call('HGET', prepKey, 'staged') == stagedJson then
             return { 'idempotent', redis.call('HGET', prepKey, 'sid') or '' }
           end
           return { 'conflict' }
@@ -1603,7 +1625,7 @@ export class RedisSnapshotStore {
     });
 
     // See finalize().
-    this.redis.defineCommand("finalizeSnapshotUnit", {
+    this.redis.defineCommand("finalizeSnapshotUnitStampingBirthFlag", {
       numberOfKeys: 7,
       lua: `
         ${PRELUDE}
@@ -1635,7 +1657,7 @@ export class RedisSnapshotStore {
         end
         for i = 1, #staged do
           local e = staged[i]
-          applyEntry(e.kind, e.id, e.raw, e.valid, e.isTerminal, ttlMs, e.cycleMode, e.cycleSeqIn, e.orderJson, e.records, e.orderCount, e.distinctJson, e.birthMode)
+          applyEntry(e.kind, e.id, e.raw, e.valid, e.isTerminal, ttlMs, e.cycleMode, e.cycleSeqIn, e.orderJson, e.records, e.orderCount, e.distinctJson, e.birthMode, e.birthFlag)
         end
 
         local head = redis.call('GET', curKey) or ''
@@ -1672,7 +1694,7 @@ export class RedisSnapshotStore {
     });
 
     // See quarantinePreparedUnit(). The stream entry is left for the recovery sweep to settle.
-    this.redis.defineCommand("quarantinePreparedUnit", {
+    this.redis.defineCommand("quarantinePreparedUnitKeepingStaged", {
       numberOfKeys: 2,
       lua: `
         local quarantineKey = KEYS[1]
@@ -1690,6 +1712,11 @@ export class RedisSnapshotStore {
         redis.call('HSET', quarantineKey, 'unit', ARGV[1], 'reason', ARGV[2], 'quarantinedAt', ARGV[3])
         if ARGV[5] == '1' then
           redis.call('HSET', quarantineKey, 'raw', ARGV[6])
+        end
+        -- Keep the staged entries too: they hold the cycle records finalize applies.
+        local staged = redis.call('HGET', prepKey, 'staged')
+        if staged then
+          redis.call('HSET', quarantineKey, 'staged', staged)
         end
         -- A corrupt unit with no token keeps its prep key for inspection.
         if tok then
@@ -2042,7 +2069,7 @@ declare module "@internal/redis" {
       id: string,
       callback?: Callback<number>
     ): Result<number, Context>;
-    prepareSnapshotUnit(
+    prepareSnapshotUnitComparingStaged(
       curKey: string,
       prepKey: string,
       pendingKey: string,
@@ -2054,7 +2081,7 @@ declare module "@internal/redis" {
       runId: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
-    finalizeSnapshotUnit(
+    finalizeSnapshotUnitStampingBirthFlag(
       eKey: string,
       idxKey: string,
       curKey: string,
@@ -2072,7 +2099,7 @@ declare module "@internal/redis" {
       token: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
-    quarantinePreparedUnit(
+    quarantinePreparedUnitKeepingStaged(
       quarantineKey: string,
       prepKey: string,
       unitJson: string,

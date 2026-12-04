@@ -1,5 +1,32 @@
 # trigger.dev
 
+## 4.9.3
+
+### Patch Changes
+
+- Add `trigger.dev dev list` to list your active dev branches, with when each was last used and whether a dev CLI is connected. Use `--json` to script cleanup with `trigger.dev dev archive --branch <name>`. `GET /api/v1/projects/{ref}/branches?env=development` returns the same list. ([`81c363441148d3cef53d47a9287a5adf2c030780`](https://github.com/triggerdotdev/trigger.dev/commit/81c363441148d3cef53d47a9287a5adf2c030780))
+- MCP server: tool descriptions no longer point to a tool that does not exist. ([`cb60133e6b584ddc7f3ea4c31ea04661e1f40175`](https://github.com/triggerdotdev/trigger.dev/commit/cb60133e6b584ddc7f3ea4c31ea04661e1f40175))
+- With `processKeepAlive` on, a new process that replaces one that suspended now imports the init file and the last run's task file while the machine waits, so the next run of that task starts without the import. Set `TRIGGER_PRELOAD_DISABLED=1` in your environment to turn it off. ([`c906338f0fe8a0c38d194ba9d011ea110454bb22`](https://github.com/triggerdotdev/trigger.dev/commit/c906338f0fe8a0c38d194ba9d011ea110454bb22))
+- Fix runs on a preloaded task process exporting their spans and logs without the environment, project and machine, so their traces showed only the root span and no logs. ([`aacf1c8e01b5cc5f554fa99ce608c58240e05e64`](https://github.com/triggerdotdev/trigger.dev/commit/aacf1c8e01b5cc5f554fa99ce608c58240e05e64))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.3`
+  - `@trigger.dev/build@4.9.3`
+  - `@trigger.dev/schema-to-json@4.9.3`
+
+## 4.9.2
+
+### Patch Changes
+
+- `dev`, `dev archive`, `env`, `runs`, `tasks trigger`, `webhooks secret` and `report` now accept an environment API key in `TRIGGER_ACCESS_TOKEN`, so they can run without a personal login. Use a key with no restrictions from a Development environment for `dev --branch` and `dev archive`. ([`a823591184ab13cc7c0b760ad58f98fab25d4118`](https://github.com/triggerdotdev/trigger.dev/commit/a823591184ab13cc7c0b760ad58f98fab25d4118))
+- `dev --branch` now receives run notifications for the branch's runs and, if the CLI exits unexpectedly, cancels the branch's active runs. Previously both acted on the default dev environment instead of the branch. ([`48290f3cabbe0ef9641b0f8f4f7b7bc117169c3e`](https://github.com/triggerdotdev/trigger.dev/commit/48290f3cabbe0ef9641b0f8f4f7b7bc117169c3e))
+- MCP server: clearer project errors, a working `--project-ref`, and a hint when a tool argument is unknown. ([`b3df6de892b9c56882c664a1052a48a2bda3410b`](https://github.com/triggerdotdev/trigger.dev/commit/b3df6de892b9c56882c664a1052a48a2bda3410b))
+- MCP run tools find a run's project and environment from its run ID. ([`306fd5de99295bd160ca4f3b0ac8045f21337844`](https://github.com/triggerdotdev/trigger.dev/commit/306fd5de99295bd160ca4f3b0ac8045f21337844))
+- MCP server: project data in tool output is marked as data, and very large outputs are cut. ([`b3881e530f02819881bc887bb255b1d1dead6b8a`](https://github.com/triggerdotdev/trigger.dev/commit/b3881e530f02819881bc887bb255b1d1dead6b8a))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.2`
+  - `@trigger.dev/build@4.9.2`
+  - `@trigger.dev/schema-to-json@4.9.2`
+
 ## 4.9.1
 
 ### Patch Changes

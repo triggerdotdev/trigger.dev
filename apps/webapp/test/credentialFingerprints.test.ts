@@ -120,7 +120,6 @@ describe("root API key fingerprints", () => {
         { call: "save", hash: graceEndedHash },
         { call: "markRevoked", hash: graceEndedHash },
       ]);
-      // The marks run in parallel, so their order is not fixed.
       expect(revoked).toHaveLength(2);
       expect(revoked).toEqual(
         expect.arrayContaining([
@@ -538,7 +537,6 @@ describe("member removal fingerprints", () => {
         { call: "save", hash: oldHash },
         { call: "markRevoked", hash: oldHash },
       ]);
-      // The marks run in parallel, so their order is not fixed.
       expect(revoked).toHaveLength(2);
       expect(revoked).toEqual(
         expect.arrayContaining([
@@ -719,6 +717,290 @@ describe("member removal fingerprints", () => {
           }),
         ])
       );
+    }
+  );
+
+  // Catches: a failed batch save letting the removal go ahead with keys that have no fingerprint.
+  containerTest(
+    "a failed batch fingerprint save fails the removal and changes nothing",
+    async ({ prisma }) => {
+      const { organization, admin, removedMember, environment, additionalKey } =
+        await memberWithDevelopmentKeys(prisma);
+      installAuditLogPlugin({ batch: true, failSaves: true });
+
+      await expect(
+        removeTeamMember(
+          { userId: admin.id, slug: organization.slug, memberId: removedMember.id },
+          prisma
+        )
+      ).rejects.toThrow("Something went wrong. Please try again.");
+
+      await expect(
+        prisma.orgMember.findUnique({ where: { id: removedMember.id } })
+      ).resolves.not.toBeNull();
+      await expect(
+        prisma.runtimeEnvironment.findUniqueOrThrow({ where: { id: environment.id } })
+      ).resolves.toMatchObject({ apiKey: environment.apiKey });
+      await expect(
+        prisma.apiKey.findUniqueOrThrow({ where: { keyHash: additionalKey.keyHash } })
+      ).resolves.toMatchObject({ revokedAt: null });
+    }
+  );
+
+  // Catches: a failed save after the removal commits also losing the revocation marks.
+  containerTest(
+    "a failed batch save after the removal still marks the old keys revoked",
+    async ({ prisma }) => {
+      const { organization, admin, removedMember, environment, additionalKey } =
+        await memberWithDevelopmentKeys(prisma);
+      installAuditLogPlugin({ batch: true });
+      const member = { id: removedMember.id, organizationId: organization.id };
+      const actor = userActor(admin.id);
+      const newKeys = await prepareMemberRemovalKeys(prisma, member, actor);
+      const { credentials } = await prisma.$transaction((tx) =>
+        deleteOrgMember(tx, member, newKeys)
+      );
+      const { saved, revoked } = installAuditLogPlugin({ batch: true, failSaves: true });
+
+      recordMemberRemovalCredentials(credentials, actor);
+      await auditLogs.flush();
+
+      expect(saved).toEqual([]);
+      expect(revoked).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            hash: hashApiKey(environment.apiKey),
+            reason: "member_removed",
+            replacedByHash: hashApiKey(newKeys.get(environment.id)!),
+          }),
+          expect.objectContaining({ hash: additionalKey.keyHash, reason: "member_removed" }),
+        ])
+      );
+    }
+  );
+
+  // Catches: a root key the member rotated shortly before their removal still working through its
+  // grace period after they're removed.
+  containerTest(
+    "ends the grace period of a key the member rotated before the removal",
+    async ({ prisma }) => {
+      const { organization, admin, removedMember, environment } =
+        await memberWithDevelopmentKeys(prisma);
+      const rotatedKey = environment.apiKey;
+      const currentKey = uniqueId("tr_dev");
+      await prisma.runtimeEnvironment.update({
+        where: { id: environment.id },
+        data: { apiKey: currentKey },
+      });
+      const otherEnvironment = await createRuntimeEnvironment(prisma, {
+        projectId: (
+          await prisma.project.findFirstOrThrow({ where: { organizationId: organization.id } })
+        ).id,
+        organizationId: organization.id,
+        type: "DEVELOPMENT",
+      });
+      const graceUntil = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await prisma.revokedApiKey.createMany({
+        data: [
+          { apiKey: rotatedKey, runtimeEnvironmentId: environment.id, expiresAt: graceUntil },
+          // Another member's environment: its grace period is left alone.
+          {
+            apiKey: uniqueId("tr_dev"),
+            runtimeEnvironmentId: otherEnvironment.id,
+            expiresAt: graceUntil,
+          },
+        ],
+      });
+      const rbac = rbacPlugin.create(prisma, { forceFallback: true });
+      const authenticate = (key: string) =>
+        rbac.authenticateBearer(
+          new Request("https://example.com", { headers: { Authorization: `Bearer ${key}` } })
+        );
+      await expect(authenticate(rotatedKey)).resolves.toMatchObject({ ok: true });
+      const { saved, revoked } = installAuditLogPlugin({ batch: true });
+
+      await removeTeamMember(
+        { userId: admin.id, slug: organization.slug, memberId: removedMember.id },
+        prisma
+      );
+      await auditLogs.flush();
+
+      await expect(authenticate(rotatedKey)).resolves.toMatchObject({ ok: false, status: 401 });
+      await expect(authenticate(currentKey)).resolves.toMatchObject({ ok: false, status: 401 });
+      const ended = await prisma.revokedApiKey.findFirstOrThrow({ where: { apiKey: rotatedKey } });
+      expect(ended.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+      await expect(
+        prisma.revokedApiKey.findFirstOrThrow({
+          where: { runtimeEnvironmentId: otherEnvironment.id },
+        })
+      ).resolves.toMatchObject({ expiresAt: graceUntil });
+      expect(saved).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ hash: hashApiKey(rotatedKey), environmentId: environment.id }),
+        ])
+      );
+      expect(revoked).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            hash: hashApiKey(rotatedKey),
+            graceUntil: expect.any(Date),
+            replacedByHash: null,
+          }),
+        ])
+      );
+    }
+  );
+
+  // Catches: one failed save, with a plugin that saves one key at a time, skipping the saves after
+  // it, which leaves those keys' revocation marks with no row to update.
+  containerTest(
+    "one failed save after the removal doesn't skip the other keys' saves",
+    async ({ prisma }) => {
+      const { organization, project, admin, removedMember, environment } =
+        await memberWithDevelopmentKeys(prisma);
+      const secondEnvironment = await createRuntimeEnvironment(prisma, {
+        projectId: project.id,
+        organizationId: organization.id,
+        orgMemberId: removedMember.id,
+        type: "DEVELOPMENT",
+      });
+      installAuditLogPlugin();
+      const member = { id: removedMember.id, organizationId: organization.id };
+      const actor = userActor(admin.id);
+      const newKeys = await prepareMemberRemovalKeys(prisma, member, actor);
+      const { credentials } = await prisma.$transaction((tx) =>
+        deleteOrgMember(tx, member, newKeys)
+      );
+      const oldHashes = [environment, secondEnvironment].map((env) => hashApiKey(env.apiKey));
+      const failingHash = hashApiKey(credentials.rotatedRootApiKeys[0].previousApiKey);
+      const { saved, revoked } = installAuditLogPlugin({
+        onSave: async (input) => {
+          if (input.hash === failingHash) throw new Error("control plane unavailable");
+        },
+      });
+
+      recordMemberRemovalCredentials(credentials, actor);
+      await auditLogs.flush();
+
+      const savedHashes = saved.map((input) => input.hash);
+      expect(savedHashes).not.toContain(failingHash);
+      expect(savedHashes).toEqual(
+        expect.arrayContaining(oldHashes.filter((hash) => hash !== failingHash))
+      );
+      expect(revoked.map((input) => input.hash)).toEqual(expect.arrayContaining(oldHashes));
+    }
+  );
+
+  // Catches: a member blocking their own removal by owning more development environments than
+  // the removal can rotate inside its transaction. A member can grow the count without limit by
+  // creating and archiving dev branches, so the removal must not slow down per environment.
+  containerTest(
+    "removes a member who owns 20,000 development environments, most of them archived",
+    { timeout: 180_000 },
+    async ({ prisma }) => {
+      const environmentCount = 20_000;
+      const activeCount = 10;
+      const { organization, project, user: admin } = await createTestOrgProjectWithMember(prisma);
+      const removed = await createTestUser(prisma);
+      const removedMember = await prisma.orgMember.create({
+        data: { organizationId: organization.id, userId: removed.id, role: "MEMBER" },
+      });
+      const archivedAt = new Date();
+      const environments = Array.from({ length: environmentCount }, (_, index) => ({
+        slug: uniqueId(`branch-${index}`),
+        shortcode: uniqueId("sc"),
+        apiKey: uniqueId("tr_dev"),
+        pkApiKey: uniqueId("pk_dev"),
+        type: "DEVELOPMENT" as const,
+        projectId: project.id,
+        organizationId: organization.id,
+        orgMemberId: removedMember.id,
+        archivedAt: index < activeCount ? null : archivedAt,
+      }));
+      for (let start = 0; start < environmentCount; start += 5_000) {
+        await prisma.runtimeEnvironment.createMany({
+          data: environments.slice(start, start + 5_000),
+        });
+      }
+      const seeded = await prisma.runtimeEnvironment.findMany({
+        where: { orgMemberId: removedMember.id },
+        select: { id: true, apiKey: true, archivedAt: true },
+      });
+      expect(seeded).toHaveLength(environmentCount);
+      const previousKeyById = new Map(seeded.map((env) => [env.id, env.apiKey]));
+      const archivedEnvironment = seeded.find((env) => env.archivedAt !== null)!;
+      const additionalKeys = seeded.slice(0, 3).map((env) => ({
+        environmentId: env.id,
+        ...generateAdditionalApiKey("DEVELOPMENT"),
+      }));
+      await prisma.apiKey.createMany({
+        data: additionalKeys.map((key) => ({
+          name: "Development key",
+          runtimeEnvironmentId: key.environmentId,
+          keyHash: key.keyHash,
+          lastFour: key.lastFour,
+          scopes: ["admin"],
+        })),
+      });
+      const rbac = rbacPlugin.create(prisma, { forceFallback: true });
+      const authenticate = (key: string) =>
+        rbac.authenticateBearer(
+          new Request("https://example.com", { headers: { Authorization: `Bearer ${key}` } })
+        );
+      // Root key auth doesn't check archivedAt, so an archived branch's key works until rotated.
+      await expect(authenticate(archivedEnvironment.apiKey)).resolves.toMatchObject({ ok: true });
+      const { saved, revoked, batches } = installAuditLogPlugin({ batch: true });
+
+      await removeTeamMember(
+        { userId: admin.id, slug: organization.slug, memberId: removedMember.id },
+        prisma
+      );
+      await auditLogs.flush();
+
+      await expect(
+        prisma.orgMember.findUnique({ where: { id: removedMember.id } })
+      ).resolves.toBeNull();
+      const rotated = await prisma.runtimeEnvironment.findMany({
+        where: { id: { in: [...previousKeyById.keys()] } },
+        select: { id: true, apiKey: true, orgMemberId: true },
+      });
+      expect(rotated).toHaveLength(environmentCount);
+      expect(rotated.filter((env) => env.apiKey === previousKeyById.get(env.id))).toEqual([]);
+      expect(rotated.every((env) => env.orgMemberId === null)).toBe(true);
+      expect(new Set(rotated.map((env) => env.apiKey)).size).toBe(environmentCount);
+      await expect(authenticate(archivedEnvironment.apiKey)).resolves.toMatchObject({
+        ok: false,
+        status: 401,
+      });
+      await expect(
+        prisma.apiKey.count({
+          where: { keyHash: { in: additionalKeys.map((key) => key.keyHash) }, revokedAt: null },
+        })
+      ).resolves.toBe(0);
+
+      // Every new key was saved before it was set, and every old key is marked revoked with its
+      // replacement named.
+      const savedHashes = new Set(saved.map((input) => input.hash));
+      expect(rotated.filter((env) => !savedHashes.has(hashApiKey(env.apiKey)))).toEqual([]);
+      const revokedByHash = new Map(revoked.map((input) => [input.hash, input]));
+      for (const env of rotated) {
+        expect(revokedByHash.get(hashApiKey(previousKeyById.get(env.id)!))).toMatchObject({
+          reason: "member_removed",
+          revokedBy: { type: "user", id: admin.id },
+          replacedByHash: hashApiKey(env.apiKey),
+        });
+      }
+      for (const key of additionalKeys) {
+        expect(revokedByHash.get(key.keyHash)).toMatchObject({ reason: "member_removed" });
+      }
+      // Batched: one save before the removal, then saves and marks in chunks after it commits.
+      const [prepared, ...afterCommit] = batches;
+      expect(prepared).toEqual({ call: "saveMany", count: environmentCount });
+      expect(afterCommit.every((batch) => batch.count <= 1_000)).toBe(true);
+      const total = (call: string) =>
+        afterCommit.filter((batch) => batch.call === call).reduce((sum, b) => sum + b.count, 0);
+      expect(total("saveMany")).toBe(environmentCount);
+      expect(total("markManyRevoked")).toBe(environmentCount + additionalKeys.length);
     }
   );
 });

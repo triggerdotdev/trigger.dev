@@ -254,10 +254,7 @@ function classifyHostedTools(hosted: string[], cli: string[], remoteOnly: string
 const toJson = (shape: z.ZodRawShape) => z.toJSONSchema(z.object(shape), { io: "input" });
 
 const REMOTE_DESCRIBED = ["projectRef", "environment", "branch"];
-const REMOTE_ONLY_ARGS: Record<string, string[]> = {
-  list_projects: ["organization", "search"],
-  submit_feedback: ["type"],
-};
+const REMOTE_ONLY_ARGS: Record<string, string[]> = {};
 const twinSchema = (shape: z.ZodRawShape, remoteOnly: string[] = []) => {
   const { configPath: _configPath, ...kept } = shape;
   const rest = Object.fromEntries(

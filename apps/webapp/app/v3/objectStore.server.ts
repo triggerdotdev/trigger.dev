@@ -58,14 +58,70 @@ export function formatStorageUri(path: string, protocol?: string): string {
 
 export const INVALID_PACKET_STORAGE_PATH = "Invalid packet storage path";
 
+/**
+ * A pointer's path as the object store reads it: normalised, with each segment percent-decoded
+ * once, as S3 decodes a presigned URL's path. Undefined when it can't be read safely.
+ */
+function canonicalPacketPath(pointer: unknown): string | undefined {
+  if (typeof pointer !== "string") return undefined;
+  try {
+    return resolveSafePacketRelativePath(parseStorageUri(pointer).path)
+      .split("/")
+      .map(decodeURIComponent)
+      .join("/");
+  } catch {
+    return undefined;
+  }
+}
+
 /** True when a stored-payload pointer, once normalised, sits under `prefix/`. Fails closed. */
 export function isPacketPathUnder(pointer: unknown, prefix: string): boolean {
-  if (typeof pointer !== "string") return false;
-  try {
-    return resolveSafePacketRelativePath(parseStorageUri(pointer).path).startsWith(`${prefix}/`);
-  } catch {
-    return false;
-  }
+  return canonicalPacketPath(pointer)?.startsWith(`${prefix}/`) ?? false;
+}
+
+const ENVIRONMENT_PACKET_ROOT = "env";
+
+type PacketNamespaceEnvironment = Pick<AuthenticatedEnvironment, "id" | "type">;
+
+export type PacketEnvironment = PacketNamespaceEnvironment & {
+  slug: string;
+  project: { externalRef: string };
+};
+
+/**
+ * Every member's development environment (and their dev branches) can share a slug, so they share
+ * an object-store prefix. Their packets go under the environment id inside it, which makes a
+ * pointer show which environment it belongs to. Other environments have their own prefix.
+ */
+function environmentPacketNamespace(environment: PacketNamespaceEnvironment): string | undefined {
+  return environment.type === "DEVELOPMENT"
+    ? `${ENVIRONMENT_PACKET_ROOT}/${environment.id}`
+    : undefined;
+}
+
+/**
+ * Whose a packet pointer is, seen from `environment`. "shared" is a development packet written
+ * before environment namespaces, which any member's environment can reach. A pointer that can't be
+ * read safely counts as another environment's.
+ */
+export function packetPathOwnership(
+  pointer: unknown,
+  environment: PacketNamespaceEnvironment
+): "own" | "other" | "shared" {
+  const namespace = environmentPacketNamespace(environment);
+  if (!namespace) return "own";
+  const path = canonicalPacketPath(pointer);
+  if (path === undefined) return "other";
+  if (path.startsWith(`${namespace}/`)) return "own";
+  return path.startsWith(`${ENVIRONMENT_PACKET_ROOT}/`) ? "other" : "shared";
+}
+
+export function inEnvironmentNamespace(
+  path: string,
+  environment: PacketNamespaceEnvironment
+): string {
+  const namespace = environmentPacketNamespace(environment);
+  return namespace ? `${namespace}/${path}` : path;
 }
 
 export type PacketPresignFailure = {
@@ -263,7 +319,7 @@ export async function uploadPacketToObjectStore(
   }
 
   const { path } = parseStorageUri(filename);
-  const safePath = resolveSafePacketRelativePath(path);
+  const safePath = resolveSafePacketRelativePath(inEnvironmentNamespace(path, environment));
   const key = buildPacketObjectStoreKey(
     environment.project.externalRef,
     environment.slug,
@@ -340,17 +396,17 @@ export async function downloadObjectResponseFromObjectStore(
 /**
  * Copy a stored packet into another environment's prefix and return the packet that points at the
  * copy. A stored packet's path is relative to its environment, so a run replayed into another
- * environment would otherwise point at an object that isn't there. The copy gets a fresh path, so
- * it can't overwrite an object the destination already holds. Inline packets and packets in the
- * same environment are returned unchanged.
+ * environment would otherwise point at an object that isn't there or that belongs to another
+ * member. The copy gets a fresh path, so it can't overwrite an object the destination already
+ * holds. Inline packets and packets in the same environment are returned unchanged.
  */
 export async function copyPacketToEnvironment(
   packet: IOPacket,
-  from: { projectRef: string; envSlug: string },
-  to: { projectRef: string; envSlug: string }
+  from: PacketEnvironment,
+  to: PacketEnvironment
 ): Promise<IOPacket> {
   if (packet.dataType !== "application/store" || !packet.data) return packet;
-  if (from.projectRef === to.projectRef && from.envSlug === to.envSlug) return packet;
+  if (from.id === to.id) return packet;
 
   const { protocol, path } = parseStorageUri(packet.data);
   const client = getObjectStoreClient(protocol);
@@ -359,11 +415,11 @@ export async function copyPacketToEnvironment(
   }
 
   const source = await client.getObjectResponse(
-    buildPacketObjectStoreKey(from.projectRef, from.envSlug, path)
+    buildPacketObjectStoreKey(from.project.externalRef, from.slug, path)
   );
-  const copyPath = `replays/${randomUUID()}/${path.split("/").pop()}`;
+  const copyPath = inEnvironmentNamespace(`replays/${randomUUID()}/${path.split("/").pop()}`, to);
   await client.putObject(
-    buildPacketObjectStoreKey(to.projectRef, to.envSlug, copyPath),
+    buildPacketObjectStoreKey(to.project.externalRef, to.slug, copyPath),
     await source.text(),
     source.headers.get("content-type") ?? "application/json"
   );

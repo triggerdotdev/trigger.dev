@@ -226,6 +226,7 @@ model OAuthClient {
   selfReportedName String?
   redirectUris     String[]
   dedupeKey        String?  @unique
+  familyKey        String?
 
   metadataExpiresAt DateTime?
   lastUsedAt        DateTime?

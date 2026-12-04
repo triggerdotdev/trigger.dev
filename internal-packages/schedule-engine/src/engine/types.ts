@@ -1,11 +1,17 @@
 import type { Logger } from "@trigger.dev/core/logger";
 import type { Meter, Tracer } from "@internal/tracing";
-import type { Prisma, PrismaClient } from "@trigger.dev/database";
+import type { PrismaClient } from "@trigger.dev/database";
 import type { RedisOptions } from "@internal/redis";
+import type { AuthenticatedEnvironment } from "@trigger.dev/core/v3/auth/environment";
 
-type SchedulingEnvironment = Prisma.RuntimeEnvironmentGetPayload<{
-  include: { project: true; organization: true; orgMember: true };
-}>;
+/** The environment a schedule fires into: the trigger path's env shape plus the org tombstone. */
+export type SchedulingEnvironment = AuthenticatedEnvironment & {
+  organization: AuthenticatedEnvironment["organization"] & { deletedAt: Date | null };
+};
+
+export type ResolveSchedulingEnvironment = (
+  environmentId: string
+) => Promise<SchedulingEnvironment | null>;
 
 export type TriggerScheduledTaskParams = {
   taskIdentifier: string;
@@ -54,6 +60,11 @@ export interface ScheduleEngineOptions {
   meter?: Meter;
   onTriggerScheduledTask: TriggerScheduledTaskCallback;
   isDevEnvironmentConnectedHandler: (environmentId: string) => Promise<boolean>;
+  /**
+   * Loads the environment a schedule fires into. Defaults to a read through `prisma`; hosts can
+   * pass a cached resolver so a fire doesn't re-read the env, project, org and member rows.
+   */
+  resolveEnvironment?: ResolveSchedulingEnvironment;
   onRegisterScheduleInstance?: (instanceId: string) => Promise<void>;
 }
 

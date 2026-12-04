@@ -10,7 +10,7 @@ import {
   wrapCommandAction,
 } from "../cli/common.js";
 import { loadConfig } from "../config.js";
-import { authenticateForDeploy } from "../deploy/auth.js";
+import { authenticateForProject } from "../utilities/projectAuth.js";
 import {
   archivePreviewBranch,
   shouldUseGithubOidc,
@@ -112,7 +112,7 @@ async function _previewArchiveCommand(dir: string, options: PreviewCommandOption
   if (useOidc) {
     archiveAuth = { type: "oidc", apiUrl: trustedDeployApiUrl(options) };
   } else {
-    const authorization = await authenticateForDeploy({
+    const authorization = await authenticateForProject({
       accessToken: process.env.TRIGGER_ACCESS_TOKEN,
       apiUrl: process.env.TRIGGER_API_URL ?? options.apiUrl,
       profile: options.profile,

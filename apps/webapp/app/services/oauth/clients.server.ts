@@ -1,4 +1,4 @@
-import { type OAuthClient, Prisma } from "@trigger.dev/database";
+import { type OAuthClient, Prisma, type PrismaClientOrTransaction } from "@trigger.dev/database";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { prisma } from "~/db.server";
@@ -88,6 +88,38 @@ export function redirectUriMatches(registered: string, requested: string): boole
   );
 }
 
+/** Groups registrations of one client: loopback ports are dropped and the name is normalised. */
+export function familyKey(redirectUris: string[], name: string | null | undefined): string {
+  const uris = dropKnownRedirects(redirectUris).map((uri) => {
+    const url = loopbackUrl(uri);
+    return url ? `http://${url.hostname}${url.pathname}${url.search}` : uri;
+  });
+  const normalisedName =
+    name == null ? null : name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+  return hashToken(JSON.stringify([[...new Set(uris)].sort(), normalisedName]));
+}
+
+/** Sets the family key of clients stored before it existed; returns how many it set. */
+export async function fillClientFamilyKeys(
+  db: PrismaClientOrTransaction,
+  { batch = 500 } = {}
+): Promise<number> {
+  const rows = await db.oAuthClient.findMany({
+    where: { familyKey: null },
+    select: { id: true, kind: true, clientId: true, redirectUris: true, selfReportedName: true },
+    take: batch,
+  });
+  if (rows.length === 0) return 0;
+  const keys = rows.map((row) =>
+    row.kind === "DCR" ? familyKey(row.redirectUris, row.selfReportedName) : row.clientId
+  );
+  // Raw, so `updatedAt` (the unused-client clock) stays as it is.
+  return db.$executeRaw`
+    UPDATE "OAuthClient" c SET "familyKey" = v."key"
+    FROM unnest(${rows.map((row) => row.id)}::text[], ${keys}::text[]) AS v("id", "key")
+    WHERE c."id" = v."id" AND c."familyKey" IS NULL`;
+}
+
 /** The name shown for a client: a verified name first, then what the client says it is. */
 export function clientDisplayName(client: Pick<OAuthClient, "displayName" | "selfReportedName">) {
   return client.displayName ?? client.selfReportedName ?? "MCP client";
@@ -129,6 +161,7 @@ export async function registerClient(
 
   const redirectUris = [...new Set(redirect_uris)].sort();
   const dedupeKey = hashToken(JSON.stringify([redirectUris, client_name ?? null]));
+  const family = familyKey(redirectUris, client_name);
 
   const client = await prisma.oAuthClient
     .upsert({
@@ -139,8 +172,9 @@ export async function registerClient(
         redirectUris,
         selfReportedName: client_name,
         dedupeKey,
+        familyKey: family,
       },
-      update: { updatedAt: new Date() },
+      update: { updatedAt: new Date(), familyKey: family },
     })
     .catch(async (error) => {
       // A concurrent registration of the same client won the insert.
@@ -231,6 +265,7 @@ export async function resolveClient(
     redirectUris: [...new Set(document.redirect_uris)],
     selfReportedName: document.client_name ?? null,
     metadataExpiresAt: new Date(Date.now() + CIMD_CACHE_MS),
+    familyKey: clientId,
   };
   return prisma.oAuthClient.upsert({
     where: { clientId },

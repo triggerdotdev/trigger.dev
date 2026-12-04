@@ -20,6 +20,20 @@ type AccessRow = {
   connectionBlocked: boolean;
 };
 
+// Blocks of this organization and scope on any registration in the family of the client `c` picked
+// by `client`. A null family key stands for the row's own id.
+const familyBlocks = (
+  organizationId: string | Prisma.Sql,
+  scope: "ORGANIZATION_CLIENT" | "CONNECTION",
+  scopeKey: string,
+  client: Prisma.Sql
+) => Prisma.sql`
+  SELECT b."id" FROM ${sqlDatabaseSchema}."McpClientBlock" b
+  JOIN ${sqlDatabaseSchema}."OAuthClient" bc ON bc."id" = b."oauthClientId"
+  JOIN ${sqlDatabaseSchema}."OAuthClient" c ON COALESCE(c."familyKey", c."id") = COALESCE(bc."familyKey", bc."id")
+  WHERE ${client} AND b."organizationId" = ${organizationId}
+    AND b."scope"::text = ${scope} AND b."scopeKey" = ${scopeKey}`;
+
 // One primary read per call. The client comes from the source PAT, never from the token's claims;
 // a `pat` identity has no OAuth client, so no block applies to it.
 function accessRows(
@@ -28,6 +42,8 @@ function accessRows(
   db: PrismaClientOrTransaction
 ): Promise<AccessRow[]> {
   const sourceTokenId = identity.kind === "uat" ? identity.sourceTokenId : null;
+  const org = Prisma.sql`o."id"`;
+  const tokenClient = Prisma.sql`c."id" = tok."oauthClientId"`;
   return db.$queryRaw<AccessRow[]>`
     SELECT o."id" AS "organizationId", o."slug", o."featureFlags",
       (SELECT f."value" FROM ${sqlDatabaseSchema}."FeatureFlag" f
@@ -35,22 +51,14 @@ function accessRows(
       COALESCE(p."allowMcp", true) AS "allowMcp",
       COALESCE(p."allowConnections", true) AS "allowConnections",
       COALESCE(p."allowPersonalTokens", true) AS "allowPersonalTokens",
-      EXISTS (
-        SELECT 1 FROM ${sqlDatabaseSchema}."McpClientBlock" b
-        WHERE b."organizationId" = o."id" AND b."oauthClientId" = c."oauthClientId"
-          AND b."scope" = 'ORGANIZATION_CLIENT' AND b."scopeKey" = '*'
-      ) AS "clientBlocked",
-      EXISTS (
-        SELECT 1 FROM ${sqlDatabaseSchema}."McpClientBlock" b
-        WHERE b."organizationId" = o."id" AND b."oauthClientId" = c."oauthClientId"
-          AND b."scope" = 'CONNECTION' AND b."scopeKey" = ${identity.userId}
-      ) AS "connectionBlocked"
+      EXISTS (${familyBlocks(org, "ORGANIZATION_CLIENT", "*", tokenClient)}) AS "clientBlocked",
+      EXISTS (${familyBlocks(org, "CONNECTION", identity.userId, tokenClient)}) AS "connectionBlocked"
     FROM ${sqlDatabaseSchema}."Organization" o
     LEFT JOIN ${sqlDatabaseSchema}."McpOrganizationPolicy" p ON p."organizationId" = o."id"
     LEFT JOIN LATERAL (
       SELECT t."oauthClientId" FROM ${sqlDatabaseSchema}."PersonalAccessToken" t
       WHERE t."id" = ${sourceTokenId}::text AND t."userId" = ${identity.userId}
-    ) c ON true
+    ) tok ON true
     WHERE o."id" = ANY(${organizationIds}::text[])`;
 }
 
@@ -174,6 +182,12 @@ export async function blockMcpClient(
   const userId = i.scope === "CONNECTION" ? i.userId : null;
   const scopeKey = userId ?? "*";
   const forUser = userId ? Prisma.sql`AND t."userId" = ${userId}` : Prisma.empty;
+  const blocked = familyBlocks(
+    i.organizationId,
+    i.scope,
+    scopeKey,
+    Prisma.sql`c."id" = ${i.oauthClientId}`
+  );
   const inserted = await db.$executeRaw`
     INSERT INTO ${sqlDatabaseSchema}."McpClientBlock"
       ("id", "organizationId", "scope", "userId", "oauthClientId", "scopeKey", "blockedById")
@@ -183,14 +197,15 @@ export async function blockMcpClient(
       SELECT 1 FROM ${sqlDatabaseSchema}."PersonalAccessToken" t
       JOIN ${sqlDatabaseSchema}."OrgMember" m ON m."userId" = t."userId" AND m."organizationId" = ${i.organizationId}
       WHERE t."oauthClientId" = ${i.oauthClientId} ${forUser}
-    )
+    ) AND NOT EXISTS (${blocked})
     ON CONFLICT ("organizationId", "oauthClientId", "scopeKey") DO NOTHING`;
   if (inserted === 1) return { ok: true };
-  const existing = await db.mcpClientBlock.findFirst({
-    where: { organizationId: i.organizationId, oauthClientId: i.oauthClientId, scopeKey },
-    select: { id: true },
-  });
-  return existing ? CONFLICT : { ok: false, reason: "not_connected" };
+  return (await anyRow(blocked, db)) ? CONFLICT : { ok: false, reason: "not_connected" };
+}
+
+async function anyRow(query: Prisma.Sql, db: PrismaClientOrTransaction): Promise<boolean> {
+  const [row] = await db.$queryRaw<{ found: boolean }[]>`SELECT EXISTS (${query}) AS "found"`;
+  return row?.found === true;
 }
 
 // The column has no limit; metadata-URL client ids are URLs, so allow a long one.
@@ -214,19 +229,21 @@ export async function blockMcpClientByClientId(
   if (!clientId || clientId.length > PUBLIC_CLIENT_ID_MAX) {
     return { ok: false, reason: "unknown_client" };
   }
+  const blocked = familyBlocks(
+    i.organizationId,
+    "ORGANIZATION_CLIENT",
+    "*",
+    Prisma.sql`c."clientId" = ${clientId}`
+  );
   const inserted = await db.$executeRaw`
     INSERT INTO ${sqlDatabaseSchema}."McpClientBlock"
       ("id", "organizationId", "scope", "userId", "oauthClientId", "scopeKey", "blockedById")
-    SELECT ${cuid()}, ${i.organizationId}, 'ORGANIZATION_CLIENT', NULL, c."id", '*', ${i.blockedById}
-    FROM ${sqlDatabaseSchema}."OAuthClient" c
-    WHERE c."clientId" = ${clientId}
+    SELECT ${cuid()}, ${i.organizationId}, 'ORGANIZATION_CLIENT', NULL, n."id", '*', ${i.blockedById}
+    FROM ${sqlDatabaseSchema}."OAuthClient" n
+    WHERE n."clientId" = ${clientId} AND NOT EXISTS (${blocked})
     ON CONFLICT ("organizationId", "oauthClientId", "scopeKey") DO NOTHING`;
   if (inserted === 1) return { ok: true };
-  const existing = await db.mcpClientBlock.findFirst({
-    where: { organizationId: i.organizationId, scopeKey: "*", oauthClient: { clientId } },
-    select: { id: true },
-  });
-  return existing ? CONFLICT : { ok: false, reason: "unknown_client" };
+  return (await anyRow(blocked, db)) ? CONFLICT : { ok: false, reason: "unknown_client" };
 }
 
 const blockFacts = {
@@ -248,11 +265,21 @@ export async function unblockMcpClient(
     }
   | Conflict
 > {
-  const where = { id: i.blockId, organizationId: i.organizationId };
-  const block = await db.mcpClientBlock.findFirst({ where, select: blockFacts });
-  if (!block) return CONFLICT;
-  const deleted = await db.mcpClientBlock.deleteMany({ where });
-  return deleted.count === 1 ? { ok: true, block } : CONFLICT;
+  const found = await db.mcpClientBlock.findFirst({
+    where: { id: i.blockId, organizationId: i.organizationId },
+    select: { ...blockFacts, scopeKey: true },
+  });
+  if (!found) return CONFLICT;
+  const { scopeKey, ...block } = found;
+  const family = familyBlocks(
+    i.organizationId,
+    block.scope,
+    scopeKey,
+    Prisma.sql`c."id" = ${block.oauthClientId}`
+  );
+  const deleted = await db.$executeRaw`
+    DELETE FROM ${sqlDatabaseSchema}."McpClientBlock" WHERE "id" IN (${family})`;
+  return deleted > 0 ? { ok: true, block } : CONFLICT;
 }
 
 // A live OAuth grant of a current member: not revoked, past neither its fixed nor its idle expiry
@@ -282,30 +309,39 @@ export function listMcpClients(
 ): Promise<McpClientListItem[]> {
   return db.$queryRaw<McpClientListItem[]>`
     WITH live AS (${liveGrants(organizationId)}),
-    blocked AS (
-      SELECT "id", "oauthClientId" FROM ${sqlDatabaseSchema}."McpClientBlock"
+    blocks AS (
+      SELECT "id", "oauthClientId", "createdAt" FROM ${sqlDatabaseSchema}."McpClientBlock"
       WHERE "organizationId" = ${organizationId} AND "scope" = 'ORGANIZATION_CLIENT'
     ),
-    counts AS (
-      SELECT "oauthClientId", count(DISTINCT "userId")::int AS "memberCount"
-      FROM live GROUP BY "oauthClientId"
+    clients AS (
+      SELECT c."id", c."displayName", c."selfReportedName", c."kind", c."createdAt",
+        COALESCE(c."familyKey", c."id") AS "family"
+      FROM ${sqlDatabaseSchema}."OAuthClient" c
+      WHERE c."id" IN (SELECT "oauthClientId" FROM live UNION SELECT "oauthClientId" FROM blocks)
     ),
-    ids AS (
-      SELECT "oauthClientId" FROM counts
-      UNION
-      SELECT "oauthClientId" FROM blocked
+    families AS (
+      SELECT DISTINCT ON ("family") * FROM clients ORDER BY "family", "createdAt" DESC, "id"
+    ),
+    counts AS (
+      SELECT k."family", count(DISTINCT l."userId")::int AS "memberCount"
+      FROM live l JOIN clients k ON k."id" = l."oauthClientId"
+      GROUP BY k."family"
+    ),
+    blocked AS (
+      SELECT DISTINCT ON (k."family") k."family", b."id"
+      FROM blocks b JOIN clients k ON k."id" = b."oauthClientId"
+      ORDER BY k."family", b."createdAt", b."id"
     )
-    SELECT c."id", c."displayName", c."selfReportedName", c."kind"::text AS "kind",
+    SELECT f."id", f."displayName", f."selfReportedName", f."kind"::text AS "kind",
       COALESCE(n."memberCount", 0) AS "memberCount",
       b."id" AS "blockId"
-    FROM ids
-    JOIN ${sqlDatabaseSchema}."OAuthClient" c ON c."id" = ids."oauthClientId"
-    LEFT JOIN counts n ON n."oauthClientId" = c."id"
-    LEFT JOIN blocked b ON b."oauthClientId" = c."id"
-    ORDER BY c."displayName" NULLS LAST, c."id"`;
+    FROM families f
+    LEFT JOIN counts n ON n."family" = f."family"
+    LEFT JOIN blocked b ON b."family" = f."family"
+    ORDER BY f."displayName" NULLS LAST, f."id"`;
 }
 
-export type McpConnectionCursor = { userId: string; oauthClientId: string };
+export type McpConnectionCursor = { userId: string; familyKey: string };
 
 export type McpConnectionListItem = {
   userId: string;
@@ -333,10 +369,11 @@ export async function listMcpConnections(
   pageSize = 50
 ): Promise<{ connections: McpConnectionListItem[]; nextCursor: McpConnectionCursor | null }> {
   const after = cursor
-    ? Prisma.sql`WHERE (p."userId", p."oauthClientId") > (${cursor.userId}, ${cursor.oauthClientId})`
+    ? Prisma.sql`WHERE (p."userId", p."family") > (${cursor.userId}, ${cursor.familyKey})`
     : Prisma.empty;
   const rows = await db.$queryRaw<
     (Omit<McpConnectionListItem, "block"> & {
+      family: string;
       blockId: string | null;
       blockScope: "CONNECTION" | "ORGANIZATION_CLIENT" | null;
       blockedById: string | null;
@@ -345,27 +382,36 @@ export async function listMcpConnections(
     })[]
   >`
     WITH live AS (
-      SELECT g."userId", g."oauthClientId", min(g."createdAt") AS "firstConnectedAt"
+      SELECT g."userId", COALESCE(gc."familyKey", gc."id") AS "family",
+        min(g."createdAt") AS "firstConnectedAt",
+        (array_agg(g."oauthClientId" ORDER BY g."createdAt" DESC, g."oauthClientId"))[1] AS "oauthClientId"
       FROM (${liveGrants(organizationId)}) g
-      GROUP BY g."userId", g."oauthClientId"
+      JOIN ${sqlDatabaseSchema}."OAuthClient" gc ON gc."id" = g."oauthClientId"
+      GROUP BY g."userId", COALESCE(gc."familyKey", gc."id")
+    ),
+    blocks AS (
+      SELECT b.*, COALESCE(bc."familyKey", bc."id") AS "family"
+      FROM ${sqlDatabaseSchema}."McpClientBlock" b
+      JOIN ${sqlDatabaseSchema}."OAuthClient" bc ON bc."id" = b."oauthClientId"
+      WHERE b."organizationId" = ${organizationId}
     ),
     connection_blocks AS (
-      SELECT b.* FROM ${sqlDatabaseSchema}."McpClientBlock" b
-      WHERE b."organizationId" = ${organizationId} AND b."scope" = 'CONNECTION'
+      SELECT DISTINCT ON ("userId", "family") * FROM blocks WHERE "scope" = 'CONNECTION'
+      ORDER BY "userId", "family", "createdAt", "id"
     ),
     client_blocks AS (
-      SELECT b.* FROM ${sqlDatabaseSchema}."McpClientBlock" b
-      WHERE b."organizationId" = ${organizationId} AND b."scope" = 'ORGANIZATION_CLIENT'
+      SELECT DISTINCT ON ("family") * FROM blocks WHERE "scope" = 'ORGANIZATION_CLIENT'
+      ORDER BY "family", "createdAt", "id"
     ),
     pairs AS (
-      SELECT "userId", "oauthClientId" FROM live
+      SELECT "userId", "family" FROM live
       UNION
-      SELECT "userId", "oauthClientId" FROM connection_blocks
+      SELECT "userId", "family" FROM connection_blocks
     )
-    SELECT p."userId", (m."id" IS NOT NULL) AS "isMember",
+    SELECT p."userId", p."family", (m."id" IS NOT NULL) AS "isMember",
       CASE WHEN m."id" IS NOT NULL THEN COALESCE(u."displayName", u."name") END AS "userName",
       CASE WHEN m."id" IS NOT NULL THEN u."email" END AS "userEmail",
-      p."oauthClientId", c."displayName" AS "clientDisplayName",
+      c."id" AS "oauthClientId", c."displayName" AS "clientDisplayName",
       c."selfReportedName" AS "clientSelfReportedName", l."firstConnectedAt",
       COALESCE(cb."id", ob."id") AS "blockId",
       COALESCE(cb."scope", ob."scope")::text AS "blockScope",
@@ -375,20 +421,28 @@ export async function listMcpConnections(
     FROM pairs p
     JOIN ${sqlDatabaseSchema}."User" u ON u."id" = p."userId"
     LEFT JOIN ${sqlDatabaseSchema}."OrgMember" m ON m."userId" = p."userId" AND m."organizationId" = ${organizationId}
-    JOIN ${sqlDatabaseSchema}."OAuthClient" c ON c."id" = p."oauthClientId"
-    LEFT JOIN live l ON l."userId" = p."userId" AND l."oauthClientId" = p."oauthClientId"
-    LEFT JOIN connection_blocks cb ON cb."userId" = p."userId" AND cb."oauthClientId" = p."oauthClientId"
-    LEFT JOIN client_blocks ob ON ob."oauthClientId" = p."oauthClientId"
+    LEFT JOIN live l ON l."userId" = p."userId" AND l."family" = p."family"
+    LEFT JOIN connection_blocks cb ON cb."userId" = p."userId" AND cb."family" = p."family"
+    LEFT JOIN client_blocks ob ON ob."family" = p."family"
+    JOIN ${sqlDatabaseSchema}."OAuthClient" c ON c."id" = COALESCE(l."oauthClientId", cb."oauthClientId")
     LEFT JOIN ${sqlDatabaseSchema}."User" bu ON bu."id" = COALESCE(cb."blockedById", ob."blockedById")
     ${after}
-    ORDER BY p."userId", p."oauthClientId"
+    ORDER BY p."userId", p."family"
     LIMIT ${pageSize + 1}`;
 
   const page = rows.slice(0, pageSize);
   const last = page.at(-1);
   return {
     connections: page.map(
-      ({ blockId, blockScope, blockedById, blockedByName, blockedAt, ...connection }) => ({
+      ({
+        family: _family,
+        blockId,
+        blockScope,
+        blockedById,
+        blockedByName,
+        blockedAt,
+        ...connection
+      }) => ({
         ...connection,
         block:
           blockId && blockScope && blockedAt
@@ -397,9 +451,7 @@ export async function listMcpConnections(
       })
     ),
     nextCursor:
-      rows.length > pageSize && last
-        ? { userId: last.userId, oauthClientId: last.oauthClientId }
-        : null,
+      rows.length > pageSize && last ? { userId: last.userId, familyKey: last.family } : null,
   };
 }
 
@@ -414,11 +466,13 @@ export async function mcpBlockingOrganizations(
 ): Promise<Map<string, string[]>> {
   if (oauthClientIds.length === 0) return new Map();
   const rows = await db.$queryRaw<{ oauthClientId: string; title: string }[]>`
-    SELECT DISTINCT b."oauthClientId", o."title"
+    SELECT DISTINCT c."id" AS "oauthClientId", o."title"
     FROM ${sqlDatabaseSchema}."McpClientBlock" b
     JOIN ${sqlDatabaseSchema}."Organization" o ON o."id" = b."organizationId" AND o."deletedAt" IS NULL
     JOIN ${sqlDatabaseSchema}."OrgMember" m ON m."organizationId" = o."id" AND m."userId" = ${userId}
-    WHERE b."oauthClientId" = ANY(${oauthClientIds}::text[])
+    JOIN ${sqlDatabaseSchema}."OAuthClient" bc ON bc."id" = b."oauthClientId"
+    JOIN ${sqlDatabaseSchema}."OAuthClient" c ON COALESCE(c."familyKey", c."id") = COALESCE(bc."familyKey", bc."id")
+    WHERE c."id" = ANY(${oauthClientIds}::text[])
       AND (
         (b."scope" = 'ORGANIZATION_CLIENT' AND b."scopeKey" = '*')
         OR (b."scope" = 'CONNECTION' AND b."scopeKey" = ${userId})

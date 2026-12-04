@@ -106,12 +106,54 @@ describe("dashboard agent `in` proxy — a failed mint", () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
-  it("still forwards a non-JSON body unchanged", async () => {
+  it("refuses a non-JSON body instead of forwarding it", async () => {
     const response = await post("not json at all");
 
+    expect(response.status).toBe(400);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a message with a part that isn't text, before minting anything", async () => {
+    const response = await post(
+      JSON.stringify({
+        kind: "message",
+        payload: {
+          message: {
+            parts: [
+              { type: "text", text: "summarize this" },
+              { type: "file", url: "http://files.internal.test/x", mediaType: "text/plain" },
+            ],
+          },
+        },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "unsupported_message_part" });
+    expect(mocks.mint).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses head-start signals and unknown kinds from the browser", async () => {
+    for (const chunk of [
+      { kind: "handover", partialAssistantMessage: [], isFinal: false },
+      { kind: "handover-skip" },
+      { kind: "something-else" },
+      { payload: { message: { parts: [] } } },
+      null,
+    ]) {
+      const response = await post(JSON.stringify(chunk));
+      expect(response.status).toBe(400);
+    }
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("forwards a stop unchanged", async () => {
+    const stop = JSON.stringify({ kind: "stop" });
+    const response = await post(stop);
+
     expect(response.status).toBe(200);
-    expect(mocks.fetch).toHaveBeenCalledTimes(1);
-    expect(mocks.fetch.mock.calls[0][1].body).toBe("not json at all");
+    expect(mocks.fetch.mock.calls[0][1].body).toBe(stop);
   });
 
   it("forwards the minted token when the mint succeeds", async () => {

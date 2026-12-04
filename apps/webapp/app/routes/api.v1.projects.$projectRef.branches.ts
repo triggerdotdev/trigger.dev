@@ -10,14 +10,20 @@ import {
   authenticateApiRequestWithPersonalAccessToken,
   personalAccessTokenUnauthorizedResponse,
 } from "~/services/personalAccessToken.server";
+import { hydrateEnvsWithActivity } from "~/presenters/v3/BranchesPresenter.server";
 import { UpsertBranchService } from "~/services/upsertBranch.server";
-import { toBranchableEnvironmentType } from "~/utils/branchableEnvironment";
+import { rootEnvironmentWhere, toBranchableEnvironmentType } from "~/utils/branchableEnvironment";
 
 const ParamsSchema = z.object({
   projectRef: z.string(),
 });
 
 type ParamsSchema = z.infer<typeof ParamsSchema>;
+
+// Defaults to "preview" so existing CLIs that don't send `env` keep working.
+const ListSearchParams = z.object({
+  env: z.enum(["preview", "development"]).default("preview"),
+});
 
 export async function action({ request, params }: ActionFunctionArgs) {
   if (request.method !== "POST") {
@@ -98,26 +104,29 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
   const { branch, env, git } = parsed.data;
 
-  if (env === "development" && authenticationResult.type !== "personalAccessToken") {
+  if (env === "development" && authenticationResult.type === "organizationAccessToken") {
     return json(
-      {
-        error:
-          authenticationResult.type === "apiKey"
-            ? "API keys can only create Preview branches."
-            : "Cannot create dev branches with organization access tokens.",
-      },
+      { error: "Cannot create dev branches with organization access tokens." },
       { status: 400 }
     );
   }
 
+  // A key creates branches under its own root environment: Preview, or the dev
+  // environment it belongs to.
+  const requiredApiKeyEnvironmentType = env === "development" ? "DEVELOPMENT" : "PREVIEW";
   if (
     authenticationResult.type === "apiKey" &&
     (!apiKeyEnvironment ||
-      apiKeyEnvironment.type !== "PREVIEW" ||
+      apiKeyEnvironment.type !== requiredApiKeyEnvironmentType ||
       apiKeyEnvironment.parentEnvironmentId !== null)
   ) {
     return json(
-      { error: "API keys must belong to the parent Preview environment." },
+      {
+        error:
+          env === "development"
+            ? "API keys must belong to the root Development environment."
+            : "API keys must belong to the parent Preview environment.",
+      },
       { status: 403 }
     );
   }
@@ -153,7 +162,26 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (!apiKeyEnvironment) {
       return json({ error: "Invalid API key" }, { status: 401 });
     }
-    orgFilter = { type: "orgId", organizationId: apiKeyEnvironment.organizationId };
+    if (env === "development") {
+      // Dev branches belong to the member who owns the key's dev environment. Look the owner
+      // up by id: not every credential resolver loads the orgMember relation.
+      const owner = apiKeyEnvironment.orgMemberId
+        ? await prisma.orgMember.findFirst({
+            where: {
+              id: apiKeyEnvironment.orgMemberId,
+              organizationId: apiKeyEnvironment.organizationId,
+            },
+            select: { userId: true },
+          })
+        : null;
+      const ownerUserId = owner?.userId;
+      if (!ownerUserId) {
+        return json({ error: "Development environment has no owner." }, { status: 400 });
+      }
+      orgFilter = { type: "userMembership", userId: ownerUserId };
+    } else {
+      orgFilter = { type: "orgId", organizationId: apiKeyEnvironment.organizationId };
+    }
   }
 
   const service = new UpsertBranchService();
@@ -188,9 +216,18 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   const { projectRef } = parsedParams.data;
 
+  const parsedSearch = ListSearchParams.safeParse(
+    Object.fromEntries(new URL(request.url).searchParams)
+  );
+  if (!parsedSearch.success) {
+    return json({ error: parsedSearch.error.message }, { status: 400 });
+  }
+  const { env } = parsedSearch.data;
+
   const project = await prisma.project.findFirst({
     select: {
       id: true,
+      organizationId: true,
     },
     where: {
       externalRef: projectRef,
@@ -206,6 +243,66 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   if (!project) {
     return json({ error: "Project not found" }, { status: 404 });
+  }
+
+  const branchSelect = {
+    id: true,
+    type: true,
+    branchName: true,
+    createdAt: true,
+    updatedAt: true,
+    git: true,
+    paused: true,
+  } as const;
+
+  if (env === "development") {
+    const denied = await authorizePatEnvironmentAccess({
+      request,
+      authType: "personalAccessToken",
+      organizationId: project.organizationId,
+      projectId: project.id,
+      envType: "DEVELOPMENT",
+      resource: "branches",
+      action: "read",
+    });
+    if (denied) return denied;
+
+    // Dev branches belong to the member, so this lists the caller's own branches.
+    const devRoot = await prisma.runtimeEnvironment.findFirst({
+      select: { id: true },
+      where: {
+        projectId: project.id,
+        ...rootEnvironmentWhere("DEVELOPMENT", { userId: authenticationResult.userId }),
+      },
+    });
+
+    const branches = devRoot
+      ? await prisma.runtimeEnvironment.findMany({
+          where: { parentEnvironmentId: devRoot.id, archivedAt: null },
+          select: branchSelect,
+          orderBy: { createdAt: "asc" },
+        })
+      : [];
+
+    const withActivity = await hydrateEnvsWithActivity(
+      authenticationResult.userId,
+      project.id,
+      branches
+    );
+
+    return json({
+      env: "development",
+      branches: withActivity.map((branch) => ({
+        id: branch.id,
+        name: branch.branchName ?? "",
+        createdAt: branch.createdAt,
+        updatedAt: branch.updatedAt,
+        git: branch.git ?? undefined,
+        isPaused: branch.paused,
+        lastActivityAt: branch.lastActivity,
+        isConnected: branch.isConnected ?? false,
+      })),
+    });
   }
 
   const previewEnvironment = await prisma.runtimeEnvironment.findFirst({
@@ -231,14 +328,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       parentEnvironmentId: previewEnvironment.id,
       archivedAt: null,
     },
-    select: {
-      id: true,
-      branchName: true,
-      createdAt: true,
-      updatedAt: true,
-      git: true,
-      paused: true,
-    },
+    select: branchSelect,
   });
 
   return json({

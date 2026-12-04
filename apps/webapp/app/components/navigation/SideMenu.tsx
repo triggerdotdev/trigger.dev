@@ -91,6 +91,7 @@ import {
   organizationTeamPath,
   organizationVercelIntegrationPath,
   v3BillingLimitsPath,
+  sideMenuPreferencesPath,
   v3BillingPath,
   v3PrivateConnectionsPath,
   v3EnvironmentPath,
@@ -145,6 +146,7 @@ import {
 } from "./favoritePages";
 import { FavoriteMenuItem } from "./FavoritesSection";
 import { HelpAndFeedback } from "./HelpAndFeedbackPopover";
+import { SlackConnectSideMenuItem } from "~/components/SlackConnect";
 import { NotificationPanel } from "./NotificationPanel";
 import { SideMenuHeader } from "./SideMenuHeader";
 import { SideMenuItem, SideMenuLabel } from "./SideMenuItem";
@@ -382,7 +384,7 @@ export function SideMenu({
     customizeSubmitSeenRef.current = false;
     customizationFetcher.submit(
       { customization: JSON.stringify(payload) },
-      { method: "POST", action: "/resources/preferences/sidemenu" }
+      { method: "POST", action: sideMenuPreferencesPath() }
     );
   };
   useEffect(() => {
@@ -470,7 +472,7 @@ export function SideMenu({
         }
         preferencesFetcher.submit(formData, {
           method: "POST",
-          action: "/resources/preferences/sidemenu",
+          action: sideMenuPreferencesPath(),
         });
         pendingPreferencesRef.current = {};
       }, 500);
@@ -508,7 +510,7 @@ export function SideMenu({
     }
     preferencesFetcher.submit(formData, {
       method: "POST",
-      action: "/resources/preferences/sidemenu",
+      action: sideMenuPreferencesPath(),
     });
     pendingPreferencesRef.current = {};
   };
@@ -1053,6 +1055,7 @@ export function SideMenu({
             hasIncident={incidentStatus.hasIncident}
             isManagedCloud={incidentStatus.isManagedCloud}
           />
+          <SlackConnectSideMenuItem isCollapsed={isCollapsed} />
           <motion.div
             layout
             transition={{ duration: 0.2, ease: "easeInOut" }}

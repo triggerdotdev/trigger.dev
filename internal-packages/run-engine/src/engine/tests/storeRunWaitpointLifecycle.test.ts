@@ -83,7 +83,8 @@ describe("storeRunWaitpointLifecycle", () => {
                       organizationId: env.organization.id,
                     })
                   : undefined;
-                expect(flagQueries - beforeAssociation).toBe(wired && associated ? 1 : 0);
+                // Latest-snapshot reads skip completed-waitpoint resolution, so they no longer read the flag.
+                expect(flagQueries - beforeAssociation).toBe(0);
                 const before = flagQueries;
                 if (outcome === "success") {
                   await engine.completeRunAttempt({
@@ -99,7 +100,7 @@ describe("storeRunWaitpointLifecycle", () => {
                   `legacy flag SQL wired=${wired} associated=${associated} outcome=${outcome}: ${count}`
                 );
                 expect(count).toBe(
-                  wired ? (outcome === "success" ? 3 : 2) + Number(associated) : 1
+                  wired ? (outcome === "success" ? 2 : 1) + Number(associated) : 1
                 );
                 if (waitpoint) {
                   const completed = await prisma.waitpoint.findUniqueOrThrow({
@@ -507,7 +508,7 @@ describe("storeRunWaitpointLifecycle", () => {
           });
           if (window === "lazy") {
             // Enable planning and prearm; rollback at the router's publication check.
-            allowedFlagReads = 5;
+            allowedFlagReads = 3;
             await expect(
               engine.getOrCreateRunWaitpoint({
                 runId: child.id,

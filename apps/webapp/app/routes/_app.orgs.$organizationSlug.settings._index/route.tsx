@@ -31,12 +31,13 @@ import { Fieldset } from "~/components/primitives/Fieldset";
 import { FormButtons } from "~/components/primitives/FormButtons";
 import { FormError } from "~/components/primitives/FormError";
 import { Header2 } from "~/components/primitives/Headers";
+import { SettingsContainer, SettingsHeader } from "~/components/primitives/SettingsLayout";
 import { Hint } from "~/components/primitives/Hint";
 import { Input } from "~/components/primitives/Input";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
 import { NavBar, PageTitle } from "~/components/primitives/PageHeader";
-import { SettingsContainer } from "~/components/primitives/SettingsLayout";
+import { SlackConnectSettingsSection } from "~/components/SlackConnect";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/primitives/Popover";
 import { SpinnerWhite } from "~/components/primitives/Spinner";
 import { prisma } from "~/db.server";
@@ -432,8 +433,10 @@ export default function Page() {
               </Form>
             </div>
 
+            <SlackConnectSettingsSection />
+
             <div>
-              <Header2 spacing>Danger zone</Header2>
+              <SettingsHeader title="Danger zone" className="mb-3" />
               <Form
                 method="post"
                 {...getFormProps(deleteForm)}

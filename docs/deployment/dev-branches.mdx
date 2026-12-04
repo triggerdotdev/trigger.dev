@@ -57,6 +57,28 @@ Without `--branch`, the session runs on the `default` branch.
 You can also set the branch with the `TRIGGER_DEV_BRANCH` environment variable instead of the flag.
 </Tip>
 
+## List your branches
+
+List your active dev branches, with when a dev CLI last used each one and whether one is connected now:
+
+<CodeGroup>
+
+```bash npm
+npx trigger.dev@latest dev list
+```
+
+```bash pnpm
+pnpm dlx trigger.dev@latest dev list
+```
+
+```bash bun
+bunx trigger.dev@latest dev list
+```
+
+</CodeGroup>
+
+Add `--json` to use the list in a script, for example to archive branches your CI or agents no longer use. `GET /api/v1/projects/{projectRef}/branches?env=development` returns the same list. Dev branches belong to you, so these list only your own branches.
+
 ## Archive a branch
 
 Archive a branch from the CLI when you no longer need it. Pass the branch with `--branch` (or set `TRIGGER_DEV_BRANCH`); it's required, and the `default` branch can't be archived:

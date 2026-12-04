@@ -221,11 +221,17 @@ export class ManualWaitpointCatalog {
     ]);
   }
 
-  /** Under the source completion lock, repair candidates from canonical status after interruptions. */
-  async reconcileStatus(record: WaitpointRecordInput): Promise<void> {
+  /**
+   * Under the source completion lock, repair candidates from canonical status after interruptions.
+   * `canonical` is that status when the caller already read or wrote it; otherwise it is read here.
+   */
+  async reconcileStatus(
+    record: WaitpointRecordInput,
+    canonical?: Pick<WaitpointStoredRecord, "status" | "record" | "completion">
+  ): Promise<void> {
     if (record.type !== "MANUAL" || !record.organizationId)
       throw new Error("MANUAL catalog reconciliation requires organization ownership");
-    const item = (await this.options.readRecords([record.id])).get(record.id);
+    const item = canonical ?? (await this.options.readRecords([record.id])).get(record.id);
     if (!item) return;
     if (
       item.record.organizationId !== record.organizationId ||

@@ -1227,7 +1227,8 @@ describe("run-token API authorization", () => {
     expect((await v2.action(args("PUT", "../foreign.json", secondToken))).status).toBe(400);
   });
 
-  it("rejects scoped raw access when dev environments share a project and slug", async () => {
+  // Catches: one member's dev credential reaching another member's dev packets, which share a slug.
+  it("isolates packets between dev environments that share a project and slug", async () => {
     const first = await seedTestEnvironment(database.prisma);
     const second = await database.prisma.runtimeEnvironment.create({
       data: {
@@ -1240,15 +1241,36 @@ describe("run-token API authorization", () => {
         pkApiKey: `${first.environment.pkApiKey}_other`,
       },
     });
-    for (const environment of [first.environment, second]) {
-      const token = await tokenFor(environment);
-      expect((await v1.loader(args("GET", "shared/payload.json", token))).status).toBe(403);
-      expect((await v1.action(args("PUT", "shared/payload.json", token))).status).toBe(403);
-      expect((await v2.action(args("PUT", "shared/payload.json", token))).status).toBe(403);
-    }
+    const firstToken = await tokenFor(first.environment);
+    const secondToken = await tokenFor(second);
+
+    const upload = await (await v2.action(args("PUT", "payload.json", firstToken))).json();
+    expect(upload.storagePath).toBe(
+      `s3://env/${first.environment.id}/uploads/run/run_packet_test/payload.json`
+    );
+    await fetch(upload.presignedUrl, { method: "PUT", body: "first member only" });
+    const own = await (await v1.loader(args("GET", upload.storagePath, firstToken))).json();
+    expect(await (await fetch(own.presignedUrl)).text()).toBe("first member only");
+
+    // Neither the other member's run token nor their root key may read it.
+    expect((await v1.loader(args("GET", upload.storagePath, secondToken))).status).toBe(403);
+    expect((await v1.loader(args("GET", upload.storagePath, second.apiKey))).status).toBe(403);
+    const encoded = upload.storagePath.replace("s3://env/", "s3://%65nv/");
+    expect((await v1.loader(args("GET", encoded, second.apiKey))).status).toBe(403);
+
+    // Packets written before the change stay readable only by unrestricted keys.
+    expect((await v1.loader(args("GET", "shared/payload.json", firstToken))).status).toBe(403);
+    expect((await v1.loader(args("GET", "shared/payload.json", second.apiKey))).status).toBe(200);
+
     const legacy = await v2.action(args("PUT", "shared/payload.json", first.environment.apiKey));
-    expect(legacy.status).toBe(200);
-    expect((await legacy.json()).storagePath).toBe("s3://shared/payload.json");
+    expect((await legacy.json()).storagePath).toBe(
+      `s3://env/${first.environment.id}/shared/payload.json`
+    );
+    // The v1 upload route returns no storagePath, so an old SDK keeps the path it asked for.
+    expect((await v1.action(args("PUT", "shared/payload.json", firstToken))).status).toBe(400);
+    expect(
+      (await v1.action(args("PUT", "shared/payload.json", first.environment.apiKey))).status
+    ).toBe(200);
   });
 
   it("keeps a run-scoped stream initializer's S2 grant limited to the authorized stream", async () => {

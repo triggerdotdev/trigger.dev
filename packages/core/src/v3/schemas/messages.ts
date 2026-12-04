@@ -105,6 +105,22 @@ export const WorkerToExecutorMessageCatalog = {
       isWarmStart: z.boolean().optional(),
     }),
   },
+  /**
+   * Imports the init file and one task's file before a run arrives, so that run skips the import.
+   * `env` is the previous run's env without its run credentials.
+   */
+  PRELOAD_TASK: {
+    message: z.object({
+      version: z.literal("v1").default("v1"),
+      taskId: z.string(),
+      env: z.record(z.string(), z.string()),
+    }),
+    callback: z.object({
+      ok: z.boolean(),
+      durationMs: z.number(),
+      error: z.string().optional(),
+    }),
+  },
   FLUSH: {
     message: z.object({
       timeoutInMs: z.number(),

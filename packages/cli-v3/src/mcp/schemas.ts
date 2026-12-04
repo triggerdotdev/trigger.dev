@@ -11,12 +11,23 @@ import {
 } from "@trigger.dev/core/v3/schemas";
 import { z } from "zod";
 
-const ProjectRefSchema = z
+export const ProjectRefSchema = z
   .string()
   .describe(
     "The trigger.dev project ref, starts with proj_. We will attempt to automatically detect the project ref if running inside a directory that includes a trigger.config.ts file, or if you pass the --project-ref option to the MCP server."
   )
   .optional();
+
+export const ListProjectsInput = z.object({
+  organization: z.string().min(1).describe("Organization slug, exact match.").optional(),
+  search: z
+    .string()
+    .min(1)
+    .describe("Case-insensitive text in a project name, slug or projectRef.")
+    .optional(),
+});
+
+export type ListProjectsInput = z.output<typeof ListProjectsInput>;
 
 export const CreateProjectInOrgInput = z.object({
   orgParam: z
@@ -86,7 +97,7 @@ export const TriggerTaskInput = CommonProjectsInput.extend({
   taskId: z
     .string()
     .describe(
-      "The ID/slug of the task to trigger. Use the get_tasks tool to get a list of tasks and ask the user to select one if it's not clear which one to use."
+      "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
     ),
   payload: z
     .any()
@@ -237,6 +248,14 @@ export const CommonRunsInput = CommonProjectsInput.extend({
 
 export type CommonRunsInput = z.output<typeof CommonRunsInput>;
 
+// No default: the handler tells an explicit "dev" from a missing environment.
+const ReadRunsInput = CommonRunsInput.extend({
+  environment: z
+    .enum(["dev", "staging", "prod", "preview"])
+    .describe("The environment to get tasks for")
+    .optional(),
+});
+
 export const ReplayRunInput = CommonRunsInput.extend({
   payload: z
     .any()
@@ -299,7 +318,7 @@ export const ReplayRunInput = CommonRunsInput.extend({
 
 export type ReplayRunInput = z.output<typeof ReplayRunInput>;
 
-export const WaitForRunInput = CommonRunsInput.extend({
+export const WaitForRunInput = ReadRunsInput.extend({
   timeoutInSeconds: z
     .number()
     .describe(
@@ -310,7 +329,7 @@ export const WaitForRunInput = CommonRunsInput.extend({
 
 export type WaitForRunInput = z.output<typeof WaitForRunInput>;
 
-export const GetRunDetailsInput = CommonRunsInput.extend({
+export const GetRunDetailsInput = ReadRunsInput.extend({
   maxTraceLines: z
     .number()
     .int()
@@ -328,7 +347,7 @@ export const GetRunDetailsInput = CommonRunsInput.extend({
 
 export type GetRunDetailsInput = z.output<typeof GetRunDetailsInput>;
 
-export const GetSpanDetailsInput = CommonRunsInput.extend({
+export const GetSpanDetailsInput = ReadRunsInput.extend({
   spanId: z
     .string()
     .describe(

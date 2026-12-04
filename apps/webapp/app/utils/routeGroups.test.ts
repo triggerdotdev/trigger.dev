@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getRouterPath } from "./sanitizeHttpUrl";
 import {
+  createRouteGroupsMiddleware,
   createRouteGroupsSocketGate,
   parseRouteGroups,
   routeGroupFor,
@@ -168,9 +169,9 @@ describe("servesRouteGroup", () => {
 describe("createRouteGroupsSocketGate", () => {
   function decide(groups: string, mode: string, url: string) {
     const lines: string[] = [];
-    const gate = createRouteGroupsSocketGate(parseRouteGroups(groups, mode)!, (line) =>
-      lines.push(line)
-    );
+    const gate = createRouteGroupsSocketGate(parseRouteGroups(groups, mode)!, {
+      log: (line) => lines.push(line),
+    });
     let result: boolean | undefined;
     gate({ url } as never, (_error, success) => (result = success));
     return { result, lines };
@@ -192,5 +193,32 @@ describe("createRouteGroupsSocketGate", () => {
     const { result, lines } = decide("secret-proxy", "report", "/socket.io/?EIO=4");
     expect(result).toBe(true);
     expect(lines).toHaveLength(1);
+  });
+});
+
+describe("out-of-group log lines", () => {
+  it("caps lines per group per minute and reports what it held back", () => {
+    // Catches: a flood of refused requests writing one blocking log line each.
+    const lines: string[] = [];
+    let clock = 0;
+    const middleware = createRouteGroupsMiddleware(parseRouteGroups("api", "enforce")!, {
+      log: (line) => lines.push(line),
+      linesPerMinute: 2,
+      now: () => clock,
+    });
+    const send = (path: string) =>
+      middleware(
+        { method: "GET", originalUrl: path } as never,
+        { status: () => ({ send: () => {} }) } as never,
+        () => {}
+      );
+
+    for (let i = 0; i < 5; i++) send(`/orgs/org-${i}`);
+    send("/login");
+    expect(lines.map((line) => JSON.parse(line).group)).toEqual(["dashboard", "dashboard", "auth"]);
+
+    clock = 60_000;
+    send("/orgs/again");
+    expect(JSON.parse(lines[3])).toMatchObject({ path: "/orgs/again", linesHeldBack: 3 });
   });
 });

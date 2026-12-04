@@ -1,7 +1,11 @@
 import { isReadReplicaClient } from "@internal/run-store";
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import { $replica } from "~/db.server";
+import { authenticatedEnvironmentForAuthentication } from "~/services/apiAuth.server";
+import { authorizePatEnvironmentAccess } from "~/services/environmentVariableApiAccess.server";
+import { rbac } from "~/services/rbac.server";
 import { runStore } from "~/v3/runStore.server";
+import { memberProjects } from "./projectsList.server";
 
 const replicaReadClient = <T>(client: T): T | undefined =>
   isReadReplicaClient(client) ? client : undefined;
@@ -54,5 +58,55 @@ export async function findRunEnvironment(
     environmentId: run.runtimeEnvironmentId,
     environment: ENVIRONMENT_ARGUMENT[environment.type],
     branch: environment.parentEnvironmentId ? (environment.branchName ?? undefined) : undefined,
+  };
+}
+
+// Answers only where the env JWT route would mint for this user; a thrown Response means no.
+export async function locateRunForUser(
+  runId: string,
+  userId: string,
+  request: Request,
+  reads: RunReads = productionReads()
+) {
+  const projects = await memberProjects(userId);
+  const projectId = await findRunProjectId(
+    runId,
+    projects.map(({ id }) => id),
+    reads
+  );
+  const project = projects.find(({ id }) => id === projectId);
+  if (!project) return null;
+
+  const found = await findRunEnvironment(runId, project.id, reads);
+  if (!found) return null;
+
+  const environment = await authenticatedEnvironmentForAuthentication(
+    { type: "personalAccessToken", result: { userId } },
+    project.externalRef,
+    found.environment,
+    found.branch,
+    { organizationScoped: true }
+  );
+  if (environment.id !== found.environmentId) return null;
+
+  const scope = { organizationId: environment.organizationId, projectId: environment.project.id };
+  const denied = await authorizePatEnvironmentAccess({
+    request,
+    authType: "personalAccessToken",
+    ...scope,
+    envType: environment.type,
+    resource: "apiKeys",
+    action: "read",
+  });
+  if (denied) return null;
+  const scoped = await rbac.authenticatePat(request, scope);
+  if (!scoped.ok || !scoped.ability.can("read", { type: "runs", envType: environment.type })) {
+    return null;
+  }
+
+  return {
+    projectRef: project.externalRef,
+    environment: found.environment,
+    ...(found.branch === undefined ? {} : { branch: found.branch }),
   };
 }

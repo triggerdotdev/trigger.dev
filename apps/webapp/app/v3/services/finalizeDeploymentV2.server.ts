@@ -12,7 +12,11 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { env } from "~/env.server";
 import { depot as execDepot } from "@depot/cli";
 import { FinalizeDeploymentService, failRefusedDeployment } from "./finalizeDeployment.server";
-import { gateDeployment, type DeploymentGateResult } from "../deploymentChecks.server";
+import {
+  gateDeployment,
+  withResolvedDigest,
+  type DeploymentGateResult,
+} from "../deploymentChecks.server";
 import { remoteBuildsEnabled } from "../remoteImageBuilder.server";
 import { getEcrAuthToken, isEcrRegistry } from "../getDeploymentImageRef.server";
 import { tryCatch } from "@trigger.dev/core";
@@ -110,7 +114,7 @@ export class FinalizeDeploymentV2Service extends BaseService {
       const machineImages = await this.#storeMachineImages(deployment, body);
       // Runs before the template build, on the machine images as stored.
       const gate = await this.#gate(authenticatedEnv, deployment, id, body, machineImages);
-      const checkedBody = withCheckedDigest(body, gate);
+      const checkedBody = withResolvedDigest(body, gate);
       await this.#prebuildTemplate(
         deployment,
         id,
@@ -192,7 +196,7 @@ export class FinalizeDeploymentV2Service extends BaseService {
     await this.#assertImagePullable(deployment, body);
     // Runs before the template build.
     const gate = await this.#gate(authenticatedEnv, deployment, id, body);
-    const checkedBody = withCheckedDigest(body, gate);
+    const checkedBody = withResolvedDigest(body, gate);
     await this.#prebuildTemplate(
       deployment,
       id,
@@ -543,14 +547,4 @@ function extractLogs(outputs: string[]) {
   const cleanedOutputs = outputs.map((line) => line.trim()).filter((line) => line !== "");
 
   return cleanedOutputs.map((line) => line.trim()).join("\n");
-}
-
-/** The request with the resolved digest in place of the client's, when there is one. */
-function withCheckedDigest(
-  body: FinalizeDeploymentRequestBody,
-  gate: DeploymentGateResult
-): FinalizeDeploymentRequestBody {
-  return gate.kind === "proceed" && gate.checked
-    ? { ...body, imageDigest: gate.imageDigest }
-    : body;
 }

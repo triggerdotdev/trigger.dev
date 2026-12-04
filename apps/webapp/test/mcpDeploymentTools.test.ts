@@ -11,6 +11,7 @@ import {
   createTestOrgProjectWithMember,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
+import { waitForQueryLog } from "./helpers/clickhouseQueryLog";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -380,13 +381,15 @@ describe("get_deployment_details", () => {
     "rejects an id that is neither a deployment_ id nor a short code",
     async ({ prisma }) => {
       const { identity, request, scope } = await seed(prisma);
-      for (const deploymentId of ["Deployment_prod1", "prod code", "prodcod", "prodcode1"]) {
+      const malformed = ["Deployment_prod1", "prod code", "prodcod", "prodcode1", "a".repeat(21)];
+      for (const deploymentId of malformed) {
         const result = await tool("get_deployment_details")(
           { ...scope, deploymentId },
           identity,
           request
         );
         expect(textOf(result)).toContain("Invalid arguments");
+        expect(textOf(result)).toContain("list_deploys");
       }
     }
   );
@@ -653,7 +656,7 @@ describe("get_agent_details", () => {
         return (await response.text()).trim();
       };
       const readsSince = async (since: string) => {
-        await clickhouseHttp("SYSTEM FLUSH LOGS");
+        await waitForQueryLog(clickhouseHttp, since);
         const tables = await clickhouseHttp(
           `SELECT arrayStringConcat(arraySort(groupUniqArray(concat(multiIf(
              query LIKE '%FROM trigger_dev.task_runs_v2%', 'runs',

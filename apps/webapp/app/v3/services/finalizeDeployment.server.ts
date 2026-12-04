@@ -186,14 +186,16 @@ export class FinalizeDeploymentService extends BaseService {
       });
     }
 
-    // Use the resolved digest when there is one.
+    // The resolved digest when the gate or the digest check gives one, else the client's.
     const imageDigest =
-      gate.kind === "proceed" && gate.checked
+      gate.kind === "proceed" && gate.imageDigest
         ? gate.imageDigest
         : validatedImageDigest(body.imageDigest);
     const deployedAt = new Date();
-    const imageReference = imageDigest
-      ? `${deployment.imageReference}@${imageDigest}`
+    // Without an image reference there is nothing to pin, and no "null@sha256:..." reference.
+    const pinnedDigest = deployment.imageReference ? imageDigest : undefined;
+    const imageReference = pinnedDigest
+      ? `${deployment.imageReference}@${pinnedDigest}`
       : deployment.imageReference;
 
     // Guarded: stops a concurrent transition (e.g. a late timeout) from double-committing
@@ -206,7 +208,7 @@ export class FinalizeDeploymentService extends BaseService {
         status: "DEPLOYED",
         deployedAt,
         // Only add the digest, if any
-        imageReference: imageDigest ? imageReference : undefined,
+        imageReference: pinnedDigest ? imageReference : undefined,
       },
     });
 

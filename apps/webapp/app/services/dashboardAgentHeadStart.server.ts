@@ -12,6 +12,7 @@ import {
 import {
   dashboardAgentModel,
   maxOutputTokensFor,
+  refuseDownloads,
   resolveDashboardAgentModel,
   turnProviderOptions,
   withCacheBreakpoint,
@@ -132,6 +133,8 @@ export async function startDashboardAgentHeadStart(params: {
           params.scope === "alert_creation" ? params.alertDraft : undefined
         ),
         model: resolveDashboardAgentModel(dashboardAgentModel(env.DASHBOARD_AGENT_MODEL)),
+        // Never fetch a URL from the message on the webapp's side.
+        experimental_download: refuseDownloads,
         // Same ceiling the agent run uses; the pinned provider caps an unknown id at 4096.
         maxOutputTokens: maxOutputTokensFor(dashboardAgentModel(env.DASHBOARD_AGENT_MODEL)),
         // Same effort and thinking display the agent run sends; an effort change between

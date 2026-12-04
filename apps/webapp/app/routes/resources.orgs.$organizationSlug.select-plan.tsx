@@ -15,6 +15,8 @@ import React, { useEffect, useState } from "react";
 import { z } from "zod";
 import { DefinitionTip } from "~/components/DefinitionTooltip";
 import { Feedback } from "~/components/Feedback";
+import { Callout } from "~/components/primitives/Callout";
+import { useFeatureFlags } from "~/hooks/useFeatureFlags";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
 import { CheckboxWithLabel } from "~/components/primitives/Checkbox";
 import { DateTime } from "~/components/primitives/DateTime";
@@ -358,6 +360,24 @@ function shuffleArray<T>(items: readonly T[]): T[] {
   return shuffled;
 }
 
+// An org with a shared Slack support channel loses it some time after moving to a plan without Slack
+// support, so say when. Keyed on the plan's feature, not its name, so new plans need no change here.
+function SlackChannelNotice({ limits, className }: { limits: Limits; className: string }) {
+  const { hasSlackSupportChannel, hasSlackSupportAccess } = useFeatureFlags();
+  if (
+    limits.support === "slack" ||
+    hasSlackSupportChannel !== true ||
+    hasSlackSupportAccess !== true
+  )
+    return null;
+  return (
+    <Callout variant="warning" className={className}>
+      Your private Slack Connect channel with the Trigger.dev team will be archived 30 days after
+      your plan changes.
+    </Callout>
+  );
+}
+
 /** A stable id per reason, so ids don't move when the list order does. */
 function reasonId(reason: string) {
   return `reason-${reason.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
@@ -420,6 +440,7 @@ export function TierFree({
                   <DateTime includeTime={false} date={new Date(periodEnd.getTime() + 86400000)} />.
                 </Paragraph>
               </div>
+              <SlackChannelNotice limits={plan.limits} className="mb-4" />
               <div>
                 <div className="mb-4">
                   <Header2 className="mb-1">Why are you thinking of downgrading?</Header2>
@@ -598,6 +619,7 @@ export function TierHobby({
                   )}
                 </Paragraph>
               </div>
+              <SlackChannelNotice limits={plan.limits} className="mb-2" />
               <DialogFooter>
                 <Button
                   type="button"

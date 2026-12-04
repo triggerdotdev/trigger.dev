@@ -51,7 +51,7 @@ import {
   wrapCommandAction,
 } from "../cli/common.js";
 import { loadConfig } from "../config.js";
-import { authenticateForDeploy, userIdForDeploy } from "../deploy/auth.js";
+import { authenticateForProject, userIdForDeploy } from "../utilities/projectAuth.js";
 import {
   archivePreviewBranch,
   runTrustedDeploy,
@@ -412,7 +412,7 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     return;
   }
 
-  const authorization = await authenticateForDeploy({
+  const authorization = await authenticateForProject({
     accessToken: process.env.TRIGGER_ACCESS_TOKEN,
     apiUrl: process.env.TRIGGER_API_URL ?? options.apiUrl,
     profile: options.profile,

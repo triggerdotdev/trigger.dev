@@ -319,6 +319,37 @@ export type LockRunData = {
   snapshot: LockSnapshotInput;
 };
 
+/**
+ * Columns `lockRunToWorker` returns. Dequeue runs this update for every run, so it returns only
+ * what the dequeue result and `runLocked` event read, not payload, output or metadata.
+ */
+export const lockedRunSelect = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  attemptNumber: true,
+  isTest: true,
+  replayedFromTaskRunFriendlyId: true,
+  workerQueue: true,
+  traceContext: true,
+  annotations: true,
+  planType: true,
+  runTags: true,
+  batchId: true,
+  projectId: true,
+  runtimeEnvironmentId: true,
+  maxAttempts: true,
+  maxDurationInSeconds: true,
+  lockedAt: true,
+  lockedById: true,
+  lockedToVersionId: true,
+  lockedQueueId: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies Prisma.TaskRunSelect;
+
+export type LockedRun = Prisma.TaskRunGetPayload<{ select: typeof lockedRunSelect }>;
+
 export type RewriteDebouncedRunData = {
   payload: string;
   payloadType: string;
@@ -480,6 +511,15 @@ export type LatestExecutionSnapshotRead = Prisma.TaskRunExecutionSnapshotGetPayl
   include: { checkpoint: true };
 }> & { completedWaitpoints: SnapshotReadWaitpoint[]; checkpointStore?: "state" };
 
+export type LatestExecutionSnapshotReadOptions = {
+  /**
+   * Skip loading the completed waitpoints, which reads every completing child run's output, on every
+   * residency. `completedWaitpoints` is then empty, so set it only when the caller never reads it.
+   * `completedWaitpointOrder` is still returned.
+   */
+  skipCompletedWaitpoints?: boolean;
+};
+
 /** The checkpoint data `createStateHeldCheckpoint` writes, as `createTaskRunCheckpoint` takes it. */
 export type StateHeldCheckpointInput = {
   id: string;
@@ -630,7 +670,7 @@ export interface RunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>>;
+  ): Promise<LockedRun>;
   parkPendingVersion<S extends Prisma.TaskRunSelect>(
     runId: string,
     data: { statusReason: string },
@@ -835,7 +875,8 @@ export interface RunStore {
     // not-found. Omit to read regardless of environment (internal callers).
     environmentId?: string,
     // Server-owned tenant context when already available (e.g. dequeue). Never client transport.
-    organizationId?: SnapshotReadContext
+    organizationId?: SnapshotReadContext,
+    options?: LatestExecutionSnapshotReadOptions
   ): Promise<LatestExecutionSnapshotRead | null>;
   findExecutionSnapshot<T extends Prisma.TaskRunExecutionSnapshotFindFirstArgs>(
     args: Prisma.SelectSubset<T, Prisma.TaskRunExecutionSnapshotFindFirstArgs>,

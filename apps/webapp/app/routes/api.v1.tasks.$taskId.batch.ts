@@ -34,7 +34,7 @@ const { action } = createActionApiRoute(
     },
   },
   async ({ params, headers, body, authentication, subject, ability }) => {
-    const allowStoredPayload = storedPayloadPointerPolicy(subject);
+    const allowStoredPayload = storedPayloadPointerPolicy(subject, authentication.environment);
     if (
       body.items.some(
         (item) =>

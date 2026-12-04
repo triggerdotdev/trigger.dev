@@ -481,7 +481,14 @@ export class WaitpointSystem {
     if (!(await this.isWaitpointStoreEnabled(organizationId))) return;
     await this.$.runLock.lock("ensureBlockersCleanedUp", [runId], async () => {
       const currentBlockId = await this.coordinator.currentStoreBlockId(runId, { organizationId });
-      const snapshot = await getLatestExecutionSnapshot(this.$.prisma, runId, this.$.runStore);
+      const snapshot = await getLatestExecutionSnapshot(
+        this.$.prisma,
+        runId,
+        this.$.runStore,
+        undefined,
+        undefined,
+        { skipCompletedWaitpoints: true }
+      );
 
       if (
         snapshot.executionStatus === "FINISHED" ||
@@ -1286,7 +1293,8 @@ export class WaitpointSystem {
       params.runId,
       this.$.runStore,
       params.environmentId,
-      params.organizationId
+      params.organizationId,
+      { skipCompletedWaitpoints: true }
     );
     const payload = { ...params, cycleAnchor: cycleAnchorSnapshotId(snapshot) };
     await this.$.worker.enqueueOnce({
@@ -1409,7 +1417,8 @@ export class WaitpointSystem {
       params.runId,
       this.$.runStore,
       undefined,
-      params.organizationId
+      params.organizationId,
+      { skipCompletedWaitpoints: true }
     );
     const owner = params.ownerWaitpointId ?? (await this.nativeBatchWaitpointId(params.batch.id));
     try {
@@ -1675,7 +1684,8 @@ export class WaitpointSystem {
         runId,
         this.$.runStore,
         expectedEnvironmentId,
-        organizationId
+        organizationId,
+        { skipCompletedWaitpoints: true }
       );
 
       const storeRoutingEnabled =
@@ -2270,7 +2280,8 @@ export class WaitpointSystem {
           runId,
           this.$.runStore,
           undefined,
-          env.organizationId
+          env.organizationId,
+          { skipCompletedWaitpoints: true }
         );
       } catch (error) {
         if (!isExpiredSnapshotOfFinishedRun(error, run.status)) {
@@ -3021,7 +3032,8 @@ export class WaitpointSystem {
           params.runId,
           this.$.runStore,
           undefined,
-          publishedRun.organizationId ?? undefined
+          publishedRun.organizationId ?? undefined,
+          { skipCompletedWaitpoints: true }
         );
         // Cancellation persists the final row before asking an executing worker to wind down.
         // Its existing finalization guard owns completion until that worker actually finishes.
@@ -3080,7 +3092,14 @@ export class WaitpointSystem {
   }): Promise<{ id: string; absorptionId: string; cycleAnchor: string } | undefined> {
     if (!(await this.isStoreRoutingEnabled(params.organizationId))) return undefined;
     if (classifyWaitpointCoordinator(params.waitpointId) !== "store") return undefined;
-    const snapshot = await getLatestExecutionSnapshot(this.$.prisma, params.runId, this.$.runStore);
+    const snapshot = await getLatestExecutionSnapshot(
+      this.$.prisma,
+      params.runId,
+      this.$.runStore,
+      undefined,
+      undefined,
+      { skipCompletedWaitpoints: true }
+    );
     const cycleAnchor = cycleAnchorSnapshotId(snapshot);
     const id = `block:${params.runId}:${cycleAnchor}`;
     return { id, absorptionId: `${id}:${params.waitpointId}`, cycleAnchor };
@@ -3276,7 +3295,8 @@ export class WaitpointSystem {
             runId,
             this.$.runStore,
             undefined,
-            runAfterLock.organizationId ?? undefined
+            runAfterLock.organizationId ?? undefined,
+            { skipCompletedWaitpoints: true }
           );
           finished = snapshot.executionStatus === "FINISHED";
         } catch (error) {

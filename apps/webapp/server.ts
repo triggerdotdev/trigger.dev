@@ -17,14 +17,10 @@ import { createHostHeaderGuard } from "./app/utils/hostHeader";
 import { getRouterPath, pathHasPrefix, sanitizeHttpUrl } from "./app/utils/sanitizeHttpUrl";
 import { blockOtlpIngestRoutes, otlpIngestRoutesDisabled } from "./app/utils/otlpIngestRoutes";
 import {
-  createApiOnlyServiceMiddleware,
-  parseApiOnlyServiceMode,
-  servesStaticFiles,
-} from "./app/utils/apiOnlyService";
-import {
   createRouteGroupsMiddleware,
   createRouteGroupsSocketGate,
   parseRouteGroups,
+  servesRouteGroup,
 } from "./app/utils/routeGroups";
 import cluster from "node:cluster";
 import os from "node:os";
@@ -194,20 +190,12 @@ async function startServer() {
     app.use(createRouteGroupsMiddleware(routeGroups));
   }
 
-  const apiOnlyServiceMode = parseApiOnlyServiceMode(process.env.API_ONLY_SERVICE_MODE);
-  // A buffer service's allowlist above is narrower, and this gate would refuse its internal endpoint.
-  if (apiOnlyServiceMode && !isBufferService) {
-    app.use(
-      createApiOnlyServiceMiddleware({
-        mode: apiOnlyServiceMode,
-        appOrigin: process.env.APP_ORIGIN,
-      })
-    );
-  }
-
   if (viteDevServer) {
     app.use(viteDevServer.middlewares);
-  } else if (servesStaticFiles(apiOnlyServiceMode)) {
+  } else if (servesRouteGroup(routeGroups, "assets")) {
+    // A service that refuses the assets group mounts no static files at all: express.static
+    // decodes the path after the route group check, so an encoded separator inside an allowed
+    // group (`/api/..%2fassets/x.js`) could otherwise reach a build file.
     app.use("/assets", (req, res, next) => {
       if (isSourceMapPath(req.path)) {
         res.status(404).end();

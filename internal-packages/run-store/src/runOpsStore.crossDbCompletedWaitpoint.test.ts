@@ -15,18 +15,40 @@ import type { CreateRunInput } from "./types.js";
 
 const CUID_25 = "c".repeat(25); // LEGACY run -> #legacy (prisma14)
 
+// A real store that counts the reads which load completed waitpoints.
+class CountingPostgresRunStore extends PostgresRunStore {
+  joinReads = 0;
+  waitpointReads = 0;
+
+  override findSnapshotCompletedWaitpointIds(
+    ...args: Parameters<PostgresRunStore["findSnapshotCompletedWaitpointIds"]>
+  ) {
+    this.joinReads++;
+    return super.findSnapshotCompletedWaitpointIds(...args);
+  }
+
+  override findManyWaitpoints(...args: any[]): any {
+    this.waitpointReads++;
+    return super.findManyWaitpoints(...(args as [any, any]));
+  }
+}
+
 function makeRouter(prisma14: PrismaClient, prisma17: RunOpsPrismaClient) {
-  const newStore = new PostgresRunStore({
+  const newStore = new CountingPostgresRunStore({
     prisma: prisma17 as never,
     readOnlyPrisma: prisma17 as never,
     schemaVariant: "dedicated",
   });
-  const legacyStore = new PostgresRunStore({
+  const legacyStore = new CountingPostgresRunStore({
     prisma: prisma14,
     readOnlyPrisma: prisma14,
     schemaVariant: "legacy",
   });
-  return new RoutingRunStore({ new: newStore, legacy: legacyStore });
+  const reads = () => ({
+    join: newStore.joinReads + legacyStore.joinReads,
+    waitpoints: newStore.waitpointReads + legacyStore.waitpointReads,
+  });
+  return { router: new RoutingRunStore({ new: newStore, legacy: legacyStore }), reads };
 }
 
 async function seedEnvironmentLegacy(prisma: PrismaClient, suffix: string) {
@@ -103,7 +125,7 @@ describe("run-ops split — a LEGACY snapshot can record a cross-DB completed wa
   heteroRunOpsPostgresTest(
     "createExecutionSnapshot connects a NEW-resident completed token to a LEGACY run's snapshot",
     async ({ prisma14, prisma17 }: { prisma14: PrismaClient; prisma17: RunOpsPrismaClient }) => {
-      const router = makeRouter(prisma14, prisma17);
+      const { router } = makeRouter(prisma14, prisma17);
       // The harness builds the schema with `prisma db push`, which re-creates the FK that migration
       // 20260705230000 drops in prod. Mirror the drop on this clone so the connect exercises prod state.
       await prisma14.$executeRawUnsafe(
@@ -157,6 +179,108 @@ describe("run-ops split — a LEGACY snapshot can record a cross-DB completed wa
         SELECT "B" FROM "_completedWaitpoints" WHERE "A" = ${snap.id}
       `) as { B: string }[];
       expect(link.map((r) => r.B)).toEqual([tokenId]);
+    }
+  );
+});
+
+// A status-only latest read (`skipCompletedWaitpoints: true`, as heartbeatRun makes it) must
+// not load the completed waitpoints: neither the owning store's, nor the router's re-resolve of a
+// token living on the other database, which would read every join id and waitpoint row (outputs
+// included) on each heartbeat.
+describe("RoutingRunStore.findLatestExecutionSnapshot without completed waitpoints", () => {
+  heteroRunOpsPostgresTest(
+    "a status-only read loads no join or waitpoint rows for a LEGACY run or a NEW run, and the default read still does",
+    async ({ prisma14, prisma17 }: { prisma14: PrismaClient; prisma17: RunOpsPrismaClient }) => {
+      const { router, reads } = makeRouter(prisma14, prisma17);
+      await prisma14.$executeRawUnsafe(
+        `ALTER TABLE "_completedWaitpoints" DROP CONSTRAINT IF EXISTS "_completedWaitpoints_B_fkey"`
+      );
+      const env = await seedEnvironmentLegacy(prisma14, "swc");
+      const output = '{"child":"output"}';
+      const createToken = (id: string) =>
+        prisma17.waitpoint.create({
+          data: {
+            id,
+            friendlyId: `wp_${id}`,
+            type: "MANUAL",
+            status: "COMPLETED",
+            completedAt: new Date(),
+            output,
+            outputType: "application/json",
+            idempotencyKey: `idem_${id}`,
+            userProvidedIdempotencyKey: false,
+            projectId: env.project.id,
+            environmentId: env.environment.id,
+          },
+        });
+      const startRun = async (runId: string) => {
+        await router.createRun(
+          buildCreateRunInput({
+            runId,
+            organizationId: env.organization.id,
+            projectId: env.project.id,
+            runtimeEnvironmentId: env.environment.id,
+          })
+        );
+        return (await router.findLatestExecutionSnapshot(runId))!;
+      };
+      const resume = (runId: string, previousSnapshotId: string, tokenId?: string) =>
+        router.createExecutionSnapshot(
+          {
+            run: { id: runId, status: "EXECUTING", attemptNumber: 1 },
+            snapshot: { executionStatus: "EXECUTING", description: "resumed" },
+            previousSnapshotId,
+            ...(tokenId ? { completedWaitpoints: [{ id: tokenId, index: 0 }] } : {}),
+            environmentId: env.environment.id,
+            environmentType: "PRODUCTION",
+            projectId: env.project.id,
+            organizationId: env.organization.id,
+          },
+          prisma14
+        );
+
+      // A LEGACY run completed by a token on the NEW database (the router's re-resolve case).
+      const legacyToken = "waitpoint_" + "y".repeat(20);
+      await createToken(legacyToken);
+      const legacyRunId = `run_${CUID_25}`;
+      const legacyResumed = await resume(
+        legacyRunId,
+        (await startRun(legacyRunId)).id,
+        legacyToken
+      );
+
+      // A NEW run (dedicated schema), whose join row lives on the NEW database.
+      const newToken = "waitpoint_" + "n".repeat(20);
+      await createToken(newToken);
+      const newRunId = `run_${"n".repeat(24)}01`;
+      const newResumed = await resume(newRunId, (await startRun(newRunId)).id);
+      await prisma17.completedWaitpoint.create({
+        data: { snapshotId: newResumed.id, waitpointId: newToken },
+      });
+
+      for (const { runId, snapshotId, tokenId } of [
+        { runId: legacyRunId, snapshotId: legacyResumed.id, tokenId: legacyToken },
+        { runId: newRunId, snapshotId: newResumed.id, tokenId: newToken },
+      ]) {
+        const before = reads();
+        const statusOnly = await router.findLatestExecutionSnapshot(
+          runId,
+          undefined,
+          undefined,
+          undefined,
+          { skipCompletedWaitpoints: true }
+        );
+        expect(statusOnly?.id, runId).toBe(snapshotId);
+        expect(statusOnly?.completedWaitpoints, runId).toEqual([]);
+        expect(reads(), `${runId} status-only reads`).toEqual(before);
+
+        const full = await router.findLatestExecutionSnapshot(runId);
+        expect(
+          full?.completedWaitpoints.map((w) => [w.id, w.output]),
+          runId
+        ).toEqual([[tokenId, output]]);
+        expect(reads().join, `${runId} default read`).toBeGreaterThan(before.join);
+      }
     }
   );
 });

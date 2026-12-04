@@ -145,7 +145,7 @@ export const accessLoader = ({
             block: block ? { id: block.id, scope: block.scope } : null,
           })),
           nextCursor: connectionPage.nextCursor
-            ? `${connectionPage.nextCursor.userId}:${connectionPage.nextCursor.oauthClientId}`
+            ? `${connectionPage.nextCursor.userId}:${connectionPage.nextCursor.familyKey}`
             : undefined,
         },
         areas,
@@ -284,8 +284,11 @@ export const accessAction = ({
   );
 
 function parseConnectionCursor(value: string | null): McpConnectionCursor | null {
-  const [userId, oauthClientId, ...rest] = value?.split(":") ?? [];
-  return userId && oauthClientId && rest.length === 0 ? { userId, oauthClientId } : null;
+  // A metadata-URL family key contains colons; a user id never does.
+  const at = value?.indexOf(":") ?? -1;
+  const userId = value?.slice(0, at);
+  const familyKey = value?.slice(at + 1);
+  return at > 0 && userId && familyKey ? { userId, familyKey } : null;
 }
 
 function switchableTools() {

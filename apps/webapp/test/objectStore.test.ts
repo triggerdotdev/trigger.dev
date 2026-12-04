@@ -399,8 +399,8 @@ describe("Object Storage", () => {
         source as any
       );
       const packet: IOPacket = { data: path, dataType: "application/store" };
-      const from = { projectRef: source.project.externalRef, envSlug: source.slug };
-      const to = { projectRef: destination.project.externalRef, envSlug: destination.slug };
+      const from = source as any;
+      const to = destination as any;
 
       await expect(downloadPacketFromObjectStore(packet, destination as any)).rejects.toThrow();
       // An object the destination already holds at the same path must survive the copy.
@@ -413,7 +413,12 @@ describe("Object Storage", () => {
       expect(copied.data).not.toBe(path);
       expect((await downloadPacketFromObjectStore(copied, destination as any)).data).toBe(data);
       expect((await downloadPacketFromObjectStore(packet, destination as any)).data).toBe(existing);
-      const keyed = await generatePresignedUrl(to.projectRef, to.envSlug, copied.data!, "GET");
+      const keyed = await generatePresignedUrl(
+        destination.project.externalRef,
+        destination.slug,
+        copied.data!,
+        "GET"
+      );
       expect(keyed.success).toBe(true);
       if (keyed.success) {
         expect((await fetch(keyed.url)).headers.get("content-type")).toBe("application/super+json");
@@ -450,7 +455,7 @@ describe("Object Storage", () => {
       );
 
       // Should return filename without protocol (legacy)
-      expect(uploadedFilename).toBe(filename);
+      expect(uploadedFilename).toBe(`env/${environment.id}/${filename}`);
 
       // Download
       const packet: IOPacket = {
@@ -495,7 +500,7 @@ describe("Object Storage", () => {
       );
 
       // Should return filename with s3:// protocol
-      expect(uploadedFilename).toBe("s3://test_run2/payload.json");
+      expect(uploadedFilename).toBe(`s3://env/${environment.id}/test_run2/payload.json`);
 
       // Download
       const packet: IOPacket = {
@@ -537,7 +542,7 @@ describe("Object Storage", () => {
         environment as any
       );
 
-      expect(uploadedOldFilename).toBe(oldFilename); // No protocol
+      expect(uploadedOldFilename).toBe(`env/${environment.id}/${oldFilename}`); // No protocol
 
       // Step 2: Configure new provider (S3) and set default protocol
       process.env.OBJECT_STORE_S3_BASE_URL = minioConfig.baseUrl; // Same MinIO for testing
@@ -558,7 +563,7 @@ describe("Object Storage", () => {
         "s3"
       );
 
-      expect(uploadedNewFilename).toBe("s3://new_run/payload.json"); // Has protocol
+      expect(uploadedNewFilename).toBe(`s3://env/${environment.id}/new_run/payload.json`); // Has protocol
 
       // Step 4: Verify both can be downloaded
       // Old data (no protocol, uses default provider)
@@ -613,7 +618,7 @@ describe("Object Storage", () => {
         environment as any
       );
 
-      expect(uploadedFilename).toBe(filename);
+      expect(uploadedFilename).toBe(`env/${environment.id}/${filename}`);
 
       const packet: IOPacket = {
         data: uploadedFilename,
@@ -864,7 +869,7 @@ describe("Object Storage", () => {
         );
 
         expect(largeResult.dataType).toBe("application/store");
-        expect(largeResult.data).toBe(`${pathPrefix}.txt`);
+        expect(largeResult.data).toBe(`env/${environment.id}/${pathPrefix}.txt`);
 
         const downloadedPacket = await downloadPacketFromObjectStore(
           {

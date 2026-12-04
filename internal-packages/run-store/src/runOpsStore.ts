@@ -25,6 +25,8 @@ import type {
   ForWaitpointCompletionContext,
   IdempotencyKeyRunMatch,
   LatestExecutionSnapshotRead,
+  LatestExecutionSnapshotReadOptions,
+  LockedRun,
   LockRunData,
   PromotePendingVersionArgs,
   ReadClient,
@@ -1161,7 +1163,7 @@ export class RoutingRunStore implements RunStore {
     runId: string,
     data: LockRunData,
     tx?: PrismaClientOrTransaction
-  ): Promise<Prisma.TaskRunGetPayload<{}>> {
+  ): Promise<LockedRun> {
     return (await this.#routeForWrite(runId)).lockRunToWorker(runId, data);
   }
 
@@ -1358,16 +1360,23 @@ export class RoutingRunStore implements RunStore {
     runId: string,
     client?: ReadClient,
     environmentId?: string,
-    organizationId?: SnapshotReadContext
+    organizationId?: SnapshotReadContext,
+    options?: LatestExecutionSnapshotReadOptions
   ): Promise<LatestExecutionSnapshotRead | null> {
     const owningStore = this.#routeOrNew(runId);
     const snapshot = await owningStore.findLatestExecutionSnapshot(
       runId,
       RoutingRunStore.#ownPrimary(owningStore, client),
       environmentId,
-      organizationId
+      organizationId,
+      options
     );
-    if (snapshot && !RoutingRunStore.#isRedisPrimary(snapshot.metadata)) {
+    // A skipping read returns no completed waitpoints, which the re-resolve would read as all missing.
+    if (
+      snapshot &&
+      !options?.skipCompletedWaitpoints &&
+      !RoutingRunStore.#isRedisPrimary(snapshot.metadata)
+    ) {
       await this.#reresolveCompletedWaitpointsCrossDb(
         snapshot as Record<string, unknown>,
         owningStore,

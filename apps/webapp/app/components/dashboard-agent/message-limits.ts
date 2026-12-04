@@ -62,6 +62,21 @@ export function checkMessageParts(parts: unknown): MessagePartsProblem | null {
   return chars > MAX_MESSAGE_CHARS ? "too_long" : null;
 }
 
+export const UNSUPPORTED_MESSAGE_PART_CODE = "unsupported_message_part";
+
+export const UNSUPPORTED_MESSAGE_PART_ERROR = "Only text can be sent to the agent.";
+
+/**
+ * The composer only ever sends text. Any other part (a file, a URL, data, a tool part) is
+ * refused: the model call would fetch a URL part from the server side. No parts at all is
+ * fine (a regenerate or a stop carries no message); parts that aren't an array are refused.
+ */
+export function hasOnlyTextParts(parts: unknown): boolean {
+  if (parts === undefined) return true;
+  if (!Array.isArray(parts)) return false;
+  return parts.every((part) => (part as { type?: unknown } | null)?.type === "text");
+}
+
 /** The declared body size, or null when the client didn't declare one. */
 export function declaredBodyBytes(headers: Headers): number | null {
   const raw = headers.get("content-length");

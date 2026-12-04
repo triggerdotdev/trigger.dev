@@ -55,6 +55,8 @@ export type OnSetSuspendableMessage = InferSocketMessageSchema<
 
 const RUN_TOKEN_INSTALL_ACK_TIMEOUT_MS = 5_000;
 
+export type TaskPreloadResult = { ok: boolean; durationMs: number; error?: string };
+
 // Two small files under /proc and /sys, which read in well under a millisecond.
 const OOM_KILL_COUNTER_TIMEOUT_MS = 100;
 
@@ -385,6 +387,50 @@ export class TaskRunProcess {
 
   isExecuting() {
     return this._currentExecution !== undefined;
+  }
+
+  /**
+   * Imports the init file and a task's file in the child before a run arrives. Never throws: a
+   * failure or timeout is the result, and the caller replaces the process, since a module that
+   * threw during the import stays failed for the life of the process.
+   */
+  async preload(
+    params: { taskId: string; env: Record<string, string> },
+    timeoutInMs: number
+  ): Promise<TaskPreloadResult> {
+    const startedAt = performance.now();
+
+    if (!this._ipc || !this._child?.connected || this.isBeingKilled) {
+      return { ok: false, durationMs: 0, error: "child not connected" };
+    }
+
+    // A child that exits mid-import never acks, so don't wait out the timeout for it. This listens
+    // on the child itself: a shutting-down execution detaches every onExit handler.
+    const child = this._child;
+    let onChildExit: (() => void) | undefined;
+    const exited = new Promise<TaskPreloadResult>((resolve) => {
+      onChildExit = () =>
+        resolve({ ok: false, durationMs: performance.now() - startedAt, error: "process exited" });
+      child.once("exit", onChildExit);
+    });
+
+    try {
+      const ack = await Promise.race([
+        this._ipc.sendWithAck("PRELOAD_TASK", params, timeoutInMs),
+        exited,
+      ]);
+      return ack ?? { ok: false, durationMs: performance.now() - startedAt, error: "unsupported" };
+    } catch (error) {
+      // An IPC error can describe the payload, which holds env values, so it isn't passed on.
+      const timedOut = typeof error === "string" && error.includes("sendWithAck() timeout");
+      return {
+        ok: false,
+        durationMs: performance.now() - startedAt,
+        error: timedOut ? "timeout" : "ipc error",
+      };
+    } finally {
+      if (onChildExit) child.off("exit", onChildExit);
+    }
   }
 
   /** Never throws, and never surfaces IPC errors: they can describe a payload carrying the token. */
