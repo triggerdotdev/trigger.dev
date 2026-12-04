@@ -1,5 +1,11 @@
 # internal-platform
 
+## 4.9.4
+
+### Patch Changes
+
+- The deployed run worker's warmup mode (`--trigger-warmup`) no longer exports spans, logs or metrics and runs none of the project's span processors, so its telemetry opens no network connections while it primes a snapshot. ([`7e40289a7cfde2a391b487c0b22fedb3e5e46197`](https://github.com/triggerdotdev/trigger.dev/commit/7e40289a7cfde2a391b487c0b22fedb3e5e46197))
+
 ## 4.9.3
 
 ### Patch Changes
