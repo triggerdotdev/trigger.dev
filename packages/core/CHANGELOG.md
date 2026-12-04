@@ -1,5 +1,11 @@
 # internal-platform
 
+## 4.9.2
+
+### Patch Changes
+
+- `webhooks.constructEvent` now accepts `alert.raised` webhooks, such as those sent by Limits alerts. Previously it threw a `WebhookError` for them. ([`0334e50d3ccfd2e5d131ae82532f9e97acad8557`](https://github.com/triggerdotdev/trigger.dev/commit/0334e50d3ccfd2e5d131ae82532f9e97acad8557))
+
 ## 4.9.1
 
 ### Patch Changes

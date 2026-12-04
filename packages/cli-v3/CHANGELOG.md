@@ -1,5 +1,19 @@
 # trigger.dev
 
+## 4.9.2
+
+### Patch Changes
+
+- `dev`, `dev archive`, `env`, `runs`, `tasks trigger`, `webhooks secret` and `report` now accept an environment API key in `TRIGGER_ACCESS_TOKEN`, so they can run without a personal login. Use a key with no restrictions from a Development environment for `dev --branch` and `dev archive`. ([`a823591184ab13cc7c0b760ad58f98fab25d4118`](https://github.com/triggerdotdev/trigger.dev/commit/a823591184ab13cc7c0b760ad58f98fab25d4118))
+- `dev --branch` now receives run notifications for the branch's runs and, if the CLI exits unexpectedly, cancels the branch's active runs. Previously both acted on the default dev environment instead of the branch. ([`48290f3cabbe0ef9641b0f8f4f7b7bc117169c3e`](https://github.com/triggerdotdev/trigger.dev/commit/48290f3cabbe0ef9641b0f8f4f7b7bc117169c3e))
+- MCP server: clearer project errors, a working `--project-ref`, and a hint when a tool argument is unknown. ([`b3df6de892b9c56882c664a1052a48a2bda3410b`](https://github.com/triggerdotdev/trigger.dev/commit/b3df6de892b9c56882c664a1052a48a2bda3410b))
+- MCP run tools find a run's project and environment from its run ID. ([`306fd5de99295bd160ca4f3b0ac8045f21337844`](https://github.com/triggerdotdev/trigger.dev/commit/306fd5de99295bd160ca4f3b0ac8045f21337844))
+- MCP server: project data in tool output is marked as data, and very large outputs are cut. ([`b3881e530f02819881bc887bb255b1d1dead6b8a`](https://github.com/triggerdotdev/trigger.dev/commit/b3881e530f02819881bc887bb255b1d1dead6b8a))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.2`
+  - `@trigger.dev/build@4.9.2`
+  - `@trigger.dev/schema-to-json@4.9.2`
+
 ## 4.9.1
 
 ### Patch Changes
