@@ -574,14 +574,14 @@ export class CliApiClient {
     );
   }
 
-  async listBranches(projectRef: string) {
+  async listBranches(projectRef: string, env: UpsertBranchRequestBody["env"] = "preview") {
     if (!this.accessToken) {
       throw new Error("listBranches: No access token");
     }
 
     return wrapZodFetch(
       ApiBranchListResponseBody,
-      `${this.apiURL}/api/v1/projects/${projectRef}/branches`,
+      `${this.apiURL}/api/v1/projects/${projectRef}/branches?env=${env}`,
       {
         headers: this.getHeaders(),
       }
