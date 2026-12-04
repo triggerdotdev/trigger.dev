@@ -1,4 +1,5 @@
 import { appendedInSeq } from "./ai-shared.js";
+import { drainOutRecordsPage, sessionOutUrl } from "./chat-turn-reader.js";
 import type {
   AccessTokenParams,
   ChatInputChunk,
@@ -23,6 +24,32 @@ type SessionEndpointPort = {
     body: string;
     partId?: string;
   }): Promise<number | undefined>;
+  /**
+   * A reader of the chat's `.out/records` pages, for the turn-start lookup and the
+   * read-back of a dropped turn. It resolves the base URL once, when called, and
+   * reaches the endpoint through the host's `fetch` override as it stands on each
+   * page. A page that is refused for its token renews once through `renewToken`
+   * (undefined when the caller is no longer current), bounded by the read's
+   * `signal` and the turn-start deadline. The token is the caller's, per page.
+   */
+  outRecordsReader(
+    chatId: string
+  ): (page: {
+    afterEventId: string | undefined;
+    token: string;
+    signal: AbortSignal;
+    renewToken: () => Promise<string | undefined>;
+  }) => ReturnType<typeof drainOutRecordsPage>;
+};
+
+/** Where a new session comes from: the host's `startSession`. */
+type SessionStarterPort = {
+  /**
+   * Starts the chat's session through the host's `startSession`. Throws
+   * synchronously when the host has none, so the caller's `await` sees the failure
+   * on the same turn of the microtask queue as before the ports existed.
+   */
+  start(chatId: string): Promise<StartSessionResult>;
 };
 
 /** Where a session's credentials come from: the host's `accessToken` and `startSession`. */
@@ -40,6 +67,7 @@ type SessionAuthPort = {
 export type SessionPorts = {
   endpoint: SessionEndpointPort;
   auth: SessionAuthPort;
+  starter: SessionStarterPort;
 };
 
 /**
@@ -52,6 +80,8 @@ export type BrowserSessionHost = {
   extraHeaders: Record<string, string>;
   resolveBaseURL(ctx: ChatTransportEndpointContext): string;
   fetch(ctx: ChatTransportEndpointContext, url: string, init: RequestInit): Promise<Response>;
+  /** The `fetch` for a read of `.out` or `.out/records`: the override, read on each call, else the global. */
+  fetchClient(ctx: ChatTransportEndpointContext): typeof fetch;
   emitEvent(event: ChatTransportEvent): void;
   accessToken(params: AccessTokenParams): string | Promise<string>;
   startSession():
@@ -103,26 +133,70 @@ export function browserSessionPorts(host: BrowserSessionHost): SessionPorts {
         }
         return appendedInSeq(data);
       },
+      // Not `async`: the caller awaits the drain's own promise, so a page's result
+      // arrives on the same turn of the microtask queue as before the ports existed.
+      outRecordsReader(chatId) {
+        const ctx: ChatTransportEndpointContext = { endpoint: "out", chatId };
+        const outUrl = sessionOutUrl(host.resolveBaseURL(ctx), chatId);
+        const fetchClient = host.fetchClient(ctx);
+        const headersFor = (token: string) => ({
+          ...host.extraHeaders,
+          Authorization: `Bearer ${token}`,
+          "x-trigger-source": "sdk",
+        });
+        return ({ afterEventId, token, signal, renewToken }) =>
+          drainOutRecordsPage({
+            outUrl,
+            afterEventId,
+            headers: headersFor(token),
+            renewHeaders: async () => {
+              const fresh = await renewToken();
+              return fresh === undefined ? undefined : headersFor(fresh);
+            },
+            signal,
+            fetchClient,
+          });
+      },
     },
     auth: {
       // Not `async`: the caller awaits the host's own promise, with no extra turn
       // of the microtask queue for a stop racing the renewal.
       renewToken: (chatId) => Promise.resolve(host.accessToken({ chatId })),
-      recreate: (chatId) => {
-        const startSession = host.startSession();
-        if (!startSession) {
-          throw new Error(
-            "TriggerChatTransport: session not found and no `startSession` configured to recreate it. The stored session state for this chat may be stale (e.g. created in a different environment) — provide `startSession` or clear the stored session so a fresh one can be created."
-          );
-        }
-        return startSession({
-          taskId: host.taskId,
+      recreate: (chatId) =>
+        startWithHost(
+          host,
           chatId,
-          clientData: host.clientData() ?? {},
-        });
-      },
+          "TriggerChatTransport: session not found and no `startSession` configured to recreate it. The stored session state for this chat may be stale (e.g. created in a different environment) — provide `startSession` or clear the stored session so a fresh one can be created."
+        ),
+    },
+    starter: {
+      start: (chatId) =>
+        startWithHost(
+          host,
+          chatId,
+          "TriggerChatTransport: `startSession` is required to call `start()` / `preload()`. Either provide it or pre-hydrate the session via `sessions: { ... }`."
+        ),
     },
   };
+}
+
+/**
+ * The one place a session's `startSession` params are built, for a first start and
+ * a recreate alike. Not `async`: with no `startSession` it throws at once, and
+ * otherwise returns the host's own promise.
+ */
+function startWithHost(
+  host: BrowserSessionHost,
+  chatId: string,
+  missingMessage: string
+): Promise<StartSessionResult> {
+  const startSession = host.startSession();
+  if (!startSession) throw new Error(missingMessage);
+  return startSession({
+    taskId: host.taskId,
+    chatId,
+    clientData: host.clientData() ?? {},
+  });
 }
 
 /** The refusal of an append, in the `TriggerApiError` shape callers classify by `name` and `status`. */

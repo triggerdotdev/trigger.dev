@@ -57,7 +57,6 @@ import {
 } from "./chat-session-ports.js";
 import { ChatTabCoordinator } from "./chat-tab-coordinator.js";
 import {
-  drainOutRecordsPage,
   OutRecordsUnsupportedWarning,
   readTurnBack,
   searchTurnStart,
@@ -816,7 +815,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     | undefined;
   private _onEvent: ((event: ChatTransportEvent) => void) | undefined;
 
-  /** The endpoint and credentials every session's `.in` path goes through. */
+  /** The ports every session goes through: the `.in` append and `.out/records` reads, the start, and token renewal and recreate. */
   private readonly ports: SessionPorts;
   private sessions: Map<string, ChatSessionClient> = new Map();
   private pendingResumeCursors: Map<string, TranscriptCursor> = new Map();
@@ -851,10 +850,11 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       extraHeaders: this.extraHeaders,
       resolveBaseURL: (ctx) => this.resolveBaseURL(ctx),
       fetch: (ctx, url, init) => this.doFetch(ctx, url, init),
+      fetchClient: (ctx) => this.sseFetchClient(ctx),
       emitEvent: (event) => this.emitEvent(event),
       accessToken: (params) => this.resolveAccessToken(params),
-      // Called as a method of the transport, as the first start does, so a `function` callback sees
-      // it as `this`. Not through `.bind`: the app's callable may shadow it.
+      // Called as a method of the transport, as it was before the ports, so a `function` callback
+      // sees it as `this`. Not through `.bind`: the app's callable may shadow it.
       startSession: () =>
         this.resolveStartSession ? (params) => this.resolveStartSession!(params) : undefined,
       clientData: () => this.defaultMetadata,
@@ -1906,7 +1906,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     // lifecycle externally — they're expected to have hydrated
     // `sessions: { ... }` already, or the very first `accessToken` call
     // returns a PAT for an out-of-band-created session.
-    const token = await this.resolveAccessToken({ chatId });
+    const token = await this.ports.auth.renewToken(chatId);
     return this.installSession(
       chatId,
       { publicAccessToken: token },
@@ -1915,17 +1915,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   }
 
   private async doStart(chatId: string): Promise<ChatSessionState> {
-    if (!this.resolveStartSession) {
-      throw new Error(
-        "TriggerChatTransport: `startSession` is required to call `start()` / `preload()`. Either provide it or pre-hydrate the session via `sessions: { ... }`."
-      );
-    }
-
-    const { publicAccessToken, pendingVersion } = await this.resolveStartSession({
-      taskId: this.taskId,
-      chatId,
-      clientData: (this.defaultMetadata ?? {}) as Record<string, unknown>,
-    });
+    const { publicAccessToken, pendingVersion } = await this.ports.starter.start(chatId);
 
     if (pendingVersion) {
       this.emitEvent({
@@ -2097,26 +2087,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
      */
     renewToken: () => Promise<string | undefined>
   ) {
-    const ctx: ChatTransportEndpointContext = { endpoint: "out", chatId };
-    const outUrl = sessionOutUrl(this.resolveBaseURL(ctx), chatId);
-    const fetchClient = this.sseFetchClient(ctx);
-    const headersFor = (token: string) => ({
-      ...this.extraHeaders,
-      Authorization: `Bearer ${token}`,
-      "x-trigger-source": "sdk",
-    });
+    const readPage = this.ports.endpoint.outRecordsReader(chatId);
     return (afterEventId: string | undefined, signal: AbortSignal) =>
-      drainOutRecordsPage({
-        outUrl,
-        afterEventId,
-        headers: headersFor(state.publicAccessToken),
-        renewHeaders: async () => {
-          const fresh = await renewToken();
-          return fresh === undefined ? undefined : headersFor(fresh);
-        },
-        signal,
-        fetchClient,
-      });
+      readPage({ afterEventId, token: state.publicAccessToken, signal, renewToken });
   }
 
   /**
