@@ -839,7 +839,9 @@ export class RunAttemptSystem {
             prisma,
             runId,
             this.$.runStore,
-            environmentId
+            environmentId,
+            undefined,
+            { skipCompletedWaitpoints: true }
           );
 
           if (attemptNumber !== undefined && attemptNumber !== latestSnapshot.attemptNumber) {
@@ -1123,7 +1125,9 @@ export class RunAttemptSystem {
             prisma,
             runId,
             this.$.runStore,
-            environmentId
+            environmentId,
+            undefined,
+            { skipCompletedWaitpoints: true }
           );
 
           if (attemptNumber !== undefined && attemptNumber !== latestSnapshot.attemptNumber) {
@@ -1752,7 +1756,8 @@ export class RunAttemptSystem {
           runId,
           this.$.runStore,
           undefined,
-          organizationId
+          organizationId,
+          { skipCompletedWaitpoints: true }
         );
 
         //already finished
@@ -2244,7 +2249,8 @@ export class RunAttemptSystem {
             runId,
             this.$.runStore,
             organizationId,
-            { id: true, friendlyId: true, attemptNumber: true, taskEventStore: true }
+            { id: true, friendlyId: true, attemptNumber: true, taskEventStore: true },
+            { skipCompletedWaitpoints: true }
           );
         if (finishedRun) {
           if (bulkActionId) {
@@ -2913,7 +2919,8 @@ export class RunAttemptSystem {
             runId,
             this.$.runStore,
             undefined,
-            { id: true }
+            { id: true },
+            { skipCompletedWaitpoints: true }
           );
         if (finishedRun) {
           this.$.logger.warn(

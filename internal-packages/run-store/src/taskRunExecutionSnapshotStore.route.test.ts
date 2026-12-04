@@ -4,11 +4,14 @@
 // resident run's MemoryDB head. Proven end-to-end against REAL Postgres + REAL Redis (no mocks).
 import { describe, expect } from "vitest";
 import { containerTest } from "@internal/testcontainers";
-import type { PrismaClient } from "@trigger.dev/database";
+import { PrismaClient } from "@trigger.dev/database";
 import { generateInternalId } from "@trigger.dev/core/v3/isomorphic";
 import { PostgresRunStore } from "./PostgresRunStore.js";
 import { RedisSnapshotStore } from "./redisSnapshotStore.js";
-import { TaskRunExecutionSnapshotStore } from "./taskRunExecutionSnapshotStore.js";
+import {
+  SnapshotWriteUnavailableError,
+  TaskRunExecutionSnapshotStore,
+} from "./taskRunExecutionSnapshotStore.js";
 import { SnapshotResidencyResolver } from "./snapshotResidencyResolver.js";
 import type { SnapshotRouteWire } from "./snapshotResidency.js";
 import { buildCreateRunData, seedSnapshotEnvironment } from "./testFixtures/snapshotIdFixture.js";
@@ -269,6 +272,56 @@ describe("TaskRunExecutionSnapshotStore snapshot-route propagation", () => {
         expect((await store.getLatest(runId))?.id).toBe(transitionId); // MemoryDB head advanced
       } finally {
         await store.quit();
+      }
+    }
+  );
+
+  // Catches: the route-less residency lookup loading the previous snapshot's completed waitpoints
+  // (and their outputs) on the writer, or dropping its organization check.
+  containerTest(
+    "a route-less transition reads only the previous snapshot's organization and residency",
+    async ({ prisma, postgresContainer, redisOptions }) => {
+      const client = new PrismaClient({
+        datasources: { db: { url: postgresContainer.getConnectionUri() } },
+        log: [{ emit: "event", level: "query" }],
+      });
+      const queries: string[] = [];
+      // Prisma's native query log observes real SQL; no store method is replaced.
+      client.$on("query", ({ query }) => queries.push(query));
+      const delegate = new PostgresRunStore({ prisma: client, readOnlyPrisma: client });
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      try {
+        const env = await seedSnapshotEnvironment(prisma);
+        const writer = new TaskRunExecutionSnapshotStore(delegate, {
+          store,
+          mode: "dual-write",
+          resolveDial: () => "dual-write",
+          logicalRunStoreRoute: ROUTE,
+        });
+        const runId = generateInternalId();
+        const birthId = generateInternalId();
+        await writer.createRun({
+          data: buildCreateRunData(runId, env),
+          snapshot: birthSnapshot(env, birthId),
+        });
+
+        queries.length = 0;
+        const transitionId = generateInternalId();
+        await writer.createExecutionSnapshot(transitionInput(env, runId, transitionId, birthId));
+        expect(await tresCount(prisma, transitionId)).toBe(1);
+        expect((await store.getLatest(runId))?.id).toBe(transitionId);
+        expect(queries.filter((q) => q.includes('"_completedWaitpoints"'))).toEqual([]);
+        expect(queries.filter((q) => q.includes('"TaskRunCheckpoint"'))).toEqual([]);
+
+        await expect(
+          writer.createExecutionSnapshot({
+            ...transitionInput(env, runId, generateInternalId(), transitionId),
+            organizationId: generateInternalId(),
+          })
+        ).rejects.toBeInstanceOf(SnapshotWriteUnavailableError);
+      } finally {
+        await store.quit();
+        await client.$disconnect();
       }
     }
   );

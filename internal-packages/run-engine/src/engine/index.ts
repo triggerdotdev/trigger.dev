@@ -499,7 +499,8 @@ export class RunEngine {
               run.id,
               this.runStore,
               undefined,
-              payload.organizationId
+              payload.organizationId,
+              { skipCompletedWaitpoints: true }
             );
             if (run.delayUntil && run.status === "DELAYED") {
               await this.delayedRunSystem.scheduleDelayedRunEnqueuing({
@@ -1965,7 +1966,8 @@ export class RunEngine {
                   taskRun.id,
                   this.runStore,
                   undefined,
-                  environment.organization.id
+                  environment.organization.id,
+                  { skipCompletedWaitpoints: true }
                 );
                 if (current.executionStatus !== "QUEUED") return;
                 if (await this.runQueue.messageExists(environment.organization.id, taskRun.id))
@@ -3805,7 +3807,8 @@ export class RunEngine {
       runId,
       this.runStore,
       organizationId,
-      { id: true }
+      { id: true },
+      { skipCompletedWaitpoints: true }
     );
     if (finishedRun) {
       // Finished with expired snapshot state: any concurrency slot it holds has leaked.
@@ -4333,7 +4336,8 @@ export class RunEngine {
             queue: true,
             concurrencyKey: true,
             runtimeEnvironmentId: true,
-          }
+          },
+          { skipCompletedWaitpoints: true }
         );
       if (finishedRun) {
         // Finished, whichever snapshot the job was queued from, so its slot has leaked.

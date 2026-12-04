@@ -787,7 +787,9 @@ export class PendingVersionSystem {
     organizationId: string
   ): Promise<PreviousSnapshot | undefined> {
     const [error, snapshot] = await tryCatch(
-      getLatestExecutionSnapshot(this.$.prisma, runId, this.$.runStore, undefined, organizationId)
+      getLatestExecutionSnapshot(this.$.prisma, runId, this.$.runStore, undefined, organizationId, {
+        skipCompletedWaitpoints: true,
+      })
     );
     return error ? undefined : snapshot;
   }

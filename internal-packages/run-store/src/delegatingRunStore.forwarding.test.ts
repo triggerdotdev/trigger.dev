@@ -160,6 +160,7 @@ describe("the pass-through forwards every declared parameter", () => {
       "client",
       "environmentId",
       "organizationId",
+      "options",
     ]);
   });
 

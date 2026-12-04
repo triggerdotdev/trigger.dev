@@ -184,9 +184,11 @@ export async function storeBatchHarness(
   };
 }
 export type StoreBatchHarness = Awaited<ReturnType<typeof storeBatchHarness>>;
+/** What the batch parent and item fixtures need: any engine, its database and its environment. */
+export type BatchHarnessCore = Pick<StoreBatchHarness, "engine" | "prisma" | "env">;
 
 /** A started parent blocked on a native batch of `count` items. */
-export async function setupBatchParent(h: StoreBatchHarness, count: number) {
+export async function setupBatchParent(h: BatchHarnessCore, count: number) {
   const { engine, prisma, env } = h;
   const parent = await triggerRun(engine, env, prisma, {
     friendlyId: newFriendlyId(),
@@ -219,7 +221,7 @@ export type BatchParent = Awaited<ReturnType<typeof setupBatchParent>>;
 export const itemPayload = (index: number) => JSON.stringify({ i: index });
 
 export function triggerItem(
-  h: StoreBatchHarness,
+  h: BatchHarnessCore,
   on: RunEngine,
   b: BatchParent,
   index: number,

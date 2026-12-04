@@ -1139,7 +1139,9 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     const snapshot = await this._engine.runStore.findLatestExecutionSnapshot(
       fromFriendlyId(runFriendlyId),
       this._prisma,
-      environmentId
+      environmentId,
+      undefined,
+      { skipCompletedWaitpoints: true }
     );
     if (!snapshot) throw json({ error: "Run does not belong to this worker" }, { status: 403 });
     return snapshot.environmentId;

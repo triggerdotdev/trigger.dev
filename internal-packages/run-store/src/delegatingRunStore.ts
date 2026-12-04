@@ -39,6 +39,7 @@ import type {
   ForWaitpointCompletionContext,
   IdempotencyKeyRunMatch,
   LatestExecutionSnapshotRead,
+  LatestExecutionSnapshotReadOptions,
   LockedRun,
   LockRunData,
   PromotePendingVersionArgs,
@@ -448,9 +449,16 @@ export class DelegatingRunStore implements RunStore {
     // When set, scopes the read to this environment (tenant boundary); a run in another env reads as
     // not-found. Omit to read regardless of environment (internal callers).
     environmentId?: string,
-    organizationId?: SnapshotReadContext
+    organizationId?: SnapshotReadContext,
+    options?: LatestExecutionSnapshotReadOptions
   ): Promise<LatestExecutionSnapshotRead | null> {
-    return this.delegate.findLatestExecutionSnapshot(runId, client, environmentId, organizationId);
+    return this.delegate.findLatestExecutionSnapshot(
+      runId,
+      client,
+      environmentId,
+      organizationId,
+      options
+    );
   }
 
   findExecutionSnapshot<T extends Prisma.TaskRunExecutionSnapshotFindFirstArgs>(
