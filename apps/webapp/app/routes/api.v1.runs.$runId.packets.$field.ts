@@ -76,9 +76,9 @@ export const loader = createLoaderApiRoute(
     },
   },
   async ({ authentication, resource, ability }) => {
-    if (!ability.can("read", resource.readResources)) {
-      assertPacketNamespaceAccess(authentication);
-    }
+    assertPacketNamespaceAccess(authentication, resource.packetPath, {
+      allowShared: ability.can("read", resource.readResources),
+    });
     const signed = await generatePresignedUrl(
       authentication.environment.project.externalRef,
       authentication.environment.slug,

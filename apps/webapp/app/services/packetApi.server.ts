@@ -2,13 +2,18 @@ import { json } from "@remix-run/server-runtime";
 import { attemptKey } from "@trigger.dev/core/v3";
 import type { RbacResource, RbacSubject } from "@trigger.dev/plugins";
 import { z } from "zod";
-import type { ApiAuthenticationResultSuccess } from "~/services/apiAuth.server";
+import type {
+  ApiAuthenticationResultSuccess,
+  AuthenticatedEnvironment,
+} from "~/services/apiAuth.server";
 import { anyResource, createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import {
   formatStorageUri,
   generatePresignedUrl,
+  inEnvironmentNamespace,
   isPacketPathUnder,
   jsonPacketPresignFailure,
+  packetPathOwnership,
   parseStorageUri,
 } from "~/v3/objectStore.server";
 
@@ -29,31 +34,51 @@ function scopedPacketNamespace(subject: RbacSubject): string | undefined {
 /**
  * Which stored-payload pointers a credential may submit when triggering. A scoped credential
  * (run token, restricted key) may only reference its own uploads, so it cannot create a run
- * that reads another run's payload or output, nor replay a pointer it learned elsewhere.
+ * that reads another run's payload or output, nor replay a pointer it learned elsewhere. No
+ * credential may reference another development environment's packets.
  */
-export function storedPayloadPointerPolicy(subject: RbacSubject): (pointer: unknown) => boolean {
+export function storedPayloadPointerPolicy(
+  subject: RbacSubject,
+  environment: AuthenticatedEnvironment
+): (pointer: unknown) => boolean {
   if (subject.type === "publicJWT") return () => false;
   const namespace = scopedPacketNamespace(subject);
-  if (!namespace) return () => true;
-  return (pointer) => isPacketPathUnder(pointer, namespace);
+  if (!namespace) return (pointer) => packetPathOwnership(pointer, environment) !== "other";
+  const prefix = inEnvironmentNamespace(namespace, environment);
+  return (pointer) => isPacketPathUnder(pointer, prefix);
 }
 
 export const PacketParamsSchema = z.object({
   "*": z.string(),
 });
 
-export function assertPacketNamespaceAccess(authentication: ApiAuthenticationResultSuccess): void {
-  // ponytail: dev members share packet namespaces. Scoped raw access needs environment-ID
-  // storage namespaces before development run-token support can be enabled.
+/**
+ * Raw access to a packet by its pointer. Development packets written before environment namespaces
+ * sit in a prefix every member's environment shares, so only an unrestricted key reaches those,
+ * unless the caller already proved it may read the run the pointer came from.
+ */
+export function assertPacketNamespaceAccess(
+  authentication: ApiAuthenticationResultSuccess,
+  pointer: string,
+  { allowShared = false } = {}
+): void {
+  const ownership = packetPathOwnership(pointer, authentication.environment);
+  if (ownership === "own") return;
   if (
-    authentication.environment.type === "DEVELOPMENT" &&
-    (authentication.type !== "PRIVATE" || authentication.environmentScoped)
+    ownership === "shared" &&
+    (allowShared || (authentication.type === "PRIVATE" && !authentication.environmentScoped))
   ) {
-    throw json(
-      { error: "Raw development packets require an unrestricted API key." },
-      { status: 403 }
-    );
+    return;
   }
+  throw json(
+    {
+      error:
+        ownership === "other"
+          ? "This packet belongs to another environment."
+          : "This development packet requires an unrestricted API key.",
+    },
+    { status: 403 }
+  );
 }
 
 export function packetUploadResources(filename: string): RbacResource[] {
@@ -92,7 +117,6 @@ export function createPacketUploadRoute({ forceNoPrefix = false } = {}) {
       },
     },
     async ({ params, authentication, subject }) => {
-      assertPacketNamespaceAccess(authentication);
       const { protocol, path } = parseStorageUri(params["*"]);
       const namespace = scopedPacketNamespace(subject);
       // The legacy route returns no storagePath, so a relocated upload could never be referenced.
@@ -102,7 +126,12 @@ export function createPacketUploadRoute({ forceNoPrefix = false } = {}) {
           { status: 400 }
         );
       }
-      const filename = formatStorageUri(namespace ? `${namespace}/${path}` : path, protocol);
+      const scopedPath = namespace ? `${namespace}/${path}` : path;
+      const filename = formatStorageUri(
+        forceNoPrefix ? scopedPath : inEnvironmentNamespace(scopedPath, authentication.environment),
+        protocol
+      );
+      assertPacketNamespaceAccess(authentication, filename);
       const signed = await generatePresignedUrl(
         authentication.environment.project.externalRef,
         authentication.environment.slug,

@@ -102,7 +102,7 @@ export async function findOrCreateSession(params: {
     environmentType: env.type,
     organizationId: env.organizationId,
     streamBasinName: env.organization.streamBasinName,
-    chatSnapshotStoragePath: chatSnapshotStoragePathForSession(friendlyId),
+    chatSnapshotStoragePath: chatSnapshotStoragePathForSession(friendlyId, env),
   };
 
   if (params.externalId) {

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import { requireUserId } from "~/services/session.server";
-import { generatePresignedRequest } from "~/v3/objectStore.server";
+import { generatePresignedRequest, packetPathOwnership } from "~/v3/objectStore.server";
 
 const ParamSchema = z.object({
   environmentId: z.string(),
@@ -31,7 +31,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     },
   });
 
-  if (!environment) {
+  if (!environment || packetPathOwnership(filename, environment) === "other") {
     return new Response("Not found", { status: 404 });
   }
 

@@ -26,7 +26,7 @@ import {
   findRunByIdWithMollifierFallback,
   type SyntheticRun,
 } from "~/v3/mollifier/readFallback.server";
-import { generatePresignedUrl } from "~/v3/objectStore.server";
+import { generatePresignedUrl, packetPathOwnership } from "~/v3/objectStore.server";
 import { runStore } from "~/v3/runStore.server";
 import { bufferAnnotation } from "~/v3/buffer/replayWindowPayload";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
@@ -238,21 +238,12 @@ export class ApiRetrieveRunPresenter {
         payloadPacket.dataType === "application/store" &&
         typeof payloadPacket.data === "string"
       ) {
-        const signed = await generatePresignedUrl(
-          env.project.externalRef,
-          env.slug,
-          payloadPacket.data,
-          "GET"
+        $payloadPresignedUrl = await presignRunPacket(
+          env,
+          taskRun.id,
+          "payload",
+          payloadPacket.data
         );
-
-        if (signed.success) {
-          $payloadPresignedUrl = signed.url;
-        } else {
-          logger.error(`Failed to generate presigned URL for payload: ${signed.error}`, {
-            taskRunId: taskRun.id,
-            payload: payloadPacket.data,
-          });
-        }
       } else {
         $payload = await parseRunPacket(payloadPacket);
       }
@@ -267,21 +258,12 @@ export class ApiRetrieveRunPresenter {
           outputPacket.dataType === "application/store" &&
           typeof outputPacket.data === "string"
         ) {
-          const signed = await generatePresignedUrl(
-            env.project.externalRef,
-            env.slug,
-            outputPacket.data,
-            "GET"
+          $outputPresignedUrl = await presignRunPacket(
+            env,
+            taskRun.id,
+            "output",
+            outputPacket.data
           );
-
-          if (signed.success) {
-            $outputPresignedUrl = signed.url;
-          } else {
-            logger.error(`Failed to generate presigned URL for output: ${signed.error}`, {
-              taskRunId: taskRun.id,
-              output: outputPacket.data,
-            });
-          }
         } else {
           $output = await parseRunPacket(outputPacket);
         }
@@ -597,6 +579,26 @@ async function createCommonRunStructure(
 async function parseRunPacket(packet: IOPacket) {
   if (packet.data === "" && packet.dataType === "text/plain") return "";
   return parsePacketAsJson(packet);
+}
+
+/** A dev run's stored pointer comes from its worker, so it is only signed if it is that run's own. */
+async function presignRunPacket(
+  env: AuthenticatedEnvironment,
+  taskRunId: string,
+  field: "payload" | "output",
+  pointer: string
+): Promise<string | undefined> {
+  if (packetPathOwnership(pointer, env) === "other") {
+    logger.warn(`Refused to presign another environment's ${field}`, { taskRunId });
+    return undefined;
+  }
+  const signed = await generatePresignedUrl(env.project.externalRef, env.slug, pointer, "GET");
+  if (signed.success) return signed.url;
+  logger.error(`Failed to generate presigned URL for ${field}: ${signed.error}`, {
+    taskRunId,
+    [field]: pointer,
+  });
+  return undefined;
 }
 
 function resolveTriggerFunction(run: CommonRelatedRun): TriggerFunction {
