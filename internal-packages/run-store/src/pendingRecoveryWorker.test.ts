@@ -21,7 +21,7 @@ import {
   type QuarantineReason,
   type RecoveryDeps,
 } from "./pendingRecoveryWorker.js";
-import { pendingStreamKey, runToPartition } from "./snapshotKeys.js";
+import { pendingStreamKey, preparedUnitKey, runToPartition } from "./snapshotKeys.js";
 
 function entry(
   over: Partial<SnapshotEntryInput> & { id: string; runId: string }
@@ -232,6 +232,56 @@ describe("PendingRecoveryWorker", () => {
         expect(await h.store.getById(runId, "s1")).toBeNull();
         expect(await h.store.hasPreparedUnit(runId)).toBe(false);
       } finally {
+        await h.store.quit();
+      }
+    }
+  );
+
+  // The previous release kept cycle records in `unit` too; this one keeps them only in `staged`.
+  containerTest(
+    "a committed redis-primary unit in either format is finalized with its cycle records",
+    async ({ redisOptions, prisma }) => {
+      const h = harness(redisOptions, prisma);
+      const raw = createRedisClient(redisOptions, { onError: () => {} });
+      try {
+        const records = [
+          {
+            id: "w_a",
+            friendlyId: "waitpoint_a",
+            type: "RUN" as const,
+            completedAt: "2026-01-01T00:00:00.000Z",
+            outputType: "application/json",
+            outputIsError: true,
+            output: { inline: '{"message":"failed"}' },
+          },
+        ];
+        for (const previous of [false, true]) {
+          const runId = `run_rec_records_${previous}`;
+          const partition = runToPartition(runId);
+          await h.index.ensureGroup(partition);
+          await bornRun(h.store, runId);
+          const u = unit(runId, await committedXid(prisma), {
+            residency: "redis-primary",
+            entries: [
+              staged(runId, "s1", {
+                expectedCur: "s0",
+                cycle: { kind: "new", completedWaitpoints: [{ id: "w_a", index: 0 }], records },
+              }),
+            ],
+          });
+          expect((await h.store.prepare(u)).outcome).toBe("prepared");
+          if (previous) await raw.hset(preparedUnitKey(runId), "unit", JSON.stringify(u));
+
+          expect(await h.worker().processPartition(partition, "w1")).toEqual([
+            { kind: "finalized", runId },
+          ]);
+          expect((await h.store.getLatest(runId))?.id).toBe("s1");
+          expect((await h.store.getSnapshotCompletedWaitpoints(runId, "s1")).records).toEqual(
+            records
+          );
+        }
+      } finally {
+        await raw.quit();
         await h.store.quit();
       }
     }
