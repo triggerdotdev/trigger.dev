@@ -208,9 +208,10 @@ type BuildImageFailure = {
 type BuildImageResults = BuildImageSuccess | BuildImageFailure;
 
 async function remoteBuildImage(options: DepotBuildImageOptions): Promise<BuildImageResults> {
-  const buildArgs = Object.entries(options.buildEnvVars || {})
-    .filter(([key, value]) => value)
-    .flatMap(([key, value]) => ["--build-arg", `${key}=${value}`]);
+  const envBuildArgs = buildArgsFromEnv(
+    { TRIGGER_SECRET_KEY: options.apiKey },
+    options.buildEnvVars
+  );
 
   const outputOptions = getOutputOptions({
     imageTag: undefined, // This is already handled via the --save flag
@@ -247,9 +248,7 @@ async function remoteBuildImage(options: DepotBuildImageOptions): Promise<BuildI
     `TRIGGER_API_URL=${options.apiUrl}`,
     "--build-arg",
     `TRIGGER_PREVIEW_BRANCH=${options.branchName ?? ""}`,
-    "--build-arg",
-    `TRIGGER_SECRET_KEY=${options.apiKey}`,
-    ...(buildArgs || []),
+    ...envBuildArgs.args,
     ...(options.extraCACerts ? ["--build-arg", `NODE_EXTRA_CA_CERTS=${options.extraCACerts}`] : []),
     "--progress",
     "plain",
@@ -270,6 +269,7 @@ async function remoteBuildImage(options: DepotBuildImageOptions): Promise<BuildI
       DEPOT_PROJECT_ID: options.buildProjectId,
       DEPOT_NO_SUMMARY_LINK: "1",
       DEPOT_NO_UPDATE_NOTIFIER: "1",
+      ...envBuildArgs.env,
     },
   });
 
@@ -476,9 +476,10 @@ async function localBuildImage(options: SelfHostedBuildImageOptions): Promise<Bu
     }
   }
 
-  const buildArgs = Object.entries(options.buildEnvVars || {})
-    .filter(([key, value]) => value)
-    .flatMap(([key, value]) => ["--build-arg", `${key}=${value}`]);
+  const envBuildArgs = buildArgsFromEnv(
+    { TRIGGER_SECRET_KEY: options.apiKey },
+    options.buildEnvVars
+  );
 
   const apiUrl = normalizeApiUrlForBuild(options.apiUrl);
   const addHost = getAddHost(apiUrl);
@@ -619,10 +620,8 @@ async function localBuildImage(options: SelfHostedBuildImageOptions): Promise<Bu
     `TRIGGER_API_URL=${apiUrl}`,
     "--build-arg",
     `TRIGGER_PREVIEW_BRANCH=${options.branchName ?? ""}`,
-    "--build-arg",
-    `TRIGGER_SECRET_KEY=${options.apiKey}`,
     ...(options.buildsMachineImages ? ["--build-arg", `${BUILDS_MACHINE_IMAGES_ARG}=1`] : []),
-    ...(buildArgs || []),
+    ...envBuildArgs.args,
     ...(options.extraCACerts ? ["--build-arg", `NODE_EXTRA_CA_CERTS=${options.extraCACerts}`] : []),
     "--progress",
     "plain",
@@ -646,6 +645,7 @@ async function localBuildImage(options: SelfHostedBuildImageOptions): Promise<Bu
     const buildProcess = x("docker", args, {
       nodeOptions: {
         cwd: options.cwd,
+        env: envBuildArgs.env,
       },
     });
 
@@ -769,6 +769,34 @@ async function localBuildImage(options: SelfHostedBuildImageOptions): Promise<Bu
     digest,
     ...(machines.length > 0 ? { machineDigests } : {}),
     logs: extractLogs(errors),
+  };
+}
+
+// Names the docker, buildx and depot clients read for their own configuration.
+const CLIENT_ENV_NAME =
+  /^(DOCKER_|BUILDX_|BUILDKIT_|DEPOT_|XDG_|LD_)|^(HOME|PATH|TMPDIR|SSL_CERT_FILE|SSL_CERT_DIR|SSH_AUTH_SOCK)$/;
+const PROXY_ENV_NAME = /^(HTTP|HTTPS|NO|ALL)_PROXY$|^(http|https|no|all)_proxy$/;
+
+/**
+ * Build args passed by name, with each value in the builder's environment. Later sources override
+ * earlier ones; empty values are skipped. A client setting is passed as `NAME=value` instead,
+ * except a proxy the client already uses with that exact value.
+ */
+function buildArgsFromEnv(...sources: Array<Record<string, string | undefined> | undefined>) {
+  const values = new Map<string, string>();
+  for (const source of sources) {
+    for (const [key, value] of Object.entries(source ?? {})) {
+      if (value) values.set(key, value);
+    }
+  }
+
+  const entries = [...values];
+  const viaEnv = ([key, value]: [string, string]) =>
+    PROXY_ENV_NAME.test(key) ? process.env[key] === value : !CLIENT_ENV_NAME.test(key);
+
+  return {
+    args: entries.flatMap((entry) => ["--build-arg", viaEnv(entry) ? entry[0] : entry.join("=")]),
+    env: Object.fromEntries(entries.filter(viaEnv)),
   };
 }
 
