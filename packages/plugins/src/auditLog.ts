@@ -374,8 +374,19 @@ export interface AuditLogController {
   saveCredentialFingerprint(
     input: AuditLogCredentialFingerprintInput
   ): Promise<{ fingerprintId: string } | null>;
+  /**
+   * Saves many fingerprints at once, as `saveCredentialFingerprint` does for one: a hash that
+   * already has a fingerprint keeps it. Saves all of them or none, and throws when it can't.
+   * Optional: without it, the host saves them one at a time.
+   */
+  saveCredentialFingerprints?(inputs: AuditLogCredentialFingerprintInput[]): Promise<void>;
   /** Marks a credential's fingerprint revoked. The host calls it after the revocation commits. */
   markCredentialRevoked(input: AuditLogCredentialRevokedInput): Promise<void>;
+  /**
+   * Marks many fingerprints revoked at once, each as `markCredentialRevoked` would. Optional:
+   * without it, the host marks them one at a time.
+   */
+  markCredentialsRevoked?(inputs: AuditLogCredentialRevokedInput[]): Promise<void>;
   /**
    * Moves the grace period of a credential already marked revoked, e.g. when support extends it.
    * Changes nothing else, and leaves a credential that was never marked revoked alone.

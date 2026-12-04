@@ -9,7 +9,11 @@ import {
   userActor,
 } from "~/services/credentialFingerprints.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
-import { deleteOrgMember, prepareMemberRemovalKeys } from "./deleteOrgMember.server";
+import {
+  deleteOrgMember,
+  MEMBER_REMOVAL_TRANSACTION_TIMEOUT_MS,
+  prepareMemberRemovalKeys,
+} from "./deleteOrgMember.server";
 import { memberAuditTarget } from "./memberAudit.server";
 import { isOwnerRole } from "./orgMember.server";
 export async function removeTeamMember(
@@ -91,7 +95,7 @@ export async function removeTeamMember(
       );
       return { target, credentials };
     },
-    { isolationLevel: "Serializable" }
+    { isolationLevel: "Serializable", timeout: MEMBER_REMOVAL_TRANSACTION_TIMEOUT_MS }
   );
   if (!result) {
     throw new Error("Failed to remove organization member");

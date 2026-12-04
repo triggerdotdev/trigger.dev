@@ -1,6 +1,7 @@
 import type {
   AuditLogActor,
   AuditLogCredentialFingerprintInput,
+  AuditLogCredentialRevokedInput,
   AuditLogCredentialRevokeReason,
   AuditLogFingerprintedCredentialKind,
 } from "@trigger.dev/plugins";
@@ -73,6 +74,22 @@ export function saveRootApiKeyFingerprint(
     environmentId: environment.id,
     createdBy,
   });
+}
+
+/**
+ * `saveRootApiKeyFingerprint` for many keys, in as few writes as the plugin allows. Throws on
+ * failure.
+ */
+export async function saveRootApiKeyFingerprints(
+  keys: { apiKey: string; environment: RootApiKeyEnvironment }[],
+  createdBy: AuditLogActor | null
+): Promise<void> {
+  const createdAt = new Date();
+  await auditLogs.saveCredentialFingerprints(
+    keys.map(({ apiKey, environment }) =>
+      rootApiKeyFingerprint(apiKey, environment, { createdBy, createdAt })
+    )
+  );
 }
 
 export type CredentialRevocation = {
@@ -192,46 +209,83 @@ export type MemberRemovalCredentials = {
     environmentId: string;
     projectId: string;
   }[];
+  /** Root keys rotated before the removal whose grace period the removal ended. */
+  graceEndedRootApiKeys: { apiKey: string; environmentId: string; projectId: string }[];
 };
 
 /**
  * Records the credentials a member removal rotated and revoked. Call after the removal commits.
- * For each environment, saves the new key's fingerprint if it was made inside the removal (an
- * environment created after the keys were prepared) and the old key's if it has none, then marks
- * the old key revoked. Runs in the background; never throws. `actor` made the removal: it created
- * the new keys and revoked the old ones.
+ * Saves each new key's fingerprint if it was made inside the removal (an environment created after
+ * the keys were prepared) and each old key's if it has none, then marks the old keys and the
+ * additional keys revoked, and moves the grace period of keys whose grace the removal ended. A member can own thousands of environments, so this is one background
+ * job with batched writes, not one per key. Never throws. `actor` made the removal: it created the
+ * new keys and revoked the old ones.
  */
 export function recordMemberRemovalCredentials(
   credentials: MemberRemovalCredentials,
   actor: AuditLogActor | null
 ): void {
-  const revocation = { revokedBy: actor, reason: "member_removed" } as const;
+  const revokedAt = new Date();
+  const revocation = {
+    revokedAt,
+    revokedBy: actor,
+    reason: "member_removed",
+    graceUntil: null,
+  } as const;
+  const saveFirst: AuditLogCredentialFingerprintInput[] = [];
+  const marks: AuditLogCredentialRevokedInput[] = [];
   for (const rotated of credentials.rotatedRootApiKeys) {
     const environment = {
       id: rotated.environmentId,
       organizationId: credentials.organizationId,
       projectId: rotated.projectId,
     };
-    // The new key is saved before the old one is marked, so the mark can name its replacement.
-    const newKey = rotated.fingerprintSaved
-      ? []
-      : [
-          rootApiKeyFingerprint(rotated.apiKey, environment, {
-            createdBy: actor,
-            createdAt: new Date(),
-          }),
-        ];
-    markCredentialRevoked(rotated.previousApiKey, { ...revocation, replacedBy: rotated.apiKey }, [
-      ...newKey,
+    // New keys are saved before the old ones are marked, so each mark can name its replacement.
+    if (!rotated.fingerprintSaved) {
+      saveFirst.push(
+        rootApiKeyFingerprint(rotated.apiKey, environment, {
+          createdBy: actor,
+          createdAt: revokedAt,
+        })
+      );
+    }
+    saveFirst.push(
       rootApiKeyFingerprint(rotated.previousApiKey, environment, {
         createdBy: null,
         createdAt: null,
-      }),
-    ]);
+      })
+    );
+    marks.push({
+      ...revocation,
+      hash: hashApiKey(rotated.previousApiKey),
+      replacedByHash: hashApiKey(rotated.apiKey),
+    });
   }
   for (const revoked of credentials.revokedApiKeys) {
-    markCredentialHashRevoked(revoked.keyHash, revocation);
+    marks.push({ ...revocation, hash: revoked.keyHash, replacedByHash: null });
   }
+  // Already marked revoked when rotated, so the mark only moves the grace period to now. A key
+  // from before fingerprints gets its row first, so the end of its grace period is recorded.
+  for (const graceEnded of credentials.graceEndedRootApiKeys) {
+    saveFirst.push(
+      rootApiKeyFingerprint(
+        graceEnded.apiKey,
+        {
+          id: graceEnded.environmentId,
+          organizationId: credentials.organizationId,
+          projectId: graceEnded.projectId,
+        },
+        { createdBy: null, createdAt: null }
+      )
+    );
+    marks.push({
+      ...revocation,
+      hash: hashApiKey(graceEnded.apiKey),
+      graceUntil: revokedAt,
+      replacedByHash: null,
+    });
+  }
+  auditLogs.markCredentialsRevoked(marks, { saveFirst });
   recordMemberRemovalEvents(credentials, actor);
 }
 
@@ -252,6 +306,12 @@ function recordMemberRemovalEvents(
     environmentId: environment.environmentId,
     environmentType: "DEVELOPMENT" as const,
   });
+  const graceEndedLast4s = new Map<string, string[]>();
+  for (const graceEnded of credentials.graceEndedRootApiKeys) {
+    const last4s = graceEndedLast4s.get(graceEnded.environmentId) ?? [];
+    last4s.push(graceEnded.apiKey.slice(-4));
+    graceEndedLast4s.set(graceEnded.environmentId, last4s);
+  }
   for (const rotated of credentials.rotatedRootApiKeys) {
     const previousKeyLast4 = rotated.previousApiKey.slice(-4);
     const newKeyLast4 = rotated.apiKey.slice(-4);
@@ -260,7 +320,12 @@ function recordMemberRemovalEvents(
       action: "api_key.rotated",
       ...where(rotated),
       target: { type: "root_api_key", id: rotated.environmentId, name: null },
-      keyLast4s: [previousKeyLast4, newKeyLast4],
+      // Ending the grace period of keys rotated earlier revokes them too, as in a rotation.
+      keyLast4s: [
+        previousKeyLast4,
+        newKeyLast4,
+        ...(graceEndedLast4s.get(rotated.environmentId) ?? []),
+      ],
       changes: { previousKeyLast4, newKeyLast4, graceUntil: null, reason: "member_removed" },
       ...attribution,
     });

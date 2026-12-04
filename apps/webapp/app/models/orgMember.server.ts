@@ -1,7 +1,11 @@
 import { tryCatch } from "@trigger.dev/core/utils";
 import type { UserRoleAssignmentResult } from "@trigger.dev/plugins";
 import { $transaction, Prisma, prisma } from "~/db.server";
-import { deleteOrgMember, prepareMemberRemovalKeys } from "./deleteOrgMember.server";
+import {
+  deleteOrgMember,
+  MEMBER_REMOVAL_TRANSACTION_TIMEOUT_MS,
+  prepareMemberRemovalKeys,
+} from "./deleteOrgMember.server";
 import { findOrCreateDirectoryUser } from "./directoryUser.server";
 import {
   auditRoleName,
@@ -30,8 +34,11 @@ export async function deleteMembership(memberId: string, organizationId: string)
   const member = { id: memberId, organizationId };
   // The new development keys' fingerprints are saved first: a failed save fails the removal.
   const newKeys = await prepareMemberRemovalKeys(prisma, member, SYSTEM_ACTOR);
-  const result = await $transaction(prisma, "delete org member", (tx) =>
-    deleteOrgMember(tx, member, newKeys)
+  const result = await $transaction(
+    prisma,
+    "delete org member",
+    (tx) => deleteOrgMember(tx, member, newKeys),
+    { timeout: MEMBER_REMOVAL_TRANSACTION_TIMEOUT_MS }
   );
   if (!result) {
     throw new Error("Failed to delete organization member");
