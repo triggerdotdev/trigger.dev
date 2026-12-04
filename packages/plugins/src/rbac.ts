@@ -866,6 +866,17 @@ export interface RoleBaseAccessController {
     organizationId: string;
   }): Promise<RoleAssignmentResult>;
 
+  // Which of `targetUserIds` the actor's role allows them to remove from the org. The host still
+  // checks the permission to remove members, membership and the last-Owner guard, and lets a
+  // member leave on their own. The default fallback returns every target, since it has no roles.
+  // OPTIONAL for the same reason as the API-key methods above; LazyController fails closed (no
+  // targets) when a plugin predates it.
+  removableMembers?(params: {
+    organizationId: string;
+    actorUserId: string;
+    targetUserIds: string[];
+  }): Promise<string[]>;
+
   getTokenRole(tokenId: string): Promise<Role | null>;
   setTokenRole(params: { tokenId: string; roleId: string }): Promise<RoleAssignmentResult>;
   removeTokenRole(tokenId: string): Promise<RoleAssignmentResult>;

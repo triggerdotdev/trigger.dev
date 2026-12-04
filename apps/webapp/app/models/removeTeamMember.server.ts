@@ -8,6 +8,7 @@ import {
   recordMemberRemovalCredentials,
   userActor,
 } from "~/services/credentialFingerprints.server";
+import { REMOVE_MEMBER_ABOVE_ACTOR } from "~/utils/inviteRoleLadder";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import {
   deleteOrgMember,
@@ -36,8 +37,10 @@ export async function removeTeamMember(
     throw new ServiceValidationError("User does not have access to this organization", 403);
   }
 
-  // Checked again inside the transaction, which is what makes them race-free. Checking here first
-  // keeps a removal that would be rejected from saving fingerprints for keys it never issues.
+  // Checked again inside the transaction, which makes the membership checks race-free. The role
+  // check reads roles on the RBAC plugin's own connection, outside the transaction, so a role
+  // changed at the same moment can still slip past it. Checking here first keeps a removal that
+  // would be rejected from saving fingerprints for keys it never issues.
   const currentMembers = await prismaClient.orgMember.findMany({
     where: { organizationId: org.id },
     select: { id: true, userId: true },
@@ -50,6 +53,7 @@ export async function removeTeamMember(
     throw new ServiceValidationError("Cannot remove the last member of an organization", 400);
   }
   await assertOrgKeepsAnOwner(org.id, currentMembers, currentTarget.userId);
+  await assertCanRemoveMember(org.id, userId, currentTarget.userId);
 
   // The new development keys' fingerprints are saved first: a failed save fails the removal.
   const actor = userActor(userId);
@@ -87,6 +91,7 @@ export async function removeTeamMember(
       }
 
       await assertOrgKeepsAnOwner(org.id, members, target.userId);
+      await assertCanRemoveMember(org.id, userId, target.userId);
 
       const { credentials } = await deleteOrgMember(
         tx,
@@ -146,5 +151,25 @@ async function assertOrgKeepsAnOwner(
       "An organization needs at least one Owner. Make someone else an Owner first.",
       400
     );
+  }
+}
+
+/**
+ * Removing someone else needs a role the RBAC plugin allows to remove theirs. Leaving is always
+ * allowed. Without a plugin every target is allowed, since there are no roles to compare.
+ */
+async function assertCanRemoveMember(
+  organizationId: string,
+  actorUserId: string,
+  targetUserId: string
+) {
+  if (actorUserId === targetUserId) return;
+  const removable = await rbac.removableMembers({
+    organizationId,
+    actorUserId,
+    targetUserIds: [targetUserId],
+  });
+  if (!removable.includes(targetUserId)) {
+    throw new ServiceValidationError(REMOVE_MEMBER_ABOVE_ACTOR, 403);
   }
 }
