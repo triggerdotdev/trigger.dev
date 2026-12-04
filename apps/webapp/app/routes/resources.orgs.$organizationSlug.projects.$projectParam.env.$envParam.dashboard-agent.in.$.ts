@@ -4,9 +4,12 @@ import {
   checkMessageParts,
   declaredBodyBytes,
   exceedsMessageBodyBytes,
+  hasOnlyTextParts,
   MAX_MESSAGE_BODY_BYTES,
   MESSAGE_TOO_LARGE_CODE,
   MESSAGE_TOO_LARGE_ERROR,
+  UNSUPPORTED_MESSAGE_PART_CODE,
+  UNSUPPORTED_MESSAGE_PART_ERROR,
 } from "~/components/dashboard-agent/message-limits";
 import { MESSAGE_QUOTA_REACHED_ERROR } from "~/components/dashboard-agent/message-quota";
 import { getChatScope } from "@internal/dashboard-agent-db";
@@ -86,6 +89,13 @@ export function withChatScope(
   };
 }
 
+function unsupportedPart() {
+  return json(
+    { error: UNSUPPORTED_MESSAGE_PART_ERROR, code: UNSUPPORTED_MESSAGE_PART_CODE },
+    { status: 400 }
+  );
+}
+
 function tooLarge() {
   return json({ error: MESSAGE_TOO_LARGE_ERROR, code: MESSAGE_TOO_LARGE_CODE }, { status: 413 });
 }
@@ -145,6 +155,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
     organizationId: project.organizationId,
   });
   if (!chat) return json({ error: "Chat not found" }, { status: 404 });
+  // Every turn replays the stored history, and a chat pinned to an older agent version would
+  // still download a URL part kept there. Such a chat takes no more turns.
+  if (chat.hasNonTextUserParts) return unsupportedPart();
 
   // Null without a connected GitHub repo, and the agent stays in assistant mode.
   const repoSnapshot = await resolveDashboardAgentRepoSnapshot(project.id);
@@ -157,18 +170,26 @@ export async function action({ request, params }: ActionFunctionArgs) {
   type AgentTurn = {
     kind?: string;
     payload?: {
+      chatId?: string;
       trigger?: string;
       metadata?: Record<string, unknown>;
       message?: { parts?: unknown };
     };
   };
   let parsed: AgentTurn | undefined;
-  // Only the parse is tolerated: non-JSON is forwarded unchanged rather than break the turn.
-  // Everything after it must fail loudly — a swallowed mint would forward with no credential.
   try {
     parsed = JSON.parse(raw) as AgentTurn;
   } catch {
     parsed = undefined;
+  }
+  // The browser sends only messages and stops, always as JSON. Head-start signals come from
+  // the server directly, so anything else is refused rather than forwarded unread.
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    (parsed.kind !== "message" && parsed.kind !== "stop")
+  ) {
+    return json({ error: "Invalid request" }, { status: 400 });
   }
 
   // Hoisted so it is visible after the fetch: quota is charged only once the send succeeds.
@@ -184,6 +205,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
       // A body under the byte cap can still be one huge part or hundreds of small ones.
       if (checkMessageParts(parsed.payload.message?.parts) !== null) {
         return tooLarge();
+      }
+      if (!hasOnlyTextParts(parsed.payload.message?.parts)) {
+        return unsupportedPart();
       }
 
       wellFormMessageText(parsed.payload.message?.parts);
@@ -238,6 +262,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
         ...environmentAddress,
         ...(repoSnapshot ? { repoSnapshot } : {}),
       };
+      // The agent keys its session and history on this, so it is the chat checked above.
+      parsed.payload.chatId = chatId;
       body = JSON.stringify(parsed);
     }
   }
