@@ -11,6 +11,7 @@ import {
   createTestOrgProjectWithMember,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
+import { waitForQueryLog } from "./helpers/clickhouseQueryLog";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -653,7 +654,7 @@ describe("get_agent_details", () => {
         return (await response.text()).trim();
       };
       const readsSince = async (since: string) => {
-        await clickhouseHttp("SYSTEM FLUSH LOGS");
+        await waitForQueryLog(clickhouseHttp, since);
         const tables = await clickhouseHttp(
           `SELECT arrayStringConcat(arraySort(groupUniqArray(concat(multiIf(
              query LIKE '%FROM trigger_dev.task_runs_v2%', 'runs',
