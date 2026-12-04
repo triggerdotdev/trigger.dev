@@ -1,5 +1,14 @@
 # @trigger.dev/sdk
 
+## 4.9.2
+
+### Patch Changes
+
+- `webhooks.constructEvent` now accepts `alert.raised` webhooks, such as those sent by Limits alerts. Previously it threw a `WebhookError` for them. ([`0334e50d3ccfd2e5d131ae82532f9e97acad8557`](https://github.com/triggerdotdev/trigger.dev/commit/0334e50d3ccfd2e5d131ae82532f9e97acad8557))
+- The browser chat transport now renews an expired token for Stop and for finding where a reply starts, so Stop still reaches the agent and the reply still streams. ([`d679894ad5504b860f758aa1e8fbbbc803a23c89`](https://github.com/triggerdotdev/trigger.dev/commit/d679894ad5504b860f758aa1e8fbbbc803a23c89))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.2`
+
 ## 4.9.1
 
 ### Patch Changes
