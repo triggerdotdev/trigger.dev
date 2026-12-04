@@ -275,4 +275,5 @@ export type {
   DeploymentChecksController,
   DeploymentChecksPlugin,
   DeploymentChecksPluginConfig,
+  DeploymentDigestCheckMode,
 } from "./deploymentChecks.js";

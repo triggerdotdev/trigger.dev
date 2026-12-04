@@ -8,6 +8,7 @@ import type {
   DeploymentChecksController,
   DeploymentChecksPlugin,
   DeploymentChecksPluginConfig,
+  DeploymentDigestCheckMode,
 } from "@trigger.dev/plugins";
 import { Worker as RedisWorker } from "@trigger.dev/redis-worker";
 import type { RedisOptions } from "ioredis";
@@ -39,6 +40,11 @@ const RELOAD_AFTER_MS = 5 * 60_000;
 // Window in which a check with a retryable no-answer, or an image read worth retrying, is tried
 // once more.
 const GATE_RECHECK_WITHIN_MS = 60_000;
+/**
+ * The digest check's tag lookup: up to 5 tries, each an STS call and an ECR call, cut off at the
+ * 10 s timeout.
+ */
+const DIGEST_LOOKUP_BUCKETS_MS = [25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000];
 // Histogram buckets for check durations.
 const DURATION_BUCKETS_MS = [
   250, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 30_000, 60_000, 120_000, 180_000, 240_000, 300_000,
@@ -72,6 +78,15 @@ export function deploymentCheckTelemetry(meter: Meter) {
     }),
     noPlugin: meter.createCounter("deployment_checks.no_plugin_total", {
       description: "Queued deployment checks this worker could not run",
+    }),
+    digestChecks: meter.createCounter("deployment_checks.digest_checks_total", {
+      description: "Digest checks at finalize by mode and result",
+    }),
+    // What the digest check adds to finalize: in shadow too, the deploy waits for the lookup.
+    digestLookupDuration: meter.createHistogram("deployment_checks.digest_lookup_ms", {
+      description: "How long finalize waited for the digest check's tag lookup, by mode and result",
+      unit: "ms",
+      advice: { explicitBucketBoundaries: DIGEST_LOOKUP_BUCKETS_MS },
     }),
   };
 }
@@ -603,11 +618,24 @@ export const DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE =
 const REFUSED_ERROR_NAME = "DeploymentFailed";
 
 export type DeploymentGateResult =
-  /** The deploy goes on. */
-  | { kind: "proceed"; checked: false }
+  /** The deploy goes on, with the tag's digest when the digest check enforces it. */
+  | { kind: "proceed"; checked: false; imageDigest?: string }
   /** The deploy goes on with the resolved digest, and exactly these machine images. */
   | { kind: "proceed"; checked: true; imageDigest: string; machineImageReferences: string[] }
   | { kind: "refuse"; error: { name: string; message: string } };
+
+/**
+ * The finalize request with the digest to store in place of the client's, when there is one: from
+ * the gate, or from the digest check in enforce mode.
+ */
+export function withResolvedDigest<T extends { imageDigest?: string }>(
+  body: T,
+  gate: DeploymentGateResult
+): T {
+  return gate.kind === "proceed" && gate.imageDigest
+    ? { ...body, imageDigest: gate.imageDigest }
+    : body;
+}
 
 export type DeploymentGateDependencies = {
   /** Null means no plugin. Loaded when left out. */
@@ -622,6 +650,8 @@ export type DeploymentGateDependencies = {
   /** Moves the deployment's DEPLOYING timeout out once. */
   extendTimeout?: (deploymentId: string) => Promise<void>;
   telemetry?: DeploymentCheckTelemetry;
+  /** How long the digest check waits for the tag. */
+  digestLookupTimeoutMs?: number;
 };
 
 /** Manifest types accepted for a deploy checked at finalize. */
@@ -682,6 +712,7 @@ export async function gateDeployment(
     readImage = readImageFromRegistry,
     extendTimeout = extendDeployingTimeout,
     telemetry = defaultTelemetry,
+    digestLookupTimeoutMs = DIGEST_LOOKUP_TIMEOUT_MS,
   }: DeploymentGateDependencies = {}
 ): Promise<DeploymentGateResult> {
   if (!canRun()) return { kind: "proceed", checked: false };
@@ -765,7 +796,14 @@ export async function gateDeployment(
         outcome: "skipped",
       });
     }
-    return { kind: "proceed", checked: false };
+    return checkReportedDigest(decision.digestCheck, deployment, clientImageDigest, {
+      resolveImage,
+      telemetry,
+      // The checks plan too, so the line says why the gate didn't check this deploy.
+      log: { ...log, plan: decision.plan, selectedBy: decision.selectedBy },
+      refused: refusal,
+      timeoutMs: digestLookupTimeoutMs,
+    });
   }
 
   const gateLog = { ...log, mode: decision.plan, selectedBy: decision.selectedBy };
@@ -976,6 +1014,134 @@ export async function gateDeployment(
   } catch (error) {
     return refuse("unavailable", true, { reason: "error", error: errorMessage(error) });
   }
+}
+
+/**
+ * How long finalize waits for the tag in a digest check. The lookup asks again for about 3 s for a
+ * tag that isn't there yet, with a fresh role each time.
+ */
+const DIGEST_LOOKUP_TIMEOUT_MS = 10_000;
+
+const LOOKUP_TIMED_OUT = Symbol("lookup timed out");
+
+type DigestCheckResult =
+  | "match"
+  | "mismatch"
+  | "no_reported_digest"
+  | "lookup_failed"
+  | "no_image_reference"
+  | "not_checkable";
+
+/**
+ * The digest check, for a deploy the gate doesn't check: compares the digest the client reported
+ * with the one its tag points to. It covers the deployment's main image, not its named machine
+ * images. Shadow records the result and changes nothing. Enforce refuses a mismatch, and otherwise
+ * gives the tag's digest to store. When the tag can't be confirmed now (missing, an error or a
+ * timeout), shadow lets the deploy go on with the reported digest, as before, and enforce asks for
+ * another deploy, as the gate does. A deploy whose tag can never be looked up (no image reference,
+ * a registry that isn't ECR, or a reference that doesn't parse) goes on unchecked in both modes,
+ * since asking again wouldn't help. The check after the deploy compares them again only for a
+ * deploy it checks, not for one it skips. Never throws.
+ */
+async function checkReportedDigest(
+  mode: DeploymentDigestCheckMode | undefined,
+  deployment: { imageReference: string | null; type: string | null },
+  clientImageDigest: string | undefined,
+  {
+    resolveImage,
+    telemetry,
+    log,
+    refused,
+    timeoutMs,
+  }: {
+    resolveImage: NonNullable<DeploymentGateDependencies["resolveImage"]>;
+    telemetry: DeploymentCheckTelemetry;
+    log: Record<string, unknown>;
+    refused: (deployAgain: boolean) => DeploymentGateResult;
+    timeoutMs: number;
+  }
+): Promise<DeploymentGateResult> {
+  const unchecked: DeploymentGateResult = { kind: "proceed", checked: false };
+  if (mode !== "shadow" && mode !== "enforce") return unchecked;
+  // A tag that can't be confirmed: enforce asks for another deploy, as the gate does.
+  const notConfirmed = mode === "enforce" ? refused(true) : unchecked;
+
+  // Set once the lookup has run, so a deploy without an image records no lookup time.
+  let lookupMs: number | undefined;
+  const record = (result: DigestCheckResult, details: Record<string, unknown> = {}) => {
+    telemetry.digestChecks.add(1, { mode, result });
+    if (lookupMs !== undefined) telemetry.digestLookupDuration.record(lookupMs, { mode, result });
+    const timing = lookupMs === undefined ? {} : { lookupMs };
+    const line = { ...log, mode, result, ...timing, ...details };
+    // Most deploys match or report no digest, and a registry it can't ask says the same every
+    // time: those lines are debug, the metric counts them.
+    if (result === "match" || result === "no_reported_digest" || result === "not_checkable") {
+      logger.debug("deploymentChecks.digestCheck", line);
+    } else {
+      logger.warn("deploymentChecks.digestCheck", line);
+    }
+  };
+
+  if (!deployment.imageReference) {
+    record("no_image_reference");
+    return unchecked;
+  }
+
+  let timer: NodeJS.Timeout | undefined;
+  let resolved: ResolvedImage | typeof LOOKUP_TIMED_OUT;
+  const startedAt = performance.now();
+  const elapsedMs = () => Math.round(performance.now() - startedAt);
+  try {
+    resolved = await Promise.race([
+      resolveImage({
+        imageReference: deployment.imageReference,
+        isV4Deployment: deployment.type === "MANAGED",
+      }),
+      new Promise<typeof LOOKUP_TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(LOOKUP_TIMED_OUT), timeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    lookupMs = elapsedMs();
+    record("lookup_failed", { reason: "error", error: errorMessage(error) });
+    return notConfirmed;
+  } finally {
+    clearTimeout(timer);
+  }
+  lookupMs = elapsedMs();
+  if (resolved === LOOKUP_TIMED_OUT) {
+    record("lookup_failed", { reason: "timeout", timeoutMs });
+    return notConfirmed;
+  }
+  if (resolved.kind === "unknown" && resolved.unsupported) {
+    record("not_checkable");
+    return unchecked;
+  }
+  if (resolved.kind !== "found") {
+    record("lookup_failed", { reason: `image_${resolved.kind}` });
+    return notConfirmed;
+  }
+
+  const enforced: DeploymentGateResult =
+    mode === "enforce"
+      ? { kind: "proceed", checked: false, imageDigest: resolved.digest }
+      : unchecked;
+  // Finalize ignores a malformed reported digest, so it counts as none. It is client text, so only
+  // the fact is logged.
+  const reported = clientImageDigest?.trim() || undefined;
+  if (reported === undefined || !SHA256_DIGEST.test(reported)) {
+    record("no_reported_digest", {
+      imageDigest: resolved.digest,
+      ...(reported === undefined ? {} : { reportedDigestMalformed: true }),
+    });
+    return enforced;
+  }
+  if (reported !== resolved.digest) {
+    record("mismatch", { imageDigest: resolved.digest, reportedDigest: reported });
+    return mode === "enforce" ? refused(false) : unchecked;
+  }
+  record("match", { imageDigest: resolved.digest });
+  return enforced;
 }
 
 type GateImageAnswer = {

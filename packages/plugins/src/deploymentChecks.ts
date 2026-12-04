@@ -10,10 +10,18 @@ export type DeploymentCheckDecisionInput = {
   deploymentId: string;
 };
 
+/**
+ * Whether finalize compares the digest the client reported with the one its tag points to, for a
+ * deployment the gate doesn't check. shadow only records the comparison; enforce refuses a
+ * mismatch and stores the tag's digest. Left out means off.
+ */
+export type DeploymentDigestCheckMode = "off" | "shadow" | "enforce";
+
 export type DeploymentCheckDecision = {
   plan: DeploymentCheckPlan;
   /** A short, low-cardinality label for logs and metrics. */
   selectedBy: string;
+  digestCheck?: DeploymentDigestCheckMode;
 };
 
 /**
