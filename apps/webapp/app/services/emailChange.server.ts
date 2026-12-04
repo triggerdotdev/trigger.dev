@@ -15,6 +15,7 @@ import { $transaction, prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { publicAppOrigin } from "~/services/adminOrigin.server";
 import { sendEmail } from "~/services/email.server";
+import { scheduleEmail } from "~/services/scheduleEmail.server";
 import { logger } from "~/services/logger.server";
 import { endSessionsIssuedBefore } from "~/services/sessionDuration.server";
 import { createRedisRateLimitClient, RateLimiter } from "~/services/rateLimiter.server";
@@ -124,8 +125,8 @@ async function checkEmailPolicy(
 }
 
 /**
- * Store `newEmail` as pending and send the confirmation link to it. `User.email`
- * is not changed here.
+ * Store `newEmail` as pending and send the confirmation link to it, unless
+ * another account already uses it. `User.email` is not changed here.
  */
 export async function requestEmailChange(
   user: { id: string; email: string },
@@ -137,30 +138,26 @@ export async function requestEmailChange(
     return failure("That's already your email address.", 400);
   }
 
-  const policy = await checkEmailPolicy(user, email);
-  if (!policy.ok) return policy;
-
-  const existingUser = await prisma.user.findFirst({ where: { email }, select: { id: true } });
-  if (existingUser && existingUser.id !== user.id) {
-    return failure("Email is already being used by a different account", 400);
-  }
-
   const limit = await requestRateLimiter.limit(user.id);
   if (!limit.success) {
     return failure("Too many confirmation emails sent. Please try again later.", 429);
   }
 
+  const policy = await checkEmailPolicy(user, email);
+  if (!policy.ok) return policy;
+
   await prisma.user.update({ where: { id: user.id }, data: { pendingEmail: email } });
+
+  // No link for an address another account already uses.
+  const existingUser = await prisma.user.findFirst({ where: { email }, select: { id: true } });
+  if (existingUser && existingUser.id !== user.id) {
+    return { ok: true };
+  }
 
   const token = await signEmailChangeToken(env.SESSION_SECRET, { userId: user.id, email });
   const confirmLink = `${publicAppOrigin()}${EMAIL_CHANGE_CONFIRM_PATH}?token=${encodeURIComponent(token)}`;
 
-  try {
-    await sendEmail({ email: "confirm-email-change", to: email, confirmLink });
-  } catch (error) {
-    logger.error("Failed sending email change confirmation", { userId: user.id, error });
-    return failure("Failed sending the confirmation email. Please try again shortly.", 500);
-  }
+  await scheduleEmail({ email: "confirm-email-change", to: email, confirmLink });
 
   return { ok: true };
 }
