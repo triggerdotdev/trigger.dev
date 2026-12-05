@@ -5,13 +5,13 @@ import {
   retryingStoreOutage,
   webhookPortErrorMessage,
 } from "./webhookPortErrors.server";
-import { stringifyIO } from "@trigger.dev/core/v3";
 import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { tryCatch } from "@trigger.dev/core/utils";
 import pLimit from "p-limit";
 import { env } from "~/env.server";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import { createWaitpointTag } from "~/models/waitpointTag.server";
+import { jsonPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import { processWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { resolveRunIdMintKind } from "~/v3/engineVersion.server";
@@ -147,7 +147,7 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
       });
     const pathPrefix = `${deliveryFriendlyId}/webhook-waiters`;
     const packet = await processWaitpointCompletionPacket(
-      await stringifyIO(output),
+      jsonPacket(output),
       environment,
       // One object per call, so competing deliveries cannot replace accepted native output.
       hasNativeDateTime ? `${pathPrefix}/${crypto.randomUUID()}` : pathPrefix,

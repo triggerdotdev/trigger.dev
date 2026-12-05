@@ -88,7 +88,7 @@ export async function assertRunTokenWaitpoints(
     expect(result.status).toBe(200);
     const completed = (await result.json()) as { status: string; output: string };
     expect(completed).toMatchObject({ status: "COMPLETED" });
-    expect(JSON.parse(completed.output!)).toMatchObject({ json: { approved: true } });
+    expect(JSON.parse(completed.output!)).toMatchObject({ approved: true });
 
     if (type === "PREVIEW") {
       // Catches: already-issued branch-key callback URLs remaining unusable after auth normalization.

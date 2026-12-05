@@ -1,9 +1,10 @@
 import { type ActionFunctionArgs, json } from "@remix-run/server-runtime";
 import { MAX_INLINE_COMPLETION_OUTPUT_BYTES } from "@internal/run-engine";
-import { type CompleteWaitpointTokenResponseBody, stringifyIO } from "@trigger.dev/core/v3";
+import type { CompleteWaitpointTokenResponseBody } from "@trigger.dev/core/v3";
 import { WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { z } from "zod";
 import { env } from "~/env.server";
+import { jsonBodyPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import { processWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import type { Waitpoint } from "@trigger.dev/database";
 import { resolveScopedWaitpointCallback } from "~/services/scopedWaitpointCallback.server";
@@ -106,7 +107,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     // If the request body is not valid JSON, return an empty object
     const body = await request.json().catch(() => ({}));
 
-    const stringifiedData = await stringifyIO(body);
+    const stringifiedData = jsonBodyPacket(body);
     const pathPrefix = `${WaitpointId.toFriendlyId(waitpointId)}/http-callback`;
     const finalData = await processWaitpointCompletionPacket(
       stringifiedData,
@@ -133,6 +134,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
       { status: 200 }
     );
   } catch (error) {
+    if (error instanceof Response) return error;
+
     // Same as the complete route: the waitpoint id comes off the URL, so an unconfigured shard
     // key is caller-supplied input and must answer 404 rather than 500. This route is a bare
     // Remix action, so the api-builder boundary never sees the error — answer it here.

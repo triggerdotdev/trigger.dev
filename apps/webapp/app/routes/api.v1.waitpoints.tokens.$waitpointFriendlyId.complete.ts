@@ -3,12 +3,12 @@ import { MAX_INLINE_COMPLETION_OUTPUT_BYTES } from "@internal/run-engine";
 import {
   CompleteWaitpointTokenRequestBody,
   type CompleteWaitpointTokenResponseBody,
-  stringifyIO,
 } from "@trigger.dev/core/v3";
 import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { z } from "zod";
 import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
+import { jsonBodyPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import { processWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { unroutableIdResponse } from "~/services/routeBuilders/unroutableId.server";
@@ -83,7 +83,7 @@ const { action, loader } = createActionApiRoute(
         });
       }
 
-      const stringifiedData = await stringifyIO(body.data);
+      const stringifiedData = jsonBodyPacket(body.data);
       const pathPrefix = `${WaitpointId.toFriendlyId(waitpointId)}/token`;
       const finalData = await processWaitpointCompletionPacket(
         stringifiedData,

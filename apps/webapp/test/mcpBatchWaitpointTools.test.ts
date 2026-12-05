@@ -8,13 +8,13 @@ import { StoreWaitpointCoordinator } from "../../../internal-packages/run-engine
 import type { RedisOptions } from "@internal/redis";
 import { containerTest, containerTestWithIsolatedRedis } from "@internal/testcontainers";
 import { trace } from "@opentelemetry/api";
-import { stringifyIO } from "@trigger.dev/core/v3";
 import { generateWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
 import { $transaction, type PrismaClient, type WaitpointType } from "@trigger.dev/database";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, vi } from "vitest";
+import { jsonPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import {
   TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
@@ -1323,7 +1323,7 @@ describe("complete_waitpoint_token on the waitpoint store", () => {
       ]);
       expect(await read(token, own)).toMatchObject({
         status: "COMPLETED",
-        output: JSON.stringify({ json: { ok: 1 } }),
+        output: JSON.stringify({ ok: 1 }),
         outputIsError: false,
       });
       expect(await read(wait, own)).toMatchObject({ status: "COMPLETED", output: null });
@@ -1364,7 +1364,7 @@ describe("complete_waitpoint_token", () => {
         ].join("\n")
       );
       expect(before).toEqual({ status: "PENDING", output: null, outputIsError: false });
-      const packet = await stringifyIO({ b: 1, a: "\u202Ehi" });
+      const packet = jsonPacket({ b: 1, a: "\u202Ehi" });
       const row = await prisma.waitpoint.findFirstOrThrow({
         where: { friendlyId: id },
         select: { output: true, outputType: true },
@@ -1522,11 +1522,6 @@ describe("complete_waitpoint_token", () => {
           "negative zero",
           { waitpointId: token, action: "complete", output: "[-0]" },
           "The output has a number the run would receive as Infinity, -Infinity or -0, which this confirmation cannot show; nothing changed.",
-        ],
-        [
-          "refused key",
-          { waitpointId: token, action: "complete", output: '{"__proto__":{"a":1}}' },
-          "The output has a key the run's serializer refuses, such as __proto__, constructor or prototype; nothing changed.",
         ],
         [
           "bad JSON",

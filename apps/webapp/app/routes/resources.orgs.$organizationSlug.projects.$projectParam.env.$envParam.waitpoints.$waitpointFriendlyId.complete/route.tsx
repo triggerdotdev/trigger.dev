@@ -3,7 +3,7 @@ import { parseWithZod } from "~/utils/conform";
 import { Form, useLocation, useNavigation, useSubmit } from "@remix-run/react";
 import { type ActionFunctionArgs, json } from "@remix-run/server-runtime";
 import type { WaitpointTokenStatus } from "@trigger.dev/core/v3";
-import { stringifyIO, timeoutError } from "@trigger.dev/core/v3";
+import { timeoutError } from "@trigger.dev/core/v3";
 import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import type { Waitpoint } from "@trigger.dev/database";
 import { useRef } from "react";
@@ -24,6 +24,7 @@ import { useOrganization } from "~/hooks/useOrganizations";
 import { useProject } from "~/hooks/useProject";
 import { redirectWithErrorMessage, redirectWithSuccessMessage } from "~/models/message.server";
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
+import { jsonPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import { processWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import { logger } from "~/services/logger.server";
 import { requireUserId } from "~/services/session.server";
@@ -202,7 +203,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
           }
 
           const data = submission.value.payload ? JSON.parse(submission.value.payload) : {};
-          const stringifiedData = await stringifyIO(data);
+          const stringifiedData = jsonPacket(data);
           const finalData = await processWaitpointCompletionPacket(
             stringifiedData,
             environment,

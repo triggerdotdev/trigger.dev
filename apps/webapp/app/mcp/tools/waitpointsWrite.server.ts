@@ -1,4 +1,5 @@
-import { parsePacket, stringifyIO, timeoutError } from "@trigger.dev/core/v3";
+import { parsePacket, timeoutError } from "@trigger.dev/core/v3";
+import { jsonPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import { WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { boundedIn } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
@@ -88,9 +89,11 @@ async function unfaithfulOutput(data: unknown): Promise<string | undefined> {
   if (hasUnshownNumber(data)) {
     return "The output has a number the run would receive as Infinity, -Infinity or -0, which this confirmation cannot show";
   }
-  const packet = await stringifyIO(data);
-  if (typeof packet.data !== "string") {
-    return "The output has a key the run's serializer refuses, such as __proto__, constructor or prototype";
+  let packet;
+  try {
+    packet = jsonPacket(data);
+  } catch {
+    return "The output is nested too deeply to store";
   }
   if (canonicalJson(await parsePacket(packet)) !== canonicalJson(data)) {
     return "The output would reach the run changed by serialization, so this confirmation cannot show it as received";
@@ -291,7 +294,7 @@ async function write(
       await import("~/runEngine/concerns/waitpointCompletionPacket.server");
     const friendlyId = WaitpointId.toFriendlyId(id);
     const packet = await processWaitpointCompletionPacket(
-      await stringifyIO(plan.data),
+      jsonPacket(plan.data),
       environment,
       storeDateTime ? `${friendlyId}/token/${crypto.randomUUID()}` : `${friendlyId}/token`,
       storeDateTime ? MAX_INLINE_COMPLETION_OUTPUT_BYTES : undefined
