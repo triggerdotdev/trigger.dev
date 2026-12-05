@@ -1,5 +1,9 @@
 import { tryCatch } from "@trigger.dev/core/utils";
-import type { Session } from "@trigger.dev/database";
+import {
+  type Session,
+  hasReservedPrismaJsonKey,
+  reservedPrismaJsonKeyMessage,
+} from "@trigger.dev/database";
 import { nanoid } from "nanoid";
 import { prisma } from "~/db.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
@@ -106,6 +110,9 @@ async function updatePlan(
   const { session } = found;
   const reserved = reservedMetadataError(args.metadata, session.metadata);
   if (reserved) return { refuse: `${reserved}; nothing changed.` };
+  if (hasReservedPrismaJsonKey(args.metadata)) {
+    return { refuse: `${reservedPrismaJsonKeyMessage("metadata")}; nothing changed.` };
+  }
   const metadata =
     args.metadata === undefined ? undefined : metadataAfterUpdate(args.metadata, session.metadata);
   const before = editableMetadata(session.metadata);

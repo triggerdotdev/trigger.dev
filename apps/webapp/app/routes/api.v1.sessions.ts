@@ -7,7 +7,12 @@ import {
   type SessionItem,
   type SessionStatus,
 } from "@trigger.dev/core/v3";
-import type { Prisma, Session } from "@trigger.dev/database";
+import {
+  type Prisma,
+  type Session,
+  hasReservedPrismaJsonKey,
+  reservedPrismaJsonKeyMessage,
+} from "@trigger.dev/database";
 import { $replica, prisma, type PrismaClient } from "~/db.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
 import { logger } from "~/services/logger.server";
@@ -171,6 +176,12 @@ const { action } = createActionApiRoute(
       const reserved = reservedMetadataError(body.metadata);
       if (reserved) {
         return json({ error: reserved }, { status: 422 });
+      }
+      if (hasReservedPrismaJsonKey(body.metadata)) {
+        return json({ error: reservedPrismaJsonKeyMessage("metadata") }, { status: 400 });
+      }
+      if (hasReservedPrismaJsonKey(body.triggerConfig)) {
+        return json({ error: reservedPrismaJsonKeyMessage("triggerConfig") }, { status: 400 });
       }
 
       const sessionIds = body.externalId ? [body.externalId] : [];

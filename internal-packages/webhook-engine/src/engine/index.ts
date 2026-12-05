@@ -9,6 +9,7 @@ import type {
   WebhookDeliveryStatus,
   WebhookEndpoint,
 } from "@trigger.dev/database";
+import { hasReservedPrismaJsonKey, reservedPrismaJsonKeyMessage } from "@trigger.dev/database";
 import {
   createFairQueueRedisClient,
   isClusterConnection,
@@ -470,6 +471,14 @@ export class WebhookEngine {
     const { endpoint, artifact, idempotencyKey, waiterId } = args;
     const response = artifactResponseContract(artifact);
     const environmentId = endpoint.runtimeEnvironmentId;
+
+    if (hasReservedPrismaJsonKey(args.parsedEvent)) {
+      return {
+        outcome: "verification_failed",
+        error: reservedPrismaJsonKeyMessage("the event"),
+        response,
+      };
+    }
 
     const gateKey = waiterId ? `w:${waiterId}:${idempotencyKey}` : idempotencyKey;
 

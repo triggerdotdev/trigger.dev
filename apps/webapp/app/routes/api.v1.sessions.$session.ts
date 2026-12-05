@@ -1,6 +1,10 @@
 import { json } from "@remix-run/server-runtime";
 import { type RetrieveSessionResponseBody, UpdateSessionRequestBody } from "@trigger.dev/core/v3";
-import { Prisma } from "@trigger.dev/database";
+import {
+  Prisma,
+  hasReservedPrismaJsonKey,
+  reservedPrismaJsonKeyMessage,
+} from "@trigger.dev/database";
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
 import {
@@ -110,6 +114,9 @@ const { action } = createActionApiRoute(
     const reserved = reservedMetadataError(body.metadata, existing.metadata);
     if (reserved) {
       return json({ error: reserved }, { status: 422 });
+    }
+    if (hasReservedPrismaJsonKey(body.metadata)) {
+      return json({ error: reservedPrismaJsonKeyMessage("metadata") }, { status: 400 });
     }
 
     try {

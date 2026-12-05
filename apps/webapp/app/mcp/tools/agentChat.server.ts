@@ -1,4 +1,8 @@
-import type { TaskRunStatus } from "@trigger.dev/database";
+import {
+  type TaskRunStatus,
+  hasReservedPrismaJsonKey,
+  reservedPrismaJsonKeyMessage,
+} from "@trigger.dev/database";
 import {
   controlSubtype,
   CreateSessionRequestBody,
@@ -540,6 +544,10 @@ const createChatSession: CreateChatSession = async (
       ok: false,
       error: `The chatId argument is not usable: ${SESSION_EXTERNAL_ID_FOLD_ERROR.replace(/^externalId/, "it")}. Pass another chatId, or omit it.`,
     };
+  }
+
+  if (hasReservedPrismaJsonKey(clientData)) {
+    return { ok: false, error: reservedPrismaJsonKeyMessage("clientData") };
   }
 
   const body = CreateSessionRequestBody.safeParse({

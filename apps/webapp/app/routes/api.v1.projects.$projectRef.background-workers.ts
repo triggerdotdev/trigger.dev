@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "@remix-run/server-runtime";
 import { json } from "@remix-run/server-runtime";
 import { CreateBackgroundWorkerRequestBody } from "@trigger.dev/core/v3";
+import { hasReservedPrismaJsonKey, reservedPrismaJsonKeyMessage } from "@trigger.dev/database";
 import { z } from "zod";
 import { authenticateApiKeyWithScope } from "~/services/apiAuth.server";
 import { DEV_WORKER_ACTION, DEV_WORKER_RESOURCE } from "~/services/devWorkerAuthorization.server";
@@ -56,6 +57,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     if (!body.success) {
       return json({ error: "Invalid body", issues: body.error.issues }, { status: 400 });
+    }
+
+    if (hasReservedPrismaJsonKey(body.data.metadata)) {
+      return json({ error: reservedPrismaJsonKeyMessage("metadata") }, { status: 400 });
     }
 
     // Schedules and webhooks act without a running dev session, so only full-access keys may

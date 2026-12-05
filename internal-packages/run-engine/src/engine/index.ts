@@ -47,6 +47,8 @@ import {
   type Waitpoint,
   Prisma,
   boundedIn,
+  hasReservedPrismaJsonKey,
+  reservedPrismaJsonKeyMessage,
 } from "@trigger.dev/database";
 import { Worker } from "@trigger.dev/redis-worker";
 import { assertNever } from "assert-never";
@@ -1396,6 +1398,10 @@ export class RunEngine {
             debounceClaimId = debounceResult.claimId;
             span.setAttribute("debounceClaimId", debounceClaimId);
           }
+        }
+
+        if (hasReservedPrismaJsonKey(context)) {
+          throw new ServiceValidationError(reservedPrismaJsonKeyMessage("context"), 400);
         }
 
         const status = parkedOnExternalDeploymentId

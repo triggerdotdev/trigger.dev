@@ -8,7 +8,11 @@ import { resolveShard } from "@trigger.dev/core/v3/isomorphic";
 import type { CompleteBatchResult } from "@internal/run-engine";
 import type { RunOpsPrismaClient } from "@internal/run-ops-database";
 import type { RunStore } from "@internal/run-store";
-import type { BatchTaskRunStatus, Prisma } from "@trigger.dev/database";
+import {
+  type BatchTaskRunStatus,
+  type Prisma,
+  hasReservedPrismaJsonKey,
+} from "@trigger.dev/database";
 import type { PrismaReplicaClient } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import { readThroughRun } from "~/v3/runOpsMigration/readThrough.server";
@@ -198,7 +202,7 @@ export async function handleBatchCompletion(
                 index: sample.index,
                 taskIdentifier: sample.taskIdentifier,
                 payload: sample.payload,
-                options: sample.options as Prisma.InputJsonValue | undefined,
+                options: storableItemOptions(sample.options),
                 error: `${sample.error} (${failures.length} items in this batch failed with the same error)`,
                 errorCode: sample.errorCode,
               },
@@ -213,7 +217,7 @@ export async function handleBatchCompletion(
               index: failure.index,
               taskIdentifier: failure.taskIdentifier,
               payload: failure.payload,
-              options: failure.options as Prisma.InputJsonValue | undefined,
+              options: storableItemOptions(failure.options),
               error: failure.error,
               errorCode: failure.errorCode,
             })),
@@ -242,4 +246,10 @@ export async function handleBatchCompletion(
     // Re-throw to preserve Redis data for retry (BatchQueue expects errors to propagate)
     throw error;
   }
+}
+
+/** Item options are kept on the error row for diagnostics, unless they can't be stored as JSON. */
+function storableItemOptions(options: unknown): Prisma.InputJsonValue | undefined {
+  if (hasReservedPrismaJsonKey(options)) return undefined;
+  return options as Prisma.InputJsonValue | undefined;
 }

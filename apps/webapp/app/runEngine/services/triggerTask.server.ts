@@ -23,7 +23,11 @@ import {
   serializeTraceparent,
   stringifyDuration,
 } from "@trigger.dev/core/v3/isomorphic";
-import type { PrismaClientOrTransaction } from "@trigger.dev/database";
+import {
+  type PrismaClientOrTransaction,
+  hasReservedPrismaJsonKey,
+  reservedPrismaJsonKeyMessage,
+} from "@trigger.dev/database";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { parseDelay } from "~/utils/delays";
@@ -425,6 +429,11 @@ export class RunEngineTriggerTaskService {
           // outer scope so the try/catch at the bottom of `callV2` can act
           // on whichever return path or throw the pipeline takes.
           idempotencyClaim = claimResult;
+
+          // A debounced trigger can resolve to an existing run, so the engine checks it on create.
+          if (!body.options?.debounce && hasReservedPrismaJsonKey(body.context)) {
+            throw new ServiceValidationError(reservedPrismaJsonKeyMessage("context"), 400);
+          }
 
           if (idempotencyKey) {
             await this.triggerRacepointSystem.waitForRacepoint({

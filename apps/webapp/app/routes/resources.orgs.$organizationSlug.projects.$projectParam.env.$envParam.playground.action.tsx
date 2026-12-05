@@ -1,7 +1,11 @@
 import { json } from "@remix-run/server-runtime";
 import { type ActionFunctionArgs } from "@remix-run/server-runtime";
 import { z } from "zod";
-import type { Prisma } from "@trigger.dev/database";
+import {
+  type Prisma,
+  hasReservedPrismaJsonKey,
+  reservedPrismaJsonKeyMessage,
+} from "@trigger.dev/database";
 import { SessionId } from "@trigger.dev/core/v3/isomorphic";
 import { prisma } from "~/db.server";
 import { deletePlaygroundConversation } from "~/models/playgroundConversation.server";
@@ -121,6 +125,10 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         parsedClientData = clientData ? JSON.parse(clientData) : undefined;
       } catch {
         /* invalid JSON — fall through with undefined */
+      }
+
+      if (hasReservedPrismaJsonKey(payload) || hasReservedPrismaJsonKey(parsedClientData)) {
+        return json({ error: reservedPrismaJsonKeyMessage("payload") }, { status: 400 });
       }
 
       const tags = [
@@ -263,6 +271,9 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         messagesData = messagesStr ? JSON.parse(messagesStr) : undefined;
       } catch {
         return json({ error: "Invalid messages JSON" }, { status: 400 });
+      }
+      if (hasReservedPrismaJsonKey(messagesData)) {
+        return json({ error: reservedPrismaJsonKeyMessage("messages") }, { status: 400 });
       }
 
       // Extract title from the first user message if the conversation still has the default title.
