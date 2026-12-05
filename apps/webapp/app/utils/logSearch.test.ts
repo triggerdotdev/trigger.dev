@@ -1,6 +1,9 @@
+import { buildSearchText } from "@internal/clickhouse";
 import { describe, expect, it } from "vitest";
 import {
   escapeClickHouseLike,
+  LOGS_SEARCH_EXCLUDED_TEXT_PATTERN,
+  LOGS_SEARCH_EXCLUDED_TEXT_REGEX,
   hasMinimumLogsSearchLength,
   logsSearchExpansionPeriod,
   logsSearchPredicate,
@@ -114,5 +117,60 @@ describe("log search normalization", () => {
       rows: [duplicate],
       hasMore: true,
     });
+  });
+});
+
+describe("log search excluded text", () => {
+  // ClickHouse LIKE: % matches any run of characters, _ matches one character.
+  const matchesLike = (text: string, pattern: string) =>
+    new RegExp(
+      `^${pattern
+        .split("")
+        .map((char) =>
+          char === "%" ? ".*" : char === "_" ? "." : char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+        )
+        .join("")}$`,
+      "s"
+    ).test(text);
+
+  const isExcluded = (text: string) =>
+    matchesLike(text, LOGS_SEARCH_EXCLUDED_TEXT_PATTERN) &&
+    new RegExp(LOGS_SEARCH_EXCLUDED_TEXT_REGEX).test(text);
+
+  it("matches stored search text that holds a waitpoint callback URL", () => {
+    const searchText = buildSearchText(
+      "wait.createToken()",
+      JSON.stringify({
+        id: "waitpoint_abc123",
+        url: "https://api.example.com/api/v1/waitpoints/tokens/waitpoint_abc123/callback/0f1e2d3c4b5a",
+      })
+    );
+
+    expect(isExcluded(searchText)).toBe(true);
+  });
+
+  it("does not match other search text", () => {
+    const searchText = buildSearchText(
+      "wait.createToken()",
+      JSON.stringify({
+        id: "waitpoint_abc123",
+        "http.url": "https://example.com/api/v1/waitpoints/tokens",
+        webhook: "https://example.com/hooks/callback/1",
+      })
+    );
+
+    expect(isExcluded(searchText)).toBe(false);
+  });
+
+  it("does not match a token lookup URL followed by an unrelated callback URL", () => {
+    const searchText = buildSearchText(
+      "Webhook registration failed",
+      JSON.stringify({
+        lookup: "https://api.example.com/api/v1/waitpoints/tokens/waitpoint_abc123",
+        webhook: "https://example.com/hooks/callback/1",
+      })
+    );
+
+    expect(isExcluded(searchText)).toBe(false);
   });
 });

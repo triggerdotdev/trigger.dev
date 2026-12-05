@@ -147,8 +147,57 @@ export function createExceptionPropertiesFromError(error: TaskRunError): Excepti
   }
 }
 
+const WAITPOINT_CALLBACK_URL_PATTERN =
+  /\/api\/v1\/waitpoints\/tokens\/[^/\s"]+\/callback\/[^/\s"]+/;
+
+function isWaitpointCallbackUrl(value: unknown): boolean {
+  return typeof value === "string" && WAITPOINT_CALLBACK_URL_PATTERN.test(value);
+}
+
+// Waitpoint callback URLs are only returned by the waitpoint token API, never in span properties.
+export function omitWaitpointCallbackUrls(
+  properties: Record<string, unknown>
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(properties)) {
+    if (isWaitpointCallbackUrl(value)) {
+      continue;
+    }
+
+    result[key] = omitWaitpointCallbackUrlsFromValue(value);
+  }
+
+  return result;
+}
+
+export function omitWaitpointCallbackUrlsFromText(attributesText: string): string {
+  if (!attributesText.includes("/callback/")) return attributesText;
+
+  try {
+    return JSON.stringify(
+      omitWaitpointCallbackUrls(JSON.parse(attributesText) as Record<string, unknown>)
+    );
+  } catch {
+    return isWaitpointCallbackUrl(attributesText) ? "" : attributesText;
+  }
+}
+
+function omitWaitpointCallbackUrlsFromValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => !isWaitpointCallbackUrl(item))
+      .map(omitWaitpointCallbackUrlsFromValue);
+  }
+
+  return value && typeof value === "object"
+    ? omitWaitpointCallbackUrls(value as Record<string, unknown>)
+    : value;
+}
+
 // Removes internal/private attribute keys from span properties.
-// Filters: "$" prefixed keys (private metadata) and "ctx." prefixed keys (Trigger.dev run context)
+// Filters: "$" prefixed keys (private metadata), "ctx." prefixed keys (Trigger.dev run context)
+// and waitpoint callback URLs
 export function removePrivateProperties(
   attributes: Attributes | undefined | null
 ): Attributes | undefined {
@@ -159,11 +208,13 @@ export function removePrivateProperties(
   const result: Attributes = {};
 
   for (const [key, value] of Object.entries(attributes)) {
-    if (key.startsWith("$") || key.startsWith("ctx.")) {
+    if (key.startsWith("$") || key.startsWith("ctx.") || isWaitpointCallbackUrl(value)) {
       continue;
     }
 
-    result[key] = value;
+    result[key] = Array.isArray(value)
+      ? ((value as unknown[]).filter((item) => !isWaitpointCallbackUrl(item)) as typeof value)
+      : value;
   }
 
   if (Object.keys(result).length === 0) {

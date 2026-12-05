@@ -2,6 +2,7 @@ import { type ClickHouse } from "@internal/clickhouse";
 import { type PrismaClientOrTransaction } from "@trigger.dev/database";
 import { convertClickhouseDateTime64ToJsDate } from "~/v3/eventRepository/clickhouseEventRepository.server";
 import { kindToLevel } from "~/utils/logUtils";
+import { omitWaitpointCallbackUrlsFromText } from "~/v3/eventRepository/common.server";
 import { getConfiguredEventRepository } from "~/v3/eventRepository/index.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 
@@ -70,8 +71,9 @@ export class LogDetailPresenter {
     try {
       // Handle attributes_text which is a string
       if (log.attributes_text) {
-        parsedAttributes = JSON.parse(log.attributes_text) as Record<string, unknown>;
-        rawAttributesString = log.attributes_text;
+        const attributesText = omitWaitpointCallbackUrlsFromText(log.attributes_text);
+        parsedAttributes = JSON.parse(attributesText) as Record<string, unknown>;
+        rawAttributesString = attributesText;
       }
     } catch {
       // Ignore parse errors

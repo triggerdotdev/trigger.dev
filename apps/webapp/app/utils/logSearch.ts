@@ -58,6 +58,10 @@ export function escapeClickHouseLike(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
 }
 
+// Waitpoint callback URLs are only returned by the waitpoint token API, so text searches skip rows that hold one.
+export const LOGS_SEARCH_EXCLUDED_TEXT_PATTERN = "%/api/v1/waitpoints/tokens/%/callback/%";
+export const LOGS_SEARCH_EXCLUDED_TEXT_REGEX = "/api/v1/waitpoints/tokens/[^/ ]+/callback/[^/ ]";
+
 export type LogsSearchPredicate =
   | { kind: "word"; term: string }
   | { kind: "id"; pattern: string }

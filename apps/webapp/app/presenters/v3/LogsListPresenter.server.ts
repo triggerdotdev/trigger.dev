@@ -24,6 +24,8 @@ import {
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 import {
   hasMinimumLogsSearchLength,
+  LOGS_SEARCH_EXCLUDED_TEXT_PATTERN,
+  LOGS_SEARCH_EXCLUDED_TEXT_REGEX,
   logsSearchExpansionPeriod,
   logsSearchPredicate,
   LOGS_SEARCH_RETRY_OVERFETCH_FACTOR,
@@ -344,6 +346,16 @@ export class LogsListPresenter extends BasePresenter {
         queryBuilder.where("search_text LIKE {searchPattern: String}", {
           searchPattern: searchPredicate.pattern,
         });
+      }
+      if (searchPredicate) {
+        // The LIKE is a cheap prefilter so the regex only runs on candidate rows.
+        queryBuilder.where(
+          "NOT (search_text LIKE {excludedSearchPattern: String} AND match(search_text, {excludedSearchRegex: String}))",
+          {
+            excludedSearchPattern: LOGS_SEARCH_EXCLUDED_TEXT_PATTERN,
+            excludedSearchRegex: LOGS_SEARCH_EXCLUDED_TEXT_REGEX,
+          }
+        );
       }
 
       if (levels && levels.length > 0) {

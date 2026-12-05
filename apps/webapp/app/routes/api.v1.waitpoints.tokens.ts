@@ -26,6 +26,7 @@ import {
 } from "~/services/routeBuilders/apiBuilder.server";
 import { keyedWaitpointBudgetResponse } from "~/services/routeBuilders/keyedWaitpointBudget.server";
 import { parseDelay } from "~/utils/delays";
+import { withWaitpointUrlForAbility } from "~/utils/waitpointTokenUrl";
 import { resolveIdempotencyKeyTTL } from "~/utils/idempotencyKeys.server";
 import { engine } from "~/v3/runEngine.server";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
@@ -41,7 +42,7 @@ export const loader = createLoaderApiRoute(
       resource: () => ({ type: "waitpoints" }),
     },
   },
-  async ({ searchParams, authentication }) => {
+  async ({ searchParams, authentication, ability }) => {
     const presenter = new ApiWaitpointListPresenter(undefined, undefined, {
       runOpsNew: runOpsNewReplicaClient as unknown as PrismaClientOrTransaction,
       runOpsLegacyReplica: runOpsLegacyReplica as unknown as PrismaClientOrTransaction,
@@ -49,7 +50,10 @@ export const loader = createLoaderApiRoute(
     });
     const result = await presenter.call(authentication.environment, searchParams);
 
-    return json(result);
+    return json({
+      ...result,
+      data: result.data.map((token) => withWaitpointUrlForAbility(ability, token)),
+    });
   }
 );
 

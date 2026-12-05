@@ -101,7 +101,6 @@ function createToken(
       onResponseBody: (body: CreateWaitpointTokenResponseBody, span) => {
         span.setAttribute("id", body.id);
         span.setAttribute("isCached", body.isCached);
-        span.setAttribute("url", body.url);
       },
     },
     requestOptions
@@ -235,7 +234,6 @@ async function retrieveToken<T>(
       },
       onResponseBody: (body: WaitpointRetrieveTokenResponse, span) => {
         span.setAttribute("id", body.id);
-        span.setAttribute("url", body.url);
         span.setAttribute("status", body.status);
         if (body.completedAt) {
           span.setAttribute("completedAt", body.completedAt.toISOString());
