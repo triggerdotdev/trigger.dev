@@ -6,7 +6,12 @@ import { resolvePrivateApiKeyRateLimitScope } from "~/models/runtimeEnvironment.
 import { resolveRunToken } from "~/services/oidc/runTokenAuth.server";
 import { isRunTokenFormat } from "~/services/oidc/runTokenVerify";
 import { batchStreamGrants } from "~/runEngine/concerns/batchStreamGrantsInstance.server";
-import { clientIpFromHeaders, isUserActorToken, verifyUserActorToken } from "@trigger.dev/rbac";
+import {
+  clientIpFromHeaders,
+  isIpAllowed,
+  isUserActorToken,
+  verifyUserActorToken,
+} from "@trigger.dev/rbac";
 import { authenticateAuthorizationHeader } from "./apiAuth.server";
 import { recordApiRateLimitObservation } from "./apiRateLimitMetrics.server";
 import {
@@ -229,6 +234,21 @@ export const apiRateLimiter = authorizationRateLimitMiddleware({
         return false;
       }
       return batchStreamGrants.spend(resolved.environment.id, batchFriendlyId);
+    }
+
+    // Secret keys resolve like the limiter's own scope, which admits a quarantined key until its
+    // deadline: it may still trigger, so it must reach the grant its batch creation issued. The
+    // upload route still authenticates the request and authorizes every item.
+    if (runToken.startsWith("tr_")) {
+      const [scopeError, scope] = await tryCatch(resolvePrivateApiKeyRateLimitScope(runToken));
+      if (scopeError || !scope) {
+        return false;
+      }
+      const clientIp = clientIpFromHeaders({ get: (name) => req.get(name) ?? null });
+      if (!isIpAllowed(scope.allowedIpRanges ?? [], clientIp)) {
+        return false;
+      }
+      return batchStreamGrants.spend(scope.environmentId, batchFriendlyId);
     }
 
     const [authError, authenticated] = await tryCatch(

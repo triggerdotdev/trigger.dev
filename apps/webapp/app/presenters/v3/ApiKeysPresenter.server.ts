@@ -12,6 +12,7 @@ import { type PrismaReplicaClient, $replica } from "~/db.server";
 import { type Project } from "~/models/project.server";
 import { type User } from "~/models/user.server";
 import { rbac } from "~/services/rbac.server";
+import { isChecksummedApiKey } from "@trigger.dev/core/v3/apiKeys";
 import { obfuscateApiKey } from "~/utils/apiKeys";
 
 type ApiKeyPolicyPresenter = Pick<
@@ -82,6 +83,12 @@ export class ApiKeysPresenter {
           id: true,
           apiKey: true,
           type: true,
+          // Quarantined previous root keys: they still trigger tasks until `expiresAt`.
+          revokedApiKeys: {
+            where: { quarantinedAt: { not: null }, expiresAt: { gt: new Date() } },
+            orderBy: { expiresAt: "desc" },
+            select: { id: true, apiKey: true, expiresAt: true, createdAt: true, lastUsedAt: true },
+          },
           apiKeys: {
             where: {
               revokedAt: showRevoked ? undefined : null,
@@ -100,6 +107,7 @@ export class ApiKeysPresenter {
               allowedIpRanges: true,
               revokedAt: true,
               expiresAt: true,
+              quarantineExpiresAt: true,
               createdAt: true,
               createdBy: {
                 select: {
@@ -152,7 +160,17 @@ export class ApiKeysPresenter {
       id: keyEnvironment.id,
       name: "Root API key",
       obfuscated: obfuscateApiKey(keyEnvironment.type, keyEnvironment.apiKey.slice(-4)),
+      // "Legacy" marks the older key format, not root keys as such.
+      isLegacyFormat: !isChecksummedApiKey(keyEnvironment.apiKey),
     };
+
+    const quarantinedRootApiKeys = keyEnvironment.revokedApiKeys.map((revoked) => ({
+      id: revoked.id,
+      obfuscated: obfuscateApiKey(keyEnvironment.type, revoked.apiKey.slice(-4)),
+      quarantineExpiresAt: revoked.expiresAt,
+      replacedAt: revoked.createdAt,
+      lastUsedAt: revoked.lastUsedAt,
+    }));
 
     return {
       environment: {
@@ -161,6 +179,7 @@ export class ApiKeysPresenter {
       },
       availableTasks: taskIdentifiers.map((task) => task.slug),
       rootApiKey,
+      quarantinedRootApiKeys,
       hasCreatedApiKey: keyEnvironment.apiKeys.length > 0 || revokedUserKey !== null,
       apiKeys: keyEnvironment.apiKeys.map((apiKey, index) => {
         const { presetId, scopes, ...apiKeyData } = apiKey;

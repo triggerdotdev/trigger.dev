@@ -205,27 +205,30 @@ describe("personal access token expiry", () => {
     expect(flag(never.id)).toBe(false);
   });
 
-  postgresTest("an unknown or revoked token is not reported as expired", async ({ prisma }) => {
-    db.client = prisma;
-    const user = await createUser(prisma);
-    const created = await createPersonalAccessToken({
-      name: "ci",
-      userId: user.id,
-      expiresAt: inDays(30),
-    });
-    await expire(prisma, created.id, new Date(Date.now() - DAY_MS));
-    await prisma.personalAccessToken.update({
-      where: { id: created.id },
-      data: { revokedAt: new Date() },
-    });
+  postgresTest(
+    "a revoked token is reported as revoked, an unknown one not at all",
+    async ({ prisma }) => {
+      db.client = prisma;
+      const user = await createUser(prisma);
+      const created = await createPersonalAccessToken({
+        name: "ci",
+        userId: user.id,
+        expiresAt: inDays(30),
+      });
+      await expire(prisma, created.id, new Date(Date.now() - DAY_MS));
+      await prisma.personalAccessToken.update({
+        where: { id: created.id },
+        data: { revokedAt: new Date() },
+      });
 
-    await expect(
-      getPersonalAccessTokenExpiry(bearerRequest(created.token))
-    ).resolves.toBeUndefined();
-    await expect(
-      getPersonalAccessTokenExpiry(bearerRequest(`tr_pat_${"z".repeat(40)}`))
-    ).resolves.toBeUndefined();
-  });
+      await expect(
+        getPersonalAccessTokenExpiry(bearerRequest(created.token))
+      ).resolves.toMatchObject({ code: "personal_access_token_revoked" });
+      await expect(
+        getPersonalAccessTokenExpiry(bearerRequest(`tr_pat_${"z".repeat(40)}`))
+      ).resolves.toBeUndefined();
+    }
+  );
 });
 
 describe("personal access token expiry options and errors", () => {

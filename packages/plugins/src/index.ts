@@ -40,10 +40,13 @@ export type {
 
 export {
   buildJwtAbility,
+  buildQuarantinedAbility,
+  quarantinedApiKeySubject,
   buildScope,
   buildScopeMatcher,
   UNRESTRICTED_API_KEY_SCOPE_USE,
   FULL_ACCESS_PRESET_ID,
+  QUARANTINED_API_KEY_SCOPES,
   scopesGrantFullAccess,
   scopesWithinAbility,
 } from "./rbac.js";
@@ -57,6 +60,8 @@ export {
 export {
   CLI_LOGIN_EXPIRED,
   PERSONAL_ACCESS_TOKEN_EXPIRED,
+  PERSONAL_ACCESS_TOKEN_REVOKED,
+  personalAccessTokenEnd,
   personalAccessTokenExpiry,
   personalAccessTokenExpiryMessage,
   personalAccessTokenValidUntil,

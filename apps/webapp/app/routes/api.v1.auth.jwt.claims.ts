@@ -1,16 +1,17 @@
 import type { LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { json } from "@remix-run/server-runtime";
-import { authenticateApiRequest } from "~/services/apiAuth.server";
+import { authenticateApiRequestWithFailure } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
 
 export async function action({ request }: LoaderFunctionArgs) {
   try {
     // Next authenticate the request
-    const authenticationResult = await authenticateApiRequest(request);
+    const authenticationResult = await authenticateApiRequestWithFailure(request);
 
-    if (!authenticationResult) {
-      return json({ error: "Invalid or Missing API key" }, { status: 401 });
+    if (!authenticationResult.ok) {
+      // Generic for an unknown key; a quarantined key is told what it can still do.
+      return json({ error: authenticationResult.error }, { status: 401 });
     }
 
     const claims = {

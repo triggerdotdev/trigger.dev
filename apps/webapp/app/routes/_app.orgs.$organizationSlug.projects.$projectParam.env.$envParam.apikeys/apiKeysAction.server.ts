@@ -6,6 +6,7 @@ import {
   createEnvironmentApiKey,
   isApiKeyUserError,
   revokeEnvironmentApiKey,
+  revokePreviousRootApiKey,
   updateEnvironmentApiKeyAccess,
   updateEnvironmentApiKeyDescription,
   updateEnvironmentApiKeyIpRanges,
@@ -74,6 +75,7 @@ const CreateApiKeySchema = z.object({
 const ApiKeyActionSchema = z.discriminatedUnion("action", [
   CreateApiKeySchema,
   z.object({ action: z.literal("revoke"), apiKeyId: z.string().min(1) }),
+  z.object({ action: z.literal("revoke-previous-root-key"), revokedApiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("update-access"), apiKeyId: z.string().min(1), ...AccessFields }),
   z.object({
     action: z.literal("update-description"),
@@ -274,6 +276,16 @@ export const apiKeysAction = dashboardAction(
           });
 
           return redirectWithSuccessMessage(returnPath, request, "API key revoked");
+        }
+        case "revoke-previous-root-key": {
+          const revoked = await revokePreviousRootApiKey({
+            environmentId: keyEnvironmentId,
+            revokedApiKeyId: submission.data.revokedApiKeyId,
+            userId: user.id,
+          });
+          return revoked
+            ? redirectWithSuccessMessage(returnPath, request, "Previous secret key revoked")
+            : redirectWithErrorMessage(returnPath, request, "That key had already stopped working");
         }
         case "update-description": {
           const note = await updateEnvironmentApiKeyDescription({

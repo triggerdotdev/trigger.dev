@@ -7,7 +7,13 @@ import {
 import { compareCliLoginNetworks, needsNetworkConfirmation } from "./cliLoginNetwork.server";
 import type { CreateAuthorizationCodeRequest } from "@trigger.dev/core/v3";
 import cuid from "cuid";
+import {
+  ACCESS_TOKEN_V2_RANDOM_LENGTH,
+  generateChecksummedKey,
+  hasInvalidApiKeyChecksum,
+} from "@trigger.dev/core/v3/apiKeys";
 import { customAlphabet, nanoid } from "nanoid";
+import { isApiKeyFormatV2Enabled } from "~/utils/apiKeys";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
@@ -31,6 +37,7 @@ import { env } from "~/env.server";
 import {
   isPersonalAccessTokenActive,
   isUserActorToken,
+  personalAccessTokenEnd,
   personalAccessTokenExpiry,
   personalAccessTokenExpiryMessage,
   personalAccessTokenValidUntil,
@@ -281,7 +288,10 @@ export async function getPersonalAccessTokenFromAuthorizationCode(
 export async function revokePersonalAccessToken(
   tokenId: string,
   userId: string,
-  revocation: Pick<CredentialRevocation, "reason" | "revokedBy"> = {
+  revocation: Pick<CredentialRevocation, "reason" | "revokedBy"> & {
+    /** The event's reason, when it says more than the fingerprint's. */
+    auditReason?: string;
+  } = {
     reason: "revoked",
     revokedBy: userActor(userId),
   }
@@ -574,6 +584,9 @@ export async function authenticatePersonalAccessToken(
     return;
   }
 
+  // A v2-shaped token with a wrong checksum was never issued: no lookup.
+  if (hasInvalidApiKeyChecksum(token)) return;
+
   const hashedToken = hashToken(token);
 
   const personalAccessToken = await prisma.personalAccessToken.findFirst({
@@ -626,22 +639,22 @@ export function isPersonalAccessToken(token: string) {
 }
 
 /**
- * When the request's bearer is an unrevoked personal access token that has expired,
+ * When the request's bearer is a personal access token that was revoked or has expired,
  * returns why and when. Lets a route that already rejected the request explain why.
  */
 export async function getPersonalAccessTokenExpiry(
   request: Request
 ): Promise<PersonalAccessTokenExpiry | undefined> {
   const token = getPersonalAccessTokenFromRequest(request);
-  if (!token || !isPersonalAccessToken(token)) {
+  if (!token || !isPersonalAccessToken(token) || hasInvalidApiKeyChecksum(token)) {
     return;
   }
 
   const personalAccessToken = await $replica.personalAccessToken.findFirst({
-    where: { hashedToken: hashToken(token), revokedAt: null },
-    select: expiryColumns,
+    where: { hashedToken: hashToken(token) },
+    select: { ...expiryColumns, revokedAt: true },
   });
-  return personalAccessToken ? personalAccessTokenExpiry(personalAccessToken) : undefined;
+  return personalAccessToken ? personalAccessTokenEnd(personalAccessToken) : undefined;
 }
 
 /**
@@ -1038,9 +1051,11 @@ export type CreatedPersonalAccessToken = Awaited<ReturnType<typeof createPersona
 
 const tokenPrefix = "tr_pat_";
 
-/** Creates a PersonalAccessToken that starts with tr_pat_  */
+/** Creates a PersonalAccessToken that starts with tr_pat_ (v2 adds a checksum, see @trigger.dev/core/v3/apiKeys) */
 function createToken() {
-  return `${tokenPrefix}${tokenGenerator()}`;
+  return isApiKeyFormatV2Enabled()
+    ? generateChecksummedKey(tokenPrefix, ACCESS_TOKEN_V2_RANDOM_LENGTH)
+    : `${tokenPrefix}${tokenGenerator()}`;
 }
 
 /** Obfuscates all but the first and last 4 characters of the token, so it looks like tr_pat_bhbd•••••••••••••••••••fd4a */

@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { hasInvalidApiKeyChecksum, isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { apiKeyPrefix } from "./apiKeyPrefix";
 import {
   generateAdditionalApiKey,
@@ -38,5 +39,25 @@ describe("API key utilities", () => {
     );
 
     expect(keys.size).toBe(100);
+  });
+
+  describe("with API_KEY_FORMAT_V2=1", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    test("generates checksummed root and additional keys", () => {
+      vi.stubEnv("API_KEY_FORMAT_V2", "1");
+      const root = generateRootApiKey("PRODUCTION");
+      const additional = generateAdditionalApiKey("PRODUCTION");
+
+      expect(root.apiKey).toMatch(/^tr_prod_[A-Za-z0-9]{30}$/);
+      expect(hasInvalidApiKeyChecksum(root.apiKey)).toBe(false);
+      expect(isAdditionalApiKey(root.apiKey)).toBe(false);
+      expect(additional.apiKey).toMatch(/^tr_prod_sk_[A-Za-z0-9]{30}$/);
+      expect(hasInvalidApiKeyChecksum(additional.apiKey)).toBe(false);
+      expect(isAdditionalApiKey(additional.apiKey)).toBe(true);
+      expect(additional.lastFour).toBe(additional.apiKey.slice(-4));
+    });
   });
 });

@@ -13,6 +13,8 @@ export type MintSessionTokenOptions = {
   expirationTime?: string;
   /** The minting request; a source PAT or organization access token on it is inherited. */
   source?: RequestSource;
+  /** The sealed scoped key the request came from, so the token ends with that key. */
+  sourceApiKey?: string;
 };
 
 /**
@@ -42,6 +44,7 @@ export async function mintSessionToken(
       pub: true,
       scopes,
       ...inheritedSourceTokenClaim(options.source),
+      ...(options.sourceApiKey ? { key: options.sourceApiKey } : {}),
     },
     expirationTime: options.expirationTime ?? "1h",
   });

@@ -223,6 +223,7 @@ containerTest(
     expect(result.rootApiKey).toEqual({
       id: environment.id,
       name: "Root API key",
+      isLegacyFormat: true,
       obfuscated: "tr_prod_••••••••xQ9Z",
     });
     expect(result.apiKeys).toHaveLength(1);
@@ -260,6 +261,7 @@ containerTest(
     expect(result.rootApiKey).toEqual({
       id: environment.id,
       name: "Root API key",
+      isLegacyFormat: true,
       obfuscated: "tr_prod_••••••••aB3c",
     });
     expect(JSON.stringify(result)).not.toContain(environment.apiKey);

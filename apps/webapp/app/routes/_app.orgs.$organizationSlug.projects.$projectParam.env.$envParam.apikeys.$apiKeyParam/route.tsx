@@ -29,6 +29,7 @@ import {
   apiKeyCreator,
   editableApiKey,
   RevokeApiKeyButton,
+  RevokePreviousRootApiKeyButton,
   ROOT_API_KEY_PARAM,
 } from "../_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.apikeys/ApiKeyActions";
 import { CapabilityList } from "../_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.apikeys/ApiKeyCapabilities";
@@ -138,8 +139,14 @@ function ApiKeyInspector({
   const [editing, setEditing] = useState<{ start?: EditAccessStart } | null>(null);
   const revalidator = useRevalidator();
   const { capabilityCatalogue: catalogue, loadedAt: now } = context;
-  const isExpired = row.expiresAt ? new Date(row.expiresAt).getTime() <= now : false;
-  const isActive = !row.revokedAt && !isExpired;
+  const status = apiKeyStatus({
+    revokedAt: row.revokedAt,
+    expiresAt: row.expiresAt,
+    quarantineExpiresAt: row.quarantineExpiresAt,
+    now,
+  });
+  const isExpired = status === "EXPIRED";
+  const isActive = status === "ACTIVE";
   const canEditAccess = context.canEditAccess && isActive;
   const isRevoked = !!row.revokedAt;
   const { access } = row;
@@ -242,12 +249,17 @@ function ApiKeyInspector({
           <Property.Item>
             <Property.Label>Status</Property.Label>
             <Property.Value>
-              <ApiKeyStatusCombo
-                status={apiKeyStatus({ revokedAt: row.revokedAt, expiresAt: row.expiresAt, now })}
-                className="text-xs"
-              />
+              <ApiKeyStatusCombo status={status} className="text-xs" />
             </Property.Value>
           </Property.Item>
+          {status === "QUARANTINED" && row.quarantineExpiresAt ? (
+            <Property.Item>
+              <Property.Label>Stops working</Property.Label>
+              <Property.Value>
+                <DateTime date={row.quarantineExpiresAt} includeSeconds={false} />
+              </Property.Value>
+            </Property.Item>
+          ) : null}
           {row.revokedAt ? (
             <Property.Item>
               <Property.Label>Revoked</Property.Label>
@@ -267,6 +279,12 @@ function ApiKeyInspector({
             <Property.Value className="font-mono">{row.obfuscated}</Property.Value>
           </Property.Item>
         </Property.Table>
+        {status === "QUARANTINED" ? (
+          <Paragraph variant="extra-small" className="mt-3 text-warning">
+            This key was found in public. It can only trigger tasks until it stops working. Create a
+            new API key, switch to it, then revoke this one.
+          </Paragraph>
+        ) : null}
         {isExpired && !isRevoked && row.expiresAt ? (
           <Paragraph variant="extra-small" className="mt-3">
             Expired on {expiryLabel ?? <DateTime date={row.expiresAt} includeSeconds={false} />}.
@@ -557,6 +575,51 @@ function RootApiKeyInspector({ context }: { context: ApiKeysOutletContext }) {
           Root keys are being phased out. Create an API key to choose what it can access.
         </Paragraph>
       </Group>
+      {context.quarantinedRootApiKeys.map((previous) => (
+        <Group key={previous.id}>
+          <Property.Table>
+            <Property.Item>
+              <Property.Label>Previous key</Property.Label>
+              <Property.Value className="font-mono">{previous.obfuscated}</Property.Value>
+            </Property.Item>
+            <Property.Item>
+              <Property.Label>Status</Property.Label>
+              <Property.Value>
+                <ApiKeyStatusCombo status="QUARANTINED" className="text-xs" />
+              </Property.Value>
+            </Property.Item>
+            <Property.Item>
+              <Property.Label>Stops working</Property.Label>
+              <Property.Value>
+                <DateTime date={previous.quarantineExpiresAt} includeSeconds={false} />
+              </Property.Value>
+            </Property.Item>
+            <Property.Item>
+              <Property.Label>Last used</Property.Label>
+              <Property.Value>
+                {previous.lastUsedAt ? (
+                  <DateTime date={previous.lastUsedAt} includeSeconds={false} />
+                ) : (
+                  "Never since it was replaced"
+                )}
+              </Property.Value>
+            </Property.Item>
+          </Property.Table>
+          <Paragraph variant="extra-small" className="mt-2 text-warning">
+            Replaced on <DateTime date={previous.replacedAt} includeSeconds={false} /> because it
+            was found in public. Until it stops working it can only trigger tasks. Revoke it once
+            everything uses the current key.
+          </Paragraph>
+          <div className="mt-2">
+            <RevokePreviousRootApiKeyButton
+              id={previous.id}
+              obfuscated={previous.obfuscated}
+              canWrite={context.canWriteApiKeys}
+              appearance="button"
+            />
+          </div>
+        </Group>
+      ))}
     </Inspector>
   );
 }

@@ -62,6 +62,11 @@ export async function loader(args: LoaderFunctionArgs) {
     if (result.subject.type !== "publicJWT") {
       return apiCors(request, json({ error: "Invalid Public Access Token" }, { status: 401 }));
     }
+    // A token with no scopes may read nothing, packets included. A quarantined key's trigger
+    // responses carry one.
+    if ((result.jwt?.scopes ?? []).length === 0) {
+      return apiCors(request, json({ error: "Unauthorized" }, { status: 403 }));
+    }
     const authentication: ApiAuthenticationResultSuccess = {
       ok: true,
       apiKey: result.environment.apiKey,

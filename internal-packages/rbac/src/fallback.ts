@@ -17,7 +17,7 @@ import type {
 import {
   FULL_ACCESS_PRESET_ID,
   isUserActorToken,
-  personalAccessTokenExpiry,
+  personalAccessTokenEnd,
   personalAccessTokenExpiryMessage,
   verifyUserActorToken,
 } from "@trigger.dev/plugins";
@@ -217,8 +217,9 @@ class RoleBaseAccessFallbackController implements RoleBaseAccessController {
     }
 
     const hashedToken = createHash("sha256").update(rawToken).digest("hex");
+    // Revoked tokens are read too, so the caller is told the token was revoked.
     const pat = await this.replica.personalAccessToken.findFirst({
-      where: { hashedToken, revokedAt: null },
+      where: { hashedToken },
       // Include `lastAccessedAt` so the host can throttle its own write
       // (see `PatAuthResult.lastAccessedAt` jsdoc). Without this the host
       // would need a second findFirst just to decide whether to fire the
@@ -230,13 +231,14 @@ class RoleBaseAccessFallbackController implements RoleBaseAccessController {
         expiresAt: true,
         idleTimeoutSeconds: true,
         createdAt: true,
+        revokedAt: true,
       },
     });
     if (!pat) {
       return { ok: false, status: 401, error: "Invalid PAT" };
     }
 
-    const expiry = personalAccessTokenExpiry(pat);
+    const expiry = personalAccessTokenEnd(pat);
     if (expiry) {
       return {
         ok: false,

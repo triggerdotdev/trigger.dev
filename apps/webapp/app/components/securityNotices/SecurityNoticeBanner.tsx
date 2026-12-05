@@ -1,6 +1,7 @@
 import { useLocation, useRouteLoaderData } from "@remix-run/react";
 import { AnimatedOrgBannerBar } from "~/components/billing/AnimatedOrgBannerBar";
 import { LinkButton } from "~/components/primitives/Buttons";
+import { DateTime } from "~/components/primitives/DateTime";
 import { useOptionalEnvironment } from "~/hooks/useEnvironment";
 import { useOptionalOrganization } from "~/hooks/useOrganizations";
 import { useOptionalProject } from "~/hooks/useProject";
@@ -22,7 +23,8 @@ export function SecurityNoticeBanner() {
 
   const path = v3SecurityNoticesPath(organization, project, environment);
   const onNoticePage = location.pathname === path;
-  const count = banner.openEnvironmentCount;
+  const envCount = banner.openEnvironmentCount;
+  const triggerOnly = banner.triggerOnlyKeys;
 
   return (
     <AnimatedOrgBannerBar
@@ -36,8 +38,21 @@ export function SecurityNoticeBanner() {
         )
       }
     >
-      <span className="font-medium">{banner.title}.</span> Action is needed for {count}{" "}
-      {count === 1 ? "environment" : "environments"} in this project.
+      {triggerOnly && (
+        <>
+          <span className="font-medium">
+            {triggerOnly.count === 1
+              ? `A leaked ${triggerOnly.environmentSlug} key can still trigger tasks until`
+              : `${triggerOnly.count} leaked keys can still trigger tasks. The first stops at`}{" "}
+            <DateTime date={triggerOnly.until} includeSeconds={false} showTooltip={false} />.
+          </span>{" "}
+        </>
+      )}
+      {banner.noticeCount === 1
+        ? `${banner.title}.`
+        : `${banner.openKeyCount} API keys were found in public.`}{" "}
+      Action is needed for {envCount} {envCount === 1 ? "environment" : "environments"} in this
+      project.
     </AnimatedOrgBannerBar>
   );
 }

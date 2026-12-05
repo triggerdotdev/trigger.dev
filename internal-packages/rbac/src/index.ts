@@ -21,7 +21,7 @@ import type {
   UserRoleAssignmentResult,
 } from "@trigger.dev/plugins";
 import type { PrismaClient } from "@trigger.dev/database";
-import { isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
+import { hasInvalidApiKeyChecksum, isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
 import { isPublicJWT } from "@trigger.dev/core/v3/jwt";
 
 import { RoleBaseAccessFallback } from "./fallback.js";
@@ -72,6 +72,7 @@ export { clientIpFromHeaders, isIpAllowed } from "./ipAllowlist.js";
 export { MAX_API_KEY_IP_RANGES, parseIpRanges, type ParseIpRangesResult } from "./ipRanges.js";
 export {
   createPublicTokenSubjectCodec,
+  createSourceApiKeyCodec,
   createSourceOrganizationAccessTokenCodec,
   createSourcePersonalAccessTokenCodec,
   isSealedPublicTokenSubject,
@@ -92,6 +93,8 @@ export {
 export {
   CLI_LOGIN_EXPIRED,
   PERSONAL_ACCESS_TOKEN_EXPIRED,
+  PERSONAL_ACCESS_TOKEN_REVOKED,
+  personalAccessTokenEnd,
   personalAccessTokenExpiry,
   personalAccessTokenExpiryMessage,
   personalAccessTokenValidUntil,
@@ -103,6 +106,7 @@ export {
   sourcePersonalAccessTokenCheck,
   sourcePersonalAccessTokenClaim,
 } from "./personalAccessTokenExpiry.js";
+export { isSourceApiKeyActive, sourceApiKeyClaim } from "./sourceApiKey.js";
 export { isSourceOrganizationAccessTokenActive } from "./organizationAccessTokenSource.js";
 
 // Either a single PrismaClient (used for both writes and reads — fine
@@ -120,6 +124,8 @@ export type RbacCreateOptions = {
   publicTokenSubjects?: PublicTokenSubjectCodec;
   // Opens the sealed source PAT (`act.pat`) in public JWTs exchanged from a PAT.
   sourcePersonalAccessTokens?: SealedIdCodec;
+  // Opens the sealed scoped API key (`key`) in public tokens minted for an `sk_` key.
+  sourceApiKeys?: SealedIdCodec;
   // Opens the sealed source organization access token (`act.oat`) in public JWTs exchanged from one.
   sourceOrganizationAccessTokens?: SealedIdCodec;
   // Writer/reader connection URLs + pool sizes for a plugin that owns its
@@ -153,6 +159,13 @@ export function withActionAliases(underlying: RbacAbility): RbacAbility {
     },
     canSuper: () => underlying.canSuper(),
   };
+}
+
+function bearerToken(request: Request): string | undefined {
+  return request.headers
+    .get("Authorization")
+    ?.replace(/^Bearer /, "")
+    .trim();
 }
 
 function ownFlag(options: BearerAuthOptions | undefined, key: keyof BearerAuthOptions): boolean {
@@ -215,6 +228,7 @@ class LazyController implements RoleBaseAccessController {
       {
         publicTokenSubjects: options?.publicTokenSubjects,
         sourcePersonalAccessTokens: options?.sourcePersonalAccessTokens,
+        sourceApiKeys: options?.sourceApiKeys,
         sourceOrganizationAccessTokens: options?.sourceOrganizationAccessTokens,
       }
     );
@@ -323,10 +337,16 @@ class LazyController implements RoleBaseAccessController {
       allowJWT: ownFlag(callerOptions, "allowJWT"),
       allowPreviewParent: ownFlag(callerOptions, "allowPreviewParent"),
     };
-    const rawToken = request.headers
-      .get("Authorization")
-      ?.replace(/^Bearer /, "")
-      .trim();
+    const rawToken = bearerToken(request);
+    // A v2-shaped key with a wrong checksum was never issued: refuse it before any lookup.
+    if (rawToken && hasInvalidApiKeyChecksum(rawToken)) {
+      return {
+        ok: false as const,
+        status: 401 as const,
+        error: "Invalid API key",
+        resolution: { credentialKind: "unknown" as const, lookupPath: "not_found" as const },
+      };
+    }
     const useHostForPublicJWT = Boolean(options?.allowJWT && rawToken && isPublicJWT(rawToken));
     const useHostForAdditionalKey = Boolean(
       !useHostForPublicJWT && usingPlugin && rawToken && isAdditionalApiKey(rawToken)
@@ -405,6 +425,10 @@ class LazyController implements RoleBaseAccessController {
   }
 
   async authenticatePat(...args: Parameters<RoleBaseAccessController["authenticatePat"]>) {
+    const rawToken = bearerToken(args[0]);
+    if (rawToken && hasInvalidApiKeyChecksum(rawToken)) {
+      return { ok: false as const, status: 401 as const, error: "Invalid or Missing PAT" };
+    }
     const result = await rejectExpiredPersonalAccessToken(
       await (await this.c()).authenticatePat(...args),
       this._replica

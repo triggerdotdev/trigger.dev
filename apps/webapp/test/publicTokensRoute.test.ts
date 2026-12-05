@@ -6,6 +6,7 @@ import rbacPlugin, { type RbacAbility, type RoleBaseAccessController } from "@tr
 import { describe, expect, it, vi } from "vitest";
 import type { ApiKeyTelemetry } from "~/services/apiKeyTelemetry.server";
 import { handlePublicTokenRequest } from "~/services/publicTokens.server";
+import { sourceApiKeys } from "~/services/publicTokenSubject.server";
 import { RUN_TOKEN_TTL_SECONDS, runTokenScopes } from "~/services/oidc/runTokenClaims";
 import { generateAdditionalApiKey, generateRootApiKey, hashApiKey } from "~/utils/apiKeys";
 import { createTestOrgProjectWithMember, uniqueId } from "./fixtures/environmentVariablesFixtures";
@@ -286,7 +287,11 @@ describe("POST /api/v1/auth/public-tokens", () => {
 });
 
 function makeController(prisma: PrismaClient) {
-  return rbacPlugin.create({ primary: prisma, replica: prisma }, { forceFallback: true });
+  // Same codec as production, so tokens minted for a scoped key carry a `key` claim it can open.
+  return rbacPlugin.create(
+    { primary: prisma, replica: prisma },
+    { forceFallback: true, sourceApiKeys }
+  );
 }
 
 postgresTest(

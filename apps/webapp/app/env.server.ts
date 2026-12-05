@@ -311,6 +311,8 @@ const EnvironmentSchema = z
     ALERTS_ENABLED: z.string().default("false"),
     // Gates the create-org management API endpoint (default off).
     ORG_CREATION_API_ENABLED: z.string().default("0"),
+    // "1" issues new API keys, PATs and OATs in the checksummed v2 format (default off).
+    API_KEY_FORMAT_V2: z.string().default("0"),
     // "1" gives admins/impersonators an everywhere-preview (default off),
     // separate from the per-org rollout flag above.
     DASHBOARD_AGENT_ADMIN_PREVIEW: z.string().default("0"),

@@ -33,6 +33,7 @@ import {
   createActionApiRoute,
   createLoaderApiRoute,
   everyResource,
+  requestSourceApiKeyClaim,
 } from "~/services/routeBuilders/apiBuilder.server";
 import { sessionCreateAuthorizationOutcome } from "~/services/sessionAuthorizationTelemetry.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
@@ -162,7 +163,7 @@ const { action } = createActionApiRoute(
     },
     corsStrategy: "all",
   },
-  async ({ authentication, body, ability }) => {
+  async ({ authentication, body, ability, subject, request }) => {
     try {
       if (body.externalId && !isSafeSessionExternalId(body.externalId)) {
         return json({ error: SESSION_EXTERNAL_ID_FOLD_ERROR }, { status: 422 });
@@ -283,6 +284,7 @@ const { action } = createActionApiRoute(
       const addressingKey = session.externalId ?? session.friendlyId;
       const publicAccessToken = await mintSessionToken(authentication.environment, addressingKey, {
         source: authentication,
+        sourceApiKey: requestSourceApiKeyClaim(subject, request),
       });
 
       const sessionItem: SessionItem = {

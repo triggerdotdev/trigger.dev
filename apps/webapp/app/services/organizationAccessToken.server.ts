@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "~/db.server";
 import { logger } from "./logger.server";
 import { hashToken } from "~/utils/tokens.server";
+import { hasInvalidApiKeyChecksum } from "@trigger.dev/core/v3/apiKeys";
 
 // Skip the lastAccessedAt write if the existing value is already within this
 // window. Eliminates per-auth UPDATE churn on a small narrow hot table; the
@@ -50,6 +51,9 @@ export async function authenticateOrganizationAccessToken(
     logger.warn(`OAT doesn't start with ${tokenPrefix}`);
     return;
   }
+
+  // A v2-shaped token with a wrong checksum was never issued: no lookup.
+  if (hasInvalidApiKeyChecksum(token)) return;
 
   const hashedToken = hashToken(token);
 

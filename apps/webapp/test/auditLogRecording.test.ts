@@ -183,7 +183,7 @@ describe("audit log recording in tests", () => {
     });
     const before = await withoutFingerprint("request_not_found");
 
-    const apiKey = "tr_prod_abcdefghijklmnopqrstuvwxyz0123";
+    const apiKey = "tr_prod_abcdefghijklmnopqrstuvwx";
     await runWithHttpContext(
       {
         requestId: "req_test",

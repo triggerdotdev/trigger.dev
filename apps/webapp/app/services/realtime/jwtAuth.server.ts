@@ -5,9 +5,11 @@ import {
   type ValidationResult,
 } from "@trigger.dev/core/v3/jwt";
 import {
+  isSourceApiKeyActive,
   isSourceOrganizationAccessTokenActive,
   resolveJwtSigningKey,
   resolvePublicTokenSubject,
+  sourceApiKeyClaim,
   sourcePersonalAccessTokenCheck,
   sourcePersonalAccessTokenClaim,
 } from "@trigger.dev/rbac";
@@ -16,6 +18,7 @@ import { hashApiKey } from "~/utils/apiKeys";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import {
   publicTokenSubjects,
+  sourceApiKeys,
   sourceOrganizationAccessTokens,
   sourcePersonalAccessTokens,
 } from "~/services/publicTokenSubject.server";
@@ -128,6 +131,16 @@ export async function validatePublicJwtKey(token: string): Promise<ValidatePubli
     };
   }
 
+  // A token minted for a scoped key names it, and dies when the key is revoked or quarantined.
+  const sourceKey = sourceApiKeyClaim(result.payload, sourceApiKeys);
+  if (sourceKey && !(sourceKey.id && (await isSourceApiKeyActive($replica, sourceKey.id)))) {
+    return {
+      ok: false,
+      error:
+        "Public Access Token is invalid. See https://trigger.dev/docs/frontend/overview#authentication for more information.",
+    };
+  }
+
   return {
     ok: true,
     environment,
@@ -145,6 +158,8 @@ async function validateAgainstRevokedApiKeys(
     where: {
       runtimeEnvironmentId: signingEnvironmentId,
       expiresAt: { gt: new Date() },
+      // A quarantined key is known to be leaked, so tokens it signs prove nothing.
+      quarantinedAt: null,
     },
     select: { apiKey: true },
   });

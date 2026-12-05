@@ -110,6 +110,12 @@ export type RbacSubject =
       type: "apiKey";
       apiKeyId: string;
       restricted: boolean;
+      /**
+       * Set on a key known to be leaked (quarantined), which may only trigger tasks until then and
+       * stops working entirely after. It must not be handed tokens that would let it do more, such
+       * as the run-read token trigger responses carry, and any token it is handed expires by then.
+       */
+      quarantineExpiresAt?: Date;
       organizationId: string;
       projectId?: string;
     }
@@ -355,6 +361,56 @@ export function buildJwtAbility(scopes: string[]): RbacAbility {
     canSuper(): boolean {
       return false;
     },
+  };
+}
+
+/**
+ * What a quarantined API key (one known to be leaked) can still do until its deadline: trigger
+ * tasks, including uploading large payloads, so the owner's production keeps running while they
+ * swap in a new key. Run reads are left out because they return payloads and outputs.
+ */
+export const QUARANTINED_API_KEY_SCOPES = ["trigger:tasks", "batchTrigger:tasks", "write:packets"];
+
+/**
+ * The ability of a quarantined API key: the quarantine scopes, narrowed further by the key's own
+ * ability when it has one, so a scoped key never gains access by being quarantined.
+ */
+export function buildQuarantinedAbility(keyAbility?: RbacAbility): RbacAbility {
+  const quarantine = buildJwtAbility(QUARANTINED_API_KEY_SCOPES);
+  const allows = (action: string, resource: RbacResource): boolean =>
+    quarantine.can(action, resource) && (keyAbility?.can(action, resource) ?? true);
+
+  return {
+    can(action: string, resource: RbacResource | RbacResource[]): boolean {
+      return Array.isArray(resource)
+        ? resource.some((candidate) => allows(action, candidate))
+        : allows(action, resource);
+    },
+    canSuper(): boolean {
+      return false;
+    },
+  };
+}
+
+/** The subject of a quarantined API key: restricted, and ending at the quarantine deadline. */
+export function quarantinedApiKeySubject({
+  apiKeyId,
+  expiresAt,
+  organizationId,
+  projectId,
+}: {
+  apiKeyId: string;
+  expiresAt: Date;
+  organizationId: string;
+  projectId?: string;
+}): RbacSubject {
+  return {
+    type: "apiKey",
+    apiKeyId,
+    restricted: true,
+    quarantineExpiresAt: expiresAt,
+    organizationId,
+    projectId,
   };
 }
 

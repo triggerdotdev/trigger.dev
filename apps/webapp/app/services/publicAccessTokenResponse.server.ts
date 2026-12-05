@@ -1,6 +1,7 @@
 import { generateJWT } from "@trigger.dev/core/v3";
+import type { RbacSubject } from "@trigger.dev/plugins";
 import { resolveJwtSigningKey } from "@trigger.dev/rbac";
-import { publicTokenSubject } from "~/services/publicTokenSubject.server";
+import { publicTokenSubject, sourceApiKeys } from "~/services/publicTokenSubject.server";
 
 /**
  * The source tokens of the request a public token is minted for: the delegation actor's PAT
@@ -21,6 +22,15 @@ export function inheritedSourceTokenClaim(source: RequestSource | undefined): {
 } {
   if (source?.actor?.pat) return { act: { pat: source.actor.pat } };
   return source?.sourceOat ? { act: { oat: source.sourceOat } } : {};
+}
+
+/**
+ * The `key` claim for a public token minted for a scoped `sk_` key. Public tokens are signed with
+ * the environment's root key, which a leaked `sk_` key doesn't touch, so this is what ends them
+ * when the key is revoked or quarantined.
+ */
+export function sourceApiKeyClaimFor(subject: RbacSubject | undefined): { key?: string } {
+  return subject?.type === "apiKey" ? { key: sourceApiKeys.encode(subject.apiKeyId) } : {};
 }
 
 export type PublicAccessTokenEnvironment = {

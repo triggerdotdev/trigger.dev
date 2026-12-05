@@ -8,6 +8,8 @@ import { apiKeyTelemetry, type ApiKeyTelemetry } from "~/services/apiKeyTelemetr
 import { rbac } from "~/services/rbac.server";
 import { authenticateBearerWithTelemetry } from "~/services/authTelemetry.server";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
+import { sourceApiKeyClaimFor } from "~/services/publicAccessTokenResponse.server";
+import { quarantinedSubjectRefusal } from "~/services/quarantinedApiKey.server";
 
 // Public access tokens may be valid for at most 30 days.
 const MAX_PUBLIC_TOKEN_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
@@ -82,6 +84,13 @@ export async function handlePublicTokenRequest(
     return json({ error: "Invalid API key" }, { status: 401 });
   }
 
+  // A quarantined key may only trigger tasks until its deadline; a token it minted would outlive it.
+  const quarantined = quarantinedSubjectRefusal(authResult.subject, request);
+  if (quarantined) {
+    telemetryRecorder.recordPublicTokenMint("rejected", "revoked_key");
+    return json({ error: quarantined }, { status: 401 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -150,6 +159,7 @@ export async function handlePublicTokenRequest(
         sub: publicTokenSubject(authResult.environment.id),
         pub: true,
         scopes: parsedBody.data.scopes,
+        ...sourceApiKeyClaimFor(authResult.subject),
         ...(parsedBody.data.oneTimeUse ? { otu: true } : {}),
         ...(parsedBody.data.realtime ? { realtime: parsedBody.data.realtime } : {}),
       },

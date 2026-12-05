@@ -104,3 +104,58 @@ export function RevokeApiKeyButton({
     </Dialog>
   );
 }
+
+/** Ends a previous root key's quarantine now, once everything uses the current key. */
+export function RevokePreviousRootApiKeyButton({
+  id,
+  obfuscated,
+  canWrite,
+  appearance = "menu",
+}: {
+  id: string;
+  obfuscated: string;
+  canWrite: boolean;
+  appearance?: ActionAppearance;
+}) {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button
+          {...actionButtonProps(appearance)}
+          LeadingIcon={NoSymbolIcon}
+          leadingIconClassName="text-error"
+          disabled={!canWrite}
+          tooltip={canWrite ? undefined : "You don't have permission to revoke API keys"}
+        >
+          Revoke now…
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-md">
+        <DialogHeader>Revoke previous root API key</DialogHeader>
+        <div className="flex flex-col gap-3 pt-3">
+          <Paragraph>
+            Revoke <span className="font-mono">{obfuscated}</span> now? Anything still triggering
+            tasks with it will start failing. Make sure everything uses the current root key or an
+            API key first. This can&apos;t be reversed.
+          </Paragraph>
+          <FormButtons
+            confirmButton={
+              <Form method="post">
+                <input type="hidden" name="action" value="revoke-previous-root-key" />
+                <input type="hidden" name="revokedApiKeyId" value={id} />
+                <Button type="submit" variant="danger/medium">
+                  Revoke previous key
+                </Button>
+              </Form>
+            }
+            cancelButton={
+              <DialogClose asChild>
+                <Button variant="tertiary/medium">Cancel</Button>
+              </DialogClose>
+            }
+          />
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

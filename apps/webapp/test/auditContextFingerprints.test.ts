@@ -113,7 +113,7 @@ function noteLegacyRootKey(apiKey: string) {
   });
 }
 
-const LEGACY_ROOT_KEY = "tr_prod_abcdefghijklmnopqrstuvwxyz0123";
+const LEGACY_ROOT_KEY = "tr_prod_abcdefghijklmnopqrstuvwx";
 
 describe("credential fingerprints in the request audit context", () => {
   postgresTest("gives a root key request's events the key's fingerprint", async ({ prisma }) => {

@@ -57,6 +57,7 @@ import {
   updateEnvironmentApiKeyAccess,
   updateEnvironmentApiKeyIpRanges,
 } from "~/models/api-key.server";
+import { respondToCompromisedPersonalAccessToken } from "~/models/compromisedApiKey.server";
 import { action as extendGraceAction } from "~/routes/admin.api.v1.revoked-api-keys.$revokedApiKeyId";
 import { $transaction } from "~/db.server";
 import { deleteOrgMember, prepareMemberRemovalKeys } from "~/models/deleteOrgMember.server";
@@ -701,6 +702,60 @@ describe("credential change audit events", () => {
       expect(plugin.revoked).toHaveLength(1);
     })
   );
+
+  // Catches: a leaked PAT's revoke dropped for having no source (billing's admin request has no
+  // audit identity), or recorded as revoked by its owner.
+  postgresTest("a leaked PAT is revoked by the system", async ({ prisma }) => {
+    const { user } = await setup(prisma);
+    const plugin = installAuditLogPlugin();
+    const token = await inAuditedRequest(() =>
+      createPersonalAccessToken({ name: "laptop", userId: user.id })
+    );
+    await auditLogs.flush();
+    plugin.recorded.length = 0;
+    plugin.revoked.length = 0;
+
+    // No request context, like billing's admin request.
+    const result = await respondToCompromisedPersonalAccessToken(token.id, {
+      prismaClient: prisma,
+    });
+
+    expect(result).toEqual({ outcome: "revoked" });
+    const inputs = await recordedInputs(plugin.recorded);
+    expect(plugin.dropped).toEqual([]);
+    expect(inputs).toEqual([
+      expect.objectContaining({
+        action: "pat.revoked",
+        target: { type: "pat", id: token.id, name: "laptop" },
+        actor: { type: "system", id: null },
+        source: "system",
+        changes: { reason: "leaked" },
+      }),
+    ]);
+    expect(plugin.revoked).toEqual([
+      expect.objectContaining({ revokedBy: { type: "system", id: null }, reason: "revoked" }),
+    ]);
+  });
+
+  // Catches: two reports of the same PAT at once failing one of them, so billing retries it.
+  postgresTest("a PAT reported twice at once is revoked once", async ({ prisma }) => {
+    const { user } = await setup(prisma);
+    const plugin = installAuditLogPlugin();
+    const token = await inAuditedRequest(() =>
+      createPersonalAccessToken({ name: "laptop", userId: user.id })
+    );
+    await auditLogs.flush();
+    plugin.recorded.length = 0;
+
+    const results = await Promise.all([
+      respondToCompromisedPersonalAccessToken(token.id, { prismaClient: prisma }),
+      respondToCompromisedPersonalAccessToken(token.id, { prismaClient: prisma }),
+    ]);
+
+    expect(results.map((r) => r.outcome).sort()).toEqual(["not_current", "revoked"]);
+    const inputs = await recordedInputs(plugin.recorded);
+    expect(inputs.filter((input) => input.action === "pat.revoked")).toHaveLength(1);
+  });
 
   // Catches: the keys a member removal rotates and revokes leaving no event, or a directory sync
   // removal attributed to whoever made the request.

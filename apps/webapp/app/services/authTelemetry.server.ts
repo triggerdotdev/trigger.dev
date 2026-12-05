@@ -29,6 +29,7 @@ import { rbac } from "~/services/rbac.server";
 import { singleton } from "~/utils/singleton";
 import { sdkDefaultAttribution } from "./sdkDefaultAttribution.server";
 import { SEMINTATTRS_FORCE_RECORDING, tracer } from "~/v3/tracer.server";
+import { quarantinedSubjectRefusal, recordQuarantinedRootKeyUse } from "./quarantinedApiKey.server";
 
 type ApiAuthResult = "success" | "invalid" | "forbidden" | "error";
 
@@ -91,6 +92,15 @@ export async function authenticateBearerWithTelemetry(
     noteBearerAuthentication(request, authenticated);
     if (authenticated.ok) {
       recordRootKeyUsage(request, resolution.credentialKind, authenticated.environment);
+      // A quarantined previous root key authenticates as an API key subject on the root key path.
+      const { subject } = authenticated;
+      if (
+        resolution.credentialKind === "root_api_key" &&
+        subject.type === "apiKey" &&
+        subject.quarantineExpiresAt
+      ) {
+        void recordQuarantinedRootKeyUse(subject.apiKeyId);
+      }
     }
     return authenticated;
   } catch (error) {
@@ -170,7 +180,8 @@ export async function authenticateAuthorizeBearerWithTelemetry(
   if (!result.ok) return result;
 
   if (!result.ability.can(check.action, check.resource)) {
-    return { ok: false as const, status: 403 as const, error: "Unauthorized" };
+    const error = quarantinedSubjectRefusal(result.subject, request) ?? "Unauthorized";
+    return { ok: false as const, status: 403 as const, error };
   }
 
   return result;

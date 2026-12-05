@@ -19,6 +19,11 @@ import {
   saveRootApiKeyFingerprint,
   userActor,
 } from "~/services/credentialFingerprints.server";
+import {
+  type AuditRecorder,
+  recordApiKeyQuarantineEvent,
+  rootApiKeyForAudit,
+} from "~/services/apiKeyQuarantineAudit.server";
 import { logger } from "~/services/logger.server";
 import { rbac } from "~/services/rbac.server";
 import { generateAdditionalApiKey, generateRootApiKey } from "~/utils/apiKeys";
@@ -40,6 +45,9 @@ const apiKeyId = customAlphabet(
 );
 
 const REVOKED_API_KEY_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
+
+/** How long a leaked production or staging key keeps working for triggering only. */
+export const API_KEY_QUARANTINE_MS = 24 * 60 * 60 * 1000;
 
 type RootApiKeyMutationInput = {
   userId: string;
@@ -244,6 +252,49 @@ export async function regenerateApiKey(
   });
 
   return rotatedEnvironment.updatedEnvironment;
+}
+
+/**
+ * Ends a previous root key's grace period or quarantine now, without rotating the current key.
+ * Lets the owner cut off a leaked key as soon as everything uses its replacement. Returns false
+ * when the key had already stopped working.
+ */
+export async function revokePreviousRootApiKey(
+  {
+    environmentId,
+    revokedApiKeyId,
+    userId,
+  }: { environmentId: string; revokedApiKeyId: string; userId: string },
+  {
+    prismaClient = prisma,
+    auditLogs: recorder = auditLogs,
+  }: { prismaClient?: PrismaClient; auditLogs?: AuditRecorder } = {}
+): Promise<boolean> {
+  const now = new Date();
+  const [ended] = await prismaClient.revokedApiKey.updateManyAndReturn({
+    where: { id: revokedApiKeyId, runtimeEnvironmentId: environmentId, expiresAt: { gt: now } },
+    data: { expiresAt: now },
+    select: {
+      apiKey: true,
+      runtimeEnvironment: {
+        select: { id: true, type: true, organizationId: true, projectId: true },
+      },
+    },
+  });
+  if (!ended) return false;
+
+  controlPlaneResolver.invalidateEnvironment(environmentId);
+  const environment = ended.runtimeEnvironment;
+  markRootApiKeyRevoked(ended.apiKey, environment, {
+    revokedBy: userActor(userId),
+    reason: "rotated_immediately",
+    graceUntil: now,
+  });
+  recordApiKeyQuarantineEvent(recorder, rootApiKeyForAudit(ended.apiKey, environment), {
+    action: "api_key.revoked",
+    reason: "manual",
+  });
+  return true;
 }
 
 export async function disableRootApiKeyVisibility(

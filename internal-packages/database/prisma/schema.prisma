@@ -676,6 +676,12 @@ model ApiKey {
   lastUsedIp String?   @map("last_used_ip")
   revokedAt  DateTime? @map("revoked_at")
   expiresAt  DateTime? @map("expires_at")
+
+  /// Set when the key is known to be compromised. A quarantined key can only trigger
+  /// tasks, and stops working entirely at `quarantineExpiresAt`.
+  quarantinedAt       DateTime? @map("quarantined_at")
+  quarantineExpiresAt DateTime? @map("quarantine_expires_at")
+
   updatedAt  DateTime  @updatedAt @map("updated_at")
   createdAt  DateTime  @default(now()) @map("created_at")
 
@@ -693,6 +699,14 @@ model RevokedApiKey {
   runtimeEnvironmentId String
   expiresAt            DateTime
   createdAt            DateTime           @default(now())
+
+  /// Set when the rotated key is known to be compromised. Until `expiresAt` it can only
+  /// trigger tasks, instead of keeping full access for the grace period.
+  quarantinedAt DateTime?
+
+  /// When a quarantined key was last used, so its owner can tell whether anything still uses it.
+  /// Written at most once a minute, and only while the key is quarantined.
+  lastUsedAt DateTime?
 
   @@index([apiKey])
   @@index([runtimeEnvironmentId])

@@ -8,6 +8,7 @@ import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
 import { isCloud } from "~/services/platform.v3.server";
 import { rbac } from "~/services/rbac.server";
+import { isSecurityContactRole } from "~/services/securityContacts.server";
 import { singleton } from "~/utils/singleton";
 
 const MODULE_NAME = "@triggerdotdev/plugins/security-notices";
@@ -57,7 +58,7 @@ export async function canSeeSecurityNotices(scope: SecurityNoticeScope): Promise
     organizationId: scope.organizationId,
     projectId: scope.projectId,
   });
-  return !!role && role.isSystem && (role.name === "Owner" || role.name === "Admin");
+  return isSecurityContactRole(role);
 }
 
 /**

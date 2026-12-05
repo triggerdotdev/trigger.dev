@@ -3,6 +3,8 @@ import { extractJWTSub, isPublicJWT, validateJWT } from "@trigger.dev/core/v3/jw
 import { isDefaultDevBranch, sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
 import type { Prisma, PrismaClient } from "@trigger.dev/database";
 import {
+  buildQuarantinedAbility,
+  quarantinedApiKeySubject,
   scopesGrantFullAccess,
   type AuthenticatedEnvironment,
   type BearerAuthOptions,
@@ -24,6 +26,7 @@ import {
   type PublicTokenSubjectCodec,
   type SealedIdCodec,
 } from "./publicTokenSubject.js";
+import { isSourceApiKeyActive, sourceApiKeyClaim } from "./sourceApiKey.js";
 import { recordingApiKeyAbility, type ApiKeyScopeRecorder } from "./scopeUsage.js";
 
 export type BearerCredentialClients = {
@@ -96,6 +99,7 @@ export function resolveJwtSigningKey(env: {
 export type BearerCredentialResolverOptions = {
   publicTokenSubjects?: PublicTokenSubjectCodec;
   sourcePersonalAccessTokens?: SealedIdCodec;
+  sourceApiKeys?: SealedIdCodec;
   sourceOrganizationAccessTokens?: SealedIdCodec;
 };
 
@@ -104,6 +108,7 @@ export class BearerCredentialResolver {
   private readonly replica: PrismaClient;
   private readonly publicTokenSubjects?: PublicTokenSubjectCodec;
   private readonly sourcePersonalAccessTokens?: SealedIdCodec;
+  private readonly sourceApiKeys?: SealedIdCodec;
   private readonly sourceOrganizationAccessTokens?: SealedIdCodec;
 
   constructor(clients: BearerCredentialClients, options?: BearerCredentialResolverOptions) {
@@ -111,6 +116,7 @@ export class BearerCredentialResolver {
     this.replica = clients.replica;
     this.publicTokenSubjects = options?.publicTokenSubjects;
     this.sourcePersonalAccessTokens = options?.sourcePersonalAccessTokens;
+    this.sourceApiKeys = options?.sourceApiKeys;
     this.sourceOrganizationAccessTokens = options?.sourceOrganizationAccessTokens;
   }
 
@@ -196,6 +202,8 @@ export class BearerCredentialResolver {
           where: {
             runtimeEnvironmentId: signingEnvironmentId,
             expiresAt: { gt: new Date() },
+            // A quarantined key is known to be leaked, so tokens it signs prove nothing.
+            quarantinedAt: null,
           },
           select: { apiKey: true },
         });
@@ -266,6 +274,19 @@ export class BearerCredentialResolver {
         };
       }
 
+      // A token minted for a scoped key names it, and dies when the key is revoked or quarantined.
+      const sourceKey = sourceApiKeyClaim(result.payload, this.sourceApiKeys);
+      if (
+        sourceKey &&
+        !(sourceKey.id && (await isSourceApiKeyActive(this.replica, sourceKey.id)))
+      ) {
+        return {
+          ok: false,
+          status: 401,
+          error: "Public Access Token is invalid",
+          resolution: { credentialKind: "public_jwt", lookupPath },
+        };
+      }
       const sourceOat = sourceOrganizationAccessTokenClaim(result.payload);
 
       return {
@@ -335,6 +356,8 @@ export class BearerCredentialResolver {
     });
 
     let lookupPath: BearerLookupPath = "root_current";
+    // Set when the key is a rotated root key quarantined as leaked: it may only trigger tasks.
+    let quarantined: { apiKeyId: string; expiresAt: Date } | undefined;
 
     // Recently rotated root keys keep working until their grace period expires.
     if (!env) {
@@ -347,6 +370,9 @@ export class BearerCredentialResolver {
       });
       env = revoked?.runtimeEnvironment ?? null;
       lookupPath = env ? "root_rotated" : "not_found";
+      if (revoked?.quarantinedAt) {
+        quarantined = { apiKeyId: revoked.id, expiresAt: revoked.expiresAt };
+      }
     }
 
     const resolution: BearerResolution = {
@@ -372,6 +398,20 @@ export class BearerCredentialResolver {
         ok: false,
         status: 401,
         error: branchError,
+        resolution,
+      };
+    }
+
+    if (quarantined) {
+      return {
+        ok: true,
+        environment: toAuthenticatedEnvironment(resolvedEnvironment),
+        subject: quarantinedApiKeySubject({
+          ...quarantined,
+          organizationId: resolvedEnvironment.organizationId,
+          projectId: resolvedEnvironment.projectId,
+        }),
+        ability: buildQuarantinedAbility(),
         resolution,
       };
     }
@@ -406,10 +446,16 @@ export class BearerCredentialResolver {
       where: {
         keyHash: createHash("sha256").update(rawToken, "utf8").digest("hex"),
         revokedAt: null,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        AND: [
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+          // A quarantined key stops working entirely at its deadline.
+          { OR: [{ quarantineExpiresAt: null }, { quarantineExpiresAt: { gt: now } }] },
+        ],
       },
       select: {
         id: true,
+        quarantinedAt: true,
+        quarantineExpiresAt: true,
         lastUsedAt: true,
         scopes: true,
         allowedIpRanges: true,
@@ -461,27 +507,40 @@ export class BearerCredentialResolver {
       }
     }
 
+    const keyAbility = recordScopeUse
+      ? recordingApiKeyAbility(
+          match.scopes,
+          {
+            organizationId: resolvedEnvironment.organizationId,
+            environmentId: resolvedEnvironment.id,
+            apiKeyId: match.id,
+          },
+          recordScopeUse
+        )
+      : buildJwtAbility(match.scopes);
+    const quarantined = match.quarantinedAt !== null;
+    const subjectOwner = {
+      organizationId: resolvedEnvironment.organizationId,
+      projectId: resolvedEnvironment.projectId,
+    };
+
     return {
       ok: true,
       environment: toAuthenticatedEnvironment(resolvedEnvironment),
-      subject: {
-        type: "apiKey",
-        apiKeyId: match.id,
-        restricted: !scopesGrantFullAccess(match.scopes),
-        organizationId: resolvedEnvironment.organizationId,
-        projectId: resolvedEnvironment.projectId,
-      },
-      ability: recordScopeUse
-        ? recordingApiKeyAbility(
-            match.scopes,
-            {
-              organizationId: resolvedEnvironment.organizationId,
-              environmentId: resolvedEnvironment.id,
-              apiKeyId: match.id,
-            },
-            recordScopeUse
-          )
-        : buildJwtAbility(match.scopes),
+      subject: quarantined
+        ? quarantinedApiKeySubject({
+            apiKeyId: match.id,
+            // Always set alongside quarantinedAt; if it weren't, end now rather than never.
+            expiresAt: match.quarantineExpiresAt ?? now,
+            ...subjectOwner,
+          })
+        : {
+            type: "apiKey",
+            apiKeyId: match.id,
+            restricted: !scopesGrantFullAccess(match.scopes),
+            ...subjectOwner,
+          },
+      ability: quarantined ? buildQuarantinedAbility(keyAbility) : keyAbility,
       resolution: { ...resolution, apiKeyIssuedBy: match.issuedBy },
     };
   }

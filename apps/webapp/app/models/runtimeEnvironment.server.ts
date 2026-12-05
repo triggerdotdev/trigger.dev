@@ -7,13 +7,14 @@ import { logger } from "~/services/logger.server";
 import { getUsername } from "~/utils/username";
 import { hashApiKey } from "~/utils/apiKeys";
 import { BuildRuntime } from "@trigger.dev/core/v3";
-import { isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
+import { hasInvalidApiKeyChecksum, isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
 import { isDefaultDevBranch, sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
 import {
   isIpAllowed,
   scopesGrantFullAccess,
   UNRESTRICTED_API_KEY_SCOPE_USE,
 } from "@trigger.dev/rbac";
+import { recordQuarantinedRootKeyUse } from "~/services/quarantinedApiKey.server";
 import { rbac } from "~/services/rbac.server";
 
 export type { RuntimeEnvironment };
@@ -108,7 +109,8 @@ export function toAuthenticated(
 
 export type ApiKeyEnvironmentResolution =
   | { ok: true; environment: AuthenticatedEnvironment }
-  | { ok: false; reason: "not-found" | "restricted" | "ip-not-allowed" };
+  | { ok: false; reason: "not-found" | "restricted" | "ip-not-allowed" }
+  | { ok: false; reason: "quarantined"; apiKeyId: string; expiresAt: Date };
 
 export type ApiKeyLookupOptions = {
   branchName: string | undefined;
@@ -142,6 +144,9 @@ async function resolveEnvironmentByApiKey(
       : undefined,
   } satisfies Prisma.RuntimeEnvironmentInclude;
 
+  // A v2-shaped key with a wrong checksum was never issued: no lookup.
+  if (hasInvalidApiKeyChecksum(apiKey)) return { ok: false, reason: "not-found" };
+
   const now = new Date();
   const routesToAdditionalKey = isAdditionalApiKey(apiKey);
 
@@ -166,6 +171,17 @@ async function resolveEnvironmentByApiKey(
       },
     });
 
+    // Legacy routes can't apply a scoped ability, so a quarantined key is refused.
+    if (revokedApiKey?.quarantinedAt) {
+      void recordQuarantinedRootKeyUse(revokedApiKey.id);
+      return {
+        ok: false,
+        reason: "quarantined",
+        apiKeyId: revokedApiKey.id,
+        expiresAt: revokedApiKey.expiresAt,
+      };
+    }
+
     rootEnvironment = revokedApiKey?.runtimeEnvironment ?? null;
   }
 
@@ -176,10 +192,15 @@ async function resolveEnvironmentByApiKey(
         where: {
           keyHash: hashApiKey(apiKey),
           revokedAt: null,
-          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          AND: [
+            { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+            { OR: [{ quarantineExpiresAt: null }, { quarantineExpiresAt: { gt: now } }] },
+          ],
         },
         select: {
           id: true,
+          quarantinedAt: true,
+          quarantineExpiresAt: true,
           lastUsedAt: true,
           scopes: true,
           allowedIpRanges: true,
@@ -195,7 +216,16 @@ async function resolveEnvironmentByApiKey(
     return { ok: false, reason: "ip-not-allowed" };
   }
 
-  if (match && !scopesGrantFullAccess(match.scopes)) {
+  if (match?.quarantinedAt && match.quarantineExpiresAt) {
+    return {
+      ok: false,
+      reason: "quarantined",
+      apiKeyId: match.id,
+      expiresAt: match.quarantineExpiresAt,
+    };
+  }
+
+  if (match && (match.quarantinedAt || !scopesGrantFullAccess(match.scopes))) {
     return { ok: false, reason: "restricted" };
   }
 
@@ -337,6 +367,7 @@ export async function resolvePrivateApiKeyRateLimitScope(
   apiKey: string,
   tx: PrismaClientOrTransaction = $replica
 ): Promise<PrivateApiKeyRateLimitScope | null> {
+  if (hasInvalidApiKeyChecksum(apiKey)) return null;
   const now = new Date();
 
   if (isAdditionalApiKey(apiKey)) {
@@ -344,7 +375,11 @@ export async function resolvePrivateApiKeyRateLimitScope(
       where: {
         keyHash: hashApiKey(apiKey),
         revokedAt: null,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        AND: [
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+          // A quarantined key past its deadline is dead: it mustn't spend the environment's limit.
+          { OR: [{ quarantineExpiresAt: null }, { quarantineExpiresAt: { gt: now } }] },
+        ],
       },
       select: {
         allowedIpRanges: true,

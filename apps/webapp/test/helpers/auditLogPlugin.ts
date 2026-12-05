@@ -102,7 +102,7 @@ export function installAuditLogPlugin({
   const global = globalThis as any;
   global.__trigger_singletons ??= {};
   global.__trigger_singletons.auditLogController = Promise.resolve(controller);
-  return { saved, revoked, graceUpdates, calls, batches, recorded, dropped };
+  return { saved, revoked, graceUpdates, calls, batches, recorded, dropped, controller };
 }
 
 /** Whether the host records events; `enableAuditRecording` turns it on. Off, as in production. */

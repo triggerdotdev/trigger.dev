@@ -10,6 +10,8 @@ const SUBJECT_PREFIX = "sub_v1_";
 const KEY_INFO = "trigger.dev public token subject v1";
 const SOURCE_PAT_PREFIX = "pat_v1_";
 const SOURCE_PAT_KEY_INFO = "trigger.dev public token source PAT v1";
+const SOURCE_API_KEY_PREFIX = "key_v1_";
+const SOURCE_API_KEY_KEY_INFO = "trigger.dev public token source API key v1";
 const SOURCE_OAT_PREFIX = "oat_v1_";
 const SOURCE_OAT_KEY_INFO = "trigger.dev public token source OAT v1";
 const NONCE_BYTES = 12;
@@ -33,6 +35,14 @@ export function createPublicTokenSubjectCodec(secret: string): PublicTokenSubjec
  */
 export function createSourcePersonalAccessTokenCodec(secret: string): SealedIdCodec {
   return createSealedIdCodec(secret, SOURCE_PAT_KEY_INFO, SOURCE_PAT_PREFIX);
+}
+
+/**
+ * Seals the id of the scoped API key (`key`) a public token was minted for, so the token ends
+ * when that key is revoked or quarantined. Its own key and prefix, like the source PAT's.
+ */
+export function createSourceApiKeyCodec(secret: string): SealedIdCodec {
+  return createSealedIdCodec(secret, SOURCE_API_KEY_KEY_INFO, SOURCE_API_KEY_PREFIX);
 }
 
 /**

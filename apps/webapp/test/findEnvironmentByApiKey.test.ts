@@ -5,7 +5,7 @@ import {
   findEnvironmentByApiKey,
   resolvePrivateApiKeyRateLimitScope,
 } from "~/models/runtimeEnvironment.server";
-import { generateAdditionalApiKey, hashApiKey } from "~/utils/apiKeys";
+import { generateAdditionalApiKey, generateRootApiKey, hashApiKey } from "~/utils/apiKeys";
 import { createTestOrgProjectWithMember, uniqueId } from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -285,6 +285,53 @@ describe("findEnvironmentByApiKey — non-branchable", () => {
 });
 
 describe("findEnvironmentByApiKey — additional keys", () => {
+  // Catches: checksummed keys only working while API_KEY_FORMAT_V2 is on, which would make turning
+  // the flag off a breaking change for every key minted while it was on.
+  postgresTest(
+    "authenticates v2 root and additional keys with the v2 flag off",
+    async ({ prisma }) => {
+      vi.stubEnv("API_KEY_FORMAT_V2", "1");
+      const root = generateRootApiKey("PRODUCTION").apiKey;
+      const additional = generateAdditionalApiKey("PRODUCTION").apiKey;
+      vi.stubEnv("API_KEY_FORMAT_V2", "0");
+      try {
+        expect(root).toMatch(/^tr_prod_[A-Za-z0-9]{30}$/);
+        expect(additional).toMatch(/^tr_prod_sk_[A-Za-z0-9]{30}$/);
+
+        const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
+        const environment = await createEnv(prisma, project.id, organization.id, {
+          type: "PRODUCTION",
+        });
+        await prisma.runtimeEnvironment.update({
+          where: { id: environment.id },
+          data: { apiKey: root },
+        });
+        await prisma.apiKey.create({
+          data: {
+            name: "v2 key",
+            keyHash: hashApiKey(additional),
+            lastFour: additional.slice(-4),
+            runtimeEnvironmentId: environment.id,
+            createdByUserId: user.id,
+            presetId: null,
+            scopes: ["admin"],
+          },
+        });
+
+        for (const key of [root, additional]) {
+          const resolved = await findEnvironmentByApiKey(
+            key,
+            { branchName: undefined, clientIp: null },
+            prisma
+          );
+          expect(resolved?.id).toBe(environment.id);
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
   postgresTest("authenticates an active additional key", async ({ prisma }) => {
     const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
     const environment = await createEnv(prisma, project.id, organization.id, {
@@ -467,6 +514,43 @@ describe("findEnvironmentByApiKey — additional keys", () => {
 
     await expect(resolvePrivateApiKeyRateLimitScope(additional, prisma)).resolves.toBeNull();
   });
+
+  // Catches: the holder of a leaked key past its quarantine deadline draining the environment's
+  // rate limit (rate limiting runs before auth), so live keys get 429s.
+  postgresTest(
+    "rate limit scope ignores an additional key past its quarantine deadline",
+    async ({ prisma }) => {
+      const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
+      const environment = await createEnv(prisma, project.id, organization.id, {
+        type: "PRODUCTION",
+      });
+      const key = async (quarantineExpiresAt: Date) => {
+        const additional = generateAdditionalApiKey("PRODUCTION").apiKey;
+        await prisma.apiKey.create({
+          data: {
+            name: "Leaked key",
+            keyHash: hashApiKey(additional),
+            lastFour: additional.slice(-4),
+            runtimeEnvironmentId: environment.id,
+            createdByUserId: user.id,
+            presetId: null,
+            scopes: ["admin"],
+            quarantinedAt: new Date(),
+            quarantineExpiresAt,
+          },
+        });
+        return additional;
+      };
+
+      const dead = await key(new Date(Date.now() - 1000));
+      const quarantined = await key(new Date(Date.now() + 60 * 60 * 1000));
+
+      await expect(resolvePrivateApiKeyRateLimitScope(dead, prisma)).resolves.toBeNull();
+      await expect(resolvePrivateApiKeyRateLimitScope(quarantined, prisma)).resolves.toMatchObject({
+        environmentId: environment.id,
+      });
+    }
+  );
 
   postgresTest(
     "rate limit scope resolves a recently revoked root key to its environment",

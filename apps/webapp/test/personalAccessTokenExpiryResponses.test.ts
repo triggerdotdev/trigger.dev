@@ -273,19 +273,25 @@ describe("a personal access token past its expiry", () => {
       expect(await response.json()).toEqual(EXPIRED_BODY);
     });
 
-    /** Catches: the expiry lookup matching a revoked token, which should stay a plain 401. */
-    postgresTest(`${name}: a revoked one gets the plain 401`, async ({ prisma }) => {
-      const { token, tokenId } = await createToken(prisma);
-      await prisma.personalAccessToken.update({
-        where: { id: tokenId },
-        data: { expiresAt: EXPIRED_AT, revokedAt: new Date() },
-      });
+    /** Catches: a revoked token (one leaked, say) failing CI with a bare "Invalid" error. */
+    postgresTest(
+      `${name}: a revoked one gets a 401 that says it was revoked`,
+      async ({ prisma }) => {
+        const { token, tokenId } = await createToken(prisma);
+        await prisma.personalAccessToken.update({
+          where: { id: tokenId },
+          data: { expiresAt: EXPIRED_AT, revokedAt: new Date() },
+        });
 
-      const response = await responseOf(route, token);
+        const response = await responseOf(route, token);
 
-      expect(response.status).toBe(401);
-      expect(await response.json()).not.toHaveProperty("code");
-    });
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({
+          error: "This personal access token was revoked. Create a new one and log in again.",
+          code: "personal_access_token_revoked",
+        });
+      }
+    );
   }
 });
 
