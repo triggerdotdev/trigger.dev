@@ -89,4 +89,26 @@ describe("WorkloadServer auth (log mode)", () => {
     expect(res.status).toBe(200);
     expect(calls.getSnapshotsSince.at(-1)![3]).toBeUndefined();
   });
+
+  it("does not reject an absent token or a legacy bare id in log mode", async () => {
+    const absent = await fetch(
+      `${BASE}/api/v1/workload-actions/runs/run_1/snapshots/since/snap_1`,
+      {
+        headers: { [WORKLOAD_HEADERS.RUNNER_ID]: "runner_1" },
+      }
+    );
+    expect(absent.status).toBe(200);
+
+    const legacy = await fetch(
+      `${BASE}/api/v1/workload-actions/runs/run_1/snapshots/since/snap_1`,
+      {
+        headers: {
+          [WORKLOAD_HEADERS.RUNNER_ID]: "runner_1",
+          [WORKLOAD_HEADERS.DEPLOYMENT_ID]: "deployment_legacy_bare",
+        },
+      }
+    );
+    expect(legacy.status).toBe(200);
+    expect(calls.getSnapshotsSince.at(-1)![3]).toBeUndefined();
+  });
 });

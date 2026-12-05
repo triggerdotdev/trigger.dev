@@ -123,6 +123,13 @@ const enforcementModeGauge = new Gauge({
 });
 enforcementModeGauge.set({ mode: env.WORKLOAD_TOKEN_ENFORCEMENT }, 1);
 
+const rejectCounter = new Counter({
+  name: "workload_auth_rejected_total",
+  help: "Workload requests and sockets rejected at the runner boundary, by verification outcome",
+  labelNames: ["outcome", "transport"] as const,
+  registers: [register],
+});
+
 export async function mintDeploymentToken(
   claims: WorkloadDeploymentTokenInput
 ): Promise<string | undefined> {
@@ -240,4 +247,21 @@ function previousKeyRunCutoffResult(
   }
 
   return parsed.timestamp.getTime() < runCutoffMs ? "pass" : "fail";
+}
+
+/**
+ * Whether a verified header must be refused, recording the rejection. Only "enforce" refuses, and
+ * only an invalid token: an absent token or a legacy id is relayed with no environment_id, and the
+ * platform decides whether the run may act without one (its created-at cutoff).
+ */
+export function rejectsDeploymentHeader(
+  result: VerifiedDeploymentHeader,
+  transport: WorkloadAuthTransport
+): boolean {
+  if (!workloadTokenEnforced || result.outcome !== "jwt_invalid") {
+    return false;
+  }
+
+  rejectCounter.inc({ outcome: result.outcome, transport });
+  return true;
 }

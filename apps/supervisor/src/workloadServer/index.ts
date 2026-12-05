@@ -29,6 +29,7 @@ import {
   checkPreviousKeyRunCutoff,
   previousKeyCutoffEnforced,
   previousKeyCutoffMode,
+  rejectsDeploymentHeader,
   verifyDeploymentIdHeader,
   type WorkloadAuthTransport,
   type WorkloadTokenKey,
@@ -406,7 +407,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
 
     const result = await verifyDeploymentIdHeader(this.deploymentIdFromRequest(req), "http");
 
-    if (result.outcome === "jwt_invalid" && workloadTokenEnforced) {
+    if (rejectsDeploymentHeader(result, "http")) {
       return { ok: false };
     }
 
@@ -1463,7 +1464,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
       };
 
       try {
-        setSocketDataFromHeader("deploymentId", WORKLOAD_HEADERS.DEPLOYMENT_ID);
+        // Optional here so a missing token reaches verification and its counters; refused below.
+        setSocketDataFromHeader("deploymentId", WORKLOAD_HEADERS.DEPLOYMENT_ID, false);
         if (!this.runnerIdentity) {
           setSocketDataFromHeader("runnerId", WORKLOAD_HEADERS.RUNNER_ID);
         }
@@ -1476,9 +1478,10 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
       if (workloadTokensEnabled) {
         const result = await verifyDeploymentIdHeader(socket.data.deploymentId, "ws");
 
-        if (result.outcome === "jwt_invalid" && workloadTokenEnforced) {
+        if (rejectsDeploymentHeader(result, "ws")) {
           this.logger.error("[WS] deployment token verification failed", {
             runnerId: socket.data.runnerId,
+            outcome: result.outcome,
           });
           socket.disconnect(true);
           return;
@@ -1500,6 +1503,14 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         const raw = socket.data.deploymentId;
         socket.data.deploymentFriendlyId =
           raw && !looksLikeWorkloadDeploymentToken(raw) ? raw : undefined;
+      }
+
+      if (!socket.data.deploymentId) {
+        this.logger.error("[WS] missing required header", {
+          headerName: WORKLOAD_HEADERS.DEPLOYMENT_ID,
+        });
+        socket.disconnect(true);
+        return;
       }
 
       // After the token check, so a caller it turns away costs no pod lookup. A socket no pod
