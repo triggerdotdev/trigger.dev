@@ -132,7 +132,9 @@ export function configPlugin(resolvedConfig: ResolvedConfig): esbuild.Plugin | u
             ? $mod.exports.config.$args[0]
             : $mod.exports.config;
 
-        options.build = {};
+        if (options && typeof options === "object") {
+          options.build = {};
+        }
 
         // Remove export resolveEnvVars function as well
         $mod.exports.resolveEnvVars = undefined;
