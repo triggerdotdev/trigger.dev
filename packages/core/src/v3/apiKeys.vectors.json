@@ -1,0 +1,84 @@
+{
+  "comment": "Fixed vectors for the v2 API key checksum: CRC32 (IEEE) of the payload, base62 0-9A-Za-z, left-padded to 6. Generated independently with Python zlib. Keys are stored split (payload, checksum) so no string in the repo matches the patterns registered with secret scanners.",
+  "valid": [
+    {
+      "payload": "tr_dev_5eVggBN6Z92xiyKVOUvwJzBD",
+      "checksum": "0oPLqw"
+    },
+    {
+      "payload": "tr_stg_m4OxyyL0UlaoZBpzPOwFP1GZ",
+      "checksum": "1aGfVL"
+    },
+    {
+      "payload": "tr_prod_CaqP2y042TOouoWsf9hsSdXF",
+      "checksum": "2Xj5jp"
+    },
+    {
+      "payload": "tr_preview_GI5ZkXBiDVyfOCpgdajeFLbx",
+      "checksum": "4er0kb"
+    },
+    {
+      "payload": "tr_dev_sk_TRts9euZBg0cu4FWueDBShc9",
+      "checksum": "11GhNT"
+    },
+    {
+      "payload": "tr_prod_sk_Gk4BtewzFJptm93a2UyJ172s",
+      "checksum": "2y4IQ7"
+    },
+    {
+      "payload": "tr_pat_v1a8WeH6pVbxL906IkG3oZSNTA1lTdQraBD1",
+      "checksum": "40UWmR"
+    },
+    {
+      "payload": "tr_oat_6bzn3kbjRqbcsIx23YlElzsUsphy1qjvomOr",
+      "checksum": "0i9qWV"
+    },
+    {
+      "payload": "tr_prod_000000000000000000000000",
+      "checksum": "2r0moe"
+    },
+    {
+      "payload": "tr_pat_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "checksum": "1HLeiA"
+    }
+  ],
+  "invalidChecksum": [
+    {
+      "payload": "tr_prod_CaqPAy042TOouoWsf9hsSdXF",
+      "checksum": "2Xj5jp",
+      "why": "one body character changed"
+    },
+    {
+      "payload": "tr_dev_CaqP2y042TOouoWsf9hsSdXF",
+      "checksum": "2Xj5jp",
+      "why": "tr_prod_ body and checksum moved under tr_dev_"
+    },
+    {
+      "payload": "tr_pat_v1a8WeH6pVbxL906IkG3oZSNTA1lTdQraBD1",
+      "checksum": "40UWm0",
+      "why": "PAT checksum character changed"
+    }
+  ],
+  "v1": [
+    {
+      "key": "tr_prod_HEuL1UGaFJghEZdY1gbO",
+      "why": "v1 root key, 20 char body"
+    },
+    {
+      "key": "tr_dev_JBYr6xvZoXEovZZ9vrqAOgec",
+      "why": "v1 root key, 24 char body"
+    },
+    {
+      "key": "tr_prod_sk_Ej3fb3TcBtNAtLA226Fdr7xc",
+      "why": "v1 additional key"
+    },
+    {
+      "key": "tr_pat_vvfwzsdfrvr4yb2nuid2egnygy4445f26ssm5v5w",
+      "why": "v1 PAT, 40 char body"
+    },
+    {
+      "key": "tr_oat_pimboiyj9x8hxgwh9xhwh2ngaday2m3xj67ow879",
+      "why": "v1 OAT, 40 char body"
+    }
+  ]
+}
