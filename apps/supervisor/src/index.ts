@@ -50,6 +50,7 @@ import { register } from "./metrics.js";
 import { PodCleaner } from "./services/podCleaner.js";
 import { GuestSnapshotCleaner } from "./services/guestSnapshotCleaner.js";
 import { FailedPodHandler } from "./services/failedPodHandler.js";
+import { RunnerIdentity } from "./services/runnerIdentity.js";
 import { RunnerKillReporter } from "./services/runnerKills.js";
 import { dequeuedRun, RunReleaser } from "./services/runReleases.js";
 import { WorkloadNotCreatedError } from "./workloadManager/createErrors.js";
@@ -157,6 +158,7 @@ class ManagedSupervisor {
 
   private readonly podCleaner?: PodCleaner;
   private readonly guestSnapshotCleaner?: GuestSnapshotCleaner;
+  private readonly runnerIdentity?: RunnerIdentity;
   private readonly failedPodHandler?: FailedPodHandler;
   private readonly backpressureMonitors: BackpressureMonitor[] = [];
   private readonly backpressureRedis?: Redis;
@@ -732,8 +734,19 @@ class ManagedSupervisor {
       });
     }
 
+    // On guest cells the run operator names the runner behind a workload request from its own
+    // pod watch, answering only for this node. Without it the runner id header is used, as the
+    // container lane and Docker do for now.
+    if (env.RUNNER_IDENTITY_OPERATOR_URL && env.TRIGGER_WORKLOAD_API_ENABLED) {
+      this.runnerIdentity = new RunnerIdentity({
+        url: env.RUNNER_IDENTITY_OPERATOR_URL,
+        tokenPath: env.RUNNER_IDENTITY_TOKEN_PATH,
+      });
+    }
+
     // Responds to workload requests only
     this.workloadServer = new WorkloadServer({
+      runnerIdentity: this.runnerIdentity,
       workerStamp,
       port: env.TRIGGER_WORKLOAD_API_PORT_INTERNAL,
       host: env.TRIGGER_WORKLOAD_API_HOST_INTERNAL,
@@ -1287,6 +1300,7 @@ class ManagedSupervisor {
         domain: env.TRIGGER_WORKLOAD_API_DOMAIN,
         port: env.TRIGGER_WORKLOAD_API_PORT_INTERNAL,
       });
+      await this.runnerIdentity?.start();
       await this.workloadServer.start();
     } else {
       this.logger.warn("Workload API disabled");
@@ -1339,6 +1353,7 @@ class ManagedSupervisor {
 
     // Last: it waits for the requests in flight, which can take until the timeout.
     await this.workloadServer.stop();
+    await this.runnerIdentity?.stop();
     await this.metricsServer?.stop();
   }
 }

@@ -35,6 +35,8 @@ import {
   workloadTokenEnforced,
   workloadTokensEnabled,
 } from "../workloadToken.js";
+import type { RunnerIdentity } from "../services/runnerIdentity.js";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   looksLikeWorkloadDeploymentToken,
   type WorkloadDeploymentTokenClaims,
@@ -219,7 +221,23 @@ type WorkloadServerOptions = {
   continueRetryBudgetMs?: number;
   secretProxy?: SecretProxyBindings;
   retireRunner?: (runnerId: string, uid: string) => Promise<void>;
+  /**
+   * Names the calling runner from its source address. Without it the runner id header is used,
+   * which the workload sets: the Docker backend has no pods to check it against.
+   */
+  runnerIdentity?: Pick<RunnerIdentity, "runnerIdFor">;
 };
+
+type WorkloadAuth =
+  | {
+      ok: true;
+      environmentId?: string;
+      sandboxRunId?: string;
+      workloadNetwork?: WorkloadDeploymentTokenClaims["workload_network"];
+      claims?: WorkloadDeploymentTokenClaims;
+      workloadToken?: string;
+    }
+  | { ok: false; status?: number };
 
 export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
   private checkpointClient?: CheckpointClient;
@@ -253,6 +271,12 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
   private readonly continueRetryBudget?: { budgetMs: number };
   private readonly secretProxy?: SecretProxyBindings;
   private readonly retireRunner?: WorkloadServerOptions["retireRunner"];
+  private readonly runnerIdentity?: WorkloadServerOptions["runnerIdentity"];
+  private readonly requestRunnerIds = new WeakMap<IncomingMessage, Promise<string | undefined>>();
+  private readonly confirmedRunnerIds = new WeakMap<IncomingMessage, Promise<string | undefined>>();
+  /** The order sockets connected in, so a same-runner handoff only ever goes to a newer one. */
+  private readonly socketOrder = new WeakMap<object, number>();
+  private socketsConnected = 0;
 
   constructor(opts: WorkloadServerOptions) {
     super();
@@ -263,6 +287,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
     this.workerClient = opts.workerClient;
     this.secretProxy = opts.secretProxy;
     this.retireRunner = opts.retireRunner;
+    this.runnerIdentity = opts.runnerIdentity;
     this.workerStamp = opts.workerStamp ?? {};
     this.checkpointClient = opts.checkpointClient;
     this.snapshotDeleteClient = opts.snapshotDeleteClient;
@@ -308,8 +333,23 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
     return value;
   }
 
-  private runnerIdFromRequest(req: IncomingMessage): string | undefined {
-    return this.headerValueFromRequest(req, WORKLOAD_HEADERS.RUNNER_ID);
+  /**
+   * `confirm` (the default) is for anything that grants access: a cache hit then needs the API
+   * server to agree. Only read-only and log routes pass false.
+   */
+  private runnerIdFromRequest(req: IncomingMessage, confirm = true): Promise<string | undefined> {
+    if (!this.runnerIdentity) {
+      return Promise.resolve(this.headerValueFromRequest(req, WORKLOAD_HEADERS.RUNNER_ID));
+    }
+    const confirmed = this.confirmedRunnerIds.get(req);
+    if (confirmed) return confirmed;
+    const memo = confirm ? this.confirmedRunnerIds : this.requestRunnerIds;
+    let runnerId = memo.get(req);
+    if (!runnerId) {
+      runnerId = this.runnerIdentity.runnerIdFor(req.socket.remoteAddress, { confirm });
+      memo.set(req, runnerId);
+    }
+    return runnerId;
   }
 
   private deploymentIdFromRequest(req: IncomingMessage): string | undefined {
@@ -325,6 +365,25 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
   }
 
   /**
+   * As `verifyWorkloadRequest`, and with pods naming runners, refuses a request no pod names a
+   * runner for: every workload route is runner-scoped, and none may act for an unknown runner.
+   * The refusal is retryable, unlike a bad token.
+   */
+  private async authorizeWorkloadRequest(
+    req: IncomingMessage,
+    runFriendlyId: string,
+    completing = false,
+    confirmRunner = true
+  ): Promise<WorkloadAuth> {
+    const result = await this.verifyWorkloadRequest(req, runFriendlyId, completing);
+    // 503, which the runner retries: a pod's address can reach the API server a moment late.
+    if (result.ok && this.runnerIdentity && !(await this.runnerIdFromRequest(req, confirmRunner))) {
+      return { ok: false, status: 503 };
+    }
+    return result;
+  }
+
+  /**
    * Verify the deployment token from the workload deployment-id header and return the verified
    * environment_id to forward upstream. The env id is only forwarded in enforce mode: in log mode
    * we still verify + record metrics but attach no header (so the platform never scopes). Only
@@ -334,21 +393,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
    * `claims` are returned on any valid token, for local use only - never to scope the platform,
    * which is why environmentId stays gated on enforce.
    */
-  private async authorizeWorkloadRequest(
+  private async verifyWorkloadRequest(
     req: IncomingMessage,
     runFriendlyId: string,
     completing = false
-  ): Promise<
-    | {
-        ok: true;
-        environmentId?: string;
-        sandboxRunId?: string;
-        workloadNetwork?: WorkloadDeploymentTokenClaims["workload_network"];
-        claims?: WorkloadDeploymentTokenClaims;
-        workloadToken?: string;
-      }
-    | { ok: false }
-  > {
+  ): Promise<WorkloadAuth> {
     const workloadToken = this.workloadTokenToForward(req);
 
     if (!workloadTokensEnabled) {
@@ -371,7 +420,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         transport: "http",
         remoteAddress: req.socket.remoteAddress,
         remotePort: req.socket.remotePort,
-        runnerId: this.runnerIdFromRequest(req),
+        // Logged only.
+        runnerId: await this.runnerIdFromRequest(req, false),
         userAgent: this.headerValueFromRequest(req, "user-agent"),
         route: `${req.method} ${req.url}`,
         claims: result.claims,
@@ -386,11 +436,15 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
     const workloadNetwork = verified?.workload_network;
     const isStart = req.url?.split("?")[0]?.endsWith("/attempts/start") === true;
     if (!isStart && this.secretProxy?.tracks(runFriendlyId)) {
+      // An unnamed caller gets the same retryable refusal as on the other routes.
+      if (this.runnerIdentity && !(await this.runnerIdFromRequest(req))) {
+        return { ok: false, status: 503 };
+      }
       try {
         await this.secretProxy.authorize(
           {
             runId: runFriendlyId,
-            runnerId: this.runnerIdFromRequest(req),
+            runnerId: await this.runnerIdFromRequest(req),
             sourceIp: req.socket.remoteAddress,
             claims: result.outcome === "jwt_valid" ? result.claims : undefined,
           },
@@ -652,6 +706,25 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
     return workloadNetwork === "proxy" ? this.secretProxy : undefined;
   }
 
+  /**
+   * The runner a socket's pod names, asked again with backoff up to every 15 s for as long as
+   * the socket waits: the runner sends run:start only when it connects and when an attempt
+   * starts, so a socket left unbound would miss its run's notifications for the whole attempt,
+   * even once the operator recovers. Stops once `current` is false, when the run or socket has
+   * moved on.
+   */
+  private async nameSocketRunner(
+    address: string | undefined,
+    current: () => boolean
+  ): Promise<string | undefined> {
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) await sleep(Math.min(1_000 * 2 ** (attempt - 1), 15_000));
+      if (!current()) return undefined;
+      const runnerId = await this.runnerIdentity?.runnerIdFor(address, { confirm: true });
+      if (runnerId) return runnerId;
+    }
+  }
+
   private createHttpServer({ host, port }: { host: string; port: number }) {
     const httpServer = new HttpServer({
       port,
@@ -683,12 +756,12 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const { req, reply, params, body } = ctx;
                 const auth = await this.authorizeWorkloadRequest(req, params.runFriendlyId);
                 if (!auth.ok) {
-                  reply.empty(401);
+                  reply.empty(auth.status ?? 401);
                   return;
                 }
                 const caller = {
                   runId: params.runFriendlyId,
-                  runnerId: this.runnerIdFromRequest(req),
+                  runnerId: await this.runnerIdFromRequest(req),
                   sourceIp: req.socket.remoteAddress,
                   claims: auth.claims,
                 };
@@ -856,10 +929,10 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const { req, reply, params, body } = ctx;
                 const auth = await this.authorizeWorkloadRequest(req, params.runFriendlyId, true);
                 if (!auth.ok) {
-                  reply.empty(401);
+                  reply.empty(auth.status ?? 401);
                   return;
                 }
-                const runnerId = this.runnerIdFromRequest(req);
+                const runnerId = await this.runnerIdFromRequest(req);
 
                 // Any completion attempt makes a pending snapshot stale. Cancel before the
                 // await, or the timer wheel can dispatch it and pause a VM that has moved on.
@@ -929,11 +1002,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const { req, reply, params, body } = ctx;
                 const auth = await this.authorizeWorkloadRequest(req, params.runFriendlyId);
                 if (!auth.ok) {
-                  reply.empty(401);
+                  reply.empty(auth.status ?? 401);
                   return;
                 }
                 const proxy = this.secretProxyFor(auth.workloadNetwork);
-                const runnerId = this.runnerIdFromRequest(req);
+                const runnerId = await this.runnerIdFromRequest(req);
                 const heartbeat = async () => {
                   const response = await this.workerClient.heartbeatRun(
                     params.runFriendlyId,
@@ -957,7 +1030,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   await proxy?.rebindContinued(
                     {
                       runId: params.runFriendlyId,
-                      runnerId: this.runnerIdFromRequest(req),
+                      runnerId: await this.runnerIdFromRequest(req),
                       sourceIp: req.socket.remoteAddress,
                       claims: auth.claims,
                     },
@@ -996,10 +1069,10 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const { reply, params, req } = ctx;
                 const auth = await this.authorizeWorkloadRequest(req, params.runFriendlyId);
                 if (!auth.ok) {
-                  reply.empty(401);
+                  reply.empty(auth.status ?? 401);
                   return;
                 }
-                const runnerId = this.runnerIdFromRequest(req);
+                const runnerId = await this.runnerIdFromRequest(req);
                 const deploymentVersion = this.deploymentVersionFromRequest(req);
                 const projectRef = this.projectRefFromRequest(req);
 
@@ -1102,7 +1175,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 const { req, reply, params } = ctx;
                 const auth = await this.authorizeWorkloadRequest(req, params.runFriendlyId);
                 if (!auth.ok) {
-                  reply.empty(401);
+                  reply.empty(auth.status ?? 401);
                   return;
                 }
                 this.logger.debug("Run continuation request", { params });
@@ -1112,7 +1185,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
 
                 const caller = {
                   runId: params.runFriendlyId,
-                  runnerId: this.runnerIdFromRequest(req),
+                  runnerId: await this.runnerIdFromRequest(req),
                   sourceIp: req.socket.remoteAddress,
                   claims: auth.claims,
                 };
@@ -1254,15 +1327,20 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
               "GET",
               async () => {
                 const { req, reply, params } = ctx;
-                const auth = await this.authorizeWorkloadRequest(req, params.runFriendlyId);
+                const auth = await this.authorizeWorkloadRequest(
+                  req,
+                  params.runFriendlyId,
+                  false,
+                  false
+                );
                 if (!auth.ok) {
-                  reply.empty(401);
+                  reply.empty(auth.status ?? 401);
                   return;
                 }
                 const sinceSnapshotResponse = await this.workerClient.getSnapshotsSince(
                   params.runFriendlyId,
                   params.snapshotFriendlyId,
-                  this.runnerIdFromRequest(req),
+                  await this.runnerIdFromRequest(req, false),
                   auth.environmentId,
                   auth.workloadToken
                 );
@@ -1297,9 +1375,14 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
             "POST",
             async () => {
               const { req, reply, params, body } = ctx;
-              const auth = await this.authorizeWorkloadRequest(req, params.runFriendlyId);
+              const auth = await this.authorizeWorkloadRequest(
+                req,
+                params.runFriendlyId,
+                false,
+                false
+              );
               if (!auth.ok) {
-                reply.empty(401);
+                reply.empty(auth.status ?? 401);
                 return;
               }
               reply.empty(204);
@@ -1316,7 +1399,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
               await this.workerClient.sendDebugLog(
                 params.runFriendlyId,
                 sanitizedBody,
-                this.runnerIdFromRequest(req)
+                await this.runnerIdFromRequest(req, false)
               );
             },
             { highFrequency: true }
@@ -1381,7 +1464,9 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
 
       try {
         setSocketDataFromHeader("deploymentId", WORKLOAD_HEADERS.DEPLOYMENT_ID);
-        setSocketDataFromHeader("runnerId", WORKLOAD_HEADERS.RUNNER_ID);
+        if (!this.runnerIdentity) {
+          setSocketDataFromHeader("runnerId", WORKLOAD_HEADERS.RUNNER_ID);
+        }
       } catch (error) {
         this.logger.error("[WS] setSocketDataFromHeader error", { error });
         socket.disconnect(true);
@@ -1415,6 +1500,16 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         const raw = socket.data.deploymentId;
         socket.data.deploymentFriendlyId =
           raw && !looksLikeWorkloadDeploymentToken(raw) ? raw : undefined;
+      }
+
+      // After the token check, so a caller it turns away costs no pod lookup. A socket no pod
+      // names yet stays connected (a refused handshake is not retried by the runner), but binds
+      // no run and cancels nothing until a lookup at run:start names it.
+      if (this.runnerIdentity) {
+        const runnerId = await this.runnerIdentity.runnerIdFor(socket.handshake.address, {
+          confirm: true,
+        });
+        if (runnerId) socket.data.runnerId = runnerId;
       }
 
       this.logger.debug("[WS] handshake complete", {
@@ -1459,6 +1554,12 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         });
       };
 
+      this.socketOrder.set(socket, ++this.socketsConnected);
+
+      // Moved on by every run:start, run:stop and disconnect, so a bind still waiting on a pod
+      // lookup gives up once anything newer has happened on this socket.
+      let bindEpoch = 0;
+
       const runConnected = (friendlyId: string) => {
         if (!sandboxRunAllowed(friendlyId, socket.data.workloadTokenClaims)) return;
         socketLogger.debug("runConnected", { ...getSocketMetadata() });
@@ -1471,8 +1572,12 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         // (missing continue/cancel/suspend notifications) until the dead socket times out.
         const existing = this.runSockets.get(friendlyId);
         if (existing && existing.id !== socket.id && existing.connected) {
+          // Only a newer socket takes over: an older one whose bind waited on a pod lookup must
+          // not take the run back from the reconnect that has bound it since.
           const sameRunner =
-            !!socket.data.runnerId && existing.data.runnerId === socket.data.runnerId;
+            !!socket.data.runnerId &&
+            existing.data.runnerId === socket.data.runnerId &&
+            (this.socketOrder.get(socket) ?? 0) > (this.socketOrder.get(existing) ?? 0);
 
           if (!sameRunner) {
             socketLogger.warn("runConnected: run already bound to another socket", {
@@ -1532,7 +1637,9 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         // fixed at the handshake, so after a same-supervisor restore (new runner id, same
         // socket) the cancel is refused: a missed cancel, never a wrong one. The
         // attempt.complete cancel uses the current header id and is unaffected.
-        this.snapshotService?.cancel(friendlyId, socket.data.runnerId);
+        if (!this.runnerIdentity || socket.data.runnerId) {
+          this.snapshotService?.cancel(friendlyId, socket.data.runnerId);
+        }
 
         this.runSockets.delete(friendlyId);
         this.emit("runDisconnected", { run: { friendlyId } });
@@ -1560,6 +1667,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
       }
 
       socket.on("disconnecting", (reason, description) => {
+        bindEpoch++;
         socketLogger.verbose("Socket disconnecting", {
           ...getSocketMetadata(),
           reason,
@@ -1600,6 +1708,17 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
           if (!previousKeySocketMayBind(friendlyId, "run:start")) {
             return;
           }
+          const epoch = ++bindEpoch;
+          if (this.runnerIdentity && !socket.data.runnerId) {
+            const current = () => epoch === bindEpoch && socket.connected;
+            const runnerId = await this.nameSocketRunner(socket.handshake.address, current);
+            if (!current()) return;
+            if (!runnerId) {
+              log.warn("run:start from a socket no runner pod owns, not binding");
+              return;
+            }
+            socket.data.runnerId = runnerId;
+          }
           runConnected(friendlyId);
         } catch (error) {
           log.error("run:start error", { error });
@@ -1620,6 +1739,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
           if (!previousKeySocketMayBind(friendlyId, "run:stop")) {
             return;
           }
+          bindEpoch++;
           runDisconnected(friendlyId, "run_stop_message");
         } catch (error) {
           log.error("run:stop error", { error });
