@@ -2,8 +2,8 @@ import { generateJWT as internal_generateJWT } from "@trigger.dev/core/v3";
 import { extractJwtSigningSecretKey } from "./jwtAuth.server";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
 import {
-  inheritedSourcePatClaim,
-  type RequestActor,
+  inheritedSourceTokenClaim,
+  type RequestSource,
 } from "~/services/publicAccessTokenResponse.server";
 
 type Environment = Parameters<typeof extractJwtSigningSecretKey>[0];
@@ -11,8 +11,8 @@ type Environment = Parameters<typeof extractJwtSigningSecretKey>[0];
 export type MintSessionTokenOptions = {
   /** Token expiration. Defaults to "1h". */
   expirationTime?: string;
-  /** The minting request's actor; a source PAT on it is inherited by the token. */
-  actor?: RequestActor;
+  /** The minting request; a source PAT or organization access token on it is inherited. */
+  source?: RequestSource;
 };
 
 /**
@@ -41,7 +41,7 @@ export async function mintSessionToken(
       sub: publicTokenSubject(environment.id),
       pub: true,
       scopes,
-      ...inheritedSourcePatClaim(options.actor),
+      ...inheritedSourceTokenClaim(options.source),
     },
     expirationTime: options.expirationTime ?? "1h",
   });

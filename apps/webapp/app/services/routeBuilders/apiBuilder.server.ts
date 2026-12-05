@@ -158,6 +158,7 @@ async function authenticateRequestForApiBuilder(
     // Surface the delegation actor (PAT/UAT-exchanged JWT) so handlers can
     // attribute writes to the acting user.
     actor: bearerPublicJwtActor(publicTokenSecret(), result.environment.id, result.jwt),
+    sourceOat: result.jwt?.oat,
   };
 
   return {

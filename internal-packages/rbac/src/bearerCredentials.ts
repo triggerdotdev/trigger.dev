@@ -16,6 +16,10 @@ import {
   sourcePersonalAccessTokenClaim,
 } from "./personalAccessTokenExpiry.js";
 import {
+  isSourceOrganizationAccessTokenActive,
+  sourceOrganizationAccessTokenClaim,
+} from "./organizationAccessTokenSource.js";
+import {
   resolvePublicTokenSubject,
   type PublicTokenSubjectCodec,
   type SealedIdCodec,
@@ -92,6 +96,7 @@ export function resolveJwtSigningKey(env: {
 export type BearerCredentialResolverOptions = {
   publicTokenSubjects?: PublicTokenSubjectCodec;
   sourcePersonalAccessTokens?: SealedIdCodec;
+  sourceOrganizationAccessTokens?: SealedIdCodec;
 };
 
 export class BearerCredentialResolver {
@@ -99,12 +104,14 @@ export class BearerCredentialResolver {
   private readonly replica: PrismaClient;
   private readonly publicTokenSubjects?: PublicTokenSubjectCodec;
   private readonly sourcePersonalAccessTokens?: SealedIdCodec;
+  private readonly sourceOrganizationAccessTokens?: SealedIdCodec;
 
   constructor(clients: BearerCredentialClients, options?: BearerCredentialResolverOptions) {
     this.prisma = clients.primary;
     this.replica = clients.replica;
     this.publicTokenSubjects = options?.publicTokenSubjects;
     this.sourcePersonalAccessTokens = options?.sourcePersonalAccessTokens;
+    this.sourceOrganizationAccessTokens = options?.sourceOrganizationAccessTokens;
   }
 
   async authenticate(
@@ -237,11 +244,19 @@ export class BearerCredentialResolver {
         this.sourcePersonalAccessTokens
       );
       if (
-        sourcePat &&
-        !(
-          sourcePat.id &&
-          (await sourcePersonalAccessTokenCheck.isActive(this.replica, sourcePat.id))
-        )
+        (sourcePat &&
+          !(
+            sourcePat.id &&
+            (await sourcePersonalAccessTokenCheck.isActive(this.replica, sourcePat.id))
+          )) ||
+        // One from an organization access token exchange names that token, and dies with it.
+        !(await isSourceOrganizationAccessTokenActive(
+          result.payload,
+          this.sourceOrganizationAccessTokens,
+          this.replica,
+          undefined,
+          this.prisma
+        ))
       ) {
         return {
           ok: false,
@@ -250,6 +265,8 @@ export class BearerCredentialResolver {
           resolution: { credentialKind: "public_jwt", lookupPath },
         };
       }
+
+      const sourceOat = sourceOrganizationAccessTokenClaim(result.payload);
 
       return {
         ok: true,
@@ -266,6 +283,7 @@ export class BearerCredentialResolver {
           oneTimeUse,
           expiresAt,
           scopes,
+          ...(sourceOat ? { oat: sourceOat } : {}),
           ...(actSub
             ? {
                 act: {

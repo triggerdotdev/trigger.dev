@@ -9,8 +9,8 @@ import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { getOneTimeUseToken } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import {
-  inheritedSourcePatClaim,
-  type RequestActor,
+  inheritedSourceTokenClaim,
+  type RequestSource,
 } from "~/services/publicAccessTokenResponse.server";
 import {
   STORED_PAYLOAD_FORBIDDEN_ERROR,
@@ -136,11 +136,7 @@ const { action, loader } = createActionApiRoute(
         runCount: cachedBatch.runCount,
       }),
       buildResponseHeaders: async (responseBody, cachedEntity) => {
-        return await responseHeaders(
-          responseBody,
-          authentication.environment,
-          authentication.actor
-        );
+        return await responseHeaders(responseBody, authentication.environment, authentication);
       },
     });
 
@@ -177,7 +173,7 @@ const { action, loader } = createActionApiRoute(
       const $responseHeaders = await responseHeaders(
         batch,
         authentication.environment,
-        authentication.actor
+        authentication
       );
 
       return json(batch, {
@@ -226,13 +222,13 @@ const { action, loader } = createActionApiRoute(
 async function responseHeaders(
   batch: BatchTriggerTaskV3Response,
   environment: AuthenticatedEnvironment,
-  actor: RequestActor | undefined
+  source: RequestSource
 ): Promise<Record<string, string>> {
   const claims = {
     sub: publicTokenSubject(environment.id),
     pub: true,
     scopes: [`read:batch:${batch.id}`],
-    ...inheritedSourcePatClaim(actor),
+    ...inheritedSourceTokenClaim(source),
   };
 
   const jwt = await generateJWT({

@@ -53,7 +53,7 @@ import { handlePublicTokenRequest } from "~/services/publicTokens.server";
 import { generateRootApiKey } from "~/utils/apiKeys";
 import { createPersonalAccessToken } from "~/services/personalAccessToken.server";
 import {
-  inheritedSourcePatClaim,
+  inheritedSourceTokenClaim,
   publicAccessTokenResponseHeaders,
 } from "~/services/publicAccessTokenResponse.server";
 import { mintSessionToken } from "~/services/realtime/mintSessionToken.server";
@@ -266,7 +266,7 @@ describe("a token minted for a request authenticated by a PAT-derived JWT", () =
   > = [
     [
       "session token",
-      (environment, actor) => mintSessionToken(environment, "session_x", { actor }),
+      (environment, actor) => mintSessionToken(environment, "session_x", { source: { actor } }),
     ],
     [
       "batch token",
@@ -276,7 +276,7 @@ describe("a token minted for a request authenticated by a PAT-derived JWT", () =
             environment,
             scopes: ["read:batch:batch_x"],
             expirationTime: "1h",
-            actor,
+            source: { actor },
           })
         )["x-trigger-jwt"]!,
     ],
@@ -317,11 +317,11 @@ describe("a token minted for a request authenticated by a PAT-derived JWT", () =
     const { environment } = await seed(prisma);
 
     const child = await mintSessionToken(environment, "session_x", {
-      actor: { sub: "usr_1", client: "personal-access-token" },
+      source: { actor: { sub: "usr_1", client: "personal-access-token" } },
     });
 
     expect(payloadOf(child).act).toBeUndefined();
-    expect(inheritedSourcePatClaim(undefined)).toEqual({});
+    expect(inheritedSourceTokenClaim(undefined)).toEqual({});
   });
 });
 

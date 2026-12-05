@@ -574,6 +574,9 @@ export type BearerAuthResult =
         realtime?: { skipColumns?: string[] };
         oneTimeUse?: boolean;
         act?: { sub: string; client?: string; sig?: string; pat?: string };
+        // The sealed source organization access token (`act.oat`) of a JWT exchanged from one,
+        // which tokens minted for the request inherit.
+        oat?: string;
         expiresAt?: number;
         scopes?: string[];
       };

@@ -2,19 +2,25 @@ import { generateJWT } from "@trigger.dev/core/v3";
 import { resolveJwtSigningKey } from "@trigger.dev/rbac";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
 
-/** The request's delegation actor (`ApiAuthenticationResultSuccess["actor"]`). */
-export type RequestActor = { sub: string; client?: string; pat?: string };
+/**
+ * The source tokens of the request a public token is minted for: the delegation actor's PAT
+ * (`ApiAuthenticationResultSuccess["actor"]`) and the organization access token
+ * (`ApiAuthenticationResultSuccess["sourceOat"]`), both sealed.
+ */
+export type RequestSource = { actor?: { pat?: string }; sourceOat?: string };
 
 /**
  * The `act` claim for a public token minted on behalf of a request. When the request was
- * authenticated by a JWT exchanged from a PAT, the new token names the same (sealed) source PAT,
- * so it ends with the PAT like its parent does. Only the PAT carries over, not the user: these
- * tokens are often handed to a browser. Otherwise nothing is added.
+ * authenticated by a JWT exchanged from a PAT or an organization access token, the new token names
+ * the same (sealed) source token, so it ends with that token like its parent does. Only the source
+ * token carries over, not the user: these tokens are often handed to a browser. Otherwise nothing
+ * is added.
  */
-export function inheritedSourcePatClaim(actor: RequestActor | undefined): {
-  act?: { pat: string };
+export function inheritedSourceTokenClaim(source: RequestSource | undefined): {
+  act?: { pat: string } | { oat: string };
 } {
-  return actor?.pat ? { act: { pat: actor.pat } } : {};
+  if (source?.actor?.pat) return { act: { pat: source.actor.pat } };
+  return source?.sourceOat ? { act: { oat: source.sourceOat } } : {};
 }
 
 export type PublicAccessTokenEnvironment = {
@@ -27,12 +33,12 @@ export async function publicAccessTokenResponseHeaders({
   environment,
   scopes,
   expirationTime,
-  actor,
+  source,
 }: {
   environment: PublicAccessTokenEnvironment;
   scopes: string[];
   expirationTime: string;
-  actor?: RequestActor;
+  source?: RequestSource;
 }): Promise<Record<string, string>> {
   const jwt = await generateJWT({
     secretKey: resolveJwtSigningKey(environment),
@@ -40,7 +46,7 @@ export async function publicAccessTokenResponseHeaders({
       sub: publicTokenSubject(environment.id),
       pub: true,
       scopes,
-      ...inheritedSourcePatClaim(actor),
+      ...inheritedSourceTokenClaim(source),
     },
     expirationTime,
   });

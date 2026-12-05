@@ -107,6 +107,9 @@ export type ApiAuthenticationResultSuccess = {
   // the root key alone can name any user. `actor.pat` is the source PAT, which
   // tokens minted for the request inherit.
   actor?: PublicJwtActor;
+  // The sealed source organization access token of a public JWT exchanged from one, which tokens
+  // minted for the request inherit.
+  sourceOat?: string;
   // The root key that verified a public JWT, for audit attribution: its last 4 characters and its
   // SHA-256 hex, computed on demand. Never the key itself.
   jwtSigningKeyLast4?: string;

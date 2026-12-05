@@ -282,7 +282,7 @@ const { action } = createActionApiRoute(
       // canonical addressing key used server-side.
       const addressingKey = session.externalId ?? session.friendlyId;
       const publicAccessToken = await mintSessionToken(authentication.environment, addressingKey, {
-        actor: authentication.actor,
+        source: authentication,
       });
 
       const sessionItem: SessionItem = {

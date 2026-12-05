@@ -5,16 +5,18 @@ import {
   type ValidationResult,
 } from "@trigger.dev/core/v3/jwt";
 import {
+  isSourceOrganizationAccessTokenActive,
   resolveJwtSigningKey,
   resolvePublicTokenSubject,
   sourcePersonalAccessTokenCheck,
   sourcePersonalAccessTokenClaim,
 } from "@trigger.dev/rbac";
-import { $replica } from "~/db.server";
+import { $replica, prisma } from "~/db.server";
 import { hashApiKey } from "~/utils/apiKeys";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import {
   publicTokenSubjects,
+  sourceOrganizationAccessTokens,
   sourcePersonalAccessTokens,
 } from "~/services/publicTokenSubject.server";
 import type { AuthenticatedEnvironment } from "../apiAuth.server";
@@ -108,8 +110,16 @@ export async function validatePublicJwtKey(token: string): Promise<ValidatePubli
   // A JWT from the PAT/UAT exchange also names its source PAT, and dies with it.
   const sourcePat = sourcePersonalAccessTokenClaim(result.payload, sourcePersonalAccessTokens);
   if (
-    sourcePat &&
-    !(sourcePat.id && (await sourcePersonalAccessTokenCheck.isActive($replica, sourcePat.id)))
+    (sourcePat &&
+      !(sourcePat.id && (await sourcePersonalAccessTokenCheck.isActive($replica, sourcePat.id)))) ||
+    // One from an organization access token exchange names that token, and dies with it.
+    !(await isSourceOrganizationAccessTokenActive(
+      result.payload,
+      sourceOrganizationAccessTokens,
+      $replica,
+      undefined,
+      prisma
+    ))
   ) {
     return {
       ok: false,

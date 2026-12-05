@@ -30,8 +30,8 @@ import { engine } from "~/v3/runEngine.server";
 import { HeadersSchema } from "./api.v1.tasks.$taskId.trigger";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
 import {
-  inheritedSourcePatClaim,
-  type RequestActor,
+  inheritedSourceTokenClaim,
+  type RequestSource,
 } from "~/services/publicAccessTokenResponse.server";
 
 /**
@@ -147,7 +147,7 @@ const { action, loader } = createActionApiRoute(
           authentication.environment,
           ability,
           triggerClient,
-          authentication.actor
+          authentication
         );
       },
     });
@@ -184,7 +184,7 @@ const { action, loader } = createActionApiRoute(
         authentication.environment,
         ability,
         triggerClient,
-        authentication.actor
+        authentication
       );
 
       return json(batch, {
@@ -259,7 +259,7 @@ async function responseHeaders(
   environment: AuthenticatedEnvironment,
   ability: RbacAbility,
   triggerClient: string | null | undefined,
-  actor: RequestActor | undefined
+  source: RequestSource
 ): Promise<Record<string, string>> {
   // Browser clients need a delegated token for phase two because they must not
   // retain a private API key. Selected-task credentials only receive read access
@@ -272,7 +272,7 @@ async function responseHeaders(
       sub: publicTokenSubject(environment.id),
       pub: true,
       scopes,
-      ...inheritedSourcePatClaim(actor),
+      ...inheritedSourceTokenClaim(source),
     },
     expirationTime: "1h",
   });

@@ -72,6 +72,7 @@ export { clientIpFromHeaders, isIpAllowed } from "./ipAllowlist.js";
 export { MAX_API_KEY_IP_RANGES, parseIpRanges, type ParseIpRangesResult } from "./ipRanges.js";
 export {
   createPublicTokenSubjectCodec,
+  createSourceOrganizationAccessTokenCodec,
   createSourcePersonalAccessTokenCodec,
   isSealedPublicTokenSubject,
   resolvePublicTokenSubject,
@@ -102,6 +103,7 @@ export {
   sourcePersonalAccessTokenCheck,
   sourcePersonalAccessTokenClaim,
 } from "./personalAccessTokenExpiry.js";
+export { isSourceOrganizationAccessTokenActive } from "./organizationAccessTokenSource.js";
 
 // Either a single PrismaClient (used for both writes and reads — fine
 // for callers that don't have a separate replica), or `{primary, replica}`
@@ -118,6 +120,8 @@ export type RbacCreateOptions = {
   publicTokenSubjects?: PublicTokenSubjectCodec;
   // Opens the sealed source PAT (`act.pat`) in public JWTs exchanged from a PAT.
   sourcePersonalAccessTokens?: SealedIdCodec;
+  // Opens the sealed source organization access token (`act.oat`) in public JWTs exchanged from one.
+  sourceOrganizationAccessTokens?: SealedIdCodec;
   // Writer/reader connection URLs + pool sizes for a plugin that owns its
   // own database client, resolved by the host from its env so the plugin
   // follows the host's writer/replica topology. The fallback ignores this —
@@ -211,6 +215,7 @@ class LazyController implements RoleBaseAccessController {
       {
         publicTokenSubjects: options?.publicTokenSubjects,
         sourcePersonalAccessTokens: options?.sourcePersonalAccessTokens,
+        sourceOrganizationAccessTokens: options?.sourceOrganizationAccessTokens,
       }
     );
     this._init = this.load(prisma, options);

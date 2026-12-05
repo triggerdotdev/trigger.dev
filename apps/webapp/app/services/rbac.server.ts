@@ -5,6 +5,7 @@ import { env } from "~/env.server";
 import { isMfaSetupRequired, mfaSetupRequiredMessage } from "~/services/mfa/mfaRequirement.server";
 import {
   publicTokenSubjects,
+  sourceOrganizationAccessTokens,
   sourcePersonalAccessTokens,
 } from "~/services/publicTokenSubject.server";
 
@@ -37,6 +38,7 @@ export const rbac = plugin.create(
     userActorSecret: env.SESSION_SECRET,
     publicTokenSubjects,
     sourcePersonalAccessTokens,
+    sourceOrganizationAccessTokens,
     userAccessDenial: async (userId) =>
       (await isMfaSetupRequired(userId)) ? mfaSetupRequiredMessage() : undefined,
     // A plugin that owns its own database client gets the same

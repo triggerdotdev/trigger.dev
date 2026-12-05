@@ -10,6 +10,8 @@ const SUBJECT_PREFIX = "sub_v1_";
 const KEY_INFO = "trigger.dev public token subject v1";
 const SOURCE_PAT_PREFIX = "pat_v1_";
 const SOURCE_PAT_KEY_INFO = "trigger.dev public token source PAT v1";
+const SOURCE_OAT_PREFIX = "oat_v1_";
+const SOURCE_OAT_KEY_INFO = "trigger.dev public token source OAT v1";
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 
@@ -31,6 +33,14 @@ export function createPublicTokenSubjectCodec(secret: string): PublicTokenSubjec
  */
 export function createSourcePersonalAccessTokenCodec(secret: string): SealedIdCodec {
   return createSealedIdCodec(secret, SOURCE_PAT_KEY_INFO, SOURCE_PAT_PREFIX);
+}
+
+/**
+ * Seals the source organization access token id (`act.oat`) in env JWTs exchanged from one. Its
+ * own key and prefix keep it from opening as a subject or a source PAT.
+ */
+export function createSourceOrganizationAccessTokenCodec(secret: string): SealedIdCodec {
+  return createSealedIdCodec(secret, SOURCE_OAT_KEY_INFO, SOURCE_OAT_PREFIX);
 }
 
 function createSealedIdCodec(secret: string, keyInfo: string, prefix: string): SealedIdCodec {
