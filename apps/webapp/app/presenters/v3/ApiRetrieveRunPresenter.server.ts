@@ -22,6 +22,8 @@ import { CURRENT_API_VERSION } from "~/api/versions";
 import { $replica, prisma } from "~/db.server";
 import { regionForDisplay } from "~/runEngine/concerns/workerQueueSplit.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
+import type { RbacAbility } from "@trigger.dev/rbac";
+import { canReadRunWithAliases } from "~/utils/runReadAuthorization";
 import {
   findRunByIdWithMollifierFallback,
   type SyntheticRun,
@@ -222,7 +224,8 @@ export class ApiRetrieveRunPresenter {
     return synthesiseFoundRunFromBuffer(buffered);
   }
 
-  public async call(taskRun: FoundRun, env: AuthenticatedEnvironment) {
+  /** With an ability, a related run's metadata is included only when that ability can read the related run. */
+  public async call(taskRun: FoundRun, env: AuthenticatedEnvironment, ability?: RbacAbility) {
     return startSpanWithEnv(tracer, "ApiRetrieveRunPresenter.call", env, async () => {
       let $payload: any;
       let $payloadPresignedUrl: string | undefined;
@@ -286,14 +289,14 @@ export class ApiRetrieveRunPresenter {
         // Preserve the established response shape for run-scoped credentials.
         relatedRuns: {
           root: taskRun.rootTaskRun
-            ? await createCommonRunStructure(taskRun.rootTaskRun, this.apiVersion)
+            ? await createRelatedRunStructure(taskRun.rootTaskRun, this.apiVersion, ability)
             : undefined,
           parent: taskRun.parentTaskRun
-            ? await createCommonRunStructure(taskRun.parentTaskRun, this.apiVersion)
+            ? await createRelatedRunStructure(taskRun.parentTaskRun, this.apiVersion, ability)
             : undefined,
           children: await Promise.all(
             taskRun.childRuns.map(
-              async (run) => await createCommonRunStructure(run, this.apiVersion)
+              async (run) => await createRelatedRunStructure(run, this.apiVersion, ability)
             )
           ),
         },
@@ -574,6 +577,26 @@ async function createCommonRunStructure(
     metadata,
     region: regionForDisplay(run.region, run.workerQueue),
   };
+}
+
+async function createRelatedRunStructure(
+  run: CommonRelatedRunWithVersion,
+  apiVersion: API_VERSIONS,
+  ability: RbacAbility | undefined
+) {
+  const structure = await createCommonRunStructure(run, apiVersion);
+  if (
+    ability &&
+    !canReadRunWithAliases(ability, {
+      friendlyId: run.friendlyId,
+      taskIdentifier: run.taskIdentifier,
+      runTags: run.runTags,
+      batchId: run.batch?.id ?? null,
+    })
+  ) {
+    return { ...structure, metadata: undefined };
+  }
+  return structure;
 }
 
 async function parseRunPacket(packet: IOPacket) {

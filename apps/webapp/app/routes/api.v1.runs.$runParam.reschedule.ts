@@ -123,7 +123,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         }
         const apiVersion = getApiVersion(request);
         const presenter = new ApiRetrieveRunPresenter(apiVersion);
-        const result = await presenter.call(run, env);
+        const result = await presenter.call(run, env, authenticationResult.ability);
         if (!result) {
           return json({ error: "Run not found" }, { status: 404 });
         }
@@ -143,7 +143,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         }
         const apiVersion = getApiVersion(request);
         const presenter = new ApiRetrieveRunPresenter(apiVersion);
-        const result = await presenter.call(run, env);
+        const result = await presenter.call(run, env, authenticationResult.ability);
         if (!result) {
           return json({ error: "Run not found" }, { status: 404 });
         }
