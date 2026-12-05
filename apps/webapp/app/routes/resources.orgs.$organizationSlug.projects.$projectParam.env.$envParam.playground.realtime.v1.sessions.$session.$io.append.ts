@@ -110,7 +110,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const addressingKey = canonicalSessionAddressingKey(session, sessionParam);
 
   const body = await request.text();
-  const part = io === "in" ? stripClientIngressFields(body) : body;
+  let part = body;
+  if (io === "in") {
+    try {
+      part = stripClientIngressFields(body);
+    } catch (error) {
+      if (!(error instanceof ServiceValidationError)) throw error;
+      return json({ ok: false, error: error.message }, { status: 400 });
+    }
+  }
   const partId = request.headers.get("X-Part-Id") ?? nanoid(7);
 
   const [appendError, appendSeq] = await tryCatch(

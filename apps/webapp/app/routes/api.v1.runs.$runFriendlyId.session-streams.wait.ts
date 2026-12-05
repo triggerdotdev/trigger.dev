@@ -28,7 +28,7 @@ import {
 } from "~/services/routeBuilders/apiBuilder.server";
 import { keyedWaitpointBudgetResponse } from "~/services/routeBuilders/keyedWaitpointBudget.server";
 import { logger } from "~/services/logger.server";
-import { parseDelay } from "~/utils/delays";
+import { isDelayTooFarInFuture, parseDelay } from "~/utils/delays";
 import {
   resolveIdempotencyKeyTTL,
   resolveRunWaitpointIdempotencyKey,
@@ -115,6 +115,9 @@ const { action, loader } = createActionApiRoute(
         : undefined;
 
       const timeout = await parseDelay(body.timeout);
+      if (isDelayTooFarInFuture(body.timeout, timeout)) {
+        return json({ error: "Timeout is too far in the future" }, { status: 400 });
+      }
 
       const bodyTags = typeof body.tags === "string" ? [body.tags] : body.tags;
 

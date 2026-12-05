@@ -1,3 +1,5 @@
+import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
+
 /**
  * Strip the fields only the hosted webhook ingress may set from a session `.in` append part.
  *
@@ -10,7 +12,8 @@
  * The part is always parsed rather than string-matched: JSON allows a property name to be spelled
  * with escapes (`"action\u0053ource"`), which a substring check misses and `JSON.parse` canonicalizes
  * to the same key the runtime reads. A part that does not parse is passed through unchanged; the
- * runtime rejects it as malformed.
+ * runtime rejects it as malformed. A part that must be rewritten but is too deeply nested to reserialize
+ * throws a 400 ServiceValidationError, so it is refused rather than passed through unsanitized.
  */
 export function stripClientIngressFields(part: string): string {
   return sanitizeClientInPart(part).part;
@@ -35,7 +38,12 @@ export function sanitizeClientInPart(part: string): { part: string; kind: string
   const payload = (record as { payload?: unknown }).payload as Record<string, unknown> | undefined;
   if (!payload || typeof payload !== "object") return { part, kind };
 
-  return { part: removeClientIngressFields(payload) ? JSON.stringify(record) : part, kind };
+  return {
+    part: removeClientIngressFields(payload)
+      ? stringifyPayload(record, "Record is too deeply nested to serialize")
+      : part,
+    kind,
+  };
 }
 
 /**

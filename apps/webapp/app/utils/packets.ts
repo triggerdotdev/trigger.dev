@@ -1,4 +1,5 @@
 import type { IOPacket } from "@trigger.dev/core/v3/utils/ioSerialization";
+import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 
 export class MetadataTooLargeError extends ServiceValidationError {
@@ -28,7 +29,10 @@ export function handleMetadataPacketWithByteLength(
   }
 
   if (metadataType === "application/json") {
-    metadataPacket = { data: JSON.stringify(metadata), dataType: "application/json" };
+    metadataPacket = {
+      data: stringifyPayload(metadata, "Metadata is too deeply nested to serialize"),
+      dataType: "application/json",
+    };
   }
 
   if (!metadataPacket || !metadataPacket.data) {

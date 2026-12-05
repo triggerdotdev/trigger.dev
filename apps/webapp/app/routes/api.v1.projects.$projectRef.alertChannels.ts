@@ -39,7 +39,8 @@ export const action = createActionPATApiRoute(
 
     const { projectRef } = params;
 
-    const rawBody = await request.json();
+    // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
+    const rawBody = await request.json().catch(() => undefined);
 
     const body = ApiCreateAlertChannel.safeParse(rawBody);
 

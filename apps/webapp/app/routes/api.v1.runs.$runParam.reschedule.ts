@@ -38,7 +38,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json({ error: "Invalid or missing run ID" }, { status: 400 });
   }
 
-  const anyBody = await request.json();
+  // A body that isn't JSON fails the schema below as a 400.
+  const anyBody = await request.json().catch(() => undefined);
   const body = RescheduleRunRequestBody.safeParse(anyBody);
   if (!body.success) {
     return json({ error: "Invalid request body" }, { status: 400 });

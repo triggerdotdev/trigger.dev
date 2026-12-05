@@ -12,6 +12,7 @@ import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { ServiceValidationError, WithRunEngine } from "../../v3/services/baseService.server";
 import { BatchPayloadProcessor } from "../concerns/batchPayloads.server";
+import { stringifyPayload } from "../concerns/payloads.server";
 
 const CompiledBatchItemNDJSONSchema = z.compile(BatchItemNDJSONSchema);
 
@@ -440,6 +441,10 @@ export class StreamBatchItemsService extends WithRunEngine {
 
     // Get the original payload type
     const originalPayloadType = (item.options?.payloadType as string) ?? "application/json";
+
+    // The batch queue JSON-stringifies the options after marking the item enqueued, so reject
+    // options it can't serialize here, before any payload upload.
+    stringifyPayload(item.options, "Item options are too deeply nested to serialize");
 
     // Process payload - offload to object storage if it exceeds threshold
     const processedPayload = await this.payloadProcessor.process(

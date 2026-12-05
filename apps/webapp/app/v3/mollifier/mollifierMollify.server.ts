@@ -2,6 +2,7 @@ import { RunId } from "@trigger.dev/core/v3/isomorphic";
 import type { MollifierBuffer } from "@trigger.dev/redis-worker";
 import { serialiseMollifierSnapshot, type MollifierSnapshot } from "./mollifierSnapshot.server";
 import type { TripDecision } from "./mollifierGate.server";
+import { contextCreateError } from "~/runEngine/concerns/triggerContextDepth.server";
 
 type MollifyNotice = {
   code: "mollifier.queued";
@@ -52,11 +53,23 @@ export async function mollifyTrigger(args: {
   idempotencyKey?: string;
   taskIdentifier?: string;
 }): Promise<MollifySyntheticResult> {
+  let payload: string;
+  try {
+    payload = serialiseMollifierSnapshot(args.engineTriggerInput);
+  } catch (error) {
+    // JSON.stringify overflows the stack on a deep enough `context`: answer the direct trigger's
+    // 400 for it.
+    throw (
+      (error instanceof RangeError && contextCreateError(error, args.engineTriggerInput.context)) ||
+      error
+    );
+  }
+
   const result = await args.buffer.accept({
     runId: args.runFriendlyId,
     envId: args.environmentId,
     orgId: args.organizationId,
-    payload: serialiseMollifierSnapshot(args.engineTriggerInput),
+    payload,
     idempotencyKey: args.idempotencyKey,
     taskIdentifier: args.taskIdentifier,
   });

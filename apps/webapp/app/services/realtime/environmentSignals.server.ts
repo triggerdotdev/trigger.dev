@@ -290,7 +290,16 @@ function validateSignal(input: SendSignalInput, options?: { platform?: boolean }
     throw new SignalError("A task id is 1 to 256 characters.", 400);
   }
   const max = options?.platform ? PLATFORM_SIGNAL_PAYLOAD_MAX_BYTES : SIGNAL_PAYLOAD_MAX_BYTES;
-  const payloadError = signalPayloadError(input.payload, max);
+  let payloadError: string | undefined;
+  try {
+    payloadError = signalPayloadError(input.payload, max);
+  } catch (error) {
+    // JSON.stringify overflows the stack on a payload nested a few thousand levels deep.
+    if (error instanceof RangeError) {
+      throw new SignalError("Payload is too deeply nested to serialize", 400);
+    }
+    throw error;
+  }
   if (payloadError) throw new SignalError(payloadError, 400);
 }
 

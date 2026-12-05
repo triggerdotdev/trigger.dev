@@ -30,7 +30,7 @@ import {
 } from "@trigger.dev/database";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
-import { parseDelay } from "~/utils/delays";
+import { isDelayTooFarInFuture, parseDelay } from "~/utils/delays";
 import { removeNullBytesFromKey } from "~/utils/nullBytes";
 import { handleMetadataPacket } from "~/utils/packets";
 import { startSpan } from "~/v3/tracing.server";
@@ -88,6 +88,11 @@ import {
 } from "~/v3/mollifier/mollifierBuffer.server";
 import { mollifyTrigger } from "~/v3/mollifier/mollifierMollify.server";
 import { QueueSizeLimitExceededError, ServiceValidationError } from "~/v3/services/common.server";
+import {
+  checkTriggerContextDepth,
+  contextCreateError,
+  unstorableTextCreateError,
+} from "../concerns/triggerContextDepth.server";
 import { runStore } from "~/v3/runStore.server";
 import type { ExternalDeploymentCache } from "~/services/externalDeploymentCache.server";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
@@ -359,6 +364,10 @@ export class RunEngineTriggerTaskService {
             throw new ServiceValidationError(`Invalid delay ${delaySource}`);
           }
 
+          if (isDelayTooFarInFuture(body.options?.delay, delayUntil)) {
+            throw new ServiceValidationError("Delay is too far in the future", 400);
+          }
+
           // Validate debounce options
           if (body.options?.debounce) {
             if (!delayUntil) {
@@ -429,6 +438,18 @@ export class RunEngineTriggerTaskService {
           // outer scope so the try/catch at the bottom of `callV2` can act
           // on whichever return path or throw the pipeline takes.
           idempotencyClaim = claimResult;
+
+          // After the idempotency lookup, so a cached run is still returned. Batch items were checked
+          // by the batch service before the batch was created. A debounced trigger can resolve to a
+          // pending run, which succeeds today; it is never buffered, so the database check below
+          // still answers 400 when its context is too deep to save.
+          if (!options.batchId && !body.options?.debounce) {
+            checkTriggerContextDepth(body.context, {
+              environmentId: environment.id,
+              organizationId: environment.organizationId,
+              taskId,
+            });
+          }
 
           // A debounced trigger can resolve to an existing run, so the engine checks it on create.
           if (!body.options?.debounce && hasReservedPrismaJsonKey(body.context)) {
@@ -893,42 +914,52 @@ export class RunEngineTriggerTaskService {
                   taskEventStore: store,
                 });
 
-                const taskRun = await this.engine.trigger(
-                  {
-                    ...baseEngineInput,
-                    // onDebounced is a closure over webapp state (triggerRequest +
-                    // traceEventConcern) and can't be serialised into the mollifier
-                    // snapshot. The pass-through path attaches it here; the drainer
-                    // path replays without it. The debounce and triggerAndWait gate
-                    // bypasses ensure neither reaches the mollify branch.
-                    onDebounced:
-                      body.options?.debounce && body.options?.resumeParentOnCompletion
-                        ? async ({ existingRun, waitpoint, debounceKey, blockRun }) => {
-                            return await this.traceEventConcern.traceDebouncedRun(
-                              triggerRequest,
-                              parentRun?.taskEventStore,
-                              {
-                                existingRun,
-                                debounceKey,
-                                incomplete: waitpoint.status === "PENDING",
-                                isError: waitpoint.outputIsError,
-                              },
-                              async (spanEvent) => {
-                                const spanId =
-                                  options?.parentAsLinkType === "replay"
-                                    ? spanEvent.spanId
-                                    : spanEvent.traceparent?.spanId
-                                      ? `${spanEvent.traceparent.spanId}:${spanEvent.spanId}`
-                                      : spanEvent.spanId;
-                                if (blockRun) await blockRun(spanId);
-                                return spanId;
-                              }
-                            );
-                          }
-                        : undefined,
-                  },
-                  this.prisma
-                );
+                const taskRun = await this.engine
+                  .trigger(
+                    {
+                      ...baseEngineInput,
+                      // onDebounced is a closure over webapp state (triggerRequest +
+                      // traceEventConcern) and can't be serialised into the mollifier
+                      // snapshot. The pass-through path attaches it here; the drainer
+                      // path replays without it. The debounce and triggerAndWait gate
+                      // bypasses ensure neither reaches the mollify branch.
+                      onDebounced:
+                        body.options?.debounce && body.options?.resumeParentOnCompletion
+                          ? async ({ existingRun, waitpoint, debounceKey, blockRun }) => {
+                              return await this.traceEventConcern.traceDebouncedRun(
+                                triggerRequest,
+                                parentRun?.taskEventStore,
+                                {
+                                  existingRun,
+                                  debounceKey,
+                                  incomplete: waitpoint.status === "PENDING",
+                                  isError: waitpoint.outputIsError,
+                                },
+                                async (spanEvent) => {
+                                  const spanId =
+                                    options?.parentAsLinkType === "replay"
+                                      ? spanEvent.spanId
+                                      : spanEvent.traceparent?.spanId
+                                        ? `${spanEvent.traceparent.spanId}:${spanEvent.spanId}`
+                                        : spanEvent.spanId;
+                                  if (blockRun) await blockRun(spanId);
+                                  return spanId;
+                                }
+                              );
+                            }
+                          : undefined,
+                    },
+                    this.prisma
+                  )
+                  .catch((error) => {
+                    // `context` is the only caller JSON the engine writes to a Json column as is.
+                    // Only blame it when it can be the cause.
+                    throw (
+                      contextCreateError(error, body.context) ??
+                      unstorableTextCreateError(error, body.context) ??
+                      error
+                    );
+                  });
 
                 // If the returned run has a different friendlyId, it was debounced.
                 // For triggerAndWait: stop the outer span since a replacement debounced span was created via onDebounced.

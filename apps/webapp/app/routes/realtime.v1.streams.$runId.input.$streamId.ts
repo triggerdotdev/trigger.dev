@@ -3,6 +3,7 @@ import { json } from "@remix-run/server-runtime";
 import { tryCatch } from "@trigger.dev/core/utils";
 import { z } from "zod";
 import { $replica } from "~/db.server";
+import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
 import { processStreamWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
 import {
@@ -71,7 +72,7 @@ const { action } = createActionApiRoute(
       );
     }
 
-    const body = BodySchema.safeParse(await request.json());
+    const body = BodySchema.safeParse(await request.json().catch(() => undefined));
 
     if (!body.success) {
       return json({ ok: false, error: "Invalid request body" }, { status: 400 });
@@ -85,7 +86,13 @@ const { action } = createActionApiRoute(
 
     // Build the input stream record (raw user data, no wrapper)
     const recordId = `inp_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    const record = JSON.stringify(body.data.data);
+    let record: string;
+    try {
+      record = stringifyPayload(body.data.data, "Data is too deeply nested to serialize");
+    } catch (error) {
+      if (!(error instanceof ServiceValidationError)) throw error;
+      return json({ ok: false, error: error.message }, { status: 400 });
+    }
 
     // Append the record to the per-stream S2 stream (auto-creates on
     // first write). `appendPart` can throw `S2RecordTooLargeError` (a

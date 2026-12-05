@@ -5,6 +5,7 @@ import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
 import { singleton } from "~/utils/singleton";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
+import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
 import { ServiceValidationError } from "../services/common.server";
 import { BufferHeldTotals } from "./bufferHeld.server";
 import { IngestForwarder, type IngestForwardResult } from "./bufferForward.server";
@@ -185,7 +186,7 @@ export function itemPacket(
   payloadType: string | undefined,
   where: string
 ): IOPacket {
-  const packet = toRawPacket(payload, payloadType);
+  const packet = toRawPacket(payload, payloadType, where);
   const bytes = itemBytes(packet);
   if (packet.dataType === "application/store" || bytes > MAX_ITEM_BYTES) {
     throw new ServiceValidationError(
@@ -360,9 +361,12 @@ function safeJson(text: string): unknown {
   }
 }
 
-function toRawPacket(payload: unknown, payloadType = "application/json"): IOPacket {
+function toRawPacket(payload: unknown, payloadType = "application/json", where = ""): IOPacket {
   return payloadType === "application/json"
-    ? { data: JSON.stringify(payload), dataType: payloadType }
+    ? {
+        data: stringifyPayload(payload, `${where}Payload is too deeply nested to serialize`),
+        dataType: payloadType,
+      }
     : typeof payload === "string"
       ? { data: payload, dataType: payloadType }
       : { dataType: payloadType };

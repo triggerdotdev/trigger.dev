@@ -33,10 +33,12 @@ import {
 } from "~/services/dashboardAgentQuota.server";
 import { logger } from "~/services/logger.server";
 import { getImpersonatorUserId, requireUser } from "~/services/session.server";
+import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
 import { readBoundedBodyText } from "~/utils/boundedRequestBody.server";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { canAccessDashboardAgent } from "~/v3/canAccessDashboardAgent.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
+import { ServiceValidationError } from "~/v3/services/common.server";
 
 // Same-origin proxy for the chat append request. It mints a read-only delegated token scoped
 // to the environment in this URL, so the token never reaches the browser. The browser's token
@@ -264,7 +266,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
       };
       // The agent keys its session and history on this, so it is the chat checked above.
       parsed.payload.chatId = chatId;
-      body = JSON.stringify(parsed);
+      try {
+        body = stringifyPayload(parsed, "Message is too deeply nested to send");
+      } catch (error) {
+        if (!(error instanceof ServiceValidationError)) throw error;
+        return json({ error: error.message }, { status: 400 });
+      }
     }
   }
 

@@ -17,6 +17,7 @@ export { type StartupNodeLookupOptions, type StartupNodeSkipSummary } from "./st
 export {
   Redis,
   Cluster,
+  ReplyError,
   type Callback,
   type RedisOptions,
   type ClusterNode,

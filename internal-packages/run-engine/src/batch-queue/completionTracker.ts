@@ -259,6 +259,13 @@ export class BatchCompletionTracker {
   }
 
   /**
+   * Undo markItemEnqueued for an item whose queue write failed, so a retry can enqueue it.
+   */
+  async unmarkItemEnqueued(batchId: string, itemIndex: number): Promise<void> {
+    await this.redis.srem(this.enqueuedItemsKey(batchId), itemIndex.toString());
+  }
+
+  /**
    * Get the count of enqueued items for a batch.
    */
   async getEnqueuedCount(batchId: string): Promise<number> {

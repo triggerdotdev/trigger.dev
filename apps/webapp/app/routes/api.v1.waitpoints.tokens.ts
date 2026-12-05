@@ -25,7 +25,7 @@ import {
   createLoaderApiRoute,
 } from "~/services/routeBuilders/apiBuilder.server";
 import { keyedWaitpointBudgetResponse } from "~/services/routeBuilders/keyedWaitpointBudget.server";
-import { parseDelay } from "~/utils/delays";
+import { isDelayTooFarInFuture, parseDelay } from "~/utils/delays";
 import { withWaitpointUrlForAbility } from "~/utils/waitpointTokenUrl";
 import { resolveIdempotencyKeyTTL } from "~/utils/idempotencyKeys.server";
 import { engine } from "~/v3/runEngine.server";
@@ -74,6 +74,9 @@ const { action } = createActionApiRoute(
         : undefined;
 
       const timeout = await parseDelay(body.timeout);
+      if (isDelayTooFarInFuture(body.timeout, timeout)) {
+        return json({ error: "Timeout is too far in the future" }, { status: 400 });
+      }
 
       // A token (and its tags) has no owning run, so it can't co-locate. Resolve the env mint kind so a
       // minted-new env creates them on the run-ops DB (NEW) instead of defaulting to the draining LEGACY

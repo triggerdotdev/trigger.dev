@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { ZodError, type z } from "zod";
 import type {
   ApiAuthenticationResultSuccess,
   AuthenticatedEnvironment,
@@ -320,6 +320,23 @@ async function rejectRestrictedKeyWithoutAuthorization({
 }
 
 type AnyZodSchema = z.ZodType;
+
+// A recursive body schema (e.g. run metadata) overflows the stack on a body nested deeper than it
+// can validate; report that as an invalid body instead of a 500.
+function safeParseBody(schema: AnyZodSchema, value: unknown) {
+  try {
+    return schema.safeParse(value);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    // No `input` on the issue: some routes return the raw issues, which would echo the body back.
+    const issue = {
+      code: "custom" as const,
+      path: [],
+      message: "Request body is too deeply nested",
+    };
+    return { success: false as const, error: new ZodError([issue]) };
+  }
+}
 
 // A multi-resource auth check has two possible directions, and route authors
 // have to pick one explicitly:
@@ -1264,7 +1281,7 @@ export function createActionPATApiRoute<
           );
         }
 
-        const body = bodySchema.safeParse(rawParsedJson);
+        const body = safeParseBody(bodySchema, rawParsedJson);
         if (!body.success) {
           return await wrapResponse(
             request,
@@ -1577,7 +1594,7 @@ export function createActionApiRoute<
           );
         }
 
-        const body = bodySchema.safeParse(rawParsedJson);
+        const body = safeParseBody(bodySchema, rawParsedJson);
         if (!body.success) {
           return await wrapResponse(
             request,
@@ -1940,7 +1957,7 @@ export function createMultiMethodApiRoute<
           );
         }
 
-        const body = methodConfig.body.safeParse(rawParsedJson);
+        const body = safeParseBody(methodConfig.body, rawParsedJson);
         if (!body.success) {
           return await wrapResponse(
             request,
@@ -2311,8 +2328,12 @@ export function createActionWorkerApiRoute<
 
       let parsedBody: any = undefined;
       if (bodySchema) {
-        const body = await request.clone().json();
-        const parsed = bodySchema.safeParse(body);
+        // A body that isn't JSON fails the schema below (400) instead of throwing (500).
+        const body = await request
+          .clone()
+          .json()
+          .catch(() => undefined);
+        const parsed = safeParseBody(bodySchema, body);
         if (!parsed.success) {
           return json(
             { error: "Body Error", details: fromZodError(parsed.error).details },

@@ -89,6 +89,10 @@ function replayBufferAnnotation(
     : { itemCount, closeReason: "direct", firstItemAt: now, closedAt: now };
 }
 
+// superjson refuses reserved keys, and both serializers overflow on deep nesting.
+const UNSERIALIZABLE_ITEMS =
+  "Payload could not be serialized: it is too deeply nested or uses a reserved key (constructor, prototype, __proto__)";
+
 /**
  * The edited array of a window's items as an envelope. The SDK's `runs.replay` sends it as
  * superjson, one packet per item keeps that. The dashboard sends the JSON it showed, so each item
@@ -104,19 +108,24 @@ async function arrayToBufferEnvelope(
   let items: unknown;
   try {
     items = superjson ? superjson.parse(stringifiedItems) : JSON.parse(stringifiedItems);
-  } catch {
+  } catch (error) {
+    if (error instanceof RangeError) throw new ServiceValidationError(UNSERIALIZABLE_ITEMS, 400);
     items = undefined;
   }
   if (!Array.isArray(items)) {
     throw new ServiceValidationError("A buffered task's run replays with an array of items");
   }
-  return JSON.stringify({
-    items: items.map((item) =>
-      superjson
-        ? { data: superjson.stringify(item), dataType: "application/super+json" }
-        : { data: JSON.stringify(item), dataType: "application/json" }
-    ),
-  });
+  try {
+    return JSON.stringify({
+      items: items.map((item) =>
+        superjson
+          ? { data: superjson.stringify(item), dataType: "application/super+json" }
+          : { data: JSON.stringify(item), dataType: "application/json" }
+      ),
+    });
+  } catch {
+    throw new ServiceValidationError(UNSERIALIZABLE_ITEMS, 400);
+  }
 }
 
 function countItems(envelope: string | undefined): number | undefined {

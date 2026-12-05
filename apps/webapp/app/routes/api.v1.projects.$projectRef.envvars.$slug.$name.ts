@@ -88,7 +88,8 @@ export async function action({ params, request }: ActionFunctionArgs) {
       }
       case "PUT":
       case "POST": {
-        const jsonBody = await request.json();
+        // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
+        const jsonBody = await request.json().catch(() => undefined);
 
         const body = UpdateEnvironmentVariableRequestBody.safeParse(jsonBody);
 

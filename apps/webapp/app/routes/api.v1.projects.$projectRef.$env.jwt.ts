@@ -141,7 +141,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
       if (denied) return denied;
     }
 
-    const parsedBody = RequestBodySchema.safeParse(await request.json());
+    // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
+    const parsedBody = RequestBodySchema.safeParse(await request.json().catch(() => undefined));
 
     if (!parsedBody.success) {
       return json(

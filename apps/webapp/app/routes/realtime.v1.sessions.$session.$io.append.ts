@@ -13,6 +13,7 @@ import {
 import { sessionStreamResources } from "~/services/realtime/sessionChannels.server";
 import { ensureRunThenAppend } from "~/services/realtime/sessionChannelAppend.server";
 import { anyResource, createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
+import { ServiceValidationError } from "~/v3/services/common.server";
 
 const ParamsSchema = z.object({
   session: z.string(),
@@ -107,7 +108,13 @@ const { action, loader } = createActionApiRoute(
 
     let part = await request.text();
     if (params.io === "in") {
-      const sanitized = sanitizeClientInPart(part);
+      let sanitized: ReturnType<typeof sanitizeClientInPart>;
+      try {
+        sanitized = sanitizeClientInPart(part);
+      } catch (error) {
+        if (!(error instanceof ServiceValidationError)) throw error;
+        return json({ ok: false, error: error.message }, { status: 400 });
+      }
       part = sanitized.part;
       if (isServerOnlySessionInKind(sanitized.kind) && authentication.type !== "PRIVATE") {
         const enforce = env.REALTIME_SESSION_IN_HANDOVER_GUARD === "enforce";

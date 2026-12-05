@@ -194,6 +194,28 @@ describe("deployNowEnabled flag", () => {
   });
 });
 
+describe("triggerContextDepthCheck flag", () => {
+  // Catches: the mode missing from the global flags page, editable per org (nothing reads an org
+  // value), or a value other than the three modes being saved.
+  it("is a global enum the flags page can set", () => {
+    expect(FEATURE_FLAG.triggerContextDepthCheck).toBe("triggerContextDepthCheck");
+    expect(getAllFlagControlTypes().triggerContextDepthCheck).toEqual({
+      type: "enum",
+      options: ["off", "log", "enforce"],
+    });
+    expect(GLOBAL_LOCKED_FLAGS).not.toContain(FEATURE_FLAG.triggerContextDepthCheck);
+    expect(ORG_LOCKED_FLAGS).toContain(FEATURE_FLAG.triggerContextDepthCheck);
+    expect(ORG_LOCKED_FLAG_EFFECT[FEATURE_FLAG.triggerContextDepthCheck]).toBe("ignored");
+
+    for (const mode of ["off", "log", "enforce"]) {
+      expect(validatePartialFeatureFlags({ triggerContextDepthCheck: mode }).success).toBe(true);
+    }
+    for (const value of ["ENFORCE", "", "on", true, null]) {
+      expect(validatePartialFeatureFlags({ triggerContextDepthCheck: value }).success).toBe(false);
+    }
+  });
+});
+
 describe("clickhouseFeedEnabled flag", () => {
   // Catches: the key missing from the catalogue, or a coercing schema that reads "false" as on.
   it("is in the catalogue as a strict boolean, editable as a boolean", () => {

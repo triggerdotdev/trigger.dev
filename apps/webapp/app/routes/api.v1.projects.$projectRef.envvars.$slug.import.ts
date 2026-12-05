@@ -140,10 +140,11 @@ async function parseImportBody(request: Request): Promise<ImportEnvironmentVaria
   const contentType = request.headers.get("content-type") ?? "application/json";
 
   if (contentType.includes("multipart/form-data")) {
-    const formData = await request.formData();
+    // A body that doesn't parse as multipart falls through to "Invalid file" (4xx), not a 500.
+    const formData = await request.formData().catch(() => null);
 
-    const file = formData.get("variables");
-    const override = formData.get("override") === "true";
+    const file = formData?.get("variables");
+    const override = formData?.get("override") === "true";
 
     if (file instanceof File) {
       const buffer = await file.arrayBuffer();
@@ -155,7 +156,8 @@ async function parseImportBody(request: Request): Promise<ImportEnvironmentVaria
       throw json({ error: "Invalid file" }, { status: 400 });
     }
   } else {
-    const rawBody = await request.json();
+    // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
+    const rawBody = await request.json().catch(() => undefined);
 
     const body = ImportEnvironmentVariablesRequestBody.safeParse(rawBody);
 

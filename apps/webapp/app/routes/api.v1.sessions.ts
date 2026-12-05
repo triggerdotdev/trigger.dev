@@ -42,6 +42,13 @@ import {
 } from "~/services/routeBuilders/apiBuilder.server";
 import { sessionCreateAuthorizationOutcome } from "~/services/sessionAuthorizationTelemetry.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
+import {
+  UNSTORABLE_TEXT_MESSAGE,
+  hasUnstorableText,
+  isDecimalTagError,
+  isJsonTooDeeplyNestedError,
+  isUnstorableTextError,
+} from "~/utils/prismaErrors";
 import { runStore } from "~/v3/runStore.server";
 
 function asArray<T>(value: T | T[] | undefined): T[] | undefined {
@@ -318,6 +325,29 @@ const { action } = createActionApiRoute(
     } catch (error) {
       if (error instanceof ServiceValidationError) {
         return json({ error: error.message }, { status: 422 });
+      }
+      // Prisma refused the caller's JSON before writing anything.
+      if (isJsonTooDeeplyNestedError(error)) {
+        return json(
+          { error: "triggerConfig.basePayload or metadata is too deeply nested" },
+          { status: 400 }
+        );
+      }
+      if (isDecimalTagError(error, body.triggerConfig.basePayload, body.metadata)) {
+        return json(
+          { error: "triggerConfig.basePayload or metadata is not valid JSON for storage" },
+          { status: 400 }
+        );
+      }
+      if (isUnstorableTextError(error)) {
+        return json(
+          {
+            error: hasUnstorableText(body.triggerConfig.basePayload, body.metadata)
+              ? "triggerConfig.basePayload or metadata is not valid JSON for storage"
+              : UNSTORABLE_TEXT_MESSAGE,
+          },
+          { status: 400 }
+        );
       }
       logger.error("Failed to create session", {
         error,

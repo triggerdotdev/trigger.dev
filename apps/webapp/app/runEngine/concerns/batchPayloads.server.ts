@@ -5,6 +5,7 @@ import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { hasObjectStoreClient, uploadPacketToObjectStore } from "~/v3/objectStore.server";
 import { startActiveSpan } from "~/v3/tracer.server";
+import { stringifyPayload } from "./payloads.server";
 
 export type BatchPayloadProcessResult = {
   /** The processed payload - either the original or an R2 path */
@@ -175,18 +176,14 @@ export class BatchPayloadProcessor {
         return { data: payload, dataType: "application/json" };
       }
       // Non-string payloads (e.g., direct API calls with objects) need serialization
-      return { data: JSON.stringify(payload), dataType: "application/json" };
+      return { data: stringifyPayload(payload), dataType: "application/json" };
     }
 
     if (typeof payload === "string") {
       return { data: payload, dataType: payloadType };
     }
 
-    // For other types, try to stringify
-    try {
-      return { data: JSON.stringify(payload), dataType: payloadType };
-    } catch {
-      return { dataType: payloadType };
-    }
+    // For other types, stringify (the item's JSON came from JSON.parse, so only deep nesting throws)
+    return { data: stringifyPayload(payload), dataType: payloadType };
   }
 }

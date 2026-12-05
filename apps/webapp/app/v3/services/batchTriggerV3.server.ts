@@ -32,6 +32,8 @@ import { isFinalAttemptStatus, isFinalRunStatus } from "../taskStatus";
 import { startActiveSpan } from "../tracer.server";
 import { BaseService, ServiceValidationError } from "./baseService.server";
 import { OutOfEntitlementError, TriggerTaskService } from "./triggerTask.server";
+import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
+import { checkBatchContextDepth } from "~/runEngine/concerns/triggerContextDepth.server";
 
 const PROCESSING_BATCH_SIZE = 50;
 const IDEMPOTENCY_KEY_LOOKUP_CHUNK_SIZE = 50;
@@ -183,6 +185,12 @@ export class BatchTriggerV3Service extends BaseService {
               return this.#respondWithExistingBatch(existingBatch, environment);
             }
           }
+
+          // After the idempotency lookup, so an existing batch is still returned.
+          checkBatchContextDepth(body.items, {
+            environmentId: environment.id,
+            organizationId: environment.organizationId,
+          });
 
           const { id: batchInternalId, friendlyId: batchId } = await mintBatchFriendlyId({
             environment: {
@@ -987,7 +995,11 @@ export class BatchTriggerV3Service extends BaseService {
     environment: AuthenticatedEnvironment
   ) {
     return await startActiveSpan("handlePayloadPacket()", async (span) => {
-      const packet = { data: JSON.stringify(payload), dataType: "application/json" };
+      // The whole items array (payloads and options), so name the items rather than the payload.
+      const packet = {
+        data: stringifyPayload(payload, "Batch items are too deeply nested to serialize"),
+        dataType: "application/json",
+      };
 
       if (!packet.data) {
         return packet;

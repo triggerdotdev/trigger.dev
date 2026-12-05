@@ -1,3 +1,4 @@
+import { ReplyError } from "@internal/redis";
 import { redisTest } from "@internal/testcontainers";
 import { describe, expect, vi } from "vitest";
 import { BatchQueue } from "../index.js";
@@ -176,6 +177,125 @@ describe("BatchQueue", () => {
         await queue.close();
       }
     });
+
+    // Catches: an item stayed marked enqueued when the queue write threw, so a retry was
+    // deduplicated and the batch could seal with an item that never runs.
+    redisTest(
+      "should not count an item as enqueued when the queue write throws",
+      async ({ redisContainer }) => {
+        const queue = createBatchQueue(redisContainer);
+        try {
+          await queue.initializeBatch(createInitOptions("batch1", "env1", 1));
+
+          // Deep enough that serializing the queue message overflows the stack.
+          const deep = JSON.parse('{"a":'.repeat(10_000) + "{}" + "}".repeat(10_000));
+          await expect(
+            queue.enqueueBatchItem("batch1", "env1", 0, {
+              task: "task-0",
+              payload: "{}",
+              payloadType: "application/json",
+              options: { metadata: deep },
+            })
+          ).rejects.toThrow(RangeError);
+
+          expect(await queue.getEnqueuedCount("batch1")).toBe(0);
+
+          const retry = await queue.enqueueBatchItem("batch1", "env1", 0, {
+            task: "task-0",
+            payload: "{}",
+            payloadType: "application/json",
+          });
+          expect(retry.enqueued).toBe(true);
+          expect(await queue.getEnqueuedCount("batch1")).toBe(1);
+        } finally {
+          await queue.close();
+        }
+      }
+    );
+
+    /** Makes the next queue write fail once; `afterWrite` lets the write reach Redis first. */
+    function failNextWrite(queue: BatchQueue, error: Error, afterWrite: boolean) {
+      const fairQueue = (queue as any).fairQueue;
+      const real = fairQueue.enqueue.bind(fairQueue);
+      fairQueue.enqueue = async (options: unknown) => {
+        fairQueue.enqueue = real;
+        if (afterWrite) await real(options);
+        throw error;
+      };
+    }
+
+    // Catches: an error reply from Redis (nothing written) left the item marked, so the retry was
+    // deduplicated and the batch could seal with an item that never runs.
+    for (const reply of [
+      "OOM command not allowed",
+      "NOPERM User default has no permissions to run the 'evalsha' command",
+    ]) {
+      redisTest(
+        `should let a retry enqueue the item after a Redis error reply (${reply.split(" ")[0]})`,
+        async ({ redisContainer }) => {
+          const queue = createBatchQueue(redisContainer);
+          try {
+            await queue.initializeBatch(createInitOptions("batch1", "env1", 1));
+            failNextWrite(queue, new ReplyError(reply), false);
+            const item = { task: "task-0", payload: "{}", payloadType: "application/json" };
+
+            await expect(queue.enqueueBatchItem("batch1", "env1", 0, item)).rejects.toThrow(reply);
+            expect(await queue.getEnqueuedCount("batch1")).toBe(0);
+
+            expect(await queue.enqueueBatchItem("batch1", "env1", 0, item)).toEqual({
+              enqueued: true,
+            });
+            expect(await queue.getEnqueuedCount("batch1")).toBe(1);
+          } finally {
+            await queue.close();
+          }
+        }
+      );
+    }
+
+    // Catches: a write that reached Redis but whose reply was lost, or a script that failed after
+    // its first write, was unmarked, so the retry wrote a second message and the item ran twice.
+    redisTest.for([
+      ["a closed connection", new Error("Connection is closed.")],
+      ["a command timeout", new Error("Command timed out")],
+      [
+        "an error midway through the script",
+        new ReplyError("WRONGTYPE Operation against a key holding the wrong kind of value"),
+      ],
+    ] as const)(
+      "should not run an item twice when its write reached Redis but then failed with %s",
+      async ([, error], { redisContainer }) => {
+        const queue = createBatchQueue(redisContainer, { startConsumers: true });
+        const processed: number[] = [];
+        let completion: CompleteBatchResult | null = null;
+        try {
+          queue.onProcessItem(async ({ itemIndex }) => {
+            processed.push(itemIndex);
+            return { success: true, runId: `run_${itemIndex}_${processed.length}` };
+          });
+          queue.onBatchComplete(async (result) => {
+            completion = result;
+          });
+          await queue.initializeBatch(createInitOptions("batch1", "env1", 2));
+          failNextWrite(queue, error, true);
+          const item = { task: "task-0", payload: "{}", payloadType: "application/json" };
+
+          await expect(queue.enqueueBatchItem("batch1", "env1", 0, item)).rejects.toThrow(error);
+          // The SDK streams the item again.
+          expect(await queue.enqueueBatchItem("batch1", "env1", 0, item)).toEqual({
+            enqueued: false,
+          });
+          await queue.enqueueBatchItem("batch1", "env1", 1, item);
+
+          await vi.waitFor(() => expect(completion).not.toBeNull(), { timeout: 10_000 });
+          // Give a second message for item 0, if any, time to be processed.
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          expect(processed.sort()).toEqual([0, 1]);
+        } finally {
+          await queue.close();
+        }
+      }
+    );
   });
 
   describe("processing callbacks", () => {

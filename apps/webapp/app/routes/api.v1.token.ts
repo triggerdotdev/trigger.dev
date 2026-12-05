@@ -26,7 +26,8 @@ export async function action({ request }: ActionFunctionArgs) {
   //But only a logged in user can create a PersonalAccessToken, so for a user who can't login to the app this will always fail.
 
   // Now parse the request body
-  const anyBody = await request.json();
+  // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
+  const anyBody = await request.json().catch(() => undefined);
   const body = GetPersonalAccessTokenRequestSchema.safeParse(anyBody);
   if (!body.success) {
     return json({ error: generateErrorMessage(body.error.issues) }, { status: 422 });

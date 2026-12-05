@@ -148,6 +148,19 @@ describe("dashboard agent `in` proxy — a failed mint", () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
+  // Catches: page context nested deeper than JSON.stringify can handle fits under the byte cap,
+  // and reserializing the turn threw a RangeError (a 500) instead of a 400.
+  it("refuses a message too deeply nested to forward", async () => {
+    const deep = "[".repeat(10_000) + "]".repeat(10_000);
+    const response = await post(
+      `{"kind":"message","payload":{"message":{"parts":[{"type":"text","text":"hi"}]},"metadata":{"pageContext":${deep}}}}`
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Message is too deeply nested to send" });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
   it("forwards a stop unchanged", async () => {
     const stop = JSON.stringify({ kind: "stop" });
     const response = await post(stop);

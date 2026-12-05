@@ -1,5 +1,6 @@
 import { BUFFER_ENVELOPE_PACKET_TYPE } from "@trigger.dev/core/v3";
 import { parse, stringify } from "superjson";
+import { Prisma } from "@trigger.dev/database";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { triggerCall, failedCall, findRun, currentConfig } = vi.hoisted(() => ({
@@ -94,6 +95,21 @@ describe("BufferWindowTrigger failures", () => {
   it.each([
     ["out of entitlement", new OutOfEntitlementError()],
     ["a 4xx", new ServiceValidationError("version can't run", 400)],
+    // Catches: a NUL in an item's region (Postgres 22021 at the worker group lookup) retried forever.
+    [
+      "a NUL Postgres refused",
+      new Prisma.PrismaClientUnknownRequestError(
+        'ConnectorError(ConnectorError { user_facing_error: None, kind: QueryError(PostgresError { code: "22021", message: "invalid byte sequence for encoding \\"UTF8\\": 0x00" }) })',
+        { clientVersion: "6.14.0" }
+      ),
+    ],
+    [
+      "a lone surrogate the query engine refused",
+      new Prisma.PrismaClientKnownRequestError(
+        "lone leading surrogate in hex escape at line 1 column 456",
+        { code: "InvalidArg", clientVersion: "6.14.0" }
+      ),
+    ],
   ])("creates a pre-failed run with the envelope on %s", async (_name, error) => {
     triggerCall.mockRejectedValue(error);
     failedCall.mockResolvedValue("run_failed");
@@ -180,6 +196,27 @@ describe("BufferWindowTrigger task changed", () => {
     const w = window([item(1, { tags: [...blanks, "a\0b", "a"] })]);
     expect(await new BufferWindowTrigger().trigger(w, true, memo)).toBe(true);
     expect(failedCall.mock.calls[0]![0].tags).toEqual(["a"]);
+  });
+
+  // Catches: a tag with an unpaired surrogate kept on the failed run, so its write failed on the
+  // same tag as the run's and the window never became replayable.
+  it("drops unpaired-surrogate tags from the run and the failed run", async () => {
+    triggerCall.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError(
+        "lone leading surrogate in hex escape at line 1 column 456",
+        { code: "InvalidArg", clientVersion: "6.14.0" }
+      )
+    );
+    failedCall.mockResolvedValue("run_failed");
+
+    const w = window([item(1, { tags: ["ok", "bad\uD800"] })]);
+    expect(await new BufferWindowTrigger().trigger(w, true, memo)).toBe(true);
+    expect(triggerCall.mock.calls[0]![2].options.tags).toEqual(["ok"]);
+    const args = failedCall.mock.calls[0]![0];
+    expect(args.tags).toEqual(["ok"]);
+    expect(JSON.parse(args.payload).items).toEqual([
+      { data: JSON.stringify({ n: 1 }), dataType: "application/json" },
+    ]);
   });
 
   // Catches: a stale cache after a rollback that made the task buffered again failing the window.
@@ -336,6 +373,24 @@ describe("Replaying a window run", () => {
     expect(JSON.parse(packet.data!)).toEqual({
       items: [{ data: JSON.stringify({ a: 1 }), dataType: "application/json" }],
     });
+  });
+
+  // Catches: a superjson override with a reserved key or a deeply nested item threw superjson's own
+  // error, which the replay route logged as an unexpected failure instead of answering 400.
+  it("rejects an edited superjson item superjson can't serialize with a 400", async () => {
+    const deepItem = '{"a":'.repeat(3_500) + "{}" + "}".repeat(3_500);
+    for (const items of ['[{"constructor":"x"}]', `[${deepItem}]`]) {
+      const error = await windowReplay(
+        { payload: "{}", payloadType: BUFFER_ENVELOPE_PACKET_TYPE, annotations: null },
+        { payload: `{"json":${items}}`, payloadType: "application/super+json" }
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ServiceValidationError);
+      expect(error).toMatchObject({
+        status: 400,
+        message:
+          "Payload could not be serialized: it is too deeply nested or uses a reserved key (constructor, prototype, __proto__)",
+      });
+    }
   });
 
   it("leaves a run of any other task alone", async () => {

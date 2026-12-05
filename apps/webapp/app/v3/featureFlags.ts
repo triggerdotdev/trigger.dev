@@ -80,6 +80,8 @@ export const FEATURE_FLAG = {
   gateParkEnabled: "gateParkEnabled",
   // Global only, read per parking dequeue: the longest gate park in ms; 60,000 when unset.
   gateParkMaxMs: "gateParkMaxMs",
+  // Global only, read per trigger request from the in-memory flag snapshot; "log" when unset.
+  triggerContextDepthCheck: "triggerContextDepthCheck",
   deployBuildPathPreview: "deployBuildPathPreview",
   deployBuildPathStaging: "deployBuildPathStaging",
   deployBuildPathProduction: "deployBuildPathProduction",
@@ -295,6 +297,9 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.deploymentStatusMode]: z.enum(["off", "shadow", "enforce"]),
   [FEATURE_FLAG.gateParkEnabled]: z.boolean(),
   [FEATURE_FLAG.gateParkMaxMs]: z.coerce.number().int().min(1000).max(600_000),
+  // A trigger `context` nested deeper than the database accepts: "log" records it and lets the
+  // request through, "enforce" answers 400 before anything is created.
+  [FEATURE_FLAG.triggerContextDepthCheck]: z.enum(["off", "log", "enforce"]),
   [FEATURE_FLAG.deployBuildPathPreview]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathStaging]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathProduction]: DeployBuildPath,
@@ -394,6 +399,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.deploymentStatusMode,
   FEATURE_FLAG.gateParkEnabled,
   FEATURE_FLAG.gateParkMaxMs,
+  // Read per trigger request from the global flag snapshot only.
+  FEATURE_FLAG.triggerContextDepthCheck,
   // Read per deploy access check from the global flag snapshot only.
   FEATURE_FLAG.computeOnlyDeploys,
   FEATURE_FLAG.hasRemoteMcpEndpoints,
@@ -417,6 +424,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.deploymentStatusMode]: "ignored",
   [FEATURE_FLAG.gateParkEnabled]: "ignored",
   [FEATURE_FLAG.gateParkMaxMs]: "ignored",
+  [FEATURE_FLAG.triggerContextDepthCheck]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",
   [FEATURE_FLAG.runOpsMintKindPrev]: "derived",

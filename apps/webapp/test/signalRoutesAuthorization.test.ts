@@ -15,6 +15,15 @@ vi.mock("~/services/routeBuilders/apiBuilder.server", async (importOriginal) => 
   return { ...actual, createActionApiRoute: capture, createLoaderApiRoute: capture };
 });
 
+// Every send is under the per-environment limit.
+vi.mock("~/services/rateLimiter.server", () => ({
+  RateLimiter: class {
+    async limit() {
+      return { success: true, reset: 0 };
+    }
+  },
+}));
+
 const captured = new Map<string, { config: any; handler: any }>();
 
 async function route(path: string) {
@@ -61,5 +70,22 @@ describe("signal route authorization", () => {
       authentication: { type: "PUBLIC_JWT", environment: { id: "env_1" } },
     });
     expect(response.status).toBe(403);
+  });
+});
+
+describe("signal send route", () => {
+  // Catches: a payload too deeply nested for JSON.stringify threw a RangeError out of the size
+  // check, which answered 500 instead of telling the caller what's wrong.
+  it("answers a too deeply nested payload with a 400", async () => {
+    const { handler } = await route("~/routes/api.v1.signals");
+    let payload: unknown = 0;
+    for (let i = 0; i < 10_000; i++) payload = [payload];
+    const response: Response = await handler({
+      request: new Request("http://localhost/api/v1/signals", { method: "POST" }),
+      body: { name: "deep", payload },
+      authentication: { type: "PRIVATE", environment: { id: "env_1" } },
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Payload is too deeply nested to serialize" });
   });
 });

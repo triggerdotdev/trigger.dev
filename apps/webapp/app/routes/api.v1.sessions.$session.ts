@@ -8,6 +8,13 @@ import {
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
 import {
+  UNSTORABLE_TEXT_MESSAGE,
+  hasUnstorableText,
+  isDecimalTagError,
+  isJsonTooDeeplyNestedError,
+  isUnstorableTextError,
+} from "~/utils/prismaErrors";
+import {
   SessionTriggerConfigSchema,
   sessionPinsInEffect,
 } from "~/services/realtime/sessionRunManager.server";
@@ -139,6 +146,23 @@ const { action } = createActionApiRoute(
         return json(
           { error: "A session with this externalId already exists in this environment" },
           { status: 409 }
+        );
+      }
+      // Prisma refused the caller's JSON before writing anything.
+      if (isJsonTooDeeplyNestedError(error)) {
+        return json({ error: "metadata is too deeply nested" }, { status: 400 });
+      }
+      if (isDecimalTagError(error, body.metadata)) {
+        return json({ error: "metadata is not valid JSON for storage" }, { status: 400 });
+      }
+      if (isUnstorableTextError(error)) {
+        return json(
+          {
+            error: hasUnstorableText(body.metadata)
+              ? "metadata is not valid JSON for storage"
+              : UNSTORABLE_TEXT_MESSAGE,
+          },
+          { status: 400 }
         );
       }
       throw error;

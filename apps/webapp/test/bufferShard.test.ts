@@ -1383,6 +1383,21 @@ describe("Buffered item size", () => {
   });
 });
 
+describe("Buffered item nesting", () => {
+  // Catches: a JSON payload nested deeper than JSON.stringify can handle threw a RangeError, which
+  // the buffer route answered as a 500.
+  it("refuses a too deeply nested payload with a 400", () => {
+    let payload: unknown = 0;
+    for (let i = 0; i < 10_000; i++) payload = { a: payload };
+    expect(() => itemPacket(payload, undefined, "item 1: ")).toThrow(
+      expect.objectContaining({
+        message: "item 1: Payload is too deeply nested to serialize",
+        status: 400,
+      })
+    );
+  });
+});
+
 describe("BufferShard lease", () => {
   // Catches: an owner frozen past its lease while its log PUT was in flight landing the entry in
   // a number the sweeper deleted, then triggering windows the new owner also holds (run twice).

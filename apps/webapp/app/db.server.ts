@@ -34,6 +34,7 @@ import {
 import {
   captureInfrastructureErrors,
   infraErrorAlreadyLogged,
+  isUnstorableTextMessage,
   logTransactionInfrastructureError,
 } from "./utils/prismaErrors";
 import { singleton } from "./utils/singleton";
@@ -68,6 +69,26 @@ export type {
   WebhookDatabase,
   WebhookReplicaDatabase,
 };
+
+// Prisma's error log event. A caller's JSON nested too deeply is answered with a 400, so it logs
+// at warn: past the query engine's limit, or deep enough to overflow the client's serializer. So
+// does caller text that can't be stored (a NUL character or a lone surrogate). Every other error
+// stays at error.
+export function logPrismaErrorEvent(
+  name: string,
+  message: string,
+  fields: Record<string, unknown>
+) {
+  if (
+    message.includes("recursion limit exceeded") ||
+    message === "Maximum call stack size exceeded" ||
+    isUnstorableTextMessage(message)
+  ) {
+    logger.warn(name, fields);
+  } else {
+    logger.error(name, fields);
+  }
+}
 
 // Boundary logger for transac(): skips an error the client extension already
 // logged (and tagged) at the statement level, so a single failure is logged
@@ -992,7 +1013,7 @@ export function buildWriterClient({
     });
 
     client.$on("error", (log) => {
-      logger.error("PrismaClient error", {
+      logPrismaErrorEvent("PrismaClient error", log.message, {
         clientType,
         event: {
           timestamp: log.timestamp,
@@ -1198,7 +1219,7 @@ export function buildReplicaClient({
     });
 
     replicaClient.$on("error", (log) => {
-      logger.error("PrismaClient error", {
+      logPrismaErrorEvent("PrismaClient error", log.message, {
         clientType,
         event: {
           timestamp: log.timestamp,
@@ -1322,7 +1343,7 @@ function buildRunOpsClient({
     client.$on("error", (log) =>
       // The writer bridges P2002 -> 422 at the store boundary, so its infra errors are logged once
       // there (ignoreError). Replica errors are not on that write path, so they log normally.
-      logger.error("RunOpsPrismaClient error", {
+      logPrismaErrorEvent("RunOpsPrismaClient error", log.message, {
         clientType,
         event: log,
         ...(isWriter ? { ignoreError: true } : {}),

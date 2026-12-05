@@ -3,7 +3,8 @@ import { logger } from "~/services/logger.server";
 
 // Minimal structural logger so this stays decoupled from the concrete Logger
 // (and lets tests pass a capturing logger).
-type ErrorLogger = { error: (message: string, fields?: Record<string, unknown>) => void };
+type LogFn = (message: string, fields?: Record<string, unknown>) => void;
+type ErrorLogger = { error: LogFn };
 
 // Prisma connectivity / infrastructure error codes — engine- and
 // connection-level failures, not query- or validation-level ones. When the
@@ -15,6 +16,132 @@ const INFRASTRUCTURE_PRISMA_CODES = new Set([
   "P1008", // Operations timed out
   "P1017", // Server has closed the connection
 ]);
+
+/**
+ * True when Prisma refused a Json value from the caller for being nested too deeply. Its query
+ * engine rejects JSON nested past about 120 levels ("recursion limit exceeded"), and deeper still
+ * (a few thousand levels) its argument serializer overflows the stack. Neither writes anything.
+ */
+export function isJsonTooDeeplyNestedError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return (
+      error.code === "InvalidArg" &&
+      /recursion limit exceeded at line \d+ column \d+$/.test(error.message)
+    );
+  }
+  return error instanceof RangeError && error.message === "Maximum call stack size exceeded";
+}
+
+/**
+ * True when Prisma failed to serialize one of the caller's Json `values` because an object in it
+ * carries decimal.js's tag (`"toStringTag": "[object Decimal]"`): Prisma takes the object for a
+ * Decimal, and calling its missing `toFixed` throws a TypeError. Nothing is written. Walks every
+ * value in full, so call it only after a write failed.
+ */
+export function isDecimalTagError(error: unknown, ...values: unknown[]): boolean {
+  return error instanceof TypeError && someNested(values, isDecimalTagged);
+}
+
+// The webapp's client has query extensions, so Prisma deep-clones the arguments first, and the
+// clone takes a tagged object for a Decimal at any depth, "$type" subtrees included.
+function isDecimalTagged(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as Record<string, unknown>).toStringTag === "[object Decimal]"
+  );
+}
+
+/**
+ * True when `test` holds for any of `roots`, or for any item, own key or own value nested under
+ * them; stops at the first match. Array indexes are not tested as keys. Iterative, so a deep value
+ * can't overflow the stack, and only objects are queued, so a long array of primitives allocates
+ * nothing.
+ */
+function someNested(roots: unknown[], test: (value: unknown) => boolean): boolean {
+  const pending: object[] = [];
+  for (const root of roots) {
+    if (test(root)) return true;
+    if (typeof root === "object" && root !== null) pending.push(root);
+  }
+  while (pending.length > 0) {
+    const node = pending.pop()!;
+    if (Array.isArray(node)) {
+      // oxlint-disable-next-line typescript/prefer-for-of -- An indexed loop is about 4x faster on a long array of primitives.
+      for (let i = 0; i < node.length; i++) {
+        const item: unknown = node[i];
+        if (test(item)) return true;
+        if (typeof item === "object" && item !== null) pending.push(item);
+      }
+      continue;
+    }
+    const record = node as Record<string, unknown>;
+    // for...in reaches an own "__proto__" key (JSON.parse and Prisma's clone both make one), and
+    // the own property shadows the accessor when read back.
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) continue;
+      if (test(key)) return true;
+      const item = record[key];
+      if (test(item)) return true;
+      if (typeof item === "object" && item !== null) pending.push(item);
+    }
+  }
+  return false;
+}
+
+// Postgres refuses a NUL character in jsonb (22P05) and in text (22021); Prisma reports either as
+// an unknown request error carrying the code.
+const NUL_REFUSED = /PostgresError \{ code: "(22P05|22021)"/;
+// The query engine's JSON parser refuses a lone UTF-16 surrogate in the request before any SQL.
+const LONE_SURROGATE_REFUSED =
+  /lone leading surrogate in hex escape|unexpected end of hex escape|invalid unicode code point/;
+const UNSTORABLE_CHARACTER = /\u0000|\p{Cs}/u;
+
+export const UNSTORABLE_TEXT_MESSAGE =
+  "Request contains a NUL character or an unpaired surrogate, which can't be stored";
+
+// By name as well: the run-ops client's errors are instances of its own generated classes.
+function isPrismaErrorNamed(error: unknown, name: string): error is Error & { code?: unknown } {
+  return error instanceof Error && error.name === name;
+}
+
+/**
+ * True when Postgres or Prisma refused text the caller sent: a NUL character, or a lone UTF-16
+ * surrogate. Nothing is written.
+ */
+export function isUnstorableTextError(error: unknown): boolean {
+  if (
+    error instanceof Prisma.PrismaClientUnknownRequestError ||
+    isPrismaErrorNamed(error, "PrismaClientUnknownRequestError")
+  ) {
+    return NUL_REFUSED.test(error.message);
+  }
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError ||
+    isPrismaErrorNamed(error, "PrismaClientKnownRequestError")
+  ) {
+    return error.code === "InvalidArg" && LONE_SURROGATE_REFUSED.test(error.message);
+  }
+  return false;
+}
+
+/** The same refusal, from the message of Prisma's error log event. */
+export function isUnstorableTextMessage(message: string): boolean {
+  return NUL_REFUSED.test(message) || LONE_SURROGATE_REFUSED.test(message);
+}
+
+/**
+ * True when a string or key anywhere in `values` has a NUL character or a lone surrogate. Walks
+ * every value in full, so call it only after a write failed.
+ */
+export function hasUnstorableText(...values: unknown[]): boolean {
+  return someNested(values, isUnstorableString);
+}
+
+function isUnstorableString(value: unknown): boolean {
+  return typeof value === "string" && UNSTORABLE_CHARACTER.test(value);
+}
 
 /**
  * True when `error` is a Prisma infrastructure/connectivity failure (DB
@@ -102,7 +229,7 @@ export function infraErrorAlreadyLogged(error: unknown): boolean {
 // per-statement inside transactions, so converting it would break that.
 export function captureInfrastructureErrors<T extends PrismaClient>(
   client: T,
-  log: ErrorLogger = logger
+  log: ErrorLogger & { warn: LogFn } = logger
 ): T {
   return client.$extends({
     name: "infrastructure-error-capture",
@@ -112,7 +239,9 @@ export function captureInfrastructureErrors<T extends PrismaClient>(
           return await query(args);
         } catch (error) {
           if (isInfrastructureError(error)) {
-            log.error("prisma infrastructure error", {
+            // A NUL from the caller is answered with a 400, not a database failure.
+            const level = isUnstorableTextError(error) ? "warn" : "error";
+            log[level]("prisma infrastructure error", {
               model,
               operation,
               code: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined,

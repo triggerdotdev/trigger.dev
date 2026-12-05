@@ -61,7 +61,8 @@ export async function action({ request }: LoaderFunctionArgs) {
       return json({ error: "Invalid or Missing API key" }, { status: 401 });
     }
 
-    const parsedBody = RequestBodySchema.safeParse(await request.json());
+    // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
+    const parsedBody = RequestBodySchema.safeParse(await request.json().catch(() => undefined));
 
     if (!parsedBody.success) {
       return json(

@@ -6,6 +6,22 @@ import { startActiveSpan } from "~/v3/tracer.server";
 import { uploadPacketToObjectStore } from "~/v3/objectStore.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 
+/** JSON.stringify a payload, turning a stack overflow from deep nesting into a 400. */
+export function stringifyPayload(
+  payload: unknown,
+  message = "Payload is too deeply nested to serialize"
+): string {
+  try {
+    return JSON.stringify(payload);
+  } catch (error) {
+    // A payload nested deeper than the stack allows overflows JSON.stringify.
+    if (error instanceof RangeError) {
+      throw new ServiceValidationError(message, 400);
+    }
+    throw error;
+  }
+}
+
 export class DefaultPayloadProcessor implements PayloadProcessor {
   async process(request: TriggerTaskRequest): Promise<IOPacket> {
     return await startActiveSpan("handlePayloadPacket()", async (span) => {
@@ -59,7 +75,7 @@ export class DefaultPayloadProcessor implements PayloadProcessor {
 
   #createPayloadPacket(payload: any, payloadType: string): IOPacket {
     if (payloadType === "application/json") {
-      return { data: JSON.stringify(payload), dataType: "application/json" };
+      return { data: stringifyPayload(payload), dataType: "application/json" };
     }
 
     if (typeof payload === "string") {

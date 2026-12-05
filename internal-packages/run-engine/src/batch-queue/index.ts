@@ -1,4 +1,4 @@
-import { createRedisClient, type Redis } from "@internal/redis";
+import { createRedisClient, ReplyError, type Redis } from "@internal/redis";
 import {
   startSpan,
   type Counter,
@@ -64,6 +64,12 @@ const QUEUE_WAIT_BUCKETS_MS = [
 // BatchQueue uses a single shared worker queue - FairQueue handles fair scheduling,
 // then all messages are routed to this queue for BatchQueue's own consumer loop.
 const BATCH_WORKER_QUEUE_ID = "batch-worker-queue";
+
+// Error replies Redis sends before it runs a script (NOPERM: an ACL that denies EVALSHA), or
+// (OOM, READONLY, NOREPLICAS for a script without flags) at the script's first write, so nothing
+// was stored.
+const NOTHING_WRITTEN_REPLY =
+  /^(OOM|NOPERM|NOSCRIPT|LOADING|BUSY|READONLY|MASTERDOWN|NOREPLICAS|CROSSSLOT|CLUSTERDOWN|MOVED|ASK|TRYAGAIN)\b/;
 
 export class BatchQueue {
   private fairQueue: FairQueue<typeof BatchItemPayloadSchema>;
@@ -381,17 +387,40 @@ export class BatchQueue {
     };
 
     // Enqueue single message
-    await this.fairQueue.enqueue({
-      queueId,
-      tenantId: envId,
-      payload,
-      timestamp: meta.createdAt + itemIndex, // Preserve ordering by index
-      metadata: {
-        batchId,
-        friendlyId: meta.friendlyId,
-        envId,
-      },
-    });
+    try {
+      await this.fairQueue.enqueue({
+        queueId,
+        tenantId: envId,
+        payload,
+        timestamp: meta.createdAt + itemIndex, // Preserve ordering by index
+        metadata: {
+          batchId,
+          friendlyId: meta.friendlyId,
+          envId,
+        },
+      });
+    } catch (error) {
+      // Unmark only when nothing was written, so a retry enqueues the item instead of being
+      // deduplicated: a serialization error thrown before the Redis call, or an error reply Redis
+      // sends before the enqueue script runs (or at its first write). Any other error may come
+      // after the message was queued (a lost reply, or a failure midway through the script, which
+      // Redis doesn't roll back), so the mark stays and a retry is deduplicated rather than
+      // running the item twice.
+      if (
+        error instanceof RangeError ||
+        error instanceof TypeError ||
+        (error instanceof ReplyError && NOTHING_WRITTEN_REPLY.test((error as Error).message))
+      ) {
+        await this.completionTracker.unmarkItemEnqueued(batchId, itemIndex).catch((unmarkError) => {
+          this.logger.error("Failed to unmark batch item after enqueue failure", {
+            batchId,
+            itemIndex,
+            error: unmarkError instanceof Error ? unmarkError.message : String(unmarkError),
+          });
+        });
+      }
+      throw error;
+    }
 
     // Record metric
     this.itemsEnqueuedCounter?.add(1, { environment_type: meta.environmentType });

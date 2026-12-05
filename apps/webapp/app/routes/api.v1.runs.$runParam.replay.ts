@@ -17,6 +17,7 @@ import { sanitizeTriggerSource } from "~/utils/triggerSource";
 import { clientSafeErrorMessage } from "~/utils/prismaErrors";
 import { readBoundedBodyText } from "~/utils/boundedRequestBody.server";
 import { safeJsonParse } from "~/utils/json";
+import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
 
 const ParamsSchema = z.object({
   /* This is the run friendly ID */
@@ -210,7 +211,7 @@ const { action } = createActionApiRoute(
             ? undefined
             : overrides.payloadType === "application/super+json"
               ? (overrides.payload as string)
-              : JSON.stringify(overrides.payload),
+              : stringifyPayload(overrides.payload),
         payloadType: overrides.payloadType ?? "application/json",
         metadata: overrides.metadata,
         tags: typeof overrides.tags === "string" ? [overrides.tags] : overrides.tags,

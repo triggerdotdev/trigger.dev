@@ -52,7 +52,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     const { projectRef } = parsedParams.data;
 
-    const rawBody = await request.json();
+    // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
+    const rawBody = await request.json().catch(() => undefined);
     const body = CreateBackgroundWorkerRequestBody.safeParse(rawBody);
 
     if (!body.success) {

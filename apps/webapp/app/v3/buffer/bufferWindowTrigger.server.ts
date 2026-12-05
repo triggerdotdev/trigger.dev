@@ -8,6 +8,7 @@ import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import { TriggerFailedTaskService } from "~/runEngine/services/triggerFailedTask.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
+import { hasUnstorableText, isUnstorableTextError } from "~/utils/prismaErrors";
 import { withoutRunDebugLogs } from "../eventRepository/index.server";
 import { OutOfEntitlementError } from "../outOfEntitlementError.server";
 import { engine } from "../runEngine.server";
@@ -39,11 +40,13 @@ const TRIGGER_DEADLINE_MS = 3 * REQUEST_TIMEOUT_MS;
 const MAX_OVERDUE_TRIGGERS = 8;
 
 /**
- * A failure that retrying won't fix: no entitlement, or a request the task can't take (its version
- * can't run, no worker group). A full queue, a 429 or a 5xx is transient.
+ * A failure that retrying won't fix: no entitlement, a request the task can't take (its version
+ * can't run, no worker group), or text Postgres can't store (a NUL or lone surrogate in an item's
+ * options). A full queue, a 429 or a 5xx is transient.
  */
 function isPermanentWindowFailure(error: unknown): boolean {
   if (error instanceof OutOfEntitlementError) return true;
+  if (isUnstorableTextError(error)) return true;
   if (!(error instanceof ServiceValidationError)) return false;
   if (error instanceof QueueSizeLimitExceededError) return false;
   const status = error.status ?? 400;
@@ -53,13 +56,17 @@ function isPermanentWindowFailure(error: unknown): boolean {
 /** When the window was due: its deadline, or when it closed full before it. */
 const dueAt = (window: LoggedWindow) => Math.min(window.closedAt, window.deadline);
 
-/** A window's run gets the merged tags of its items, up to 10. Blank tags are dropped, as triggers drop them, and so are tags Postgres can't store (NUL). */
+/**
+ * A window's run gets the merged tags of its items, up to 10. Blank tags are dropped, as triggers
+ * drop them, and so are tags Postgres can't store (a NUL or an unpaired surrogate), so the failed
+ * run that holds a window whose run couldn't be created can still be written.
+ */
 const windowTags = (window: LoggedWindow) =>
   [
     ...new Set(
       window.items
         .flatMap(({ item }) => item.tags ?? [])
-        .filter((tag) => tag.trim().length > 0 && !tag.includes("\0"))
+        .filter((tag) => tag.trim().length > 0 && !hasUnstorableText(tag))
     ),
   ].slice(0, 10);
 
