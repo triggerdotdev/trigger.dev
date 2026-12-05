@@ -57,7 +57,7 @@ export class SelectBestEnvironmentPresenter {
         where: {
           ...(projectRef ? { externalRef: projectRef } : { id: projectId }),
           deletedAt: null,
-          organization: { members: { some: { userId: user.id } } },
+          organization: { deletedAt: null, members: { some: { userId: user.id } } },
         },
         include: {
           organization: true,
@@ -106,6 +106,7 @@ export class SelectBestEnvironmentPresenter {
       where: {
         deletedAt: null,
         organization: {
+          deletedAt: null,
           members: { some: { userId: user.id } },
         },
       },

@@ -46,6 +46,7 @@ export async function createProject(
     where: {
       slug: organizationSlug,
       members: { some: { userId } },
+      deletedAt: null,
     },
   });
 

@@ -1,4 +1,5 @@
 import { type LoaderFunctionArgs, redirect } from "@remix-run/server-runtime";
+import { prisma } from "~/db.server";
 import { getUsersInvites } from "~/models/member.server";
 import { SelectBestEnvironmentPresenter } from "~/presenters/SelectBestEnvironmentPresenter.server";
 import { requireUser } from "~/services/session.server";
@@ -23,7 +24,17 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       return redirect(invitesPath());
     }
 
-    //this should only happen if the user has no projects, and no invites
+    // A live organization with no projects yet: create the project there.
+    const organization = await prisma.organization.findFirst({
+      where: { members: { some: { userId: user.id } }, deletedAt: null },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (organization) {
+      return redirect(`${newProjectPath(organization)}${url.search}`);
+    }
+
+    //this should only happen if the user has no organizations, and no invites
     return redirect(newOrganizationPath());
   }
 };

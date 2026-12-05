@@ -46,7 +46,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
   const { organizationSlug } = OrganizationParamsSchema.parse(params);
 
   const organization = await prisma.organization.findFirst({
-    where: { slug: organizationSlug, members: { some: { userId } } },
+    where: { slug: organizationSlug, members: { some: { userId } }, deletedAt: null },
     select: {
       id: true,
       title: true,
