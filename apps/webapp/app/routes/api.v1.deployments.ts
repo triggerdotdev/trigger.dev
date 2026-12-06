@@ -25,7 +25,7 @@ const DEPLOYMENT_ACCESS_DENIED_CODE = "DEPLOYMENT_ACCESS_DENIED";
 export async function action({ request, params }: ActionFunctionArgs) {
   // Ensure this is a POST request
   if (request.method.toUpperCase() !== "POST") {
-    return { status: 405, body: "Method Not Allowed" };
+    return json({ error: "Method Not Allowed" }, { status: 405 });
   }
 
   // Next authenticate the request

@@ -9,28 +9,40 @@ import {
   OrganizationSettingsSideMenu,
 } from "~/components/navigation/OrganizationSettingsSideMenu";
 import { useOrganization } from "~/hooks/useOrganizations";
+import { resolveOrgIdFromSlug } from "~/models/organization.server";
 import { rbac } from "~/services/rbac.server";
+import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { ssoController } from "~/services/sso.server";
+import { OrganizationParamsSchema } from "~/utils/pathBuilder";
 
 const SETTINGS_ROUTE_ID = "routes/_app.orgs.$organizationSlug.settings";
 
-export const loader = async () => {
-  const [isUsingPlugin, isSsoUsingPlugin] = await Promise.all([
-    rbac.isUsingPlugin(),
-    ssoController.isUsingPlugin(),
-  ]);
-  return typedjson({
-    buildInfo: {
-      appVersion: process.env.BUILD_APP_VERSION,
-      packageVersion: coreVersion,
-      gitSha: process.env.BUILD_GIT_SHA,
-      gitRefName: process.env.BUILD_GIT_REF_NAME,
-      buildTimestampSeconds: process.env.BUILD_TIMESTAMP_SECONDS,
-    } satisfies BuildInfo,
-    isUsingPlugin,
-    isSsoUsingPlugin,
-  });
-};
+export const loader = dashboardLoader(
+  {
+    params: OrganizationParamsSchema,
+    context: async (params) => {
+      const organizationId = await resolveOrgIdFromSlug(params.organizationSlug);
+      return organizationId ? { organizationId } : {};
+    },
+  },
+  async () => {
+    const [isUsingPlugin, isSsoUsingPlugin] = await Promise.all([
+      rbac.isUsingPlugin(),
+      ssoController.isUsingPlugin(),
+    ]);
+    return typedjson({
+      buildInfo: {
+        appVersion: process.env.BUILD_APP_VERSION,
+        packageVersion: coreVersion,
+        gitSha: process.env.BUILD_GIT_SHA,
+        gitRefName: process.env.BUILD_GIT_REF_NAME,
+        buildTimestampSeconds: process.env.BUILD_TIMESTAMP_SECONDS,
+      } satisfies BuildInfo,
+      isUsingPlugin,
+      isSsoUsingPlugin,
+    });
+  }
+);
 
 function SettingsChrome({
   buildInfo,

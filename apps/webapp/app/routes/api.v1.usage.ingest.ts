@@ -5,7 +5,7 @@ import { reportComputeUsage } from "~/services/platform.v3.server";
 export async function action({ request }: ActionFunctionArgs) {
   // Ensure this is a POST request
   if (request.method.toUpperCase() !== "POST") {
-    return { status: 405, body: "Method Not Allowed" };
+    return new Response("Method Not Allowed", { status: 405 });
   }
 
   try {

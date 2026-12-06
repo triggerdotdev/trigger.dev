@@ -19,7 +19,7 @@ const ParamsSchema = z.object({
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   if (request.method.toUpperCase() !== "GET") {
-    return { status: 405, body: "Method Not Allowed" };
+    return new Response("Method Not Allowed", { status: 405 });
   }
 
   const userId = await requireUserId(request);

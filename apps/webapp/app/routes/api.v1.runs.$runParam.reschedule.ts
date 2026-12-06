@@ -20,7 +20,7 @@ const ParamsSchema = z.object({
 
 export async function action({ request, params }: ActionFunctionArgs) {
   if (request.method.toUpperCase() !== "POST") {
-    return { status: 405, body: "Method Not Allowed" };
+    return json({ error: "Method Not Allowed" }, { status: 405 });
   }
 
   const authResult = await authenticateApiKeyWithScope(request, {
