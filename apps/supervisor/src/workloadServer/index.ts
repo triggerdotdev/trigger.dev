@@ -1181,15 +1181,18 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 }
                 this.logger.debug("Run continuation request", { params });
 
-                // Cancel any pending delayed snapshot for this run
-                this.snapshotService?.cancel(params.runFriendlyId);
-
                 const caller = {
                   runId: params.runFriendlyId,
                   runnerId: await this.runnerIdFromRequest(req),
                   sourceIp: req.socket.remoteAddress,
                   claims: auth.claims,
                 };
+
+                // Cancel before the continue await, or the pending snapshot can dispatch and pause a
+                // VM that has moved on. Only the caller's own: auth covers the deployment, not the run.
+                if (caller.runnerId) {
+                  this.snapshotService?.cancel(params.runFriendlyId, caller.runnerId);
+                }
                 const proxy = this.secretProxyFor(auth.workloadNetwork);
                 const tracked = proxy?.tracks(params.runFriendlyId);
                 const placement =

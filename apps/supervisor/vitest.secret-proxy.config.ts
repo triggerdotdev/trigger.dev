@@ -15,6 +15,7 @@ export default defineConfig({
       "src/workloadServer/workloadServer.heartbeat.test.ts",
       "src/workloadServer/workloadServer.auth.test.ts",
       "src/workloadServer/workloadServer.runnerIdentity.test.ts",
+      "src/workloadServer/workloadServer.continueCancel.test.ts",
       "src/services/runnerIdentity.test.ts",
       "src/workloadManager/kubernetesTokenSecret.cluster.test.ts",
     ],
