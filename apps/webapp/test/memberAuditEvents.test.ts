@@ -958,6 +958,71 @@ describe("member removal audit events", () => {
   );
 });
 
+describe("member removal key events", () => {
+  // Catches: a removal recording one event per archived branch, which a member can create without
+  // limit, overflowing the shared audit queue; or the count of those branches' keys not being
+  // recorded at all.
+  postgresTest(
+    "records key events for active branches and counts archived ones on member.removed",
+    async ({ prisma }) =>
+      inAuditedRequest(async () => {
+        prismaHolder.client = prisma;
+        const { removeTeamMember } = await import("~/models/removeTeamMember.server");
+        const { organization, admin, member, regularMember } = await seedOrg(prisma);
+        const project = await prisma.project.create({
+          data: {
+            name: "Project",
+            slug: `project-${suffix()}`,
+            externalRef: `proj_${suffix()}`,
+            organizationId: organization.id,
+          },
+        });
+        const activeCount = 2;
+        const archivedCount = 1_500;
+        const archivedAt = new Date();
+        await prisma.runtimeEnvironment.createMany({
+          data: Array.from({ length: activeCount + archivedCount }, (_, index) => ({
+            slug: `branch-${index}-${suffix()}`,
+            shortcode: `sc-${index}-${suffix()}`,
+            apiKey: `tr_dev_${index}_${suffix()}`,
+            pkApiKey: `pk_dev_${index}_${suffix()}`,
+            type: "DEVELOPMENT" as const,
+            projectId: project.id,
+            organizationId: organization.id,
+            orgMemberId: regularMember.id,
+            archivedAt: index < activeCount ? null : archivedAt,
+          })),
+        });
+        const active = await prisma.runtimeEnvironment.findMany({
+          where: { orgMemberId: regularMember.id, archivedAt: null },
+          select: { id: true },
+        });
+
+        const recorded = await startRecording();
+        await removeTeamMember(
+          { userId: admin.id, slug: organization.slug, memberId: regularMember.id },
+          prisma
+        );
+
+        const events = await recordedEvents(recorded);
+        const rotated = events.filter((event) => event.action === "api_key.rotated");
+        expect(rotated.map((event) => event.environmentId).sort()).toEqual(
+          active.map((env) => env.id).sort()
+        );
+        expect(events.filter((event) => event.action === "member.removed")).toEqual([
+          {
+            category: "members",
+            action: "member.removed",
+            organizationId: organization.id,
+            target: { type: "member", id: regularMember.id, name: member.email },
+            changes: { archivedBranchKeysRotated: archivedCount },
+          },
+        ]);
+        expect(events).toHaveLength(activeCount + 1);
+      })
+  );
+});
+
 describe("a former member's role", () => {
   // Catches: a former Owner's leftover role coming back when they rejoin through SSO or Directory
   // Sync, which join without an invite. (The invite path is covered end to end.)

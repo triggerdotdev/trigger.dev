@@ -38,6 +38,7 @@ const FIELDS: Record<string, { label: string; format: Format; none?: string }> =
   // The name above says it; the id means nothing to a reader.
   copiedFromEnvironmentId: { label: "", format: "hidden" },
   reason: { label: "Reason", format: "text" },
+  archivedBranchKeysRotated: { label: "Archived branch keys rotated", format: "text" },
 };
 
 type Recorded = string | number | boolean | null;

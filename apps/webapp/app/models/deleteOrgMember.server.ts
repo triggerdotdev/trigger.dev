@@ -81,7 +81,7 @@ export async function deleteOrgMember(
       orgMemberId: member.id,
       type: "DEVELOPMENT",
     },
-    select: { id: true, projectId: true, apiKey: true },
+    select: { id: true, projectId: true, apiKey: true, archivedAt: true },
   });
   const credentials: MemberRemovalCredentials = {
     organizationId: member.organizationId,
@@ -102,6 +102,7 @@ export async function deleteOrgMember(
         previousApiKey: environment.apiKey,
         apiKey: preparedKey ?? generateRootApiKey("DEVELOPMENT").apiKey,
         fingerprintSaved: preparedKey !== undefined,
+        archived: environment.archivedAt !== null,
       });
     }
     const ids = credentials.rotatedRootApiKeys.map((rotated) => rotated.environmentId);

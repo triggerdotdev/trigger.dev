@@ -17,6 +17,7 @@ import type { MembershipSource, OrgMemberJoinMethod } from "~/models/member.serv
 import { isOrganizationJoinAllowed } from "~/services/accessPolicy.server";
 import { auditLogs } from "~/services/auditLogs/auditLogs.server";
 import {
+  memberRemovalAuditChanges,
   recordMemberRemovalCredentials,
   SYSTEM_ACTOR,
 } from "~/services/credentialFingerprints.server";
@@ -29,7 +30,10 @@ import {
   revokePersonalAccessToken,
 } from "~/services/personalAccessToken.server";
 
-/** Removes a membership the way a removal does: development keys rotated, under the member lock. */
+/**
+ * Removes a membership the way a removal does: development keys rotated, under the member lock.
+ * Returns what `member.removed` records about the removal's keys.
+ */
 export async function deleteMembership(memberId: string, organizationId: string) {
   const member = { id: memberId, organizationId };
   // The new development keys' fingerprints are saved first: a failed save fails the removal.
@@ -44,6 +48,7 @@ export async function deleteMembership(memberId: string, organizationId: string)
     throw new Error("Failed to delete organization member");
   }
   recordMemberRemovalCredentials(result.credentials, SYSTEM_ACTOR);
+  return memberRemovalAuditChanges(result.credentials);
 }
 
 /** The member a role change event names: their membership and email. */
@@ -429,13 +434,14 @@ export async function removeOrgMemberForDirectory(
     }
   }
 
-  await deleteMembership(member.id, organizationId);
+  const changes = await deleteMembership(member.id, organizationId);
   await enqueueAttioMemberSync({ organizationId, userId });
   auditLogs.record({
     category: "members",
     action: "member.removed",
     organizationId,
     target: memberAuditTarget(member),
+    ...(changes ? { changes } : {}),
     ...attribution,
   });
   // Clears project-scoped roles too, and is a no-op if they've rejoined by now.

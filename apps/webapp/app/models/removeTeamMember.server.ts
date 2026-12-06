@@ -5,6 +5,7 @@ import { enqueueAttioMemberSync } from "~/services/attio.server";
 import { auditLogs } from "~/services/auditLogs/auditLogs.server";
 import { rbac } from "~/services/rbac.server";
 import {
+  memberRemovalAuditChanges,
   recordMemberRemovalCredentials,
   userActor,
 } from "~/services/credentialFingerprints.server";
@@ -120,11 +121,13 @@ export async function removeTeamMember(
     });
   }
   await enqueueAttioMemberSync({ organizationId: org.id, userId: result.target.userId });
+  const changes = memberRemovalAuditChanges(result.credentials);
   auditLogs.record({
     category: "members",
     action: "member.removed",
     organizationId: org.id,
     target: memberAuditTarget(result.target),
+    ...(changes ? { changes } : {}),
   });
   return result.target;
 }

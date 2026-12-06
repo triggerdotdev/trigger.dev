@@ -200,6 +200,8 @@ export type MemberRemovalCredentials = {
     apiKey: string;
     /** False for a key made inside the removal, whose fingerprint is saved after commit. */
     fingerprintSaved: boolean;
+    /** An archived branch: its key is never handed out, so it gets no event of its own. */
+    archived: boolean;
   }[];
   revokedApiKeys: {
     id: string;
@@ -221,6 +223,19 @@ export type MemberRemovalCredentials = {
  * job with batched writes, not one per key. Never throws. `actor` made the removal: it created the
  * new keys and revoked the old ones.
  */
+/**
+ * What `member.removed` records about the removal's keys: how many archived branches' root keys it
+ * rotated, which get no `api_key.rotated` event of their own. Undefined when there were none.
+ */
+export function memberRemovalAuditChanges(
+  credentials: MemberRemovalCredentials
+): { archivedBranchKeysRotated: number } | undefined {
+  const archivedBranchKeysRotated = credentials.rotatedRootApiKeys.filter(
+    (rotated) => rotated.archived
+  ).length;
+  return archivedBranchKeysRotated > 0 ? { archivedBranchKeysRotated } : undefined;
+}
+
 export function recordMemberRemovalCredentials(
   credentials: MemberRemovalCredentials,
   actor: AuditLogActor | null
@@ -312,7 +327,11 @@ function recordMemberRemovalEvents(
     last4s.push(graceEnded.apiKey.slice(-4));
     graceEndedLast4s.set(graceEnded.environmentId, last4s);
   }
+  // A member can own any number of archived branches, so they're counted on `member.removed`
+  // (`memberRemovalAuditChanges`) instead: one event each could overflow the audit queue. Their
+  // fingerprints still record each key's revocation.
   for (const rotated of credentials.rotatedRootApiKeys) {
+    if (rotated.archived) continue;
     const previousKeyLast4 = rotated.previousApiKey.slice(-4);
     const newKeyLast4 = rotated.apiKey.slice(-4);
     auditLogs.record({
