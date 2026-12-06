@@ -1,6 +1,7 @@
 import type { TypedResponse } from "@remix-run/server-runtime";
 import { json } from "@remix-run/server-runtime";
-import { isPendingUnitInProgress, SnapshotStateExpiredError } from "@internal/run-store";
+import { isExpiredSnapshotOfFinishedRun } from "@internal/run-engine";
+import { isPendingUnitInProgress } from "@internal/run-store";
 import { RunId, SnapshotId } from "@trigger.dev/core/v3/isomorphic";
 import type { WorkloadHeartbeatResponseBody } from "@trigger.dev/core/v3/workers";
 import { z } from "zod";
@@ -10,7 +11,6 @@ import { devWorkerAuthorization } from "~/services/devWorkerAuthorization.server
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
-import { isFinalRunStatus } from "~/v3/taskStatus";
 
 const { action } = createActionApiRoute(
   {
@@ -55,7 +55,7 @@ const { action } = createActionApiRoute(
         return json({ error: "Snapshot read temporarily unavailable" }, { status: 503 });
       }
       // The run finished and its snapshot state has since expired: there is nothing to heartbeat.
-      if (error instanceof SnapshotStateExpiredError && run && isFinalRunStatus(run.status)) {
+      if (run && isExpiredSnapshotOfFinishedRun(error, run)) {
         return json(
           { error: "Run already finished" },
           { status: 409, headers: { "x-should-retry": "false" } }

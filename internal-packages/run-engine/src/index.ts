@@ -129,7 +129,10 @@ export {
   createCompletedWaitpointResolver,
   createStoreRunCompletedWaitpointResolver,
 } from "./engine/systems/completedWaitpointResolver.js";
-export { enhanceExecutionSnapshotWithWaitpoints } from "./engine/systems/executionSnapshotSystem.js";
+export {
+  enhanceExecutionSnapshotWithWaitpoints,
+  isExpiredSnapshotOfFinishedRun,
+} from "./engine/systems/executionSnapshotSystem.js";
 export { parseGates, type ParsedGate } from "./engine/gateParsing.js";
 
 export { createWaitpointResultRunStore } from "./engine/systems/waitpointResultRunStore.js";

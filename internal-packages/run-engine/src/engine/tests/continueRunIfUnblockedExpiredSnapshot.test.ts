@@ -6,16 +6,19 @@
 import { assertNonNullable, containerTest } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
 import { setTimeout } from "node:timers/promises";
-import type { RedisOptions } from "@internal/redis";
-import type { PrismaClient } from "@trigger.dev/database";
+import { createRedisClient, type RedisOptions } from "@internal/redis";
+import type { Prisma, PrismaClient } from "@trigger.dev/database";
 import { expect } from "vitest";
 import {
+  hasRedisPrimaryBirth,
   PostgresRunStore,
   RedisSnapshotStore,
+  residencyKey,
   SnapshotReadUnavailableError,
   SnapshotStateExpiredError,
   TaskRunExecutionSnapshotStore,
 } from "@internal/run-store";
+import { LatestExecutionSnapshotNotFoundError } from "../errors.js";
 import { RunEngine } from "../index.js";
 import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
@@ -148,7 +151,84 @@ async function cancelWhileSuspendedOnWait(
   return { run, waitpoint };
 }
 
+// What the completed TTL does once a flagged run's marker expires with its state.
+async function ageOut(
+  snapshotStore: RedisSnapshotStore,
+  redisOptions: RedisOptions,
+  runId: string
+) {
+  const raw = createRedisClient(redisOptions);
+  try {
+    await snapshotStore.dropRun(runId);
+    await raw.del(residencyKey(runId));
+  } finally {
+    await raw.quit();
+  }
+  expect(await snapshotStore.getLatest(runId)).toBeNull();
+  expect(await snapshotStore.readBirthResidency(runId)).toBeUndefined();
+}
+
+// A run born before its redis-primary birth was recorded on the row.
+async function unflag(prisma: PrismaClient, runId: string) {
+  const row = await prisma.taskRun.findFirstOrThrow({ where: { id: runId } });
+  expect(hasRedisPrimaryBirth(row.annotations)).toBe(true);
+  const { redisPrimaryBirth: _, ...rest } = row.annotations as Prisma.JsonObject;
+  await prisma.taskRun.update({ where: { id: runId }, data: { annotations: rest } });
+}
+
 describe("continueRunIfUnblocked with expired redis-primary snapshot state", () => {
+  containerTest(
+    "a flagged run is skipped as finished once its state and marker have aged out",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        const { run, waitpoint } = await cancelWhileSuspendedOnWait(
+          engine,
+          snapshotStore,
+          env,
+          prisma,
+          5
+        );
+        await ageOut(snapshotStore, redisOptions, run.id);
+
+        expect((await engine.completeWaitpoint({ id: waitpoint.id })).status).toBe("COMPLETED");
+        const result = await engine.waitpointSystem.continueRunIfUnblocked({ runId: run.id });
+        expect(result).toEqual({ status: "skipped", reason: "run is finished" });
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  containerTest(
+    "a run born before the flag still fails once its state and marker are gone",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        const { run, waitpoint } = await cancelWhileSuspendedOnWait(
+          engine,
+          snapshotStore,
+          env,
+          prisma,
+          6
+        );
+        await unflag(prisma, run.id);
+        await ageOut(snapshotStore, redisOptions, run.id);
+
+        expect((await engine.completeWaitpoint({ id: waitpoint.id })).status).toBe("COMPLETED");
+        await expect(
+          engine.waitpointSystem.continueRunIfUnblocked({ runId: run.id })
+        ).rejects.toBeInstanceOf(LatestExecutionSnapshotNotFoundError);
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
   containerTest(
     "a run cancelled while suspended on a wait is skipped as finished once its state has expired",
     async ({ prisma, redisOptions }) => {

@@ -2284,7 +2284,7 @@ export class WaitpointSystem {
           { skipCompletedWaitpoints: true }
         );
       } catch (error) {
-        if (!isExpiredSnapshotOfFinishedRun(error, run.status)) {
+        if (!isExpiredSnapshotOfFinishedRun(error, run)) {
           throw error;
         }
         this.$.logger.warn("continueRunIfUnblocked: snapshot state expired, run already finished", {
@@ -3019,7 +3019,14 @@ export class WaitpointSystem {
     const publishedRun = await this.$.runStore.findRunOnPrimary(
       { id: params.runId },
       {
-        select: { status: true, output: true, outputType: true, error: true, organizationId: true },
+        select: {
+          status: true,
+          annotations: true,
+          output: true,
+          outputType: true,
+          error: true,
+          organizationId: true,
+        },
       }
     );
     if (!publishedRun) throw new Error(`RUN waitpoint child not committed: ${params.runId}`);
@@ -3045,7 +3052,7 @@ export class WaitpointSystem {
           return;
         }
       } catch (error) {
-        if (!isExpiredSnapshotOfFinishedRun(error, publishedRun.status)) throw error;
+        if (!isExpiredSnapshotOfFinishedRun(error, publishedRun)) throw error;
       }
     }
 
@@ -3300,7 +3307,7 @@ export class WaitpointSystem {
           );
           finished = snapshot.executionStatus === "FINISHED";
         } catch (error) {
-          if (!isExpiredSnapshotOfFinishedRun(error, runAfterLock.status)) {
+          if (!isExpiredSnapshotOfFinishedRun(error, runAfterLock)) {
             throw error;
           }
           this.$.logger.warn(

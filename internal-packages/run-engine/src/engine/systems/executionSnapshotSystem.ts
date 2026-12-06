@@ -20,6 +20,7 @@ import type {
   SnapshotRouteWire,
 } from "@internal/run-store";
 import {
+  hasRedisPrimaryBirth,
   SnapshotReadUnavailableError,
   SnapshotStateExpiredError,
   snapshotRouteFromSnapshot,
@@ -216,9 +217,27 @@ async function fetchWaitpointsInChunks(
  * True when a snapshot read failed because a redis-primary run's state aged out and the run row is
  * final. Snapshot state only gets a TTL from a FINISHED entry, so a final row means the run finished.
  * Expired state on a non-final row is lost state and must keep failing closed.
+ *
+ * Once the residency marker ages out too, the read finds no snapshot. Only the row's redis-primary
+ * birth flag tells that apart from a run that never had one, such as a run created already failed.
  */
-export function isExpiredSnapshotOfFinishedRun(error: unknown, runStatus: TaskRunStatus): boolean {
-  return error instanceof SnapshotStateExpiredError && isFinalRunStatus(runStatus);
+export function isExpiredSnapshotOfFinishedRun(
+  error: unknown,
+  run: { status: TaskRunStatus; annotations: unknown }
+): boolean {
+  if (!isFinalRunStatus(run.status)) return false;
+  return (
+    error instanceof SnapshotStateExpiredError ||
+    (hasRedisPrimaryBirth(run.annotations) && isLatestSnapshotNotFound(error))
+  );
+}
+
+/** A latest-snapshot read that found no snapshot (a 404 when env-scoped). */
+export function isLatestSnapshotNotFound(error: unknown): boolean {
+  return (
+    error instanceof LatestExecutionSnapshotNotFoundError ||
+    (error instanceof ServiceValidationError && error.status === 404)
+  );
 }
 
 type FinishedRunRow<S extends Prisma.TaskRunSelect> = Prisma.TaskRunGetPayload<{

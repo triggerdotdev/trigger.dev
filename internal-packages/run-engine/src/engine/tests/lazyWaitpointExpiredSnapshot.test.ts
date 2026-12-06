@@ -7,16 +7,19 @@
 import { assertNonNullable, containerTest } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
 import { setTimeout } from "node:timers/promises";
-import type { RedisOptions } from "@internal/redis";
-import type { PrismaClient } from "@trigger.dev/database";
+import { createRedisClient, type RedisOptions } from "@internal/redis";
+import type { Prisma, PrismaClient } from "@trigger.dev/database";
 import { expect } from "vitest";
 import {
+  hasRedisPrimaryBirth,
   PostgresRunStore,
   RedisSnapshotStore,
+  residencyKey,
   SnapshotReadUnavailableError,
   SnapshotStateExpiredError,
   TaskRunExecutionSnapshotStore,
 } from "@internal/run-store";
+import { LatestExecutionSnapshotNotFoundError } from "../errors.js";
 import { RunEngine } from "../index.js";
 import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
@@ -112,7 +115,85 @@ async function expire(snapshotStore: RedisSnapshotStore, runId: string) {
   expect(await snapshotStore.readBirthResidency(runId)).toBe("redis-primary");
 }
 
+// What the completed TTL does once a flagged run's marker expires with its state.
+async function ageOut(
+  snapshotStore: RedisSnapshotStore,
+  redisOptions: RedisOptions,
+  runId: string
+) {
+  const raw = createRedisClient(redisOptions);
+  try {
+    await snapshotStore.dropRun(runId);
+    await raw.del(residencyKey(runId));
+  } finally {
+    await raw.quit();
+  }
+  expect(await snapshotStore.getLatest(runId)).toBeNull();
+  expect(await snapshotStore.readBirthResidency(runId)).toBeUndefined();
+}
+
+// A run born before its redis-primary birth was recorded on the row.
+async function unflag(prisma: PrismaClient, runId: string) {
+  const row = await prisma.taskRun.findFirstOrThrow({ where: { id: runId } });
+  expect(hasRedisPrimaryBirth(row.annotations)).toBe(true);
+  const { redisPrimaryBirth: _, ...rest } = row.annotations as Prisma.JsonObject;
+  await prisma.taskRun.update({ where: { id: runId }, data: { annotations: rest } });
+}
+
 describe("getOrCreateRunWaitpoint with expired redis-primary snapshot state", () => {
+  containerTest(
+    "a flagged CANCELED run whose state and marker aged out returns a completed waitpoint",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(engine, env, prisma, 7);
+        const cancelled = await engine.cancelRun({ runId: run.id, reason: "stop" });
+        expect(cancelled.snapshot.executionStatus).toBe("FINISHED");
+        await ageOut(snapshotStore, redisOptions, run.id);
+
+        const waitpoint = await engine.getOrCreateRunWaitpoint({
+          runId: run.id,
+          projectId: env.project.id,
+          environmentId: env.id,
+        });
+        expect(waitpoint.status).toBe("COMPLETED");
+        expect(waitpoint.outputIsError).toBe(true);
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  containerTest(
+    "a CANCELED run born before the flag still fails once its state and marker are gone",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const { engine, snapshotStore } = redisOnlyEngine(prisma, redisOptions);
+      try {
+        await setupBackgroundWorker(engine, env, taskIdentifier);
+        const run = await triggerRun(engine, env, prisma, 8);
+        const cancelled = await engine.cancelRun({ runId: run.id, reason: "stop" });
+        expect(cancelled.snapshot.executionStatus).toBe("FINISHED");
+        await unflag(prisma, run.id);
+        await ageOut(snapshotStore, redisOptions, run.id);
+
+        await expect(
+          engine.getOrCreateRunWaitpoint({
+            runId: run.id,
+            projectId: env.project.id,
+            environmentId: env.id,
+          })
+        ).rejects.toBeInstanceOf(LatestExecutionSnapshotNotFoundError);
+      } finally {
+        await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
   containerTest(
     "an expired COMPLETED_SUCCESSFULLY run returns a completed waitpoint with the run's output",
     async ({ prisma, redisOptions }) => {

@@ -84,7 +84,7 @@ import {
   RETURNED_WHILE_RESUMING_ERROR,
   StaleCompletionNotes,
 } from "./staleCompletions.js";
-import { getFinalRunStatuses } from "./statuses.js";
+import { getFinalRunStatuses, isFinalRunStatus } from "./statuses.js";
 import { legacyToV2WorkerQueues } from "./workerQueueRouting.js";
 import { BatchSystem } from "./systems/batchSystem.js";
 import { CheckpointSystem } from "./systems/checkpointSystem.js";
@@ -100,6 +100,7 @@ import {
   getLatestExecutionSnapshot,
   getLatestExecutionSnapshotOrFinishedRun,
   isExpiredSnapshotOfFinishedRun,
+  isLatestSnapshotNotFound,
 } from "./systems/executionSnapshotSystem.js";
 import {
   PARKED_ON_EXTERNAL_DEPLOYMENT_STATUS_REASON,
@@ -114,6 +115,7 @@ import {
   type SnapshotRoute,
   MEMORYDB_SHARD_KEY,
   PENDING_UNIT_IN_PROGRESS_REASON,
+  hasRedisPrimaryBirth,
   isPendingUnitInProgress,
   PostgresRunStore,
   SnapshotReadUnavailableError,
@@ -3414,21 +3416,24 @@ export class RunEngine {
         });
         throw e;
       }
-      if (e instanceof SnapshotStateExpiredError) {
-        const run = await this.runStore.findRun(
-          { id: runId, ...(environmentId ? { runtimeEnvironmentId: environmentId } : {}) },
-          {
-            select: {
-              id: true,
-              status: true,
-              attemptNumber: true,
-              completedAt: true,
-              updatedAt: true,
-            },
-          },
-          prisma
-        );
-        if (run && isExpiredSnapshotOfFinishedRun(e, run.status)) {
+      if (e instanceof SnapshotStateExpiredError || isLatestSnapshotNotFound(e)) {
+        // Read the replica: lag can only leave the row non-final, which keeps the failure.
+        const where = {
+          id: runId,
+          ...(environmentId ? { runtimeEnvironmentId: environmentId } : {}),
+        };
+        const select = {
+          id: true,
+          status: true,
+          annotations: true,
+          attemptNumber: true,
+          completedAt: true,
+          updatedAt: true,
+        } satisfies Prisma.TaskRunSelect;
+        const run = tx
+          ? await this.runStore.findRun(where, { select }, tx)
+          : await this.#findRunPreferReplica(where, select);
+        if (run && isExpiredSnapshotOfFinishedRun(e, run)) {
           return executionDataFromFinishedRun(run);
         }
       }
@@ -3520,7 +3525,10 @@ export class RunEngine {
           });
           return result;
         } catch (retryError) {
-          if (retryError instanceof ExecutionSnapshotNotFoundError) {
+          if (
+            retryError instanceof ExecutionSnapshotNotFoundError &&
+            !(await this.#isAgedOutRedisPrimaryRun(runId, environmentId, organizationId))
+          ) {
             this.logger.error("getSnapshotsSince: since snapshot not found", {
               runId,
               snapshotId,
@@ -3541,7 +3549,11 @@ export class RunEngine {
 
       // Logged apart from failed reads so it alerts on its own: runners only send snapshot IDs the
       // engine gave them, so a miss means a forged or corrupted request. Alerting matches this exact message.
-      if (e instanceof ExecutionSnapshotNotFoundError) {
+      // An aged-out redis-primary run falls through to the expired-state handling below.
+      if (
+        e instanceof ExecutionSnapshotNotFoundError &&
+        !(await this.#isAgedOutRedisPrimaryRun(runId, environmentId, organizationId))
+      ) {
         this.logger.error("getSnapshotsSince: since snapshot not found", { runId, snapshotId });
         throw e;
       }
@@ -3552,6 +3564,54 @@ export class RunEngine {
         snapshotId,
       });
       return null;
+    }
+  }
+
+  // A finished run, flagged as born redis-primary, whose latest-snapshot read finds nothing: its
+  // state and residency marker aged out. Before the marker could age out, its reads threw
+  // SnapshotStateExpiredError. Only reached on a not-found; any failure here keeps the not-found.
+  // Scoped like the caller's read, so another environment's request still gets a not-found.
+  // Reads the replica: lag can only leave the row non-final or unflagged, which keeps the not-found.
+  async #isAgedOutRedisPrimaryRun(
+    runId: string,
+    environmentId?: string,
+    organizationId?: string
+  ): Promise<boolean> {
+    try {
+      const run = await this.#findRunPreferReplica(
+        { id: runId, ...(environmentId ? { runtimeEnvironmentId: environmentId } : {}) },
+        { status: true, annotations: true }
+      );
+      if (!run || !isFinalRunStatus(run.status) || !hasRedisPrimaryBirth(run.annotations)) {
+        return false;
+      }
+      await getLatestExecutionSnapshot(
+        this.readOnlyPrisma,
+        runId,
+        this.runStore,
+        environmentId,
+        organizationId
+      );
+      return false;
+    } catch (error) {
+      return isLatestSnapshotNotFound(error);
+    }
+  }
+
+  // Reads a run row from the replica. A replica error (not a miss) retries the writer, so a replica
+  // outage cannot turn a finished run into an error. A miss stays a miss: no writer read for it.
+  async #findRunPreferReplica<S extends Prisma.TaskRunSelect>(
+    where: Prisma.TaskRunWhereInput,
+    select: S
+  ): Promise<Prisma.TaskRunGetPayload<{ select: S }> | null> {
+    try {
+      return await this.runStore.findRun(where, { select }, this.readOnlyPrisma);
+    } catch (error) {
+      if (this.readOnlyPrisma === this.prisma) throw error;
+      this.logger.warn("Run row read failed on the replica, retrying on the writer", {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return this.runStore.findRun(where, { select }, this.prisma);
     }
   }
 
