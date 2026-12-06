@@ -1223,6 +1223,31 @@ describe("ClickHousePrinter", () => {
 
       expect(sql).toContain("LIMIT 10000");
     });
+
+    it("caps total rows when LIMIT is an expression", () => {
+      const context = createTestContext({ settings: { maxRows: 100 } });
+      const { sql } = printQuery("SELECT id FROM task_runs LIMIT 500 + 1", context);
+
+      expect(sql).toMatch(/^SELECT \* FROM \(SELECT .* LIMIT plus\(500, 1\)\) LIMIT 100$/);
+    });
+
+    it("caps total rows for LIMIT WITH TIES", () => {
+      const context = createTestContext({ settings: { maxRows: 100 } });
+      const { sql } = printQuery(
+        "SELECT id FROM task_runs ORDER BY status LIMIT 50 WITH TIES",
+        context
+      );
+
+      expect(sql).toMatch(/^SELECT \* FROM \(SELECT .* LIMIT 50 WITH TIES\) LIMIT 100$/);
+    });
+
+    it("does not wrap a query with a numeric LIMIT", () => {
+      const context = createTestContext({ settings: { maxRows: 100 } });
+      const { sql } = printQuery("SELECT id FROM task_runs LIMIT 5", context);
+
+      expect(sql).not.toContain("SELECT * FROM (");
+      expect(sql).toMatch(/LIMIT 5$/);
+    });
   });
 
   describe("GROUP BY clauses", () => {
@@ -1538,6 +1563,38 @@ describe("ClickHousePrinter", () => {
       `);
 
       expect(sql).toContain("UNION ALL");
+    });
+
+    it("caps total rows for set queries", () => {
+      const context = createTestContext({ settings: { maxRows: 100 } });
+      const { sql } = printQuery(
+        `SELECT id FROM task_runs UNION ALL SELECT id FROM task_runs UNION ALL SELECT id FROM task_runs`,
+        context
+      );
+
+      expect(sql).toMatch(/^SELECT \* FROM \(SELECT .* UNION ALL .* UNION ALL .*\) LIMIT 100$/);
+    });
+
+    it("caps total rows for nested set queries", () => {
+      const context = createTestContext({ settings: { maxRows: 100 } });
+      const { sql } = printQuery(
+        `SELECT id FROM task_runs UNION ALL (SELECT id FROM task_runs INTERSECT SELECT id FROM task_runs)`,
+        context
+      );
+
+      expect(sql.match(/SELECT \* FROM \(/g)).toHaveLength(1);
+      expect(sql).toMatch(/\) LIMIT 100$/);
+    });
+
+    it("caps total rows of a set query used as a subquery only at the top level", () => {
+      const context = createTestContext({ settings: { maxRows: 100 } });
+      const { sql } = printQuery(
+        `SELECT count() AS c FROM (SELECT id FROM task_runs UNION ALL SELECT id FROM task_runs)`,
+        context
+      );
+
+      expect(sql).not.toContain("SELECT * FROM (");
+      expect(sql).toMatch(/LIMIT 100$/);
     });
   });
 

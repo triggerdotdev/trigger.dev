@@ -336,7 +336,14 @@ export class ClickHousePrinter {
     if (this.stack.length > 1) {
       return `(${ret.trim()})`;
     }
-    return ret;
+    // Applies maxRows to the combined result of all branches
+    return this.capTotalRows(ret);
+  }
+
+  /** Wraps a top-level statement so it returns at most maxRows rows. */
+  private capTotalRows(sql: string): string {
+    const maxRows = this.context.maxRows;
+    return maxRows ? `SELECT * FROM (${sql.trim()}) LIMIT ${maxRows}` : sql;
   }
 
   private visitSelectQuery(node: SelectQuery): string {
@@ -628,6 +635,14 @@ export class ClickHousePrinter {
     // Grouped per-group gap fill wraps this query in the block-id + carry window layers.
     if (groupedFillWrap) {
       response = groupedFillWrap(response);
+    }
+
+    // Applies maxRows to LIMIT expressions and WITH TIES
+    const limitIsNumber =
+      (limit as Constant | undefined)?.expression_type === "constant" &&
+      typeof (limit as Constant).value === "number";
+    if (this.stack.length <= 1 && (node.limit_with_ties || !limitIsNumber)) {
+      response = this.capTotalRows(response);
     }
 
     // Restore saved contexts (for nested queries)
