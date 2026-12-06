@@ -693,6 +693,7 @@ export class EventRepository implements IEventRepository {
       const spanEvent = await this.#getSpanEvent({
         storeTable,
         spanId,
+        traceId,
         environmentId,
         startCreatedAt,
         endCreatedAt,
@@ -735,6 +736,7 @@ export class EventRepository implements IEventRepository {
         // Core Identity & Structure
         spanId: spanEvent.spanId,
         parentId: spanEvent.parentId,
+        runId: spanEvent.runId,
         message: spanEvent.message,
 
         // Status & State
@@ -918,6 +920,7 @@ export class EventRepository implements IEventRepository {
   async #getSpanEvent({
     storeTable,
     spanId,
+    traceId,
     environmentId,
     startCreatedAt,
     endCreatedAt,
@@ -925,6 +928,7 @@ export class EventRepository implements IEventRepository {
   }: {
     storeTable: TaskEventStoreTable;
     spanId: string;
+    traceId?: string;
     environmentId: string;
     startCreatedAt: Date;
     endCreatedAt?: Date;
@@ -933,7 +937,7 @@ export class EventRepository implements IEventRepository {
     return await startActiveSpan("getSpanEvent", async (s) => {
       const events = await this.taskEventStore.findMany(
         storeTable,
-        { spanId, environmentId },
+        { spanId, traceId, environmentId },
         startCreatedAt,
         endCreatedAt,
         undefined,

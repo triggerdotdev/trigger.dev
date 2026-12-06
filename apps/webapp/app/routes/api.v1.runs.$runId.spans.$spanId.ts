@@ -9,6 +9,7 @@ import {
   getTraceInsertedAtEnd,
   getTraceStartTimeEnd,
 } from "~/v3/eventRepository/traceInsertedAtBound";
+import { isSpanInRunScope } from "~/v3/eventRepository/spanRunScope.server";
 import { getTaskEventStoreTableForRun } from "~/v3/taskEventStore.server";
 import { findRunByIdWithMollifierFallback } from "~/v3/mollifier/readFallback.server";
 import { buildSyntheticSpanDetailBody } from "~/v3/mollifier/syntheticApiResponses.server";
@@ -104,17 +105,20 @@ export const loader = createLoaderApiRoute(
     );
     const eventStore = getTaskEventStoreTableForRun(run);
 
-    const span = await eventRepository.getSpan(
-      eventStore,
-      authentication.environment.id,
-      params.spanId,
-      run.traceId,
-      run.createdAt,
-      getTraceStartTimeEnd(run),
-      { insertedAtEnd: getTraceInsertedAtEnd(run) }
-    );
+    const getSpanInTrace = (spanId: string) =>
+      eventRepository.getSpan(
+        eventStore,
+        authentication.environment.id,
+        spanId,
+        run.traceId,
+        run.createdAt,
+        getTraceStartTimeEnd(run),
+        { insertedAtEnd: getTraceInsertedAtEnd(run) }
+      );
 
-    if (!span) {
+    const span = await getSpanInTrace(params.spanId);
+
+    if (!span || !(await isSpanInRunScope(run, span, getSpanInTrace, runStore, $replica))) {
       return json({ error: "Span not found" }, { status: 404 });
     }
 

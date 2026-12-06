@@ -19,6 +19,7 @@ import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
 import { RunsListQueryError } from "~/services/runsRepository/runsRepository.server";
 import { getEventRepositoryForStore } from "~/v3/eventRepository/index.server";
 import { getTraceAncestorInsertedAtStart } from "~/v3/eventRepository/traceAncestorBound.server";
+import { isSpanInRunScope } from "~/v3/eventRepository/spanRunScope.server";
 import {
   getTraceInsertedAtEnd,
   getTraceStartTimeEnd,
@@ -188,16 +189,19 @@ async function loadSpan(
     run.taskEventStore,
     environment.organization.id
   );
-  const span = await eventRepository.getSpan(
-    getTaskEventStoreTableForRun(run),
-    environment.id,
-    spanId,
-    run.traceId,
-    run.createdAt,
-    getTraceStartTimeEnd(run),
-    { insertedAtEnd: getTraceInsertedAtEnd(run) }
-  );
-  if (!span) return null;
+  const getSpanInTrace = (id: string) =>
+    eventRepository.getSpan(
+      getTaskEventStoreTableForRun(run),
+      environment.id,
+      id,
+      run.traceId,
+      run.createdAt,
+      getTraceStartTimeEnd(run),
+      { insertedAtEnd: getTraceInsertedAtEnd(run) }
+    );
+  const span = await getSpanInTrace(spanId);
+  if (!span || !(await isSpanInRunScope(run, span, getSpanInTrace, runStore, $replica)))
+    return null;
 
   const durationMs = span.duration / 1_000_000;
   const aiData =

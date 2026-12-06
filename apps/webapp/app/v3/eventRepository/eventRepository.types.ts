@@ -202,6 +202,7 @@ export type SpanDetail = {
   // ============================================================================
   spanId: string; // Tree structure, span identification
   parentId: string | null; // Tree hierarchy
+  runId: string; // Friendly id of the run that recorded the span
   message: string; // Displayed as span title
 
   // ============================================================================

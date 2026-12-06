@@ -2606,6 +2606,7 @@ export class ClickhouseEventRepository implements IEventRepository {
         span = {
           spanId: spanId,
           parentId: record.parent_span_id ? record.parent_span_id : null,
+          runId: record.run_id,
           message: record.message,
           isError: false,
           isPartial: true, // Partial by default, can only be set to false

@@ -153,6 +153,7 @@ export function getTraceEventsForExportQueryBuilder(
 export const TaskEventDetailsV1Result = z.object({
   span_id: z.string(),
   parent_span_id: z.string(),
+  run_id: z.string(),
   start_time: z.string(),
   duration: z.number().or(z.string()),
   status: z.string(),
@@ -168,7 +169,7 @@ export function getSpanDetailsQueryBuilder(ch: ClickhouseReader, settings?: Clic
   return ch.queryBuilder({
     name: "getSpanDetails",
     baseQuery:
-      "SELECT span_id, parent_span_id, start_time, duration, status, kind, metadata, message, attributes_text FROM trigger_dev.task_events_v1",
+      "SELECT span_id, parent_span_id, run_id, start_time, duration, status, kind, metadata, message, attributes_text FROM trigger_dev.task_events_v1",
     schema: TaskEventDetailsV1Result,
     settings,
   });
@@ -313,7 +314,7 @@ export function getSpanDetailsQueryBuilderV2(ch: ClickhouseReader, settings?: Cl
   return ch.queryBuilder({
     name: "getSpanDetailsV2",
     baseQuery:
-      "SELECT span_id, parent_span_id, start_time, duration, status, kind, metadata, message, attributes_text FROM trigger_dev.task_events_v2",
+      "SELECT span_id, parent_span_id, run_id, start_time, duration, status, kind, metadata, message, attributes_text FROM trigger_dev.task_events_v2",
     schema: TaskEventDetailsV1Result,
     settings,
   });

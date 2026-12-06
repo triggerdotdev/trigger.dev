@@ -282,6 +282,7 @@ describe("run-trace/span-detail route loaders under a lagging replica", () => {
       holder.span = {
         spanId: `span_${suffix}`,
         parentId: undefined,
+        runId: friendlyId,
         message: "root",
         isError: false,
         isPartial: false,
@@ -361,6 +362,7 @@ describe("run-trace/span-detail route loaders under a lagging replica", () => {
       holder.span = {
         spanId,
         parentId: undefined,
+        runId: parentFriendlyId,
         message: "root",
         isError: false,
         isPartial: false,
