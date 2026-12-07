@@ -39,6 +39,10 @@ mode: "wide"
 | `DATABASE_READ_REPLICA_URL`                      | No       | `DATABASE_URL`        | Read-replica DB string.                                                                                            |
 | `DATABASE_READ_REPLICA_POOL_TIMEOUT`             | No       | `DATABASE_POOL_TIMEOUT`       | Read-replica pool timeout (s); overrides the shared default for the replica only.                          |
 | `DATABASE_READ_REPLICA_CONNECTION_TIMEOUT`       | No       | `DATABASE_CONNECTION_TIMEOUT` | Read-replica connect timeout (s); overrides the shared default for the replica only.                       |
+| **Migrations**                                   |          |                       |                                                                                                                    |
+| `SKIP_POSTGRES_MIGRATIONS`                       | No       | —                     | Set to `1` to skip the main database's migrations at start.                                                        |
+| `SKIP_DASHBOARD_AGENT_MIGRATIONS`                | No       | —                     | Set to `1` to skip the dashboard agent's migrations at start.                                                      |
+| `SKIP_CLICKHOUSE_MIGRATIONS`                     | No       | —                     | Set to `1` to skip the ClickHouse migrations at start.                                                             |
 | **Redis**                                        |          |                       |                                                                                                                    |
 | `REDIS_HOST`                                     | Yes      | —                     | Redis host.                                                                                                        |
 | `REDIS_PORT`                                     | Yes      | —                     | Redis port.                                                                                                        |

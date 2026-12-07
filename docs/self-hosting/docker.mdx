@@ -360,6 +360,10 @@ TRIGGER_IMAGE_TAG=v4.5.0
 
 We patch the latest released version line only, so keep an eye on new releases to receive security fixes. See [Security & vulnerability reporting](/self-hosting/security).
 
+The webapp image also has an Alpine variant, and can be built on a base image you provide. See [Webapp image](/self-hosting/webapp-image).
+
+Releases after v4.9.3 start the supervisor with `node /app/apps/supervisor/dist/index.js`, and the webapp and supervisor images no longer contain npm or pnpm. If your `worker/docker-compose.yml` is a copy from an earlier release, its `pnpm run --filter supervisor start` command keeps working; take the new command from `hosting/docker/worker/docker-compose.yml` when you next update your copy. See [No package manager in the images](/self-hosting/webapp-image#no-package-manager-in-the-images).
+
 You can also lock the versions of the bundled services, for example with `CLICKHOUSE_IMAGE_TAG`. If you do, or if you bring your own ClickHouse via `CLICKHOUSE_URL`, note that Trigger.dev requires ClickHouse 25.8 or newer.
 
 The optional `LOGS_SEARCH_INSERT_ASYNC` setting defaults to `false` and requires ClickHouse 26.2 or newer when enabled. Leave it disabled on ClickHouse 25.8.
@@ -485,7 +489,20 @@ See the [webapp environment variables](/self-hosting/env/webapp) for the full li
   docker compose logs -f webapp
   ```
 
-- **ClickHouse migrations say "no migrations to run" but schema is missing.** The goose migration tracker is out of sync. Exec into the webapp container, set the GOOSE env vars (from webapp startup logs), and run `goose reset && goose up`.
+- **ClickHouse migrations say "no migrations to run" but schema is missing.** The goose migration tracker is out of sync. Open a shell in the webapp container, set the three goose variables, and run `goose reset && goose up`:
+
+  ```bash
+  # Run this from the /hosting/docker/webapp directory
+  docker compose exec webapp sh
+
+  # Inside the container
+  export GOOSE_DRIVER=clickhouse
+  export GOOSE_DBSTRING="$CLICKHOUSE_URL"
+  export GOOSE_MIGRATION_DIR=/triggerdotdev/internal-packages/clickhouse/schema
+  goose reset && goose up
+  ```
+
+  If your `CLICKHOUSE_URL` has no `secure=` parameter, add `secure=true` to the query string of `GOOSE_DBSTRING`, as the webapp does when it migrates. The webapp no longer prints these values when it starts, because the connection string contains the ClickHouse password.
 
   <Warning>
     **Data Loss Warning:** The `goose reset` command is destructive and will drop the entire schema.

@@ -46,6 +46,12 @@ jobs:
       short_sha: ${{ steps.get_commit.outputs.sha_short }}
       image_repo: ${{ steps.set_tags.outputs.image_repo }}
       digest: ${{ steps.build_push.outputs.digest }}
+      alpine_tags: ${{ steps.set_tags.outputs.alpine_tags }}
+      build_app_version: ${{ steps.set_build_info.outputs.BUILD_APP_VERSION }}
+      build_git_sha: ${{ steps.set_build_info.outputs.BUILD_GIT_SHA }}
+      build_git_ref_name: ${{ steps.set_build_info.outputs.BUILD_GIT_REF_NAME }}
+      build_timestamp_seconds: ${{ steps.set_build_info.outputs.BUILD_TIMESTAMP_SECONDS }}
+      build_timestamp_rfc3339: ${{ steps.set_build_info.outputs.BUILD_TIMESTAMP_RFC3339 }}
     steps:
       - name: 🏭 Setup Depot CLI
         uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
@@ -74,6 +80,12 @@ jobs:
           # ghcr.io/<owner>, overridable via the IMAGE_REGISTRY repository
           # variable); the webapp image lives at <registry>/<repo-name>. A fork
           # therefore publishes to its own package automatically.
+          # The -alpine suffix belongs to the Alpine variant's tags, so a tag that
+          # already ends in it would overwrite another release's Alpine image.
+          if [[ "${STEPS_GET_TAG_OUTPUTS_TAG}" == *-alpine ]]; then
+            echo "::error::Image tags ending in -alpine are reserved for the Alpine variant: ${STEPS_GET_TAG_OUTPUTS_TAG}"
+            exit 1
+          fi
           image_tags=$REF_WITHOUT_TAG:${STEPS_GET_TAG_OUTPUTS_TAG}
 
           if [[ "${STEPS_GET_TAG_OUTPUTS_TAG}" =~ ^v4\.[0-9]+\.[0-9]+$ ]]; then
@@ -86,8 +98,16 @@ jobs:
             image_tags=$image_tags,$REF_WITHOUT_TAG:${GITHUB_SHA}
           fi
 
-          echo "image_tags=${image_tags}" >> "$GITHUB_OUTPUT"
-          echo "image_repo=${REF_WITHOUT_TAG}" >> "$GITHUB_OUTPUT"
+          # The Alpine variant is published under every one of these tags with
+          # an -alpine suffix. The unsuffixed tags, latest and v4 included, are
+          # always the default image.
+          alpine_tags="${image_tags//,/-alpine,}-alpine"
+
+          {
+            echo "image_tags=${image_tags}"
+            echo "alpine_tags=${alpine_tags}"
+            echo "image_repo=${REF_WITHOUT_TAG}"
+          } >> "$GITHUB_OUTPUT"
         env:
           REF_WITHOUT_TAG: ${{ format('{0}/{1}', inputs.image_registry || vars.IMAGE_REGISTRY || format('ghcr.io/{0}', github.repository_owner), github.event.repository.name) }}
           STEPS_GET_TAG_OUTPUTS_TAG: ${{ steps.get_tag.outputs.tag }}
@@ -131,7 +151,7 @@ jobs:
             BUILD_GIT_REF_NAME=${{ steps.set_build_info.outputs.BUILD_GIT_REF_NAME }}
             BUILD_TIMESTAMP_SECONDS=${{ steps.set_build_info.outputs.BUILD_TIMESTAMP_SECONDS }}
             BUILD_TIMESTAMP_RFC3339=${{ steps.set_build_info.outputs.BUILD_TIMESTAMP_RFC3339 }}
-            APT_REFRESH=${{ steps.set_build_info.outputs.BUILD_TIMESTAMP_RFC3339 }}
+            PACKAGES_REFRESH=${{ steps.set_build_info.outputs.BUILD_TIMESTAMP_RFC3339 }}
             SENTRY_RELEASE=${{ steps.set_build_info.outputs.BUILD_GIT_SHA }}
             SENTRY_ORG=triggerdev
             SENTRY_PROJECT=trigger-cloud
@@ -147,5 +167,64 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.set_tags.outputs.image_repo }}
+          subject-digest: ${{ steps.build_push.outputs.digest }}
+          push-to-registry: true
+
+  # The same build with the runner stage on Alpine, published next to every tag
+  # of the default image as <tag>-alpine. It runs after the default image is out
+  # and repeats its build arguments, so the build stages come from the build
+  # cache and only the runner stage is built. A failure here fails the publish
+  # without touching the default image; re-running this job is enough.
+  publish-alpine:
+    name: Publish the Alpine variant
+    needs: [publish]
+    runs-on: warp-ubuntu-latest-x64-2x
+    steps:
+      - name: 🏭 Setup Depot CLI
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
+
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 🐙 Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 🐳 Build the Alpine image and push to GitHub Container Registry
+        id: build_push
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+        with:
+          file: ./docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ needs.publish.outputs.alpine_tags }}
+          push: true
+          build-args: |
+            RUNNER_IMAGE=alpine-runner-base
+            BUILD_APP_VERSION=${{ needs.publish.outputs.build_app_version }}
+            BUILD_GIT_SHA=${{ needs.publish.outputs.build_git_sha }}
+            BUILD_GIT_REF_NAME=${{ needs.publish.outputs.build_git_ref_name }}
+            BUILD_TIMESTAMP_SECONDS=${{ needs.publish.outputs.build_timestamp_seconds }}
+            BUILD_TIMESTAMP_RFC3339=${{ needs.publish.outputs.build_timestamp_rfc3339 }}
+            PACKAGES_REFRESH=${{ needs.publish.outputs.build_timestamp_rfc3339 }}
+            SENTRY_RELEASE=${{ needs.publish.outputs.build_git_sha }}
+            SENTRY_ORG=triggerdev
+            SENTRY_PROJECT=trigger-cloud
+            SKIP_SENTRY_SOURCEMAP_UPLOAD=${{ vars.SKIP_SENTRY_SOURCEMAP_UPLOAD }}
+          secrets: |
+            sentry_auth_token=${{ secrets.SENTRY_AUTH_TOKEN }}
+
+      # Provenance, as for the default image above. It does not fail the publish:
+      # the image is already pushed.
+      - name: 🪪 Attest build provenance
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.publish.outputs.image_repo }}
           subject-digest: ${{ steps.build_push.outputs.digest }}
           push-to-registry: true

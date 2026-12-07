@@ -674,6 +674,10 @@ Your generated secrets, data volumes, and the bundled ClickHouse are preserved a
     The keys are `clickhouse-admin-password`, `postgres-password`, and `minio-root-user` / `minio-root-password`.
   </Accordion>
 
+  <Accordion title="You run commands with npm or pnpm inside the webapp or supervisor containers">
+    Images after v4.9.3 contain no Node.js package manager. The migration commands and the supervisor start command that earlier releases ran through `pnpm` keep working; anything else needs another way. See [No package manager in the images](/self-hosting/webapp-image#no-package-manager-in-the-images).
+
+  </Accordion>
   <Accordion title="You render manifests without cluster access (Argo CD, plain helm template)">
     During an upgrade the chart reads the cluster to keep your data and to check your Secret. Renderers that run offline can't do that, so set these yourself:
 
@@ -721,6 +725,8 @@ supervisor:
 ```
 
 The chart version's `appVersion` field determines the default image tags. Newer image tags may be incompatible with older chart versions and vice versa.
+
+Releases after v4.9.3 also publish the webapp image in an Alpine variant, under the same tags with `-alpine` appended (`v4.x.y-alpine` for release `v4.x.y`). See [Webapp image](/self-hosting/webapp-image).
 
 ### Troubleshooting
 

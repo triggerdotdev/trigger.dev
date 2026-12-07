@@ -425,6 +425,7 @@
               "self-hosting/overview",
               "self-hosting/docker",
               "self-hosting/kubernetes",
+              "self-hosting/webapp-image",
               "self-hosting/buffered-tasks",
               "self-hosting/security",
               {

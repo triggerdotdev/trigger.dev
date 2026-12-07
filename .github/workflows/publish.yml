@@ -50,6 +50,7 @@ on:
       - "pnpm-workspace.yaml"
       - "turbo.json"
       - "docker/Dockerfile"
+      - "docker/runner/**"
       - "docker/scripts/**"
       - "tests/**"
 
@@ -109,6 +110,16 @@ jobs:
     uses: ./.github/workflows/trivy-image.yml
     with:
       image-ref: ${{ needs.publish-webapp.outputs.image_repo }}:${{ needs.publish-webapp.outputs.version }}
+
+  # The same scan for the Alpine variant of the webapp image.
+  scan-webapp-alpine:
+    needs: [publish-webapp]
+    permissions:
+      contents: read
+      packages: read # pull the just-published image from GHCR
+    uses: ./.github/workflows/trivy-image.yml
+    with:
+      image-ref: ${{ needs.publish-webapp.outputs.image_repo }}:${{ needs.publish-webapp.outputs.version }}-alpine
 
   scan-supervisor:
     needs: [publish-worker-v4]

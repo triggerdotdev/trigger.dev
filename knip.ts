@@ -11,6 +11,7 @@ export default {
         // Browser helpers a skill loads into a page, not imported.
         ".claude/skills/**/*.js",
         "docker/scripts/distrust-cas.cjs",
+        "docker/runner/*.cjs",
         "vitest.internal.config.ts",
         "vitest.internal-reports.config.mjs",
       ],

@@ -23,7 +23,7 @@ services:
     # Only needed for bootstrap
     user: root
     # Only needed for bootstrap
-    command: sh -c "chown -R node:node /home/node/shared && exec /usr/bin/dumb-init -- pnpm run --filter supervisor start"
+    command: sh -c "chown -R node:node /home/node/shared && exec /usr/bin/dumb-init -- node /app/apps/supervisor/dist/index.js"
     environment:
       # This needs to match the token of the worker group you want to connect to
       # TRIGGER_WORKER_TOKEN: ${TRIGGER_WORKER_TOKEN}

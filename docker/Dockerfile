@@ -4,10 +4,27 @@ ARG NODE_IMAGE=node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b
 # for months and ship known-fixed CVEs. Every workflow that publishes this image
 # sets this to the build timestamp so those layers rebuild on each publish. A
 # local `docker build` or compose build leaves it unset and caches as usual.
-ARG APT_REFRESH=unset
+# The runner stage refreshes its packages the same way with apk or dnf, when its
+# base has one of those.
+ARG PACKAGES_REFRESH=unset
+# The image the runner stage, and so the published image, starts from: Debian 13.
+# The build stages stay on NODE_IMAGE; keep the two on the same Node version.
+# Any image with Node.js 24 and apt, apk or dnf can be passed here to build the
+# webapp on another base; docker/runner/setup.sh lists what the runtime needs
+# from it. The published `-alpine` image is this Dockerfile built with
+# RUNNER_IMAGE=alpine-runner-base (the stage below).
+ARG RUNNER_IMAGE=node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
 
-FROM golang:1.26.10-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS goose_builder
-RUN go install github.com/pressly/goose/v3/cmd/goose@v3.27.1
+FROM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS goose_builder
+RUN go install github.com/pressly/goose/v3/cmd/goose@v3.30.0
+
+# The base of the published `-alpine` image. Only pulled when RUNNER_IMAGE names it.
+FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS alpine-runner-base
+
+# Prisma's engines for the runner stage's platform, for a build that cannot reach Prisma's
+# download host: `--build-context prisma-engines=<directory>` replaces this empty stage. See
+# docker/runner/prisma-engines.cjs.
+FROM scratch AS prisma-engines
 
 FROM ${NODE_IMAGE} AS pruner
 
@@ -19,8 +36,8 @@ RUN find . -name "node_modules" -type d -prune -exec rm -rf '{}' +
 
 # Base strategy to have layer caching
 FROM ${NODE_IMAGE} AS base
-ARG APT_REFRESH
-RUN echo "apt refresh ${APT_REFRESH}" && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends openssl dumb-init && rm -rf /var/lib/apt/lists/*
+ARG PACKAGES_REFRESH
+RUN echo "package refresh ${PACKAGES_REFRESH}" && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends openssl dumb-init && rm -rf /var/lib/apt/lists/*
 WORKDIR /triggerdotdev
 COPY --chown=node:node .gitignore .gitignore
 COPY --from=pruner --chown=node:node /triggerdotdev/out/json/ .
@@ -47,13 +64,23 @@ WORKDIR /triggerdotdev
 # Corepack is used to install pnpm with the exact version from packageManager
 RUN corepack enable && corepack prepare pnpm@10.33.2 --activate
 ENV NODE_ENV=production
-RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install --prod --no-frozen-lockfile
+# Install for the webapp and the workspace packages it depends on in production, not for every
+# project `turbo prune` keeps. Prune also keeps projects that are only reachable through a
+# devDependency (the CLI, the build tooling, the test helpers), and a plain `--prod` install
+# would bring their production dependencies into the image, where nothing runs them.
+RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install --prod --no-frozen-lockfile --filter-prod "webapp..."
+# TypeScript's compiler is a native binary in a per-platform package. It is here only because
+# Prisma, Remix and class-variance-authority declare `typescript` as an optional peer; nothing in
+# the image compiles TypeScript (the Prisma CLI reads the version from the `typescript` package
+# itself, which stays). Remove the binary's package and the links that point at it.
+RUN rm -rf node_modules/.pnpm/@typescript+typescript-* && \
+    find node_modules/.pnpm -maxdepth 4 -type l -path '*/node_modules/@typescript/typescript-*' -delete
 
 ## Builder (builds the webapp)
 FROM base AS builder
 # This is needed for the sentry-cli binary while building the webapp
-ARG APT_REFRESH
-RUN echo "apt refresh ${APT_REFRESH}" && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends openssl dumb-init ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG PACKAGES_REFRESH
+RUN echo "package refresh ${PACKAGES_REFRESH}" && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends openssl dumb-init ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /triggerdotdev
 # Corepack is used to install pnpm with the exact version from packageManager
 RUN corepack enable && corepack prepare pnpm@10.33.2 --activate
@@ -88,21 +115,23 @@ RUN --mount=type=secret,id=sentry_auth_token \
     pnpm run build --filter=webapp...
 
 # Runner
-FROM ${NODE_IMAGE} AS runner
-ARG APT_REFRESH
-RUN echo "apt refresh ${APT_REFRESH}" && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends openssl netcat-openbsd ca-certificates && rm -rf /var/lib/apt/lists/*
-# Distrust the roots that chain to the compromised eMudhra intermediates (Oct 2026). The system
-# bundle covers OpenSSL, goose and Prisma's engines; distrust-cas.cjs does the same for Node's
-# bundled roots. Both can go once Debian's ca-certificates and Node drop these roots.
-RUN sed -i -E \
-    -e 's#^(mozilla/emSign_(ECC_Root_CA_-_G3|Root_CA_-_C1|ECC_Root_CA_-_C3)\.crt)$#!\1#' \
-    -e 's#^mozilla/Comodo_AAA_Services_root\.crt$#!&#' \
-    /etc/ca-certificates.conf && update-ca-certificates --fresh
+FROM ${RUNNER_IMAGE} AS runner
+ARG PACKAGES_REFRESH
+# Some base images default to another user. The setup needs root; the image ends as `node`.
+USER root
+# The operating system side of the image, on whichever base RUNNER_IMAGE is: package upgrades, nc,
+# dumb-init, the `node` user (uid 1000), and the distrust of the roots that chain to the
+# compromised eMudhra intermediates (Oct 2026) in the system trust store. distrust-cas.cjs does the
+# same for Node's bundled roots. The scripts are mounted for this step and are not in the image.
+RUN --mount=type=bind,source=docker/runner/setup.sh,target=/mnt/setup.sh \
+    --mount=type=bind,source=docker/runner/ca-bundle-distrust.cjs,target=/mnt/ca-bundle-distrust.cjs \
+    --mount=type=bind,source=docker/scripts/distrust-cas.cjs,target=/mnt/distrust-cas.cjs \
+    --mount=type=bind,from=base,source=/usr/bin/dumb-init,target=/mnt/dumb-init \
+    echo "package refresh ${PACKAGES_REFRESH}" && sh /mnt/setup.sh
 WORKDIR /triggerdotdev
 ENV NODE_ENV=production
 ENV NODE_OPTIONS=--require=/triggerdotdev/scripts/distrust-cas.cjs
 
-COPY --from=base /usr/bin/dumb-init /usr/bin/dumb-init
 COPY --from=pruner --chown=node:node /triggerdotdev/out/full/ .
 COPY --from=production-deps --chown=node:node /triggerdotdev .
 # Copy generated Prisma client from dev-deps
@@ -143,12 +172,23 @@ LABEL org.opencontainers.image.source="https://github.com/triggerdotdev/trigger.
 
 EXPOSE 3000
 
-# Add global pnpm shims and install pnpm during build (root user)
-RUN corepack enable && corepack prepare pnpm@10.33.2 --activate
+# The image carries no package manager: the entrypoint and the server run on node alone,
+# and scripts/migrate.sh runs the database migrations. Build stages keep theirs. The `pnpm` left on
+# the PATH is a stand-in that accepts only the migration commands earlier images ran through pnpm.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+    /usr/local/bin/pnpm /usr/local/bin/pnpx && \
+    mkdir -p /usr/local/bin && ln -s /triggerdotdev/scripts/pnpm-shim.sh /usr/local/bin/pnpm
 
 USER node
 
-# Ensure pnpm is installed during build and not silently downloaded at runtime (node user)
-RUN corepack prepare pnpm@10.33.2 --activate
+# Prisma's engines for the platform this stage is built on. The build stages bring Debian's, so on
+# the default base this only checks them. On another platform (Alpine, Red Hat) the engines are
+# taken from the prisma-engines build context, or downloaded by Prisma's install script (from
+# PRISMA_ENGINES_MIRROR when set), and the build fails if they are missing or do not load.
+ARG PRISMA_ENGINES_MIRROR
+RUN --mount=type=bind,source=docker/runner/prisma-engines.cjs,target=/mnt/prisma-engines.cjs \
+    --mount=type=bind,from=prisma-engines,target=/mnt/prisma-engines \
+    node /mnt/prisma-engines.cjs
 
 CMD ["./scripts/entrypoint.sh"]

@@ -1,3 +1,9 @@
+# OS security patches come from apk, not from the node image, and the node image rarely changes.
+# Without a changing input the upgrade layer in the runner stage stays cached for months and ships
+# known-fixed CVEs. Every workflow that publishes this image sets this to the build timestamp so
+# that layer rebuilds on each publish. A local build leaves it unset and caches as usual.
+ARG PACKAGES_REFRESH=unset
+
 FROM node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS node-24-alpine
 
 WORKDIR /app
@@ -40,20 +46,27 @@ RUN pnpm run generate && \
   pnpm run --filter supervisor... build&& \
   pnpm deploy --legacy --filter=supervisor --prod /prod/supervisor
 
-FROM base AS runner
+FROM node-24-alpine AS runner
+
+ARG PACKAGES_REFRESH
+RUN echo "package refresh ${PACKAGES_REFRESH}" && apk upgrade --no-cache && apk add --no-cache dumb-init
+
+# The image carries no package manager: the supervisor runs on node alone. Build stages
+# keep theirs.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
+  /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 ENV NODE_ENV production
 
 COPY --from=builder /prod/supervisor /app/apps/supervisor
 COPY --chown=node:node docker/scripts/distrust-cas.cjs /app/scripts/distrust-cas.cjs
 COPY --chown=node:node --chmod=755 apps/supervisor/entrypoint.sh /app/entrypoint.sh
+# Keeps `pnpm run --filter supervisor start` working for setups written for earlier images.
+COPY --chmod=755 apps/supervisor/pnpm-shim.sh /usr/local/bin/pnpm
 ENV NODE_OPTIONS=--require=/app/scripts/distrust-cas.cjs
 
 EXPOSE 8000
 USER node
 
-# ensure pnpm is installed during build and not silently downloaded at runtime
-RUN pnpm -v
-
 ENTRYPOINT [ "/app/entrypoint.sh" ]
-CMD [ "pnpm", "run", "--filter", "supervisor", "start"]
+CMD [ "node", "/app/apps/supervisor/dist/index.js" ]

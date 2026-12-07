@@ -6,7 +6,7 @@ datasource db {
 generator client {
   provider        = "prisma-client-js"
   output          = "../generated/run-ops"
-  binaryTargets   = ["native", "debian-openssl-1.1.x"]
+  binaryTargets   = ["native"]
   previewFeatures = ["metrics", "driverAdapters"]
 }
 

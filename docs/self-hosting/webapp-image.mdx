@@ -1,0 +1,198 @@
+---
+title: "Webapp image"
+sidebarTitle: "Webapp image"
+description: "Choose the image the webapp runs on: the default Debian image, the Alpine variant, or a build on a base image you provide."
+---
+
+**The webapp is published as two images built from the same code, one on Debian and one on Alpine, and its Dockerfile takes a build argument that builds it on a base image you provide.** All three run the same application: the choice is about the operating system underneath it.
+
+| Image | Tags | Base | Choose it when |
+| --- | --- | --- | --- |
+| Default | `v4.x.y`, `v4`, `latest` | Debian 13 (slim), glibc | You have no reason to change. |
+| Alpine | `v4.x.y-alpine`, `v4-alpine`, `latest-alpine` | Alpine 3.24, musl | You want an image with far fewer operating system packages, and shorter vulnerability scanner reports as a result. |
+| Your own base | You build and tag it | Any image that meets the [requirements](#what-the-base-image-must-provide) | Your environment requires a specific base, such as a hardened image or a FIPS-capable Node.js. |
+
+<Note>
+  The Alpine variant, the `RUNNER_IMAGE` build argument, the Debian 13 base and the removal of the
+  package managers arrive in the first release after v4.9.3. Images up to v4.9.3 run on Debian 12,
+  have no `-alpine` tags and include npm and pnpm. In the examples, `v4.x.y` stands for the release
+  you run.
+</Note>
+
+This page is about the webapp image only. The supervisor image has a single variant, and the images your tasks run on are set with [`DEPLOY_BASE_IMAGES`](/self-hosting/overview#custom-base-images).
+
+## Use the Alpine variant
+
+Every tag of the default image has an Alpine counterpart with `-alpine` appended. Tags without the suffix, `latest` and `v4` included, always point at the default image.
+
+With Docker compose, set the suffix in your `.env` file. The version stays in `TRIGGER_IMAGE_TAG`, which the webapp and the worker share:
+
+```bash .env
+TRIGGER_IMAGE_TAG=v4.x.y
+WEBAPP_IMAGE_TAG_SUFFIX=-alpine
+```
+
+With the Helm chart, set the webapp's image tag:
+
+```yaml values.yaml
+webapp:
+  image:
+    tag: "v4.x.y-alpine"
+```
+
+The Alpine image differs from the default in three ways that can matter to you:
+
+- It uses musl instead of glibc.
+- Its shell is BusyBox `sh`. There is no `bash`.
+- Its package manager is `apk`. If you build your own image `FROM` the webapp image and install packages with `apt-get`, stay on the default image or switch those steps to `apk add`.
+
+## No package manager in the images
+
+The webapp and supervisor images contain Node.js and nothing to install packages with: `npm`, `npx`, `corepack`, `yarn` and `pnpm` are not in them. Images up to v4.9.3 had all five. Nothing in a running install needs them, and leaving them out removes their dependencies from the image and from vulnerability scanner reports.
+
+A command named `pnpm` is still on the `PATH`. It is a stand-in that accepts the commands earlier images ran through pnpm, listed here, and refuses everything else:
+
+| Image | Accepted command | What runs |
+| :--- | :--- | :--- |
+| Webapp | `pnpm --filter @trigger.dev/database db:migrate:deploy` | `scripts/migrate.sh @trigger.dev/database deploy` |
+| Webapp | `pnpm --filter @trigger.dev/database exec prisma migrate status` | `scripts/migrate.sh @trigger.dev/database status` |
+| Webapp | `pnpm --filter @internal/run-ops-database db:migrate:deploy` or `db:migrate:status` | `scripts/migrate.sh @internal/run-ops-database deploy` or `status` |
+| Webapp | `pnpm --filter @internal/dashboard-agent-db db:migrate:deploy` or `db:migrate:status` | `scripts/migrate.sh @internal/dashboard-agent-db deploy` or `status` |
+| Supervisor | `pnpm run --filter supervisor start` | `node /app/apps/supervisor/dist/index.js` |
+
+Any other `pnpm` command exits with code 1 and a message that names the command to use instead.
+
+What to do instead of a package manager inside a container:
+
+- **Run migrations.** Use `./scripts/migrate.sh` from `/triggerdotdev`. With no arguments it runs every migration step; with a package name it runs that package's migrations (`deploy`) or reports them (`status`).
+- **Run the Prisma CLI.** It is installed with the database package. Use it by path where you used `npx prisma` or `pnpm exec prisma`:
+
+  ```bash
+  cd /triggerdotdev/internal-packages/database && node_modules/.bin/prisma migrate status
+  ```
+
+- **Start the supervisor.** The image's command is `node /app/apps/supervisor/dist/index.js`. The compose file in `hosting/docker/worker` uses it. A compose file or manifest copied from an earlier release that still runs `pnpm run --filter supervisor start` keeps working through the stand-in.
+- **Add npm packages to an image built `FROM` ours.** Install them in an earlier build stage on an official Node.js image and copy the result:
+
+  ```dockerfile
+  FROM node:24 AS tools
+  WORKDIR /tools
+  RUN npm install --omit=dev <package>
+
+  FROM ghcr.io/triggerdotdev/trigger.dev:v4.x.y
+  COPY --from=tools /tools/node_modules /opt/tools/node_modules
+  ```
+
+## Build on your own base image
+
+Pass your image as the `RUNNER_IMAGE` build argument. Pin it by digest.
+
+```bash
+git clone --depth 1 --branch v4.x.y https://github.com/triggerdotdev/trigger.dev.git
+cd trigger.dev
+
+docker build -f docker/Dockerfile \
+  --build-arg RUNNER_IMAGE=registry.example.com/node:24@sha256:<64-character-digest> \
+  -t registry.example.com/trigger.dev:v4.x.y .
+```
+
+Only the final stage of the build starts from your image. The earlier stages, which install dependencies and build the app, run on the default Node.js image and are the same for every base.
+
+The build stops with a message that names what is missing when the base image does not meet the requirements below.
+
+### Run the image you built
+
+Push the image to a registry your hosts can pull from, then point the install at it.
+
+<Tabs>
+  <Tab title="Kubernetes">
+    Set the webapp image in your Helm values. The supervisor keeps the published image:
+
+    ```yaml values.yaml
+    webapp:
+      image:
+        registry: registry.example.com
+        repository: trigger.dev
+        tag: "v4.x.y"
+    ```
+
+  </Tab>
+  <Tab title="Docker Compose">
+    The compose file names the published image, so replace it in an override file. Save this next to `docker-compose.yml` in `hosting/docker/webapp`:
+
+    ```yaml docker-compose.image.yml
+    services:
+      webapp:
+        image: registry.example.com/trigger.dev:v4.x.y
+    ```
+
+    Start the stack with both files:
+
+    ```bash
+    docker compose -f docker-compose.yml -f docker-compose.image.yml up -d
+    ```
+
+  </Tab>
+</Tabs>
+
+### What the base image must provide
+
+- Node.js 24 on the `PATH`.
+- A POSIX `sh` and the core utilities its startup scripts call: `cat`, `cut`, `grep`, `sed`, `basename`, `dirname`, `seq`, `sleep` and `timeout`.
+- OpenSSL 3 (`libssl.so.3`) on glibc or musl. Prisma's engines link against it.
+- A CA bundle.
+- A platform Prisma publishes engines for. Debian, Ubuntu, Alpine and Red Hat based images all qualify.
+
+### What the build adds
+
+On a base with `apt`, `apk` or `dnf` (including `microdnf`), the build upgrades the installed packages and adds what the webapp's scripts need: `dumb-init`, `nc`, and a `node` user with uid 1000. A base with another package manager, or none, must already contain `nc` and the user. `dumb-init` is copied from a build stage when the base has none and runs glibc; a musl base must bring its own.
+
+The build also removes trust in publicly compromised certificate authorities from the image's trust store, and fails if one of them is still trusted afterwards.
+
+### Prisma engines
+
+The webapp uses two Prisma engine binaries that are specific to the operating system: the query engine and the schema engine, which runs database migrations. The build stages bring the Debian ones. When your base is another platform, such as Alpine or Red Hat, the final stage downloads that platform's engines from `https://binaries.prisma.sh` and verifies their checksums. It then loads both engines, and fails the build if either is missing or does not run on your base.
+
+If your build environment cannot reach that host, use one of these:
+
+- **A mirror.** Pass `--build-arg PRISMA_ENGINES_MIRROR=https://prisma-mirror.example.com`. The mirror must serve the same paths as `binaries.prisma.sh`. The checksum files come from the mirror too, so the check catches a damaged download, not a mirror that serves different binaries: trust the mirror as you trust a package registry. Use a URL without credentials, because build arguments are recorded in the image history.
+- **Local files.** Put the two engine files in a directory and pass it as a build context: `--build-context prisma-engines=./engines`. A build that cannot download the engines stops with a message that gives the two file names and the engine version, for example `libquery_engine-rhel-openssl-3.0.x.so.node` and `schema-engine-rhel-openssl-3.0.x`. On a machine with access, download `libquery_engine.so.node.gz` and `schema-engine.gz` from `https://binaries.prisma.sh/all_commits/<engine version>/<platform>/`, unpack them, and give them those names.
+
+Both options apply to the engines for your base's platform. The earlier build stages download the Debian engines the same way a default build does.
+
+### What the build downloads
+
+A build behind an allowlist or a proxy needs every source in this table, or a mirror of it.
+
+| Stage | Downloads | From |
+| :--- | :--- | :--- |
+| All build stages | The Node.js build image, `node:24.22.3-bookworm-slim` | Docker Hub. Replace it with `--build-arg NODE_IMAGE=<your mirror's copy>`, pinned by digest. |
+| `goose_builder` | The Go image, `golang:1.26.11-alpine`, and the goose module with its dependencies | Docker Hub, and the Go module proxy (`proxy.golang.org`, `sum.golang.org`) |
+| `pruner` | `turbo`, through `npx` | The npm registry |
+| `base`, `builder` | Debian package upgrades, `openssl`, `dumb-init`, `ca-certificates` | The Debian package repositories (`deb.debian.org`) |
+| `dev-deps`, `production-deps`, `builder` | `pnpm` through Corepack, every npm dependency, the Prisma CLI | The npm registry |
+| `dev-deps`, `production-deps` | Prisma's engines for Debian | `binaries.prisma.sh` |
+| `runner` | Your base image, package upgrades and `nc`, `dumb-init`, `ca-certificates` | Your registry and your base's package repositories |
+| `runner` | Prisma's engines for your base's platform, when it is not Debian | `binaries.prisma.sh`, your `PRISMA_ENGINES_MIRROR`, or the `prisma-engines` build context |
+
+The image tags above are the ones this release's `docker/Dockerfile` pins; read the `FROM` lines of the version you build. The Go image and the Alpine base of the published `-alpine` image are named in `FROM` lines, not build arguments. To take them from another registry, configure a registry mirror in your builder or pass a named build context, for example `--build-context golang:1.26.11-alpine@sha256:<digest>=docker-image://registry.example.com/golang:1.26.11-alpine@sha256:<digest>`, with the reference exactly as the `FROM` line has it.
+
+The Sentry and Depot command line tools that the webapp depends on arrive as npm packages for the build platform, so they need no other host.
+
+### A custom image is yours to maintain
+
+Each release rebuilds the default and Alpine images with their current operating system packages. An image on your own base is yours to test, rebuild for each release, and keep patched.
+
+## FIPS
+
+Neither published image provides FIPS-validated cryptography, and changing the operating system under them does not change that: the official Node.js images they build on carry their own copy of OpenSSL, which Node.js uses for all of its cryptography.
+
+A FIPS-capable webapp needs a base image whose Node.js is built against a system OpenSSL with a FIPS provider. Build the webapp on that image with `RUNNER_IMAGE`, as described above.
+
+We have run the webapp this way on Red Hat's UBI 9 Node.js 24 image (`registry.access.redhat.com/ubi9/nodejs-24-minimal`) with `OPENSSL_FORCE_FIPS_MODE=1` set on the container. Inside the running webapp container, Node.js reported FIPS mode as on (`crypto.getFips()` returned `1`) and refused to compute an MD5 digest. Database migrations, sign-in, a deploy and task runs all worked.
+
+<Note>
+  This is a compatibility result, not a compliance claim. We do not state that any Trigger.dev
+  image is FIPS validated. Whether your deployment meets a FIPS requirement depends on your base
+  image, your host and your assessor.
+</Note>

@@ -9,7 +9,7 @@ x-logging: &logging-config
 
 services:
   webapp:
-    image: ghcr.io/triggerdotdev/trigger.dev:${TRIGGER_IMAGE_TAG:-latest}
+    image: ghcr.io/triggerdotdev/trigger.dev:${TRIGGER_IMAGE_TAG:-latest}${WEBAPP_IMAGE_TAG_SUFFIX:-}
     restart: ${RESTART_POLICY:-unless-stopped}
     logging: *logging-config
     ports:
