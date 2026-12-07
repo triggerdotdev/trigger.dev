@@ -201,6 +201,36 @@ describe("reconcilingPush", () => {
 });
 
 describe("org concurrency limits", () => {
+  postgresTest(
+    "updates dev roots and branches without changing other limits",
+    async ({ prisma }) => {
+      const { organization, project, envs } = await seedOrg(prisma);
+      const branch = await createRuntimeEnvironment(prisma, {
+        projectId: project.id,
+        organizationId: organization.id,
+        type: "DEVELOPMENT",
+        slug: uniqueId("dev-branch"),
+      });
+      await prisma.runtimeEnvironment.update({
+        where: { id: branch.id },
+        data: { parentEnvironmentId: envs.dev.id },
+      });
+
+      await setOrgConcurrencyLimits(organization.id, { development: 80 }, prisma);
+
+      const limits = await prisma.runtimeEnvironment.findMany({
+        where: { organizationId: organization.id },
+        select: { id: true, maximumConcurrencyLimit: true },
+      });
+      const byId = new Map(limits.map((env) => [env.id, env.maximumConcurrencyLimit]));
+      expect(byId.get(envs.dev.id)).toBe(80);
+      expect(byId.get(branch.id)).toBe(80);
+      expect(byId.get(envs.running.id)).toBe(envs.running.maximumConcurrencyLimit);
+      const org = await prisma.organization.findFirstOrThrow({ where: { id: organization.id } });
+      expect(org.maximumConcurrencyLimit).toBe(organization.maximumConcurrencyLimit);
+    }
+  );
+
   postgresTest("stores limits per env type and pushes the stored values", async ({ prisma }) => {
     const { organization, envs } = await seedOrg(prisma);
     const { project: v2Project } = await createTestOrgProjectWithMember(prisma);

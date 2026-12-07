@@ -313,8 +313,11 @@ export type ResolvedImage =
   | { kind: "found"; digest: string; mediaType: string | undefined }
   /** Not there, even after waiting for a push that just finished. */
   | { kind: "missing" }
-  /** The registry couldn't be asked: not ECR, an unparseable reference, or an API error. */
-  | { kind: "unknown" };
+  /**
+   * The registry couldn't be asked: an API error, or (`unsupported`) a registry that isn't ECR or a
+   * reference that doesn't parse, which asking again won't change.
+   */
+  | { kind: "unknown"; unsupported?: true };
 
 /**
  * Looks up the digest and manifest type the deployment's tag points to. A tag read right after its
@@ -327,7 +330,7 @@ export async function resolveEcrImageDigest(
   _retryDelaysMs: { min: number; max: number } = { min: 250, max: 1500 }
 ): Promise<ResolvedImage> {
   if (!isEcrRegistry(registryConfig.host)) {
-    return { kind: "unknown" };
+    return { kind: "unknown", unsupported: true };
   }
 
   const parsed = parseEcrImageReference(imageReference, registryConfig.host);
@@ -335,7 +338,7 @@ export async function resolveEcrImageDigest(
     logger.warn("Could not parse deployment image reference to resolve its digest", {
       imageReference,
     });
-    return { kind: "unknown" };
+    return { kind: "unknown", unsupported: true };
   }
 
   const { accountId, region } = parseEcrRegistryDomain(registryConfig.host);

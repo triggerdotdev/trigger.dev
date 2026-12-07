@@ -1,13 +1,19 @@
 import { env } from "~/env.server";
+import { inEnvironmentNamespace, type PacketEnvironment } from "~/v3/objectStore.server";
 
 /**
  * Canonical storage URI for a session's chat.agent snapshot. Stamped on
  * `Session.chatSnapshotStoragePath` at row creation so PUT/GET presigns
  * resolve to the same store even if `OBJECT_STORE_DEFAULT_PROTOCOL`
- * changes later.
+ * changes later. Without an environment it gives the path sessions had before environment packet
+ * namespaces, which is where sessions created before the column existed keep their snapshot.
  */
-export function chatSnapshotStoragePathForSession(friendlyId: string): string {
-  const path = `sessions/${friendlyId}/snapshot.json`;
+export function chatSnapshotStoragePathForSession(
+  friendlyId: string,
+  environment?: Pick<PacketEnvironment, "id" | "type">
+): string {
+  const legacyPath = `sessions/${friendlyId}/snapshot.json`;
+  const path = environment ? inEnvironmentNamespace(legacyPath, environment) : legacyPath;
   const protocol = env.OBJECT_STORE_DEFAULT_PROTOCOL;
   return protocol ? `${protocol}://${path}` : path;
 }

@@ -122,7 +122,9 @@ async function issue(
     const snapshot = await opts.store.findLatestExecutionSnapshot(
       opts.runId,
       undefined,
-      opts.environmentId
+      opts.environmentId,
+      undefined,
+      { skipCompletedWaitpoints: true }
     );
     if (
       !snapshot ||

@@ -14,6 +14,8 @@ import {
   SnapshotReadUnavailableError,
   type SnapshotStoreDial,
 } from "./taskRunExecutionSnapshotStore.js";
+import { snapshotRouteFromSnapshot } from "./snapshotResidency.js";
+import { createCompletedWaitpointResolver } from "../../run-engine/src/engine/systems/completedWaitpointResolver.js";
 import { buildCreateRunData, seedSnapshotEnvironment } from "./testFixtures/snapshotIdFixture.js";
 
 const ROUTE = "logical:1";
@@ -313,9 +315,167 @@ describe("TaskRunExecutionSnapshotStore reads: redis-primary reproduction", () =
       }
     }
   );
+
+  containerTest(
+    "a read that does not ask for completed waitpoints never reads the children's outputs",
+    async ({ prisma, redisOptions }) => {
+      const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      try {
+        const env = await seedSnapshotEnvironment(prisma);
+        const runId = generateInternalId();
+        const birthId = generateInternalId();
+        const resumeId = generateInternalId();
+        const base = Date.now();
+        const resumeAt = new Date(base + 1_000);
+
+        const writer = new TaskRunExecutionSnapshotStore(delegate, {
+          store,
+          mode: "redis-only",
+          logicalRunStoreRoute: ROUTE,
+        });
+        await writer.createRun({
+          data: buildCreateRunData(runId, env),
+          snapshot: birthSnapshot(env, birthId, new Date(base)),
+        });
+        // A parent resumed by a child run whose output lives only on the child's TaskRun row. That
+        // row does not exist, so any read that resolves the cycle's outputs fails.
+        const waitpointId = generateInternalId();
+        await writer.createExecutionSnapshot({
+          ...transitionInput(env, runId, resumeId, birthId, resumeAt),
+          completedWaitpoints: [{ id: waitpointId, index: 0 }],
+          resolveCompletedWaitpointRecords: async () => [
+            {
+              id: waitpointId,
+              friendlyId: `waitpoint_${waitpointId}`,
+              type: "RUN",
+              completedAt: resumeAt.toISOString(),
+              outputType: "application/json",
+              outputIsError: false,
+              output: { deriveFromRun: true },
+              completedByTaskRunId: generateInternalId(),
+            },
+          ],
+        });
+
+        const reader = new TaskRunExecutionSnapshotStore(delegate, {
+          store,
+          mode: "redis-only",
+          logicalRunStoreRoute: ROUTE,
+          resolveCompletedWaitpoints: createCompletedWaitpointResolver(delegate, prisma, true),
+        });
+
+        // A full read resolves the cycle, so it reaches the missing child row.
+        await expect(reader.findLatestExecutionSnapshot(runId)).rejects.toThrow(
+          /No completing TaskRun/
+        );
+
+        // The snapshots-since anchor read selects only these fields, so it must not.
+        const anchor = await reader.findExecutionSnapshot({
+          where: { id: resumeId, runId },
+          select: { createdAt: true, organizationId: true, metadata: true },
+        });
+        expect(anchor?.createdAt.getTime()).toBe(resumeAt.getTime());
+        expect(snapshotRouteFromSnapshot(anchor!)).toEqual({
+          version: 1,
+          organizationId: env.organizationId,
+          residency: "redis-primary",
+        });
+
+        // A latest read that opts out, as a heartbeat does, must not either.
+        const latest = await reader.findLatestExecutionSnapshot(
+          runId,
+          undefined,
+          undefined,
+          undefined,
+          { skipCompletedWaitpoints: true }
+        );
+        expect(latest?.id).toBe(resumeId);
+        expect(latest?.completedWaitpoints).toEqual([]);
+      } finally {
+        await store.quit();
+      }
+    }
+  );
 });
 
 describe("TaskRunExecutionSnapshotStore reads: primary-read repair", () => {
+  containerTest(
+    "a lagging replica's mirrored head is repaired from the primary, with or without completed waitpoints",
+    async ({ prisma, redisOptions }) => {
+      const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      try {
+        const env = await seedSnapshotEnvironment(prisma);
+        const runId = generateInternalId();
+        const birthId = generateInternalId();
+        const headId = generateInternalId();
+        const waitpointId = generateInternalId();
+        await prisma.waitpoint.create({
+          data: {
+            id: waitpointId,
+            friendlyId: `waitpoint_${waitpointId}`,
+            type: "MANUAL",
+            status: "COMPLETED",
+            completedAt: new Date(),
+            idempotencyKey: `idem_${waitpointId}`,
+            userProvidedIdempotencyKey: false,
+            projectId: env.projectId,
+            environmentId: env.id,
+          },
+        });
+
+        const writer = readerWithDial(delegate, store, env, "dual-write");
+        await writer.createRun({
+          data: buildCreateRunData(runId, env),
+          snapshot: birthSnapshot(env, birthId, new Date()),
+        });
+        await writer.createExecutionSnapshot({
+          ...transitionInput(env, runId, headId, birthId, new Date(Date.now() + 1_000)),
+          completedWaitpoints: [{ id: waitpointId, index: 0 }],
+        });
+
+        // A replica that has not applied the head: every snapshot read hides it.
+        const lagging = prisma.$extends({
+          query: {
+            taskRunExecutionSnapshot: {
+              findFirst({ args, query }) {
+                const where = (args.where ?? {}) as { id?: unknown };
+                if (where.id === headId) return Promise.resolve(null);
+                return query({
+                  ...args,
+                  where: {
+                    ...args.where,
+                    ...(where.id === undefined ? { NOT: { id: headId } } : {}),
+                  },
+                });
+              },
+            },
+          },
+        }) as unknown as PrismaClient;
+        const reader = readerWithDial(delegate, store, env, "redis-read", {
+          resolvePrimaryReadClient: () => prisma,
+        });
+
+        const full = await reader.findLatestExecutionSnapshot(runId, lagging);
+        expect(full?.id).toBe(headId);
+        expect(full?.completedWaitpoints.map((w) => w.id)).toEqual([waitpointId]);
+
+        const statusOnly = await reader.findLatestExecutionSnapshot(
+          runId,
+          lagging,
+          undefined,
+          undefined,
+          { skipCompletedWaitpoints: true }
+        );
+        expect(statusOnly?.id).toBe(headId);
+        expect(statusOnly?.completedWaitpoints).toEqual([]);
+      } finally {
+        await store.quit();
+      }
+    }
+  );
+
   containerTest(
     "a MemoryDB-named mirrored head whose Postgres row is absent never reads as null",
     async ({ prisma, redisOptions }) => {

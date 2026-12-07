@@ -13,6 +13,7 @@ import type {
 import type {
   CompletedWaitpointRecord,
   LatestExecutionSnapshotRead,
+  LatestExecutionSnapshotReadOptions,
   RunStore,
   SnapshotReadWaitpoint,
   SnapshotReadContext,
@@ -238,7 +239,8 @@ export async function getLatestExecutionSnapshotOrFinishedRun<S extends Prisma.T
   runId: string,
   runStore: RunStore,
   organizationId: SnapshotReadContext | undefined,
-  runSelect: S
+  runSelect: S,
+  options?: LatestExecutionSnapshotReadOptions
 ): Promise<LatestExecutionSnapshotOrFinishedRun<S>> {
   try {
     const snapshot = await getLatestExecutionSnapshot(
@@ -246,7 +248,8 @@ export async function getLatestExecutionSnapshotOrFinishedRun<S extends Prisma.T
       runId,
       runStore,
       undefined,
-      organizationId
+      organizationId,
+      options
     );
     return { snapshot, finishedRun: null };
   } catch (error) {
@@ -278,11 +281,18 @@ export async function getLatestExecutionSnapshot(
   runId: string,
   runStore?: RunStore,
   environmentId?: string,
-  organizationId?: SnapshotReadContext
+  organizationId?: SnapshotReadContext,
+  options?: LatestExecutionSnapshotReadOptions
 ): Promise<EnhancedExecutionSnapshot> {
   // runops-exception(legacy-teardown): fallback when no run store is passed; only tests reach it
   const snapshot = runStore
-    ? await runStore.findLatestExecutionSnapshot(runId, prisma, environmentId, organizationId)
+    ? await runStore.findLatestExecutionSnapshot(
+        runId,
+        prisma,
+        environmentId,
+        organizationId,
+        options
+      )
     : await prisma.taskRunExecutionSnapshot.findFirst({
         where: { runId, isValid: true, ...(environmentId ? { environmentId } : {}) },
         include: {
@@ -779,7 +789,8 @@ export class ExecutionSnapshotSystem {
         runId,
         this.$.runStore,
         undefined,
-        organizationId
+        organizationId,
+        { skipCompletedWaitpoints: true }
       );
     } catch (error) {
       // A transient store outage must not let the heartbeat lapse, or every live run stalls after
@@ -871,7 +882,8 @@ export class ExecutionSnapshotSystem {
       runId,
       this.$.runStore,
       undefined,
-      organizationId
+      organizationId,
+      { skipCompletedWaitpoints: true }
     );
 
     this.$.logger.debug("restartHeartbeatForRun: enqueuing heartbeat", {

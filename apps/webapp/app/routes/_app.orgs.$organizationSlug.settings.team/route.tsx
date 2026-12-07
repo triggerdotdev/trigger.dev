@@ -44,6 +44,7 @@ import { useOrganization } from "~/hooks/useOrganizations";
 import { useUser } from "~/hooks/useUser";
 import { setOrgMemberRole } from "~/models/orgMember.server";
 import { removeTeamMember } from "~/models/removeTeamMember.server";
+import { REMOVE_MEMBER_ABOVE_ACTOR } from "~/utils/inviteRoleLadder";
 import { redirectWithSuccessMessage } from "~/models/message.server";
 import { resolveOrgIdFromSlugForUser } from "~/models/organization.server";
 import { getUserId } from "~/services/session.server";
@@ -370,6 +371,7 @@ export default function Page() {
     assignableRoleIds,
     memberRoles,
     soleOwnerUserId,
+    removableUserIds,
     canInviteMembers,
     canManageMembers,
     canManageBilling,
@@ -577,6 +579,7 @@ export default function Page() {
                         canManageMembers={canManageMembers}
                         manualMembershipAllowed={manualMembershipAllowed}
                         isSoleOwner={member.user.id === soleOwnerUserId}
+                        outranksViewer={!removableUserIds.includes(member.user.id)}
                       />
                     </div>
                   </div>
@@ -661,6 +664,7 @@ function LeaveRemoveButton({
   canManageMembers,
   manualMembershipAllowed,
   isSoleOwner,
+  outranksViewer,
 }: {
   userId: string;
   member: Member;
@@ -668,6 +672,7 @@ function LeaveRemoveButton({
   canManageMembers: boolean;
   manualMembershipAllowed: boolean;
   isSoleOwner: boolean;
+  outranksViewer: boolean;
 }) {
   const organization = useOrganization();
 
@@ -741,6 +746,19 @@ function LeaveRemoveButton({
         }
         disableHoverableContent
         content="You don't have permission to remove team members"
+      />
+    );
+  }
+  if (outranksViewer) {
+    return (
+      <SimpleTooltip
+        button={
+          <ButtonContent variant="secondary/small" className="cursor-not-allowed opacity-50">
+            Remove from team
+          </ButtonContent>
+        }
+        disableHoverableContent
+        content={REMOVE_MEMBER_ABOVE_ACTOR}
       />
     );
   }

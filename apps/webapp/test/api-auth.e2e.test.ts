@@ -297,7 +297,9 @@ describe("Packet download authorization", () => {
           const foreign = await fetchItem("trigger/packet_test/payload.json");
           expect(foreign.status).toBe(403);
           await expectAccepted(
-            await fetchItem(`uploads/key/${apiKeyId}/trigger/packet_test/payload.json`)
+            await fetchItem(
+              `env/${environment.id}/uploads/key/${apiKeyId}/trigger/packet_test/payload.json`
+            )
           );
         }
         if (route === "task-scoped v1 batch" && credential === "restricted API key") {

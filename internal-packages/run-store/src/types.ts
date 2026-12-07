@@ -511,6 +511,15 @@ export type LatestExecutionSnapshotRead = Prisma.TaskRunExecutionSnapshotGetPayl
   include: { checkpoint: true };
 }> & { completedWaitpoints: SnapshotReadWaitpoint[]; checkpointStore?: "state" };
 
+export type LatestExecutionSnapshotReadOptions = {
+  /**
+   * Skip loading the completed waitpoints, which reads every completing child run's output, on every
+   * residency. `completedWaitpoints` is then empty, so set it only when the caller never reads it.
+   * `completedWaitpointOrder` is still returned.
+   */
+  skipCompletedWaitpoints?: boolean;
+};
+
 /** The checkpoint data `createStateHeldCheckpoint` writes, as `createTaskRunCheckpoint` takes it. */
 export type StateHeldCheckpointInput = {
   id: string;
@@ -866,7 +875,8 @@ export interface RunStore {
     // not-found. Omit to read regardless of environment (internal callers).
     environmentId?: string,
     // Server-owned tenant context when already available (e.g. dequeue). Never client transport.
-    organizationId?: SnapshotReadContext
+    organizationId?: SnapshotReadContext,
+    options?: LatestExecutionSnapshotReadOptions
   ): Promise<LatestExecutionSnapshotRead | null>;
   findExecutionSnapshot<T extends Prisma.TaskRunExecutionSnapshotFindFirstArgs>(
     args: Prisma.SelectSubset<T, Prisma.TaskRunExecutionSnapshotFindFirstArgs>,

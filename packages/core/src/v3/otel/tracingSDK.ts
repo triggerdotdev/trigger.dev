@@ -2,7 +2,7 @@ import type { TracerProvider } from "@opentelemetry/api";
 import { DiagConsoleLogger, DiagLogLevel, TraceFlags, diag, metrics } from "@opentelemetry/api";
 import type { RequestOptions } from "node:http";
 import { logs } from "@opentelemetry/api-logs";
-import { TraceState } from "@opentelemetry/core";
+import { ExportResultCode, TraceState, type ExportResult } from "@opentelemetry/core";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
@@ -98,6 +98,16 @@ export type TracingSDKConfig = {
   diskIoMetrics?: boolean;
   /** Metric instrument name patterns to drop (supports wildcards, e.g. "system.cpu.*") */
   droppedMetrics?: string[];
+  /** Send nothing: the built-in OTLP exporters are replaced by ones that discard. */
+  noExport?: boolean;
+};
+
+// Satisfies the span, log and metric exporter interfaces, and sends nothing.
+const discardingExporter = {
+  export: (_items: unknown, done: (result: ExportResult) => void) =>
+    done({ code: ExportResultCode.SUCCESS }),
+  forceFlush: async () => {},
+  shutdown: async () => {},
 };
 
 const idGenerator = new RandomIdGenerator();
@@ -143,10 +153,12 @@ export class TracingSDK {
       .merge(resourceFromAttributes(taskContext.resourceAttributes))
       .merge(config.resource ?? resourceFromAttributes({}));
 
-    const spanExporter = new OTLPTraceExporter({
-      url: `${config.url}/v1/traces`,
-      timeoutMillis: config.forceFlushTimeoutMillis,
-    });
+    const spanExporter: SpanExporter = config.noExport
+      ? discardingExporter
+      : new OTLPTraceExporter({
+          url: `${config.url}/v1/traces`,
+          timeoutMillis: config.forceFlushTimeoutMillis,
+        });
 
     const spanProcessors: Array<SpanProcessor> = (config.spanProcessors ?? []).map(
       (processor) => new UserSpanProcessorWrapper(processor)
@@ -210,9 +222,11 @@ export class TracingSDK {
 
     traceProvider.register();
 
-    const logExporter = new OTLPLogExporter({
-      url: `${config.url}/v1/logs`,
-    });
+    const logExporter: LogRecordExporter = config.noExport
+      ? discardingExporter
+      : new OTLPLogExporter({
+          url: `${config.url}/v1/logs`,
+        });
 
     const logProcessors: Array<LogRecordProcessor> = [
       new TaskContextLogProcessor(
@@ -277,10 +291,12 @@ export class TracingSDK {
     const metricsUrl =
       config.metricsUrl ?? getEnvVar("TRIGGER_OTEL_METRICS_ENDPOINT") ?? `${config.url}/v1/metrics`;
 
-    const rawMetricExporter = new OTLPMetricExporter({
-      url: metricsUrl,
-      timeoutMillis: config.forceFlushTimeoutMillis,
-    });
+    const rawMetricExporter: PushMetricExporter = config.noExport
+      ? discardingExporter
+      : new OTLPMetricExporter({
+          url: metricsUrl,
+          timeoutMillis: config.forceFlushTimeoutMillis,
+        });
 
     const collectionIntervalMs = parseInt(
       getEnvVar("TRIGGER_OTEL_METRICS_COLLECTION_INTERVAL_MILLIS") ?? "10000"

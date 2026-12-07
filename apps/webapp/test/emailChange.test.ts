@@ -58,6 +58,12 @@ vi.mock("~/services/email.server", () => ({
   },
 }));
 
+vi.mock("~/services/scheduleEmail.server", () => ({
+  scheduleEmail: async (data: { to: string; confirmLink?: string }) => {
+    sent.links.push({ to: data.to, confirmLink: data.confirmLink ?? "" });
+  },
+}));
+
 import { postgresTest } from "@internal/testcontainers";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -166,14 +172,17 @@ describe("email change", () => {
     expect(row.email).toBe(user.email);
   });
 
-  postgresTest("an existing account's address cannot be requested", async ({ prisma }) => {
+  postgresTest("an address another account uses gets no confirmation link", async ({ prisma }) => {
     prismaHolder.client = prisma;
     const svc = await import("~/services/emailChange.server");
     const user = await seedUser(prisma);
     const other = await seedUser(prisma);
+    const linksBefore = sent.links.length;
 
-    expect(await svc.requestEmailChange(user, other.email)).toMatchObject({ ok: false });
+    expect(await svc.requestEmailChange(user, other.email)).toEqual({ ok: true });
+    expect(sent.links.length).toBe(linksBefore);
     const row = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
-    expect(row.pendingEmail).toBeNull();
+    expect(row.email).toBe(user.email);
+    expect(row.pendingEmail).toBe(other.email);
   });
 });

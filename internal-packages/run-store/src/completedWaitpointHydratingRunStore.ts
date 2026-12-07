@@ -3,6 +3,7 @@ import { parseWaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { DelegatingRunStore } from "./delegatingRunStore.js";
 import type {
   LatestExecutionSnapshotRead,
+  LatestExecutionSnapshotReadOptions,
   ReadClient,
   RunStore,
   SnapshotReadWaitpoint,
@@ -70,15 +71,18 @@ export class CompletedWaitpointHydratingRunStore extends DelegatingRunStore {
     runId: string,
     client?: ReadClient,
     environmentId?: string,
-    organizationId?: SnapshotReadContext
+    organizationId?: SnapshotReadContext,
+    options?: LatestExecutionSnapshotReadOptions
   ): Promise<LatestExecutionSnapshotRead | null> {
     const snapshot = await this.delegate.findLatestExecutionSnapshot(
       runId,
       client,
       environmentId,
-      organizationId
+      organizationId,
+      options
     );
-    if (snapshot) await this.#hydrate(snapshot);
+    // An empty list from a skipping read would look like every completed waitpoint is missing.
+    if (snapshot && !options?.skipCompletedWaitpoints) await this.#hydrate(snapshot);
     return snapshot;
   }
 

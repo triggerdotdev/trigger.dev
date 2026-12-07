@@ -13,7 +13,7 @@ const ParamsSchema = z.object({
 });
 
 const RequestBodySchema = z.object({
-  organization: z.number(),
+  organization: z.number().optional(),
   development: z.number().optional(),
   staging: z.number().optional(),
   production: z.number().optional(),

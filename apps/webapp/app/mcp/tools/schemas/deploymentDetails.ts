@@ -14,7 +14,10 @@ export const GetDeploymentDetailsInput = CommonProjectsInput.omit({ environment:
   deploymentId: z
     .string()
     .max(75)
-    .regex(DEPLOYMENT_ID, "Must be a deployment_ id or an 8-character deploy short code")
+    .regex(
+      DEPLOYMENT_ID,
+      "Must be a deployment_ id or an 8-character deploy short code. Take it from list_deploys."
+    )
     .describe("The deployment: its deployment_ id or its short code, as list_deploys shows them"),
 });
 

@@ -1,5 +1,13 @@
 # @trigger.dev/sdk
 
+## 4.9.3
+
+### Patch Changes
+
+- `metadata.parent` and `metadata.root` now update the parent and root runs when a task file was imported before its run started, as happens when a task is preloaded. ([`c906338f0fe8a0c38d194ba9d011ea110454bb22`](https://github.com/triggerdotdev/trigger.dev/commit/c906338f0fe8a0c38d194ba9d011ea110454bb22))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.3`
+
 ## 4.9.2
 
 ### Patch Changes

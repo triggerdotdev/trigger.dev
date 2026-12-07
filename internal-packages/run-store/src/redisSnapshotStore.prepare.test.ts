@@ -547,6 +547,7 @@ describe("key durability", () => {
 });
 
 describe("cycle records in a prepared unit", () => {
+  const wpKey = (runId: string, n: number) => `${snapshotKeys(runId).e.slice(0, -2)}:wp:${n}`;
   const record = (id: string): CompletedWaitpointRecord => ({
     id,
     friendlyId: `waitpoint_${id}`,
@@ -566,28 +567,193 @@ describe("cycle records in a prepared unit", () => {
     records: r,
   });
 
-  // Catches: a quarantine record that keeps only `unit`, which loses the records once `unit` stops
-  // holding them.
-  redisTest("quarantine keeps the staged records", async ({ redisOptions }) => {
+  // A unit as the previous release stored it: records in `unit` as well as in `staged`.
+  async function prepareInPreviousFormat(
+    store: RedisSnapshotStore,
+    raw: ReturnType<typeof createRedisClient>,
+    u: PreparedPgUnit
+  ) {
+    expect((await store.prepare(u)).outcome).toBe("prepared");
+    await raw.hset(preparedUnitKey(u.runId), "unit", JSON.stringify(u));
+  }
+
+  // Catches: records sent and stored twice per prepare, once in `unit` and once in `staged`.
+  redisTest(
+    "stores records only in staged, and finalize writes the same bytes as append",
+    async ({ redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const raw = createRedisClient(redisOptions);
+      try {
+        const runId = "run_records_once";
+        const appendRunId = "run_records_once_append";
+        await bornRun(store, runId);
+        await bornRun(store, appendRunId);
+        await store.prepare(
+          unit(runId, [staged(runId, "s1", { expectedCur: "s0", cycle: newCycle() })], {
+            residency: "redis-primary",
+          })
+        );
+
+        const prep = await raw.hgetall(preparedUnitKey(runId));
+        const storedUnit = JSON.parse(prep.unit) as PreparedPgUnit;
+        expect(storedUnit.entries[0]!.cycle).toEqual({ kind: "new", completedWaitpoints: refs });
+        expect(prep.unit).not.toContain("failed w_a");
+        expect(JSON.parse(prep.staged)[0].records).toBe(JSON.stringify(records));
+
+        expect(await store.finalize(runId, "tok_1")).toEqual({ outcome: "finalized", head: "s1" });
+        await store.append({
+          entry: entry({ id: "s1", runId: appendRunId }),
+          kind: "transition",
+          isTerminal: false,
+          expectedCur: "s0",
+          cycle: newCycle(),
+        });
+        expect(await raw.hget(snapshotKeys(runId).e, "s1")).toBe(
+          JSON.stringify(entry({ id: "s1", runId }))
+        );
+        const cycle = await raw.hgetall(wpKey(runId, 1));
+        expect(cycle).toEqual(await raw.hgetall(wpKey(appendRunId, 1)));
+        expect(cycle).toEqual({
+          order: '["w_a"]',
+          count: "1",
+          distinct: '["w_a","w_b"]',
+          records: JSON.stringify(records),
+        });
+
+        // A carry whose cycle is gone re-mints from the staged records, so none are lost.
+        await store.prepare(
+          unit(
+            runId,
+            [
+              staged(runId, "s2", {
+                expectedCur: "s1",
+                cycle: { kind: "carryForward", cycleSeq: 99, completedWaitpoints: refs, records },
+              }),
+            ],
+            { residency: "redis-primary", transitionToken: "tok_2" }
+          )
+        );
+        await store.finalize(runId, "tok_2");
+        expect(await raw.hgetall(wpKey(runId, 2))).toEqual(cycle);
+        expect((await store.getSnapshotCompletedWaitpoints(runId, "s2")).records).toEqual(records);
+      } finally {
+        await raw.quit();
+        await store.quit();
+      }
+    }
+  );
+
+  redisTest(
+    "a unit with no records is stored byte-identical to itself",
+    async ({ redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const raw = createRedisClient(redisOptions);
+      try {
+        const runId = "run_records_none";
+        await bornRun(store, runId);
+        const u = unit(runId, [staged(runId, "s1", { expectedCur: "s0" })], {
+          commitProbeSnapshotId: "s1",
+        });
+        await store.prepare(u);
+        expect(await raw.hget(preparedUnitKey(runId), "unit")).toBe(JSON.stringify(u));
+      } finally {
+        await raw.quit();
+        await store.quit();
+      }
+    }
+  );
+
+  // Catches: a re-prepare that changes only the records passing as idempotent, because `unit`
+  // no longer holds them.
+  redisTest(
+    "the same token is idempotent with the same records and a conflict with other records",
+    async ({ redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      try {
+        const runId = "run_records_conflict";
+        await bornRun(store, runId);
+        const withRecords = (r: CompletedWaitpointRecord[]) =>
+          unit(runId, [staged(runId, "s1", { cycle: newCycle(r) })], {
+            residency: "redis-primary",
+            transitionToken: "t",
+          });
+        expect((await store.prepare(withRecords(records))).outcome).toBe("prepared");
+        expect((await store.prepare(withRecords(records))).outcome).toBe("idempotent");
+        expect(await store.prepare(withRecords([records[0]!, record("w_c")]))).toEqual({
+          outcome: "conflict",
+        });
+      } finally {
+        await store.quit();
+      }
+    }
+  );
+
+  redisTest(
+    "a unit in the previous format is read, finalized and aborted with its records",
+    async ({ redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const raw = createRedisClient(redisOptions);
+      try {
+        const runId = "run_records_previous";
+        await bornRun(store, runId);
+        const u = unit(runId, [staged(runId, "s1", { expectedCur: "s0", cycle: newCycle() })], {
+          residency: "redis-primary",
+        });
+        await prepareInPreviousFormat(store, raw, u);
+
+        expect(await store.readPendingState(runId)).toEqual({
+          prepared: true,
+          quarantined: false,
+          token: "tok_1",
+        });
+        expect(await store.hasPreparedUnit(runId)).toBe(true);
+        expect(JSON.parse((await store.readPreparedUnitRaw(runId))!)).toEqual(u);
+        expect(await store.finalize(runId, "tok_1")).toEqual({ outcome: "finalized", head: "s1" });
+        expect(await raw.hget(wpKey(runId, 1), "records")).toBe(JSON.stringify(records));
+        expect(await store.hasPreparedUnit(runId)).toBe(false);
+
+        const aborted = unit(
+          runId,
+          [staged(runId, "s2", { expectedCur: "s1", cycle: newCycle() })],
+          { residency: "redis-primary", transitionToken: "tok_2" }
+        );
+        await prepareInPreviousFormat(store, raw, aborted);
+        expect(await store.abortPrepared(runId, "tok_2")).toEqual({ outcome: "aborted" });
+        expect(await store.hasPreparedUnit(runId)).toBe(false);
+        expect(await raw.xlen(pendingStreamKeyForRun(runId))).toBe(0);
+        expect((await store.getLatest(runId))?.id).toBe("s1");
+      } finally {
+        await raw.quit();
+        await store.quit();
+      }
+    }
+  );
+
+  // Catches: a quarantine record that keeps only `unit`, which loses the records now that `unit`
+  // does not hold them.
+  redisTest("quarantine keeps the staged records in both formats", async ({ redisOptions }) => {
     const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
     const raw = createRedisClient(redisOptions);
     try {
-      const runId = "run_records_quarantine";
-      await bornRun(store, runId);
-      const u = unit(runId, [staged(runId, "s1", { expectedCur: "s0", cycle: newCycle() })], {
-        residency: "redis-primary",
-      });
-      await store.prepare(u);
-      const stagedJson = await raw.hget(preparedUnitKey(runId), "staged");
-      const read = JSON.parse((await store.readPreparedUnitRaw(runId))!) as PreparedPgUnit;
-      expect(read.entries[0]!.cycle?.records).toEqual(records);
+      for (const previous of [false, true]) {
+        const runId = `run_records_quarantine_${previous}`;
+        await bornRun(store, runId);
+        const u = unit(runId, [staged(runId, "s1", { expectedCur: "s0", cycle: newCycle() })], {
+          residency: "redis-primary",
+        });
+        if (previous) await prepareInPreviousFormat(store, raw, u);
+        else await store.prepare(u);
+        const stagedJson = await raw.hget(preparedUnitKey(runId), "staged");
+        const read = JSON.parse((await store.readPreparedUnitRaw(runId))!) as PreparedPgUnit;
+        expect(read.entries[0]!.cycle?.records).toEqual(previous ? records : undefined);
 
-      expect((await store.quarantinePreparedUnit(read, "redis-primary-null")).moved).toBe(true);
-      const quarantined = await store.readQuarantinedUnit(runId);
-      expect(quarantined?.staged).toBe(stagedJson);
-      expect(JSON.parse(quarantined!.staged!)[0].records).toBe(JSON.stringify(records));
-      expect(quarantined?.unit).toEqual(read);
-      expect(await store.hasPreparedUnit(runId)).toBe(false);
+        expect((await store.quarantinePreparedUnit(read, "redis-primary-null")).moved).toBe(true);
+        const quarantined = await store.readQuarantinedUnit(runId);
+        expect(quarantined?.staged).toBe(stagedJson);
+        expect(JSON.parse(quarantined!.staged!)[0].records).toBe(JSON.stringify(records));
+        expect(quarantined?.unit).toEqual(read);
+        expect(await store.hasPreparedUnit(runId)).toBe(false);
+      }
     } finally {
       await raw.quit();
       await store.quit();

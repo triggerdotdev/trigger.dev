@@ -11,6 +11,7 @@ import {
 } from "./scheduleCalculation.js";
 import type {
   RegisterScheduleInstanceParams,
+  ResolveSchedulingEnvironment,
   ScheduleEngineOptions,
   TriggerScheduledTaskCallback,
   TriggerScheduleParams,
@@ -43,6 +44,7 @@ export class ScheduleEngine {
   prisma: PrismaClient;
 
   private onTriggerScheduledTask: TriggerScheduledTaskCallback;
+  private resolveEnvironment: ResolveSchedulingEnvironment;
 
   constructor(private readonly options: ScheduleEngineOptions) {
     this.logger =
@@ -50,6 +52,13 @@ export class ScheduleEngine {
     this.prisma = options.prisma;
     this.distributionWindowSeconds = options.distributionWindow?.seconds ?? 30;
     this.onTriggerScheduledTask = options.onTriggerScheduledTask;
+    this.resolveEnvironment =
+      options.resolveEnvironment ??
+      ((environmentId) =>
+        this.prisma.runtimeEnvironment.findFirst({
+          where: { id: environmentId },
+          include: { project: true, organization: true, orgMember: true },
+        }));
 
     this.tracer = options.tracer ?? getTracer("schedule-engine");
     this.meter = options.meter ?? getMeter("schedule-engine");
@@ -408,13 +417,6 @@ export class ScheduleEngine {
           },
           include: {
             taskSchedule: true,
-            environment: {
-              include: {
-                project: true,
-                organization: true,
-                orgMember: true,
-              },
-            },
           },
         });
 
@@ -426,43 +428,56 @@ export class ScheduleEngine {
           return;
         }
 
+        // The host's resolver may be cached per process: a just-deleted org/project or
+        // just-archived env can still fire here until that cache entry expires.
+        const environment = await this.resolveEnvironment(instance.environmentId);
+
+        if (!environment) {
+          this.logger.debug("Schedule environment not found", {
+            instanceId: params.instanceId,
+            environmentId: instance.environmentId,
+          });
+          span.setAttribute("error", "environment_not_found");
+          return;
+        }
+
         taskIdentifier = instance.taskSchedule.taskIdentifier;
-        environmentType = instance.environment.type;
+        environmentType = environment.type;
         scheduleType = instance.taskSchedule.type;
 
         span.setAttribute("task_identifier", taskIdentifier);
         span.setAttribute("environment_type", environmentType);
         span.setAttribute("schedule_type", scheduleType);
-        span.setAttribute("organization_id", instance.environment.organization.id);
-        span.setAttribute("project_id", instance.environment.project.id);
-        span.setAttribute("environment_id", instance.environment.id);
+        span.setAttribute("organization_id", environment.organization.id);
+        span.setAttribute("project_id", environment.project.id);
+        span.setAttribute("environment_id", environment.id);
 
         // Check if organization/project/environment is still valid
-        if (instance.environment.organization.deletedAt) {
+        if (environment.organization.deletedAt) {
           this.logger.debug("Organization is deleted, skipping schedule", {
             instanceId: params.instanceId,
             scheduleId: instance.taskSchedule.friendlyId,
-            organizationId: instance.environment.organization.id,
+            organizationId: environment.organization.id,
           });
           span.setAttribute("skip_reason", "organization_deleted");
           return;
         }
 
-        if (instance.environment.project.deletedAt) {
+        if (environment.project.deletedAt) {
           this.logger.debug("Project is deleted, skipping schedule", {
             instanceId: params.instanceId,
             scheduleId: instance.taskSchedule.friendlyId,
-            projectId: instance.environment.project.id,
+            projectId: environment.project.id,
           });
           span.setAttribute("skip_reason", "project_deleted");
           return;
         }
 
-        if (instance.environment.archivedAt) {
+        if (environment.archivedAt) {
           this.logger.debug("Environment is archived, skipping schedule", {
             instanceId: params.instanceId,
             scheduleId: instance.taskSchedule.friendlyId,
-            environmentId: instance.environment.id,
+            environmentId: environment.id,
           });
           span.setAttribute("skip_reason", "environment_archived");
           return;
@@ -482,19 +497,19 @@ export class ScheduleEngine {
         }
 
         // For development environments, check if there's an active session
-        if (instance.environment.type === "DEVELOPMENT") {
+        if (environment.type === "DEVELOPMENT") {
           this.devEnvironmentCheckCounter.add(1, {
-            environment_id: instance.environment.id,
+            environment_id: environment.id,
           });
 
           const [devConnectedError, isConnected] = await tryCatch(
-            this.options.isDevEnvironmentConnectedHandler(instance.environment.id)
+            this.options.isDevEnvironmentConnectedHandler(environment.id)
           );
 
           if (devConnectedError) {
             this.logger.error("Error checking if development environment is connected", {
               instanceId: params.instanceId,
-              environmentId: instance.environment.id,
+              environmentId: environment.id,
               error: devConnectedError,
             });
             span.setAttribute("dev_connection_check_error", true);
@@ -503,7 +518,7 @@ export class ScheduleEngine {
           } else if (!isConnected) {
             this.logger.debug("Development environment is disconnected", {
               instanceId: params.instanceId,
-              environmentId: instance.environment.id,
+              environmentId: environment.id,
             });
             span.setAttribute("dev_connected", false);
             shouldTrigger = false;
@@ -590,7 +605,7 @@ export class ScheduleEngine {
           const [triggerError, result] = await tryCatch(
             this.onTriggerScheduledTask({
               taskIdentifier: instance.taskSchedule.taskIdentifier,
-              environment: instance.environment,
+              environment,
               payload,
               scheduleInstanceId: instance.id,
               scheduleId: instance.taskSchedule.id,

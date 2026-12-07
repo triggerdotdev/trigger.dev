@@ -1,6 +1,6 @@
 import { createBedrockAnthropic } from "@ai-sdk/amazon-bedrock/anthropic";
 import { anthropic } from "@ai-sdk/anthropic";
-import { createProviderRegistry, type streamText } from "ai";
+import { createProviderRegistry, type ModelMessage, type streamText } from "ai";
 import { PROMPT_CACHE_CONTROL } from "./prompt-prefix";
 
 /**
@@ -314,4 +314,36 @@ export function withoutCacheBreakpoint(providerOptions: ProviderOptions): Record
   const { cacheControl: _dropped, ...providerRest } = (provider ?? {}) as Record<string, any>;
   // An empty provider entry is not the same as no options for it, so drop the key.
   return Object.keys(providerRest).length > 0 ? { ...rest, anthropic: providerRest } : rest;
+}
+
+type DownloadFunction = NonNullable<Parameters<typeof streamText>[0]["experimental_download"]>;
+
+/**
+ * The agent's model calls never fetch a URL from a message. The SDK would otherwise download
+ * a file or image part's URL server-side whenever the provider can't take it directly. It
+ * calls this on every step, with an empty list when there is nothing to fetch.
+ */
+export const refuseDownloads: DownloadFunction = async (requests) => {
+  if (requests.length > 0) {
+    throw new Error("The dashboard agent does not fetch URLs from messages.");
+  }
+  return [];
+};
+
+const NON_TEXT_PLACEHOLDER = "(an attachment was removed: only text is supported)";
+
+/**
+ * User messages reach the model as text only. Users can only type text, so any other part
+ * (a file or image, from an old transcript or a crafted request) is dropped here.
+ */
+export function textOnlyUserMessages(messages: ModelMessage[]): ModelMessage[] {
+  return messages.map((message) => {
+    if (message.role !== "user" || typeof message.content === "string") return message;
+    if (message.content.every((part) => part.type === "text")) return message;
+    const text = message.content.filter((part) => part.type === "text");
+    return {
+      ...message,
+      content: text.length > 0 ? text : [{ type: "text", text: NON_TEXT_PLACEHOLDER }],
+    };
+  });
 }

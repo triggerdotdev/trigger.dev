@@ -50,7 +50,7 @@ export function reconcilingPush(prisma: PrismaClient, push: PushEnvLimit): PushE
 }
 
 export type ConcurrencyLimits = {
-  organization: number;
+  organization?: number;
   development?: number;
   staging?: number;
   production?: number;
@@ -121,10 +121,12 @@ export async function setOrgConcurrencyLimits(
     { types: ["PRODUCTION"] as const, limit: limits.production },
   ];
 
-  await prisma.organization.update({
-    where: { id: organizationId },
-    data: { maximumConcurrencyLimit: limits.organization },
-  });
+  if (limits.organization !== undefined) {
+    await prisma.organization.update({
+      where: { id: organizationId },
+      data: { maximumConcurrencyLimit: limits.organization },
+    });
+  }
 
   for (const { types, limit } of byType) {
     if (!limit) continue;

@@ -2597,6 +2597,8 @@ export const RetrieveCurrentDeploymentResponseBody = ApiDeploymentListResponseIt
 export type RetrieveCurrentDeploymentResponseBody = ApiDeploymentListResponseItem;
 
 export const ApiBranchListResponseBody = z.object({
+  /** Set only on development lists. Servers that predate them return preview branches instead. */
+  env: z.literal("development").optional(),
   branches: z.array(
     z.object({
       id: z.string(),
@@ -2605,6 +2607,10 @@ export const ApiBranchListResponseBody = z.object({
       updatedAt: z.coerce.date(),
       git: z.record(z.string(), z.any()).optional(),
       isPaused: z.boolean(),
+      /** Development branches only: the last time a dev CLI used the branch, within the last few days. */
+      lastActivityAt: z.coerce.date().optional(),
+      /** Development branches only: whether a dev CLI is connected to the branch now. */
+      isConnected: z.boolean().optional(),
     })
   ),
 });

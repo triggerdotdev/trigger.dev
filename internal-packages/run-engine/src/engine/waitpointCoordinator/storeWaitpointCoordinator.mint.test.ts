@@ -188,6 +188,50 @@ describe("StoreWaitpointCoordinator run waitpoint state", () => {
     }
   );
 
+  // Catches: completion reading the child's output back from the store it just wrote it to, or a
+  // repeated completion returning its own time instead of the stored first completion.
+  redisTest(
+    "completing a run waitpoint returns the stored result without reading the output back",
+    async ({ redisOptions }) => {
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      let now = Date.parse("2027-01-01T00:00:00.000Z");
+      const adapter = new StoreWaitpointCoordinator({ store, clock: () => now });
+      try {
+        const anchorRunId = `run_${generateRunOpsIdV2("m")}`;
+        const data = adapter.mintAssociatedWaitpointData({
+          projectId: "proj_1",
+          environmentId: "env_1",
+          anchorRunId,
+        });
+        await adapter.createAssociatedWaitpoint({ runId: anchorRunId, data });
+        const reads = vi.spyOn(store, "readCompletedRecords");
+        const output = { value: '{"v":1}', type: "application/json", isError: false };
+
+        const first = await adapter.complete({ waitpointId: data.id, output });
+        now += 60_000;
+        const again = await adapter.complete({ waitpointId: data.id, output });
+
+        expect(reads).not.toHaveBeenCalled();
+        const expected = {
+          id: data.id,
+          type: "RUN",
+          status: "COMPLETED",
+          projectId: "proj_1",
+          environmentId: "env_1",
+          completedByTaskRunId: anchorRunId,
+          completedAt: new Date("2027-01-01T00:00:00.000Z"),
+          output: '{"v":1}',
+          outputType: "application/json",
+          outputIsError: false,
+        };
+        expect(first.waitpoint).toMatchObject(expected);
+        expect(again.waitpoint).toMatchObject(expected);
+      } finally {
+        await store.quit();
+      }
+    }
+  );
+
   // Catches: a store failure read as a missing waitpoint, which would release a held run, or a command
   // sent for an id that can have no store waitpoint.
   redisTest(

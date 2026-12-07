@@ -99,7 +99,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       streamToAsyncIterable(parsedStream),
       authResult.ability,
       batchId,
-      storedPayloadPointerPolicy(authResult.subject)
+      storedPayloadPointerPolicy(authResult.subject, authResult.environment)
     );
 
     // Process the stream

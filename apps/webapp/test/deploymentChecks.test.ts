@@ -66,6 +66,8 @@ function testPlugin({
   const decisions: DeploymentCheckDecisionInput[] = [];
   const checks: DeploymentCheckInput[] = [];
   const controller: DeploymentChecksController = {
+    // Plugin reasons the count may name; tests use made-up ones.
+    reasons: ["test_blocked", "test_busy"],
     async decide(input) {
       decisions.push(input);
       return decision;
@@ -564,8 +566,8 @@ describe("deployment checks", () => {
   postgresTest("checks what the plugin chose, labelled with its mode", async ({ prisma }) => {
     // Catches: a gate or shadow deploy not checked, a skipped one checked, an image reference
     // the checker can't use sent, the plugin asked about the wrong org or deployment, an org id
-    // in the metric attributes, or a flagged answer missing from the counter the deploy scan
-    // alerts read.
+    // in the metric attributes, a flagged answer missing from the counter the deploy scan alerts
+    // read, or a plugin's reason counted as is (unbounded) or not at all.
     const metrics = createInMemoryMetrics();
     const telemetry = deploymentCheckTelemetry(metrics.meter);
     const run = async (
@@ -641,6 +643,30 @@ describe("deployment checks", () => {
     });
     expect(flagged.outcome).toBe("flagged");
 
+    // The plugin's reason labels the count when the plugin lists it; any other counts as other,
+    // and a pass never has one.
+    const blocked = await run(SHADOW, undefined, {
+      outcome: "fail",
+      id: "check_blocked",
+      retryable: false,
+      reason: "test_blocked",
+    });
+    expect(blocked.outcome).toBe("fail");
+    const passWithReason = await run(SHADOW, undefined, {
+      outcome: "pass",
+      id: "check_pass",
+      retryable: false,
+      reason: "test_blocked",
+    });
+    expect(passWithReason.outcome).toBe("pass");
+    const odd = await run(SHADOW, undefined, {
+      outcome: "unavailable",
+      id: "check_odd",
+      retryable: false,
+      reason: "proj_1234 said no",
+    });
+    expect(odd.outcome).toBe("unavailable");
+
     // The reader also exports every 100 ms, and an earlier export holds partial totals. With
     // cumulative temporality the latest export holds every point.
     const points = ((await latestMetrics(metrics))?.scopeMetrics ?? [])
@@ -648,15 +674,39 @@ describe("deployment checks", () => {
       .find((metric) => metric.descriptor.name === "deployment_checks.decisions_total")?.dataPoints;
     expect(points?.map((point) => point.attributes)).toEqual(
       expect.arrayContaining([
-        { mode: "shadow", selected_by: "sampled", outcome: "pass", stage: "job" },
-        { mode: "gate", selected_by: "always", outcome: "pass", stage: "job" },
-        { mode: "shadow", selected_by: "sampled", outcome: "flagged", stage: "job" },
+        { mode: "shadow", selected_by: "sampled", outcome: "pass", stage: "job", reason: "none" },
+        { mode: "gate", selected_by: "always", outcome: "pass", stage: "job", reason: "none" },
+        {
+          mode: "shadow",
+          selected_by: "sampled",
+          outcome: "flagged",
+          stage: "job",
+          reason: "none",
+        },
+        {
+          mode: "shadow",
+          selected_by: "sampled",
+          outcome: "fail",
+          stage: "job",
+          reason: "test_blocked",
+        },
+        {
+          mode: "shadow",
+          selected_by: "sampled",
+          outcome: "unavailable",
+          stage: "job",
+          reason: "other",
+        },
       ])
     );
+    expect(
+      points?.filter((point) => point.attributes.outcome === "pass").map((p) => p.attributes.reason)
+    ).toEqual(["none", "none"]);
     for (const point of points ?? []) {
       expect(Object.keys(point.attributes).sort()).toEqual([
         "mode",
         "outcome",
+        "reason",
         "selected_by",
         "stage",
       ]);

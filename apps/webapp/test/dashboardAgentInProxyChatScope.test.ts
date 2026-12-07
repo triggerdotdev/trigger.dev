@@ -98,6 +98,31 @@ beforeAll(async () => {
     kind: "alert_creation",
     metadata: { context: { toolScope: "alert_creation", alertDraft: STORED_DRAFT } },
   });
+  await createChat(client.db, { id: "chat_file", organizationId: "org_real", userId: "usr_real" });
+  await appendChatMessageOnceByChatId(client.db, {
+    chatId: "chat_file",
+    message: {
+      id: "msg_file",
+      role: "user",
+      parts: [
+        { type: "text", text: "summarize" },
+        { type: "file", url: "http://files.internal.test/x", mediaType: "text/plain" },
+      ],
+    },
+  });
+  await createChat(client.db, { id: "chat_tools", organizationId: "org_real", userId: "usr_real" });
+  await appendChatMessageOnceByChatId(client.db, {
+    chatId: "chat_tools",
+    message: { id: "msg_q", role: "user", parts: [{ type: "text", text: "why?" }] },
+  });
+  await appendChatMessageOnceByChatId(client.db, {
+    chatId: "chat_tools",
+    message: {
+      id: "msg_a",
+      role: "assistant",
+      parts: [{ type: "tool-get_run", toolCallId: "t1", state: "output-available" }],
+    },
+  });
 });
 
 afterAll(async () => {
@@ -179,5 +204,57 @@ describe("dashboard agent `in` proxy — chat scope", () => {
     expect(await appendTurn("chat_plain", { currentPage: "/runs" })).not.toHaveProperty(
       "toolScope"
     );
+  });
+
+  // Every turn replays stored history, and an older agent version would fetch a stored URL part.
+  it("refuses any turn on a chat whose stored user messages hold a part that isn't text", async () => {
+    const path = "realtime/v1/sessions/chat_file/in/append";
+    const response = await action({
+      request: new Request(
+        `https://app.trigger.dev/resources/orgs/acme/projects/api/env/dev/dashboard-agent/in/${path}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "message", payload: { trigger: "regenerate-message" } }),
+        }
+      ),
+      params: { organizationSlug: "acme", projectParam: "api", envParam: "dev", "*": path },
+      context: {},
+    } as any);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "unsupported_message_part" });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a chat whose only non-text parts are the assistant's tool calls", async () => {
+    expect(await appendTurn("chat_tools", { currentPage: "/runs" })).not.toHaveProperty(
+      "toolScope"
+    );
+  });
+
+  it("forwards the turn under the chat it was authorized for", async () => {
+    const path = "realtime/v1/sessions/chat_plain/in/append";
+    await action({
+      request: new Request(
+        `https://app.trigger.dev/resources/orgs/acme/projects/api/env/dev/dashboard-agent/in/${path}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            kind: "message",
+            payload: {
+              chatId: "chat_someone_else",
+              message: { parts: [{ type: "text", text: "hi" }] },
+            },
+          }),
+        }
+      ),
+      params: { organizationSlug: "acme", projectParam: "api", envParam: "dev", "*": path },
+      context: {},
+    } as any);
+
+    const forwarded = JSON.parse(mocks.fetch.mock.calls.at(-1)![1].body as string);
+    expect(forwarded.payload.chatId).toBe("chat_plain");
   });
 });

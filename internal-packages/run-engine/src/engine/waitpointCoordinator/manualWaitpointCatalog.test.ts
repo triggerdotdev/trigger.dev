@@ -14,6 +14,7 @@ import {
   manualWaitpointCatalogManifestKey,
 } from "./manualWaitpointCatalog.js";
 import { WaitpointStoreCoordinator, type WaitpointRecordInput } from "./storeCoordinator.js";
+import { StoreWaitpointCoordinator } from "./storeWaitpointCoordinator.js";
 
 const ORG = "org_catalog";
 const ENV = "env_catalog";
@@ -153,6 +154,16 @@ async function commandCount<T>(
   return { result, commands };
 }
 
+/** CONFIG RESETSTAT before the call, then the bytes Redis sent to clients during it. */
+async function bytesSent(
+  redis: ReturnType<typeof createRedisClient>,
+  call: () => Promise<unknown>
+) {
+  await redis.config("RESETSTAT");
+  await call();
+  return Number(/^total_net_output_bytes:(\d+)/m.exec(await redis.info("stats"))![1]);
+}
+
 /** Continue from continueCursor if set, else from the last id of a full page, else stop. */
 function nextCursor(page: Page, limit: number) {
   return (
@@ -173,6 +184,48 @@ async function walk(catalog: ManualWaitpointCatalog, filter: ListInput) {
 
 // Real isolated Redis, including failure injection through real Redis WRONGTYPE errors. No workers.
 describe("ManualWaitpointCatalog", () => {
+  // Catches: catalog status repair, or the completion reply, sending a token's output back to the
+  // caller. The catalog only needs the status and outputIsError, and the caller already has both.
+  isolatedRedisTest(
+    "completing a MANUAL token and retiring its catalog entry do not read the output back",
+    async ({ redisOptions }) => {
+      const redis = createRedisClient(redisOptions);
+      const store = new WaitpointStoreCoordinator({ client: redis });
+      const adapter = new StoreWaitpointCoordinator({ store });
+      try {
+        const size = 256 * 1024;
+        const output = { value: JSON.stringify("x".repeat(size)), type: "application/json" };
+        const { waitpoint } = await adapter.createManualWaitpoint({
+          projectId: "project_catalog",
+          environmentId: ENV,
+          mintContext: { organizationId: ORG },
+        });
+
+        const first = await bytesSent(redis, () =>
+          adapter.complete({ waitpointId: waitpoint.id, output, organizationId: ORG })
+        );
+        // A repeat must return the stored first completion, so it reads the output once.
+        const repeat = await bytesSent(redis, () =>
+          adapter.complete({ waitpointId: waitpoint.id, output, organizationId: ORG })
+        );
+        // Retirement reads the source once for ownership and status.
+        const retire = await bytesSent(redis, () => store.retireManualCatalog(waitpoint.id, ORG));
+
+        expect(
+          [first < size / 4, repeat < size * 1.5, retire < size * 1.5],
+          JSON.stringify({ first, repeat, retire })
+        ).toEqual([true, true, true]);
+        expect(
+          (await store.manualCatalog.list({ ...input, outputIsError: false })).records
+        ).toEqual([
+          expect.objectContaining({ record: expect.objectContaining({ id: waitpoint.id }) }),
+        ]);
+      } finally {
+        await redis.quit();
+      }
+    }
+  );
+
   isolatedRedisTest(
     "catalog retirement stays scheduled until an interrupted registration releases its source",
     async ({ redisOptions }) => {

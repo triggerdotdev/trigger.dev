@@ -452,16 +452,15 @@ export class StoreWaitpointCoordinator implements WaitpointCoordinator {
     // The fanout worker delivers results in bounded pages.
     const parsed = parseWaitpointId(waitpointId);
     const nativeManual = parsed.format === "b32hexW" && parsed.type === "MANUAL";
-    const manualRecord = nativeManual
-      ? (await this.#store.readCompletedRecords([waitpointId])).get(waitpointId)?.record
-      : undefined;
+    const manualRecord = nativeManual ? await this.#store.readRecord(waitpointId) : undefined;
     if (manualRecord)
       await this.#store.manualCatalog.publishCompletedCandidate(
         manualRecord,
         completion.outputIsError
       );
+    let completed;
     try {
-      await this.#store.complete({
+      completed = await this.#store.complete({
         waitpointId,
         completion,
         organizationId,
@@ -473,9 +472,26 @@ export class StoreWaitpointCoordinator implements WaitpointCoordinator {
             : undefined,
       });
     } finally {
-      if (manualRecord) await this.#store.manualCatalog.reconcileStatus(manualRecord);
+      // The store returned the winning completion; re-read status only if the completion failed.
+      if (manualRecord)
+        await this.#store.manualCatalog.reconcileStatus(
+          manualRecord,
+          completed && {
+            status: "COMPLETED",
+            record: manualRecord,
+            completion: completed.completion,
+          }
+        );
     }
-    const waitpoint = await this.#waitpointFromStore(waitpointId);
+    // Completion leaves the record unchanged and the store returns the stored completion, so read
+    // only the record, never the output back.
+    const record = manualRecord ?? (await this.#store.readRecord(waitpointId));
+    if (!record) throw new WaitpointNotFoundError(waitpointId);
+    const waitpoint = waitpointFromStoredRecord(waitpointId, {
+      status: "COMPLETED",
+      record,
+      completion: completed.completion,
+    });
     return { waitpoint, blockedRuns: [] };
   }
 

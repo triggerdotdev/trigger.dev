@@ -1305,8 +1305,9 @@ describe("storeWaitpointLifecycleRouting", () => {
         const second = await phase(child, () =>
           engine.heartbeatRun({ runId: parent.id, snapshotId })
         );
-        if (shape === "v1") expect(first.reads[0]).toBeGreaterThanOrEqual(1);
-        expect(second.reads[0]).toBe(first.reads[0]);
+        // A heartbeat loads no completed waitpoints on any residency, so it reads no child output.
+        expect(first.reads).toEqual([0, 0]);
+        expect(second.reads).toEqual(first.reads);
         table.heartbeat = [first.reads, second.reads];
         const since = await phase(child, () =>
           engine.getSnapshotsSince({
@@ -1691,62 +1692,66 @@ describe("storeWaitpointLifecycleRouting", () => {
   });
 });
 
-// Recorded on base: [child-output reads, waitpoint-store reads] per phase; the resume as booleans.
+// [child-output reads, waitpoint-store reads] per phase; the resume as booleans. A heartbeat loads
+// no completed waitpoints on any residency, so its rows are [0, 0].
 // A Postgres-hydrating parent (off, dual-write) reads the waitpoint store at every read point too.
+// Completing the child does not read its waitpoint back, so the resume reads the store only when
+// the parent's cycle is in MemoryDB.
 const hydratedReads = {
   continued: {
-    resume: [false, true],
+    resume: [false, false],
     latest: [1, 1],
     heartbeat: [
-      [1, 1],
-      [1, 1],
+      [0, 0],
+      [0, 0],
     ],
     since: [1, 1],
     changed: [1, 1],
-    ending: [1, 1],
+    ending: [0, 0],
     after: [0, 0],
   },
   restored: {
-    resume: [false, true],
+    resume: [false, false],
     dequeue: [1, 1],
     continue: [1, 1],
     latest: [1, 1],
     heartbeat: [
-      [1, 1],
-      [1, 1],
+      [0, 0],
+      [0, 0],
     ],
     since: [1, 1],
     changed: [1, 1],
-    ending: [1, 1],
+    ending: [0, 0],
     after: [0, 0],
   },
   started: {
-    resume: [false, true],
+    resume: [false, false],
     dequeue: [1, 1],
     start: [1, 1],
     latest: [1, 1],
     heartbeat: [
-      [1, 1],
-      [1, 1],
+      [0, 0],
+      [0, 0],
     ],
     since: [1, 1],
     changed: [1, 1],
-    ending: [1, 1],
+    ending: [0, 0],
     after: [0, 0],
   },
 };
 // A MemoryDB-cycle parent (redis-only) reads its records from the cycle, not the waitpoint store.
+// Its heartbeat, block and completion do not resolve the cycle, so they read no child output.
 const cycleReads = {
   continued: {
     resume: [false, true],
     latest: [1, 0],
     heartbeat: [
-      [1, 0],
-      [1, 0],
+      [0, 0],
+      [0, 0],
     ],
     since: [1, 0],
     changed: [1, 0],
-    ending: [1, 0],
+    ending: [0, 0],
     after: [0, 0],
   },
   restored: {
@@ -1755,12 +1760,12 @@ const cycleReads = {
     continue: [1, 0],
     latest: [1, 0],
     heartbeat: [
-      [1, 0],
-      [1, 0],
+      [0, 0],
+      [0, 0],
     ],
     since: [1, 0],
     changed: [1, 0],
-    ending: [1, 0],
+    ending: [0, 0],
     after: [0, 0],
   },
   started: {
@@ -1769,12 +1774,12 @@ const cycleReads = {
     start: [1, 0],
     latest: [1, 0],
     heartbeat: [
-      [1, 0],
-      [1, 0],
+      [0, 0],
+      [0, 0],
     ],
     since: [1, 0],
     changed: [1, 0],
-    ending: [1, 0],
+    ending: [0, 0],
     after: [0, 0],
   },
 };
@@ -1783,43 +1788,43 @@ const cycleReads = {
 // child's run record. A Postgres-hydrating parent still reads the waitpoint store at each read point.
 const memoryDbHydratedReads = {
   continued: {
-    resume: [false, true],
+    resume: [false, false],
     latest: [0, 1],
     heartbeat: [
-      [0, 1],
-      [0, 1],
+      [0, 0],
+      [0, 0],
     ],
     since: [0, 1],
     changed: [0, 1],
-    ending: [0, 1],
+    ending: [0, 0],
     after: [0, 0],
   },
   restored: {
-    resume: [false, true],
+    resume: [false, false],
     dequeue: [0, 1],
     continue: [0, 1],
     latest: [0, 1],
     heartbeat: [
-      [0, 1],
-      [0, 1],
+      [0, 0],
+      [0, 0],
     ],
     since: [0, 1],
     changed: [0, 1],
-    ending: [0, 1],
+    ending: [0, 0],
     after: [0, 0],
   },
   started: {
-    resume: [false, true],
+    resume: [false, false],
     dequeue: [0, 1],
     start: [0, 1],
     latest: [0, 1],
     heartbeat: [
-      [0, 1],
-      [0, 1],
+      [0, 0],
+      [0, 0],
     ],
     since: [0, 1],
     changed: [0, 1],
-    ending: [0, 1],
+    ending: [0, 0],
     after: [0, 0],
   },
 };

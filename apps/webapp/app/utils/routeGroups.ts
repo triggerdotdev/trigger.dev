@@ -154,6 +154,60 @@ export function routeGroupsAllow(config: RouteGroupsConfig, pathname: string | u
   return group !== undefined && config.groups.has(group);
 }
 
+const LOG_LINES_PER_MINUTE = 60;
+const MINUTE_MS = 60_000;
+
+export type RouteGroupsLogOptions = {
+  log?: (line: string) => void;
+  linesPerMinute?: number;
+  now?: () => number;
+};
+
+type OutOfGroupRequest = {
+  method?: string;
+  path: string;
+  group: RouteGroup | null;
+  enforced: boolean;
+};
+
+/**
+ * Logs requests outside the service's groups, at most `linesPerMinute` lines per group per minute,
+ * so a flood of refused requests can't become a flood of blocking stdout writes. The next line
+ * that gets through carries `linesHeldBack`, the number skipped since the previous one.
+ */
+function createOutOfGroupLogger({
+  log = (line) => console.log(line),
+  linesPerMinute = LOG_LINES_PER_MINUTE,
+  now = Date.now,
+}: RouteGroupsLogOptions) {
+  const windows = new Map<string, { start: number; logged: number; heldBack: number }>();
+  return (request: OutOfGroupRequest) => {
+    const key = request.group ?? "unknown";
+    const at = now();
+    let window = windows.get(key);
+    if (!window || at - window.start >= MINUTE_MS) {
+      window = { start: at, logged: 0, heldBack: window?.heldBack ?? 0 };
+      windows.set(key, window);
+    }
+    if (window.logged >= linesPerMinute) {
+      window.heldBack += 1;
+      return;
+    }
+    window.logged += 1;
+    const linesHeldBack = window.heldBack;
+    window.heldBack = 0;
+    log(
+      JSON.stringify({
+        message: "Request outside this service's route groups",
+        ...request,
+        ...(linesHeldBack > 0 ? { linesHeldBack } : {}),
+      })
+    );
+  };
+}
+
+type OutOfGroupLogger = ReturnType<typeof createOutOfGroupLogger>;
+
 /**
  * Decides one request: true to serve it. Requests outside the service's groups are logged;
  * `report` then serves them as before, `enforce` refuses them.
@@ -161,33 +215,29 @@ export function routeGroupsAllow(config: RouteGroupsConfig, pathname: string | u
 function checkRouteGroups(
   config: RouteGroupsConfig,
   request: { method?: string; originalUrl?: string; url?: string; hostname?: string },
-  log: (line: string) => void
+  logOutOfGroup: OutOfGroupLogger
 ): boolean {
   const pathname = getRouterPath(request);
   if (routeGroupsAllow(config, pathname)) return true;
 
   const enforced = config.mode === "enforce";
-  log(
-    JSON.stringify({
-      message: "Request outside this service's route groups",
-      method: request.method,
-      path: sanitizeHttpUrl(request.originalUrl ?? request.url ?? ""),
-      group: pathname ? (routeGroupFor(pathname) ?? null) : null,
-      enforced,
-    })
-  );
+  logOutOfGroup({
+    method: request.method,
+    path: sanitizeHttpUrl(request.originalUrl ?? request.url ?? ""),
+    group: pathname ? (routeGroupFor(pathname) ?? null) : null,
+    enforced,
+  });
   return !enforced;
 }
-
-const defaultLog = (line: string) => console.log(line);
 
 /** The Express middleware for `ROUTE_GROUPS`. A refused request gets a 404. */
 export function createRouteGroupsMiddleware(
   config: RouteGroupsConfig,
-  log: (line: string) => void = defaultLog
+  logOptions: RouteGroupsLogOptions = {}
 ): RequestHandler {
+  const logOutOfGroup = createOutOfGroupLogger(logOptions);
   return (req, res, next) => {
-    if (checkRouteGroups(config, req, log)) {
+    if (checkRouteGroups(config, req, logOutOfGroup)) {
       next();
       return;
     }
@@ -201,8 +251,9 @@ export function createRouteGroupsMiddleware(
  */
 export function createRouteGroupsSocketGate(
   config: RouteGroupsConfig,
-  log: (line: string) => void = defaultLog
+  logOptions: RouteGroupsLogOptions = {}
 ) {
+  const logOutOfGroup = createOutOfGroupLogger(logOptions);
   return (req: IncomingMessage, callback: (error: string | null, success: boolean) => void) => {
     // Engine.IO claims a request by its raw URL prefix, so `/socket.io/../x` reaches it. Only a
     // path that normalizes into the sockets group is a Socket.IO request.
@@ -210,7 +261,7 @@ export function createRouteGroupsSocketGate(
     const allowed =
       pathname !== undefined &&
       routeGroupFor(pathname) === "sockets" &&
-      checkRouteGroups(config, req, log);
+      checkRouteGroups(config, req, logOutOfGroup);
     callback(allowed ? null : "Not Found", allowed);
   };
 }

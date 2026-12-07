@@ -148,14 +148,7 @@ export class ReplayTaskRunService extends BaseService {
     // A stored payload's path is relative to its environment: a replay into another environment
     // needs its own copy.
     const [copyError, payloadPacket] = await tryCatch(
-      copyPacketToEnvironment(
-        sourcePacket,
-        { projectRef: existingEnvironment.project.externalRef, envSlug: existingEnvironment.slug },
-        {
-          projectRef: authenticatedEnvironment.project.externalRef,
-          envSlug: authenticatedEnvironment.slug,
-        }
-      )
+      copyPacketToEnvironment(sourcePacket, existingEnvironment, authenticatedEnvironment)
     );
     if (copyError) {
       logger.error("Failed to copy a replayed run's payload to the new environment", {

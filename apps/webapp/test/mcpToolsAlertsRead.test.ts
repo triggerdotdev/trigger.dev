@@ -655,7 +655,8 @@ describe("remote alert read tools", () => {
       "host host.example.com",
       "host unknown host",
     ]);
-    expect(text).not.toMatch(/USERTOK|bad_host|8443/);
+    // ":8443", not "8443": the random untrusted-data boundaries and ids can contain those digits.
+    expect(text).not.toMatch(/USERTOK|bad_host|:8443/);
   });
 
   // Catches: a user-set channel name, email or Slack channel name printed outside the fence.
@@ -1157,7 +1158,9 @@ describe("remote alert read tools", () => {
         status: "delivered",
         deliveredAt: minutesAgo(9),
       });
-      await deliverTo(prisma, alert.id, ops.id, minutesAgo(5), {
+      // Taken once: computing it again at the assertion is a minute later across a minute boundary.
+      const failedAt = minutesAgo(5);
+      await deliverTo(prisma, alert.id, ops.id, failedAt, {
         status: "failed",
         failureReason: "retries_exhausted",
       });
@@ -1165,7 +1168,7 @@ describe("remote alert read tools", () => {
       const text = await run("list_alert_channels", {});
 
       expect(text).toContain(
-        `last monitoring alert delivery: failed (retries_exhausted) · queued ${minutesAgo(5).toISOString()} · attempts 0`
+        `last monitoring alert delivery: failed (retries_exhausted) · queued ${failedAt.toISOString()} · attempts 0`
       );
     }
   );

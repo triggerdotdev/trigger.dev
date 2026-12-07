@@ -78,10 +78,13 @@ vi.mock("~/services/logger.server", () => ({ logger: mocks.logger }));
 
 import { action } from "~/routes/resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.dashboard-agent";
 
-function createChatRequest(clientData?: Record<string, unknown>) {
+function createChatRequest(
+  clientData?: Record<string, unknown>,
+  parts: unknown[] = [{ type: "text", text: "hi" }]
+) {
   const form = new URLSearchParams({
     intent: "create",
-    message: JSON.stringify({ id: "m1", role: "user", parts: [{ type: "text", text: "hi" }] }),
+    message: JSON.stringify({ id: "m1", role: "user", parts }),
     ...(clientData ? { clientData: JSON.stringify(clientData) } : {}),
   });
 
@@ -111,6 +114,19 @@ describe("dashboard agent chat creation — nothing fallible after the row exist
     mocks.startSession.mockReset().mockResolvedValue(undefined);
     mocks.softDeleteChat.mockReset().mockResolvedValue({ deleted: true });
     mocks.env.ANTHROPIC_API_KEY = "sk-test";
+  });
+
+  it("refuses a first message with a part that isn't text, before anything runs", async () => {
+    const response = await createChatRequest(undefined, [
+      { type: "text", text: "summarize this" },
+      { type: "file", url: "http://files.internal.test/x", mediaType: "text/plain" },
+    ]);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "unsupported_message_part" });
+    expect(mocks.createChat).not.toHaveBeenCalled();
+    expect(mocks.headStart).not.toHaveBeenCalled();
+    expect(mocks.mintUserActorToken).not.toHaveBeenCalled();
   });
 
   it("creates no chat when the environment slug resolves to nothing", async () => {

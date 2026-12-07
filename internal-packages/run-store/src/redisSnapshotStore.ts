@@ -530,7 +530,8 @@ export class RedisSnapshotStore {
 
   /**
    * The raw pending unit JSON, or undefined. Recovery parses it, so a corrupt payload is a
-   * structural error it can quarantine, not a retriable availability error.
+   * structural error it can quarantine, not a retriable availability error. It may omit cycle
+   * records; finalize reads them from `staged`.
    */
   async readPreparedUnitRaw(runId: string): Promise<string | undefined> {
     return this.#timed("readPreparedUnitRaw", async () => {
@@ -947,14 +948,22 @@ export class RedisSnapshotStore {
         }
       }
       const staged = unit.entries.map((pe) => this.#stageEntry(pe, unit.residency));
+      // Records travel and are stored once, in `staged`, the only field finalize reads. Readers of
+      // `unit` (recovery, quarantine, the idempotency check) never need them.
+      const unitWithoutRecords = {
+        ...unit,
+        entries: unit.entries.map((pe) =>
+          pe.cycle?.records ? { ...pe, cycle: { ...pe.cycle, records: undefined } } : pe
+        ),
+      };
       const first = unit.entries[0];
       const firstGuarded = first !== undefined && first.expectedCur !== undefined;
-      const reply = (await this.redis.prepareSnapshotUnit(
+      const reply = (await this.redis.prepareSnapshotUnitComparingStaged(
         snapshotKeys(runId).cur,
         preparedUnitKey(runId),
         pendingStreamKeyForRun(runId),
         unit.transitionToken,
-        JSON.stringify(unit),
+        JSON.stringify(unitWithoutRecords),
         JSON.stringify(staged),
         firstGuarded ? "1" : "0",
         first?.expectedCur ?? "",
@@ -1572,7 +1581,7 @@ export class RedisSnapshotStore {
 
     // See prepare(). The pending stream shares the run's {pNNN} slot, so the unit and its stream
     // entry are written in one script.
-    this.redis.defineCommand("prepareSnapshotUnit", {
+    this.redis.defineCommand("prepareSnapshotUnitComparingStaged", {
       numberOfKeys: 3,
       lua: `
         local curKey = KEYS[1]
@@ -1591,7 +1600,8 @@ export class RedisSnapshotStore {
           if storedToken ~= token then
             return { 'busy' }
           end
-          if redis.call('HGET', prepKey, 'unit') == unitJson then
+          -- unit holds no records, so staged is compared too: a records-only change is a conflict.
+          if redis.call('HGET', prepKey, 'unit') == unitJson and redis.call('HGET', prepKey, 'staged') == stagedJson then
             return { 'idempotent', redis.call('HGET', prepKey, 'sid') or '' }
           end
           return { 'conflict' }
@@ -2059,7 +2069,7 @@ declare module "@internal/redis" {
       id: string,
       callback?: Callback<number>
     ): Result<number, Context>;
-    prepareSnapshotUnit(
+    prepareSnapshotUnitComparingStaged(
       curKey: string,
       prepKey: string,
       pendingKey: string,

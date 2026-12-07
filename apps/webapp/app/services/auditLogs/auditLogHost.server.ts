@@ -53,6 +53,13 @@ export type AuditLogs = {
     input: AuditLogCredentialFingerprintInput
   ): Promise<{ fingerprintId: string } | null>;
   /**
+   * `saveCredentialFingerprint` for many credentials, in as few writes as the plugin allows, and
+   * throws the same generic error. A plugin without the batch method gets one save at a time, so a
+   * failure can leave some saved: harmless, as with any save for a change that then fails. A no-op
+   * without the plugin.
+   */
+  saveCredentialFingerprints(inputs: AuditLogCredentialFingerprintInput[]): Promise<void>;
+  /**
    * Call after the revocation commits. Never throws and never blocks the request; `flush` waits
    * for it. Ignores the recording flag.
    *
@@ -62,6 +69,15 @@ export type AuditLogs = {
    */
   markCredentialRevoked(
     input: AuditLogCredentialRevokedInput,
+    options?: { saveFirst?: AuditLogCredentialFingerprintInput[] }
+  ): void;
+  /**
+   * `markCredentialRevoked` for many credentials, as one background job: `saveFirst` is saved in
+   * one go, then every mark. A plugin without the batch methods gets one call at a time, never all
+   * at once.
+   */
+  markCredentialsRevoked(
+    inputs: AuditLogCredentialRevokedInput[],
     options?: { saveFirst?: AuditLogCredentialFingerprintInput[] }
   ): void;
   /**
@@ -88,6 +104,32 @@ const CUSTOMER_SAFE_ERROR = "Something went wrong. Please try again.";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Records per background batch write: a failure loses at most this many. */
+const BACKGROUND_BATCH_SIZE = 1_000;
+
+function chunks<T>(items: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let start = 0; start < items.length; start += size) {
+    result.push(items.slice(start, start + size));
+  }
+  return result;
+}
+
+/** One batch save when the plugin has it, else one save at a time: never all at once. */
+async function saveFingerprints(
+  controller: AuditLogController,
+  inputs: AuditLogCredentialFingerprintInput[]
+): Promise<void> {
+  if (inputs.length === 0) return;
+  if (controller.saveCredentialFingerprints) {
+    await controller.saveCredentialFingerprints(inputs);
+    return;
+  }
+  for (const input of inputs) {
+    await controller.saveCredentialFingerprint(input);
+  }
 }
 
 /**
@@ -277,6 +319,74 @@ export function createAuditLogs(options: {
         });
         throw new Error(CUSTOMER_SAFE_ERROR);
       }
+    },
+
+    async saveCredentialFingerprints(inputs) {
+      if (inputs.length === 0) return;
+      try {
+        const controller = await options.controller();
+        if (!controller) return;
+
+        await saveFingerprints(controller, inputs);
+      } catch (error) {
+        logger.error("Audit logs: failed to save credential fingerprints", {
+          count: inputs.length,
+          error: errorMessage(error),
+        });
+        throw new Error(CUSTOMER_SAFE_ERROR);
+      }
+    },
+
+    markCredentialsRevoked(inputs, { saveFirst = [] } = {}) {
+      if (inputs.length === 0 && saveFirst.length === 0) return;
+      inBackground(
+        async () => {
+          const controller = await options.controller();
+          if (!controller) return;
+
+          // Each chunk is written and fails on its own, so one failure costs that chunk's
+          // records, not every one.
+          // Without the batch method, each save fails on its own, so one failure doesn't skip
+          // the rest of its chunk.
+          const saveBatches = controller.saveCredentialFingerprints
+            ? chunks(saveFirst, BACKGROUND_BATCH_SIZE)
+            : saveFirst.map((input) => [input]);
+          for (const batch of saveBatches) {
+            try {
+              await saveFingerprints(controller, batch);
+            } catch (error) {
+              logger.error("Audit logs: failed to save credential fingerprints", {
+                count: batch.length,
+                error: errorMessage(error),
+              });
+            }
+          }
+          let failedMarks = 0;
+          let lastError: unknown;
+          for (const chunk of chunks(inputs, BACKGROUND_BATCH_SIZE)) {
+            const batches = controller.markCredentialsRevoked
+              ? [chunk]
+              : chunk.map((input) => [input]);
+            for (const batch of batches) {
+              try {
+                if (controller.markCredentialsRevoked) {
+                  await controller.markCredentialsRevoked(batch);
+                } else {
+                  await controller.markCredentialRevoked(batch[0]);
+                }
+              } catch (error) {
+                failedMarks += batch.length;
+                lastError = error;
+              }
+            }
+          }
+          if (failedMarks > 0) {
+            throw new Error(`${failedMarks} marks failed: ${errorMessage(lastError)}`);
+          }
+        },
+        "Audit logs: failed to mark credentials revoked",
+        { count: inputs.length, reasons: [...new Set(inputs.map((input) => input.reason))] }
+      );
     },
 
     markCredentialRevoked(input, { saveFirst = [] } = {}) {

@@ -10,10 +10,12 @@ import {
   deploymentCheckTelemetry,
   deploymentRefusedMessage,
   gateDeployment,
+  withResolvedDigest,
   type DeploymentGateDependencies,
+  type DeploymentGateResult,
 } from "~/v3/deploymentChecks.server";
 import type { ResolvedImage } from "~/v3/services/verifyDeploymentImage.server";
-import { latestMetrics, metricSum } from "./otlpMetrics.helpers";
+import { histogramCount, latestMetrics, metricSum } from "./otlpMetrics.helpers";
 import { createInMemoryMetrics } from "./utils/tracing";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
@@ -64,6 +66,9 @@ function plugin(
   const checks: DeploymentCheckInput[] = [];
   let decided = 0;
   const controller: DeploymentChecksController = {
+    // Plugin reasons the count may name; tests use made-up ones. Listing a webapp label doesn't
+    // let a plugin use it.
+    reasons: ["test_busy", "test_blocked", "image_missing", "webapp_error"],
     async decide() {
       decided++;
       if (decision instanceof Error) throw decision;
@@ -287,6 +292,71 @@ describe("gateDeployment", () => {
     expect(result).toEqual(TRY_AGAIN);
   });
 
+  it("counts each gate decision under its reason, bounded by the plugin's own list", async () => {
+    // Catches: a no-answer the image caused counted like a scanner outage, the webapp's own
+    // failure counted as the plugin's `error`, a plugin's reason counted when it isn't listed or is
+    // one of the webapp's labels, or one counted as is (unbounded).
+    const count = (d: ReturnType<typeof deps>, reason: string) =>
+      decisions(d.metrics, { mode: "gate", stage: "finalize", reason });
+
+    const passed = deps(plugin(GATE).controller);
+    expect(await gateDeployment(deployment, DIGEST, passed.value)).toEqual(CHECKED);
+    expect(await count(passed, "none")).toBe(1);
+
+    const busy: DeploymentCheckResult = {
+      outcome: "unavailable",
+      id: "check_1",
+      retryable: true,
+      reason: "test_busy",
+    };
+    const noAnswer = deps(plugin(GATE, busy).controller);
+    expect(await gateDeployment(deployment, DIGEST, noAnswer.value)).toEqual(TRY_AGAIN);
+    expect(await count(noAnswer, "test_busy")).toBe(1);
+
+    for (const reason of ["test_unlisted", "Not a label!", "image_missing", "webapp_error"]) {
+      const odd = deps(
+        plugin(GATE, { outcome: "fail", id: "check_1", retryable: false, reason }).controller
+      );
+      expect(await gateDeployment(deployment, DIGEST, odd.value)).toEqual(REFUSED);
+      expect(await count(odd, "other")).toBe(1);
+    }
+
+    // A refusal without a reason isn't counted like a pass.
+    const unexplained = deps(
+      plugin(GATE, { outcome: "fail", id: "check_1", retryable: false }).controller
+    );
+    expect(await gateDeployment(deployment, DIGEST, unexplained.value)).toEqual(REFUSED);
+    expect(await count(unexplained, "other")).toBe(1);
+
+    // Only the first 32 reasons a plugin lists are counted by name.
+    const many = Array.from({ length: 40 }, (_, i) => `test_reason_${i}`);
+    for (const [reason, label] of [
+      ["test_reason_31", "test_reason_31"],
+      ["test_reason_32", "other"],
+    ] as const) {
+      const capped = deps({
+        reasons: many,
+        decide: async () => GATE,
+        check: async () => ({ outcome: "fail", id: "check_1", retryable: false, reason }),
+      });
+      expect(await gateDeployment(deployment, DIGEST, capped.value)).toEqual(REFUSED);
+      expect(await count(capped, label)).toBe(1);
+    }
+
+    const missing = deps(plugin().controller, { resolved: { kind: "missing" } });
+    expect(await gateDeployment(deployment, DIGEST, missing.value)).toEqual(TRY_AGAIN);
+    expect(await count(missing, "image_missing")).toBe(1);
+
+    const thrown = deps(plugin().controller, {
+      readImage: async () => {
+        throw new Error("registry down");
+      },
+    });
+    expect(await gateDeployment(deployment, DIGEST, thrown.value)).toEqual(TRY_AGAIN);
+    expect(await count(thrown, "webapp_error")).toBe(1);
+    expect(await count(thrown, "error")).toBe(0);
+  });
+
   it("continues and records a failed decision", async () => {
     // Catches: a failed decision blocking every deploy, or going unrecorded.
     const broken = plugin(new Error("decide broke"));
@@ -303,6 +373,7 @@ describe("gateDeployment", () => {
         selected_by: "decision_failed",
         outcome: "skipped",
         stage: "finalize",
+        reason: "none",
       })
     ).toBe(1);
     expect(await decisions(d.metrics, { mode: "gate" })).toBe(0);
@@ -340,6 +411,7 @@ describe("gateDeployment", () => {
           selected_by: selectedBy,
           outcome: "skipped",
           stage: "finalize",
+          reason: "none",
         })
       ).toBe(1);
     }
@@ -504,6 +576,19 @@ describe("gateDeployment", () => {
         verdicts({ [DIGEST]: noAnswer, [OTHER]: fail })
       )
     ).toEqual(REFUSED);
+
+    // Counted under the refusing machine image's reason, not the passing deployment image's.
+    const blocked = deps(
+      {
+        reasons: ["test_blocked"],
+        decide: async () => GATE,
+        check: async (input) =>
+          input.imageDigest === OTHER ? { ...fail, reason: "test_blocked" } : PASS,
+      },
+      { resolveImage: tags(OTHER) }
+    );
+    expect(await gateDeployment(machineDeployment, DIGEST, blocked.value)).toEqual(REFUSED);
+    expect(await decisions(blocked.metrics, { outcome: "fail", reason: "test_blocked" })).toBe(1);
   });
 
   it("does nothing off Cloud, and records a missing plugin", async () => {
@@ -524,5 +609,221 @@ describe("gateDeployment", () => {
     expect(
       metricSum(await latestMetrics(missing.metrics), "deployment_checks.plugin_missing_total")
     ).toBe(1);
+  });
+});
+
+describe("gateDeployment digest check", () => {
+  // The plans outside the gate: a sampled deploy, and one the check after the deploy skips.
+  const OUTSIDE_GATE = [
+    { plan: "shadow", selectedBy: "sampled" },
+    { plan: "skip", selectedBy: "not_sampled" },
+  ] as const;
+  const sampled = (
+    digestCheck?: string,
+    base: (typeof OUTSIDE_GATE)[number] = OUTSIDE_GATE[0]
+  ): DeploymentCheckDecision => ({ ...base, digestCheck }) as DeploymentCheckDecision;
+
+  // Every way the tag lookup can fail: no image, a registry it can't ask, an error, a hang.
+  const LOOKUP_FAILURES = [
+    { kind: "missing" } as const,
+    { kind: "unknown" } as const,
+    new Error("ECR is down"),
+    "hang" as const,
+  ];
+
+  /** A gate whose tag lookup answers `resolved` (or hangs, or throws), counting lookups. */
+  function digestDeps(
+    decision: DeploymentCheckDecision,
+    resolved: ResolvedImage | "hang" | Error = { kind: "found", digest: DIGEST, mediaType: OCI }
+  ) {
+    const p = plugin(decision);
+    const inputs: Parameters<NonNullable<DeploymentGateDependencies["resolveImage"]>>[0][] = [];
+    const d = deps(p.controller, {
+      resolveImage: async (input) => {
+        inputs.push(input);
+        if (resolved === "hang") return new Promise<ResolvedImage>(() => {});
+        if (resolved instanceof Error) throw resolved;
+        return resolved;
+      },
+      digestLookupTimeoutMs: 20,
+    });
+    return { ...d, p, inputs: () => inputs, lookups: () => inputs.length };
+  }
+
+  async function digestChecks(
+    metrics: ReturnType<typeof createInMemoryMetrics>,
+    attributes: Record<string, string>
+  ) {
+    return metricSum(
+      await latestMetrics(metrics),
+      "deployment_checks.digest_checks_total",
+      attributes
+    );
+  }
+
+  async function digestLookups(
+    metrics: ReturnType<typeof createInMemoryMetrics>,
+    attributes: Record<string, string>
+  ) {
+    return histogramCount(
+      await latestMetrics(metrics),
+      "deployment_checks.digest_lookup_ms",
+      attributes
+    );
+  }
+
+  it("looks nothing up while the digest check is off, or set to a value it doesn't know", async () => {
+    // Catches: a lookup slowing every finalize, or an unknown mode acting as enforce.
+    for (const digestCheck of [undefined, "off", "gate"]) {
+      const d = digestDeps(sampled(digestCheck));
+      expect(await gateDeployment(deployment, OTHER, d.value)).toEqual({
+        kind: "proceed",
+        checked: false,
+      });
+      expect(d.lookups()).toBe(0);
+    }
+  });
+
+  it("looks up the deployment's own tag, as a v4 deploy only when it is managed", async () => {
+    // Catches: the lookup asking about another image than the one finalize pins, or the wrong
+    // registry for the deploy's version.
+    for (const type of ["MANAGED", "V1"] as const) {
+      const d = digestDeps(sampled("shadow"));
+      await gateDeployment({ ...deployment, type }, DIGEST, d.value);
+      expect(d.inputs()).toEqual([
+        { imageReference: deployment.imageReference, isV4Deployment: type === "MANAGED" },
+      ]);
+    }
+  });
+
+  it("in shadow, records whether the reported digest matches the tag and changes nothing", async () => {
+    // Catches: shadow refusing a deploy, storing the tag's digest, or counting under another
+    // result, on a sampled deploy or one the check after the deploy skips.
+    for (const base of OUTSIDE_GATE) {
+      for (const [reported, result] of [
+        [DIGEST, "match"],
+        [` ${DIGEST}\n`, "match"],
+        [OTHER, "mismatch"],
+        [undefined, "no_reported_digest"],
+        ["not-a-digest", "no_reported_digest"],
+      ] as const) {
+        const d = digestDeps(sampled("shadow", base));
+        expect(await gateDeployment(deployment, reported, d.value)).toEqual({
+          kind: "proceed",
+          checked: false,
+        });
+        expect(await digestChecks(d.metrics, { mode: "shadow", result })).toBe(1);
+        // Catches: finalize waiting on a lookup nobody can see the cost of.
+        expect(await digestLookups(d.metrics, { mode: "shadow", result })).toBe(1);
+        expect(d.p.checks).toHaveLength(0);
+      }
+    }
+  });
+
+  it("in enforce, refuses a mismatch with the generic message and stores the tag's digest otherwise", async () => {
+    // Catches: a mismatched image going live (padded or not, sampled or skipped), a message that
+    // says why, the client's digest kept when it reported none, or the refusal counted as a gate
+    // decision.
+    const mismatched = { mode: "enforce", result: "mismatch" };
+    for (const base of OUTSIDE_GATE) {
+      for (const reported of [OTHER, ` ${OTHER} `]) {
+        const mismatch = digestDeps(sampled("enforce", base));
+        expect(await gateDeployment(deployment, reported, mismatch.value)).toEqual(REFUSED);
+        expect(await digestChecks(mismatch.metrics, mismatched)).toBe(1);
+        expect(await decisions(mismatch.metrics)).toBe(0);
+        expect(mismatch.extended).toEqual([]);
+      }
+
+      for (const reported of [DIGEST, undefined, "not-a-digest"]) {
+        const d = digestDeps(sampled("enforce", base));
+        expect(await gateDeployment(deployment, reported, d.value)).toEqual({
+          kind: "proceed",
+          checked: false,
+          imageDigest: DIGEST,
+        });
+        // Catches: an enforced deploy counted under another result.
+        const result = reported === DIGEST ? "match" : "no_reported_digest";
+        expect(await digestChecks(d.metrics, { mode: "enforce", result })).toBe(1);
+        expect(d.p.checks).toHaveLength(0);
+      }
+    }
+  });
+
+  it("goes on with the reported digest in shadow when the tag can't be looked up, and counts it", async () => {
+    // Catches: a registry problem refusing deploys in shadow, or a slow lookup holding finalize up.
+    for (const resolved of LOOKUP_FAILURES) {
+      const d = digestDeps(sampled("shadow"), resolved);
+      expect(await gateDeployment(deployment, OTHER, d.value)).toEqual({
+        kind: "proceed",
+        checked: false,
+      });
+      expect(await digestChecks(d.metrics, { mode: "shadow", result: "lookup_failed" })).toBe(1);
+      // A failed or timed-out lookup is the slow case: its wait is recorded too.
+      expect(await digestLookups(d.metrics, { mode: "shadow", result: "lookup_failed" })).toBe(1);
+    }
+  });
+
+  it("in enforce, asks for another deploy when the tag can't be looked up, and counts it", async () => {
+    // Catches: an image whose tag can't be confirmed going live in enforce, a refusal that doesn't
+    // say to deploy again, or a slow lookup holding finalize up.
+    const failed = { mode: "enforce", result: "lookup_failed" };
+    for (const base of OUTSIDE_GATE) {
+      for (const resolved of LOOKUP_FAILURES) {
+        const d = digestDeps(sampled("enforce", base), resolved);
+        expect(await gateDeployment(deployment, OTHER, d.value)).toEqual(TRY_AGAIN);
+        expect(await digestChecks(d.metrics, failed)).toBe(1);
+        expect(await decisions(d.metrics)).toBe(0);
+        expect(d.p.checks).toHaveLength(0);
+      }
+    }
+  });
+
+  it("counts a deployment without an image reference, without looking anything up", async () => {
+    // Catches: a lookup of a null reference, or a digest given to store without a reference.
+    const d = digestDeps(sampled("enforce"));
+    const imageless = { ...deployment, imageReference: null };
+    expect(await gateDeployment(imageless, DIGEST, d.value)).toEqual({
+      kind: "proceed",
+      checked: false,
+    });
+    expect(d.lookups()).toBe(0);
+    const noImage = { mode: "enforce", result: "no_image_reference" };
+    expect(await digestChecks(d.metrics, noImage)).toBe(1);
+    expect(await digestLookups(d.metrics, {})).toBe(0);
+  });
+
+  it("lets a deploy whose tag can never be looked up go on unchecked in both modes", async () => {
+    // Catches: enforce refusing every deploy from a registry it can't ask, with a "deploy again"
+    // that can never work, or those deploys counted as failed lookups.
+    for (const mode of ["shadow", "enforce"] as const) {
+      const d = digestDeps(sampled(mode), { kind: "unknown", unsupported: true });
+      expect(await gateDeployment(deployment, OTHER, d.value)).toEqual({
+        kind: "proceed",
+        checked: false,
+      });
+      expect(await digestChecks(d.metrics, { mode, result: "not_checkable" })).toBe(1);
+      expect(await digestChecks(d.metrics, { mode, result: "lookup_failed" })).toBe(0);
+    }
+  });
+
+  it("leaves a gated deploy to the gate", async () => {
+    // Catches: the digest check running on top of the gate, or replacing its answer.
+    const d = digestDeps({ ...GATE, digestCheck: "enforce" });
+    expect(await gateDeployment(deployment, DIGEST, d.value)).toEqual(CHECKED);
+    expect(await digestChecks(d.metrics, {})).toBe(0);
+  });
+});
+
+describe("withResolvedDigest", () => {
+  it("puts the gate's or the digest check's digest in the request, and keeps it otherwise", () => {
+    // Catches: the v2 finalize storing the client's digest when the digest check enforced the
+    // tag's, or changing the request of a deploy nothing resolved.
+    const body = { imageDigest: OTHER, skipPromotion: true };
+    const resolved = { ...body, imageDigest: DIGEST };
+    const enforced: DeploymentGateResult = { kind: "proceed", checked: false, imageDigest: DIGEST };
+    expect(withResolvedDigest(body, CHECKED as DeploymentGateResult)).toEqual(resolved);
+    expect(withResolvedDigest(body, enforced)).toEqual(resolved);
+    expect(withResolvedDigest(body, { kind: "proceed", checked: false })).toBe(body);
+    expect(withResolvedDigest(body, REFUSED as DeploymentGateResult)).toBe(body);
   });
 });

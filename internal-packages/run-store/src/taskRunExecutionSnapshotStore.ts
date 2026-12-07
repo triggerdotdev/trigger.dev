@@ -29,6 +29,7 @@ import type {
   CreateRunInput,
   ExpireSnapshotInput,
   LatestExecutionSnapshotRead,
+  LatestExecutionSnapshotReadOptions,
   LockedRun,
   LockRunData,
   ReadClient,
@@ -978,8 +979,11 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     runId: string,
     client?: ReadClient,
     environmentId?: string,
-    serverOrganizationId?: SnapshotReadContext
+    serverOrganizationId?: SnapshotReadContext,
+    options?: LatestExecutionSnapshotReadOptions
   ): Promise<LatestExecutionSnapshotRead | null> {
+    const readPostgres = () =>
+      super.findLatestExecutionSnapshot(runId, client, environmentId, undefined, options);
     let postgresRead: LatestExecutionSnapshotRead | null | undefined;
     let context = serverOrganizationId ?? this.#organizationId;
     const resolvedDial =
@@ -992,7 +996,7 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       (typeof context === "string" && (dial === undefined || dial === "off"))
     ) {
       // Reuse the original TRES read. Its metadata is birth evidence; an off flag is not.
-      postgresRead = await super.findLatestExecutionSnapshot(runId, client, environmentId);
+      postgresRead = await readPostgres();
       if (postgresRead !== null) context = snapshotRouteFromSnapshot(postgresRead);
     }
     const plan = await this.#resolveReadPlan(
@@ -1004,10 +1008,7 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     if (isUnavailablePlan(plan) || plan === "expired") {
       // A positive Postgres row is durable evidence. With no row, never invent a Postgres home for
       // a redis-primary run.
-      const postgres =
-        postgresRead !== undefined
-          ? postgresRead
-          : await super.findLatestExecutionSnapshot(runId, client, environmentId);
+      const postgres = postgresRead !== undefined ? postgresRead : await readPostgres();
       if (postgres && snapshotResidencyFromMetadata(postgres.metadata) !== "redis-primary") {
         return postgres;
       }
@@ -1015,9 +1016,7 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       throw residencyUnavailableError(runId, plan);
     }
     if (plan === "postgres") {
-      return postgresRead !== undefined
-        ? postgresRead
-        : super.findLatestExecutionSnapshot(runId, client, environmentId);
+      return postgresRead !== undefined ? postgresRead : readPostgres();
     }
     await this.#resolvePendingBeforeRead(runId);
     let head: SnapshotRead | null;
@@ -1031,19 +1030,19 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       if (plan === "redisPrimary") {
         throw await this.#redisPrimaryMissingError(runId, "redis-primary head missing");
       }
-      return postgresRead !== undefined
-        ? postgresRead
-        : super.findLatestExecutionSnapshot(runId, client, environmentId);
+      return postgresRead !== undefined ? postgresRead : readPostgres();
     }
     if (plan === "redisPrimary") {
-      return this.#reproduceSnapshotFromEntry(head, client, environmentId);
+      return this.#reproduceSnapshotFromEntry(
+        head,
+        client,
+        environmentId,
+        !options?.skipCompletedWaitpoints
+      );
     }
     // A pod still at `off` can advance a mirrored run's Postgres history, so an older MemoryDB head
     // does not prove the current head.
-    const postgres =
-      postgresRead !== undefined
-        ? postgresRead
-        : await super.findLatestExecutionSnapshot(runId, client, environmentId);
+    const postgres = postgresRead !== undefined ? postgresRead : await readPostgres();
     if (
       postgres !== null &&
       (postgres.id === head.id || isAfter(postgres.createdAt, head.entry.createdAt))
@@ -1052,7 +1051,13 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     }
     // MemoryDB can lead the caller's replica. Load that row from the owning primary, never a stale
     // replica result.
-    return this.#hydrateOrRepair(head.id, runId, client, environmentId);
+    return this.#hydrateOrRepair(
+      head.id,
+      runId,
+      client,
+      environmentId,
+      !options?.skipCompletedWaitpoints
+    );
   }
 
   override async findSnapshotCompletedWaitpointIds(
@@ -1145,9 +1150,8 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     if (plan === "postgres" || plan === "mirrored") {
       return super.findExecutionSnapshot(args, client);
     }
-    // Narrow contract: this returns the full reproduced row by id and ignores any Prisma `select`.
-    // The only production caller (run-engine's getExecutionSnapshotsSince) reads just its
-    // `createdAt`.
+    // Narrow contract: this returns the full reproduced row by id and ignores any Prisma `select`,
+    // except that completed waitpoints are resolved only when `include` or `select` asks for them.
     const snapshotId = snapshotIdFromWhere(where);
     if (snapshotId === undefined) {
       throw new SnapshotReadUnavailableError(runId, "redis-primary read without a snapshot id");
@@ -1169,10 +1173,15 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     if (read === null) {
       throw await this.#redisPrimaryMissingError(runId, "redis-primary snapshot missing");
     }
+    const relations = args as {
+      include?: { completedWaitpoints?: unknown };
+      select?: { completedWaitpoints?: unknown };
+    };
     return (await this.#reproduceSnapshotFromEntry(
       read,
       client,
-      environmentId
+      environmentId,
+      Boolean(relations.include?.completedWaitpoints || relations.select?.completedWaitpoints)
     )) as unknown as Prisma.TaskRunExecutionSnapshotGetPayload<T> | null;
   }
 
@@ -1360,20 +1369,24 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     }
   }
 
-  #hydrateSnapshotById(
+  async #hydrateSnapshotById(
     snapshotId: string,
-    client?: ReadClient,
-    environmentId?: string
-  ): Promise<Prisma.TaskRunExecutionSnapshotGetPayload<{
-    include: { completedWaitpoints: true; checkpoint: true };
-  }> | null> {
-    return this.delegate.findExecutionSnapshot(
-      {
-        where: { id: snapshotId, isValid: true, ...(environmentId ? { environmentId } : {}) },
-        include: { completedWaitpoints: true, checkpoint: true },
-      },
+    client: ReadClient | undefined,
+    environmentId: string | undefined,
+    includeCompletedWaitpoints: boolean
+  ): Promise<LatestExecutionSnapshotRead | null> {
+    const where = { id: snapshotId, isValid: true, ...(environmentId ? { environmentId } : {}) };
+    if (includeCompletedWaitpoints) {
+      return this.delegate.findExecutionSnapshot(
+        { where, include: { completedWaitpoints: true, checkpoint: true } },
+        client
+      );
+    }
+    const snapshot = await this.delegate.findExecutionSnapshot(
+      { where, include: { checkpoint: true } },
       client
     );
+    return snapshot && { ...snapshot, completedWaitpoints: [] };
   }
 
   // A head that MemoryDB names has a committed Postgres row, so a null result is replica lag.
@@ -1381,10 +1394,16 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
   async #hydrateOrRepair(
     snapshotId: string,
     runId: string,
-    client?: ReadClient,
-    environmentId?: string
+    client: ReadClient | undefined,
+    environmentId: string | undefined,
+    includeCompletedWaitpoints: boolean
   ): Promise<LatestExecutionSnapshotRead | null> {
-    const hydrated = await this.#hydrateSnapshotById(snapshotId, client, environmentId);
+    const hydrated = await this.#hydrateSnapshotById(
+      snapshotId,
+      client,
+      environmentId,
+      includeCompletedWaitpoints
+    );
     if (hydrated !== null) return hydrated;
     const primary = this.#resolvePrimaryReadClient?.(runId);
     if (primary === undefined) {
@@ -1393,7 +1412,12 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
         "mirrored head absent on read client and no primary read client for repair"
       );
     }
-    const repaired = await this.#hydrateSnapshotById(snapshotId, primary, environmentId);
+    const repaired = await this.#hydrateSnapshotById(
+      snapshotId,
+      primary,
+      environmentId,
+      includeCompletedWaitpoints
+    );
     if (repaired === null) {
       throw new SnapshotReadUnavailableError(runId, "mirrored head absent on the owning primary");
     }
@@ -1566,7 +1590,8 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
   async #reproduceSnapshotFromEntry(
     head: SnapshotRead,
     client?: ReadClient,
-    environmentId?: string
+    environmentId?: string,
+    resolveWaitpoints = true
   ): Promise<LatestExecutionSnapshotRead | null> {
     const runId = head.entry.runId as string;
     // The stored entry is untyped JSON. The return is a read DTO, not a Prisma row, so it needs no
@@ -1608,22 +1633,26 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       if (cw.distinctIds.length > 0 && cw.records.length === 0) {
         throw new SnapshotReadUnavailableError(runId, "redis-primary cycle records missing");
       }
-      if (!this.#resolveCompletedWaitpoints && !this.#resolveCompletedWaitpointsWithContext) {
-        throw new SnapshotReadUnavailableError(runId, "no completed-waitpoint resolver");
-      }
-      const args = {
-        runId,
-        batchId: entry.batchId,
-        pointer: head.cycle,
-        order: cw.order,
-        records: cw.records,
-      };
-      completedWaitpoints = this.#resolveCompletedWaitpointsWithContext
-        ? await this.#resolveCompletedWaitpointsWithContext(args, {
-            organizationId: entry.organizationId,
-          })
-        : await this.#resolveCompletedWaitpoints!(args);
       completedWaitpointOrder = cw.order;
+      // Resolving reads every completing child's output, so only a caller that asks for the
+      // completed waitpoints pays for it.
+      if (resolveWaitpoints) {
+        if (!this.#resolveCompletedWaitpoints && !this.#resolveCompletedWaitpointsWithContext) {
+          throw new SnapshotReadUnavailableError(runId, "no completed-waitpoint resolver");
+        }
+        const args = {
+          runId,
+          batchId: entry.batchId,
+          pointer: head.cycle,
+          order: cw.order,
+          records: cw.records,
+        };
+        completedWaitpoints = this.#resolveCompletedWaitpointsWithContext
+          ? await this.#resolveCompletedWaitpointsWithContext(args, {
+              organizationId: entry.organizationId,
+            })
+          : await this.#resolveCompletedWaitpoints!(args);
+      }
     }
 
     const checkpoint = await this.#loadCheckpoint(entry, runId, client);
@@ -2017,8 +2046,13 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     // A carried snapshot route with a matching org skips the lookup.
     const wire = parseSnapshotRoute(routeField);
     if (wire && wire.organizationId === organizationId) return wire.residency;
-    const previous = await this.delegate.findLatestExecutionSnapshot(
-      runId,
+    // Only the org and residency: the full row would load its completed waitpoints on the writer.
+    const previous = await this.delegate.findExecutionSnapshot(
+      {
+        where: { runId, isValid: true },
+        orderBy: { createdAt: "desc" },
+        select: { organizationId: true, metadata: true },
+      },
       this.#resolvePrimaryReadClient?.(runId)
     );
     if (previous) {

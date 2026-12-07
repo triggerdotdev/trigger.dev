@@ -316,8 +316,8 @@ export function registerWaitpointCommands(redis: RedisClient): void {
           -- here on, so it has to exist from the moment the entry does.
           'nb', ARGV[3])
         -- Deliberately no TTL on the record while fanout is owed: incomplete fanout is
-        -- active state.
-        return { '${DID_COMPLETE}', ARGV[1], 'pending' }
+        -- active state. The flip's completion is the caller's own, so it is not echoed back.
+        return { '${DID_COMPLETE}', '', 'pending' }
       end
 
       -- No watcher can register after the flip — wpRegisterOrReport returns the envelope
@@ -330,7 +330,7 @@ export function registerWaitpointCommands(redis: RedisClient): void {
       -- otherwise sit on a key with no reader and no TTL.
       redis.call('DEL', queue, watchers)
       ${RETAIN_WAITPOINT_RECORD}
-      return { '${DID_COMPLETE}', ARGV[1], '${ABSENT}' }
+      return { '${DID_COMPLETE}', '', '${ABSENT}' }
     `,
   });
 

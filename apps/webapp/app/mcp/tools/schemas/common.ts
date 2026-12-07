@@ -2,7 +2,9 @@ import { z } from "zod";
 
 const ProjectRefSchema = z
   .string()
-  .describe("Project ref (proj_…). Required. Get it from list_projects.")
+  .describe(
+    "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
+  )
   .optional();
 
 export const CommonProjectsInput = z.object({
