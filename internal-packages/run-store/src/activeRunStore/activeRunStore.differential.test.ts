@@ -157,6 +157,312 @@ function refusedCreateCase(name: string, data: Partial<CreateRunData>): Differen
   };
 }
 
+const ID_CHARACTERS = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+// The run id with its first character replaced by the n-th character (from 1) of ID_CHARACTERS
+// that differs from its own: both stores get the same ids, and the shape stays a generation 3 id.
+function relatedRunId(runId: string, n: number): string {
+  const others = [...ID_CHARACTERS].filter((character) => character !== runId[0]);
+  return `${others[n - 1]}${runId.slice(1)}`;
+}
+
+// Creates the n-th run related to the row's run, in the row's tenant unless `data` names another.
+// `data` may set columns the create does not type (completedAt, startedAt, output).
+async function relatedRun(
+  store: RunStore,
+  runId: string,
+  n: number,
+  data: Record<string, unknown> = {}
+): Promise<string> {
+  const id = relatedRunId(runId, n);
+  const tenant = {
+    runtimeEnvironmentId: `env_${runId}`,
+    projectId: `proj_${runId}`,
+    organizationId: `org_${runId}`,
+  };
+  await store.createRun(
+    buildActiveRunCreateInput(id, { data: { ...tenant, ...data } as Partial<CreateRunData> })
+  );
+  return id;
+}
+
+// Postgres defines no order without `orderBy`: such a row compares its rows sorted by id.
+function sortedById<T>(rows: T[]): T[] {
+  const idOf = (row: T) => String((row as { id?: unknown }).id);
+  return [...rows].sort((a, b) => (idOf(a) < idOf(b) ? -1 : idOf(a) > idOf(b) ? 1 : 0));
+}
+
+function entriesByKey(map: Map<string, unknown>): Array<[string, unknown]> {
+  return [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+const at = (iso: string) => new Date(`2026-03-01T${iso}Z`);
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+
+const FINAL_RUN_STATUSES = [
+  "CANCELED",
+  "INTERRUPTED",
+  "COMPLETED_SUCCESSFULLY",
+  "COMPLETED_WITH_ERRORS",
+  "SYSTEM_FAILURE",
+  "CRASHED",
+  "EXPIRED",
+  "TIMED_OUT",
+] as const;
+
+// The projections of the callers' reads that name a root's relations, copied from each caller.
+const COMMON_RUN_SELECT = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  taskIdentifier: true,
+  createdAt: true,
+  startedAt: true,
+  updatedAt: true,
+  completedAt: true,
+  expiredAt: true,
+  delayUntil: true,
+  metadata: true,
+  metadataType: true,
+  ttl: true,
+  costInCents: true,
+  baseCostInCents: true,
+  usageDurationMs: true,
+  idempotencyKey: true,
+  idempotencyKeyOptions: true,
+  isTest: true,
+  depth: true,
+  scheduleId: true,
+  workerQueue: true,
+  region: true,
+  lockedToVersionId: true,
+  resumeParentOnCompletion: true,
+  batch: { select: { id: true, friendlyId: true } },
+  runTags: true,
+} as const;
+
+const API_RETRIEVE_RUN_SELECT = {
+  ...COMMON_RUN_SELECT,
+  traceId: true,
+  priorityMs: true,
+  concurrencyKey: true,
+  payload: true,
+  payloadType: true,
+  output: true,
+  outputType: true,
+  error: true,
+  attempts: { select: { id: true } },
+  attemptNumber: true,
+  engine: true,
+  taskEventStore: true,
+  parentTaskRun: { select: COMMON_RUN_SELECT },
+  rootTaskRun: { select: COMMON_RUN_SELECT },
+  childRuns: { select: COMMON_RUN_SELECT },
+} as const;
+
+const SPAN_PRESENTER_SELECT = {
+  id: true,
+  runtimeEnvironmentId: true,
+  lockedById: true,
+  lockedToVersionId: true,
+  spanId: true,
+  traceId: true,
+  traceContext: true,
+  number: true,
+  taskIdentifier: true,
+  friendlyId: true,
+  isTest: true,
+  maxDurationInSeconds: true,
+  taskEventStore: true,
+  runTags: true,
+  machinePreset: true,
+  engine: true,
+  workerQueue: true,
+  region: true,
+  error: true,
+  output: true,
+  outputType: true,
+  status: true,
+  statusReason: true,
+  startedAt: true,
+  executedAt: true,
+  createdAt: true,
+  queueTimestamp: true,
+  updatedAt: true,
+  queuedAt: true,
+  completedAt: true,
+  logsDeletedAt: true,
+  idempotencyKey: true,
+  idempotencyKeyExpiresAt: true,
+  idempotencyKeyOptions: true,
+  debounce: true,
+  delayUntil: true,
+  ttl: true,
+  expiredAt: true,
+  queue: true,
+  concurrencyKey: true,
+  gates: true,
+  scheduleId: true,
+  baseCostInCents: true,
+  costInCents: true,
+  usageDurationMs: true,
+  payload: true,
+  payloadType: true,
+  metadata: true,
+  metadataType: true,
+  annotations: true,
+  maxAttempts: true,
+  rootTaskRun: {
+    select: { taskIdentifier: true, friendlyId: true, spanId: true, createdAt: true },
+  },
+  parentTaskRun: { select: { taskIdentifier: true, friendlyId: true, spanId: true } },
+  batch: { select: { friendlyId: true } },
+  replayedFromTaskRunFriendlyId: true,
+  attempts: {
+    take: 1,
+    orderBy: { createdAt: "desc" },
+    select: { number: true, status: true, createdAt: true, friendlyId: true },
+  },
+} as const;
+
+const RUN_PRESENTER_SELECT = {
+  projectId: true,
+  id: true,
+  createdAt: true,
+  taskEventStore: true,
+  taskIdentifier: true,
+  number: true,
+  traceId: true,
+  spanId: true,
+  parentSpanId: true,
+  friendlyId: true,
+  status: true,
+  startedAt: true,
+  queueTimestamp: true,
+  scheduleId: true,
+  completedAt: true,
+  updatedAt: true,
+  logsDeletedAt: true,
+  annotations: true,
+  taskVersion: true,
+  rootTaskRun: { select: { friendlyId: true, spanId: true } },
+  parentTaskRun: { select: { friendlyId: true, spanId: true } },
+  runtimeEnvironmentId: true,
+} as const;
+
+const UPDATE_METADATA_SELECT = {
+  id: true,
+  friendlyId: true,
+  batchId: true,
+  runTags: true,
+  completedAt: true,
+  status: true,
+  metadata: true,
+  metadataType: true,
+  metadataVersion: true,
+  parentTaskRun: {
+    select: { id: true, friendlyId: true, runtimeEnvironmentId: true, status: true },
+  },
+  rootTaskRun: {
+    select: { id: true, friendlyId: true, runtimeEnvironmentId: true, status: true },
+  },
+} as const;
+
+const TARGET_STREAM_SELECT = {
+  id: true,
+  friendlyId: true,
+  streamBasinName: true,
+  runtimeEnvironmentId: true,
+  parentTaskRun: {
+    select: { friendlyId: true, streamBasinName: true, runtimeEnvironmentId: true },
+  },
+  rootTaskRun: {
+    select: { friendlyId: true, streamBasinName: true, runtimeEnvironmentId: true },
+  },
+} as const;
+
+const APPEND_STREAM_SELECT = {
+  id: true,
+  friendlyId: true,
+  runtimeEnvironmentId: true,
+  parentTaskRun: { select: { friendlyId: true, runtimeEnvironmentId: true } },
+  rootTaskRun: { select: { friendlyId: true, runtimeEnvironmentId: true } },
+} as const;
+
+const STREAM_SELECT = {
+  id: true,
+  friendlyId: true,
+  taskIdentifier: true,
+  runTags: true,
+  realtimeStreamsVersion: true,
+  streamBasinName: true,
+  batch: { select: { friendlyId: true } },
+} as const;
+
+const PACKETS_SELECT = {
+  friendlyId: true,
+  taskIdentifier: true,
+  runTags: true,
+  payload: true,
+  payloadType: true,
+  output: true,
+  outputType: true,
+  batch: { select: { friendlyId: true } },
+} as const;
+
+const RUN_INSPECTOR_SELECT = {
+  id: true,
+  traceId: true,
+  number: true,
+  taskIdentifier: true,
+  friendlyId: true,
+  isTest: true,
+  runTags: true,
+  machinePreset: true,
+  runtimeEnvironmentId: true,
+  projectId: true,
+  lockedById: true,
+  lockedToVersionId: true,
+  status: true,
+  startedAt: true,
+  createdAt: true,
+  updatedAt: true,
+  queuedAt: true,
+  completedAt: true,
+  logsDeletedAt: true,
+  idempotencyKey: true,
+  delayUntil: true,
+  ttl: true,
+  expiredAt: true,
+  queue: true,
+  concurrencyKey: true,
+  scheduleId: true,
+  baseCostInCents: true,
+  costInCents: true,
+  usageDurationMs: true,
+  payload: true,
+  payloadType: true,
+  metadata: true,
+  metadataType: true,
+  maxAttempts: true,
+  parentTaskRun: { select: { friendlyId: true } },
+  rootTaskRun: { select: { friendlyId: true } },
+} as const;
+
+const BATCH_MEMBER_RUN_SELECT = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  taskIdentifier: true,
+  output: true,
+  outputType: true,
+  error: true,
+  attempts: {
+    select: { status: true, output: true, outputType: true, error: true },
+    orderBy: { createdAt: "desc" },
+  },
+} as const;
+
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
     name: "createRun with every supported field, read back by id",
@@ -264,6 +570,360 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
     readRefusalOutcome(store, runId, () =>
       store.findRun({ id: runId }, { select: { id: true, runtimeEnvironment: true } })
     )
+  ),
+  readCase("findRuns by id", (store, runId) => store.findRuns({ where: { id: runId } })),
+  readCase("findRuns by id equals", (store, runId) =>
+    store.findRuns({ where: { id: { equals: runId } } })
+  ),
+  readCase("findRuns by id in, two held runs and an unknown id", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    const unknown = relatedRunId(runId, 2);
+    return sortedById(await store.findRuns({ where: { id: { in: [runId, second, unknown] } } }));
+  }),
+  readCase("findRuns by id in with a duplicate id", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return sortedById(await store.findRuns({ where: { id: { in: [runId, runId, second] } } }));
+  }),
+  readCase("findRuns by id in an empty list", (store) =>
+    store.findRuns({ where: { id: { in: [] } } })
+  ),
+  ...(["matching", "not matching"] as const).map((environment) =>
+    readCase(
+      `findRuns by public id in with the environment ${environment}`,
+      async (store, runId) => {
+        const second = await relatedRun(store, runId, 1);
+        const unprefixed = await relatedRun(store, runId, 2);
+        const unknown = relatedRunId(runId, 3);
+        const friendlyIds = [`run_${runId}`, `run_${second}`, unprefixed, `run_${unknown}`];
+        return sortedById(
+          await store.findRuns({
+            where: {
+              friendlyId: { in: friendlyIds },
+              runtimeEnvironmentId: environment === "matching" ? `env_${runId}` : "env_other",
+            },
+            select: { friendlyId: true },
+          })
+        );
+      }
+    )
+  ),
+  readCase("findRuns by id in with a select that omits id", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return sortedById(
+      await store.findRuns({
+        where: { id: { in: [runId, second] } },
+        select: { friendlyId: true },
+        take: 5,
+      })
+    );
+  }),
+  readCase("findRuns by id in with a select that names id", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return sortedById(
+      await store.findRuns({
+        where: { id: { in: [runId, second] } },
+        select: { id: true, friendlyId: true, status: true },
+      })
+    );
+  }),
+  readCase("findRuns by id in and public id in naming one of the two", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return store.findRuns({
+      where: { id: { in: [runId, second] }, friendlyId: { in: [`run_${second}`] } },
+    });
+  }),
+  readCase("findRuns by id in with the environment", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    const elsewhere = await relatedRun(store, runId, 2, {
+      runtimeEnvironmentId: `env_other_${runId}`,
+    });
+    return sortedById(
+      await store.findRuns({
+        where: { id: { in: [runId, second, elsewhere] }, runtimeEnvironmentId: `env_${runId}` },
+        select: {
+          id: true,
+          engine: true,
+          friendlyId: true,
+          status: true,
+          createdAt: true,
+          completedAt: true,
+          taskEventStore: true,
+        },
+      })
+    );
+  }),
+  readCase(
+    "findRuns by id in with the project, environment and organisation",
+    async (store, runId) => {
+      const second = await relatedRun(store, runId, 1);
+      const otherOrganization = await relatedRun(store, runId, 2, {
+        organizationId: `org_other_${runId}`,
+      });
+      return sortedById(
+        await store.findRuns({
+          where: {
+            id: { in: [runId, second, otherOrganization] },
+            runtimeEnvironmentId: `env_${runId}`,
+            projectId: `proj_${runId}`,
+            organizationId: `org_${runId}`,
+          },
+          select: { id: true, friendlyId: true },
+        })
+      );
+    }
+  ),
+  readCase("findRuns by id in with payload types, newest first", async (store, runId) => {
+    const json = await relatedRun(store, runId, 1, {
+      payloadType: "application/json",
+      createdAt: at("10:00:01.000"),
+    });
+    const stored = await relatedRun(store, runId, 2, {
+      payloadType: "application/store",
+      createdAt: at("10:00:02.000"),
+    });
+    return store.findRuns({
+      where: {
+        id: { in: [runId, json, stored] },
+        payloadType: { in: ["application/json", "application/super+json"] },
+      },
+      select: {
+        id: true,
+        queue: true,
+        friendlyId: true,
+        taskIdentifier: true,
+        createdAt: true,
+        status: true,
+        payload: true,
+        payloadType: true,
+        seedMetadata: true,
+        seedMetadataType: true,
+        runtimeEnvironmentId: true,
+        concurrencyKey: true,
+        maxAttempts: true,
+        maxDurationInSeconds: true,
+        machinePreset: true,
+        ttl: true,
+        runTags: true,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+  }),
+  readCase("findRuns by id in with the final statuses", async (store, runId) => {
+    const finished = await relatedRun(store, runId, 1, {
+      status: "COMPLETED_SUCCESSFULLY",
+      completedAt: at("10:30:00.000"),
+    });
+    return sortedById(
+      await store.findRuns({
+        where: { id: { in: [runId, finished] }, status: { in: [...FINAL_RUN_STATUSES] } },
+      })
+    );
+  }),
+  readCase("findRuns by id in waiting for a version, oldest first", async (store, runId) => {
+    const older = await relatedRun(store, runId, 1, { createdAt: at("09:00:00.000") });
+    const newer = await relatedRun(store, runId, 2, { createdAt: at("11:00:00.000") });
+    const pending = await relatedRun(store, runId, 3, {
+      status: "PENDING",
+      createdAt: at("08:00:00.000"),
+    });
+    return store.findRuns({
+      where: { id: { in: [runId, older, newer, pending] }, status: "PENDING_VERSION" },
+      orderBy: { createdAt: "asc" },
+    });
+  }),
+  readCase("findRuns by id in as the concurrency sweeper reads", async (store, runId) => {
+    const anHourAgo = await relatedRun(store, runId, 1, {
+      status: "COMPLETED_SUCCESSFULLY",
+      completedAt: minutesAgo(60),
+    });
+    const aMinuteAgo = await relatedRun(store, runId, 2, {
+      status: "COMPLETED_SUCCESSFULLY",
+      completedAt: minutesAgo(1),
+    });
+    return sortedById(
+      await store.findRuns({
+        where: {
+          id: { in: [runId, anHourAgo, aMinuteAgo] },
+          completedAt: { lte: minutesAgo(10) },
+          organizationId: { not: null },
+          status: { in: [...FINAL_RUN_STATUSES] },
+        },
+        select: { id: true, status: true, organizationId: true },
+      })
+    );
+  }),
+  readCase("findRuns by id in as the TTL sweep reads", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return sortedById(
+      await store.findRuns({
+        where: { id: { in: [runId, second] } },
+        select: {
+          id: true,
+          spanId: true,
+          status: true,
+          lockedAt: true,
+          ttl: true,
+          taskEventStore: true,
+          createdAt: true,
+          associatedWaitpoint: { select: { id: true } },
+          organizationId: true,
+          projectId: true,
+          runtimeEnvironmentId: true,
+        },
+      })
+    );
+  }),
+  readCase("findRuns by id in ordered by two keys, skipped and taken", async (store, runId) => {
+    const tiedA = await relatedRun(store, runId, 1, { createdAt: at("10:00:05.000") });
+    const tiedB = await relatedRun(store, runId, 2, { createdAt: at("10:00:05.000") });
+    const oldest = await relatedRun(store, runId, 3, { createdAt: at("09:00:00.000") });
+    return store.findRuns({
+      where: { id: { in: [runId, tiedA, tiedB, oldest] } },
+      orderBy: [{ createdAt: "asc" }, { id: "desc" }],
+      skip: 1,
+      take: 2,
+    });
+  }),
+  readCase("findRuns by id in ordered by a column holding null", async (store, runId) => {
+    const early = await relatedRun(store, runId, 1, { startedAt: at("10:00:10.000") });
+    const late = await relatedRun(store, runId, 2, { startedAt: at("10:00:20.000") });
+    const where = { id: { in: [runId, early, late] } };
+    return {
+      ascending: await store.findRuns({ where, orderBy: { startedAt: "asc" } }),
+      descending: await store.findRuns({ where, orderBy: { startedAt: "desc" } }),
+    };
+  }),
+  // The select names neither the column the rows are ordered by nor the relation's id column.
+  readCase("findRuns by id in ordered by a column its select omits", async (store, runId) => {
+    const older = await relatedRun(store, runId, 1, { createdAt: at("09:00:00.000") });
+    const newer = await relatedRun(store, runId, 2, { createdAt: at("11:00:00.000") });
+    return store.findRuns({
+      where: { id: { in: [runId, older, newer] } },
+      select: { status: true, parentTaskRun: { select: { id: true } } },
+      orderBy: { createdAt: "desc" },
+    });
+  }),
+  readCase("findRuns by id in taking two with no order", async (store, runId) => {
+    const ids = [runId, await relatedRun(store, runId, 1), await relatedRun(store, runId, 2)];
+    const rows = await store.findRuns({ where: { id: { in: ids } }, take: 2 });
+    return { length: rows.length, inSet: rows.every((row) => ids.includes(row.id)) };
+  }),
+  readCase("findRuns by id in compared on a time, set and null", async (store, runId) => {
+    const completedAt = at("11:00:00.000");
+    const completed = await relatedRun(store, runId, 1, { completedAt });
+    const answers: Record<string, unknown> = {};
+    for (const operator of ["lt", "lte", "gt", "gte"] as const) {
+      answers[operator] = sortedById(
+        await store.findRuns({
+          where: { id: { in: [runId, completed] }, completedAt: { [operator]: completedAt } },
+          select: { id: true },
+        })
+      );
+    }
+    return answers;
+  }),
+  readCase("findRunsByIds with a select of output", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1, { output: '{"second":true}' });
+    const unknown = relatedRunId(runId, 2);
+    return entriesByKey(
+      await store.findRunsByIds([runId, second, unknown], { select: { output: true } })
+    );
+  }),
+  readCase("findRunsByIds with no projection", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return entriesByKey(await store.findRunsByIds([runId, second, relatedRunId(runId, 2)]));
+  }),
+  readCase("findRunsByIds with a select naming id", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return entriesByKey(
+      await store.findRunsByIds([runId, second], { select: { id: true, friendlyId: true } })
+    );
+  }),
+  readCase("findRunsByIds with an empty list", async (store) =>
+    entriesByKey(await store.findRunsByIds([]))
+  ),
+  readCase("findRunsByIds with an include of batch", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1);
+    return entriesByKey(
+      await store.findRunsByIds([runId, second], {
+        include: { batch: { select: { friendlyId: true } } },
+      })
+    );
+  }),
+  readCase("findRuns by id in ordered by public id, descending", async (store, runId) => {
+    const ids = [runId, await relatedRun(store, runId, 1), await relatedRun(store, runId, 2)];
+    return store.findRuns({
+      where: { id: { in: ids } },
+      select: { friendlyId: true },
+      orderBy: { friendlyId: "desc" },
+    });
+  }),
+  readCase("findRuns by id in ordered by an Int and by a Float", async (store, runId) => {
+    const second = await relatedRun(store, runId, 1, { priorityMs: 1_000, costInCents: 2.5 });
+    const third = await relatedRun(store, runId, 2, { priorityMs: 30_000, costInCents: 1.25 });
+    const where = { id: { in: [runId, second, third] } };
+    const select = { id: true, priorityMs: true, costInCents: true };
+    return {
+      byInt: await store.findRuns({ where, select, orderBy: { priorityMs: "asc" } }),
+      byFloat: await store.findRuns({ where, select, orderBy: { costInCents: "desc" } }),
+    };
+  }),
+  readCase("findRun with the run retrieve API's select", (store, runId) =>
+    store.findRun(
+      { friendlyId: `run_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { select: API_RETRIEVE_RUN_SELECT }
+    )
+  ),
+  readCase("findRun with the span presenter's select", (store, runId) =>
+    store.findRun(
+      { friendlyId: `run_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { select: SPAN_PRESENTER_SELECT }
+    )
+  ),
+  readCase("findRun with the run presenter's select", (store, runId) =>
+    store.findRun({ friendlyId: `run_${runId}` }, { select: RUN_PRESENTER_SELECT })
+  ),
+  readCase("findRun with the metadata update's select", (store, runId) =>
+    store.findRun(
+      { runtimeEnvironmentId: `env_${runId}`, id: runId },
+      { select: UPDATE_METADATA_SELECT }
+    )
+  ),
+  readCase("findRun with the target stream routes' select", (store, runId) =>
+    store.findRun(
+      { friendlyId: `run_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { select: TARGET_STREAM_SELECT }
+    )
+  ),
+  readCase("findRun with the append stream route's select", (store, runId) =>
+    store.findRun(
+      { friendlyId: `run_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { select: APPEND_STREAM_SELECT }
+    )
+  ),
+  readCase("findRun with the realtime routes' include of batch", (store, runId) =>
+    store.findRun(
+      { friendlyId: `run_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { include: { batch: { select: { friendlyId: true } } } }
+    )
+  ),
+  readCase("findRun with the stream route's select", (store, runId) =>
+    store.findRun(
+      { friendlyId: `run_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { select: STREAM_SELECT }
+    )
+  ),
+  readCase("findRun with the packets route's select", (store, runId) =>
+    store.findRun(
+      { friendlyId: `run_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { select: PACKETS_SELECT }
+    )
+  ),
+  readCase("findRun with the run inspector's select", (store, runId) =>
+    store.findRun({ friendlyId: `run_${runId}` }, { select: RUN_INSPECTOR_SELECT })
+  ),
+  readCase("findRuns by id in with the batch results' member select", (store, runId) =>
+    store.findRuns({ where: { id: { in: [runId] } }, select: BATCH_MEMBER_RUN_SELECT })
   ),
   {
     name: "findRun for an unknown id with a select naming runtimeEnvironment",

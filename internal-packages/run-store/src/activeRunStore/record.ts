@@ -484,7 +484,15 @@ function sameValue(kind: ActiveRunColumnKind, a: unknown, b: unknown): boolean {
   return a === b;
 }
 
-const FILTER_OPERATORS: ReadonlySet<string> = new Set(["equals", "in"]);
+const FILTER_OPERATORS: ReadonlySet<string> = new Set([
+  "equals",
+  "in",
+  "lt",
+  "lte",
+  "gt",
+  "gte",
+  "not",
+]);
 
 function isOperatorObject(condition: unknown): condition is Record<string, unknown> {
   return (
@@ -495,25 +503,80 @@ function isOperatorObject(condition: unknown): condition is Record<string, unkno
   );
 }
 
+// A comparison operand as a number: a Date on a DateTime column, a number on an Int or Float
+// column. Undefined for any other operand or column.
+function comparableOperand(kind: ActiveRunColumnKind, operand: unknown): number | undefined {
+  if (kind === "dateTime") {
+    return operand instanceof Date && !Number.isNaN(operand.getTime())
+      ? operand.getTime()
+      : undefined;
+  }
+  if (kind === "int" || kind === "float") {
+    return typeof operand === "number" && !Number.isNaN(operand) ? operand : undefined;
+  }
+  return undefined;
+}
+
+function comparableValue(value: unknown): number {
+  return value instanceof Date ? value.getTime() : (value as number);
+}
+
+function compares(operator: string, value: number, operand: number): boolean {
+  switch (operator) {
+    case "lt":
+      return value < operand;
+    case "lte":
+      return value <= operand;
+    case "gt":
+      return value > operand;
+    default:
+      return value >= operand;
+  }
+}
+
 /**
  * True when every key of `where` matches the row, as Postgres answers it. A key is a column; its
- * condition is a value (equality, `null` included), `{ equals }` or `{ in }`; a DateTime value may be
- * an RFC 3339 string, as Prisma accepts, and Json values compare as `jsonb` does (keys in any
- * order). A condition that is `undefined` matches, as Prisma ignores it. Any other key or operator,
- * or a DateTime string with more than six fraction digits, throws ActiveRunStoreUnsupportedError,
- * whatever the row holds.
+ * condition is a value (equality, `null` included), `{ equals }`, `{ in }`, `{ lt }`, `{ lte }`,
+ * `{ gt }` or `{ gte }` (on a DateTime column with a Date, or an Int or Float column with a
+ * number; a `null` column matches none of them, as SQL compares NULL), or `{ not: null }` ("is not
+ * null"). In a value, `{ equals }` or `{ in }`, a DateTime value may be an RFC 3339 string, as
+ * Prisma accepts, and Json values compare as `jsonb` does (keys in any order). A condition that is
+ * `undefined` matches, as Prisma ignores it. Any other key, operator or operand, or a DateTime
+ * string with more than six fraction digits, throws ActiveRunStoreUnsupportedError, whatever the
+ * row holds.
  */
 export function matchesActiveRunWhere(
   row: TaskRun,
   where: Prisma.TaskRunWhereInput,
   operation: string
 ): boolean {
-  let matches = true;
+  return activeRunWhereMatcher(where, operation)(row);
+}
+
+// Whether a value is in an `in` list, as `sameValue` compares each element. A list on a String
+// column is read once into a set, so a read of many rows does not scan it again per row.
+function membership(kind: ActiveRunColumnKind, list: unknown[]): (value: unknown) => boolean {
+  if (kind === "string") {
+    const members = new Set(list);
+    return (value) => members.has(value);
+  }
+  return (value) => list.some((item) => sameValue(kind, value, item));
+}
+
+/**
+ * `matchesActiveRunWhere` for one `where` and many rows: the conditions are read and checked once,
+ * when it is built, and the predicate answers each row as `matchesActiveRunWhere` would.
+ */
+export function activeRunWhereMatcher(
+  where: Prisma.TaskRunWhereInput,
+  operation: string
+): (row: TaskRun) => boolean {
+  const checks: Array<(row: TaskRun) => boolean> = [];
   for (const [key, condition] of Object.entries(where)) {
     const kind = columnKind(key);
     if (!kind) throw new ActiveRunStoreUnsupportedError(operation, `where.${key}`);
     if (condition === undefined) continue;
-    const value = row[key as keyof TaskRun];
+    const column = key as keyof TaskRun;
     const refuseBeyondMicroseconds = (operand: unknown) => {
       if (kind === "dateTime" && beyondMicroseconds(operand)) {
         throw new ActiveRunStoreUnsupportedError(operation, `where.${key}`);
@@ -521,7 +584,7 @@ export function matchesActiveRunWhere(
     };
     if (!isOperatorObject(condition)) {
       refuseBeyondMicroseconds(condition);
-      matches &&= sameValue(kind, value, condition);
+      checks.push((row) => sameValue(kind, row[column], condition));
       continue;
     }
     for (const [operator, operand] of Object.entries(condition)) {
@@ -531,15 +594,154 @@ export function matchesActiveRunWhere(
       if (operand === undefined) continue;
       if (operator === "equals") {
         refuseBeyondMicroseconds(operand);
-        matches &&= sameValue(kind, value, operand);
-      } else {
+        checks.push((row) => sameValue(kind, row[column], operand));
+      } else if (operator === "in") {
         if (!Array.isArray(operand)) {
           throw new ActiveRunStoreUnsupportedError(operation, `where.${key}`);
         }
         operand.forEach(refuseBeyondMicroseconds);
-        matches &&= value !== null && operand.some((item) => sameValue(kind, value, item));
+        const isMember = membership(kind, operand);
+        checks.push((row) => row[column] !== null && isMember(row[column]));
+      } else if (operator === "not") {
+        // Only "is not null": Prisma's answer for `not` with a value on a null column is not copied.
+        if (operand !== null) throw new ActiveRunStoreUnsupportedError(operation, `where.${key}`);
+        checks.push((row) => row[column] !== null);
+      } else {
+        const bound = comparableOperand(kind, operand);
+        if (bound === undefined) {
+          throw new ActiveRunStoreUnsupportedError(operation, `where.${key}`);
+        }
+        checks.push((row) => {
+          const value = row[column];
+          return value !== null && compares(operator, comparableValue(value), bound);
+        });
       }
     }
   }
-  return matches;
+  return (row) => checks.every((check) => check(row));
+}
+
+type OrderDirection = "asc" | "desc";
+type ActiveRunOrderBy = Record<string, unknown> | Array<Record<string, unknown>>;
+
+function isOrderableColumn(key: string): boolean {
+  if (key === "id" || key === "friendlyId") return true;
+  const kind = columnKind(key);
+  return kind === "dateTime" || kind === "int" || kind === "float";
+}
+
+/**
+ * The order of a read of several runs, as Postgres gives `orderBy`: each key in turn, dates by
+ * time, numbers by value, `id` and `friendlyId` by UTF-16 code unit (their lower-case letters,
+ * digits and `_` order so in Postgres too); `null` last ascending and first descending. `orderBy`
+ * is one object or an array of them; a key that is not a DateTime, Int or Float column, `id` or
+ * `friendlyId`, or a value other than `"asc"` or `"desc"`, throws ActiveRunStoreUnsupportedError
+ * with the detail `orderBy.<key>`.
+ */
+export function compareActiveRunRows(
+  orderBy: ActiveRunOrderBy
+): (a: TaskRun, b: TaskRun) => number {
+  const clauses = Array.isArray(orderBy) ? orderBy : [orderBy];
+  const keys: Array<{ key: keyof TaskRun; direction: OrderDirection }> = [];
+  for (const clause of clauses) {
+    for (const [key, direction] of Object.entries(clause)) {
+      if (!isOrderableColumn(key) || (direction !== "asc" && direction !== "desc")) {
+        throw new ActiveRunStoreUnsupportedError("findRuns", `orderBy.${key}`);
+      }
+      keys.push({ key: key as keyof TaskRun, direction });
+    }
+  }
+  return (a, b) => {
+    for (const { key, direction } of keys) {
+      const x = a[key];
+      const y = b[key];
+      if (x === null && y === null) continue;
+      // Ascending, `null` sorts after every value; descending reverses it.
+      let order: number;
+      if (x === null) order = 1;
+      else if (y === null) order = -1;
+      else if (typeof x === "string" && typeof y === "string") order = x < y ? -1 : x > y ? 1 : 0;
+      else order = comparableValue(x) - comparableValue(y);
+      if (order !== 0) return direction === "asc" ? order : -order;
+    }
+    return 0;
+  };
+}
+
+// The relations of a root run with no batch, each with the run's foreign key column (`undefined`
+// for a list).
+const ROOT_RELATIONS: ReadonlyArray<[string, keyof TaskRun | undefined]> = [
+  ["parentTaskRun", "parentTaskRunId"],
+  ["rootTaskRun", "rootTaskRunId"],
+  ["batch", "batchId"],
+  ["childRuns", undefined],
+  ["attempts", undefined],
+];
+
+/**
+ * The relations of a run this store answers itself, as the `hydrated` map of `projectActiveRun`:
+ * an entry for each of `parentTaskRun`, `rootTaskRun`, `batch`, `childRuns` and `attempts` that the
+ * projection names with a truthy value. `parentTaskRun`, `rootTaskRun` and `batch` are `null` when
+ * their id column is `null`; with the id set the key is left out, so `projectActiveRun` refuses it.
+ * `childRuns` is `[]` because no run of this store can have a child until spawned runs are
+ * supported, which replaces this answer. `attempts` is `[]` for every run: the run-ops store holds
+ * no attempt row for a run of this store. A sub-projection does not change the answer. It sends no
+ * command.
+ */
+export function rootRelationAnswers(
+  row: TaskRun,
+  args: { select?: object; include?: object },
+  operation: string
+): Record<string, unknown> {
+  const projection = (args.select ?? args.include) as Record<string, unknown> | undefined;
+  const answers: Record<string, unknown> = {};
+  if (!projection) return answers;
+  for (const [relation, column] of ROOT_RELATIONS) {
+    if (!projection[relation]) continue;
+    if (column === undefined) answers[relation] = [];
+    else if (row[column] === null) answers[relation] = null;
+  }
+  return answers;
+}
+
+/**
+ * The columns a read of several runs with a `select` reads for each row: `id`, the columns the
+ * select names, the id column of each relation it names that `rootRelationAnswers` answers from,
+ * and the columns `orderBy` names. Undefined with no `select`: the whole row is the answer.
+ */
+export function columnsKeptForProjection(
+  args: { select?: object; include?: object },
+  orderBy: ActiveRunOrderBy | undefined
+): Array<keyof TaskRun> | undefined {
+  if (!args.select) return undefined;
+  const select = args.select as Record<string, unknown>;
+  const clauses = orderBy === undefined ? [] : Array.isArray(orderBy) ? orderBy : [orderBy];
+  return [
+    ...new Set([
+      "id",
+      ...Object.keys(select),
+      ...clauses.flatMap((clause) => Object.keys(clause)),
+      ...ROOT_RELATIONS.flatMap(([relation, column]) =>
+        column === undefined || !select[relation] ? [] : [column]
+      ),
+    ]),
+  ].filter((key) => COLUMN_SET.has(key)) as Array<keyof TaskRun>;
+}
+
+/**
+ * The part of a row a read of several runs keeps until it projects: with a `select`, the columns
+ * `columnsKeptForProjection` names, so the projection and the order are those of the whole row;
+ * with no `select`, the whole row, which is the answer.
+ */
+export function rowKeptForProjection(
+  args: { select?: object; include?: object },
+  orderBy: ActiveRunOrderBy | undefined
+): (row: TaskRun) => TaskRun {
+  const columns = columnsKeptForProjection(args, orderBy);
+  if (!columns) return (row) => row;
+  return (row) => {
+    const kept: Partial<Record<keyof TaskRun, unknown>> = {};
+    for (const column of columns) kept[column] = row[column];
+    return kept as TaskRun;
+  };
 }

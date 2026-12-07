@@ -19,7 +19,14 @@ import { waitingAndResumingOperations } from "./waitingAndResuming.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import { ActiveRunScriptRunner } from "./scriptRunner.js";
 
-export type ActiveRunStoreOptions = { client: RedisClient; logger?: Logger };
+export type ActiveRunStoreOptions = {
+  client: RedisClient;
+  /** The replica side of the reads; absent, they read `client`. */
+  replicaClient?: RedisClient;
+  /** How a read answers a run this store does not hold; absent, `"notFound"`. */
+  notHeldAnswer?: "notFound" | "error";
+  logger?: Logger;
+};
 
 /**
  * The active run store: the run record held in MemoryDB. Each operation comes from the module of its
@@ -106,9 +113,11 @@ export class ActiveRunStore implements RunStore {
     const logger = options.logger ?? new Logger("ActiveRunStore", "debug");
     this.#context = {
       client: options.client,
+      replicaClient: options.replicaClient ?? options.client,
       runner: new ActiveRunScriptRunner(options.client, logger),
       // A marker, never used as a Prisma client: a read given this client goes to the primary.
       primaryReadClient: Object.freeze({}) as unknown as ReadClient,
+      notHeldAnswer: options.notHeldAnswer ?? "notFound",
       logger,
     };
     const operations: RunStoreOperations = {

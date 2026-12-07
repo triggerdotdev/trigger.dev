@@ -379,6 +379,78 @@ const cases: Case[] = [
     operation: "findRun",
     detail: "where.notAColumn",
   },
+  // The full row's completedAt and costInCents, compared at, just before and just after the value.
+  ...(
+    [
+      [
+        "completedAt",
+        new Date("2026-03-01T10:00:00.105Z"),
+        "just before",
+        [false, false, true, true],
+      ],
+      ["completedAt", new Date("2026-03-01T10:00:00.106Z"), "at", [false, true, false, true]],
+      [
+        "completedAt",
+        new Date("2026-03-01T10:00:00.107Z"),
+        "just after",
+        [true, true, false, false],
+      ],
+      ["costInCents", 1.4, "just before", [false, false, true, true]],
+      ["costInCents", 1.5, "at", [false, true, false, true]],
+      ["costInCents", 1.6, "just after", [true, true, false, false]],
+    ] as const
+  ).flatMap(([column, operand, position, answers]) =>
+    (["lt", "lte", "gt", "gte"] as const).map((operator, i): Case => ({
+      name: `where ${column} ${operator} ${position} the value`,
+      kind: "filter",
+      where: { id: RUN, [column]: { [operator]: operand } },
+      expected: answers[i],
+    }))
+  ),
+  ...(["lt", "lte", "gt", "gte"] as const).map((operator): Case => ({
+    name: `where a null completedAt ${operator} a time`,
+    kind: "filter",
+    row: edgeRunOpsRow(RUN),
+    where: { id: RUN, completedAt: { [operator]: new Date("2026-03-01T10:00:00.106Z") } },
+    expected: false,
+  })),
+  {
+    name: "where organizationId not null on a set column",
+    kind: "filter",
+    where: { id: RUN, organizationId: { not: null } },
+    expected: true,
+  },
+  {
+    name: "where organizationId not null on a null column",
+    kind: "filter",
+    row: edgeRunOpsRow(RUN),
+    where: { id: RUN, organizationId: { not: null } },
+    expected: false,
+  },
+  {
+    name: "where lte with a string operand on a DateTime column",
+    kind: "unsupported",
+    call: () =>
+      matchesActiveRunWhere(
+        fullRunOpsRow(RUN),
+        { id: RUN, completedAt: { lte: "2026-03-01T10:00:00.106Z" } },
+        "findRun"
+      ),
+    operation: "findRun",
+    detail: "where.completedAt",
+  },
+  {
+    name: "where gt on a string column",
+    kind: "unsupported",
+    call: () =>
+      matchesActiveRunWhere(
+        fullRunOpsRow(RUN),
+        { id: RUN, status: { gt: "PENDING" } } as never,
+        "findRun"
+      ),
+    operation: "findRun",
+    detail: "where.status",
+  },
   {
     name: "where with an operator not served",
     kind: "unsupported",
