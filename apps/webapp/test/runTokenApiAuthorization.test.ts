@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { metrics } from "@opentelemetry/api";
 import { createInMemoryMetrics } from "./utils/tracing";
 import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from "jose";
+import Redis from "ioredis";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1303,6 +1304,79 @@ describe("run-token API authorization", () => {
     expect(unscopedInitialization).not.toHaveBeenCalled();
     scopedInitialization.mockRestore();
     unscopedInitialization.mockRestore();
+  });
+
+  // Catches: a stream registration (PUT) or append on a completed run that registers the stream
+  // or writes to it instead of answering 400.
+  it("refuses a stream registration and an append on a completed run and writes nothing", async () => {
+    const { environment, project } = await seedDeployedEnvironment();
+    const { run } = await seedTestRun(database.prisma, {
+      environmentId: environment.id,
+      projectId: project.id,
+    });
+    await database.prisma.taskRun.update({
+      where: { id: run.id },
+      data: { status: "COMPLETED_SUCCESSFULLY", completedAt: new Date() },
+    });
+    const registered = async () => {
+      const row = await database.prisma.taskRun.findFirst({
+        where: { id: run.id },
+        select: { realtimeStreams: true },
+      });
+      expect(row).not.toBeNull();
+      return row!.realtimeStreams;
+    };
+    const before = await registered();
+    const token = await tokenFor(environment, [`write:runs:${run.friendlyId}`]);
+    const params = { runId: run.friendlyId, target: "self" as const, streamId: "progress" };
+    const { action: streamAction } =
+      await import("~/routes/realtime.v1.streams.$runId.$target.$streamId");
+    const { action: appendAction } =
+      await import("~/routes/realtime.v1.streams.$runId.$target.$streamId.append");
+
+    const put = await streamAction({
+      request: new Request("https://api.example.com/realtime/v1/streams/test/self/progress", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Length": "0" },
+      }),
+      params,
+      context: {},
+    });
+    expect(put.status).toBe(400);
+    expect(await put.text()).toContain("completed run");
+
+    const part = "part-data";
+    const append = await appendAction({
+      request: new Request(
+        "https://api.example.com/realtime/v1/streams/test/self/progress/append",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Length": String(Buffer.byteLength(part)),
+          },
+          body: part,
+        }
+      ),
+      params,
+      context: {},
+    });
+    expect(append.status).toBe(400);
+    expect(await append.text()).toContain("completed run");
+
+    expect(await registered()).toEqual(before);
+    // The v1 stream backend (Redis) received nothing for the run. Match on the run id rather than
+    // a spelled-out key, so the backend's key prefix (`tr:realtime:streams:`) cannot hide a write.
+    const streams = new Redis({
+      host: redis.container.getHost(),
+      port: redis.container.getPort(),
+      password: redis.container.getPassword(),
+    });
+    try {
+      expect(await streams.keys(`*${run.friendlyId}*`)).toEqual([]);
+    } finally {
+      await streams.quit();
+    }
   });
 
   // Catches: packet-only keys losing offloaded wait results, or run grants leaking other waitpoints.

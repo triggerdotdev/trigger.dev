@@ -6,11 +6,12 @@
 // file is the N-store extension and lives separately.
 
 import { makeNShardRunOpsPostgresTest } from "@internal/testcontainers";
-import type { PrismaClient } from "@trigger.dev/database";
+import { PrismaClient } from "@trigger.dev/database";
 import type { RunOpsPrismaClient } from "@internal/run-ops-database";
 import { resolveShard } from "@trigger.dev/core/v3/isomorphic";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { PostgresRunStore } from "./PostgresRunStore.js";
+import { markReadReplicaClient } from "./readReplicaClient.js";
 import { RoutingRunStore } from "./runOpsStore.js";
 import type { CreateRunInput } from "./types.js";
 
@@ -452,6 +453,92 @@ describe("four-store matrix — a waitpoint tag lands on its environment's shard
       expect(both.map((r) => r.environmentId).sort()).toEqual(
         [envA.environmentId, envB.environmentId].sort()
       );
+    }
+  );
+});
+
+describe("RoutingRunStore four-store matrix — id-less reads ask every store", () => {
+  // Catches: an id-less read (legacy completion's blocked-run look-up, the span panel's
+  // triggered-runs read) that skips a store, asks one twice, or drops a store's rows.
+  matrixTest(
+    "the blocked-run look-up by waitpoint and the triggered-runs read by parent span ask each store once",
+    async ({ legacyPrisma, newPrisma, shardPrismas, legacyUri }) => {
+      const env = await seedLegacyEnv(legacyPrisma, "idless");
+      const router = makeMatrixRouter(legacyPrisma, newPrisma, shardPrismas);
+      const replica = markReadReplicaClient(
+        new PrismaClient({ datasources: { db: { url: legacyUri } } })
+      );
+      const waitpointId = cuid("wpidless");
+      const parentSpanId = "span_idless_parent";
+      const newId = ("idlnew".replace(/[^0-9a-v]/g, "0") + "k".repeat(24)).slice(0, 24) + "01";
+      const seeded: Array<{ prisma: AnyClient; runId: string }> = [
+        { prisma: legacyPrisma, runId: cuid("idlleg") },
+        { prisma: newPrisma, runId: newId },
+        { prisma: shardPrismas[0]!, runId: gen2("a", "idla") },
+        { prisma: shardPrismas[1]!, runId: gen2("b", "idlb") },
+      ];
+      await seedPendingWaitpoint(legacyPrisma, {
+        id: waitpointId,
+        projectId: env.projectId,
+        environmentId: env.environmentId,
+      });
+      for (const { prisma, runId } of seeded) {
+        await (prisma as PrismaClient).taskRun.create({
+          data: { ...buildRun({ runId, ...env }).data, parentSpanId },
+        });
+        await (prisma as PrismaClient).taskRunWaitpoint.create({
+          data: {
+            id: `edge_${runId}`,
+            taskRunId: runId,
+            waitpointId,
+            projectId: env.projectId,
+            spanIdToComplete: `span_${runId}`,
+          },
+        });
+      }
+      const findRuns = vi.spyOn(PostgresRunStore.prototype, "findRuns");
+      const findEdges = vi.spyOn(PostgresRunStore.prototype, "findManyTaskRunWaitpoints");
+      // Per read: how many calls, and on how many distinct leaf stores (the call's `this`).
+      const callsAndStores = (spy: { mock: { contexts: unknown[] } }) => [
+        spy.mock.contexts.length,
+        new Set(spy.mock.contexts).size,
+      ];
+      try {
+        const blocked = await router.findManyTaskRunWaitpoints(
+          {
+            where: { waitpointId },
+            select: { taskRunId: true, spanIdToComplete: true, createdAt: true },
+          },
+          legacyPrisma
+        );
+        expect(callsAndStores(findEdges)).toEqual([4, 4]);
+        expect(blocked.map((e) => e.taskRunId).sort()).toEqual(seeded.map((s) => s.runId).sort());
+        expect(blocked.map((e) => e.spanIdToComplete).sort()).toEqual(
+          seeded.map((s) => `span_${s.runId}`).sort()
+        );
+
+        const triggered = (await router.findRuns(
+          {
+            where: { parentSpanId },
+            select: {
+              friendlyId: true,
+              taskIdentifier: true,
+              spanId: true,
+              createdAt: true,
+              status: true,
+            },
+          },
+          replica
+        )) as Array<{ friendlyId: string }>;
+        expect(callsAndStores(findRuns)).toEqual([4, 4]);
+        expect(triggered.map((r) => r.friendlyId).sort()).toEqual(
+          seeded.map((s) => `run_${s.runId}`).sort()
+        );
+      } finally {
+        findRuns.mockRestore();
+        findEdges.mockRestore();
+        await replica.$disconnect();
+      }
     }
   );
 });

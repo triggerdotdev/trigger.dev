@@ -391,7 +391,7 @@ export function roomFromFriendlyRunId(id: string) {
   return `room:${id}`;
 }
 
-async function runsInSocketEnvironment(
+export async function runsInSocketEnvironment(
   environmentId: string | undefined,
   runFriendlyIds: string[]
 ): Promise<string[]> {

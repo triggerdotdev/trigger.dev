@@ -1,13 +1,29 @@
 import { describe, expect, onTestFinished, vi } from "vitest";
 
 // db.server + splitMode are mocked so the idempotency dedup client resolves to
-// the container prisma passed into the concern (split stays off).
-vi.mock("~/db.server", () => ({
-  prisma: {},
-  $replica: {},
-  runOpsNewPrisma: {},
-  runOpsLegacyPrisma: {},
-}));
+// the container prisma passed into the concern (split stays off). A test that
+// sets `controlPlane.client` reaches that container through `prisma` and
+// `$replica`, as the real trace events do.
+const controlPlane = vi.hoisted(() => ({ client: undefined as object | undefined }));
+vi.mock("~/db.server", () => {
+  const forward = () =>
+    new Proxy(
+      {},
+      {
+        get(_target, prop) {
+          const client = (controlPlane.client ?? {}) as Record<PropertyKey, unknown>;
+          const value = client[prop];
+          return typeof value === "function" ? value.bind(client) : value;
+        },
+      }
+    );
+  return {
+    prisma: forward(),
+    $replica: forward(),
+    runOpsNewPrisma: {},
+    runOpsLegacyPrisma: {},
+  };
+});
 
 vi.mock("~/v3/runOpsMigration/splitMode.server", () => ({ isSplitEnabled: async () => false }));
 
@@ -19,14 +35,18 @@ vi.mock("~/services/platform.v3.server", async (importOriginal) => {
   };
 });
 
-import { RunEngine } from "@internal/run-engine";
+import { RunDuplicateIdempotencyKeyError, RunEngine } from "@internal/run-engine";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "@internal/run-engine/tests";
 import { assertNonNullable, containerTest } from "@internal/testcontainers";
 import { trace } from "@opentelemetry/api";
 import { IdempotencyKeyConcern } from "~/runEngine/concerns/idempotencyKeys.server";
+import { DefaultPayloadProcessor } from "~/runEngine/concerns/payloads.server";
+import { DefaultTraceEventsConcern } from "~/runEngine/concerns/traceEvents.server";
 import { DefaultQueueManager } from "~/runEngine/concerns/queues.server";
 import { NoopTaskMetadataCache } from "~/services/taskMetadataCache.server";
 import { RunEngineTriggerTaskService } from "../../app/runEngine/services/triggerTask.server";
+import { DefaultTriggerTaskValidator } from "../../app/runEngine/validators/triggerTaskValidator";
+import { ServiceValidationError } from "~/v3/services/common.server";
 import { setTimeout } from "node:timers/promises";
 import {
   MockPayloadProcessor,
@@ -146,6 +166,125 @@ describe("RunEngineTriggerTaskService", () => {
     expect(cachedResult?.run.friendlyId).toBe(result?.run.friendlyId);
     expect(cachedResult?.isCached).toBe(true);
   });
+
+  // Catches: a trigger with an existing run's id and no idempotency key that writes to, or returns,
+  // the existing run, or retries without end, instead of failing after its retries.
+  containerTest(
+    "a trigger with an existing run's id and no idempotency key retries with that id and then fails",
+    async ({ prisma, redisOptions }) => {
+      const engine = new RunEngine({
+        prisma,
+        worker: {
+          redis: redisOptions,
+          workers: 1,
+          tasksPerWorker: 10,
+          pollIntervalMs: 100,
+        },
+        queue: {
+          redis: redisOptions,
+        },
+        runLock: {
+          redis: redisOptions,
+        },
+        machines: {
+          defaultMachine: "small-1x",
+          machines: {
+            "small-1x": {
+              name: "small-1x" as const,
+              cpu: 0.5,
+              memory: 0.5,
+              centsPerMs: 0.0001,
+            },
+          },
+          baseCostInCents: 0.0005,
+        },
+        tracer: trace.getTracer("test", "0.0.0"),
+      });
+      onTestFinished(() => engine.quit());
+
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const taskIdentifier = "test-task";
+      await setupBackgroundWorker(engine, authenticatedEnvironment, taskIdentifier);
+
+      const friendlyId = "run_cmqxvncxt0003kaulheldxidz";
+      const existing = await engine.trigger(
+        {
+          number: 1,
+          friendlyId,
+          environment: authenticatedEnvironment,
+          taskIdentifier,
+          payload: "{}",
+          payloadType: "application/json",
+          context: {},
+          traceContext: {},
+          traceId: "t12347",
+          spanId: "s12347",
+          queue: `task/${taskIdentifier}`,
+          isTest: false,
+          tags: [],
+          workerQueue: "main",
+        },
+        prisma
+      );
+      const rowState = async () => ({
+        rows: await prisma.taskRun.findMany({
+          where: { friendlyId },
+          select: { id: true, updatedAt: true },
+        }),
+        snapshots: await prisma.taskRunExecutionSnapshot.count({ where: { runId: existing.id } }),
+      });
+      const before = await rowState();
+      expect(before.rows).toHaveLength(1);
+
+      // The service as the app builds it: real validator, payload processor and trace events
+      // (written to this container), and the default racepoints.
+      controlPlane.client = prisma;
+      onTestFinished(() => {
+        controlPlane.client = undefined;
+      });
+      const traceEventConcern = new DefaultTraceEventsConcern();
+      const triggerTaskService = new RunEngineTriggerTaskService({
+        engine,
+        prisma,
+        payloadProcessor: new DefaultPayloadProcessor(),
+        queueConcern: new DefaultQueueManager(prisma, engine),
+        idempotencyKeyConcern: new IdempotencyKeyConcern(prisma, engine, traceEventConcern),
+        validator: new DefaultTriggerTaskValidator(),
+        traceEventConcern,
+        tracer: trace.getTracer("test", "0.0.0"),
+        metadataMaximumSize: 1024 * 1024 * 1, // 1MB
+      });
+
+      const engineTrigger = vi.spyOn(engine, "trigger");
+      const error = await triggerTaskService
+        .call({
+          taskId: taskIdentifier,
+          environment: authenticatedEnvironment,
+          body: { payload: { test: "test" } },
+          options: { runFriendlyId: friendlyId },
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e
+        );
+
+      expect(error).toBeInstanceOf(ServiceValidationError);
+      expect(engineTrigger.mock.calls.map(([input]) => input.friendlyId)).toEqual([
+        friendlyId,
+        friendlyId,
+        friendlyId,
+      ]);
+      expect(engineTrigger.mock.settledResults.map((r) => r.type)).toEqual([
+        "rejected",
+        "rejected",
+        "rejected",
+      ]);
+      for (const result of engineTrigger.mock.settledResults) {
+        expect(result.value).toBeInstanceOf(RunDuplicateIdempotencyKeyError);
+      }
+      expect(await rowState()).toEqual(before);
+    }
+  );
 
   containerTest(
     "should handle idempotency keys when the engine throws an RunDuplicateIdempotencyKeyError",

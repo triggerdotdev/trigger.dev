@@ -1737,6 +1737,37 @@ describe("PostgresRunStore — delayed / debounce / metadata / idempotency / arr
     }
   );
 
+  // Catches: a tag write refused or skipped for a run that completed more than an hour ago.
+  postgresTest(
+    "pushTags adds tags to a run that completed successfully two hours ago",
+    async ({ prisma }) => {
+      const { organization, project, environment } = await seedEnvironment(prisma);
+      const store = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      const runId = "run_push_tags_completed";
+      await seedRun(prisma, {
+        runId,
+        friendlyId: "run_push_tags_completed_friendly",
+        organizationId: organization.id,
+        projectId: project.id,
+        runtimeEnvironmentId: environment.id,
+        status: "COMPLETED_SUCCESSFULLY",
+        runTags: ["a"],
+      });
+      await prisma.taskRun.update({
+        where: { id: runId },
+        data: { completedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      });
+
+      await store.pushTags(runId, ["b"], { runtimeEnvironmentId: environment.id });
+
+      const row = await prisma.taskRun.findFirst({
+        where: { id: runId },
+        select: { runTags: true, status: true },
+      });
+      expect(row).toEqual({ runTags: ["a", "b"], status: "COMPLETED_SUCCESSFULLY" });
+    }
+  );
+
   // ---------------------------------------------------------------------------
   // pushRealtimeStream
   // ---------------------------------------------------------------------------

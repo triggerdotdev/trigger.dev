@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { heteroPostgresTest } from "@internal/testcontainers";
+import type { PrismaClient } from "@trigger.dev/database";
+import { RunId } from "@trigger.dev/core/v3/isomorphic";
+import { describe, expect, it, vi } from "vitest";
 import { WorkerRunSubscriptions } from "~/v3/workerRunSubscriptions.server";
+
+// The setup file stubs the socket module; the fence below needs its real code.
+vi.unmock("~/v3/handleSocketIo.server");
 
 const payload = (runFriendlyIds: string[]) => ({ version: "1", runFriendlyIds });
 
@@ -93,3 +99,82 @@ describe("worker run subscriptions", () => {
     expect(joined).toEqual([]);
   });
 });
+
+// Catches: the socket's environment fence reading a writer instead of the replica. Today it asks
+// the replica, so a run the replica has not seen yet is left out of the subscription.
+heteroPostgresTest(
+  "the environment fence reads the replica, so a run it has not seen yet is not subscribed",
+  async ({ prisma14: writer, prisma17: replica, uri14, uri17 }) => {
+    const scope = { organizationId: "fence_org", projectId: "fence_project" };
+    const environmentId = "fence_environment";
+    for (const db of [writer, replica]) {
+      await db.organization.create({ data: { id: scope.organizationId, title: "f", slug: "f" } });
+      await db.project.create({
+        data: {
+          id: scope.projectId,
+          name: "f",
+          slug: "f",
+          externalRef: "proj_fence",
+          organizationId: scope.organizationId,
+        },
+      });
+      await db.runtimeEnvironment.create({
+        data: {
+          id: environmentId,
+          slug: "dev",
+          type: "DEVELOPMENT",
+          apiKey: "tr_dev_fence",
+          pkApiKey: "pk_dev_fence",
+          shortcode: "fence",
+          ...scope,
+        },
+      });
+    }
+    const createRun = (db: PrismaClient, run: { id: string; friendlyId: string }) =>
+      db.taskRun.create({
+        data: {
+          ...run,
+          taskIdentifier: "fence-task",
+          payload: "{}",
+          traceId: run.id,
+          spanId: run.id,
+          queue: "task/fence-task",
+          runtimeEnvironmentId: environmentId,
+          environmentType: "DEVELOPMENT",
+          engine: "V2",
+          ...scope,
+        },
+      });
+    const replicated = RunId.generate();
+    const unreplicated = RunId.generate();
+    await createRun(writer, replicated);
+    await createRun(replica, replicated);
+    await createRun(writer, unreplicated);
+
+    // The module's singletons read these when it loads: one writer, one replica, no run-ops split.
+    Object.assign(process.env, {
+      DATABASE_URL: uri14,
+      DIRECT_URL: uri14,
+      CONTROL_PLANE_DATABASE_URL: uri14,
+      DATABASE_READ_REPLICA_URL: uri17,
+      CONTROL_PLANE_DATABASE_READ_REPLICA_URL: uri17,
+      TRIGGER_MOLLIFIER_ENABLED: "0",
+    });
+    for (const name of [
+      "RUN_OPS_SPLIT_ENABLED",
+      "RUN_OPS_DATABASE_URL",
+      "RUN_OPS_LEGACY_DATABASE_URL",
+      "RUN_OPS_EXPECT_CONTROL_PLANE_SPLIT",
+      "RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL",
+      "RUN_ENGINE_WAITPOINT_STORE_REDIS_URL",
+    ]) {
+      delete process.env[name];
+    }
+    const { runsInSocketEnvironment } = await import("~/v3/handleSocketIo.server");
+
+    expect(
+      await runsInSocketEnvironment(environmentId, [replicated.friendlyId, unreplicated.friendlyId])
+    ).toEqual([replicated.friendlyId]);
+  },
+  60_000
+);

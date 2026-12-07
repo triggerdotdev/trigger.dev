@@ -1,7 +1,7 @@
-import { heteroPostgresTest } from "@internal/testcontainers";
+import { heteroPostgresTest, heteroRunOpsWithRedisTest } from "@internal/testcontainers";
 import type { PrismaClient } from "@trigger.dev/database";
 import { generateRunOpsId } from "@trigger.dev/core/v3/isomorphic";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, onTestFinished, vi } from "vitest";
 
 // Stub these so the default singletons don't eagerly connect at import. The
 // reset service passes its `_prisma` arg as the explicit tx to every store
@@ -10,14 +10,15 @@ import { describe, expect, vi } from "vitest";
 vi.mock("~/db.server", () => ({ prisma: {}, $replica: {} }));
 vi.mock("~/v3/runEngine.server", () => ({ engine: {} }));
 
-// With `getMollifierBuffer()` returning null the PG clear path runs cleanly
-// (no Redis surface). The buffer path is out of scope for this unit.
+// `getMollifierBuffer()` returns null (the mollifier-off default) unless a case
+// installs a buffer; the completed-run case uses the real buffer on Redis.
 const bufferMock: { current: unknown } = { current: null };
 vi.mock("~/v3/mollifier/mollifierBuffer.server", () => ({
   getMollifierBuffer: () => bufferMock.current,
 }));
 
 import { PostgresRunStore } from "@internal/run-store";
+import { deserialiseSnapshot, MollifierBuffer, serialiseSnapshot } from "@trigger.dev/redis-worker";
 import { ResetIdempotencyKeyService } from "~/v3/services/resetIdempotencyKey.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 
@@ -218,6 +219,75 @@ describe("ResetIdempotencyKeyService · legacy-authority pin (cross-DB)", () => 
       expect(reusable).toBeNull();
 
       bufferMock.current = null;
+    }
+  );
+
+  // Catches: an idempotency-key reset refused or skipped for a run that completed more than an
+  // hour ago, or one that leaves the same key bound to a buffered run in Redis.
+  heteroRunOpsWithRedisTest(
+    "clears the key of a run that completed successfully two hours ago and of a buffered run holding it",
+    async ({ prisma14, redisOptions }) => {
+      // The real buffer on a real Redis, as the app holds it with the mollifier on.
+      const buffer = new MollifierBuffer({ redisOptions });
+      bufferMock.current = buffer;
+      onTestFinished(async () => {
+        bufferMock.current = null;
+        await buffer.close();
+      });
+      const { project, organization, runtimeEnvironment } = await seedOrgProjectEnv(
+        prisma14,
+        "reset-completed"
+      );
+      const key = "idem-completed-1";
+      const taskIdentifier = "my-task";
+      const run = await seedRun(prisma14, {
+        runtimeEnvironmentId: runtimeEnvironment.id,
+        projectId: project.id,
+        organizationId: organization.id,
+        taskIdentifier,
+        idempotencyKey: key,
+        status: "COMPLETED_SUCCESSFULLY",
+      });
+      await prisma14.taskRun.update({
+        where: { id: run.id },
+        data: { completedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      });
+      // A buffered run bound to the same key, so the reset has to clear Redis as well as Postgres.
+      const lookup = { envId: runtimeEnvironment.id, taskIdentifier, idempotencyKey: key };
+      const bufferedRunId = `run_${generateRunOpsId()}`;
+      const accepted = await buffer.accept({
+        runId: bufferedRunId,
+        envId: runtimeEnvironment.id,
+        orgId: organization.id,
+        payload: serialiseSnapshot({
+          idempotencyKey: key,
+          idempotencyKeyExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        idempotencyKey: key,
+        taskIdentifier,
+      });
+      expect(accepted).toEqual({ kind: "accepted" });
+      expect(await buffer.lookupIdempotency(lookup)).toBe(bufferedRunId);
+
+      const result = await makeService(prisma14).call(
+        key,
+        taskIdentifier,
+        makeEnv({ id: runtimeEnvironment.id, organizationId: organization.id })
+      );
+
+      expect(result).toEqual({ id: key });
+      const row = await prisma14.taskRun.findFirstOrThrow({
+        where: { id: run.id },
+        select: { idempotencyKey: true, status: true },
+      });
+      expect(row).toEqual({ idempotencyKey: null, status: "COMPLETED_SUCCESSFULLY" });
+      // The buffered run no longer holds the key: no lookup, and its snapshot carries no key.
+      expect(await buffer.lookupIdempotency(lookup)).toBeNull();
+      const entry = await buffer.getEntry(bufferedRunId);
+      expect(entry).not.toBeNull();
+      expect(
+        deserialiseSnapshot<{ idempotencyKey: string | null }>(entry!.payload).idempotencyKey
+      ).toBeNull();
     }
   );
 });

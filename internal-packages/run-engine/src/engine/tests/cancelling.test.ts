@@ -531,6 +531,60 @@ describe("RunEngine cancelling", () => {
     }
   );
 
+  // Catches: a bulk cancel of a run that already completed successfully that drops its bulk-action
+  // membership, or changes its status or snapshots.
+  containerTest(
+    "A bulk cancel of a run that completed successfully records the membership and changes nothing else",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const engine = createCancellingTestEngine(prisma, redisOptions);
+
+      try {
+        const taskIdentifier = "test-task";
+        await setupBackgroundWorker(engine, authenticatedEnvironment, taskIdentifier);
+
+        const run = await triggerAndStart(engine, authenticatedEnvironment, {
+          friendlyId: "run_bulk1234",
+          taskIdentifier,
+        });
+        const latest = await engine.getRunExecutionData({ runId: run.id });
+        assertNonNullable(latest);
+        const completed = await engine.completeRunAttempt({
+          runId: run.id,
+          snapshotId: latest.snapshot.id,
+          completion: {
+            id: run.id,
+            ok: true,
+            output: '{"ok":true}',
+            outputType: "application/json",
+          },
+        });
+        expect(completed.snapshot.executionStatus).toBe("FINISHED");
+        const snapshotsBefore = await prisma.taskRunExecutionSnapshot.count({
+          where: { runId: run.id },
+        });
+
+        const bulkActionId = "bulk_completed1234";
+        const result = await engine.cancelRun({ runId: run.id, bulkActionId });
+        expect(result.alreadyFinished).toBe(true);
+
+        const row = await prisma.taskRun.findUniqueOrThrow({
+          where: { id: run.id },
+          select: { status: true, bulkActionGroupIds: true },
+        });
+        expect(row).toEqual({
+          status: "COMPLETED_SUCCESSFULLY",
+          bulkActionGroupIds: [bulkActionId],
+        });
+        expect(await prisma.taskRunExecutionSnapshot.count({ where: { runId: run.id } })).toBe(
+          snapshotsBefore
+        );
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
   //todo bulk cancelling runs
 });
 

@@ -112,7 +112,11 @@ function makeSweepEngine(
   redisOptions: any,
   snapshotStore: RedisSnapshotStore,
   dial: () => SnapshotStoreDial | undefined,
-  resolver?: SnapshotResidencyResolver
+  resolver?: SnapshotResidencyResolver,
+  {
+    ttlConsumersDisabled = false,
+    ttlBatchMaxWaitMs = 100,
+  }: { ttlConsumersDisabled?: boolean; ttlBatchMaxWaitMs?: number } = {}
 ) {
   const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
   const store = new TaskRunExecutionSnapshotStore(delegate, {
@@ -135,7 +139,12 @@ function makeSweepEngine(
       redis: redisOptions,
       masterQueueConsumersDisabled: true,
       processWorkerQueueDebounceMs: 50,
-      ttlSystem: { pollIntervalMs: 100, batchSize: 10, batchMaxWaitMs: 100 },
+      ttlSystem: {
+        pollIntervalMs: 100,
+        batchSize: 10,
+        batchMaxWaitMs: ttlBatchMaxWaitMs,
+        consumersDisabled: ttlConsumersDisabled,
+      },
     },
     runLock: { redis: redisOptions },
     machines,
@@ -487,6 +496,89 @@ describe("RunEngine TTL batch expiry snapshot route (ADDENDUM #1 / BULK TTL)", (
         expect(head.id).toBe(data.snapshot.id);
       } finally {
         await engine.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
+
+  // Catches: a TTL sweep that sends a run whose snapshots are in MemoryDB only to the bulk expiry
+  // (a Postgres-only status flip) instead of the per-run expiry, or that applies one residency to
+  // every run of a batch that mixes a MemoryDB-only run with a Postgres run.
+  containerTest(
+    "end to end: one TTL worker batch expires a MemoryDB-only run through the per-run expiry and a Postgres run through the bulk expiry",
+    async ({ prisma, redisOptions }) => {
+      const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      let dial: SnapshotStoreDial = "redis-only";
+      // Triggers both runs with the TTL consumers off, so neither run is swept before both expire.
+      const producer = makeSweepEngine(prisma, redisOptions, snapshotStore, () => dial, undefined, {
+        ttlConsumersDisabled: true,
+      });
+      let engine: RunEngine | undefined;
+
+      try {
+        await setupBackgroundWorker(producer, env, "test-task");
+        // Force env concurrency to 0 so both runs stay queued in the TTL set until the sweep expires them.
+        await producer.runQueue.updateEnvConcurrencyLimits({ ...env, maximumConcurrencyLimit: 0 });
+
+        const rp = await producer.trigger(triggerInput(env, "run_e2erp", "e2e-rp", "1s"), prisma);
+        expect(await prisma.taskRunExecutionSnapshot.count({ where: { runId: rp.id } })).toBe(0);
+        dial = "off";
+        const pg = await producer.trigger(triggerInput(env, "run_e2epg", "e2e-pg", "1s"), prisma);
+        expect(await prisma.taskRunExecutionSnapshot.count({ where: { runId: pg.id } })).toBe(1);
+        await producer.quit();
+
+        // Both TTLs have passed, so the sweeping engine's first TTL poll moves both runs to the TTL
+        // worker queue in one Lua call. The worker takes one item per poll (concurrency 1), so its
+        // batch wait is longer than a poll, and both items reach the handler in one batch.
+        await new Promise((r) => setTimeout(r, 1_500));
+        engine = makeSweepEngine(prisma, redisOptions, snapshotStore, () => dial, undefined, {
+          ttlBatchMaxWaitMs: 1_000,
+        });
+        const expireRunsBatchJob = vi.spyOn(engine.ttlSystem, "expireRunsBatch");
+        const expireRun = vi.spyOn(engine.runStore, "expireRun");
+        const expireRunsBatch = vi.spyOn(engine.runStore, "expireRunsBatch");
+
+        // Wait for the real sweep (Lua -> expireTtlRun job -> expireRunsBatch) to expire both.
+        let statuses: string[] = [];
+        for (let i = 0; i < 100; i++) {
+          const runs = await prisma.taskRun.findMany({
+            where: { id: { in: [rp.id, pg.id] } },
+            select: { status: true },
+          });
+          statuses = runs.map((r) => r.status);
+          if (statuses.length === 2 && statuses.every((s) => s === "EXPIRED")) break;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        expect(statuses).toEqual(["EXPIRED", "EXPIRED"]);
+
+        // One worker batch carried both runs.
+        const batchRunIds = expireRunsBatchJob.mock.calls.map(([items]) =>
+          items.map((item) => item.runId)
+        );
+        expect(
+          batchRunIds.filter((ids) => ids.includes(rp.id) && ids.includes(pg.id))
+        ).toHaveLength(1);
+
+        // The MemoryDB-only run took the per-run expiry: its MemoryDB head is FINISHED and no
+        // Postgres snapshot row was written.
+        expect(expireRun.mock.calls.map((call) => call[0])).toContain(rp.id);
+        const data = await engine.getRunExecutionData({ runId: rp.id });
+        assertNonNullable(data);
+        expect(data.snapshot.executionStatus).toBe("FINISHED");
+        const head = await snapshotStore.getLatest(rp.id);
+        assertNonNullable(head);
+        expect(head.id).toBe(data.snapshot.id);
+        expect(await prisma.taskRunExecutionSnapshot.count({ where: { runId: rp.id } })).toBe(0);
+
+        // The Postgres run took the bulk expiry, without the MemoryDB-only run.
+        const bulkIdLists = expireRunsBatch.mock.calls.map((call) => call[0] as string[]);
+        expect(bulkIdLists.filter((ids) => ids.includes(rp.id))).toEqual([]);
+        expect(bulkIdLists.filter((ids) => ids.includes(pg.id))).toHaveLength(1);
+      } finally {
+        vi.restoreAllMocks();
+        await producer.quit();
+        await engine?.quit();
         await snapshotStore.quit();
       }
     }

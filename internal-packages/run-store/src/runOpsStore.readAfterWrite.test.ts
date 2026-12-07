@@ -553,4 +553,73 @@ describe("run-ops split — read-after-write reads the OWNING store's WRITER, no
       expect(fanReplica.hits()).toEqual({ ...none, newReplica: true, legacyReplica: true });
     }
   );
+
+  // Seeds a run-ops run on the NEW writer, with its friendly id as the app mints it, for the three
+  // decision reads below.
+  async function seedNewRun(prisma17: RunOpsPrismaClient, suffix: string) {
+    const seed = seedEnvironmentDedicated(suffix);
+    const runId = NEW_ID_26;
+    const friendlyId = `run_${NEW_ID_26}`;
+    await prisma17.taskRun.create({
+      data: taskRunData({
+        id: runId,
+        friendlyId,
+        organizationId: seed.organization.id,
+        projectId: seed.project.id,
+        runtimeEnvironmentId: seed.environment.id,
+      }),
+    });
+    return { runId, friendlyId, seed };
+  }
+
+  // Catches: the created-at gate's read (no client) leaving the owning store's replica.
+  heteroRunOpsPostgresTest(
+    "the created-at gate's read reads only the owning store's replica and misses under lag",
+    async ({ prisma14, prisma17 }) => {
+      const { runId } = await seedNewRun(prisma17, "gate_new");
+      const { router, hits } = makeLaggingRouter(prisma14, prisma17);
+
+      const run = await router.findRun(
+        { id: runId },
+        { select: { createdAt: true, environmentType: true } }
+      );
+      expect(run).toBeNull();
+      expect(hits()).toEqual({ ...none, newReplica: true });
+    }
+  );
+
+  // Catches: the worker socket's environment fence (no client) reading a writer or skipping a store.
+  heteroRunOpsPostgresTest(
+    "the worker socket's environment fence reads both stores' replicas and no writer, and misses under lag",
+    async ({ prisma14, prisma17 }) => {
+      const { friendlyId, seed } = await seedNewRun(prisma17, "fence_new");
+      const { router, hits } = makeLaggingRouter(prisma14, prisma17);
+
+      const runs = await router.findRuns({
+        where: {
+          friendlyId: { in: [friendlyId] },
+          runtimeEnvironmentId: seed.environment.id,
+        },
+        select: { friendlyId: true },
+      });
+      expect(runs).toEqual([]);
+      expect(hits()).toEqual({ ...none, newReplica: true, legacyReplica: true });
+    }
+  );
+
+  // Catches: the external sign-in token's run check (no client) leaving the owning store's replica.
+  heteroRunOpsPostgresTest(
+    "the external sign-in token's run check reads only the owning store's replica and misses under lag",
+    async ({ prisma14, prisma17 }) => {
+      const { runId, seed } = await seedNewRun(prisma17, "oidc_new");
+      const { router, hits } = makeLaggingRouter(prisma14, prisma17);
+
+      const found = await router.findRun(
+        { id: runId, runtimeEnvironmentId: seed.environment.id, projectId: seed.project.id },
+        { select: { friendlyId: true, taskIdentifier: true, status: true, attemptNumber: true } }
+      );
+      expect(found).toBeNull();
+      expect(hits()).toEqual({ ...none, newReplica: true });
+    }
+  );
 });

@@ -1,9 +1,12 @@
 import { heteroPostgresTest, heteroRunOpsPostgresTest } from "@internal/testcontainers";
-import type { PrismaClient, TaskRunStatus } from "@trigger.dev/database";
+import { Prisma, PrismaClient, type TaskRunStatus } from "@trigger.dev/database";
 import type { RunOpsPrismaClient } from "@internal/run-ops-database";
-import { describe, expect } from "vitest";
+import { generateRunOpsId } from "@trigger.dev/core/v3/isomorphic";
+import { describe, expect, vi } from "vitest";
 import { PostgresRunStore } from "./PostgresRunStore.js";
+import { markReadReplicaClient } from "./readReplicaClient.js";
 import { RoutingRunStore } from "./runOpsStore.js";
+import { buildCreateRunData, seedSnapshotEnvironment } from "./testFixtures/snapshotIdFixture.js";
 import type { CreateRunInput } from "./types.js";
 
 // 25-char internal id → cuid → LEGACY; v1 internal id (26 chars, version "1" at index 25) → NEW.
@@ -2118,6 +2121,159 @@ describe("RoutingRunStore batch-residency accessors", () => {
           })
         ).count
       ).toBe(1);
+    }
+  );
+});
+
+describe("RoutingRunStore pinned answers for a held run id and id-less reads", () => {
+  // Catches: a concurrent create with a held run-ops id that writes a second row or a loser's
+  // snapshot, or whose unique violation escapes as the run-ops client's own error class.
+  heteroRunOpsPostgresTest(
+    "twenty concurrent creates with one run-ops id: one row, each loser rejects with a control-plane P2002",
+    async ({ prisma14, prisma17 }) => {
+      const legacyStore = new PostgresRunStore({
+        prisma: prisma14,
+        readOnlyPrisma: prisma14,
+        schemaVariant: "legacy",
+      });
+      const newStore = new PostgresRunStore({
+        prisma: prisma17 as never,
+        readOnlyPrisma: prisma17 as never,
+        schemaVariant: "dedicated",
+      });
+      const router = new RoutingRunStore({ new: newStore, legacy: legacyStore });
+      const env = await seedSnapshotEnvironment(prisma14);
+      const runId = generateRunOpsId();
+
+      const results = await Promise.allSettled(
+        Array.from({ length: 20 }, (_, i) =>
+          router.createRun({
+            data: buildCreateRunData(runId, env),
+            snapshot: {
+              id: `snapshot_held_${i}`,
+              engine: "V2",
+              executionStatus: "RUN_CREATED",
+              description: "Run was created",
+              runStatus: "PENDING",
+              environmentId: env.id,
+              environmentType: env.type,
+              projectId: env.projectId,
+              organizationId: env.organizationId,
+            },
+          })
+        )
+      );
+
+      const fulfilled = results.filter((r) => r.status === "fulfilled");
+      const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(19);
+      for (const { reason } of rejected) {
+        expect(reason).toBeInstanceOf(Prisma.PrismaClientKnownRequestError);
+        expect((reason as Prisma.PrismaClientKnownRequestError).code).toBe("P2002");
+        expect((reason as Prisma.PrismaClientKnownRequestError).meta?.target).toEqual(["id"]);
+      }
+
+      expect(await prisma17.taskRun.count({ where: { id: runId } })).toBe(1);
+      expect(await prisma14.taskRun.count({ where: { id: runId } })).toBe(0);
+      expect(await prisma17.taskRunExecutionSnapshot.count({ where: { runId } })).toBe(1);
+    }
+  );
+
+  // Catches: an id-less read (legacy completion's blocked-run look-up, the span panel's
+  // triggered-runs read) that skips a store, asks one twice, or drops a store's rows.
+  heteroPostgresTest(
+    "the blocked-run look-up by waitpoint and the triggered-runs read by parent span ask both stores once each",
+    async ({ prisma14, prisma17, uri14 }) => {
+      const legacyStore = new PostgresRunStore({ prisma: prisma14, readOnlyPrisma: prisma14 });
+      const newStore = new PostgresRunStore({ prisma: prisma17, readOnlyPrisma: prisma17 });
+      const router = new RoutingRunStore({ new: newStore, legacy: legacyStore });
+      const replica = markReadReplicaClient(
+        new PrismaClient({ datasources: { db: { url: uri14 } } })
+      );
+      const waitpointId = "waitpoint_idless_fanout";
+      const parentSpanId = "span_idless_parent";
+      const seeded = [
+        { prisma: prisma14, runId: CUID_25, suffix: "idless14" },
+        { prisma: prisma17, runId: NEW_ID_26, suffix: "idless17" },
+      ];
+      try {
+        for (const { prisma, runId, suffix } of seeded) {
+          const seed = await seedEnvironment(prisma, suffix);
+          await prisma.taskRun.create({
+            data: {
+              ...buildCreateRunInput({
+                runId,
+                friendlyId: `run_${runId}`,
+                taskIdentifier: "idless-task",
+                organizationId: seed.organization.id,
+                projectId: seed.project.id,
+                runtimeEnvironmentId: seed.environment.id,
+              }).data,
+              parentSpanId,
+            },
+          });
+          await prisma.waitpoint.create({
+            data: {
+              id: waitpointId,
+              friendlyId: `waitpoint_${suffix}`,
+              type: "MANUAL",
+              status: "PENDING",
+              idempotencyKey: `idem_${suffix}`,
+              userProvidedIdempotencyKey: false,
+              projectId: seed.project.id,
+              environmentId: seed.environment.id,
+            },
+          });
+          await prisma.taskRunWaitpoint.create({
+            data: {
+              id: `edge_${suffix}`,
+              taskRunId: runId,
+              waitpointId,
+              projectId: seed.project.id,
+              spanIdToComplete: `span_${suffix}`,
+            },
+          });
+        }
+        const leaves = [legacyStore, newStore];
+        const findRuns = leaves.map((s) => vi.spyOn(s, "findRuns"));
+        const findEdges = leaves.map((s) => vi.spyOn(s, "findManyTaskRunWaitpoints"));
+
+        const blocked = await router.findManyTaskRunWaitpoints(
+          {
+            where: { waitpointId },
+            select: { taskRunId: true, spanIdToComplete: true, createdAt: true },
+          },
+          prisma14
+        );
+        expect(findEdges.map((s) => s.mock.calls.length)).toEqual([1, 1]);
+        expect(blocked.map((e) => [e.taskRunId, e.spanIdToComplete]).sort()).toEqual([
+          [CUID_25, "span_idless14"],
+          [NEW_ID_26, "span_idless17"],
+        ]);
+
+        const triggered = (await router.findRuns(
+          {
+            where: { parentSpanId },
+            select: {
+              friendlyId: true,
+              taskIdentifier: true,
+              spanId: true,
+              createdAt: true,
+              status: true,
+            },
+          },
+          replica
+        )) as Array<{ friendlyId: string }>;
+        expect(findRuns.map((s) => s.mock.calls.length)).toEqual([1, 1]);
+        expect(triggered.map((r) => r.friendlyId).sort()).toEqual([
+          `run_${CUID_25}`,
+          `run_${NEW_ID_26}`,
+        ]);
+      } finally {
+        vi.restoreAllMocks();
+        await replica.$disconnect();
+      }
     }
   );
 });

@@ -83,7 +83,9 @@ async function findEnvironment(
   };
 }
 
-async function findExecutingRun(run: ExternalOidcRunIdentity): Promise<{ taskId: string } | null> {
+export async function findExecutingRun(
+  run: ExternalOidcRunIdentity
+): Promise<{ taskId: string } | null> {
   let id: string;
   try {
     id = RunId.fromFriendlyId(run.runId);
