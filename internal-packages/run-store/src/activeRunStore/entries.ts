@@ -1,0 +1,107 @@
+/**
+ * A run's repairable entries: the span entry (the run id under its environment and span id) and the
+ * parent span entry (a set of run ids under the parent span id).
+ *
+ * The entries live in other slots than the run's record, so they are written after the record
+ * commits and not atomically with it. A read confirms every entry against the record before it
+ * answers the run, and the repair reader (`entryRepair.ts`) rebuilds the entries from the record for
+ * every run its create listed in the partition's unsettled stream. Between the record and its
+ * entries, a reader sees the run as not yet listed.
+ */
+import type { TaskRun } from "@trigger.dev/database";
+import type { ActiveRunStoreContext } from "./context.js";
+import {
+  activeRunParentSpanEntryKey,
+  activeRunSpanEntryKey,
+  activeRunUnsettledStreamKey,
+} from "./keys.js";
+
+/** The repair reader's consumer group on every unsettled stream. */
+export const ACTIVE_RUN_REPAIR_GROUP = "arun-repair";
+
+/** The `COUNT` of each page of a set entry's members. */
+export const ENTRY_PAGE_SIZE = 100;
+
+// Deletes the span entry only while it still names the run: a later create of another run with the
+// same span id may have replaced it.
+const DELETE_SPAN_ENTRY_LUA =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0";
+
+const SETTLE_LUA =
+  "redis.call('XACK', KEYS[1], ARGV[1], ARGV[2]); redis.call('XDEL', KEYS[1], ARGV[2]); return 1";
+
+type EntryClient = Pick<ActiveRunStoreContext, "client">;
+
+/**
+ * Writes the run's entries, both at once, each in its own slot with no lifetime. Settles only once
+ * both commands have, so no write is still in flight when it returns, and then rejects with the
+ * first failure when either command failed. Safe to repeat.
+ */
+export async function writeRunEntries(
+  context: EntryClient,
+  row: Pick<TaskRun, "id" | "runtimeEnvironmentId" | "spanId" | "parentSpanId">
+): Promise<void> {
+  const writes: Array<Promise<unknown>> = [
+    context.client.set(activeRunSpanEntryKey(row.runtimeEnvironmentId, row.spanId), row.id),
+  ];
+  if (row.parentSpanId !== null) {
+    writes.push(context.client.sadd(activeRunParentSpanEntryKey(row.parentSpanId), row.id));
+  }
+  const results = await Promise.allSettled(writes);
+  const failed = results.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected"
+  );
+  if (failed) throw failed.reason;
+}
+
+/**
+ * Removes the run from the entries named: the span entry when both its environment and span id are
+ * given (only if it still names the run), the parent span entry when its id is given. A row
+ * satisfies the type. Safe to repeat.
+ */
+export async function deleteRunEntries(
+  context: EntryClient,
+  entries: {
+    id: string;
+    runtimeEnvironmentId?: string;
+    spanId?: string;
+    parentSpanId?: string | null;
+  }
+): Promise<void> {
+  const removals: Array<Promise<unknown>> = [];
+  if (entries.runtimeEnvironmentId !== undefined && entries.spanId !== undefined) {
+    removals.push(
+      context.client.eval(
+        DELETE_SPAN_ENTRY_LUA,
+        1,
+        activeRunSpanEntryKey(entries.runtimeEnvironmentId, entries.spanId),
+        entries.id
+      )
+    );
+  }
+  if (entries.parentSpanId !== undefined && entries.parentSpanId !== null) {
+    removals.push(
+      context.client.srem(activeRunParentSpanEntryKey(entries.parentSpanId), entries.id)
+    );
+  }
+  await Promise.all(removals);
+}
+
+/**
+ * Acknowledges and deletes a stream entry in one script, as the snapshot store's pending index
+ * settles its own. With no group yet, or an entry never delivered, the acknowledgement does nothing
+ * and the entry is still deleted. Safe to repeat.
+ */
+export async function settleUnsettledRun(
+  context: EntryClient,
+  partition: number,
+  streamEntryId: string
+): Promise<void> {
+  await context.client.eval(
+    SETTLE_LUA,
+    1,
+    activeRunUnsettledStreamKey(partition),
+    ACTIVE_RUN_REPAIR_GROUP,
+    streamEntryId
+  );
+}

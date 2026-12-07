@@ -3,29 +3,34 @@ import { Prisma } from "@trigger.dev/database";
 import { entryFromCreateRun } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
 import type { CreateRunInput, TaskRunWithWaitpoint } from "../types.js";
+import { runToPartition } from "../snapshotKeys.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
+import { settleUnsettledRun, writeRunEntries } from "./entries.js";
 import { ActiveRunStoreUnsupportedError, refuseOperations } from "./errors.js";
-import { activeRunWriteKeys } from "./keys.js";
+import { activeRunUnsettledStreamKeyForRun, activeRunWriteKeys } from "./keys.js";
 import {
   activeRunRecordFromCreate,
   decodeActiveRunRecord,
   encodeActiveRunRecord,
 } from "./record.js";
-import { SNAPSHOT_BIRTH_LUA, WRITE_FRAME_LUA } from "./scripts.js";
+import { SNAPSHOT_BIRTH_LUA, UNSETTLED_ENTRY_LUA, WRITE_FRAME_LUA } from "./scripts.js";
 
 const CREATE_RUN_SCRIPT = "activeRunCreateRun";
 
-// ARGV: run id, entry id, entry JSON, then the record's field-value list. A held run id writes
-// nothing and answers `held`.
+// KEYS: `activeRunWriteKeys(runId)`, then the run's unsettled stream. ARGV: run id, entry id,
+// entry JSON, then the record's field-value list. A held run id writes nothing and answers `held`;
+// a created run answers its change sequence and the id of its unsettled stream entry.
 const CREATE_RUN_LUA = `
 ${WRITE_FRAME_LUA}
 ${SNAPSHOT_BIRTH_LUA}
+${UNSETTLED_ENTRY_LUA}
 local runId, entryId, entryRaw = ARGV[1], ARGV[2], ARGV[3]
 if redis.call('EXISTS', recordKey) == 1 then return { 'held' } end
 removeRunLifetimes()
 redis.call('HSET', recordKey, unpack(ARGV, 4))
 writeBirthSnapshotEntry(entryId, entryRaw)
-return { 'created', commitRunChange(runId, true) }
+local unsettledId = listUnsettledRun(runId)
+return { 'created', commitRunChange(runId, true), unsettledId }
 `;
 
 function isSet(value: unknown): boolean {
@@ -100,12 +105,12 @@ export function createOperations(
       snapshot
     );
 
-    const reply = (await context.runner.write(runId, CREATE_RUN_SCRIPT, activeRunWriteKeys(runId), [
+    const reply = (await context.runner.write(
       runId,
-      entry.id,
-      JSON.stringify(entry),
-      ...fields,
-    ])) as string[];
+      CREATE_RUN_SCRIPT,
+      [...activeRunWriteKeys(runId), activeRunUnsettledStreamKeyForRun(runId)],
+      [runId, entry.id, JSON.stringify(entry), ...fields]
+    )) as string[];
     if (reply[0] === "held") throw heldRunError(runId);
 
     params.onBirthResidency?.({
@@ -116,7 +121,21 @@ export function createOperations(
 
     const written: Record<string, string> = {};
     for (let i = 0; i + 1 < fields.length; i += 2) written[fields[i]] = fields[i + 1];
-    return { ...decodeActiveRunRecord(written), associatedWaitpoint: null };
+    const row = decodeActiveRunRecord(written);
+
+    // The entries are written after the record, in other slots. A failed write leaves the stream
+    // entry for the repair reader and does not fail the create.
+    try {
+      await writeRunEntries(context, row);
+      await settleUnsettledRun(context, runToPartition(runId), reply[2]);
+    } catch (error) {
+      context.logger.warn("ActiveRunStore left a run's entries to the repair reader", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    return { ...row, associatedWaitpoint: null };
   }
 
   return {

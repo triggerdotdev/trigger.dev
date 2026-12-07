@@ -4,7 +4,11 @@
  */
 import { PENDING_CHANGE_LUA } from "../clickhouseFeed.js";
 import { SNAPSHOT_STATE_VERSION } from "../snapshotKeys.js";
-import { CONNECTIONS_KEY_POSITION, EDGES_KEY_POSITION } from "./keys.js";
+import {
+  ACTIVE_RUN_WRITE_KEY_COUNT,
+  CONNECTIONS_KEY_POSITION,
+  EDGES_KEY_POSITION,
+} from "./keys.js";
 
 /**
  * The write frame. Every write script of this store starts with it and passes
@@ -151,5 +155,22 @@ local function applyTransitionEntry(id, raw, isValid, isTerminal, cycleMode, cyc
   end
 
   return { seq, cycleSeq, mismatch }
+end
+`;
+
+/**
+ * The unsettled-entry list, placed after `WRITE_FRAME_LUA`. A script that places it passes
+ * `activeRunUnsettledStreamKeyForRun(runId)` directly after `activeRunWriteKeys(runId)`, bound here
+ * as `unsettledKey`. It defines `listUnsettledRun(runId)`, which adds an entry with field `runId` to
+ * the partition's stream and returns the entry's id.
+ *
+ * Every create of a run calls `listUnsettledRun` in the same script as the record, so a committed
+ * record is always listed for repair until its entries are written and the entry settled. The
+ * stream never has a lifetime.
+ */
+export const UNSETTLED_ENTRY_LUA = `
+local unsettledKey = KEYS[${ACTIVE_RUN_WRITE_KEY_COUNT} + 1]
+local function listUnsettledRun(runId)
+  return redis.call('XADD', unsettledKey, '*', 'runId', runId)
 end
 `;

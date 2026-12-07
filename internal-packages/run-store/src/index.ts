@@ -29,4 +29,5 @@ export {
   ActiveRunRecordValueError,
 } from "./activeRunStore/errors.js";
 export { ActiveRunNotHeldError } from "./activeRunStore/notHeldAnswer.js";
+export { ActiveRunRepairSweeper } from "./activeRunStore/entryRepair.js";
 export * from "./memoryDbUnsupportedGroups.js";

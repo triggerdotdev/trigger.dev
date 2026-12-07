@@ -46,8 +46,10 @@ import {
   type MonitoredCommand,
 } from "../testFixtures/redisMonitor.js";
 import type { SnapshotRoute, SnapshotRouteWire } from "../snapshotResidency.js";
-import type { ReadClient, RunStore, StateHeldCheckpointInput } from "../types.js";
+import type { CreateRunData, ReadClient, RunStore, StateHeldCheckpointInput } from "../types.js";
 import { ActiveRunStore } from "./activeRunStore.js";
+import { ACTIVE_RUN_REPAIR_GROUP } from "./entries.js";
+import { ActiveRunRepairSweeper } from "./entryRepair.js";
 import { ActiveRunRecordValueError, ActiveRunStoreUnsupportedError } from "./errors.js";
 import {
   ACTIVE_RUN_WRITE_KEY_COUNT,
@@ -56,7 +58,12 @@ import {
   activeRunChangeSequenceKey,
   activeRunConnectionsKey,
   activeRunEdgesKey,
+  activeRunParentSpanEntryKey,
   activeRunRecordKey,
+  activeRunRepairLeaseKey,
+  activeRunSpanEntryKey,
+  activeRunUnsettledStreamKey,
+  activeRunUnsettledStreamKeyForRun,
   activeRunWaitpointIndexKey,
   activeRunWriteKeys,
 } from "./keys.js";
@@ -155,6 +162,34 @@ describe("active run store keys", () => {
     for (const key of [record, changeSequence]) {
       expect(slotOf(key)).toBe(slotOf(snapshotKeys(runId).e));
       expect(slotOf(key)).toBe(slotOf(residencyKey(runId)));
+    }
+  });
+
+  // Catches: a span entry whose slot comes from the environment alone, so one environment's span
+  // entries all land on one node, or entry and stream keys in another shape.
+  it("places the entries by span, parent span and run", () => {
+    const environmentId = "env_balance";
+    const spanIds = Array.from({ length: 50 }, (_, i) => `span_${i}`);
+    for (const spanId of spanIds) {
+      const tag = partitionTag(runToPartition(`${environmentId}:${spanId}`));
+      expect(activeRunSpanEntryKey(environmentId, spanId)).toBe(
+        `arun:v1:span:{${tag}}:${environmentId}:${spanId}`
+      );
+    }
+    const slots = new Set(
+      spanIds.map((spanId) => slotOf(activeRunSpanEntryKey(environmentId, spanId)))
+    );
+    expect(slots.size).toBeGreaterThan(1);
+    expect(activeRunParentSpanEntryKey("parent_x")).toBe(
+      `arun:v1:pspan:{${partitionTag(runToPartition("parent_x"))}}:parent_x`
+    );
+    for (const runId of RUN_IDS) {
+      expect(activeRunUnsettledStreamKeyForRun(runId)).toBe(
+        `arun:v1:unsettled:{${partitionTag(runToPartition(runId))}}`
+      );
+      expect(slotOf(activeRunUnsettledStreamKeyForRun(runId))).toBe(
+        slotOf(activeRunRecordKey(runId))
+      );
     }
   });
 
@@ -398,6 +433,17 @@ function observedResolver(runStore: ActiveRunStore) {
   return { calls, resolve };
 }
 
+const FINAL_RUN_STATUSES = [
+  "CANCELED",
+  "INTERRUPTED",
+  "COMPLETED_SUCCESSFULLY",
+  "COMPLETED_WITH_ERRORS",
+  "SYSTEM_FAILURE",
+  "CRASHED",
+  "EXPIRED",
+  "TIMED_OUT",
+] as const;
+
 // Snapshot times far from the test's clock.
 const at = (seconds: number) => new Date(Date.UTC(2026, 2, 1, 11, 0, seconds));
 
@@ -473,6 +519,47 @@ function recordingStore(store: RunStore, calls: string[]): RunStore {
       };
     },
   });
+}
+
+// A create input whose run has its own span id, `span_<run id>`, and the given parent span id: the
+// fixture's defaults are shared by every run of the file.
+function spannedInput(
+  runId: string,
+  parentSpanId: string | undefined,
+  data: Partial<CreateRunData> = {}
+) {
+  return buildActiveRunCreateInput(runId, {
+    data: { spanId: `span_${runId}`, parentSpanId, ...data },
+  });
+}
+
+// The ids of the entries of the run's unsettled stream that name it.
+async function unsettledEntries(client: Cluster, runId: string): Promise<string[]> {
+  const rows = (await client.xrange(activeRunUnsettledStreamKeyForRun(runId), "-", "+")) as Array<
+    [string, string[]]
+  >;
+  return rows
+    .filter(([, fields]) => fields[0] === "runId" && fields[1] === runId)
+    .map(([id]) => id);
+}
+
+// The calls a client sent, without the handshake or the commands scripts ran. A script call
+// retried after NOSCRIPT (an `evalsha`, then an `eval` with the same keys on the same node) is one.
+function clientCalls(commands: MonitoredCommand[]): MonitoredCommand[] {
+  const calls: MonitoredCommand[] = [];
+  for (const command of commands) {
+    if (command.script || CONNECTION_COMMANDS.has(command.name)) continue;
+    const previous = [...calls].reverse().find((c) => c.port === command.port);
+    if (
+      command.name === "eval" &&
+      previous?.name === "evalsha" &&
+      keysOf(previous).join(" ") === keysOf(command).join(" ")
+    ) {
+      continue;
+    }
+    calls.push(command);
+  }
+  return calls;
 }
 
 describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", () => {
@@ -580,8 +667,14 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     }
     expect(matched).toEqual(expected.map(([name, key]) => `${name} ${key ?? ""}`.trim()));
 
+    // The fixture's span and parent span entries live in other slots ("entries at create").
+    const entryWrite = (command: MonitoredCommand) =>
+      (command.name === "set" &&
+        command.args[0] === activeRunSpanEntryKey(`env_${runId}`, "span_create")) ||
+      (command.name === "sadd" &&
+        command.args[0] === activeRunParentSpanEntryKey("span_parent_create"));
     for (const command of commands) {
-      for (const key of keysOf(command)) expect(key).toContain(tag);
+      if (!entryWrite(command)) for (const key of keysOf(command)) expect(key).toContain(tag);
       expect(["scan", "keys"]).not.toContain(command.name);
       expect(setsLifetime(command)).toBe(false);
     }
@@ -1152,9 +1245,20 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
   });
 
   // Catches: a create the store does not support yet, or a value the run-ops write refuses, that
-  // reaches the cluster; and an operation still refused that sends a command.
+  // reaches the cluster; an operation still refused, or an id-less read the store does not index,
+  // that sends a command or answers instead of refusing.
   it("refusals", async () => {
     const runId = generation3RunId();
+    // No entry holds it: an entry read would find nothing.
+    const unlisted = `unlisted_${runId}`;
+    const backfillWindow = () => ({
+      where: {
+        createdAt: { gte: new Date("2026-03-01T00:00:00Z"), lte: new Date("2026-03-02T00:00:00Z") },
+        status: { in: [...FINAL_RUN_STATUSES] },
+      },
+      orderBy: { id: "asc" as const },
+      take: 500,
+    });
     const create = (data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
       store.createRun({
         ...buildActiveRunCreateInput(runId, { data: data as never }),
@@ -1288,6 +1392,88 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
             "deleteManyTaskRunWaitpoints",
             () => store.deleteManyTaskRunWaitpoints({ where: { waitpointId: "wp" } }),
             "where",
+          ],
+          // The admin backfill's creation-time window, on its first page and a later one.
+          ["findRuns", () => store.findRuns(backfillWindow()), "where"],
+          [
+            "findRuns",
+            () =>
+              store.findRuns({
+                ...backfillWindow(),
+                where: { ...backfillWindow().where, id: { gt: runId } },
+              }),
+            "where",
+          ],
+          ["findRuns", () => store.findRuns({ where: { status: "PENDING" } }), "where"],
+          [
+            "findRuns",
+            () => store.findRuns({ where: { createdAt: { gte: new Date(0) } } }),
+            "where",
+          ],
+          [
+            "findRuns",
+            () => store.findRuns({ where: { spanId: unlisted, runtimeEnvironmentId: unlisted } }),
+            "where",
+          ],
+          [
+            "findRuns",
+            () => store.findRuns({ where: { parentSpanId: { in: [unlisted, `${unlisted}2`] } } }),
+            "where",
+          ],
+          ["findRuns", () => store.findRuns({ where: { batchId: null } }), "where"],
+          ["findRun", () => store.findRun({ spanId: unlisted }), "where"],
+          ["findRun", () => store.findRun({ parentSpanId: unlisted }), "where"],
+          [
+            "findRunOrThrow",
+            () => store.findRunOrThrow({ runtimeEnvironmentId: unlisted }),
+            "where",
+          ],
+          [
+            "findRunOnPrimary",
+            () => store.findRunOnPrimary({ runtimeEnvironmentId: unlisted }),
+            "where",
+          ],
+          [
+            "findRuns",
+            () => store.findRuns({ where: { parentSpanId: unlisted }, orderBy: { status: "asc" } }),
+            "orderBy.status",
+          ],
+          // A key or condition the store cannot judge, refused though the entry is absent.
+          [
+            "findRun",
+            () =>
+              store.findRun({
+                spanId: unlisted,
+                runtimeEnvironmentId: unlisted,
+                runtimeEnvironment: { slug: "prod" },
+              }),
+            "where.runtimeEnvironment",
+          ],
+          [
+            "findRun",
+            () =>
+              store.findRun({
+                spanId: unlisted,
+                runtimeEnvironmentId: unlisted,
+                status: { not: "PENDING" },
+              }),
+            "where.status",
+          ],
+          [
+            "findRuns",
+            () =>
+              store.findRuns({
+                where: { parentSpanId: unlisted, taskRun: { id: unlisted } } as never,
+              }),
+            "where.taskRun",
+          ],
+          [
+            "findRuns",
+            () =>
+              store.findRuns({
+                where: { batchId: unlisted, runtimeEnvironment: { slug: "prod" } },
+              }),
+            "where.runtimeEnvironment",
           ],
         ] as const
       ).map(([operation, call, detail]: readonly [string, () => Promise<unknown>, string?]) => ({
@@ -2652,6 +2838,1070 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const to = await monitor.mark();
     expect(monitor.commands().slice(from, to)).toEqual([]);
     expect([newCalls, legacyCalls]).toEqual([[], []]);
+  });
+
+  // Catches: a create that writes its entries before the record or for a held run id, leaves its
+  // run off the unsettled stream, settles a stream entry it did not write, sets a lifetime, or
+  // sends commands that grow with the runs stored.
+  it("entries at create", async () => {
+    const created = async (runId: string, parentSpanId: string | undefined) => {
+      const from = await monitor.mark();
+      const row = await store.createRun(spannedInput(runId, parentSpanId));
+      const to = await monitor.mark();
+      return { row, commands: monitor.commands().slice(from, to) };
+    };
+    const runId = generation3RunId();
+    const parent = `parent_${runId}`;
+    const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
+    const parentKey = activeRunParentSpanEntryKey(parent);
+    const streamKey = activeRunUnsettledStreamKeyForRun(runId);
+    const keys = runKeys(runId);
+    const tag = `{${partitionTag(runToPartition(runId))}}`;
+
+    const { row, commands } = await created(runId, parent);
+    expect(row.id).toBe(runId);
+    const calls = clientCalls(commands);
+    const isScript = (c: MonitoredCommand) => c.name === "evalsha" || c.name === "eval";
+    const label = (c: MonitoredCommand) =>
+      isScript(c) ? `script ${keysOf(c).join(" ")}` : [c.name, ...c.args].join(" ");
+    expect(calls.map(label).sort()).toEqual(
+      [
+        `script ${[...activeRunWriteKeys(runId), streamKey].join(" ")}`,
+        `set ${spanKey} ${runId}`,
+        `sadd ${parentKey} ${runId}`,
+        `script ${streamKey}`,
+      ].sort()
+    );
+    for (const key of [...activeRunWriteKeys(runId), streamKey]) expect(key).toContain(tag);
+    // The create script and the settle run on the stream's node, in this order.
+    const createCall = calls.findIndex((c) => isScript(c) && keysOf(c).length > 1);
+    const settleCall = calls.findIndex((c) => isScript(c) && keysOf(c).length === 1);
+    expect(createCall).toBeLessThan(settleCall);
+
+    // The script lists the run after its birth entry and before the change sequence.
+    const scripted = commands.filter((c) => c.script);
+    const at = (name: string, key: string) =>
+      scripted.findIndex((c) => c.name === name && c.args[0] === key);
+    const listed = scripted.findIndex(
+      (c) =>
+        c.name === "xadd" &&
+        c.args[0] === streamKey &&
+        c.args.slice(-2).join(" ") === `runId ${runId}`
+    );
+    expect(listed).toBeGreaterThan(at("hset", keys.e));
+    expect(listed).toBeLessThan(at("incr", keys.changeSequence));
+    const acked = scripted.find((c) => c.name === "xack" && c.args[0] === streamKey);
+    expect(acked?.args.slice(1, 2)).toEqual([ACTIVE_RUN_REPAIR_GROUP]);
+    const deleted = scripted.find((c) => c.name === "xdel" && c.args[0] === streamKey);
+    expect(deleted?.args.slice(1)).toEqual(acked?.args.slice(2));
+
+    for (const command of commands) {
+      expect(["scan", "keys"]).not.toContain(command.name);
+      expect(setsLifetime(command)).toBe(false);
+    }
+    expect(await client.pttl(spanKey)).toBe(-1);
+    expect(await client.pttl(parentKey)).toBe(-1);
+    expect(await unsettledEntries(client, runId)).toEqual([]);
+
+    // The same calls after twenty more runs are stored.
+    for (let i = 0; i < 20; i++) {
+      const other = generation3RunId();
+      await store.createRun(spannedInput(other, `parent_${other}`));
+    }
+    const later = generation3RunId();
+    const laterCalls = clientCalls((await created(later, `parent_${later}`)).commands);
+    expect(laterCalls.map((c) => (isScript(c) ? "script" : c.name)).sort()).toEqual(
+      ["script", "set", "sadd", "script"].sort()
+    );
+
+    // No parent span id, no parent span entry.
+    const orphan = generation3RunId();
+    const orphanCalls = clientCalls((await created(orphan, undefined)).commands);
+    expect(orphanCalls.map((c) => c.name)).not.toContain("sadd");
+    expect(orphanCalls.filter((c) => c.name === "set")).toHaveLength(1);
+
+    // A held run id writes no entry and lists nothing.
+    const streamLength = await client.xlen(streamKey);
+    const held = await store
+      .createRun(
+        buildActiveRunCreateInput(runId, {
+          data: { spanId: `span_again_${runId}`, parentSpanId: `parent_again_${runId}` },
+        })
+      )
+      .catch((error) => error);
+    expect(held).toMatchObject({ code: "P2002" });
+    expect(await client.exists(activeRunSpanEntryKey(`env_${runId}`, `span_again_${runId}`))).toBe(
+      0
+    );
+    expect(await client.exists(activeRunParentSpanEntryKey(`parent_again_${runId}`))).toBe(0);
+    expect(await client.xlen(streamKey)).toBe(streamLength);
+  });
+
+  // Catches: a create that fails when an entry write fails, or settles a stream entry whose run's
+  // entries were not all written, and a repair reader that does not rebuild them in one tick.
+  it("entry repair", async () => {
+    const runId = generation3RunId();
+    const parent = `parent_${runId}`;
+    const parentKey = activeRunParentSpanEntryKey(parent);
+    // SADD on a string answers WRONGTYPE.
+    await client.set(parentKey, "planted");
+    const row = await store.createRun(spannedInput(runId, parent));
+    expect(row.id).toBe(runId);
+    expect((await store.findRun({ id: runId }))?.id).toBe(runId);
+    expect(await client.get(activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`))).toBe(runId);
+    const listed = await unsettledEntries(client, runId);
+    expect(listed).toHaveLength(1);
+
+    await client.del(parentKey);
+    const sweeper = new ActiveRunRepairSweeper({
+      client,
+      owner: `entry_repair_${runId}`,
+      leaseTtlMs: 30_000,
+    });
+    try {
+      const first = await sweeper.tick();
+      expect(first.skipped).toBe(false);
+      expect(first.outcomes.filter((o) => o.runId === runId)).toEqual([
+        { kind: "repaired", runId },
+      ]);
+      expect(await client.smembers(parentKey)).toEqual([runId]);
+      expect(await unsettledEntries(client, runId)).toEqual([]);
+      const second = await sweeper.tick();
+      expect(second.skipped).toBe(false);
+      expect(second.outcomes.filter((o) => o.runId === runId)).toEqual([]);
+    } finally {
+      await sweeper.stop();
+    }
+  });
+
+  // Catches: an entry read that answers a run it does not confirm against the record, removes an
+  // entry of a live run, keeps an entry of a run not held, or answers "not held" for an id-less read.
+  it("planted entries", async () => {
+    const errorStore = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    const h2 = generation3RunId();
+    const h3 = generation3RunId();
+    const h4 = generation3RunId();
+    const parent = `parent_${h3}`;
+    await store.createRun(spannedInput(h2, undefined));
+    await store.createRun(spannedInput(h3, parent));
+    await store.createRun(spannedInput(h4, parent));
+    const h3Row = await store.findRun({ id: h3 });
+    const parentKey = activeRunParentSpanEntryKey(parent);
+    const elsewhereKey = activeRunSpanEntryKey(`env_${h2}`, `span_other_${h2}`);
+    await client.set(elsewhereKey, h2);
+
+    const plantedReads = async (s: ActiveRunStore) => {
+      const unknown = generation3RunId();
+      const spanKey = activeRunSpanEntryKey(`env_${unknown}`, `span_${unknown}`);
+      const bySpan = { spanId: `span_${unknown}`, runtimeEnvironmentId: `env_${unknown}` };
+      await client.set(spanKey, unknown);
+      const unknownRead = await s.findRun(bySpan);
+      const unknownGone = (await client.exists(spanKey)) === 0;
+      await client.set(spanKey, unknown);
+      const thrown = await s.findRunOrThrow(bySpan).catch((e: unknown) => e);
+      const elsewhere = await s.findRun({
+        spanId: `span_other_${h2}`,
+        runtimeEnvironmentId: `env_${h2}`,
+      });
+      await client.sadd(parentKey, unknown);
+      const inEnvironment = await s.findRuns({
+        where: { runtimeEnvironmentId: `env_${h3}`, parentSpanId: parent },
+      });
+      const members = (await client.smembers(parentKey)).sort();
+      const all = await s.findRuns({ where: { parentSpanId: parent } });
+      return {
+        unknownRead,
+        unknownGone,
+        thrown: {
+          code: (thrown as { code?: unknown }).code,
+          notHeld: thrown instanceof ActiveRunNotHeldError,
+          known: thrown instanceof Prisma.PrismaClientKnownRequestError,
+        },
+        elsewhere,
+        elsewhereKept: await client.get(elsewhereKey),
+        inEnvironment,
+        members,
+        all: all.map((run) => run.id).sort(),
+      };
+    };
+    const expected = {
+      unknownRead: null,
+      unknownGone: true,
+      thrown: { code: "P2025", notHeld: false, known: true },
+      elsewhere: null,
+      elsewhereKept: h2,
+      inEnvironment: [h3Row],
+      members: [h3, h4].sort(),
+      all: [h3, h4].sort(),
+    };
+    expect(await plantedReads(store)).toEqual(expected);
+    expect(await plantedReads(errorStore)).toEqual(expected);
+  });
+
+  // Catches: an entry read sent to a side other than the one its client names, or a late entry
+  // removed on a replica's word or without the primary's confirmation.
+  it("entry reads by client", async () => {
+    const { cluster: replicaCluster, client: replicaClient } = await startActiveRunCluster();
+    const replicaMonitor = await monitorCommands(replicaCluster.nodes);
+    try {
+      const logger = new Logger("entry-reads", "error");
+      const warn = vi.spyOn(logger, "warn");
+      const lagging = new ActiveRunStore({ client, replicaClient, logger });
+      const runId = generation3RunId();
+      const parent = `parent_${runId}`;
+      await lagging.createRun(spannedInput(runId, parent));
+      const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
+      const parentKey = activeRunParentSpanEntryKey(parent);
+      const recordRead = `hgetall ${activeRunRecordKey(runId)}`;
+      type Sent = { port: number; command: string };
+      const windowed = async (call: () => Promise<unknown>) => {
+        const [fromPrimary, fromReplica] = await Promise.all([
+          monitor.mark(),
+          replicaMonitor.mark(),
+        ]);
+        const outcome = await call();
+        const [toPrimary, toReplica] = await Promise.all([monitor.mark(), replicaMonitor.mark()]);
+        const sent = (commands: MonitoredCommand[]): Sent[] =>
+          clientCalls(commands).map((c) => ({
+            port: c.port,
+            command: [c.name, ...c.args].join(" "),
+          }));
+        return {
+          outcome,
+          primary: sent(monitor.commands().slice(fromPrimary, toPrimary)),
+          replica: sent(replicaMonitor.commands().slice(fromReplica, toReplica)),
+        };
+      };
+      // One node's MONITOR stream keeps the order that node ran its commands in, but the streams of
+      // several nodes reach the test in no fixed order. So the commands a side received are
+      // compared as a multiset, and the commands each node received in the order listed.
+      const expectSent = (sent: Sent[], expected: string[], label?: string) => {
+        expect(sent.map((s) => s.command).sort(), label).toEqual([...expected].sort());
+        for (const port of new Set(sent.map((s) => s.port))) {
+          const onNode = sent.filter((s) => s.port === port).map((s) => s.command);
+          expect(onNode, label).toEqual(expected.filter((command) => onNode.includes(command)));
+        }
+      };
+      const expectWindow = (
+        window: Awaited<ReturnType<typeof windowed>>,
+        expected: { outcome: unknown; primary: string[]; replica: string[] },
+        label?: string
+      ) => {
+        expect(window.outcome, label).toEqual(expected.outcome);
+        expectSent(window.primary, expected.primary, label);
+        expectSent(window.replica, expected.replica, label);
+      };
+      const bySpan = (span: string) => ({ spanId: span, runtimeEnvironmentId: `env_${runId}` });
+      const spanScan = (key: string) => `sscan ${key} 0 COUNT 100`;
+
+      const branded = markReadReplicaClient({}) as unknown as ReadClient;
+      for (const [label, replica] of [
+        ["no client", undefined],
+        ["a branded replica", branded],
+      ] as const) {
+        const span = await windowed(() => lagging.findRun(bySpan(`span_${runId}`), replica));
+        expectWindow(span, { outcome: null, primary: [], replica: [`get ${spanKey}`] }, label);
+        const children = await windowed(() =>
+          lagging.findRuns({ where: { parentSpanId: parent } }, replica)
+        );
+        expectWindow(children, { outcome: [], primary: [], replica: [spanScan(parentKey)] }, label);
+      }
+
+      const writer = {} as ReadClient;
+      for (const [label, call] of [
+        [
+          "findRun, the primary read client",
+          () => lagging.findRun(bySpan(`span_${runId}`), lagging.primaryReadClient),
+        ],
+        ["findRun, a writer", () => lagging.findRun(bySpan(`span_${runId}`), writer)],
+        ["findRunOnPrimary", () => lagging.findRunOnPrimary(bySpan(`span_${runId}`))],
+      ] as const) {
+        const { outcome, primary, replica } = await windowed(call);
+        expect((outcome as { id?: unknown } | null)?.id, label).toBe(runId);
+        expectSent(primary, [`get ${spanKey}`, recordRead], label);
+        expectSent(replica, [], label);
+      }
+      for (const [label, primaryClient] of [
+        ["findRuns, the primary read client", lagging.primaryReadClient],
+        ["findRuns, a writer", writer],
+      ] as const) {
+        const { outcome, primary, replica } = await windowed(() =>
+          lagging.findRuns({ where: { parentSpanId: parent } }, primaryClient)
+        );
+        expect(
+          (outcome as Array<{ id: string }>).map((run) => run.id),
+          label
+        ).toEqual([runId]);
+        expectSent(primary, [spanScan(parentKey), recordRead], label);
+        expectSent(replica, [], label);
+      }
+
+      // The replica lists the run before its record arrives: lag, so nothing is removed.
+      await replicaClient.set(spanKey, runId);
+      await replicaClient.sadd(parentKey, runId);
+      const recordProbe = `exists ${activeRunRecordKey(runId)}`;
+      const laggingSpan = await windowed(() => lagging.findRun(bySpan(`span_${runId}`)));
+      expectWindow(laggingSpan, {
+        outcome: null,
+        primary: [recordProbe],
+        replica: [`get ${spanKey}`, recordRead],
+      });
+      const laggingChildren = await windowed(() =>
+        lagging.findRuns({ where: { parentSpanId: parent } })
+      );
+      expectWindow(laggingChildren, {
+        outcome: [],
+        primary: [recordProbe],
+        replica: [spanScan(parentKey), recordRead],
+      });
+      for (const side of [client, replicaClient]) {
+        expect(await side.get(spanKey)).toBe(runId);
+        expect(await side.smembers(parentKey)).toEqual([runId]);
+      }
+
+      // A run the primary does not hold either: its entries are removed on the primary.
+      const unknown = generation3RunId();
+      const unknownSpanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${unknown}`);
+      const unknownParentKey = activeRunParentSpanEntryKey(`parent_${unknown}`);
+      await replicaClient.set(unknownSpanKey, unknown);
+      await replicaClient.sadd(unknownParentKey, unknown);
+      const unknownProbe = `exists ${activeRunRecordKey(unknown)}`;
+      // The record and the entry may live on different nodes, whose MONITOR streams are not
+      // ordered against each other. So the order is taken where the store sends: the primary
+      // client's probe and removal calls are observed, and still called through.
+      const events: string[] = [];
+      const observed = (["exists", "eval", "srem"] as const).map((name) => {
+        const methods = client as unknown as Record<
+          string,
+          (...args: unknown[]) => Promise<unknown>
+        >;
+        const original = methods[name].bind(client);
+        return vi.spyOn(methods, name).mockImplementation((...args: unknown[]) => {
+          // A script's source is left out: its key and argument name the removal.
+          const command = [name, ...(name === "eval" ? args.slice(1) : args)].join(" ");
+          if (!command.includes(unknown)) return original(...args);
+          events.push(`sent ${command}`);
+          const reply = original(...args);
+          reply.then(
+            () => events.push(`answered ${command}`),
+            () => events.push(`failed ${command}`)
+          );
+          return reply;
+        });
+      });
+      try {
+        const lateSpan = await windowed(() => lagging.findRun(bySpan(`span_${unknown}`)));
+        const removal = lateSpan.primary.find((s) => s.command.startsWith("eval "))?.command;
+        expect(removal).toContain(` 1 ${unknownSpanKey} ${unknown}`);
+        expect(lateSpan.outcome).toBeNull();
+        expectSent(lateSpan.primary, [unknownProbe, removal ?? "eval"]);
+        // The removal is sent only once the primary has answered the probe.
+        const spanRemoval = `eval 1 ${unknownSpanKey} ${unknown}`;
+        expect(events).toEqual([
+          `sent ${unknownProbe}`,
+          `answered ${unknownProbe}`,
+          `sent ${spanRemoval}`,
+          `answered ${spanRemoval}`,
+        ]);
+        events.length = 0;
+        const lateChildren = await windowed(() =>
+          lagging.findRuns({ where: { parentSpanId: `parent_${unknown}` } })
+        );
+        expect(lateChildren.outcome).toEqual([]);
+        const parentRemoval = `srem ${unknownParentKey} ${unknown}`;
+        expectSent(lateChildren.primary, [unknownProbe, parentRemoval]);
+        expect(events).toEqual([
+          `sent ${unknownProbe}`,
+          `answered ${unknownProbe}`,
+          `sent ${parentRemoval}`,
+          `answered ${parentRemoval}`,
+        ]);
+      } finally {
+        for (const spy of observed) spy.mockRestore();
+      }
+
+      // The removal deletes a span entry only while it still names the late run: an entry a later
+      // create of another run wrote stays.
+      await replicaClient.set(spanKey, unknown);
+      expect(await lagging.findRun(bySpan(`span_${runId}`))).toBeNull();
+      expect(await client.get(spanKey)).toBe(runId);
+      expect(
+        await lagging.findRun(bySpan(`span_${runId}`), lagging.primaryReadClient)
+      ).toMatchObject({ id: runId });
+
+      // A removal that fails is logged and the read still answers.
+      const failingSpanKey = activeRunSpanEntryKey(`env_${runId}`, `span_failing_${unknown}`);
+      const failingParentKey = activeRunParentSpanEntryKey(`parent_failing_${unknown}`);
+      await replicaClient.set(failingSpanKey, unknown);
+      await replicaClient.sadd(failingParentKey, unknown);
+      // The primary holds keys of the other type, so the removal's GET and SREM answer WRONGTYPE.
+      await client.sadd(failingSpanKey, "other");
+      await client.set(failingParentKey, "other");
+      try {
+        warn.mockClear();
+        expect(await lagging.findRun(bySpan(`span_failing_${unknown}`))).toBeNull();
+        expect(
+          await lagging.findRuns({ where: { parentSpanId: `parent_failing_${unknown}` } })
+        ).toEqual([]);
+        expect(
+          warn.mock.calls.filter(
+            ([message]) => message === "ActiveRunStore could not remove a late entry"
+          )
+        ).toHaveLength(2);
+      } finally {
+        await client.del(failingSpanKey);
+        await client.del(failingParentKey);
+      }
+    } finally {
+      await replicaMonitor.stop();
+      await replicaClient.quit();
+      await replicaCluster.stop();
+    }
+  });
+
+  // Catches: a parent span read that reads every run stored, stops before its page is complete,
+  // or pages before it orders.
+  it("paged entry reads", async () => {
+    const parent = `parent_paged_${generation3RunId()}`;
+    const created: Array<{ id: string; createdAt: Date }> = [];
+    for (let i = 0; i < 250; i++) {
+      const runId = generation3RunId();
+      const createdAt = new Date(Date.UTC(2026, 2, 1, 9, 0, 0, i));
+      await store.createRun(spannedInput(runId, parent, { createdAt }));
+      created.push({ id: runId, createdAt });
+    }
+    for (let i = 0; i < 20; i++) {
+      const runId = generation3RunId();
+      await store.createRun(spannedInput(runId, `parent_${runId}`));
+    }
+    const window = async (call: () => Promise<Array<{ id?: unknown }>>) => {
+      const from = await monitor.mark();
+      const rows = await call();
+      const to = await monitor.mark();
+      const names = clientCalls(monitor.commands().slice(from, to)).map((c) => c.name);
+      const count = (name: string) => names.filter((n) => n === name).length;
+      return { rows, names, sscan: count("sscan"), hgetall: count("hgetall") };
+    };
+
+    const all = await window(() => store.findRuns({ where: { parentSpanId: parent } }));
+    expect(all.rows).toHaveLength(250);
+    expect(all.sscan).toBeGreaterThanOrEqual(3);
+    expect(all.hgetall).toBe(250);
+    expect(all.names.filter((n) => n !== "sscan" && n !== "hgetall")).toEqual([]);
+
+    const firstPage = await window(() =>
+      store.findRuns({ where: { parentSpanId: parent }, take: 50 })
+    );
+    expect(firstPage.rows).toHaveLength(50);
+    expect(firstPage.hgetall).toBeLessThan(250);
+    // A page after `skip` rows is full too: the read stops only once `skip + take` rows are kept.
+    for (const skip of [100, 200]) {
+      const skipped = await window(() =>
+        store.findRuns({ where: { parentSpanId: parent }, take: 50, skip, select: { id: true } })
+      );
+      expect(skipped.rows, `skip ${skip}`).toHaveLength(50);
+    }
+
+    const latest = await window(() =>
+      store.findRuns({
+        where: { parentSpanId: parent },
+        take: 50,
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      })
+    );
+    expect(latest.hgetall).toBe(250);
+    expect(latest.rows.map((row) => row.id)).toEqual(
+      created
+        .slice(-50)
+        .reverse()
+        .map((run) => run.id)
+    );
+
+    const small = `parent_small_${generation3RunId()}`;
+    for (let i = 0; i < 3; i++) await store.createRun(spannedInput(generation3RunId(), small));
+    const three = await window(() => store.findRuns({ where: { parentSpanId: small } }));
+    expect(three.rows).toHaveLength(3);
+    expect(three.names).toEqual(["sscan", "hgetall", "hgetall", "hgetall"]);
+  });
+
+  // Catches: a read of a group the store holds none of that refuses, sends a command or answers
+  // "not held", so a keyed trigger or a batch completion fails once the gate opens.
+  it("reads of groups the store does not hold", async () => {
+    const errorStore = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    const runId = generation3RunId();
+    await store.createRun(spannedInput(runId, `parent_${runId}`));
+    const environmentId = `env_${runId}`;
+    const keyed = {
+      idempotencyKey: `key_${runId}`,
+      runtimeEnvironmentId: environmentId,
+      taskIdentifier: "create-task",
+    };
+    const from = await monitor.mark();
+    for (const s of [store, errorStore]) {
+      expect(await s.findRun(keyed)).toBeNull();
+      expect(await s.findRunOnPrimary(keyed)).toBeNull();
+      const thrown = await s.findRunOrThrow(keyed).catch((e: unknown) => e);
+      expect(thrown).toBeInstanceOf(Prisma.PrismaClientKnownRequestError);
+      expect(thrown).toMatchObject({ code: "P2025" });
+      expect(thrown).not.toBeInstanceOf(ActiveRunNotHeldError);
+      for (const where of [
+        { batchId: `batch_${runId}`, runtimeEnvironmentId: environmentId },
+        { batchId: `batch_${runId}` },
+        { batchId: { in: [`batch_${runId}`, `batch_other_${runId}`] } },
+        { parentTaskRunId: runId },
+        { idempotencyKey: `key_${runId}`, runtimeEnvironmentId: environmentId },
+      ]) {
+        expect(await s.findRuns({ where }), JSON.stringify(where)).toEqual([]);
+      }
+      expect(await s.findRun({ parentTaskRunId: runId })).toBeNull();
+    }
+    const to = await monitor.mark();
+    expect(monitor.commands().slice(from, to)).toEqual([]);
+  });
+
+  // Catches: a repair reader that runs without its lease, settles a run it should retry, leaves a
+  // crashed reader's entries pending, or makes its groups on every tick.
+  it("repair reader", async () => {
+    const leaseKey = activeRunRepairLeaseKey();
+    // (a) A stream entry for a run never held.
+    const unknown = generation3RunId();
+    await client.xadd(activeRunUnsettledStreamKeyForRun(unknown), "*", "runId", unknown);
+    // A stream entry that names no run.
+    const unnamedStream = activeRunUnsettledStreamKeyForRun(unknown);
+    const unnamedEntry = await client.xadd(unnamedStream, "*", "note", "no run");
+    // (b) A run whose entries are lost, delivered to a reader that crashed before settling it.
+    const lost = generation3RunId();
+    const parent = `parent_${lost}`;
+    await store.createRun(spannedInput(lost, parent));
+    const spanKey = activeRunSpanEntryKey(`env_${lost}`, `span_${lost}`);
+    const parentKey = activeRunParentSpanEntryKey(parent);
+    await client.del(spanKey);
+    await client.del(parentKey);
+    const lostStream = activeRunUnsettledStreamKeyForRun(lost);
+    await client
+      .xgroup("CREATE", lostStream, ACTIVE_RUN_REPAIR_GROUP, "0", "MKSTREAM")
+      .catch((error: Error) => {
+        if (!error.message.includes("BUSYGROUP")) throw error;
+      });
+    const lostEntry = await client.xadd(lostStream, "*", "runId", lost);
+    await client.xreadgroup(
+      "GROUP",
+      ACTIVE_RUN_REPAIR_GROUP,
+      "crashed",
+      "COUNT",
+      1000,
+      "STREAMS",
+      lostStream,
+      ">"
+    );
+
+    const reclaiming = new ActiveRunRepairSweeper({
+      client,
+      owner: `reclaiming_${lost}`,
+      leaseTtlMs: 30_000,
+      minIdleMs: 0,
+    });
+    try {
+      const from = await monitor.mark();
+      const { skipped, outcomes } = await reclaiming.tick();
+      const to = await monitor.mark();
+      expect(skipped).toBe(false);
+      expect(outcomes.filter((o) => o.runId === unknown)).toEqual([
+        { kind: "notHeld", runId: unknown },
+      ]);
+      expect(await unsettledEntries(client, unknown)).toEqual([]);
+      expect(outcomes).toContainEqual({ kind: "notHeld", runId: "" });
+      expect(await client.xrange(unnamedStream, unnamedEntry!, unnamedEntry!)).toEqual([]);
+      const entryWrites = monitor
+        .commands()
+        .slice(from, to)
+        .filter((c) => (c.name === "set" || c.name === "sadd") && c.args.includes(unknown));
+      expect(entryWrites).toEqual([]);
+
+      expect(outcomes.filter((o) => o.runId === lost)).toEqual([{ kind: "repaired", runId: lost }]);
+      expect(await client.get(spanKey)).toBe(lost);
+      expect(await client.smembers(parentKey)).toEqual([lost]);
+      const pending = (await client.xpending(
+        lostStream,
+        ACTIVE_RUN_REPAIR_GROUP,
+        "-",
+        "+",
+        1000
+      )) as Array<[string, ...unknown[]]>;
+      expect(pending.map(([id]) => id)).not.toContain(lostEntry);
+      expect(await unsettledEntries(client, lost)).toEqual([]);
+
+      // A run whose entry write fails is left pending, then repaired once the write succeeds.
+      const failing = generation3RunId();
+      const failingParentKey = activeRunParentSpanEntryKey(`parent_${failing}`);
+      await store.createRun(spannedInput(failing, `parent_${failing}`));
+      await client.del(failingParentKey);
+      await client.set(failingParentKey, "planted");
+      const failingStream = activeRunUnsettledStreamKeyForRun(failing);
+      const failingEntry = await client.xadd(failingStream, "*", "runId", failing);
+      const retried = await reclaiming.tick();
+      expect(retried.outcomes.filter((o) => o.runId === failing)).toEqual([
+        { kind: "retry", runId: failing },
+      ]);
+      const stillPending = (await client.xpending(
+        failingStream,
+        ACTIVE_RUN_REPAIR_GROUP,
+        "-",
+        "+",
+        1000
+      )) as Array<[string, ...unknown[]]>;
+      expect(stillPending.map(([id]) => id)).toContain(failingEntry);
+      expect(await unsettledEntries(client, failing)).toEqual([failingEntry]);
+      await client.del(failingParentKey);
+      const repaired = await reclaiming.tick();
+      expect(repaired.outcomes.filter((o) => o.runId === failing)).toEqual([
+        { kind: "repaired", runId: failing },
+      ]);
+      expect(await client.smembers(failingParentKey)).toEqual([failing]);
+      expect(await unsettledEntries(client, failing)).toEqual([]);
+    } finally {
+      await reclaiming.stop();
+    }
+
+    // (c) One holder at a time; the lease passes on at stop().
+    const a = new ActiveRunRepairSweeper({ client, owner: "a", leaseTtlMs: 30_000 });
+    const b = new ActiveRunRepairSweeper({ client, owner: "b", leaseTtlMs: 30_000 });
+    try {
+      expect((await a.tick()).skipped).toBe(false);
+      expect(await client.get(leaseKey)).toBe("a");
+      const from = await monitor.mark();
+      expect(await b.tick()).toEqual({ skipped: true, outcomes: [] });
+      const to = await monitor.mark();
+      const names = monitor
+        .commands()
+        .slice(from, to)
+        .map((c) => c.name);
+      for (const name of ["xautoclaim", "xreadgroup", "hgetall"]) expect(names).not.toContain(name);
+      await a.stop();
+      expect(await client.exists(leaseKey)).toBe(0);
+      expect((await b.tick()).skipped).toBe(false);
+    } finally {
+      await a.stop();
+      await b.stop();
+    }
+
+    // (d) A tick never overlaps the one before; (e) the groups are made once per sweeper.
+    const single = new ActiveRunRepairSweeper({
+      client,
+      owner: `single_${lost}`,
+      leaseTtlMs: 30_000,
+    });
+    try {
+      const ticked = async (call: () => Promise<unknown>) => {
+        const from = await monitor.mark();
+        const result = await call();
+        const to = await monitor.mark();
+        const commands = monitor.commands().slice(from, to);
+        return { result, commands, names: commands.map((c) => c.name) };
+      };
+      const first = await ticked(async () => {
+        const running = single.tick();
+        const overlapping = await single.tick();
+        return { overlapping, running: await running };
+      });
+      expect(first.result).toMatchObject({
+        overlapping: { skipped: true, outcomes: [] },
+        running: { skipped: false },
+      });
+      expect(first.names.filter((n) => n === "xgroup")).toHaveLength(256);
+      const second = await ticked(() => single.tick());
+      expect(second.result).toMatchObject({ skipped: false });
+      expect(second.names).not.toContain("xgroup");
+      // Each stream read is bounded: COUNT 64 on every XREADGROUP and XAUTOCLAIM.
+      const reads = second.commands.filter((c) => c.name === "xreadgroup");
+      const claims = second.commands.filter((c) => c.name === "xautoclaim");
+      expect(reads).toHaveLength(256);
+      expect(claims).toHaveLength(256);
+      for (const command of reads) expect(command.args.slice(3, 5)).toEqual(["COUNT", "64"]);
+      for (const command of claims) expect(command.args.slice(-2)).toEqual(["COUNT", "64"]);
+      for (const names of [first.names, second.names]) {
+        expect(names).not.toContain("scan");
+        expect(names).not.toContain("keys");
+      }
+    } finally {
+      await single.stop();
+    }
+  });
+
+  // Catches: groups made by a command the cluster client cannot route by its key, so it goes to a
+  // sampled primary, which redirects it (or, when that primary hangs, holds up a partition it does
+  // not own).
+  it("repair groups made on their streams' primaries", async () => {
+    // Every primary's count of group creations it redirected (`rejected_calls`), by any means.
+    const redirected = () =>
+      cluster.nodes
+        .map(({ port }) =>
+          cluster
+            .cli(port, "INFO", "commandstats")
+            .split("\n")
+            .filter((line) => /^cmdstat_(xgroup\|create|eval|evalsha):/.test(line))
+            .map((line) => Number(/rejected_calls=(\d+)/.exec(line)?.[1] ?? 0))
+            .reduce((sum, count) => sum + count, 0)
+        )
+        .reduce((sum, count) => sum + count, 0);
+    const sweeper = new ActiveRunRepairSweeper({
+      client,
+      owner: `by_slot_${generation3RunId()}`,
+      leaseTtlMs: 30_000,
+    });
+    try {
+      const before = redirected();
+      const from = await monitor.mark();
+      expect((await sweeper.tick()).skipped).toBe(false);
+      const to = await monitor.mark();
+      expect(redirected() - before).toBe(0);
+      const creations = monitor
+        .commands()
+        .slice(from, to)
+        .filter((c) => c.name === "xgroup");
+      expect(creations).toHaveLength(256);
+      for (let partition = 0; partition < 256; partition++) {
+        const stream = activeRunUnsettledStreamKey(partition);
+        expect(creations.filter((c) => c.args[1] === stream)).toHaveLength(1);
+        const groups = (await client.xinfo("GROUPS", stream)) as Array<Array<string | number>>;
+        expect(groups.map((group) => group[1])).toContain(ACTIVE_RUN_REPAIR_GROUP);
+      }
+    } finally {
+      await sweeper.stop();
+    }
+  });
+
+  // Catches: a reader that does not renew its lease during a tick longer than the lease, so a
+  // second reader takes it while the first still reads.
+  it("repair lease renewal", async () => {
+    const leaseKey = activeRunRepairLeaseKey();
+    const leaseTtlMs = 400;
+    // The reply of every lease script the sweeper sends.
+    const leaseReplies: unknown[] = [];
+    // A client whose XAUTOCLAIM answers 5 ms late: a tick over 256 partitions takes over a second.
+    const slow = new Proxy(client, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key === "xautoclaim") {
+          const xautoclaim = value as (...args: unknown[]) => Promise<unknown>;
+          return async (...args: unknown[]) => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return xautoclaim.apply(target, args);
+          };
+        }
+        if (key === "eval") {
+          const evaluate = value as (...args: unknown[]) => Promise<unknown>;
+          return async (...args: unknown[]) => {
+            const reply = await evaluate.apply(target, args);
+            if (args[2] === leaseKey) leaseReplies.push(reply);
+            return reply;
+          };
+        }
+        return value;
+      },
+    });
+    const sweeper = new ActiveRunRepairSweeper({ client: slow, owner: "renewing", leaseTtlMs });
+    try {
+      const started = Date.now();
+      const { skipped } = await sweeper.tick();
+      const elapsed = Date.now() - started;
+      expect(skipped).toBe(false);
+      expect(elapsed).toBeGreaterThan(1_000);
+      // Taken at the first partition, then renewed every quarter of the lease: held throughout.
+      expect(leaseReplies.length).toBeGreaterThanOrEqual(Math.floor(elapsed / leaseTtlMs) + 1);
+      expect(leaseReplies.every((reply) => reply === 1)).toBe(true);
+    } finally {
+      await sweeper.stop();
+    }
+  });
+
+  // Catches: a reader that restarts its XAUTOCLAIM at the front of a partition's pending list on
+  // every tick, so entries after the first 64 that keep failing starve.
+  it("repair cursor", async () => {
+    const runId = generation3RunId();
+    const parentKey = activeRunParentSpanEntryKey(`parent_${runId}`);
+    await store.createRun(spannedInput(runId, `parent_${runId}`));
+    // Every repair of the run fails: SADD on a string answers WRONGTYPE.
+    await client.del(parentKey);
+    await client.set(parentKey, "planted");
+    const stream = activeRunUnsettledStreamKeyForRun(runId);
+    await client
+      .xgroup("CREATE", stream, ACTIVE_RUN_REPAIR_GROUP, "0", "MKSTREAM")
+      .catch((error: Error) => {
+        if (!error.message.includes("BUSYGROUP")) throw error;
+      });
+    const planted: string[] = [];
+    for (let i = 0; i < 100; i++) planted.push((await client.xadd(stream, "*", "runId", runId))!);
+    await client.xreadgroup(
+      "GROUP",
+      ACTIVE_RUN_REPAIR_GROUP,
+      "crashed",
+      "COUNT",
+      1000,
+      "STREAMS",
+      stream,
+      ">"
+    );
+    const sweeper = new ActiveRunRepairSweeper({
+      client,
+      owner: `cursor_${runId}`,
+      leaseTtlMs: 30_000,
+      minIdleMs: 0,
+    });
+    const retriesOf = (outcomes: Array<{ kind: string; runId: string }>) =>
+      outcomes.filter((o) => o.runId === runId && o.kind === "retry").length;
+    try {
+      // The first tick reclaims the first 64; the second goes on from where it stopped.
+      expect(retriesOf((await sweeper.tick()).outcomes)).toBe(64);
+      expect(retriesOf((await sweeper.tick()).outcomes)).toBe(36);
+    } finally {
+      await sweeper.stop();
+      await client.xack(stream, ACTIVE_RUN_REPAIR_GROUP, ...planted);
+      await client.xdel(stream, ...planted);
+      await client.del(parentKey);
+    }
+  });
+
+  // A primary of the cluster that does not hold the repair lease, so pausing it holds up the
+  // reader's stream commands there and never the lease's.
+  function primaryWithoutLease(): number {
+    const leaseNode = client.slots[slotOf(activeRunRepairLeaseKey())]?.[0] ?? "";
+    const port = client
+      .nodes("master")
+      .map((node) => node.options.port)
+      .find((p) => p !== undefined && !leaseNode.endsWith(`:${p}`));
+    if (port === undefined) throw new Error("no primary without the lease");
+    return port;
+  }
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The port of the primary that serves the key's slot.
+  function primaryOf(key: string): number {
+    const node = client.slots[slotOf(key)]?.[0] ?? "";
+    return Number(node.slice(node.lastIndexOf(":") + 1));
+  }
+
+  // How long a wait on Redis state may take: under the pauses' 60 s and the test timeout, so a wait
+  // that never ends fails the case inside its body and its finally still runs. Vitest's timeout
+  // fails the case but does not stop the body.
+  const waitBoundMs = 10_000;
+
+  // Waits until a client of the node is held by the node's pause on the command named.
+  async function untilBlocked(port: number, command: string): Promise<void> {
+    const deadline = Date.now() + waitBoundMs;
+    for (;;) {
+      const held = cluster
+        .cli(port, "CLIENT", "LIST")
+        .split("\n")
+        .some((line) => /\sflags=\S*b/.test(line) && line.includes(` cmd=${command} `));
+      if (held) return;
+      if (Date.now() > deadline) throw new Error(`no client blocked on ${command}`);
+      await sleep(10);
+    }
+  }
+
+  // Catches: a stop() that releases the lease while a partition is still in flight, so a successor
+  // can take the lease while the old holder still writes entries and settles stream items.
+  it("repair stop during a partition", async () => {
+    const leaseKey = activeRunRepairLeaseKey();
+    const owner = `stopping_${generation3RunId()}`;
+    const paused = primaryWithoutLease();
+    const sweeper = new ActiveRunRepairSweeper({ client, owner, leaseTtlMs: 30_000 });
+    try {
+      // The first tick makes the groups, so the next one goes straight to the partitions.
+      expect((await sweeper.tick()).skipped).toBe(false);
+      // Writes wait on the paused primary until it is unpaused; CLIENT LIST and UNPAUSE still run.
+      cluster.cli(paused, "CLIENT", "PAUSE", "60000", "WRITE");
+      const ticking = sweeper.tick();
+      // The tick has reached a partition on the paused primary and waits there.
+      await untilBlocked(paused, "xautoclaim");
+      let stopped = false;
+      const stopping = sweeper.stop().then(() => {
+        stopped = true;
+      });
+      // Everything stop() does without waiting on Redis has run before the lease is read.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(await client.get(leaseKey)).toBe(owner);
+      expect(stopped).toBe(false);
+      cluster.cli(paused, "CLIENT", "UNPAUSE");
+      expect(await ticking).toMatchObject({ skipped: false });
+      await stopping;
+      expect(await client.exists(leaseKey)).toBe(0);
+    } finally {
+      cluster.cli(paused, "CLIENT", "UNPAUSE");
+      await sweeper.stop();
+    }
+  });
+
+  // Catches: an entry write that rejects at its first failed command while the other command is
+  // still in flight, so stop() releases the lease before the old holder's last write lands.
+  it("repair stop while an entry write is in flight", async () => {
+    const leaseKey = activeRunRepairLeaseKey();
+    // A run of the first partition, so a tick stopped at once reads no other partition.
+    let runId = generation3RunId();
+    while (runToPartition(runId) !== 0) runId = generation3RunId();
+    const environmentId = `env_${runId}`;
+    // The span entry's primary is paused for writes; it holds neither the lease nor the run's
+    // record and stream, and the parent span entry is elsewhere too.
+    const busy = [primaryOf(leaseKey), primaryOf(activeRunUnsettledStreamKeyForRun(runId))];
+    const paused = client
+      .nodes("master")
+      .map((node) => node.options.port)
+      .find((port) => port !== undefined && !busy.includes(port));
+    if (paused === undefined) throw new Error("no primary free to pause");
+    let spanId = "";
+    for (let i = 0; spanId === ""; i++) {
+      const candidate = `span_${i}_${runId}`;
+      if (primaryOf(activeRunSpanEntryKey(environmentId, candidate)) === paused) spanId = candidate;
+    }
+    let parent = "";
+    for (let i = 0; parent === ""; i++) {
+      const candidate = `parent_${i}_${runId}`;
+      if (primaryOf(activeRunParentSpanEntryKey(candidate)) !== paused) parent = candidate;
+    }
+    const spanKey = activeRunSpanEntryKey(environmentId, spanId);
+    const parentKey = activeRunParentSpanEntryKey(parent);
+    const stream = activeRunUnsettledStreamKeyForRun(runId);
+    const owner = `draining_${runId}`;
+    const sweeper = new ActiveRunRepairSweeper({ client, owner, leaseTtlMs: 30_000 });
+    let entry: string | null = null;
+    try {
+      // The first tick makes the groups, so the next one goes straight to the partitions.
+      expect((await sweeper.tick()).skipped).toBe(false);
+      await store.createRun(spannedInput(runId, parent, { spanId }));
+      // The run's entries are lost and listed for repair; its parent span entry's SADD fails at
+      // once (WRONGTYPE) while its span entry's SET waits on the paused primary.
+      await client.del(spanKey);
+      await client.del(parentKey);
+      await client.set(parentKey, "planted");
+      entry = await client.xadd(stream, "*", "runId", runId);
+      cluster.cli(paused, "CLIENT", "PAUSE", "60000", "WRITE");
+      const ticking = sweeper.tick();
+      let stopped = false;
+      // Stopped before the lease is taken, so the tick reads partition 0 only and hides no break.
+      const stopping = sweeper.stop().then(() => {
+        stopped = true;
+      });
+      await untilBlocked(paused, "set");
+      // The failed SADD has answered (a later command on its connection has), and everything the
+      // reader does after it without waiting on Redis has run.
+      await client.type(parentKey);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(await client.get(leaseKey)).toBe(owner);
+      expect(stopped).toBe(false);
+      cluster.cli(paused, "CLIENT", "UNPAUSE");
+      await stopping;
+      expect(await client.get(spanKey)).toBe(runId);
+      expect(await client.exists(leaseKey)).toBe(0);
+      expect((await ticking).outcomes).toEqual([{ kind: "retry", runId }]);
+    } finally {
+      cluster.cli(paused, "CLIENT", "UNPAUSE");
+      await sweeper.stop();
+      if (entry !== null) {
+        await client.xack(stream, ACTIVE_RUN_REPAIR_GROUP, entry);
+        await client.xdel(stream, entry);
+      }
+      await client.del(parentKey);
+      await client.del(spanKey);
+    }
+  });
+
+  // Catches: a reader that reads partitions after making its groups took longer than its lease,
+  // while a successor holds the lease.
+  it("repair lease after slow group creation", async () => {
+    const leaseKey = activeRunRepairLeaseKey();
+    const owner = `slow_groups_${generation3RunId()}`;
+    // A new sweeper makes its 256 groups at its first partition.
+    const paused = primaryWithoutLease();
+    const sweeper = new ActiveRunRepairSweeper({ client, owner, leaseTtlMs: 300 });
+    try {
+      const from = await monitor.mark();
+      cluster.cli(paused, "CLIENT", "PAUSE", "60000", "WRITE");
+      const ticking = sweeper.tick();
+      // The groups wait on the paused primary, the lease lapses, and a successor takes it.
+      await untilBlocked(paused, "eval");
+      const deadline = Date.now() + waitBoundMs;
+      while ((await client.set(leaseKey, "successor", "PX", 30_000, "NX")) !== "OK") {
+        if (Date.now() > deadline) throw new Error("the successor never took the lease");
+        await sleep(25);
+      }
+      cluster.cli(paused, "CLIENT", "UNPAUSE");
+      const result = await ticking;
+      const to = await monitor.mark();
+      expect(result).toEqual({ skipped: true, outcomes: [] });
+      const names = monitor
+        .commands()
+        .slice(from, to)
+        .map((c) => c.name);
+      expect(names).toContain("xgroup");
+      for (const name of ["xautoclaim", "xreadgroup"]) expect(names).not.toContain(name);
+      expect(await client.get(leaseKey)).toBe("successor");
+    } finally {
+      cluster.cli(paused, "CLIENT", "UNPAUSE");
+      await sweeper.stop();
+      if ((await client.get(leaseKey)) === "successor") await client.del(leaseKey);
+    }
+  });
+
+  // Catches: a replica read by entry that rejects as a whole when the primary cannot confirm one
+  // absent record, losing the candidates it did read, or that removes the unconfirmed entry.
+  it("late check with a failing probe", async () => {
+    const { cluster: replicaCluster, client: replicaClient } = await startActiveRunCluster();
+    const valid = generation3RunId();
+    const missing = generation3RunId();
+    // A user of the primary that may send every command but EXISTS, so the probe fails.
+    const user = `no_exists_${valid}`;
+    for (const { port } of cluster.nodes) {
+      cluster.cli(port, "ACL", "SETUSER", user, "on", "nopass", "~*", "&*", "+@all", "-exists");
+    }
+    const probing = createRedisClusterClient({
+      nodes: cluster.nodes,
+      redisOptions: { username: user, password: "any" },
+    });
+    try {
+      const logger = new Logger("late-probe", "error");
+      const warn = vi.spyOn(logger, "warn");
+      const lagging = new ActiveRunStore({ client: probing, replicaClient, logger });
+      const parent = `parent_probe_${valid}`;
+      const parentKey = activeRunParentSpanEntryKey(parent);
+      const spanKey = activeRunSpanEntryKey(`env_${valid}`, `span_${missing}`);
+      await store.createRun(spannedInput(valid, parent));
+      // The replica holds the valid child's record; neither side holds the missing one's.
+      await replicaClient.hset(
+        activeRunRecordKey(valid),
+        await client.hgetall(activeRunRecordKey(valid))
+      );
+      for (const side of [client, replicaClient]) {
+        await side.sadd(parentKey, valid, missing);
+        await side.set(spanKey, missing);
+      }
+
+      const children = await lagging.findRuns({ where: { parentSpanId: parent } });
+      expect(children.map((run) => run.id)).toEqual([valid]);
+      expect(
+        await lagging.findRun({ spanId: `span_${missing}`, runtimeEnvironmentId: `env_${valid}` })
+      ).toBeNull();
+      // Unconfirmed, so kept on the primary for a later read.
+      expect((await client.smembers(parentKey)).sort()).toEqual([valid, missing].sort());
+      expect(await client.get(spanKey)).toBe(missing);
+      // The probe ran and failed for the missing run, once per read; matched on the warning's
+      // payload, not its wording.
+      expect(
+        warn.mock.calls.filter(([, payload]) => {
+          const fields = (payload ?? {}) as { runId?: unknown; error?: unknown };
+          return fields.runId === missing && /NOPERM/.test(String(fields.error));
+        })
+      ).toHaveLength(2);
+      await client.del(spanKey);
+      await client.srem(parentKey, missing);
+    } finally {
+      await probing.quit();
+      for (const { port } of cluster.nodes) cluster.cli(port, "ACL", "DELUSER", user);
+      await replicaClient.quit();
+      await replicaCluster.stop();
+    }
   });
 
   // Catches: a read by id with a `select` that reads the whole record (HGETALL, so the payload,

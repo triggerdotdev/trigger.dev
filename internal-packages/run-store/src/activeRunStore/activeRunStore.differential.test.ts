@@ -509,6 +509,57 @@ async function transitioned(store: RunStore, runId: string, count: number) {
   for (let n = 1; n <= count; n++) await store.createExecutionSnapshot(transitionInput(runId, n));
 }
 
+// Creates the row's run (n = 0) or its n-th related run with a span id of its own, `span_<its id>`,
+// and the row's parent span id, `parent_<row's run id>`: the fixture's defaults are shared by every
+// run of the file and would mix rows on the shared cluster.
+async function entryRun(
+  store: RunStore,
+  runId: string,
+  n: number,
+  data: Record<string, unknown> = {}
+): Promise<string> {
+  const id = n === 0 ? runId : relatedRunId(runId, n);
+  const entries = { spanId: `span_${id}`, parentSpanId: `parent_${runId}`, ...data };
+  if (n > 0) return relatedRun(store, runId, n, entries);
+  await store.createRun(
+    buildActiveRunCreateInput(runId, { data: entries as Partial<CreateRunData> })
+  );
+  return runId;
+}
+
+function entryCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Reads by entry", run, ...options };
+}
+
+// The parent span reads' projections, copied from each caller.
+const GET_SPAN_CHILDREN_SELECT = {
+  friendlyId: true,
+  taskIdentifier: true,
+  spanId: true,
+  createdAt: true,
+  status: true,
+} as const;
+const SPANS_ROUTE_SELECT = {
+  friendlyId: true,
+  taskIdentifier: true,
+  runTags: true,
+  batchId: true,
+  status: true,
+  createdAt: true,
+} as const;
+const MCP_SPAN_SELECT = { friendlyId: true, taskIdentifier: true, status: true } as const;
+
+// The row's run and two more with its parent span id, the second in another environment.
+async function threeChildren(store: RunStore, runId: string) {
+  await entryRun(store, runId, 0);
+  await entryRun(store, runId, 1);
+  await entryRun(store, runId, 2, { runtimeEnvironmentId: `env_other_${runId}` });
+}
+
 function snapshotCase(name: string, run: DifferentialCase["run"]): DifferentialCase {
   return { name, group: "Waiting and resuming", run };
 }
@@ -1252,6 +1303,121 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
         },
       }),
     ];
+  }),
+  entryCase("findRun by span id and environment, the span panel's select", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRun(
+      { spanId: `span_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+      { select: SPAN_PRESENTER_SELECT }
+    );
+  }),
+  entryCase("findRun by span id in another environment", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRun(
+      { spanId: `span_${runId}`, runtimeEnvironmentId: `env_other_${runId}` },
+      { select: SPAN_PRESENTER_SELECT }
+    );
+  }),
+  entryCase("findRun by span id and environment equals", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRun({
+      spanId: { equals: `span_${runId}` },
+      runtimeEnvironmentId: { equals: `env_${runId}` },
+    });
+  }),
+  entryCase("findRun by a span id no run has", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRun({ spanId: `span_none_${runId}`, runtimeEnvironmentId: `env_${runId}` });
+  }),
+  entryCase(
+    "findRunOrThrow by a span id no run has",
+    async (store, runId) => {
+      await entryRun(store, runId, 0);
+      return store.findRunOrThrow({
+        spanId: `span_none_${runId}`,
+        runtimeEnvironmentId: `env_${runId}`,
+      });
+    },
+    { throws: true }
+  ),
+  entryCase("findRuns by parent span id, the span panel's select", async (store, runId) => {
+    await threeChildren(store, runId);
+    return sortedById(
+      await store.findRuns({
+        where: { parentSpanId: `parent_${runId}` },
+        select: GET_SPAN_CHILDREN_SELECT,
+      })
+    );
+  }),
+  ...(
+    [
+      ["the spans route's", SPANS_ROUTE_SELECT],
+      ["the MCP tool's", MCP_SPAN_SELECT],
+    ] as const
+  ).map(([caller, select]) =>
+    entryCase(
+      `findRuns by environment and parent span id, ${caller} select`,
+      async (store, runId) => {
+        await threeChildren(store, runId);
+        return sortedById(
+          await store.findRuns({
+            take: 50,
+            select,
+            where: { runtimeEnvironmentId: `env_${runId}`, parentSpanId: `parent_${runId}` },
+          })
+        );
+      }
+    )
+  ),
+  entryCase("findRuns by a parent span id no run has", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRuns({ where: { parentSpanId: `parent_none_${runId}` } });
+  }),
+  entryCase("findRuns by parent span id, oldest first, second page", async (store, runId) => {
+    await entryRun(store, runId, 0, { createdAt: at("10:00:02.000") });
+    await entryRun(store, runId, 1, { createdAt: at("10:00:03.000") });
+    await entryRun(store, runId, 2, { createdAt: at("10:00:01.000") });
+    return store.findRuns({
+      where: { parentSpanId: `parent_${runId}` },
+      orderBy: { createdAt: "asc" },
+      skip: 1,
+      take: 1,
+    });
+  }),
+  entryCase("findRuns by parent span id and status", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    await entryRun(store, runId, 1, { status: "PENDING" });
+    return store.findRuns({ where: { parentSpanId: `parent_${runId}`, status: "PENDING" } });
+  }),
+  entryCase("findRun by idempotency key", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRun({
+      idempotencyKey: `key_${runId}`,
+      runtimeEnvironmentId: `env_${runId}`,
+      taskIdentifier: "create-task",
+    });
+  }),
+  entryCase(
+    "findRunOrThrow by idempotency key",
+    async (store, runId) => {
+      await entryRun(store, runId, 0);
+      return store.findRunOrThrow({
+        idempotencyKey: `key_${runId}`,
+        runtimeEnvironmentId: `env_${runId}`,
+        taskIdentifier: "create-task",
+      });
+    },
+    { throws: true }
+  ),
+  entryCase("findRuns by batch id and environment", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRuns({
+      where: { batchId: `batch_${runId}`, runtimeEnvironmentId: `env_${runId}` },
+    });
+  }),
+  entryCase("findRuns by parent run id", async (store, runId) => {
+    await entryRun(store, runId, 0);
+    return store.findRuns({ where: { parentTaskRunId: runId } });
   }),
   {
     name: "findRun for an unknown id with a select naming runtimeEnvironment",

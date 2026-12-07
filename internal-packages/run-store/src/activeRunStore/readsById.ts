@@ -176,7 +176,7 @@ export function readsByIdOperations(
     throwsWhenMissing = false
   ): Promise<Record<string, unknown> | null> {
     const runId = runIdOf(where, operation);
-    if (runId === undefined) return findRunByEntry(context, where, projection);
+    if (runId === undefined) return findRunByEntry(context, operation, where, projection, target);
     assertServedRead(where, projection, operation);
     if (runId === null) return null;
     const key = activeRunRecordKey(runId);
@@ -301,7 +301,7 @@ export function readsByIdOperations(
       throw new ActiveRunStoreUnsupportedError("findRuns", "take");
     }
     const ids = idSetOf(args.where);
-    if (ids === undefined) return findRunsByEntry(context, args);
+    if (ids === undefined) return findRunsByEntry(context, args, client);
     const { rows, notHeld, readFrom } = await readRunSet(args, ids, client);
     return answerNotHeld(context, {
       runIds: notHeld,

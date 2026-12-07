@@ -4,9 +4,19 @@
  * Every key in the run's slot carries the run's tag `{T}`, the tag the snapshot store already gives
  * the run's snapshot keys, so that one script in one slot can change all of them. The repairable
  * entries (span id, parent span id, children by parent, batch members) live in other slots and are
- * not keys of the run's slot. No key is derived from an organisation, an environment or a project.
+ * not keys of the run's slot. No key's slot is derived from an organisation, an environment or a
+ * project alone: the span entry's tag comes from the environment id with the span id.
  * The run's snapshot entries and residency marker keep the snapshot store's own keys
  * (`snapshotKeys`, `residencyKey`), so its readers read them.
+ *
+ * The repairable entries and their bookkeeping, none of them a key of `activeRunWriteKeys`:
+ * - `activeRunSpanEntryKey(environmentId, spanId)`: a string holding the run id, tagged by the
+ *   environment id with the span id;
+ * - `activeRunParentSpanEntryKey(parentSpanId)`: a set of run ids, tagged by the parent span id;
+ * - `activeRunUnsettledStreamKey(partition)`: the partition's stream of runs whose entries may not
+ *   all be written yet, shared by every run of the partition and never given a lifetime;
+ * - `activeRunRepairLeaseKey()`: the repair reader's fleet lease, the only one of them with a
+ *   lifetime.
  */
 import { pendingChangeIndexKeyForRun, pendingChangeKey } from "../clickhouseFeed.js";
 import { partitionTag, residencyKey, runToPartition, snapshotKeys } from "../snapshotKeys.js";
@@ -91,4 +101,30 @@ export function activeRunWriteKeys(runId: string): string[] {
     activeRunEdgesKey(runId),
     activeRunConnectionsKey(runId),
   ];
+}
+
+/** The run id of the run with this span id in this environment: a string. */
+export function activeRunSpanEntryKey(environmentId: string, spanId: string): string {
+  const tag = partitionTag(runToPartition(`${environmentId}:${spanId}`));
+  return `${ACTIVE_RUN_NAMESPACE}:span:{${tag}}:${environmentId}:${spanId}`;
+}
+
+/** The ids of the runs with this parent span id: a set. */
+export function activeRunParentSpanEntryKey(parentSpanId: string): string {
+  return `${ACTIVE_RUN_NAMESPACE}:pspan:{${partitionTag(runToPartition(parentSpanId))}}:${parentSpanId}`;
+}
+
+/** The partition's stream of runs listed for repair, one entry per create with field `runId`. */
+export function activeRunUnsettledStreamKey(partition: number): string {
+  return `${ACTIVE_RUN_NAMESPACE}:unsettled:{${partitionTag(partition)}}`;
+}
+
+/** The stream of the run's partition. It carries the run's tag, so the run's scripts can add to it. */
+export function activeRunUnsettledStreamKeyForRun(runId: string): string {
+  return activeRunUnsettledStreamKey(runToPartition(runId));
+}
+
+/** Only the holder of this fleet-wide lease runs the repair reader. */
+export function activeRunRepairLeaseKey(): string {
+  return `${ACTIVE_RUN_NAMESPACE}:repair:lease`;
 }
