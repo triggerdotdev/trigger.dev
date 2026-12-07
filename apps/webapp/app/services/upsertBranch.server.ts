@@ -1,4 +1,5 @@
 import {
+  isPrismaKnownError,
   type Prisma,
   type PrismaClient,
   type PrismaClientOrTransaction,
@@ -243,46 +244,55 @@ export class UpsertBranchService {
       }
 
       const now = new Date();
-      const branch = await this.#prismaClient.runtimeEnvironment.upsert({
-        where: branchWhere,
-        create: {
-          id: branchId,
-          slug: branchSlug,
-          apiKey,
-          pkApiKey,
-          rootApiKeyHiddenAt: now,
-          shortcode,
-          maximumConcurrencyLimit: parentEnvironment.maximumConcurrencyLimit,
-          paused: billingPause.paused,
-          pauseSource: billingPause.pauseSource,
-          organization: {
-            connect: {
-              id: parentEnvironment.organization.id,
+      const upsertBranch = () =>
+        this.#prismaClient.runtimeEnvironment.upsert({
+          where: branchWhere,
+          create: {
+            id: branchId,
+            slug: branchSlug,
+            apiKey,
+            pkApiKey,
+            rootApiKeyHiddenAt: now,
+            shortcode,
+            maximumConcurrencyLimit: parentEnvironment.maximumConcurrencyLimit,
+            paused: billingPause.paused,
+            pauseSource: billingPause.pauseSource,
+            organization: {
+              connect: {
+                id: parentEnvironment.organization.id,
+              },
             },
+            project: {
+              connect: { id: parentEnvironment.project.id },
+            },
+            branchName: sanitizedBranchName,
+            type: parentEnvironment.type,
+            parentEnvironment: {
+              connect: { id: parentEnvironment.id },
+            },
+            orgMember: parentEnvironment.orgMemberId
+              ? { connect: { id: parentEnvironment.orgMemberId } }
+              : undefined,
+            git: git ?? undefined,
           },
-          project: {
-            connect: { id: parentEnvironment.project.id },
+          update: {
+            git: git ?? undefined,
           },
-          branchName: sanitizedBranchName,
-          type: parentEnvironment.type,
-          parentEnvironment: {
-            connect: { id: parentEnvironment.id },
+          include: {
+            organization: true,
+            project: true,
           },
-          orgMember: parentEnvironment.orgMemberId
-            ? { connect: { id: parentEnvironment.orgMemberId } }
-            : undefined,
-          git: git ?? undefined,
-        },
-        update: {
-          git: git ?? undefined,
-        },
-        include: {
-          organization: true,
-          project: true,
-        },
+        });
+      // The create connects relations, so Prisma runs this upsert as a read then an insert: a
+      // concurrent request creating the same branch can land in between, and this insert then
+      // fails on the branch's unique key. The second attempt finds the row that request created.
+      const branch = await upsertBranch().catch((error: unknown) => {
+        if (!isPrismaKnownError(error) || error.code !== "P2002") throw error;
+        return upsertBranch();
       });
 
-      const alreadyExisted = branch.createdAt < now;
+      // Only this call's create uses branchId, so any other id is a row someone else made.
+      const alreadyExisted = branch.id !== branchId;
       await applyBillingLimitPauseAfterEnvCreate(branch);
 
       return {

@@ -7,7 +7,7 @@ import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { chatSnapshotStoragePathForSession } from "~/services/realtime/chatSnapshot.server";
 import { runStore as defaultRunStore } from "~/v3/runStore.server";
 
-import { boundedIn } from "@trigger.dev/database";
+import { boundedIn, isPrismaKnownError } from "@trigger.dev/database";
 /**
  * Prefix that {@link SessionId.generate} attaches to every Session friendlyId.
  * Used to distinguish friendlyId lookups (`session_abc...`) from externalId
@@ -106,15 +106,21 @@ export async function findOrCreateSession(params: {
   };
 
   if (params.externalId) {
-    const session = await db.session.upsert({
-      where: {
-        runtimeEnvironmentId_externalId: {
-          runtimeEnvironmentId: env.id,
-          externalId: params.externalId,
+    const externalId = params.externalId;
+    const upsertByExternalId = () =>
+      db.session.upsert({
+        where: {
+          runtimeEnvironmentId_externalId: { runtimeEnvironmentId: env.id, externalId },
         },
-      },
-      create: { id, friendlyId, externalId: params.externalId, ...common },
-      update: params.refreshTriggerConfig === false ? {} : { triggerConfig: triggerConfigJson },
+        create: { id, friendlyId, externalId, ...common },
+        update: params.refreshTriggerConfig === false ? {} : { triggerConfig: triggerConfigJson },
+      });
+    const session = await upsertByExternalId().catch((error: unknown) => {
+      // With an empty `update`, Prisma runs the upsert as a read then an insert, so a concurrent
+      // create of the same externalId can land in between and this insert fails on the unique
+      // key. The second attempt reads the row that request created.
+      if (isPrismaKnownError(error) && error.code === "P2002") return upsertByExternalId();
+      throw error;
     });
     return { session, isCached: session.id !== id };
   }

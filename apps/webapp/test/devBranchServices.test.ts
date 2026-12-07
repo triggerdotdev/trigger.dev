@@ -3,12 +3,13 @@ import { type PrismaClient } from "@trigger.dev/database";
 import slug from "slug";
 import { describe, expect, vi } from "vitest";
 import { ArchiveBranchService } from "~/services/archiveBranch.server";
-import { UpsertBranchService } from "~/services/upsertBranch.server";
+import { branchSlugFor, UpsertBranchService } from "~/services/upsertBranch.server";
 import {
   createTestOrgProjectWithMember,
   createTestUser,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
+import { raceAgainstUncommittedInsert } from "./helpers/uncommittedInsertRace";
 
 const devPresence = vi.hoisted(() => ({
   getRecentBranchIds: vi.fn(),
@@ -94,6 +95,7 @@ describe("UpsertBranchService — DEVELOPMENT parent", () => {
 
       expect(first.success && second.success).toBe(true);
       if (!first.success || !second.success) return;
+      expect(first.alreadyExisted).toBe(false);
       expect(second.alreadyExisted).toBe(true);
       expect(second.branch.id).toBe(first.branch.id);
     }
@@ -314,5 +316,106 @@ describe("ArchiveBranchService — DEVELOPMENT", () => {
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error).toBe("The default development branch cannot be archived.");
+  });
+});
+
+// Catches: the request that loses a create race on a branch's unique key failing with the
+// database's unique constraint message instead of returning the branch the other request created.
+describe("UpsertBranchService — another request creates the same branch first", () => {
+  // In production the losing request usually reads its clock before the winner's insert lands,
+  // so the winner's row is newer than anything the loser timed. A createdAt in the future
+  // reproduces that: the loser can only report alreadyExisted from the row it got back.
+  const winnerCreatedAt = () => new Date(Date.now() + 60_000);
+
+  postgresTest("returns the winner's preview branch as an existing branch", async ({ prisma }) => {
+    const { organization, project } = await createTestOrgProjectWithMember(prisma);
+    const previewRoot = await prisma.runtimeEnvironment.create({
+      data: {
+        slug: "preview",
+        apiKey: uniqueId("tr_preview"),
+        pkApiKey: uniqueId("pk_preview"),
+        shortcode: uniqueId("sc"),
+        projectId: project.id,
+        organizationId: organization.id,
+        type: "PREVIEW",
+        isBranchableEnvironment: true,
+      },
+    });
+    const branchSlug = branchSlugFor(previewRoot.slug, "raced");
+
+    const { winner, contender } = await raceAgainstUncommittedInsert(
+      prisma,
+      (tx) =>
+        tx.runtimeEnvironment.create({
+          data: {
+            slug: branchSlug,
+            shortcode: branchSlug,
+            apiKey: uniqueId("tr_preview"),
+            pkApiKey: uniqueId("pk_preview"),
+            projectId: project.id,
+            organizationId: organization.id,
+            type: "PREVIEW",
+            parentEnvironmentId: previewRoot.id,
+            branchName: "raced",
+            createdAt: winnerCreatedAt(),
+          },
+        }),
+      () =>
+        new UpsertBranchService(prisma).call(
+          { type: "orgId", organizationId: organization.id },
+          { projectId: project.id, env: "preview", branchName: "raced" }
+        )
+    );
+
+    if (contender.status === "rejected") throw contender.reason;
+    expect(contender.value).toMatchObject({
+      success: true,
+      alreadyExisted: true,
+      branch: { id: winner.id, organization: { id: organization.id }, project: { id: project.id } },
+    });
+    await expect(
+      prisma.runtimeEnvironment.count({ where: { parentEnvironmentId: previewRoot.id } })
+    ).resolves.toBe(1);
+  });
+
+  postgresTest("returns the winner's dev branch as an existing branch", async ({ prisma }) => {
+    const { organization, project, user, orgMember } = await createTestOrgProjectWithMember(prisma);
+    const devRoot = await createDevRoot(prisma, project.id, organization.id, orgMember.id);
+    const branchSlug = branchSlugFor(devRoot.slug, "raced");
+
+    const { winner, contender } = await raceAgainstUncommittedInsert(
+      prisma,
+      (tx) =>
+        tx.runtimeEnvironment.create({
+          data: {
+            slug: branchSlug,
+            shortcode: `${branchSlug}-${devRoot.shortcode}`,
+            apiKey: uniqueId("tr_dev"),
+            pkApiKey: uniqueId("pk_dev"),
+            projectId: project.id,
+            organizationId: organization.id,
+            orgMemberId: orgMember.id,
+            type: "DEVELOPMENT",
+            parentEnvironmentId: devRoot.id,
+            branchName: "raced",
+            createdAt: winnerCreatedAt(),
+          },
+        }),
+      () =>
+        new UpsertBranchService(prisma).call(
+          { type: "userMembership", userId: user.id },
+          { projectId: project.id, env: "development", branchName: "raced" }
+        )
+    );
+
+    if (contender.status === "rejected") throw contender.reason;
+    expect(contender.value).toMatchObject({
+      success: true,
+      alreadyExisted: true,
+      branch: { id: winner.id },
+    });
+    await expect(
+      prisma.runtimeEnvironment.count({ where: { parentEnvironmentId: devRoot.id } })
+    ).resolves.toBe(1);
   });
 });
