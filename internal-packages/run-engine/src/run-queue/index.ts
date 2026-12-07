@@ -3537,7 +3537,7 @@ export class RunQueue {
           attemptedEnvs++;
 
           for (const queue of env.queues) {
-            const cooloffState = this._queueCooloffStates.get(queue) ?? {
+            let cooloffState: QueueCooloffState = this._queueCooloffStates.get(queue) ?? {
               _tag: "normal",
               consecutiveFailures: 0,
             };
@@ -3548,6 +3548,8 @@ export class RunQueue {
                 continue;
               } else {
                 this._queueCooloffStates.delete(queue);
+                // Start counting again, so an empty result now counts toward the next cooloff.
+                cooloffState = { _tag: "normal", consecutiveFailures: 0 };
               }
             }
 
@@ -3594,19 +3596,22 @@ export class RunQueue {
                     MASTER_QUEUE_DEFAULTS.cooloffCountThreshold
                 ); // Don't let the cooloff count be less than 1
 
+                // Count this empty result first, so a threshold of N parks after N empty results.
+                const consecutiveFailures = cooloffState.consecutiveFailures + 1;
+
                 this.logger.debug("Evaluating cooloff state", {
                   queue,
                   cooloffState,
                   cooloffCountThreshold,
-                  consecutiveFailures: cooloffState.consecutiveFailures,
+                  consecutiveFailures,
                 });
 
-                if (cooloffState.consecutiveFailures >= cooloffCountThreshold) {
+                if (consecutiveFailures >= cooloffCountThreshold) {
                   this.logger.debug("Setting cooloff state", {
                     queue,
                     cooloffState,
                     cooloffCountThreshold,
-                    consecutiveFailures: cooloffState.consecutiveFailures,
+                    consecutiveFailures,
                     cooloffExpiresAt: new Date(
                       Date.now() +
                         (this.options.masterQueueCooloffPeriodMs ??
@@ -3624,7 +3629,7 @@ export class RunQueue {
                 } else {
                   this._queueCooloffStates.set(queue, {
                     _tag: "normal",
-                    consecutiveFailures: cooloffState.consecutiveFailures + 1,
+                    consecutiveFailures,
                   });
                 }
               }
