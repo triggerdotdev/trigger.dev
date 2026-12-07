@@ -3320,7 +3320,9 @@ export class RunQueue {
       })) {
         const now = Date.now();
 
-        const [error, expiredRuns] = await tryCatch(this.#expireTtlRuns(shard, now, batchSize));
+        const [error, expiredRuns] = await tryCatch(
+          this._scriptMetrics.withPath("ttl", () => this.#expireTtlRuns(shard, now, batchSize))
+        );
 
         if (error) {
           this.logger.error(`Failed to expire TTL runs for shard ${shard}`, {

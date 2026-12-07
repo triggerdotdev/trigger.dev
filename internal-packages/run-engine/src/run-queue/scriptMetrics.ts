@@ -4,11 +4,11 @@ import { ValueType } from "@internal/tracing";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /**
- * The caller path that issued a script call. `api` covers direct RunQueue method calls
- * (enqueue, ack, nack, dead-letter, TTL, ...), where the script name already says what the
- * operation was.
+ * The caller path that issued a script call. `ttl` is the TTL consumer's polling loop. `api`
+ * covers direct RunQueue method calls (enqueue, ack, nack, dead-letter, ...), where the script
+ * name already says what the operation was.
  */
-export type ScriptPath = "sweep" | "job" | "worker_pop" | "concurrency_sweeper" | "api";
+export type ScriptPath = "sweep" | "job" | "worker_pop" | "concurrency_sweeper" | "ttl" | "api";
 
 const SCRIPT_DURATION_BUCKETS_MS = [0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 1_000];
 

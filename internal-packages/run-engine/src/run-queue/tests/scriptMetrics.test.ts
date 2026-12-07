@@ -229,6 +229,52 @@ describe("RunQueue per-script metrics", () => {
   );
 
   isolatedRedisTest(
+    "the TTL consumer tags its expiry calls path=ttl",
+    async ({ redisContainer }) => {
+      const { meter, collect, provider } = createMetrics();
+      const queue = createQueue(redisContainer, {
+        meter,
+        workerOptions: { disabled: true },
+        ttlSystem: {
+          shardCount: SHARD_COUNT,
+          pollIntervalMs: 20,
+          batchSize: 10,
+          workerQueueSuffix: "ttl-worker:{queue:ttl-expiration:}queue",
+          workerItemsSuffix: "ttl-worker:{queue:ttl-expiration:}items",
+        },
+      });
+      try {
+        await queue.enqueueMessage({
+          env,
+          message: { ...makeMessage("r1"), ttlExpiresAt: Date.now() + 60_000 },
+          workerQueue: WORKER_QUEUE,
+          skipDequeueProcessing: true,
+        });
+
+        const deadline = Date.now() + 10_000;
+        let calls = scriptCalls(await collect());
+        while (
+          !calls.some(([script, path]) => script === "expireTtlRunsTracked" && path === "ttl")
+        ) {
+          expect(Date.now(), "the TTL consumer never polled").toBeLessThan(deadline);
+          await setTimeout(20);
+          calls = scriptCalls(await collect());
+        }
+
+        const expiryPaths = new Set(
+          calls.filter(([script]) => String(script).startsWith("expireTtlRuns")).map(([, p]) => p)
+        );
+        expect(expiryPaths).toEqual(new Set(["ttl"]));
+        // The enqueue that set the TTL is still a direct call.
+        expect(calls).toContainEqual(["enqueueMessageWithTtl", "api", 1]);
+      } finally {
+        await queue.quit();
+        await provider.shutdown();
+      }
+    }
+  );
+
+  isolatedRedisTest(
     "with scriptMetricsEnabled false nothing is recorded and the dequeue histogram has no path",
     async ({ redisContainer }) => {
       const { meter, collect, provider } = createMetrics();
