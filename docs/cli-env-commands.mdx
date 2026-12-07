@@ -10,6 +10,8 @@ import ProjectRefOptions from "/snippets/cli-options-project-ref.mdx";
 
 These commands manage environment variables on a project environment. They default to `prod`. Use `--env staging` or `--env preview` (with `--branch`) for the other environments. There is no `dev` target: local `trigger dev` reads your local `.env`.
 
+Secret values can't be read back with these commands, whichever credential you use: `env list` hides them, `env get` refuses to print them, and `env pull` skips them.
+
 Unlike `trigger dev` and `trigger deploy`, these commands don't read `TRIGGER_PROJECT_REF` from `.env` files. If your config sets `project: process.env.TRIGGER_PROJECT_REF`, pass `--project-ref`, or export the variable in your shell.
 
 <CodeGroup>
@@ -38,7 +40,7 @@ npx trigger.dev@latest env list --show-values
 ```
 
 <ParamField body="Show values" type="--show-values">
-  Print the actual values, including secrets.
+  Print the actual values. Secret values are always hidden.
 </ParamField>
 
 ## env get
@@ -83,7 +85,7 @@ npx trigger.dev@latest env set STRIPE_KEY sk_live_abc --secret
 
 ## env pull
 
-Writes the project's environment variables to a local file. Defaults to `.env.local`. Asks you to confirm before overwriting an existing file unless you pass `--force`. `TRIGGER_` system variables are omitted.
+Writes the project's environment variables to a local file. Defaults to `.env.local`. Asks you to confirm before overwriting an existing file unless you pass `--force`. `TRIGGER_` system variables are omitted. Secret variables are left out. If the environment has secrets and the file already exists, `env pull` stops instead of overwriting it, even with `--force`, so secret values in the file aren't lost. Pull into a new file with `--output`.
 
 ```bash
 npx trigger.dev@latest env pull

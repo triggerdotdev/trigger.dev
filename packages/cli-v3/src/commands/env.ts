@@ -1,5 +1,6 @@
 import { confirm, intro, isCancel, log, outro } from "@clack/prompts";
 import { tryCatch } from "@trigger.dev/core";
+import { ApiClient, type EnvironmentVariableWithSecret } from "@trigger.dev/core/v3";
 import chalk from "chalk";
 import Table from "cli-table3";
 import type { Command } from "commander";
@@ -15,7 +16,8 @@ import { loadConfig } from "../config.js";
 import { printInitialBanner } from "../utilities/initialBanner.js";
 import { logger } from "../utilities/logger.js";
 import { writePrivateEnvFile } from "../utilities/privateEnvFile.js";
-import { getProjectClient } from "../utilities/session.js";
+import { sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
+import { environmentFromApiKey } from "../deploy/environment.js";
 import { spinner } from "../utilities/windows.js";
 import { CliApiClient } from "../apiClient.js";
 import { buildEnvSetImportBody, buildSecretProxyBody } from "./envSet.js";
@@ -84,10 +86,7 @@ export function configureEnvCommand(program: Command) {
         "prod"
       )
       .option("-b, --branch <branch>", "The preview branch when using --env preview")
-      .option(
-        "--show-values",
-        "Show the actual values of environment variables, including secret values"
-      )
+      .option("--show-values", "Show the values of variables. Secret values are always hidden.")
   ).action(async (options) => {
     await handleTelemetry(async () => {
       await printInitialBanner(false, options.profile);
@@ -279,6 +278,20 @@ async function resolveTarget(
     throw new Error("Missing branch for the preview environment.");
   }
 
+  if (options.branch && env !== "preview") {
+    throw new Error("--branch can only be used with --env preview.");
+  }
+
+  // The server ignores a branch it can't normalize and would target the shared preview variables.
+  if (options.branch && !sanitizeBranchName(options.branch)) {
+    throw new Error(`Invalid preview branch: ${options.branch}`);
+  }
+
+  const keyEnv = environmentFromApiKey(authorization.auth.accessToken);
+  if (keyEnv && keyEnv !== env) {
+    throw new Error(`TRIGGER_ACCESS_TOKEN is a ${keyEnv} API key, but the command targets ${env}.`);
+  }
+
   return {
     projectRef: resolvedConfig.project,
     env,
@@ -287,29 +300,28 @@ async function resolveTarget(
   };
 }
 
-async function resolveProjectEnv(
-  options:
-    | z.infer<typeof EnvListOptions>
-    | z.infer<typeof EnvGetOptions>
-    | z.infer<typeof EnvPullOptions>
-    | z.infer<typeof EnvSetOptions>
+// The management API redacts secrets for every credential, including environment API keys.
+function listVariables({
+  projectRef,
+  env,
+  branch,
+  auth,
+}: Awaited<ReturnType<typeof resolveTarget>>): Promise<EnvironmentVariableWithSecret[]> {
+  return new ApiClient(auth.apiUrl, auth.accessToken, branch).listEnvVars(projectRef, env);
+}
+
+async function loadVariables(
+  target: Awaited<ReturnType<typeof resolveTarget>>,
+  $spinner: ReturnType<typeof spinner> | null
 ) {
-  const { projectRef, env, branch, auth } = await resolveTarget(options);
-
-  const projectClient = await getProjectClient({
-    accessToken: auth.accessToken,
-    apiUrl: auth.apiUrl,
-    projectRef,
-    env,
-    branch,
-    profile: options.profile,
-  });
-
-  if (!projectClient) {
-    throw new Error("Failed to get project client");
+  try {
+    const variables = await listVariables(target);
+    $spinner?.stop("Environment variables loaded");
+    return variables;
+  } catch (error) {
+    $spinner?.stop("Failed loading environment variables");
+    throw error;
   }
-
-  return { projectClient, projectRef, env, branch };
 }
 
 async function _envListCommand(options: z.infer<typeof EnvListOptions>) {
@@ -317,24 +329,13 @@ async function _envListCommand(options: z.infer<typeof EnvListOptions>) {
 
   const $spinner = spinner();
 
-  const { projectClient, projectRef, env, branch } = await resolveProjectEnv(options);
+  const target = await resolveTarget(options);
+  const { projectRef, env, branch } = target;
 
   $spinner.start("Loading environment variables from project");
-  const envVars = await projectClient.client.getEnvironmentVariables(projectRef);
+  const variables = await loadVariables(target, $spinner);
 
-  if (!envVars.success) {
-    $spinner.stop("Failed loading environment variables");
-    throw envVars.error;
-  }
-
-  $spinner.stop("Environment variables loaded");
-
-  const variables = envVars.data.variables;
-
-  // Filter out TRIGGER_ system variables to only show user-set variables.
-  // The current envvars endpoint doesn't support filtering, so we just do basic filtering on the client side.
-  // We'll soon add a v2 of this endpoint which supports filtering and also includes more info about the variables.
-  const userVariables = Object.entries(variables).filter(([key]) => !key.startsWith("TRIGGER_"));
+  const userVariables = variables.filter(({ name }) => !name.startsWith("TRIGGER_"));
 
   if (userVariables.length === 0) {
     log.info("No environment variables found");
@@ -367,8 +368,8 @@ async function _envListCommand(options: z.infer<typeof EnvListOptions>) {
     },
   });
 
-  for (const [key, value] of userVariables) {
-    table.push([key, options.showValues ? value : "******"]);
+  for (const { name, value } of userVariables) {
+    table.push([name, options.showValues ? value : "******"]);
   }
 
   console.log();
@@ -394,23 +395,16 @@ async function _envGetCommand(options: z.infer<typeof EnvGetOptions>) {
     intro(`Getting environment variable: ${options.name}`);
   }
 
-  const { projectClient, projectRef, env, branch } = await resolveProjectEnv(options);
-
+  const target = await resolveTarget(options);
+  const { projectRef, env, branch } = target;
   $spinner?.start("Loading environment variables from project");
-  const envVars = await projectClient.client.getEnvironmentVariables(projectRef);
+  const variables = await loadVariables(target, $spinner);
 
-  if (!envVars.success) {
-    $spinner?.stop("Failed loading environment variables");
-    throw new Error(`Failed to load environment variables: ${envVars.error}`);
-  }
+  const variable = variables.find(({ name }) => name === options.name);
+  if (variable?.isSecret)
+    throw new Error(`Environment variable "${options.name}" is secret and cannot be read back.`);
 
-  $spinner?.stop("Environment variables loaded");
-
-  const variables = envVars.data.variables;
-
-  const value = variables[options.name];
-
-  if (value === undefined) {
+  if (!variable) {
     if (options.raw) {
       throw new Error(`Environment variable "${options.name}" not found`);
     }
@@ -418,7 +412,7 @@ async function _envGetCommand(options: z.infer<typeof EnvGetOptions>) {
     log.error(chalk.red(`Environment variable '${options.name}' not found`));
 
     // Suggest similar variables if any exist
-    const keys = Object.keys(variables);
+    const keys = variables.map(({ name }) => name);
     const similar = keys.filter(
       (k: string) =>
         k.toLowerCase().includes(options.name.toLowerCase()) ||
@@ -436,11 +430,11 @@ async function _envGetCommand(options: z.infer<typeof EnvGetOptions>) {
   }
 
   if (options.raw) {
-    console.log(value || "");
+    console.log(variable.value);
     return;
   }
 
-  log.success(chalk.green(`${options.name}=${value}`));
+  log.success(chalk.green(`${options.name}=${variable.value}`));
 
   const envInfo = branch ? `${env} (${branch})` : env;
   outro(`Project: ${projectRef} | Environment: ${envInfo}`);
@@ -462,13 +456,14 @@ async function _envSetCommand(options: z.infer<typeof EnvSetOptions>) {
 
   const $spinner = spinner();
 
-  const { projectClient, projectRef, env, branch } = await resolveProjectEnv(options);
+  const { projectRef, env, branch, auth } = await resolveTarget(options);
+  const client = new CliApiClient(auth.apiUrl, auth.accessToken, branch);
 
   $spinner.start(`Setting ${options.name}`);
 
   // The import endpoint with `override: true` is the only upsert we have — the
   // create/update endpoints require knowing whether the variable already exists.
-  const result = await projectClient.client.importEnvVars(
+  const result = await client.importEnvVars(
     projectRef,
     env,
     buildEnvSetImportBody(options.name, value, options.secret)
@@ -497,10 +492,6 @@ async function _envSetSecretProxyCommand(options: z.infer<typeof EnvSetOptions>)
   intro(`Setting Secret Proxy variable: ${options.name}`);
 
   const $spinner = spinner();
-
-  if (options.branch && options.env !== "preview") {
-    throw new Error("--branch can only be used with --env preview.");
-  }
 
   const { projectRef, env, branch, auth } = await resolveTarget(options);
 
@@ -538,42 +529,45 @@ async function _envPullCommand(options: z.infer<typeof EnvPullOptions>) {
   intro("Pull Environment Variables");
   const $spinner = spinner();
 
-  const { projectClient, projectRef, env, branch } = await resolveProjectEnv(options);
+  const target = await resolveTarget(options);
+  const { projectRef, env, branch } = target;
 
   $spinner.start("Loading environment variables from project");
+  const variables = await loadVariables(target, $spinner);
 
-  const envVars = await projectClient.client.getEnvironmentVariables(projectRef);
+  const outputPath = resolve(process.cwd(), options.output);
+  const userVariables = variables.filter(({ name }) => !name.startsWith("TRIGGER_"));
+  const readableVariables = userVariables.filter(({ isSecret }) => !isSecret);
+  const secretNames = userVariables.filter(({ isSecret }) => isSecret).map(({ name }) => name);
 
-  if (!envVars.success) {
-    $spinner.stop("Failed loading environment variables");
-    throw envVars.error;
-  }
-
-  $spinner.stop("Environment variables loaded");
-
-  const variables = envVars.data.variables;
-  // Filter out TRIGGER_ system variables to only show user-set variables.
-  // The current envvars endpoint doesn't support filtering, so we just do basic filtering on the client side.
-  // We'll soon add a v2 of this endpoint which supports filtering and also includes more info about the variables.
-  const userVariables = Object.entries(variables).filter(([key]) => !key.startsWith("TRIGGER_"));
-
-  if (userVariables.length === 0) {
-    log.info("No environment variables found");
+  if (readableVariables.length === 0) {
+    log.info("No readable environment variables found");
     const envInfo = branch ? `${env} (${branch})` : env;
     outro(`Project: ${projectRef} | Environment: ${envInfo}`);
     return;
   }
 
-  const outputPath = resolve(process.cwd(), options.output);
-
-  const envContent = userVariables
-    .map(([key, value]) => `${key}=${serializeDotenvValue(value)}`)
+  const envContent = readableVariables
+    .map(({ name, value }) => `${name}=${serializeDotenvValue(value)}`)
     .join("\n");
 
   const [createError] = await tryCatch(writePrivateEnvFile(outputPath, envContent + "\n", "wx"));
 
   if (createError && (!isNodeError(createError) || createError.code !== "EEXIST")) {
     throw createError;
+  }
+
+  // Overwriting would drop any secret values the existing file holds, so never do it.
+  if (createError && secretNames.length) {
+    throw new Error(
+      `${options.output} already exists, and these secret variables can't be read back: ${secretNames.join(", ")}. Pull into a different file with --output.`
+    );
+  }
+
+  if (secretNames.length) {
+    log.warn(
+      `Skipped secret variables, their values can't be read back: ${secretNames.join(", ")}`
+    );
   }
 
   if (createError && !options.force) {
@@ -602,8 +596,8 @@ async function _envPullCommand(options: z.infer<typeof EnvPullOptions>) {
 
   log.success(
     chalk.green(
-      `Pulled ${userVariables.length} environment variable${
-        userVariables.length === 1 ? "" : "s"
+      `Pulled ${readableVariables.length} environment variable${
+        readableVariables.length === 1 ? "" : "s"
       } into ${options.output}`
     )
   );
