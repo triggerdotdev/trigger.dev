@@ -489,6 +489,8 @@ See the [webapp environment variables](/self-hosting/env/webapp) for the full li
   docker compose logs -f webapp
   ```
 
+- **The webapp exits on `P3009`, or waits for the migration lock.** See [Database migrations](/self-hosting/migrations#troubleshooting).
+
 - **ClickHouse migrations say "no migrations to run" but schema is missing.** The goose migration tracker is out of sync. Open a shell in the webapp container, set the three goose variables, and run `goose reset && goose up`:
 
   ```bash

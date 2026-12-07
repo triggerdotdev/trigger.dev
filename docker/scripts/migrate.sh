@@ -17,11 +17,30 @@
 # does. The image's `pnpm` stand-in calls it for the migration commands earlier images ran through
 # pnpm.
 #
+# Everything that changes a database runs under the migration lock (scripts/migration-lock.mjs):
+# one Postgres advisory lock, taken on the main database, held for the whole run. Containers that
+# start together, and a job that starts next to them, migrate one after another. Nothing takes the
+# lock when there is nothing to run, and `status` never does.
+#
+#   MIGRATION_LOCK_TIMEOUT_SECONDS   how long to wait for the lock before exiting 75 (default 3600)
+#   MIGRATION_LOCK_DISABLED=1        run without the lock
+#
+# A stop signal (SIGTERM, SIGINT, SIGHUP) while the script waits for the lock ends the wait at
+# once: nothing is running yet. After that it depends on the form:
+#
+#   no arguments   the migration step that is running is not interrupted: a migration that is
+#                  stopped half way stays recorded as failed, and Prisma then refuses every later
+#                  run (P3009). The shell acts on the signal when the step ends, and starts no
+#                  other step. The container's grace period is the limit.
+#   one package    the signal ends the migrator at once, and the lock is released. A caller that
+#                  puts a time limit on the command (`timeout 600 pnpm ...`) gets that limit.
+#
 # Tracing (`set -x`) is never turned on here: connection strings are passed through the
 # environment and an assignment under tracing would print them.
 set -e
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+self="$root/scripts/$(basename "$0")"
 
 # A NODE_OPTIONS set at deploy time replaces the image's, so keep the CA distrust preload on it.
 # The entrypoint does the same; this covers the script being run on its own.
@@ -29,6 +48,36 @@ case " ${NODE_OPTIONS:-} " in
   *" --require=$root/scripts/distrust-cas.cjs "*) ;;
   *) export NODE_OPTIONS="--require=$root/scripts/distrust-cas.cjs${NODE_OPTIONS:+ $NODE_OPTIONS}" ;;
 esac
+
+# Set to 1 by the trap that the no-argument form installs.
+stop_requested=0
+
+stop_if_requested() {
+  if [ "$stop_requested" = "1" ]; then
+    echo "Stop requested, not starting the next migration step."
+    exit 143
+  fi
+}
+
+# Set by this script when it starts itself again under the lock.
+lock_held=0
+if [ "$1" = "--lock-held" ]; then
+  lock_held=1
+  shift
+fi
+
+# Runs this script again under the lock, unless the lock is already held or turned off. The lock
+# connection goes to the first variable in $1 that is set. With finish_step set, the lock script
+# says in the log that a stop signal waits for the step that is running.
+finish_step=
+under_lock() {
+  url_from="$1"
+  shift
+  if [ "$lock_held" = "1" ] || [ "$MIGRATION_LOCK_DISABLED" = "1" ]; then
+    return 0
+  fi
+  exec node "$root/scripts/migration-lock.mjs" --url-from "$url_from" ${finish_step:+--finish-step} -- sh "$self" --lock-held "$@"
+}
 
 # One package's migrations, the way its `db:migrate:deploy` or `db:migrate:status` script runs
 # them: from the package directory, with the package's node_modules/.bin on the PATH, which is
@@ -64,6 +113,17 @@ migrate_package() (
   exec_package "$@"
 )
 
+# 0 when a no-argument run would migrate something.
+anything_to_migrate() {
+  [ "$SKIP_POSTGRES_MIGRATIONS" != "1" ] && return 0
+  [ -n "$RUN_OPS_DATABASE_URL" ] && [ "$SKIP_RUN_OPS_MIGRATIONS" != "1" ] && return 0
+  [ -n "$RUN_OPS_LEGACY_DIRECT_URL" ] && [ "$SKIP_RUN_OPS_LEGACY_MIGRATIONS" != "1" ] && return 0
+  [ -n "$RUN_OPS_SHARDS" ] && [ "$SKIP_RUN_OPS_SHARD_MIGRATIONS" != "1" ] && return 0
+  [ "$SKIP_DASHBOARD_AGENT_MIGRATIONS" != "1" ] && return 0
+  [ -n "$CLICKHOUSE_URL" ] && [ "$SKIP_CLICKHOUSE_MIGRATIONS" != "1" ] && return 0
+  return 1
+}
+
 migrate_everything() {
   if [ "$SKIP_POSTGRES_MIGRATIONS" != "1" ]; then
     echo "Running prisma migrations"
@@ -77,6 +137,7 @@ migrate_everything() {
   # installs never set the URL, so this is a no-op there.
   if [ -n "$RUN_OPS_DATABASE_URL" ]; then
     if [ "$SKIP_RUN_OPS_MIGRATIONS" != "1" ]; then
+      stop_if_requested
       echo "Running run-ops migrations"
       migrate_package @internal/run-ops-database deploy
       echo "Run-ops migrations done"
@@ -92,6 +153,7 @@ migrate_everything() {
   # when that URL is configured; installs that never set it skip this entirely.
   if [ -n "$RUN_OPS_LEGACY_DIRECT_URL" ]; then
     if [ "$SKIP_RUN_OPS_LEGACY_MIGRATIONS" != "1" ]; then
+      stop_if_requested
       echo "Running legacy run-ops migrations"
       # A subshell, so the main database's URLs are back for the steps after this one.
       (
@@ -114,6 +176,7 @@ migrate_everything() {
   # RUN_OPS_SHARDS skip this entirely.
   if [ -n "$RUN_OPS_SHARDS" ]; then
     if [ "$SKIP_RUN_OPS_SHARD_MIGRATIONS" != "1" ]; then
+      stop_if_requested
       echo "Running run-ops shard migrations"
       # A malformed descriptor exits 1 here, so the run stops before it migrates any shard.
       shard_dsns=$(node "$root/scripts/runOpsShardDsns.mjs")
@@ -143,6 +206,7 @@ migrate_everything() {
   fi
 
   if [ "$SKIP_DASHBOARD_AGENT_MIGRATIONS" != "1" ]; then
+    stop_if_requested
     echo "Running dashboard agent migrations"
     migrate_package @internal/dashboard-agent-db deploy
     echo "Dashboard agent migrations done"
@@ -151,6 +215,7 @@ migrate_everything() {
   fi
 
   if [ -n "$CLICKHOUSE_URL" ] && [ "$SKIP_CLICKHOUSE_MIGRATIONS" != "1" ]; then
+    stop_if_requested
     echo "Running ClickHouse migrations..."
     export GOOSE_DRIVER=clickhouse
 
@@ -177,6 +242,11 @@ migrate_everything() {
 }
 
 if [ "$#" -eq 0 ]; then
+  if anything_to_migrate; then
+    finish_step=1
+    under_lock DIRECT_URL,DATABASE_URL
+  fi
+  trap 'stop_requested=1' TERM INT HUP
   migrate_everything
   exit 0
 fi
@@ -192,12 +262,26 @@ case "$action" in
     ;;
 esac
 
+# The lock goes to the main database when this environment has one, so a single package migrated
+# on its own still waits for containers that are migrating everything. Otherwise it goes to the
+# database the package migrates.
 case "$package" in
-  @trigger.dev/database | @internal/run-ops-database | @internal/dashboard-agent-db) ;;
+  @trigger.dev/database)
+    lock_url_from=DIRECT_URL,DATABASE_URL
+    ;;
+  @internal/run-ops-database)
+    lock_url_from=DIRECT_URL,DATABASE_URL,RUN_OPS_DATABASE_URL
+    ;;
+  @internal/dashboard-agent-db)
+    lock_url_from=DIRECT_URL,DATABASE_URL,DASHBOARD_AGENT_DIRECT_URL,DASHBOARD_AGENT_DATABASE_URL
+    ;;
   *)
     echo "migrate.sh: unknown package '$package' (expected @trigger.dev/database, @internal/run-ops-database or @internal/dashboard-agent-db)" >&2
     exit 2
     ;;
 esac
 
+if [ "$action" = "deploy" ]; then
+  under_lock "$lock_url_from" "$package" "$action"
+fi
 exec_package "$package" "$action"

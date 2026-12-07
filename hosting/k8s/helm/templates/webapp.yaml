@@ -211,30 +211,7 @@ spec:
               value: {{ .Values.s2.external.accessToken | quote }}
             {{- end }}
             {{- end }}
-            {{- if include "trigger-v4.postgres.useSecretUrl" . }}
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "trigger-v4.postgres.external.secretName" . }}
-                  key: {{ include "trigger-v4.postgres.external.databaseUrlKey" . }}
-            - name: DIRECT_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "trigger-v4.postgres.external.secretName" . }}
-                  key: {{ include "trigger-v4.postgres.external.directUrlKey" . }}
-            {{- else }}
-            {{- if .Values.postgres.deploy }}
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "trigger-v4.datastore.secretName" . }}
-                  key: password
-            {{- end }}
-            - name: DATABASE_URL
-              value: {{ include "trigger-v4.postgres.connectionString" . | quote }}
-            - name: DIRECT_URL
-              value: {{ include "trigger-v4.postgres.directUrl" . | quote }}
-            {{- end }}
+            {{- include "trigger-v4.webapp.postgresEnv" . | trim | nindent 12 }}
             {{- if and (include "trigger-v4.webapp.connectivityCheckEnabled" .) (include "trigger-v4.postgres.host" .) }}
             - name: DATABASE_HOST
               value: {{ include "trigger-v4.postgres.host" . | quote }}
@@ -424,23 +401,7 @@ spec:
             - name: INTERNAL_OTEL_METRIC_EXPORTER_INTERVAL_MS
               value: {{ .Values.webapp.observability.metrics.exporterIntervalMs | quote }}
             {{- end }}
-            {{- if and .Values.clickhouse.external.host .Values.clickhouse.external.existingSecret }}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "trigger-v4.clickhouse.external.secretName" . }}
-                  key: {{ include "trigger-v4.clickhouse.external.passwordKey" . }}
-            {{- else if .Values.clickhouse.deploy }}
-            {{- /* Same secret reference the bundled ClickHouse server uses, so a
-                   custom auth.existingSecret keeps the app and server in sync. */}}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.clickhouse.auth.existingSecret | default (include "trigger-v4.datastore.secretName" .) }}
-                  key: {{ .Values.clickhouse.auth.existingSecretKey | default "clickhouse-admin-password" }}
-            {{- end }}
-            - name: CLICKHOUSE_URL
-              value: {{ include "trigger-v4.clickhouse.url" . | quote }}
+            {{- include "trigger-v4.webapp.clickhouseEnv" . | trim | nindent 12 }}
             - name: CLICKHOUSE_LOG_LEVEL
               value: {{ .Values.webapp.clickhouse.logLevel | quote }}
             - name: RUN_REPLICATION_ENABLED
@@ -452,6 +413,9 @@ spec:
             {{- if not .Values.telemetry.enabled }}
             - name: TRIGGER_TELEMETRY_DISABLED
               value: "1"
+            {{- end }}
+            {{- if eq (include "trigger-v4.webapp.migrations.mode" .) "job" }}
+            {{- include "trigger-v4.webapp.skipMigrationsEnv" . | trim | nindent 12 }}
             {{- end }}
             {{- with .Values.webapp.extraEnvVars }}
             {{- toYaml . | nindent 12 }}

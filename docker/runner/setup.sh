@@ -4,9 +4,10 @@
 #
 # What the runtime needs from the base, and who uses it:
 #   Node.js 24             the server, the migration scripts, the entrypoint
-#   sh and core utilities  scripts/entrypoint.sh, migrate.sh, wait-for-it.sh, the pnpm stand-in,
-#                          and the launcher script of the Prisma CLI, which migrate.sh runs and
-#                          which needs sed (the list is in the check below)
+#   sh and core utilities  scripts/entrypoint.sh, migrate.sh (which the migration lock starts
+#                          with sh), wait-for-it.sh, the pnpm stand-in, and the launcher script
+#                          of the Prisma CLI, which migrate.sh runs and which needs sed
+#                          (the list is in the check below)
 #   nc                     scripts/wait-for-it.sh, only when DATABASE_HOST is set
 #   dumb-init              PID 1 in front of the server
 #   libc, libssl.so.3      Prisma's query engine and schema engine

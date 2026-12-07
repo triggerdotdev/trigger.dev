@@ -456,7 +456,7 @@ expanded via Kubernetes' `$(VAR)` syntax, not shell `${VAR}`. Kubelet
 substitutes `$(CLICKHOUSE_PASSWORD)` at container-creation time from the
 CLICKHOUSE_PASSWORD env var declared just before CLICKHOUSE_URL in
 webapp.yaml. Shell-style `${...}` does not work here because
-`docker/scripts/entrypoint.sh` assigns CLICKHOUSE_URL to GOOSE_DBSTRING
+`docker/scripts/migrate.sh` assigns CLICKHOUSE_URL to GOOSE_DBSTRING
 with a single-pass expansion (`export GOOSE_DBSTRING="$CLICKHOUSE_URL"`),
 so any inner `${...}` reaches goose verbatim and fails URL parsing.
 
@@ -730,4 +730,83 @@ Merge registry ingress annotations to avoid duplicates
 {{- $_ := set $annotations "external-dns.alpha.kubernetes.io/ttl" (.Values.registry.ingress.externalDns.ttl | toString) -}}
 {{- end -}}
 {{- toYaml $annotations -}}
+{{- end }}
+
+{{/*
+How database migrations run: "startup" (every webapp pod, at start, one at a time under a lock)
+or "job" (a pre-install/pre-upgrade hook Job; the webapp pods skip them).
+webapp.migrations is missing from values kept by `helm upgrade --reuse-values` on an older release.
+*/}}
+{{- define "trigger-v4.webapp.migrations.mode" -}}
+{{- $migrations := .Values.webapp.migrations | default dict -}}
+{{- $mode := $migrations.mode | default "startup" -}}
+{{- if not (has $mode (list "startup" "job")) -}}
+{{- fail (printf "webapp.migrations.mode must be \"startup\" or \"job\", got %q" $mode) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end }}
+
+{{/*
+PostgreSQL connection settings as container env entries. The webapp container and the migration
+Job both include this, so they always connect the same way.
+*/}}
+{{- define "trigger-v4.webapp.postgresEnv" -}}
+{{- if include "trigger-v4.postgres.useSecretUrl" . }}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "trigger-v4.postgres.external.secretName" . }}
+      key: {{ include "trigger-v4.postgres.external.databaseUrlKey" . }}
+- name: DIRECT_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "trigger-v4.postgres.external.secretName" . }}
+      key: {{ include "trigger-v4.postgres.external.directUrlKey" . }}
+{{- else }}
+{{- if .Values.postgres.deploy }}
+- name: POSTGRES_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "trigger-v4.datastore.secretName" . }}
+      key: password
+{{- end }}
+- name: DATABASE_URL
+  value: {{ include "trigger-v4.postgres.connectionString" . | quote }}
+- name: DIRECT_URL
+  value: {{ include "trigger-v4.postgres.directUrl" . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+ClickHouse password and URL as container env entries, for the webapp container and the migration
+Job. CLICKHOUSE_PASSWORD has to come first: the URL refers to it as $(CLICKHOUSE_PASSWORD).
+*/}}
+{{- define "trigger-v4.webapp.clickhouseEnv" -}}
+{{- if and .Values.clickhouse.external.host .Values.clickhouse.external.existingSecret }}
+- name: CLICKHOUSE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "trigger-v4.clickhouse.external.secretName" . }}
+      key: {{ include "trigger-v4.clickhouse.external.passwordKey" . }}
+{{- else if .Values.clickhouse.deploy }}
+{{- /* Same secret reference the bundled ClickHouse server uses, so a
+       custom auth.existingSecret keeps the app and server in sync. */}}
+- name: CLICKHOUSE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.clickhouse.auth.existingSecret | default (include "trigger-v4.datastore.secretName" .) }}
+      key: {{ .Values.clickhouse.auth.existingSecretKey | default "clickhouse-admin-password" }}
+{{- end }}
+- name: CLICKHOUSE_URL
+  value: {{ include "trigger-v4.clickhouse.url" . | quote }}
+{{- end }}
+
+{{/*
+Switches off every migration step in the webapp container. Used when the migration Job runs them.
+*/}}
+{{- define "trigger-v4.webapp.skipMigrationsEnv" -}}
+{{- range list "SKIP_POSTGRES_MIGRATIONS" "SKIP_RUN_OPS_MIGRATIONS" "SKIP_RUN_OPS_LEGACY_MIGRATIONS" "SKIP_RUN_OPS_SHARD_MIGRATIONS" "SKIP_DASHBOARD_AGENT_MIGRATIONS" "SKIP_CLICKHOUSE_MIGRATIONS" }}
+- name: {{ . }}
+  value: "1"
+{{- end }}
 {{- end }}

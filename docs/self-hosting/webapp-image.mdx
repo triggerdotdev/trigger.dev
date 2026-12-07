@@ -64,7 +64,7 @@ Any other `pnpm` command exits with code 1 and a message that names the command 
 
 What to do instead of a package manager inside a container:
 
-- **Run migrations.** Use `./scripts/migrate.sh` from `/triggerdotdev`. With no arguments it runs every migration step; with a package name it runs that package's migrations (`deploy`) or reports them (`status`).
+- **Run migrations.** Use `./scripts/migrate.sh` from `/triggerdotdev`. With no arguments it runs every migration step; with a package name it runs that package's migrations (`deploy`) or reports them (`status`). See [Database migrations](/self-hosting/migrations).
 - **Run the Prisma CLI.** It is installed with the database package. Use it by path where you used `npx prisma` or `pnpm exec prisma`:
 
   ```bash
@@ -116,6 +116,8 @@ Push the image to a registry your hosts can pull from, then point the install at
         tag: "v4.x.y"
     ```
 
+    With [`webapp.migrations.mode: job`](/self-hosting/migrations#run-migrations-as-a-separate-job), the migration Job uses the same image.
+
   </Tab>
   <Tab title="Docker Compose">
     The compose file names the published image, so replace it in an override file. Save this next to `docker-compose.yml` in `hosting/docker/webapp`:
@@ -131,6 +133,8 @@ Push the image to a registry your hosts can pull from, then point the install at
     ```bash
     docker compose -f docker-compose.yml -f docker-compose.image.yml up -d
     ```
+
+    If you run migrations as a [separate `migrate` service](/self-hosting/migrations#run-migrations-as-a-separate-job), give that service the same `image`.
 
   </Tab>
 </Tabs>

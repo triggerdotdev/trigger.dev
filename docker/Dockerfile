@@ -191,4 +191,9 @@ RUN --mount=type=bind,source=docker/runner/prisma-engines.cjs,target=/mnt/prisma
     --mount=type=bind,from=prisma-engines,target=/mnt/prisma-engines \
     node /mnt/prisma-engines.cjs
 
+# The migration lock (scripts/migration-lock.mjs) loads its Postgres client from the dashboard
+# agent's package. Without the client a container still starts, but migrates without the lock, so
+# a missing client fails the build here.
+RUN node --input-type=module -e "(await import('/triggerdotdev/scripts/migration-lock.mjs')).loadPostgresClient()"
+
 CMD ["./scripts/entrypoint.sh"]

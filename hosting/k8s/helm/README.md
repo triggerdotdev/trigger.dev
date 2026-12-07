@@ -369,12 +369,14 @@ webapp:
     timeoutSeconds: 1
     failureThreshold: 5
     successThreshold: 1
+  # On by default: holds the liveness probe back while the pod migrates the databases or waits
+  # for another pod to finish migrating (30 minutes with these values).
   startupProbe:
-    enabled: false
+    enabled: true
     initialDelaySeconds: 0
     periodSeconds: 10
     timeoutSeconds: 5
-    failureThreshold: 60
+    failureThreshold: 180
     successThreshold: 1
 
 # Supervisor health probes
@@ -447,6 +449,22 @@ supervisor:
     labels:
       release: prometheus-stack
 ```
+
+## Database migrations
+
+By default every webapp pod runs the database migrations (PostgreSQL and ClickHouse) when it starts. Pods that start together take turns: one holds a lock in PostgreSQL and migrates, the others wait and then find nothing left to do. The startup probe keeps a pod from being restarted while it migrates or waits.
+
+To run them once per install or upgrade instead, as a `pre-install,pre-upgrade` hook Job:
+
+```yaml
+webapp:
+  migrations:
+    mode: job
+```
+
+The Job runs `./scripts/migrate.sh` in the webapp image, and the webapp pods start with every `SKIP_*_MIGRATIONS` variable set. It needs an external PostgreSQL and ClickHouse (`postgres.deploy: false`, `clickhouse.deploy: false`), since a pre-install hook runs before the bundled databases exist. Everything the Job refers to (the database Secrets, anything in `webapp.extraEnvVars`, `webapp.extraVolumes` and `webapp.extraVolumeMounts`) has to exist before the release. `helm` waits for the Job, so pass `--timeout` with room for your longest migration.
+
+See [Database migrations](https://trigger.dev/docs/self-hosting/migrations) for details.
 
 ## Operations
 

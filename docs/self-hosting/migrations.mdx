@@ -1,0 +1,263 @@
+---
+title: "Database migrations"
+description: "How a self-hosted webapp migrates PostgreSQL and ClickHouse when it starts, how replicas that start together take turns, and how to run migrations as a separate job."
+sidebarTitle: "Migrations"
+---
+
+**Every webapp container migrates PostgreSQL and ClickHouse before it starts serving, and containers that start together take turns under one lock.** You don't need to configure anything for this. Larger installs can run the migrations once, as a separate job, and have the webapp containers skip them.
+
+<Note>
+  The migration lock, `./scripts/migrate.sh` and the chart's `webapp.migrations.mode` arrive in the
+  first release after v4.9.3. Earlier releases migrate at start without a lock, so replicas that
+  start together can interrupt each other. The [troubleshooting](#troubleshooting) steps apply to
+  every release.
+</Note>
+
+## How migrations run at start
+
+The webapp's entrypoint runs `./scripts/migrate.sh` before it starts the server. The script runs these steps in order, each only when it is configured:
+
+| Step                             | Runs when               | Skip with                           |
+| :------------------------------- | :---------------------- | :---------------------------------- |
+| Main database (PostgreSQL)       | always                  | `SKIP_POSTGRES_MIGRATIONS=1`        |
+| Dashboard agent (PostgreSQL)     | always                  | `SKIP_DASHBOARD_AGENT_MIGRATIONS=1` |
+| ClickHouse                       | `CLICKHOUSE_URL` is set | `SKIP_CLICKHOUSE_MIGRATIONS=1`      |
+
+The whole run happens while the container holds a PostgreSQL advisory lock on the main database (`DIRECT_URL`). With several replicas:
+
+1. The first container to connect takes the lock and migrates.
+2. The others wait and log a line every 30 seconds:
+
+   ```bash
+   [migration-lock] waiting 30s: another container (10.0.3.17, Postgres backend 4821, connected 31s ago) holds the migration lock (giving up after 3600s)
+   ```
+
+3. When the lock is free, the next container takes it, finds nothing left to apply, and starts.
+
+A container that waits longer than `MIGRATION_LOCK_TIMEOUT_SECONDS` (one hour by default) exits with code 75 without migrating anything, and your orchestrator restarts it. If the container holding the lock dies, PostgreSQL releases the lock with its connection and the next container takes over.
+
+A container that is told to stop (`SIGTERM`) while it waits for the lock exits right away with code 143. It holds nothing, so nothing is lost. A webapp container that is told to stop in the middle of its startup migrations, or a job that runs `./scripts/migrate.sh` with no arguments, finishes the step it is in, starts no further step, and then exits with code 143 without starting the server:
+
+```bash
+[migration-lock] SIGTERM received while the migrations run: finishing the current step first, because a migration that is stopped half way stays recorded as failed and blocks every later start (P3009). This container exits when the step ends, or when the orchestrator's grace period runs out.
+```
+
+Your orchestrator still decides how long that may take: when its grace period ends (10 seconds by default for `docker stop` and Compose, 30 seconds for a Kubernetes pod), the container is killed, and a migration that was still running is left as [failed](#every-start-stops-on-p3009). If your migrations take longer than the grace period, raise it (`stop_grace_period` in Compose, `terminationGracePeriodSeconds` in Kubernetes) or [run them as a job](#run-migrations-as-a-separate-job).
+
+A command that migrates one package (`./scripts/migrate.sh <package> deploy`, which is also what the image's `pnpm --filter <package> db:migrate:deploy` runs) is different: `SIGTERM` ends it at once and releases the lock. A time limit you put around it, such as `timeout 600 pnpm --filter @trigger.dev/database db:migrate:deploy`, is a hard limit, and a migration it cuts off can be left as failed.
+
+<Note>
+  `DIRECT_URL` must be a direct connection to PostgreSQL, or a pooler in session mode. The lock
+  belongs to one database session, and a pooler in transaction mode (PgBouncer's `pool_mode =
+  transaction`, and most hosted poolers) sends each statement to whichever server connection is
+  free. The container checks for this at every start. When the connection is pooled that way, or
+  the connection string has `pgbouncer=true`, it takes no lock, logs a warning and [migrates
+  without it](#the-log-says-the-migrations-run-without-the-lock).
+</Note>
+
+## Run migrations as a separate job
+
+`./scripts/migrate.sh` with no arguments runs every step under the lock and exits 0. Run it once per install or upgrade, and start the webapp containers with the three `SKIP_*_MIGRATIONS` variables set to `1`. The job and the webapp use the same image and the same database settings.
+
+Use this when migrations take minutes on your data, when you want them to run under a database user the webapp doesn't use, or when you want an upgrade to stop before any replica is replaced if a migration fails.
+
+<Tabs>
+  <Tab title="Kubernetes">
+    Set the migration mode in your Helm values:
+
+    ```yaml values.yaml
+    webapp:
+      migrations:
+        mode: job
+    ```
+
+    The chart then runs the migrations in a `pre-install,pre-upgrade` hook Job and sets the skip variables on the webapp pods. Three things to know:
+
+    - The Job runs before the release's own resources exist, so this mode needs an [external PostgreSQL and ClickHouse](/self-hosting/kubernetes#external-services). The chart refuses `mode: job` with the bundled databases.
+    - Everything the Job refers to has to exist before the release: the database Secrets, and anything in `webapp.extraEnvVars`, `webapp.extraVolumes` and `webapp.extraVolumeMounts`, which the Job also gets.
+    - `helm` waits for the Job. Pass `--timeout` with room for your longest migration, for example `--timeout 30m`.
+
+    A failed Job fails the install or upgrade and stays in the namespace so you can read its logs:
+
+    ```bash
+    kubectl logs job/trigger-migrate -n trigger
+    ```
+
+  </Tab>
+  <Tab title="Docker Compose">
+    Add a one-shot service that migrates, and make the webapp wait for it:
+
+    ```yaml docker-compose.migrate.yml
+    services:
+      migrate:
+        image: ghcr.io/triggerdotdev/trigger.dev:${TRIGGER_IMAGE_TAG:-latest}${WEBAPP_IMAGE_TAG_SUFFIX:-}
+        restart: "no"
+        command: ./scripts/migrate.sh
+        depends_on:
+          postgres:
+            condition: service_healthy
+          clickhouse:
+            condition: service_healthy
+        networks:
+          - webapp
+        environment:
+          DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/main?schema=public&sslmode=disable}
+          DIRECT_URL: ${DIRECT_URL:-postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/main?schema=public&sslmode=disable}
+          CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://${CLICKHOUSE_USER:-default}:${CLICKHOUSE_PASSWORD}@clickhouse:8123?secure=false}
+
+      webapp:
+        depends_on:
+          migrate:
+            condition: service_completed_successfully
+        environment:
+          SKIP_POSTGRES_MIGRATIONS: 1
+          SKIP_DASHBOARD_AGENT_MIGRATIONS: 1
+          SKIP_CLICKHOUSE_MIGRATIONS: 1
+    ```
+
+    Save it next to `docker-compose.yml` in `hosting/docker/webapp` and start the stack with both files:
+
+    ```bash
+    docker compose -f docker-compose.yml -f docker-compose.migrate.yml up -d
+    ```
+
+  </Tab>
+</Tabs>
+
+If a job and webapp containers without the skip variables start at the same time, they take turns under the same lock.
+
+## Settings
+
+| Name                             | Default | Description                                                                                                                                                             |
+| :------------------------------- | :------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MIGRATION_LOCK_TIMEOUT_SECONDS` | 3600    | How long a container waits for another container's migrations before it exits with code 75.                                                                             |
+| `MIGRATION_LOCK_DISABLED`        | —       | Set to `1` to migrate without the lock. Only for a `DIRECT_URL` that can't hold a session lock; containers that start together then migrate at the same time.           |
+| `SKIP_*_MIGRATIONS`              | —       | Set to `1` to skip a step (see the table above). With every step skipped, the container opens no lock connection.                                                       |
+
+On Kubernetes, the chart's startup probe decides how long a pod may spend migrating or waiting before it is restarted: 30 minutes by default (`webapp.startupProbe.failureThreshold` × `periodSeconds`). A restart in the middle of a migration can leave it recorded as failed, so raise the threshold if your migrations take longer, or run them as a job.
+
+## Troubleshooting
+
+### A container exits with code 75 after waiting for the migration lock
+
+Another session held the lock for longer than `MIGRATION_LOCK_TIMEOUT_SECONDS`. The last log line names it:
+
+```bash
+[migration-lock] gave up after 3600s: the migration lock is still held by another container (10.0.3.17, Postgres backend 4821, connected 3604s ago). Either it is still migrating, or its session is stuck. Nothing was migrated by this container. Set MIGRATION_LOCK_TIMEOUT_SECONDS to wait longer.
+```
+
+Check the logs of the container at that address. If it is still migrating, wait (the restarted container waits again) or raise `MIGRATION_LOCK_TIMEOUT_SECONDS`. If no container is migrating any more, end the session that holds the lock, using the backend number from the log:
+
+```sql
+SELECT pg_terminate_backend(4821);
+```
+
+### The log says the migrations run without the lock
+
+The container could not use the lock, so it migrated the way releases before the lock did: on its own, without waiting for other containers. The migrations still run and the container still starts. With one replica this changes nothing. With several replicas that start at the same moment, they migrate at the same time, which is how an upgrade can end in [P3009](#every-start-stops-on-p3009).
+
+The warning says which of two things happened. The lock connection could not be opened:
+
+```bash
+[migration-lock] could not open the lock connection: <error>. Running the migrations without the lock; containers that start at the same moment are not serialized.
+```
+
+The error is the one PostgreSQL or the TLS handshake gave. If the migrations themselves then succeed, the lock connection is the only one that failed: check the TLS options in `DIRECT_URL`. The lock connection reads `sslmode`, `sslaccept`, `sslcert` (or `sslrootcert`), `sslidentity` and `sslpassword`, and a certificate path that is not absolute is read from the Prisma schema folder (`internal-packages/database/prisma` in the image), as Prisma does. A file that can't be read is named in the error.
+
+Or the connection goes through a pooler in transaction mode:
+
+```bash
+[migration-lock] DIRECT_URL goes through a connection pooler in transaction mode (two connections reached the same Postgres backend), which cannot hold the migration lock. Running the migrations without the lock; containers that start at the same moment are not serialized. To fix this, point DIRECT_URL at a direct PostgreSQL connection (or a pooler in session mode), or run the migrations as a single job (./scripts/migrate.sh) and set the SKIP_*_MIGRATIONS variables on the webapp containers.
+```
+
+The text in parentheses is what the container saw: two of its connections were served by the same PostgreSQL backend, statements on one connection were served by different backends, or the connection string has `pgbouncer=true`. Either fix works:
+
+- Point `DIRECT_URL` at PostgreSQL itself, or at a pooler in session mode. `DATABASE_URL` can stay on the pooler. When `DIRECT_URL` is not set, the lock uses `DATABASE_URL`.
+- [Run the migrations as a separate job](#run-migrations-as-a-separate-job). One job needs no lock, and the webapp containers skip the migrations.
+
+If you can do neither and want the warning gone, set `MIGRATION_LOCK_DISABLED=1`.
+
+### Every start stops on P3009
+
+```bash
+Error: P3009
+migrate found failed migrations in the target database, new migrations will not be applied.
+The `20261023120000_session_run_session_id_triggered_at_id_index` migration started at 2026-11-12 08:14:02.118 UTC failed
+```
+
+A migration was interrupted or failed part way, and Prisma refuses to continue until you say what to do with it. This happens when a container is killed in the middle of a migration, for example when it is told to stop and its grace period runs out before the migration it is running has finished. On releases without the migration lock it also happens when several replicas start together during an upgrade: one replica's index build is cancelled by a deadlock with the others (`ERROR: deadlock detected` in the PostgreSQL log).
+
+What to do depends on how the migration stopped, and Prisma's record of it says which:
+
+```sql
+SELECT migration_name, logs FROM _prisma_migrations
+WHERE finished_at IS NULL AND rolled_back_at IS NULL;
+```
+
+- **`logs` has an error.** A statement in the migration failed (the deadlock above is one). PostgreSQL undid the migration file, so nothing of it is left, except that an index build that was cut off can leave a half-built index (the last step). Follow the steps below.
+- **`logs` is empty.** The container was killed while the migration ran. PostgreSQL goes on running a migration after its container is gone, so it has usually been applied in full without Prisma recording it. Read the migration's SQL (`internal-packages/database/prisma/migrations/<migration name>/migration.sql` in the image) and check whether what it creates or changes is in the database. If all of it is, follow the steps below with `--applied` in place of `--rolled-back`: applying the migration a second time would fail, or repeat a change that removes data. If nothing of it is there, follow the steps as written.
+
+A few migration files contain their own `COMMIT`. For one of those, in either case, the statements before the `COMMIT` can be in the database while the later ones are not. Run the missing statements by hand, then follow the steps below with `--applied`.
+
+<Steps>
+  <Step title="Mark the migration as rolled back">
+    This tells Prisma to apply the migration named in the error again at the next start. The webapp containers are restarting at this point, so you can't `exec` into one. Run the command in a one-off container that has the same image and settings.
+
+    **Docker Compose.** Run this from the directory that holds your `docker-compose.yml`, with the same `-f` options you start the stack with:
+
+    ```bash
+    docker compose run --rm --no-deps webapp sh -c \
+      'cd /triggerdotdev/internal-packages/database && node_modules/.bin/prisma migrate resolve --rolled-back "<migration name>"'
+    ```
+
+    `--no-deps` keeps Compose from starting other services first. Without it, a separate `migrate` service would run before the command and fail on the same error.
+
+    **Kubernetes.** Copy one of the webapp pods into a pod that runs the command instead of the webapp. The copy keeps the pod's environment variables and Secrets:
+
+    ```bash
+    POD=$(kubectl get pods -n trigger -l app.kubernetes.io/component=webapp -o name | head -n 1)
+
+    kubectl debug -n trigger "$POD" --copy-to=trigger-resolve --profile=general --container=webapp -- sh -c \
+      'cd /triggerdotdev/internal-packages/database && node_modules/.bin/prisma migrate resolve --rolled-back "<migration name>"; sleep 3600'
+
+    kubectl logs -n trigger trigger-resolve -c webapp
+    ```
+
+    Keep the `sleep`: it stops the copy from restarting and running the command again while a webapp pod applies the migration. Delete the copy when its log shows the result:
+
+    ```bash
+    kubectl delete pod -n trigger trigger-resolve
+    ```
+
+    On both, the command prints `Migration <migration name> marked as rolled back.` (or `marked as applied.`)
+
+  </Step>
+  <Step title="Wait for the webapp">
+    Its containers are still restarting, so the next attempt applies the migration and starts. If you run migrations as a separate job, run the job again: `docker compose up -d`, or `helm upgrade`.
+
+    If the migration fails again, read its error before you retry. A migration that fails because of your data, such as a value that breaks a new constraint, fails the same way each time: fix the cause first.
+  </Step>
+  <Step title="Check for an invalid index">
+    An interrupted index build can leave one behind. See the next section.
+  </Step>
+</Steps>
+
+### An index is left invalid
+
+Most migrations that add an index build it with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`. If that build is interrupted, PostgreSQL keeps the half-built index and marks it invalid. The migration then sees that the index exists and skips it when it runs again, so the index stays invalid: queries don't use it, and writes still pay for it.
+
+Find invalid indexes in the main database:
+
+```sql
+SELECT indexrelid::regclass AS index_name, indrelid::regclass AS table_name
+FROM pg_index
+WHERE NOT indisvalid;
+```
+
+Rebuild each one without blocking writes:
+
+```sql
+REINDEX INDEX CONCURRENTLY "SessionRun_sessionId_triggeredAt_id_idx";
+```
+
+Run the first query again to confirm it returns no rows.

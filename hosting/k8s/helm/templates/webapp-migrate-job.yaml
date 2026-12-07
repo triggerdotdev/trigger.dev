@@ -1,0 +1,89 @@
+{{- if eq (include "trigger-v4.webapp.migrations.mode" .) "job" }}
+{{- /*
+The Job is a pre-install hook, so it runs before anything this chart creates exists. It can only
+reach databases that are already there.
+*/}}
+{{- if or .Values.postgres.deploy .Values.clickhouse.deploy }}
+{{- fail "webapp.migrations.mode=job needs an external PostgreSQL and ClickHouse (postgres.deploy=false and clickhouse.deploy=false): the migration Job runs before the release's own resources exist, so the bundled databases are not there yet on install. Use the default webapp.migrations.mode=startup with the bundled databases." }}
+{{- end }}
+{{- $job := .Values.webapp.migrations.job | default dict }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "trigger-v4.fullname" . }}-migrate
+  labels:
+    {{- $component := "migrate" }}
+    {{- include "trigger-v4.componentLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" $component) | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # A failed Job is kept so its logs can be read; the next install or upgrade replaces it.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $job.backoffLimit | default 0 }}
+  {{- with $job.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ . }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "trigger-v4.componentSelectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" $component) | nindent 8 }}
+      {{- with $job.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      {{- if $job.serviceAccountName }}
+      serviceAccountName: {{ $job.serviceAccountName }}
+      {{- else }}
+      # The Job never calls the Kubernetes API, so the default ServiceAccount's token stays out.
+      automountServiceAccountToken: false
+      {{- end }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        fsGroup: 1000
+        {{- with .Values.webapp.podSecurityContext }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: migrate
+          securityContext:
+            {{- toYaml .Values.webapp.securityContext | nindent 12 }}
+          image: {{ include "trigger-v4.image" . }}
+          imagePullPolicy: {{ .Values.webapp.image.pullPolicy }}
+          # Every migration step, under the migration lock, then exit.
+          command:
+            - ./scripts/migrate.sh
+          resources:
+            {{- toYaml ($job.resources | default dict) | nindent 12 }}
+          env:
+            {{- include "trigger-v4.webapp.postgresEnv" . | trim | nindent 12 }}
+            {{- include "trigger-v4.webapp.clickhouseEnv" . | trim | nindent 12 }}
+            {{- with .Values.webapp.extraEnvVars }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.webapp.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.webapp.extraVolumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.webapp.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.webapp.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.webapp.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -186,6 +186,33 @@ webapp:
     labels: {}
     basicAuth: {}
 
+  # Database migrations (PostgreSQL and ClickHouse)
+  migrations:
+    # How migrations run:
+    #   startup - every webapp pod runs them when it starts. Pods that start together take turns:
+    #             one holds a lock in PostgreSQL and migrates, the others wait for it.
+    #   job     - a pre-install/pre-upgrade hook Job runs them once and the webapp pods skip them.
+    #             Needs an external PostgreSQL and ClickHouse (postgres.deploy=false and
+    #             clickhouse.deploy=false), because the Job runs before this release's own
+    #             resources exist. Pass `--timeout` to helm with room for your longest migration.
+    mode: startup
+    # Settings for the hook Job (mode: job). It runs the webapp image with the webapp's database
+    # settings, extraEnvVars, extraVolumes and extraVolumeMounts. Everything those refer to has to
+    # exist before the release is installed. The Job gets all of extraEnvVars, secrets included,
+    # because the migrations read some of their settings from there.
+    job:
+      # Retries after a failed run. A failed migration usually needs a look before it is retried.
+      backoffLimit: 0
+      # Stop the Job after this many seconds. Empty means no limit: stopping a migration half
+      # way can leave it recorded as failed.
+      activeDeadlineSeconds: ""
+      # ServiceAccount for the Job's pod. It has to exist before the release is installed; the
+      # webapp's own ServiceAccount does not on a first install. Empty uses the namespace default,
+      # without mounting its token.
+      serviceAccountName: ""
+      podAnnotations: {}
+      resources: {}
+
   # Health probe configuration
   livenessProbe:
     enabled: true
@@ -201,12 +228,16 @@ webapp:
     timeoutSeconds: 10
     failureThreshold: 5
     successThreshold: 1
+  # The webapp migrates the databases before it starts serving, and waits its turn when another
+  # pod is migrating. The startup probe holds the liveness probe back for that long (30 minutes
+  # with these values), so a pod is not restarted in the middle of a migration. Raise
+  # failureThreshold if your migrations take longer, or run them as a Job (migrations.mode).
   startupProbe:
-    enabled: false
+    enabled: true
     initialDelaySeconds: 0
     periodSeconds: 10
     timeoutSeconds: 5
-    failureThreshold: 60
+    failureThreshold: 180
     successThreshold: 1
 
   clickhouse:

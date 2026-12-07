@@ -154,7 +154,7 @@ Confirm every component reached a healthy state:
 kubectl get pods -n trigger
 ```
 
-The webapp, supervisor, and each bundled datastore pod should report `Running` with all containers `READY`. Migrations and bootstrap run inside the webapp pod rather than as separate jobs, so if the webapp stays unready, check its logs. If a pod is stuck in `Pending` or `CrashLoopBackOff`, jump to [Troubleshooting](#troubleshooting).
+The webapp, supervisor, and each bundled datastore pod should report `Running` with all containers `READY`. By default, [migrations](/self-hosting/migrations) and bootstrap run inside the webapp pod rather than as separate jobs, so if the webapp stays unready, check its logs. If a pod is stuck in `Pending` or `CrashLoopBackOff`, jump to [Troubleshooting](#troubleshooting).
 
 Once you can sign in and trigger a run, you've validated the stack. For a deployment that survives restarts, upgrades, and load, move on to the production install.
 
@@ -632,6 +632,8 @@ With external datastores, secrets, registry, and authentication in place, you ha
 
 Your generated secrets, data volumes, and the bundled ClickHouse are preserved and migrated automatically. Before running `helm upgrade`, complete any prerequisites below that apply to your installation.
 
+Each webapp pod migrates the databases when it starts, and pods that start together take turns. To run the migrations once per upgrade in a Helm hook Job instead, see [Database migrations](/self-hosting/migrations#run-migrations-as-a-separate-job).
+
 <AccordionGroup>
   <Accordion title="You upgrade from a chart that deploys Electric">
     Unset the global `realtimeBackend` feature flag and any organization overrides, or set them to `native`, before upgrading. Organization overrides take precedence over the global flag, and the global flag takes precedence over `REALTIME_BACKEND_DEFAULT`.
@@ -674,6 +676,12 @@ Your generated secrets, data volumes, and the bundled ClickHouse are preserved a
     The keys are `clickhouse-admin-password`, `postgres-password`, and `minio-root-user` / `minio-root-password`.
   </Accordion>
 
+  <Accordion title="You set the webapp's probes, or rely on a quick restart of a pod that hangs at start">
+    Charts after 4.9.3 turn the webapp's startup probe on by default (`webapp.startupProbe.enabled: true`) and give it 30 minutes (`failureThreshold: 180` with `periodSeconds: 10`, up from 60). The liveness probe now waits until the pod has answered `/healthcheck` once, so a pod that is migrating the databases, or waiting for another pod to finish, is no longer restarted part way.
+
+    Values you set under `webapp.startupProbe` still win. If you set `enabled: false`, or a short `failureThreshold`, check that it leaves room for your longest migration: a restart in the middle of one can leave it recorded as failed. See [Database migrations](/self-hosting/migrations).
+
+  </Accordion>
   <Accordion title="You run commands with npm or pnpm inside the webapp or supervisor containers">
     Images after v4.9.3 contain no Node.js package manager. The migration commands and the supervisor start command that earlier releases ran through `pnpm` keep working; anything else needs another way. See [No package manager in the images](/self-hosting/webapp-image#no-package-manager-in-the-images).
 
@@ -770,6 +778,7 @@ kubectl delete namespace trigger
 - **Deploy fails**: Verify registry access and authentication
 - **Pods stuck pending**: Describe the pod and check the events
 - **Worker token issues**: Check webapp and supervisor logs for errors
+- **Webapp exits on `P3009` or waits for the migration lock**: See [Database migrations](/self-hosting/migrations#troubleshooting)
 
 See the [Docker troubleshooting](/self-hosting/docker#troubleshooting) section for more information.
 
