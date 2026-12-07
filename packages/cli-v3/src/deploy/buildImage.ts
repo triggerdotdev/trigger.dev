@@ -905,7 +905,7 @@ export const BASE_IMAGE: Record<BuildRuntime, string> = {
   bun: BUN_LEGACY_BASE_IMAGE,
   "bun-legacy": BUN_LEGACY_BASE_IMAGE,
   "bun-1.4":
-    "triggerdotdev/bun:1.4-bookworm@sha256:91c471435cbf097e2301f17ec456cc398dc9ce9161d2317f4bbbd9cdae73a86e",
+    "triggerdotdev/bun:1.4-bookworm@sha256:ea45da91013847ccae499d91e9a569a258880bb0c8763b787947b23415554875",
   node: "triggerdotdev/node:24-bookworm@sha256:5e793c37441944a967373ccaa870eeadd53b002659833df18a1c6cc60ee3cd88",
   "node-22":
     "triggerdotdev/node:22-bookworm@sha256:fbff16cfafe759265990b1d221024fa23b1d22ecbd15aec9b6723293bb6d4b47",
@@ -919,7 +919,7 @@ export const BUILD_IMAGE: Record<BuildRuntime, string> = {
   bun: BUN_LEGACY_BUILD_IMAGE,
   "bun-legacy": BUN_LEGACY_BUILD_IMAGE,
   "bun-1.4":
-    "triggerdotdev/bun:1.4-bookworm-build@sha256:9b16175d5bd65d036beae9f04518c0b6c8327aa5d7855002188899fb6f9a7376",
+    "triggerdotdev/bun:1.4-bookworm-build@sha256:84de22f86f6934b3b4e4ede26fd92c8d66d2855e52de207e5754996762a03f78",
   node: "triggerdotdev/node:24-bookworm-build@sha256:a06fb6ae57b679ef6d26ced9665344fb975ea82c111838a42bf29255184de502",
   "node-22":
     "triggerdotdev/node:22-bookworm-build@sha256:de596e0723275d046710b19982cf3358f4a6ba84ecb51ef81db145b24924c3ac",

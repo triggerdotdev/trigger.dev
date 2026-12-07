@@ -383,7 +383,7 @@ function bunRuntimeWarning(runtime: unknown): string | undefined {
       { timeZone: "UTC", year: "numeric", month: "long", day: "numeric" }
     );
 
-    return `The "${runtime}" runtime (Bun 1.3.3 with Node.js 20) is deprecated, and deploys using it will be rejected from ${removalDate}. Switch to "bun-1.4": it runs Bun 1.4.4 on an image with no Node.js binary, so tasks that spawn \`node\` need it added with a build extension. See https://trigger.dev/docs/guides/frameworks/bun`;
+    return `The "${runtime}" runtime (Bun 1.3.3 with Node.js 20) is deprecated, and deploys using it will be rejected from ${removalDate}. Switch to "bun-1.4": it runs Bun 1.4.5 on an image with no Node.js binary, so tasks that spawn \`node\` need it added with a build extension. See https://trigger.dev/docs/guides/frameworks/bun`;
   }
 
   if (isBunRuntime(runtime)) {
