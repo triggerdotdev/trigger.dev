@@ -91,6 +91,7 @@ export const FEATURE_FLAG = {
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
   supportAccessSettingsEnabled: "supportAccessSettingsEnabled",
   runTokenInjection: "runTokenInjection",
+  rootKeyInjectionSettings: "rootKeyInjectionSettings",
   externalOidc: "externalOidc",
   trustedDeploysEnabled: "trustedDeploysEnabled",
   sandboxTasks: "sandboxTasks",
@@ -315,6 +316,7 @@ export const FeatureFlagCatalog = {
   // Injects a signed per-attempt TRIGGER_RUN_TOKEN into deployed runs. Org override wins over
   // the global value. Requires RUN_TOKEN_ISSUER_URL and an active internal run signing key.
   [FEATURE_FLAG.runTokenInjection]: z.boolean(),
+  [FEATURE_FLAG.rootKeyInjectionSettings]: z.boolean(),
   // Org override wins over the global value; off by default.
   [FEATURE_FLAG.externalOidc]: z.boolean(),
   // Lets tasks be sandboxes. Org override wins over the global value; off by default.

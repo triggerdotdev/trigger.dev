@@ -13,6 +13,7 @@ import { logger } from "~/services/logger.server";
 import { mintRunToken, runTokenInjectionEnabled } from "~/services/oidc/runToken.server";
 import { rootKeyInjectionDisabled } from "./rootKeyInjectionPolicy.server";
 import { singleton } from "~/utils/singleton";
+import { isPlainFlagObject } from "~/v3/featureFlags";
 import { pinnedRunPolicy, runTokenScopes } from "./runExecutionPolicy.server";
 
 // Statuses in which the heartbeating runner still owns a live attempt, including the restore
@@ -166,14 +167,15 @@ async function issue(
     return { result: "skipped", reason: "identity_mismatch" };
   }
 
-  const { environment, taskIdentifier, deploymentFriendlyId, pinned } = identity;
+  const { environment, taskIdentifier, deploymentFriendlyId, pinned, requiresRunToken } = identity;
   // A policy run's token is only refreshed for the sandbox runner created for that run.
   if (pinned && sandboxRunId !== run.friendlyId) {
     return { result: "skipped", reason: "identity_mismatch" };
   }
-  // A policy run has no root key, so its token is refreshed whatever the injection flag says.
+  // An attempt started without a root key must keep renewing even if the setting changes.
   if (
     !pinned &&
+    !requiresRunToken &&
     !rootKeyInjectionDisabled(environment) &&
     !runTokenInjectionEnabled(environment.organization.featureFlags)
   ) {
@@ -239,5 +241,7 @@ async function loadIdentity(
     taskIdentifier: run.taskIdentifier,
     deploymentFriendlyId: lockedTask?.worker.deployment?.friendlyId,
     pinned: pinnedRunPolicy(run.annotations),
+    requiresRunToken:
+      isPlainFlagObject(run.annotations) && run.annotations.requiresRunToken === true,
   };
 }

@@ -883,6 +883,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
       workerLane: stamped ? workerLane : undefined,
       enforceDuplicateAttemptStart:
         requiresRunToken || supportsSecretProxy === true || proxy !== undefined,
+      requiresRunToken,
       workerId: this.workerInstanceId,
       runnerId,
       environmentId,

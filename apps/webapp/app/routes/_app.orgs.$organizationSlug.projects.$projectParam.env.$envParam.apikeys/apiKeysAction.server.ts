@@ -2,6 +2,8 @@ import { CUSTOM_API_KEY_PRESET_ID } from "@trigger.dev/plugins";
 import { typedjson } from "remix-typedjson";
 import { z } from "zod";
 import { MAX_API_KEY_TASK_IDENTIFIERS } from "~/consts";
+import { prisma } from "~/db.server";
+import { env } from "~/env.server";
 import {
   createEnvironmentApiKey,
   isApiKeyUserError,
@@ -24,6 +26,8 @@ import {
   canManageApiKeyPresets,
   validateApiKeyAccess,
 } from "~/services/apiKeyPresetValidation.server";
+import { auditLogs } from "~/services/auditLogs/auditLogs.server";
+import { getImpersonationState } from "~/services/impersonation.server";
 import { logger } from "~/services/logger.server";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { rbac } from "~/services/rbac.server";
@@ -31,6 +35,7 @@ import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import { ApiKeyNoteField } from "~/utils/apiKeyNote";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { splitIpRangesInput } from "~/utils/ipRangeEntries";
+import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 
 const CapabilitiesField = z
   .string()
@@ -74,6 +79,10 @@ const CreateApiKeySchema = z.object({
 
 const ApiKeyActionSchema = z.discriminatedUnion("action", [
   CreateApiKeySchema,
+  z.object({
+    action: z.literal("set-root-key-injection"),
+    disabled: z.enum(["true", "false"]).transform((value) => value === "true"),
+  }),
   z.object({ action: z.literal("revoke"), apiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("revoke-previous-root-key"), revokedApiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("update-access"), apiKeyId: z.string().min(1), ...AccessFields }),
@@ -175,6 +184,49 @@ export const apiKeysAction = dashboardAction(
 
     try {
       switch (submission.data.action) {
+        case "set-root-key-injection": {
+          const { disabled } = submission.data;
+          if (
+            environment.type === "DEVELOPMENT" ||
+            environment.parentEnvironmentId ||
+            !(await rootKeyInjectionSettingsEnabled(environment.organization.featureFlags)) ||
+            (await getImpersonationState(request, user.id)).isImpersonating
+          ) {
+            return redirectWithErrorMessage(
+              returnPath,
+              request,
+              "You can't change root key injection for this environment."
+            );
+          }
+          if (disabled && !env.RUN_TOKEN_ISSUER_URL) {
+            return redirectWithErrorMessage(returnPath, request, "Run tokens aren't configured.");
+          }
+
+          const { count } = await prisma.runtimeEnvironment.updateMany({
+            where: {
+              id: environment.id,
+              rootKeyInjectionDisabledAt: disabled ? null : { not: null },
+            },
+            data: { rootKeyInjectionDisabledAt: disabled ? new Date() : null },
+          });
+          if (count > 0) {
+            auditLogs.record({
+              category: "credentials",
+              action: "api_key.root_injection_changed",
+              organizationId: environment.organizationId,
+              projectId: project.id,
+              environmentId: environment.id,
+              environmentType: environment.type,
+              target: { type: "environment", id: environment.id, name: environment.slug },
+              changes: { rootKeyInjectionDisabled: { before: !disabled, after: disabled } },
+            });
+          }
+          return redirectWithSuccessMessage(
+            returnPath,
+            request,
+            disabled ? "Root key injection disabled" : "Root key injection enabled"
+          );
+        }
         case "create": {
           const access = validateApiKeyAccess({
             presets: await presetsToValidate(project.organizationId, submission.data.presetId),

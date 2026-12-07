@@ -1,7 +1,8 @@
-import { containerTest } from "@internal/testcontainers";
+import { containerTest, postgresTest } from "@internal/testcontainers";
 import type { ApiKeyCapabilityCatalogue } from "@trigger.dev/plugins";
 import { expect, vi } from "vitest";
 import { ApiKeysPresenter } from "~/presenters/v3/ApiKeysPresenter.server";
+import { FEATURE_FLAG } from "~/v3/featureFlags";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -31,6 +32,56 @@ containerTest("binds API key reads to the organization in the route", async ({ p
     })
   ).rejects.toThrow("Environment not found");
 });
+
+postgresTest(
+  "uses the org override before the global flag for a preview branch’s inherited setting",
+  async ({ prisma }) => {
+    const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
+    const scope = { projectId: project.id, organizationId: organization.id };
+    const parent = await createRuntimeEnvironment(prisma, { ...scope, type: "PREVIEW" });
+    const branch = await createRuntimeEnvironment(prisma, { ...scope, type: "PREVIEW" });
+    await prisma.runtimeEnvironment.update({
+      where: { id: branch.id },
+      data: { parentEnvironmentId: parent.id },
+    });
+    await prisma.runtimeEnvironment.update({
+      where: { id: parent.id },
+      data: { rootKeyInjectionDisabledAt: new Date() },
+    });
+
+    const presenter = new ApiKeysPresenter(prisma);
+    const load = () =>
+      presenter.call({
+        userId: user.id,
+        organizationSlug: organization.slug,
+        projectSlug: project.slug,
+        environmentSlug: branch.slug,
+      });
+
+    expect((await load()).rootKeyInjection).toBeNull();
+
+    await prisma.featureFlag.create({
+      data: { key: FEATURE_FLAG.rootKeyInjectionSettings, value: true },
+    });
+    expect((await load()).rootKeyInjection).toEqual({ disabled: true, inherited: true });
+
+    await prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { [FEATURE_FLAG.rootKeyInjectionSettings]: false } },
+    });
+    expect((await load()).rootKeyInjection).toBeNull();
+
+    await prisma.featureFlag.update({
+      where: { key: FEATURE_FLAG.rootKeyInjectionSettings },
+      data: { value: false },
+    });
+    await prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { [FEATURE_FLAG.rootKeyInjectionSettings]: true } },
+    });
+    expect((await load()).rootKeyInjection).toEqual({ disabled: true, inherited: true });
+  }
+);
 
 containerTest(
   "describes stored full, catalogued, and unknown policies without exposing scopes",

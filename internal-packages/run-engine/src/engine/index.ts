@@ -2456,6 +2456,7 @@ export class RunEngine {
     workerLane,
     environmentId,
     enforceDuplicateAttemptStart,
+    requiresRunToken,
     tx,
   }: {
     runId: string;
@@ -2468,6 +2469,7 @@ export class RunEngine {
     environmentId?: string;
     /** Force refusal of active attempts even when the global guard is log-only or off. */
     enforceDuplicateAttemptStart?: boolean;
+    requiresRunToken?: boolean;
     tx?: PrismaClientOrTransaction;
   }): Promise<EngineStartRunAttemptResult> {
     return this.runAttemptSystem.startRunAttempt({
@@ -2480,6 +2482,7 @@ export class RunEngine {
       workerLane,
       environmentId,
       enforceDuplicateAttemptStart,
+      requiresRunToken,
       tx,
     });
   }

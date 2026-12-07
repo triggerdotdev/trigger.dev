@@ -390,6 +390,7 @@ export class RunAttemptSystem {
     workerLane,
     environmentId,
     enforceDuplicateAttemptStart,
+    requiresRunToken,
     tx,
   }: {
     runId: string;
@@ -401,6 +402,7 @@ export class RunAttemptSystem {
     workerLane?: string;
     environmentId?: string;
     enforceDuplicateAttemptStart?: boolean;
+    requiresRunToken?: boolean;
     tx?: PrismaClientOrTransaction;
   }): Promise<EngineStartRunAttemptResult> {
     const prisma = tx ?? this.$.prisma;
@@ -523,6 +525,7 @@ export class RunAttemptSystem {
                   annotations: stampWorkerAnnotations(taskRun.annotations, {
                     workerCell,
                     workerLane,
+                    requiresRunToken,
                   }),
                 },
                 {
@@ -3512,19 +3515,21 @@ function metricReason(reason: string): string {
  */
 export function stampWorkerAnnotations(
   existing: Prisma.JsonValue | null | undefined,
-  stamp: { workerCell?: string; workerLane?: string }
+  stamp: { workerCell?: string; workerLane?: string; requiresRunToken?: boolean }
 ): Prisma.InputJsonObject | undefined {
   const current =
     typeof existing === "object" && existing !== null && !Array.isArray(existing)
       ? (existing as Prisma.InputJsonObject)
       : {};
-  const { workerCell: previousCell, workerLane: previousLane, ...base } = current;
+  const { workerCell: previousCell, workerLane: previousLane, requiresRunToken, ...base } = current;
 
   if (
     stamp.workerCell === undefined &&
     stamp.workerLane === undefined &&
+    !stamp.requiresRunToken &&
     previousCell === undefined &&
-    previousLane === undefined
+    previousLane === undefined &&
+    requiresRunToken === undefined
   ) {
     return undefined;
   }
@@ -3533,5 +3538,6 @@ export function stampWorkerAnnotations(
     ...base,
     ...(stamp.workerCell !== undefined ? { workerCell: stamp.workerCell } : {}),
     ...(stamp.workerLane !== undefined ? { workerLane: stamp.workerLane } : {}),
+    ...(stamp.requiresRunToken ? { requiresRunToken: true } : {}),
   };
 }

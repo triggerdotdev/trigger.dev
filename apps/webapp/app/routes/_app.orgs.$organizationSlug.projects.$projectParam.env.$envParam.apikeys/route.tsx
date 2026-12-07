@@ -88,6 +88,7 @@ import { ApiKeyNameCell, EditApiKeyNoteButton } from "./ApiKeyNote";
 import { apiKeysAction, canManageOrganizationPresets } from "./apiKeysAction.server";
 import { EditApiKeyAccessDialog, type EditableApiKey } from "./EditApiKeyAccessDialog";
 import { NewApiKeyDialog } from "./NewApiKeyDialog";
+import { RootKeyInjectionBanner } from "./RootKeyInjectionBanner";
 
 export type { ApiKeyActionData } from "./apiKeysAction.server";
 
@@ -157,6 +158,9 @@ export const loader = dashboardLoader(
         capabilityCatalogue: canReadApiKeys ? data.capabilityCatalogue : null,
         canReadApiKeys,
         canWriteApiKeys,
+        rootKeyInjection: canReadApiKeys ? data.rootKeyInjection : null,
+        rootKeyInjectionReadOnly: isImpersonating,
+        runTokensConfigured: Boolean(env.RUN_TOKEN_ISSUER_URL),
         canManagePresets:
           canWriteApiKeys &&
           (await canManageOrganizationPresets(request, user.id, context.organizationId)),
@@ -210,6 +214,9 @@ export default function Page() {
   const {
     environment,
     rootApiKey,
+    rootKeyInjection,
+    rootKeyInjectionReadOnly,
+    runTokensConfigured,
     quarantinedRootApiKeys,
     apiKeys,
     hasCreatedApiKey,
@@ -234,6 +241,15 @@ export default function Page() {
   const { apiKeyParam } = useParams();
   const isShowingInspector = !!apiKeyParam;
   const listPath = v3ApiKeysPath(organization, project, currentEnvironment);
+  const rootKeyInjectionDisabledReason = rootKeyInjection?.inherited
+    ? "Change this setting in the parent environment."
+    : !canWriteApiKeys
+      ? "You don't have permission to manage API keys"
+      : rootKeyInjectionReadOnly
+        ? "You can't change this setting while impersonating."
+        : !rootKeyInjection?.disabled && !runTokensConfigured
+          ? "Run tokens aren't configured."
+          : undefined;
   // Cells take the selected style too, so a selected row keeps it on hover (see deployments).
   const isRootSelected = apiKeyParam === ROOT_API_KEY_PARAM;
   const rowPath = (apiKeyId: string) =>
@@ -356,6 +372,14 @@ export default function Page() {
               {/* Like the Tasks page: the table fills the rest of the panel and scrolls both ways, so
                   its horizontal scrollbar sits at the bottom of the page even when it has few rows. */}
               <div className="flex h-full min-w-0 flex-col overflow-hidden">
+                {rootKeyInjection && (
+                  <RootKeyInjectionBanner
+                    key={String(rootKeyInjection.disabled)}
+                    disabled={rootKeyInjection.disabled}
+                    disabledReason={rootKeyInjectionDisabledReason}
+                    actionPath={`${listPath}${location.search}`}
+                  />
+                )}
                 {/* The dialog wraps both triggers so it stays mounted when creating the first key swaps
                     the empty state for the table: the new key is only shown once, in this dialog. */}
                 <NewApiKeyDialog

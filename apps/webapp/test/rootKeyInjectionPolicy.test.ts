@@ -1,15 +1,15 @@
-import { containerTest } from "@internal/testcontainers";
+import { containerTestWithIsolatedRedis } from "@internal/testcontainers";
 import { RunEngine } from "@internal/run-engine";
 import { RunId } from "@trigger.dev/core/v3/isomorphic";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "@internal/run-engine/tests";
 import { trace } from "@opentelemetry/api";
-import { expect, onTestFinished, vi } from "vitest";
+import { expect, vi } from "vitest";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 
 vi.setConfig({ testTimeout: 60_000 });
 
-containerTest(
-  "requires run-token delivery when automatic root key injection is disabled",
+containerTestWithIsolatedRedis(
+  "requires run tokens with root key injection disabled and keeps renewing after it is restored",
   async ({ prisma, redisOptions, postgresContainer }) => {
     const url = postgresContainer.getConnectionUri();
     process.env.DATABASE_URL = url;
@@ -32,7 +32,7 @@ containerTest(
       },
       tracer: trace.getTracer("root-key-injection-test"),
     });
-    onTestFinished(() => engine.quit());
+    await using _cleanup = { [Symbol.asyncDispose]: () => engine.quit() };
     const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
     await prisma.organization.update({
       where: { id: environment.organizationId },
@@ -123,7 +123,11 @@ containerTest(
     expect(started.envVars).not.toHaveProperty("TRIGGER_SECRET_KEY");
     expect(started.envVars.TRIGGER_RUN_TOKEN).toBeTruthy();
 
-    // The best-effort flag is off, but a strict attempt must still be able to renew.
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: { rootKeyInjectionDisabledAt: null },
+    });
+    // Turning root key injection back on doesn't give the running attempt a key.
     const refreshed = await worker.heartbeatRun({
       ...next,
       snapshotFriendlyId: started.snapshot.friendlyId,
