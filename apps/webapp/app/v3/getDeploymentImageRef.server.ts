@@ -26,10 +26,12 @@ export type AssumeRoleConfig = {
 
 async function getAssumedRoleCredentials({
   region,
-  assumeRole,
+  roleArn,
+  externalId,
 }: {
   region: string;
-  assumeRole?: AssumeRoleConfig;
+  roleArn: string;
+  externalId?: string;
 }): Promise<{
   accessKeyId: string;
   secretAccessKey: string;
@@ -46,19 +48,20 @@ async function getAssumedRoleCredentials({
   const [error, response] = await tryCatch(
     sts.send(
       new AssumeRoleCommand({
-        RoleArn: assumeRole?.roleArn,
+        RoleArn: roleArn,
         RoleSessionName: sessionName,
         // Sessions automatically expire after 1 hour
         // AWS allows 5000 concurrent sessions by default
         DurationSeconds: 3600,
-        ExternalId: assumeRole?.externalId,
+        ExternalId: externalId,
       })
     )
   );
 
   if (error) {
     logger.error("Failed to assume role", {
-      assumeRole,
+      roleArn,
+      externalId,
       sessionName,
       error: error.message,
     });
@@ -91,12 +94,18 @@ export async function createEcrClient({
   region: string;
   assumeRole?: AssumeRoleConfig;
 }) {
-  if (!assumeRole) {
+  // Callers build this config from env, so it can be present with no role in it. Without a
+  // role ARN, use the default credential chain (node, pod or environment credentials).
+  if (!assumeRole?.roleArn) {
     return new ECRClient({ region });
   }
 
   // Get credentials for cross-account access
-  const credentials = await getAssumedRoleCredentials({ region, assumeRole });
+  const credentials = await getAssumedRoleCredentials({
+    region,
+    roleArn: assumeRole.roleArn,
+    externalId: assumeRole.externalId,
+  });
   return new ECRClient({
     region,
     credentials,
