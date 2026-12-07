@@ -4,7 +4,10 @@ import { STRANDED_CHECK_MAX_WORKER_QUEUE_LENGTH } from "../../run-queue/index.js
 import {
   createQueueAdmin,
   createSweepingEngine,
+  exhaustRedisMemory,
+  isStranded,
   queueState,
+  restoreRedisMemory,
   setupQueue,
   triggerRun,
   waitUntil,
@@ -13,6 +16,51 @@ import {
 vi.setConfig({ testTimeout: 60_000 });
 
 describe("concurrency sweeper leaves healthy runs alone", () => {
+  containerTestWithIsolatedRedis(
+    "with stranded-run reclaim off, a stranded run is left alone",
+    async ({ prisma, redisOptions }) => {
+      const engine = createSweepingEngine(prisma, redisOptions, 1_000, {
+        concurrencySweeper: { strandedRunReclaimEnabled: () => false },
+      });
+      const admin = createQueueAdmin(redisOptions);
+      try {
+        const environment = await setupQueue(prisma, engine);
+        const run = await triggerRun(engine, prisma, environment, 1);
+        expect(
+          await waitUntil(
+            async () => (await queueState(engine, admin, environment, run.id)).inWorkerQueue
+          ),
+          "run never reached the worker queue"
+        ).toBe(true);
+
+        await exhaustRedisMemory(admin);
+        await expect(
+          engine.dequeueFromWorkerQueue({
+            consumerId: "test",
+            workerQueue: "main",
+            blockingPopTimeoutSeconds: 1,
+          })
+        ).rejects.toThrow(/OOM/);
+        await restoreRedisMemory(admin);
+        const stranded = await queueState(engine, admin, environment, run.id);
+        expect(isStranded(stranded)).toBe(true);
+
+        // Proving nothing happens: four sweeps, each past the 1s confirmation window.
+        await setTimeout(4_000);
+
+        expect(await queueState(engine, admin, environment, run.id)).toEqual(stranded);
+        expect(
+          await admin.exists(engine.runQueue.keys.strandedSuspectsKey()),
+          "the sweeper recorded a suspect with reclaim off"
+        ).toBe(0);
+      } finally {
+        await restoreRedisMemory(admin).catch(() => {});
+        await engine.quit();
+        await admin.quit();
+      }
+    }
+  );
+
   containerTestWithIsolatedRedis(
     "a run waiting in the worker queue and an executing run are never requeued",
     async ({ prisma, redisOptions }) => {

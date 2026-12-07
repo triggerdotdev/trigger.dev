@@ -4664,12 +4664,14 @@ export class RunEngine {
     sweep?: ConcurrencySweep,
     completedAtOffsetMs: number = 1000 * 60 * 10
   ): Promise<Array<{ id: string; orgId: string }>> {
-    const [reclaimError] = await tryCatch(this.#reclaimStrandedRuns(runIds, sweep));
-    if (reclaimError) {
-      if (sweep) sweep.incomplete = true;
-      this.logger.error("Concurrency sweeper failed to reclaim stranded runs", {
-        error: reclaimError,
-      });
+    if (this.#strandedRunReclaimEnabled()) {
+      const [reclaimError] = await tryCatch(this.#reclaimStrandedRuns(runIds, sweep));
+      if (reclaimError) {
+        if (sweep) sweep.incomplete = true;
+        this.logger.error("Concurrency sweeper failed to reclaim stranded runs", {
+          error: reclaimError,
+        });
+      }
     }
 
     const runs = await this.runStore.findRuns({
@@ -4706,6 +4708,10 @@ export class RunEngine {
         id: run.id,
         orgId: run.organizationId!,
       }));
+  }
+
+  #strandedRunReclaimEnabled(): boolean {
+    return this.options.queue?.concurrencySweeper?.strandedRunReclaimEnabled?.() === true;
   }
 
   /**
@@ -4808,6 +4814,7 @@ export class RunEngine {
    * them, since an unmet suspect may be a stranded run on a page that failed.
    */
   async #onConcurrencySweepComplete(sweep: ConcurrencySweep) {
+    if (!this.#strandedRunReclaimEnabled()) return;
     const latest = this.#strandedCheckSweep;
     // A newer sweep already started here; its own completion will record.
     if (latest.sequence > sweep.sequence) return;

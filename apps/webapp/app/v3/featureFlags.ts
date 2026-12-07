@@ -78,6 +78,7 @@ export const FEATURE_FLAG = {
   // Global only, read per run-queue call from the in-memory flag snapshot. Switches gate
   // parking on (needs gate skip-ahead); off when unset.
   gateParkEnabled: "gateParkEnabled",
+  strandedRunReclaimEnabled: "strandedRunReclaimEnabled",
   // Global only, read per parking dequeue: the longest gate park in ms; 60,000 when unset.
   gateParkMaxMs: "gateParkMaxMs",
   // Global only, read per trigger request from the in-memory flag snapshot; "log" when unset.
@@ -297,6 +298,7 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.deployBuildPath]: DeployBuildPath,
   [FEATURE_FLAG.deploymentStatusMode]: z.enum(["off", "shadow", "enforce"]),
   [FEATURE_FLAG.gateParkEnabled]: z.boolean(),
+  [FEATURE_FLAG.strandedRunReclaimEnabled]: z.boolean(),
   [FEATURE_FLAG.gateParkMaxMs]: z.coerce.number().int().min(1000).max(600_000),
   // A trigger `context` nested deeper than the database accepts: "log" records it and lets the
   // request through, "enforce" answers 400 before anything is created.
@@ -401,6 +403,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.deploymentStatusMode,
   FEATURE_FLAG.gateParkEnabled,
   FEATURE_FLAG.gateParkMaxMs,
+  // Read per concurrency sweep from the global flag snapshot only.
+  FEATURE_FLAG.strandedRunReclaimEnabled,
   // Read per trigger request from the global flag snapshot only.
   FEATURE_FLAG.triggerContextDepthCheck,
   // Read per deploy access check from the global flag snapshot only.
@@ -425,6 +429,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.runOpsMintShardOverride]: "ignored",
   [FEATURE_FLAG.deploymentStatusMode]: "ignored",
   [FEATURE_FLAG.gateParkEnabled]: "ignored",
+  [FEATURE_FLAG.strandedRunReclaimEnabled]: "ignored",
   [FEATURE_FLAG.gateParkMaxMs]: "ignored",
   [FEATURE_FLAG.triggerContextDepthCheck]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",

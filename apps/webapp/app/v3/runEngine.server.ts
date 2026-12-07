@@ -155,6 +155,17 @@ function createRunEngine() {
         scanJitterInMs: env.RUN_ENGINE_CONCURRENCY_SWEEPER_SCAN_JITTER_IN_MS,
         processMarkedJitterInMs: env.RUN_ENGINE_CONCURRENCY_SWEEPER_PROCESS_MARKED_JITTER_IN_MS,
         scanCount: env.RUN_ENGINE_CONCURRENCY_SWEEPER_SCAN_COUNT,
+        // Global flag first so it can be switched without a deploy; read from the in-memory flag
+        // snapshot on each sweep, so it adds no query. Off until the first snapshot loads, so a
+        // stored global false holds through a restart even when the env fallback is on.
+        strandedRunReclaimEnabled: () => {
+          const flags = globalFlagsRegistry.current();
+          if (!flags) return false;
+          return (
+            flags[FEATURE_FLAG.strandedRunReclaimEnabled] ??
+            env.RUN_ENGINE_STRANDED_RUN_RECLAIM_ENABLED === "1"
+          );
+        },
       },
       ttlSystem: {
         disabled: env.RUN_ENGINE_TTL_SYSTEM_DISABLED,

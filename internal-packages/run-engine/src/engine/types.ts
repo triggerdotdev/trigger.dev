@@ -186,6 +186,12 @@ export type RunEngineOptions = {
       scanJitterInMs?: number;
       processMarkedJitterInMs?: number;
       scanCount?: number;
+      /**
+       * Read on every sweep. When it returns true, the sweeper also requeues stranded runs: QUEUED
+       * runs holding a slot on no queue. Off when omitted or false; the sweeper then only releases
+       * the slots of finished runs.
+       */
+      strandedRunReclaimEnabled?: () => boolean;
       /** A QUEUED run holding a slot on no queue is requeued once its snapshot is this old. Default 10 min. */
       strandedRunMinAgeMs?: number;
       /** ...and only after it is still stranded this long after the sweeper first saw it. Default 2 min. */

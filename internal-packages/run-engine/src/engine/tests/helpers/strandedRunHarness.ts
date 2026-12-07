@@ -33,6 +33,7 @@ export function createSweepingEngine(
         // Sweep every second, so a recovery or a non-event spans several sweeps.
         scanSchedule: "* * * * * *",
         scanJitterInMs: 0,
+        strandedRunReclaimEnabled: () => true,
         strandedRunMinAgeMs: 0,
         strandedRunConfirmMs,
         ...overrides.concurrencySweeper,

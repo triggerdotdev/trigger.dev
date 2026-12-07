@@ -1628,6 +1628,8 @@ const EnvironmentSchema = z
     RUN_ENGINE_CONCURRENCY_SWEEPER_PROCESS_MARKED_JITTER_IN_MS: z.coerce.number().int().optional(),
     // Blank or 0 means the engine default of 1000; clamped to 1..10000 in RunQueue.
     RUN_ENGINE_CONCURRENCY_SWEEPER_SCAN_COUNT: OptionalLimitEnv,
+    /** Fallback for the strandedRunReclaimEnabled global flag. Off unless "1". */
+    RUN_ENGINE_STRANDED_RUN_RECLAIM_ENABLED: z.string().default("0"),
 
     // TTL System settings for automatic run expiration
     RUN_ENGINE_TTL_SYSTEM_DISABLED: BoolEnv.default(false),
