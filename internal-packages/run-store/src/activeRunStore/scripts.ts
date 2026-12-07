@@ -1,0 +1,66 @@
+/**
+ * Lua fragments that the active run store's write scripts place at their top, as the snapshot
+ * store's scripts place `PRELUDE` and `APPLY_FUNCTION`.
+ */
+import { PENDING_CHANGE_LUA } from "../clickhouseFeed.js";
+import { SNAPSHOT_STATE_VERSION } from "../snapshotKeys.js";
+
+/**
+ * The write frame. Every write script of this store starts with it and passes
+ * `activeRunWriteKeys(runId)` as its first `KEYS`, which it binds to `recordKey`,
+ * `changeSequenceKey`, `pendingKey`, `pendingIndexKey`, `eKey`, `idxKey`, `curKey`, `seqKey` and
+ * `resKey`. It includes `PENDING_CHANGE_LUA` and defines:
+ * - `removeRunLifetimes()`: `PERSIST` on the record, the change sequence, `e`, `idx`, `cur`, `seq`,
+ *   the residency marker and each completed-waitpoint cycle key `wp:1` to `wp:<c>` (`c` from the
+ *   `seq` hash, derived from `eKey` as the snapshot store's `PRELUDE` derives its cycle key). The
+ *   pending change and its index member never have a lifetime, so it leaves them alone;
+ * - `commitRunChange(runId, includesCreation)`: raises the change sequence, reads it back as the
+ *   server's decimal string, records the feed's pending change with it and returns it.
+ *
+ * Every write script runs, in this order: the checks that can refuse the write, each returning
+ * early having written nothing; `removeRunLifetimes()`; the commands that change the record and its
+ * snapshot entries; `commitRunChange(...)`; and, in a write after which the run's status is final,
+ * the outflow's mark after it. A script stopped part-way by an error keeps the commands it ran
+ * before the error, so this order never leaves a changed record with a lifetime still running, and
+ * never a pending change without the change it records.
+ *
+ * No write script sets a lifetime (`PEXPIRE`, `EXPIRE`, `SET` with `PX` or `EX`): only the overlap,
+ * in a script of its own, gives this store's keys one.
+ */
+export const WRITE_FRAME_LUA = `
+local recordKey, changeSequenceKey, pendingKey, pendingIndexKey = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
+local eKey, idxKey, curKey, seqKey, resKey = KEYS[5], KEYS[6], KEYS[7], KEYS[8], KEYS[9]
+local snapshotBase = string.sub(eKey, 1, #eKey - 2)
+local function wpKey(n) return snapshotBase .. ':wp:' .. n end
+${PENDING_CHANGE_LUA}
+local function removeRunLifetimes()
+  for _, key in ipairs({ recordKey, changeSequenceKey, eKey, idxKey, curKey, seqKey, resKey }) do
+    redis.call('PERSIST', key)
+  end
+  local cycles = tonumber(redis.call('HGET', seqKey, 'c') or '0')
+  for i = 1, cycles do redis.call('PERSIST', wpKey(i)) end
+end
+local function commitRunChange(runId, includesCreation)
+  redis.call('INCR', changeSequenceKey)
+  local changeSequence = redis.call('GET', changeSequenceKey)
+  feedRecordPendingChange(pendingKey, pendingIndexKey, runId, changeSequence, includesCreation)
+  return changeSequence
+end
+`;
+
+/**
+ * Defines `writeBirthSnapshotEntry(id, raw)`, placed after `WRITE_FRAME_LUA`. It writes a run's
+ * first snapshot entry as the snapshot store's `applyEntry` writes a valid, non-terminal birth with
+ * no completed-waitpoint cycle and birth mode `redis-primary`, and nothing else of `applyEntry`: no
+ * lifetime.
+ */
+export const SNAPSHOT_BIRTH_LUA = `
+local function writeBirthSnapshotEntry(id, raw)
+  local seq = redis.call('HINCRBY', seqKey, 'e', 1)
+  redis.call('HSET', seqKey, 'sv', '${SNAPSHOT_STATE_VERSION}')
+  redis.call('SET', resKey, 'redis-primary')
+  redis.call('HSET', eKey, id, raw, id .. '#s', seq)
+  redis.call('ZADD', idxKey, seq, id)
+  redis.call('SET', curKey, id)
+end
+`;

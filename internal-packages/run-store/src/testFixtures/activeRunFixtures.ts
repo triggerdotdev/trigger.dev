@@ -1,5 +1,7 @@
+import { generateRunOpsIdV2 } from "@trigger.dev/core/v3/isomorphic";
 import type { TaskRun } from "@trigger.dev/database";
-import type { CreateRunData } from "../types.js";
+import { MEMORYDB_SHARD_KEY } from "../runOpsStore.js";
+import type { CreateRunData, CreateRunInput, CreateRunSnapshotInput } from "../types.js";
 
 const INT_MAX = 2_147_483_647;
 const INT_MIN = -2_147_483_648;
@@ -189,5 +191,100 @@ export function minimalCreateRunData(runId: string): CreateRunData {
     spanId: "span_minimal",
     queue: "task/minimal-task",
     isTest: false,
+  };
+}
+
+/** A run id of a run born in MemoryDB: today's run-ops id with the shard character `m`. */
+export function generation3RunId(): string {
+  return generateRunOpsIdV2(MEMORYDB_SHARD_KEY);
+}
+
+/**
+ * A create input in the shape the run-ops store tests build, with the public id `run_<runId>`,
+ * synthetic organisation, project and environment ids, and every field the active run store's
+ * create serves set to a value other than its create default. It leaves out the fields of the
+ * groups that store refuses at create: parent and child, batch membership, idempotency keys, delay
+ * and debounce.
+ */
+export function buildActiveRunCreateInput(
+  runId: string,
+  overrides: {
+    data?: Partial<CreateRunData>;
+    snapshot?: Partial<CreateRunSnapshotInput>;
+  } = {}
+): CreateRunInput {
+  const organizationId = `org_${runId}`;
+  const projectId = `proj_${runId}`;
+  const environmentId = `env_${runId}`;
+  // The snapshot's organisation differs from the run's, so a test can tell which one a value came from.
+  const snapshotOrganizationId = `org_snapshot_${runId}`;
+  return {
+    data: {
+      id: runId,
+      engine: "V2",
+      status: "PENDING_VERSION",
+      statusReason: "waiting for a version",
+      friendlyId: `run_${runId}`,
+      runtimeEnvironmentId: environmentId,
+      environmentType: "PRODUCTION",
+      organizationId,
+      projectId,
+      taskIdentifier: "create-task",
+      payload: '{"create":true}',
+      payloadType: "application/super+json",
+      context: { organization: { slug: "acme" }, flags: [1, 2] },
+      traceContext: { traceparent: "00-create-01" },
+      traceId: "trace_create",
+      spanId: "span_create",
+      parentSpanId: "span_parent_create",
+      lockedToVersionId: "worker_version_create",
+      taskVersion: "20260301.1",
+      sdkVersion: "4.5.0",
+      cliVersion: "4.5.1",
+      concurrencyKey: "concurrency-create",
+      gates: [{ queue: "gate-queue", concurrencyKey: "gate-key" }],
+      queue: "task/create-task",
+      lockedQueueId: "queue_locked_create",
+      workerQueue: "worker-queue-create",
+      region: "eu-central",
+      isTest: true,
+      queuedAt: new Date("2026-03-01T10:00:00.201Z"),
+      maxAttempts: 5,
+      taskEventStore: "taskEventPartitioned",
+      priorityMs: 60_000,
+      queueTimestamp: new Date("2026-03-01T10:00:00.202Z"),
+      ttl: "10m",
+      runTags: ["tag-a", "tag-b"],
+      oneTimeUseToken: `ott_${runId}`,
+      replayedFromTaskRunFriendlyId: "run_replayed_create",
+      resumeParentOnCompletion: true,
+      depth: 3,
+      metadata: '{"meta":1}',
+      metadataType: "application/super+json",
+      seedMetadata: '{"seed":1}',
+      seedMetadataType: "application/super+json",
+      maxDurationInSeconds: 3_600,
+      machinePreset: "small-2x",
+      scheduleId: "schedule_create",
+      scheduleInstanceId: "schedule_instance_create",
+      createdAt: new Date("2026-03-01T10:00:00.203Z"),
+      bulkActionGroupIds: ["bulk_create"],
+      planType: "pro",
+      realtimeStreamsVersion: "v2",
+      streamBasinName: "basin-create",
+      annotations: { triggerSource: "sdk", placement: { workerCell: "cell-a" } },
+      ...overrides.data,
+    },
+    snapshot: {
+      engine: "V2",
+      executionStatus: "RUN_CREATED",
+      description: "Run was created",
+      runStatus: "PENDING_VERSION",
+      environmentId,
+      environmentType: "PRODUCTION",
+      projectId,
+      organizationId: snapshotOrganizationId,
+      ...overrides.snapshot,
+    },
   };
 }
