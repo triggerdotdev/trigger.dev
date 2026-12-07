@@ -307,6 +307,14 @@ export class RunQueueFullKeyProducer implements RunQueueKeyProducer {
     return "markedForAck";
   }
 
+  strandedSuspectsKey(): string {
+    return "strandedSuspects";
+  }
+
+  strandedSweepCandidatesKey(): string {
+    return "strandedSweepCandidates";
+  }
+
   currentConcurrencySetKeyScanPattern(): string {
     return `*:${constants.ENV_PART}:*:queue:*:${constants.CURRENT_CONCURRENCY_PART}`;
   }

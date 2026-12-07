@@ -186,6 +186,21 @@ export type RunEngineOptions = {
       scanJitterInMs?: number;
       processMarkedJitterInMs?: number;
       scanCount?: number;
+      /** A QUEUED run holding a slot on no queue is requeued once its snapshot is this old. Default 10 min. */
+      strandedRunMinAgeMs?: number;
+      /** ...and only after it is still stranded this long after the sweeper first saw it. Default 2 min. */
+      strandedRunConfirmMs?: number;
+      /**
+       * Most stranded-run checks per sweep (each is a snapshot read plus a worker-queue scan). When a
+       * sweep has more candidates, each is checked with probability budget / candidates, so the
+       * rest wait for a later sweep and none is skipped every time. Default 1,000.
+       */
+      strandedRunMaxChecksPerSweep?: number;
+      /**
+       * @internal Source of randomness for sampling stranded-run candidates, in [0, 1). Defaults to
+       * Math.random; tests pass a seeded generator.
+       */
+      strandedRunSampleRandom?: () => number;
     };
     /** TTL system options for automatic run expiration */
     ttlSystem?: {

@@ -176,6 +176,7 @@ export class DequeueSystem {
   private readonly deploymentWaitMaxMs: number;
   private readonly deploymentStatusMode: () => DeploymentStatusMode;
   private readonly deploymentNotDeployedCounter: Counter;
+  private readonly duplicateDeliveriesDroppedCounter: Counter;
   private readonly computeFallbacksRefusedCounter: Counter;
 
   constructor(private readonly options: DequeueSystemOptions) {
@@ -197,6 +198,14 @@ export class DequeueSystem {
     this.computeFallbacksRefusedCounter = this.$.meter.createCounter(
       COMPUTE_FALLBACKS_REFUSED_COUNTER.name,
       { description: COMPUTE_FALLBACKS_REFUSED_COUNTER.description, unit: "runs" }
+    );
+    this.duplicateDeliveriesDroppedCounter = this.$.meter.createCounter(
+      "run_engine.dequeue.duplicate_dropped",
+      {
+        description:
+          "Deliveries dropped because an attempt already owns the run, by the run's execution status",
+        unit: "deliveries",
+      }
     );
   }
 
@@ -298,17 +307,24 @@ export class DequeueSystem {
               preparedFromSnapshotId = snapshot.id;
 
               if (!isDequeueableExecutionStatus(snapshot.executionStatus)) {
-                // If it's pending executing it will be picked up by the stalled system if there's an issue
-                if (snapshot.executionStatus === "PENDING_EXECUTING") {
+                // A duplicate delivery of a run an attempt already owns. Dropping the popped delivery
+                // is enough: acking would release the concurrency slot the attempt still holds. The
+                // heartbeat and completion paths own the run from here.
+                if (
+                  snapshot.executionStatus === "PENDING_EXECUTING" ||
+                  isExecuting(snapshot.executionStatus)
+                ) {
                   this.$.logger.error(
-                    "RunEngine.dequeueFromMasterQueue(): Run is already PENDING_EXECUTING, removing from queue",
+                    "RunEngine.dequeueFromWorkerQueue(): Run is already starting or executing, dropping the duplicate delivery",
                     {
                       runId,
                       orgId,
+                      executionStatus: snapshot.executionStatus,
                     }
                   );
-                  // remove the run from the queue
-                  await this.$.runQueue.acknowledgeMessage(orgId, runId);
+                  this.duplicateDeliveriesDroppedCounter.add(1, {
+                    execution_status: snapshot.executionStatus,
+                  });
                   return;
                 }
 
@@ -352,25 +368,14 @@ export class DequeueSystem {
                   tx: prisma,
                 });
 
-                if (isExecuting(snapshot.executionStatus)) {
-                  this.$.logger.error(
-                    `RunEngine.dequeueFromWorkerQueue(): Run is not in a valid state to be dequeued`,
-                    {
-                      runId,
-                      snapshotId: snapshot.id,
-                      executionStatus: snapshot.executionStatus,
-                    }
-                  );
-                } else {
-                  this.$.logger.warn(
-                    `RunEngine.dequeueFromWorkerQueue(): Run is in an expected not valid state to be dequeued`,
-                    {
-                      runId,
-                      snapshotId: snapshot.id,
-                      executionStatus: snapshot.executionStatus,
-                    }
-                  );
-                }
+                this.$.logger.warn(
+                  `RunEngine.dequeueFromWorkerQueue(): Run is in an expected not valid state to be dequeued`,
+                  {
+                    runId,
+                    snapshotId: snapshot.id,
+                    executionStatus: snapshot.executionStatus,
+                  }
+                );
 
                 return;
               }

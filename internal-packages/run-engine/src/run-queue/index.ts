@@ -91,6 +91,16 @@ const GATE_QUEUED_COUNTER_TTL_SECONDS = 86400;
 
 /** Concurrency sets the sweeper processes at once from one SCAN page (the old COUNT 10 page width). */
 export const SWEEPER_SET_CONCURRENCY = 10;
+// A stranded-run suspect not seen again within a day is dropped.
+const STRANDED_SUSPECT_RETENTION_MS = 24 * 60 * 60 * 1000;
+// The last sweep's stranded-run candidate count is forgotten after a day without sweeps.
+const STRANDED_SWEEP_CANDIDATES_TTL_SECONDS = 24 * 60 * 60;
+/**
+ * The stranded-run check scans the worker queue (LPOS), which blocks Redis for the length of the
+ * list. Past this length it skips the scan and reports "unknown", which is never requeued: a long
+ * backlog only delays reclaiming a stranded run until the list drains to this length.
+ */
+export const STRANDED_CHECK_MAX_WORKER_QUEUE_LENGTH = 10_000;
 
 // Used when the master-queue options are unset. Changing these changes every deployment that does not set them.
 export const MASTER_QUEUE_DEFAULTS = {
@@ -1476,6 +1486,8 @@ export type RunQueueOptions = {
     /** SCAN COUNT hint per call while looking for currentConcurrency sets */
     scanCount?: number;
     callback: ConcurrencySweeperCallback;
+    /** Called once a sweep has passed every page to `callback`. Errors are logged, not thrown. */
+    onSweepComplete?: (sweep: ConcurrencySweep) => Promise<void>;
   };
   /** TTL system for automatic run expiration */
   ttlSystem?: {
@@ -1496,8 +1508,15 @@ export type RunQueueOptions = {
   };
 };
 
+/**
+ * Identifies one concurrency sweep. Sequence numbers increase per RunQueue instance. `incomplete` is
+ * set when part of the sweep failed or was skipped, so some runs holding a slot were never seen.
+ */
+export type ConcurrencySweep = { sequence: number; incomplete?: boolean };
+
 type ConcurrencySweeperCallback = (
-  runIds: string[]
+  runIds: string[],
+  sweep?: ConcurrencySweep
 ) => Promise<Array<{ id: string; orgId: string }>>;
 
 type DequeuedMessage = {
@@ -1601,6 +1620,8 @@ export class RunQueue {
   private _reconcileScanned: Counter;
   private _reconcilePruned: Counter;
   private _reconcileUnblocked: Counter;
+  private _strandedCheckUnknown: Histogram;
+  private _concurrencySweepSequence = 0;
 
   constructor(public readonly options: RunQueueOptions) {
     this.shardCount = options.shardCount ?? 2;
@@ -1694,6 +1715,12 @@ export class RunQueue {
       description:
         "Leaked members removed by reconcile, by rule (message key gone vs absent from home set)",
       unit: "members",
+      valueType: ValueType.INT,
+    });
+    this._strandedCheckUnknown = this._meter.createHistogram("runqueue.stranded_check.unknown", {
+      description:
+        "Stranded-run checks that skipped the worker-queue scan because the list was longer than the bound, by list length",
+      unit: "entries",
       valueType: ValueType.INT,
     });
     this._reconcileUnblocked = this._meter.createCounter("runqueue.reconcile.unblocked", {
@@ -4901,6 +4928,8 @@ export class RunQueue {
 
     this.logger.debug("Scanning concurrency sets for completed runs");
 
+    const sweep: ConcurrencySweep = { sequence: ++this._concurrencySweepSequence };
+
     const stats = {
       streamCallbacks: 0,
       processedKeys: 0,
@@ -4941,6 +4970,7 @@ export class RunQueue {
       stream.pause();
 
       if (this.abortController.signal.aborted) {
+        sweep.incomplete = true;
         stream.destroy();
         return;
       }
@@ -4966,11 +4996,14 @@ export class RunQueue {
       // (a DB query in the engine) doesn't burst.
       processing = (async () => {
         for (let i = 0; i < uniqueKeys.length; i += SWEEPER_SET_CONCURRENCY) {
-          await Promise.allSettled(
+          const results = await Promise.allSettled(
             uniqueKeys
               .slice(i, i + SWEEPER_SET_CONCURRENCY)
-              .map((key) => this.processConcurrencySet(key))
+              .map((key) => this.processConcurrencySet(key, sweep))
           );
+          if (results.some((result) => result.status === "rejected")) {
+            sweep.incomplete = true;
+          }
         }
       })().finally(() => {
         stream.resume();
@@ -4979,10 +5012,20 @@ export class RunQueue {
       await processing;
     });
 
-    return promise;
+    const result = await promise;
+
+    const onSweepComplete = this.options.concurrencySweeper?.onSweepComplete;
+    if (onSweepComplete) {
+      const [error] = await tryCatch(onSweepComplete(sweep));
+      if (error) {
+        this.logger.error("Concurrency sweep completion handler failed", { error });
+      }
+    }
+
+    return result;
   }
 
-  private async processConcurrencySet(concurrencyKey: string) {
+  private async processConcurrencySet(concurrencyKey: string, sweep: ConcurrencySweep) {
     const stream = this.redis.sscanStream(concurrencyKey, {
       count: 100,
     });
@@ -5008,6 +5051,7 @@ export class RunQueue {
       stream.pause();
 
       if (this.abortController.signal.aborted) {
+        sweep.incomplete = true;
         stream.destroy();
         return;
       }
@@ -5020,10 +5064,11 @@ export class RunQueue {
       const deduplicatedRunIds = Array.from(new Set(runIds));
 
       const [processError] = await tryCatch(
-        this.processCurrentConcurrencyRunIds(concurrencyKey, deduplicatedRunIds)
+        this.processCurrentConcurrencyRunIds(concurrencyKey, deduplicatedRunIds, sweep)
       );
 
       if (processError) {
+        sweep.incomplete = true;
         this.logger.error("Error processing concurrency set", {
           concurrencyKey,
           runIds,
@@ -5041,7 +5086,11 @@ export class RunQueue {
     return promise;
   }
 
-  private async processCurrentConcurrencyRunIds(concurrencyKey: string, runIds: string[]) {
+  private async processCurrentConcurrencyRunIds(
+    concurrencyKey: string,
+    runIds: string[],
+    sweep: ConcurrencySweep
+  ) {
     this.logger.debug("Processing concurrency set with runs", {
       concurrencyKey,
       runIds: runIds.slice(0, 5),
@@ -5049,7 +5098,7 @@ export class RunQueue {
     });
 
     // Call the callback to determine which runs are completed
-    const completedRuns = await this.options.concurrencySweeper?.callback(runIds);
+    const completedRuns = await this.options.concurrencySweeper?.callback(runIds, sweep);
 
     if (!completedRuns) {
       this.logger.debug("No completed runs found in concurrency set", { concurrencyKey });
@@ -5156,6 +5205,123 @@ export class RunQueue {
       skipDequeueProcessing: true,
       removeFromWorkerQueue: false,
     });
+  }
+
+  /**
+   * Reports whether a run is stranded: its message exists and holds a slot on its queue, but is on
+   * neither the queue nor its worker queue. A dequeue that fails after popping the run (the process
+   * dies, Redis refuses a write) leaves it like this, and nothing else requeues it.
+   *
+   * A healthy dequeue looks the same between its pop and taking the run lock, so the first sighting
+   * only records the run as a suspect. It is confirmed once it is still stranded `confirmAfterMs`
+   * later. A suspect is keyed by snapshot, so a later dequeue of the run starts a new sighting.
+   */
+  public async checkStrandedMessage({
+    orgId,
+    messageId,
+    snapshotId,
+    confirmAfterMs,
+  }: {
+    orgId: string;
+    messageId: string;
+    snapshotId: string;
+    confirmAfterMs: number;
+  }): Promise<"stranded" | "suspect" | "not_stranded" | "unknown"> {
+    const message = await this.readMessage(orgId, messageId);
+    if (!message) {
+      return "not_stranded";
+    }
+
+    const messageKey = this.keys.messageKey(orgId, messageId);
+    const now = Date.now();
+    const [result, workerQueueLength] = await this.redis.checkStrandedMessage(
+      messageKey,
+      this.keys.queueCurrentConcurrencyKeyFromQueue(message.queue),
+      message.queue,
+      this.keys.workerQueueKey(this.#getWorkerQueueFromMessage(message)),
+      this.keys.strandedSuspectsKey(),
+      this.keys.workerQueueKey(
+        message.version === "2" ? message.workerQueue : this.#getWorkerQueueFromMessage(message)
+      ),
+      messageId,
+      messageKey,
+      `${messageId}:${snapshotId}`,
+      String(now),
+      String(confirmAfterMs),
+      String(STRANDED_SUSPECT_RETENTION_MS),
+      String(STRANDED_CHECK_MAX_WORKER_QUEUE_LENGTH)
+    );
+
+    switch (result) {
+      case 1:
+        return "suspect";
+      case 2:
+        return "stranded";
+      case 3:
+        this._strandedCheckUnknown.record(Number(workerQueueLength));
+        return "unknown";
+      default:
+        return "not_stranded";
+    }
+  }
+
+  /**
+   * What a new sweep needs to budget its stranded-run checks, in one round trip: the run ids of the
+   * oldest `limit` suspects (seen stranded once, not yet confirmed; the oldest are closest to
+   * confirmation), and the candidate count of the last completed sweep on any process, if known.
+   */
+  public async readStrandedSweepState(
+    limit: number
+  ): Promise<{ suspects: Map<string, string>; lastSweepCandidates: number | undefined }> {
+    const results = await this.redis
+      .pipeline()
+      .zremrangebyscore(
+        this.keys.strandedSuspectsKey(),
+        "-inf",
+        Date.now() - STRANDED_SUSPECT_RETENTION_MS
+      )
+      .zrangebyscore(this.keys.strandedSuspectsKey(), "-inf", "+inf", "LIMIT", 0, limit)
+      .get(this.keys.strandedSweepCandidatesKey())
+      .exec();
+    if (!results) {
+      throw new Error("Stranded sweep state pipeline returned no results");
+    }
+    const [[expireError], [suspectsError, members], [countError, count]] = results as [
+      [Error | null, number],
+      [Error | null, string[]],
+      [Error | null, string | null],
+    ];
+    if (expireError) throw expireError;
+    if (suspectsError) throw suspectsError;
+    if (countError) throw countError;
+
+    const lastSweepCandidates = count === null ? undefined : Number(count);
+    return {
+      // Members are `${runId}:${snapshotId}`; keyed by run id.
+      suspects: new Map(members.map((member) => [member.slice(0, member.indexOf(":")), member])),
+      lastSweepCandidates: Number.isFinite(lastSweepCandidates) ? lastSweepCandidates : undefined,
+    };
+  }
+
+  /** Records a completed sweep's stranded-run candidate count, for the next sweep on any process. */
+  public async recordStrandedSweepCandidates(candidates: number): Promise<void> {
+    await this.redis.set(
+      this.keys.strandedSweepCandidatesKey(),
+      String(candidates),
+      "EX",
+      STRANDED_SWEEP_CANDIDATES_TTL_SECONDS
+    );
+  }
+
+  /** Forgets a stranded-run suspect, once the run has been requeued. */
+  public async clearStrandedSuspect(messageId: string, snapshotId: string) {
+    await this.redis.zrem(this.keys.strandedSuspectsKey(), `${messageId}:${snapshotId}`);
+  }
+
+  /** Forgets stranded-run suspects by member (`${runId}:${snapshotId}`), as read by `readStrandedSweepState`. */
+  public async clearStrandedSuspectMembers(members: string[]) {
+    if (members.length === 0) return;
+    await this.redis.zrem(this.keys.strandedSuspectsKey(), ...members);
   }
 
   async #dequeueMessageFromKey(messageKey: string) {
@@ -7442,6 +7608,65 @@ return #ARGV / 2
       `,
     });
 
+    defineCommand("checkStrandedMessage", {
+      numberOfKeys: 6,
+      lua: `
+local messageKey = KEYS[1]
+local queueCurrentConcurrencyKey = KEYS[2]
+local queueKey = KEYS[3]
+local workerQueueKey = KEYS[4]
+local strandedSuspectsKey = KEYS[5]
+-- The fast-path enqueue pushes to the message's own worker queue, which a legacy override can
+-- differ from. Equal to workerQueueKey when there is no override.
+local fastPathWorkerQueueKey = KEYS[6]
+
+local messageId = ARGV[1]
+local messageKeyValue = ARGV[2]
+local suspectMember = ARGV[3]
+local now = tonumber(ARGV[4])
+local confirmAfterMs = tonumber(ARGV[5])
+local retentionMs = tonumber(ARGV[6])
+local maxWorkerQueueLength = tonumber(ARGV[7])
+
+redis.call('ZREMRANGEBYSCORE', strandedSuspectsKey, '-inf', now - retentionMs)
+
+local offQueue = redis.call('EXISTS', messageKey) == 1
+  and redis.call('SISMEMBER', queueCurrentConcurrencyKey, messageId) == 1
+  and not redis.call('ZSCORE', queueKey, messageId)
+
+if not offQueue then
+  redis.call('ZREM', strandedSuspectsKey, suspectMember)
+  return { 0 }
+end
+
+-- LPOS is O(list length). "Not in the worker queue" needs a full scan, so a list too long to scan
+-- is unknown (3), never stranded. Dropping the suspect restarts the confirmation window.
+local workerQueueKeys = { workerQueueKey }
+if fastPathWorkerQueueKey ~= workerQueueKey then
+  workerQueueKeys[2] = fastPathWorkerQueueKey
+end
+for _, key in ipairs(workerQueueKeys) do
+  local workerQueueLength = redis.call('LLEN', key)
+  if workerQueueLength > maxWorkerQueueLength then
+    redis.call('ZREM', strandedSuspectsKey, suspectMember)
+    return { 3, workerQueueLength }
+  end
+
+  if redis.call('LPOS', key, messageKeyValue) then
+    redis.call('ZREM', strandedSuspectsKey, suspectMember)
+    return { 0 }
+  end
+end
+
+redis.call('ZADD', strandedSuspectsKey, 'NX', now, suspectMember)
+local firstSeen = tonumber(redis.call('ZSCORE', strandedSuspectsKey, suspectMember))
+if now - firstSeen >= confirmAfterMs then
+  return { 2 }
+end
+return { 1 }
+      `,
+    });
+
     defineCommand("getMarkedRunsForAck", {
       numberOfKeys: 1,
       lua: `
@@ -7816,6 +8041,23 @@ declare module "@internal/redis" {
       maxCount: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
+
+    checkStrandedMessage(
+      messageKey: string,
+      queueCurrentConcurrencyKey: string,
+      queueKey: string,
+      workerQueueKey: string,
+      strandedSuspectsKey: string,
+      fastPathWorkerQueueKey: string,
+      messageId: string,
+      messageKeyValue: string,
+      suspectMember: string,
+      nowMs: string,
+      confirmAfterMs: string,
+      retentionMs: string,
+      maxWorkerQueueLength: string,
+      callback?: Callback<[number, number?]>
+    ): Result<[number, number?], Context>;
 
     // CK-aware commands
     enqueueMessageCk(

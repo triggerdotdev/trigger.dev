@@ -64,7 +64,8 @@ export default {
       ignoreDependencies: ["ts-proto"],
     },
     "internal-packages/run-engine": {
-      entry: ["harness/**/*.ts"],
+      // dequeueOnceProcess runs as a child process from a test, not as an import.
+      entry: ["harness/**/*.ts", "src/engine/tests/helpers/dequeueOnceProcess.ts"],
     },
     "internal-packages/run-ops-database": {
       ignoreDependencies: ["@prisma/client", "prisma"],

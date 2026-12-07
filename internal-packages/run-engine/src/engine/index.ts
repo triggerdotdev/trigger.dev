@@ -63,7 +63,7 @@ import type {
   BatchCompletionCallback,
 } from "../batch-queue/types.js";
 import { FairQueueSelectionStrategy } from "../run-queue/fairQueueSelectionStrategy.js";
-import { RunQueue } from "../run-queue/index.js";
+import { type ConcurrencySweep, RunQueue } from "../run-queue/index.js";
 import { RunQueueFullKeyProducer } from "../run-queue/keyProducer.js";
 import type { WorkerQueueSelection } from "../run-queue/types.js";
 import type { AuthenticatedEnvironment, MinimalAuthenticatedEnvironment } from "../shared/index.js";
@@ -167,6 +167,13 @@ export class RunEngine {
   private meter: Meter;
   private snapshotsSinceReplicaMissCounter: Counter;
   private pendingExecutingStallsCounter: Counter;
+  private strandedCheckDeferredCounter: Counter;
+  private strandedRunsReclaimedCounter: Counter;
+  /** The stranded-check budget of the latest concurrency sweep. */
+  #strandedCheckSweep: { sequence: number; budget: Promise<StrandedCheckBudget> } = {
+    sequence: 0,
+    budget: Promise.resolve(newStrandedCheckBudget(0, new Map())),
+  };
   private snapshotsSinceReplicaRetryDelay: { minMs: number; maxMs: number };
   private heartbeatTimeouts: HeartbeatTimeouts;
   private staleCompletionNotes: StaleCompletionNotes;
@@ -296,6 +303,7 @@ export class RunEngine {
         processMarkedJitterInMs: options.queue?.concurrencySweeper?.processMarkedJitterInMs,
         scanCount: options.queue?.concurrencySweeper?.scanCount,
         callback: this.#concurrencySweeperCallback.bind(this),
+        onSweepComplete: this.#onConcurrencySweepComplete.bind(this),
       },
       shardCount: options.queue?.shardCount,
       queueMetrics: options.queue?.queueMetrics,
@@ -666,6 +674,24 @@ export class RunEngine {
       {
         description:
           "PENDING_EXECUTING snapshots whose heartbeat deadline passed before the run started, by whether the run was requeued or dropped",
+        unit: "runs",
+      }
+    );
+
+    this.strandedCheckDeferredCounter = this.meter.createCounter(
+      "run_engine.stranded_check.deferred",
+      {
+        description:
+          "Stranded-run candidates left for a later sweep because the sweep's check budget was spent",
+        unit: "runs",
+      }
+    );
+
+    this.strandedRunsReclaimedCounter = this.meter.createCounter(
+      "run_engine.stranded_runs.reclaimed",
+      {
+        description:
+          "Runs the concurrency sweeper found stranded off their queues while holding a slot, by result: requeued, failed because the dequeue budget was spent, or message_missing when the message was gone before the requeue",
         unit: "runs",
       }
     );
@@ -4635,8 +4661,17 @@ export class RunEngine {
 
   async #concurrencySweeperCallback(
     runIds: string[],
+    sweep?: ConcurrencySweep,
     completedAtOffsetMs: number = 1000 * 60 * 10
   ): Promise<Array<{ id: string; orgId: string }>> {
+    const [reclaimError] = await tryCatch(this.#reclaimStrandedRuns(runIds, sweep));
+    if (reclaimError) {
+      if (sweep) sweep.incomplete = true;
+      this.logger.error("Concurrency sweeper failed to reclaim stranded runs", {
+        error: reclaimError,
+      });
+    }
+
     const runs = await this.runStore.findRuns({
       where: {
         id: { in: boundedIn(runIds) },
@@ -4673,10 +4708,212 @@ export class RunEngine {
       }));
   }
 
+  /**
+   * A dequeue that fails after popping a run from its worker queue (the process dies, Redis refuses a
+   * write) leaves the run QUEUED and holding its concurrency slot, on no queue. Nothing else picks it
+   * up, so the sweeper requeues it.
+   */
+  async #reclaimStrandedRuns(runIds: string[], sweep?: ConcurrencySweep) {
+    const sweeper = this.options.queue?.concurrencySweeper;
+    const minAgeMs = sweeper?.strandedRunMinAgeMs ?? 10 * 60_000;
+    const confirmAfterMs = sweeper?.strandedRunConfirmMs ?? 2 * 60_000;
+    const maxChecks = Math.max(1, sweeper?.strandedRunMaxChecksPerSweep ?? 1_000);
+    const random = sweeper?.strandedRunSampleRandom ?? Math.random;
+    const queuedBefore = new Date(Date.now() - minAgeMs);
+
+    const candidates = await this.runStore.findRuns({
+      where: {
+        id: { in: boundedIn(runIds) },
+        status: "PENDING",
+        updatedAt: { lte: queuedBefore },
+        organizationId: { not: null },
+      },
+      select: { id: true, organizationId: true },
+    });
+
+    // Without a sweep (a direct call), the budget covers this call only.
+    const budget = sweep
+      ? await this.#strandedCheckBudget(sweep, maxChecks)
+      : newStrandedCheckBudget(maxChecks, new Map());
+
+    let deferred = 0;
+    for (const run of candidates) {
+      if (!budget) {
+        deferred++;
+        continue;
+      }
+      budget.candidates++;
+      // A suspect is checked once per sweep whatever the sampling; its share was reserved up front.
+      if (!budget.suspects.delete(run.id)) {
+        if (budget.sampled >= budget.sampleBudget || random() >= budget.sampleRate) {
+          deferred++;
+          continue;
+        }
+        budget.sampled++;
+      }
+
+      const [error] = await tryCatch(
+        this.#reclaimStrandedRun(run.id, run.organizationId!, queuedBefore, confirmAfterMs)
+      );
+      if (error) {
+        this.logger.error("Failed to reclaim a stranded run", { runId: run.id, error });
+      }
+    }
+
+    if (deferred > 0) {
+      this.strandedCheckDeferredCounter.add(deferred);
+    }
+  }
+
+  /**
+   * The stranded-check budget of `sweep`. In a backlog nearly every admitted run is a candidate, and
+   * each check costs a snapshot read plus a worker-queue scan, so a sweep checks at most `maxChecks`.
+   *
+   * Suspects (runs seen stranded once, awaiting confirmation) are checked first. They are read once
+   * per sweep from the run queue's suspect set, so they carry over between processes and restarts;
+   * at most half the budget, oldest first, is reserved for them. Every other candidate is checked with
+   * probability `remaining budget / candidates of the previous sweep`, not first come first served,
+   * because candidates arrive in the same order every sweep. The previous sweep's count is read from
+   * the run queue, so a process that has not swept recently samples from the latest count too. A
+   * deferred run is only delayed, never requeued. Returns undefined for a sweep older than the latest
+   * one: its candidates are deferred.
+   */
+  async #strandedCheckBudget(sweep: ConcurrencySweep, maxChecks: number) {
+    const latest = this.#strandedCheckSweep;
+    if (sweep.sequence === latest.sequence) return latest.budget;
+    if (sweep.sequence < latest.sequence) return undefined;
+
+    const budget = (async () => {
+      const previous = await latest.budget;
+      const [error, state] = await tryCatch(
+        this.runQueue.readStrandedSweepState(Math.ceil(maxChecks / 2))
+      );
+      if (error) {
+        this.logger.error("Failed to read stranded-run suspects; sampling only", { error });
+      }
+      return newStrandedCheckBudget(
+        maxChecks,
+        state?.suspects ?? new Map(),
+        state?.lastSweepCandidates ?? previous.candidates
+      );
+    })();
+    this.#strandedCheckSweep = { sequence: sweep.sequence, budget };
+    return budget;
+  }
+
+  /**
+   * Stores the finished sweep's candidate count, so the next sweep samples at the right rate. Drops
+   * the suspects it reserved checks for but never met as candidates: their runs started or finished,
+   * and left in place they would keep taking the reserved checks. After a partial sweep it keeps
+   * them, since an unmet suspect may be a stranded run on a page that failed.
+   */
+  async #onConcurrencySweepComplete(sweep: ConcurrencySweep) {
+    const latest = this.#strandedCheckSweep;
+    // A newer sweep already started here; its own completion will record.
+    if (latest.sequence > sweep.sequence) return;
+    // No page reached the callback, so the sweep had no candidates.
+    if (latest.sequence !== sweep.sequence) {
+      await this.runQueue.recordStrandedSweepCandidates(0);
+      return;
+    }
+    const budget = await latest.budget;
+    await this.runQueue.recordStrandedSweepCandidates(budget.candidates);
+    if (sweep.incomplete) return;
+    await this.runQueue.clearStrandedSuspectMembers([...budget.suspects.values()]);
+  }
+
+  async #reclaimStrandedRun(
+    runId: string,
+    orgId: string,
+    queuedBefore: Date,
+    confirmAfterMs: number
+  ) {
+    const check = async () => {
+      const snapshot = await getLatestExecutionSnapshot(
+        this.prisma,
+        runId,
+        this.runStore,
+        undefined,
+        orgId
+      );
+      if (snapshot.executionStatus !== "QUEUED" || snapshot.createdAt > queuedBefore) {
+        return { stranded: false as const };
+      }
+      const state = await this.runQueue.checkStrandedMessage({
+        orgId,
+        messageId: runId,
+        snapshotId: snapshot.id,
+        confirmAfterMs,
+      });
+      return { stranded: state === "stranded", snapshotId: snapshot.id };
+    };
+
+    // Check without the lock first: nearly every candidate is a healthy run waiting on a queue.
+    if (!(await check()).stranded) {
+      return;
+    }
+
+    await this.runLock.lock("reclaimStrandedRun", [runId], async () => {
+      const recheck = await check();
+      if (!recheck.stranded) {
+        return;
+      }
+
+      this.logger.warn(
+        "Requeueing a run stranded off its queues while holding a concurrency slot",
+        {
+          runId,
+          orgId,
+          snapshotId: recheck.snapshotId,
+        }
+      );
+
+      const requeued = await this.runQueue.nackMessage({ orgId, messageId: runId });
+      await this.runQueue.clearStrandedSuspect(runId, recheck.snapshotId);
+      if (requeued === undefined) {
+        // The message was gone by the time of the nack: nothing was requeued.
+        this.strandedRunsReclaimedCounter.add(1, { result: "message_missing" });
+        return;
+      }
+      if (requeued) {
+        this.strandedRunsReclaimedCounter.add(1, { result: "requeued" });
+      } else {
+        await this.runAttemptSystem.systemFailure({
+          runId,
+          organizationId: orgId,
+          error: {
+            type: "INTERNAL_ERROR",
+            code: "TASK_RUN_DEQUEUED_MAX_RETRIES",
+            message: `We tried to dequeue the run the maximum number of times but it wouldn't start executing`,
+          },
+        });
+        this.strandedRunsReclaimedCounter.add(1, { result: "failed" });
+      }
+    });
+  }
+
   /** Call when an org's plan changes. Never throws. */
   invalidateBillingCache(orgId: string): void {
     this.billingCache.invalidate(orgId);
   }
+}
+
+type StrandedCheckBudget = ReturnType<typeof newStrandedCheckBudget>;
+
+/** `suspects` are checked regardless; the rest of `maxChecks` is sampled from the other candidates. */
+function newStrandedCheckBudget(
+  maxChecks: number,
+  suspects: Map<string, string>,
+  previousCandidates = 0
+) {
+  const sampleBudget = Math.max(0, maxChecks - suspects.size);
+  return {
+    candidates: 0,
+    sampled: 0,
+    sampleBudget,
+    sampleRate: previousCandidates > sampleBudget ? sampleBudget / previousCandidates : 1,
+    suspects,
+  };
 }
 
 type EnvInputs = {

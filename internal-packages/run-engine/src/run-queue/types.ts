@@ -166,6 +166,8 @@ export interface RunQueueKeyProducer {
 
   // Concurrency sweeper methods
   markedForAckKey(): string;
+  strandedSuspectsKey(): string;
+  strandedSweepCandidatesKey(): string;
   currentConcurrencySetKeyScanPattern(): string;
 
   // TTL system methods
