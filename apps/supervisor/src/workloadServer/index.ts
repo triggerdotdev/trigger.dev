@@ -52,6 +52,7 @@ import {
   ComputeSnapshotService,
   type RunnerSnapshotter,
 } from "../services/computeSnapshotService.js";
+import type { RunnerRuns } from "../services/runnerRuns.js";
 import {
   emitOneShot,
   fromContext,
@@ -227,6 +228,7 @@ type WorkloadServerOptions = {
    * which the workload sets: the Docker backend has no pods to check it against.
    */
   runnerIdentity?: Pick<RunnerIdentity, "runnerIdFor">;
+  runnerRuns?: RunnerRuns;
 };
 
 type WorkloadAuth =
@@ -278,6 +280,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
   /** The order sockets connected in, so a same-runner handoff only ever goes to a newer one. */
   private readonly socketOrder = new WeakMap<object, number>();
   private socketsConnected = 0;
+  private readonly runnerRuns?: RunnerRuns;
 
   constructor(opts: WorkloadServerOptions) {
     super();
@@ -289,6 +292,7 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
     this.secretProxy = opts.secretProxy;
     this.retireRunner = opts.retireRunner;
     this.runnerIdentity = opts.runnerIdentity;
+    this.runnerRuns = opts.runnerRuns;
     this.workerStamp = opts.workerStamp ?? {};
     this.checkpointClient = opts.checkpointClient;
     this.snapshotDeleteClient = opts.snapshotDeleteClient;
@@ -874,6 +878,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                     return;
                   }
 
+                  this.runnerRuns?.record(caller.runnerId, {
+                    runFriendlyId: params.runFriendlyId,
+                    attemptNumber: startResponse.data.execution.attempt.number,
+                  });
+
                   reply.json(startResponse.data satisfies WorkloadRunAttemptStartResponseBody);
                   return;
                 } catch (error) {
@@ -1267,6 +1276,12 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                 }
 
                 const { runToken, secretProxy, ...continuation } = continuationResult.data;
+                if (continuation.run.attemptNumber) {
+                  this.runnerRuns?.record(caller.runnerId, {
+                    runFriendlyId: params.runFriendlyId,
+                    attemptNumber: continuation.run.attemptNumber,
+                  });
+                }
                 if (placement && proxy && secretProxy) {
                   try {
                     await timeSecretProxyStep("binding", () =>

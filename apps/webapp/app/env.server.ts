@@ -1920,6 +1920,8 @@ const EnvironmentSchema = z
       .max(10_000)
       .default(50),
     RUN_ENGINE_TREAT_PRODUCTION_EXECUTION_STALLS_AS_OOM: z.string().default("0"),
+    // The microVM lane reports its OOM kills, so its stalls need not be guessed to be one.
+    RUN_ENGINE_MICROVM_EXECUTION_STALLS_AS_OOM_DISABLED: z.string().default("0"),
     // Fallback for the deploymentStatusMode global flag: how dequeue treats a run whose
     // deployment hasn't finished deploying (off, shadow = log and count only, enforce).
     RUN_ENGINE_DEPLOYMENT_STATUS_MODE: z.enum(["off", "shadow", "enforce"]).default("shadow"),

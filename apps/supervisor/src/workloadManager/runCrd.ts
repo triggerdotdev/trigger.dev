@@ -1043,6 +1043,7 @@ export class RunnerKillInformer {
     onRunnerKilled: (runnerId: string, kill: RunnerKill) => void;
     /** A cold start the operator failed before it began, which a requeue may place elsewhere. */
     onRunnerStartFailed?: (failure: RunnerStartFailure) => void;
+    onRunnerDeleted?: (runnerId: string) => void;
     reconnectIntervalMs?: number;
     /** How long the server keeps each watch open before closing it. */
     watchTimeoutSeconds?: number;
@@ -1090,6 +1091,12 @@ export class RunnerKillInformer {
     };
     this.watch.informer.on("add", onEvent);
     this.watch.informer.on("update", onEvent);
+    if (opts.onRunnerDeleted) {
+      const onRunnerDeleted = opts.onRunnerDeleted;
+      this.watch.informer.on("delete", (runner) => {
+        if (runner.metadata?.name) onRunnerDeleted(runner.metadata.name);
+      });
+    }
   }
 
   async start() {

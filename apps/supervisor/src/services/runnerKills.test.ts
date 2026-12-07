@@ -20,6 +20,7 @@ import {
 } from "../workloadManager/runCrd.js";
 import { FailedPodHandler } from "./failedPodHandler.js";
 import { podKill, RunnerKillReporter, type RunnerKill } from "./runnerKills.js";
+import type { RunnerRuns } from "./runnerRuns.js";
 
 const KILLED_AT = "2026-10-16T12:00:00.000Z";
 
@@ -123,7 +124,11 @@ type Snapshot = {
  * A worker API whose latest snapshot is `snapshot` and whose attempt completion answers with
  * the next of `completeStatuses`, then 200. Every request is recorded.
  */
-async function workerApi(snapshot: Snapshot | undefined, completeStatuses: number[] = []) {
+async function workerApi(
+  snapshot: Snapshot | undefined,
+  completeStatuses: number[] = [],
+  runnerRuns?: RunnerRuns
+) {
   const requests: {
     method?: string;
     url?: string;
@@ -196,7 +201,11 @@ async function workerApi(snapshot: Snapshot | undefined, completeStatuses: numbe
   });
   return {
     requests,
-    reporter: new RunnerKillReporter({ client: () => client, register: new Registry() }),
+    reporter: new RunnerKillReporter({
+      client: () => client,
+      register: new Registry(),
+      runnerRuns,
+    }),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -329,6 +338,7 @@ describe("RunnerKillReporter", () => {
             "Your run's process was stopped by a kill signal before it finished. It did not run out of memory, and it will be retried based on your task's retry settings and the number of retries remaining.",
         },
       },
+      attemptNumber: 1,
       forceRequeue: true,
     });
   });
@@ -373,6 +383,33 @@ describe("RunnerKillReporter", () => {
     expect(await api.reporter.onRunnerKilled("runner-a", observed)).toBe("applied");
     // A restore runner's id carries a checkpoint, not an attempt.
     expect(await api.reporter.onRunnerKilled("runner-a-ckpt1234", observed)).toBe("not_executing");
+  });
+
+  it("fails the run a warm-started runner was recorded executing, on its attempt", async () => {
+    const recorded = { runFriendlyId: "run_b", attemptNumber: 2 };
+    const runnerRuns = { get: async () => recorded } as unknown as RunnerRuns;
+    const observed = { ...kill, killedAtObserved: true };
+
+    api = await workerApi({ ...executing, attemptNumber: 2 }, [], runnerRuns);
+    expect(await api.reporter.onRunnerKilled("runner-a", observed)).toBe("applied");
+    expect(api.requests.map((r) => r.url)).toEqual([
+      "/engine/v1/worker-actions/runs/run_b/snapshots/latest",
+      "/engine/v1/worker-actions/runs/run_b/snapshots/snapshot_1/attempts/complete",
+    ]);
+    await api.close();
+
+    // An observed kill time has whole seconds, so a start in the same second is not after it.
+    api = await workerApi(
+      { ...executing, attemptNumber: 2, createdAt: "2026-10-16T12:00:00.500Z" },
+      [],
+      runnerRuns
+    );
+    expect(await api.reporter.onRunnerKilled("runner-a", observed)).toBe("applied");
+    await api.close();
+
+    // The run moved on to another attempt since, so this runner is no longer its.
+    api = await workerApi({ ...executing, attemptNumber: 3 }, [], runnerRuns);
+    expect(await api.reporter.onRunnerKilled("runner-a", observed)).toBe("not_executing");
   });
 
   it("tolerates a completion the platform rejects", async () => {

@@ -42,6 +42,7 @@ function createEngine(
   options: {
     staleCompletionMode: NonNullable<RunEngineOptions["staleCompletionMode"]>;
     meter?: Meter;
+    microVmExecutionStallsAsOOMDisabled?: boolean;
   }
 ) {
   return new RunEngine({
@@ -104,7 +105,8 @@ async function dequeue(engine: RunEngine, environment: AuthenticatedEnvironment)
 async function startAttempt(
   engine: RunEngine,
   prisma: PrismaClient,
-  environment: AuthenticatedEnvironment
+  environment: AuthenticatedEnvironment,
+  workerLane?: string
 ) {
   await setupBackgroundWorker(engine, environment, taskIdentifier);
 
@@ -133,6 +135,7 @@ async function startAttempt(
     runId: run.id,
     snapshotId: dequeued.snapshot.id,
     runnerId,
+    workerLane,
   });
 
   return { runId: run.id, executingSnapshotId: started.snapshot.id };
@@ -679,6 +682,41 @@ describe("RunEngine stale completion that is refused", () => {
           error: { type: "INTERNAL_ERROR", code: "TASK_PROCESS_OOM_KILLED" },
         });
         expect(events.map((e) => e.event)).toEqual(["runAttemptFailed", "runFailed"]);
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  // Catches: a microVM stall, whose OOM kills are reported, still being guessed to be one.
+  containerTest(
+    "a microVM stall is reported as a stall when its OOM guess is disabled, others as out of memory",
+    async ({ prisma, redisOptions }) => {
+      const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const engine = createEngine(prisma, redisOptions, {
+        staleCompletionMode: "enforce",
+        microVmExecutionStallsAsOOMDisabled: true,
+      });
+
+      const attemptErrors = new Map<string, TaskRunError>();
+      engine.eventBus.on("runAttemptFailed", ({ run }) => attemptErrors.set(run.id, run.error));
+
+      try {
+        const microVm = await startAttempt(engine, prisma, environment, "microvm");
+        const container = await startAttempt(engine, prisma, environment, "container");
+
+        const deadline = performance.now() + 10_000;
+        while (attemptErrors.size < 2 && performance.now() < deadline) {
+          await setTimeout(50);
+        }
+
+        // A stall is retried and an OOM is not, so the microVM run is requeued.
+        expect(attemptErrors.get(microVm.runId)).toMatchObject({
+          code: "TASK_RUN_STALLED_EXECUTING",
+        });
+        expect(attemptErrors.get(container.runId)).toMatchObject({
+          code: "TASK_PROCESS_OOM_KILLED",
+        });
       } finally {
         await engine.quit();
       }

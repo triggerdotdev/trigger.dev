@@ -52,6 +52,7 @@ import { GuestSnapshotCleaner } from "./services/guestSnapshotCleaner.js";
 import { FailedPodHandler } from "./services/failedPodHandler.js";
 import { RunnerIdentity } from "./services/runnerIdentity.js";
 import { RunnerKillReporter } from "./services/runnerKills.js";
+import { RUNNER_RUNS_REDIS_COMMAND_TIMEOUT_MS, RunnerRuns } from "./services/runnerRuns.js";
 import { dequeuedRun, RunReleaser } from "./services/runReleases.js";
 import { WorkloadNotCreatedError } from "./workloadManager/createErrors.js";
 import { DequeueDrain } from "./services/dequeueDrain.js";
@@ -162,6 +163,8 @@ class ManagedSupervisor {
   private readonly failedPodHandler?: FailedPodHandler;
   private readonly backpressureMonitors: BackpressureMonitor[] = [];
   private readonly backpressureRedis?: Redis;
+  private readonly runnerRunsRedis?: Redis;
+  private readonly runnerRuns?: RunnerRuns;
 
   private readonly isKubernetes = isKubernetesEnvironment(env.KUBERNETES_FORCE_ENABLED);
   private readonly warmStartUrl = env.TRIGGER_WARM_START_URL;
@@ -183,6 +186,7 @@ class ManagedSupervisor {
       MANAGED_WORKER_SECRET,
       DOCKER_REGISTRY_PASSWORD,
       TRIGGER_DEQUEUE_BACKPRESSURE_REDIS_PASSWORD,
+      RUNNER_RUNS_REDIS_PASSWORD,
       WORKLOAD_TOKEN_SECRET,
       WORKLOAD_TOKEN_SECRET_PREVIOUS,
       WORKLOAD_TOKEN_SECRETS,
@@ -232,10 +236,30 @@ class ManagedSupervisor {
         : new DockerResourceMonitor(new Docker())
       : new NoopResourceMonitor();
 
+    if (env.RUNNER_RUNS_REDIS_HOST) {
+      this.runnerRunsRedis = new Redis({
+        host: env.RUNNER_RUNS_REDIS_HOST,
+        port: env.RUNNER_RUNS_REDIS_PORT,
+        username: env.RUNNER_RUNS_REDIS_USERNAME,
+        password: env.RUNNER_RUNS_REDIS_PASSWORD,
+        ...(env.RUNNER_RUNS_REDIS_TLS_DISABLED ? {} : { tls: {} }),
+        // Every call is best effort, so fail it fast rather than queue, wait on or replay it.
+        enableOfflineQueue: false,
+        autoResendUnfulfilledCommands: false,
+        maxRetriesPerRequest: 1,
+        commandTimeout: RUNNER_RUNS_REDIS_COMMAND_TIMEOUT_MS,
+      });
+      this.runnerRunsRedis.on("error", (error) =>
+        this.logger.error("Runner runs redis error", { error: error.message })
+      );
+      this.runnerRuns = new RunnerRuns(this.runnerRunsRedis);
+    }
+
     if (this.isKubernetes && env.RUNNER_KILL_REPORTS_ENABLED) {
       const killReporter = new RunnerKillReporter({
         register,
         client: () => this.workerSession.httpClient,
+        runnerRuns: this.runnerRuns,
       });
       this.runnerKillReporter = killReporter;
       // Separate from the run CRD manager: the process that sees Runners fail need not run them.
@@ -243,6 +267,9 @@ class ManagedSupervisor {
         this.runnerKillInformer = new RunnerKillInformer({
           namespace: env.KUBERNETES_NAMESPACE,
           onRunnerKilled: (runnerId, kill) => void killReporter.onRunnerKilled(runnerId, kill),
+          onRunnerDeleted: this.runnerRuns
+            ? (runnerId) => this.runnerRuns!.forget(runnerId)
+            : undefined,
           ...(env.KUBERNETES_RUN_CRD_ENABLED
             ? { onRunnerStartFailed: (failure) => void this.reportStartFailure(failure) }
             : {}),
@@ -757,6 +784,7 @@ class ManagedSupervisor {
       retireRunner: this.runCrdManager
         ? (runnerId, uid) => this.runCrdManager!.deleteFailedRunner(runnerId, uid)
         : undefined,
+      runnerRuns: this.runnerRuns,
       wideEventOpts: this.wideEventOpts,
       wideEventsNoisyRoutes: this.wideEventsNoisyRoutes,
       continueRetryBudgetMs: env.TRIGGER_CONTINUE_RETRY_BUDGET_MS,
@@ -1347,6 +1375,7 @@ class ManagedSupervisor {
     // Optional services
     this.backpressureMonitors.forEach((m) => m.stop());
     await this.backpressureRedis?.quit();
+    await this.runnerRunsRedis?.quit();
     await this.podCleaner?.stop();
     this.guestSnapshotCleaner?.stop();
     await this.failedPodHandler?.stop();

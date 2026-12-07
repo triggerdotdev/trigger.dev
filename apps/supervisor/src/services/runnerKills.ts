@@ -5,6 +5,7 @@ import { SimpleStructuredLogger } from "@trigger.dev/core/v3/utils/structuredLog
 import type { Registry } from "prom-client";
 import { Counter } from "prom-client";
 import { attemptOfRunnerId } from "../util.js";
+import type { RunnerRun, RunnerRuns } from "./runnerRuns.js";
 
 export type RunnerKillCode = "TASK_PROCESS_OOM_KILLED" | "TASK_PROCESS_EXITED_WITH_NON_ZERO_CODE";
 
@@ -33,6 +34,9 @@ const KILL_MESSAGES: Record<RunnerKillCode, string> = {
 };
 
 const EXECUTING_STATUSES: TaskRunExecutionStatus[] = ["EXECUTING", "EXECUTING_WITH_WAITPOINTS"];
+
+// A Runner condition's time has whole seconds only.
+const OBSERVED_KILL_PRECISION_MS = 1_000;
 
 /**
  * The error for the runtime's account of a runner's end, if it was a kill worth reporting. Only
@@ -70,8 +74,8 @@ type RunnerKillOutcome = "applied" | "not_executing" | "error";
 
 /**
  * Fails the run a killed runner was executing through the attempt completion route, so it fails
- * with the runtime's reason instead of waiting out the heartbeat timeout. Only the runner's own
- * run is covered: a warm-started runner has moved on from it, and its run is left to the timeout.
+ * with the runtime's reason instead of waiting out the heartbeat timeout. A warm-started runner's
+ * run is only covered when `runnerRuns` recorded it; otherwise it is left to the timeout.
  */
 export class RunnerKillReporter {
   private readonly logger = new SimpleStructuredLogger("runner-kill-reporter");
@@ -82,23 +86,36 @@ export class RunnerKillReporter {
       /** Read on each report, since the worker session is created after the reporter. */
       client: () => Pick<SupervisorHttpClient, "getLatestSnapshot" | "completeRunAttempt">;
       register: Registry;
+      runnerRuns?: RunnerRuns;
     }
   ) {
     this.reportsTotal = new Counter({
       name: "runner_kill_reports_total",
       help: "Runners the runtime killed, by whether their run's attempt was failed",
-      labelNames: ["oom", "outcome"],
+      labelNames: ["oom", "outcome", "run_source"],
       registers: [opts.register],
     });
   }
 
   async onRunnerKilled(runnerId: string, kill: RunnerKill): Promise<RunnerKillOutcome> {
-    const outcome = await this.report(runnerId, kill);
-    this.reportsTotal.inc({ oom: String(kill.code === "TASK_PROCESS_OOM_KILLED"), outcome });
+    const current = await this.opts.runnerRuns?.get(runnerId);
+    const outcome = await this.report(runnerId, kill, current);
+    this.reportsTotal.inc({
+      oom: String(kill.code === "TASK_PROCESS_OOM_KILLED"),
+      outcome,
+      run_source: current ? "recorded" : "runner",
+    });
     return outcome;
   }
 
-  private async report(runnerId: string, kill: RunnerKill): Promise<RunnerKillOutcome> {
+  private async report(
+    runnerId: string,
+    bootstrapKill: RunnerKill,
+    current: RunnerRun | undefined
+  ): Promise<RunnerKillOutcome> {
+    const kill = current
+      ? { ...bootstrapKill, runFriendlyId: current.runFriendlyId }
+      : bootstrapKill;
     const fields = { runnerId, runFriendlyId: kill.runFriendlyId, code: kill.code };
     try {
       const latest = await this.opts
@@ -117,10 +134,19 @@ export class RunnerKillReporter {
       // moved on, whatever the timestamps say. Without that, an observed kill time can postdate a
       // retry that already started, so only a pod's exact kill time is trusted on its own.
       const { snapshot, run } = latest.data.execution;
-      const attempt = attemptOfRunnerId(runnerId, kill.runFriendlyId);
+      const attempt = current
+        ? current.attemptNumber
+        : attemptOfRunnerId(runnerId, kill.runFriendlyId);
+      // A recorded run was started by this runner, so a start in the kill's second is its own. A
+      // cold start's runner may be a fallback that never started its attempt, so it gets no slack.
+      const snapshotAt =
+        current && kill.killedAtObserved
+          ? snapshot.createdAt.getTime() -
+            (snapshot.createdAt.getTime() % OBSERVED_KILL_PRECISION_MS)
+          : snapshot.createdAt.getTime();
       if (
         !EXECUTING_STATUSES.includes(snapshot.executionStatus) ||
-        snapshot.createdAt.getTime() > kill.killedAt.getTime() ||
+        snapshotAt > kill.killedAt.getTime() ||
         (attempt !== undefined ? run.attemptNumber !== attempt : kill.killedAtObserved)
       ) {
         this.logger.debug("Runner kill not reported, the run is not executing on it", {
@@ -139,6 +165,7 @@ export class RunnerKillReporter {
             id: kill.runFriendlyId,
             error: { type: "INTERNAL_ERROR", code: kill.code, message: KILL_MESSAGES[kill.code] },
           },
+          attemptNumber: attempt,
           // The runner is dead, so a retry must go to a new one, never immediately back to it.
           forceRequeue: true,
         },

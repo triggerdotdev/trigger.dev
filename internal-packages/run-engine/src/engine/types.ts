@@ -340,6 +340,8 @@ export type RunEngineOptions = {
   heartbeatTimeoutsMs?: Partial<HeartbeatTimeouts>;
   repairSnapshotTimeoutMs?: number;
   treatProductionExecutionStallsAsOOM?: boolean;
+  /** Keeps microVM-lane runs out of `treatProductionExecutionStallsAsOOM`. */
+  microVmExecutionStallsAsOOMDisabled?: boolean;
   suspendedHeartbeatRetriesConfig?: {
     maxCount?: number;
     maxDelayMs?: number;

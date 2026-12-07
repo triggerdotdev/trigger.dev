@@ -25,6 +25,7 @@ import {
   type TaskRunExecutionResult,
   type TaskRunInternalError,
   formatDurationMilliseconds,
+  WorkerStampAnnotations,
 } from "@trigger.dev/core/v3";
 import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import { formatWorkerQueue, WORKER_QUEUE_VERSION } from "@trigger.dev/core/v3/workers";
@@ -4048,6 +4049,25 @@ export class RunEngine {
     };
   }
 
+  /**
+   * A production stall is guessed to be an OOM when the runtime cannot report one. The microVM
+   * lane reports its kills, so its stalls can be excluded from the guess.
+   */
+  async #treatStallAsOOM(runId: string, prisma: PrismaClientOrTransaction): Promise<boolean> {
+    if (!this.options.treatProductionExecutionStallsAsOOM) {
+      return false;
+    }
+    if (!this.options.microVmExecutionStallsAsOOMDisabled) {
+      return true;
+    }
+    const run = await this.runStore.findRun(
+      { id: runId },
+      { select: { annotations: true } },
+      prisma
+    );
+    return WorkerStampAnnotations.safeParse(run?.annotations).data?.workerLane !== "microvm";
+  }
+
   async #handleStalledSnapshot({
     runId,
     snapshotId,
@@ -4221,7 +4241,7 @@ export class RunEngine {
                   code: taskStalledErrorCode,
                   message: errorMessage,
                 } satisfies TaskRunInternalError)
-              : this.options.treatProductionExecutionStallsAsOOM
+              : (await this.#treatStallAsOOM(runId, prisma))
                 ? ({
                     type: "INTERNAL_ERROR",
                     code: "TASK_PROCESS_OOM_KILLED",

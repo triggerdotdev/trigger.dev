@@ -460,6 +460,13 @@ export const Env = z
     // Report a run whose runner the runtime killed, so it fails as out of memory only
     // when the runtime says so. Without it the run waits out the heartbeat timeout.
     RUNNER_KILL_REPORTS_ENABLED: BoolEnv.default(true),
+    // Where the workload server records the run each warm-started or restored runner executes, and
+    // the kill reporter reads it, so that runner's kill fails its current run. Unset: neither.
+    RUNNER_RUNS_REDIS_HOST: z.string().optional(),
+    RUNNER_RUNS_REDIS_PORT: z.coerce.number().int().optional(),
+    RUNNER_RUNS_REDIS_USERNAME: z.string().optional(),
+    RUNNER_RUNS_REDIS_PASSWORD: z.string().optional(),
+    RUNNER_RUNS_REDIS_TLS_DISABLED: BoolEnv.default(false),
     // Release a run whose container, pod or Runner could not be created, so it is requeued at once
     // instead of waiting out the pending execution timeout.
     RELEASE_UNSTARTED_RUNS_ENABLED: BoolEnv.default(false),
