@@ -222,9 +222,23 @@ function TerraformWizard({ awsAccountIds }: { awsAccountIds: string[] }) {
     setPorts(ports.map((p, i) => (i === index ? { ...p, [field]: value } : p)));
 
   const validPorts = ports.filter((p) => p.port !== "");
+  const supportedRegions = [...new Set(["us-east-1", "eu-central-1", region])];
 
   const terraformScript = `# Trigger.dev Private Networking - Terraform Configuration
 # Creates an NLB and VPC Endpoint Service for your resource
+
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "6.75.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = "${region}"
+}
 
 variable "vpc_id" {
   description = "Your VPC ID"
@@ -290,7 +304,8 @@ resource "aws_vpc_endpoint_service" "trigger_privatelink" {
 
   # Trigger.dev runs in us-east-1 and eu-central-1. Listing both makes this
   # service consumable from either region so any of your tasks can connect.
-  supported_regions = ["us-east-1", "eu-central-1"]
+  # The service's own region is listed too.
+  supported_regions = [${supportedRegions.map((r) => `"${r}"`).join(", ")}]
 
   allowed_principals = [
 ${awsAccountIds.map((id) => `    "arn:aws:iam::${id}:root",`).join("\n")}
@@ -648,7 +663,7 @@ export default function Page() {
                 <CommandLineIcon className="mb-2 h-5 w-5 text-emerald-400" />
                 <div className="text-sm font-medium text-text-bright">Set up with Terraform</div>
                 <div className="mt-1 text-xs text-text-dimmed">
-                  Generate a customized Terraform script
+                  Generate a customized Terraform configuration
                 </div>
               </button>
               <button
@@ -686,11 +701,25 @@ export default function Page() {
               <div className="mb-6 rounded-lg border border-grid-dimmed p-4">
                 <Header3 spacing>Terraform Configuration</Header3>
                 <Paragraph variant="small" className="mb-4">
-                  Fill in your resource details below and we'll generate a Terraform script. Run{" "}
+                  Fill in your resource details below and we'll generate a Terraform configuration.
+                  Save it in its own directory and run{" "}
+                  <code className="rounded bg-background-bright px-1 py-0.5 text-xs">
+                    terraform init
+                  </code>{" "}
+                  and{" "}
                   <code className="rounded bg-background-bright px-1 py-0.5 text-xs">
                     terraform apply
                   </code>{" "}
                   to create the VPC Endpoint Service, then paste the output service name below.
+                  Commit the{" "}
+                  <code className="rounded bg-background-bright px-1 py-0.5 text-xs">
+                    .terraform.lock.hcl
+                  </code>{" "}
+                  file that{" "}
+                  <code className="rounded bg-background-bright px-1 py-0.5 text-xs">
+                    terraform init
+                  </code>{" "}
+                  creates so later runs use the same provider version.
                 </Paragraph>
                 <TerraformWizard awsAccountIds={awsAccountIds} />
               </div>
