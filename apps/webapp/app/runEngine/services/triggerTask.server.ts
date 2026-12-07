@@ -97,6 +97,7 @@ import {
   contextCreateError,
   unstorableTextCreateError,
 } from "../concerns/triggerContextDepth.server";
+import { childRegionFor, inheritedRegionFor } from "../concerns/childRegion";
 import { runStore } from "~/v3/runStore.server";
 import type { ExternalDeploymentCache } from "~/services/externalDeploymentCache.server";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
@@ -582,10 +583,36 @@ export class RunEngineTriggerTaskService {
 
           const depth = parentRun ? parentRun.depth + 1 : 0;
 
-          const workerQueueResult = await this.queueConcern.getWorkerQueue(
-            environment,
-            body.options?.region
-          );
+          // A child that names no region inherits its parent's hidden microVM region (when its
+          // deployment has a compute template), through the same access check as an explicit one.
+          // If that check now fails, the child runs in the default region rather than failing the
+          // trigger.
+          const parentAnnotations = RunAnnotations.safeParse(parentRun?.annotations).data;
+          let requestedRegion =
+            body.options?.region ?? inheritedRegionFor(parentAnnotations?.childRegion, templateKey);
+          let workerQueueResult: Awaited<ReturnType<QueueManager["getWorkerQueue"]>>;
+          try {
+            workerQueueResult = await this.queueConcern.getWorkerQueue(
+              environment,
+              requestedRegion
+            );
+          } catch (error) {
+            if (
+              body.options?.region ||
+              !requestedRegion ||
+              !(error instanceof ServiceValidationError)
+            ) {
+              throw error;
+            }
+            logger.warn("Inherited region refused, using the default region", {
+              environmentId: environment.id,
+              parentRunId: body.options?.parentRunId,
+              region: requestedRegion,
+              reason: error.message,
+            });
+            requestedRegion = undefined;
+            workerQueueResult = await this.queueConcern.getWorkerQueue(environment, undefined);
+          }
           const baseWorkerQueue = workerQueueResult?.masterQueue;
           const enableFastPath = workerQueueResult?.enableFastPath ?? false;
 
@@ -675,12 +702,13 @@ export class RunEngineTriggerTaskService {
 
           const triggerSource = options.triggerSource ?? "api";
           const triggerAction = options.triggerAction ?? "trigger";
-          const parentAnnotations = RunAnnotations.safeParse(parentRun?.annotations).data;
+          const childRegion = childRegionFor(requestedRegion, baseWorkerQueue, workerGroups);
           const annotations = {
             triggerSource,
             triggerAction,
             rootTriggerSource: parentAnnotations?.rootTriggerSource ?? triggerSource,
             rootScheduleId: parentAnnotations?.rootScheduleId || options.scheduleId || undefined,
+            ...(childRegion && { childRegion }),
             taskKind: taskKind ?? "STANDARD",
             externalDeploymentId,
             webhookDeliveryId: options.webhookDeliveryId,

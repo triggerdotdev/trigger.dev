@@ -27,6 +27,8 @@ export const RunAnnotations = z.object({
   triggerAction: TriggerAction,
   rootTriggerSource: TriggerSource,
   rootScheduleId: z.string().optional(),
+  /** The region this run's children trigger in when they name none. Set only for hidden microVM groups. */
+  childRegion: z.string().optional(),
   taskKind: TaskKind.optional(),
   externalDeploymentId: z.string().optional(),
   /** The webhook delivery (friendly id) that triggered this run. */
