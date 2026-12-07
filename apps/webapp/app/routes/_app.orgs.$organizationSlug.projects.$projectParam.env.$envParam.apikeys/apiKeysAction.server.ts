@@ -186,8 +186,11 @@ export const apiKeysAction = dashboardAction(
       switch (submission.data.action) {
         case "set-root-key-injection": {
           const { disabled } = submission.data;
+          const isProduction = environment.type === "PRODUCTION";
           if (
-            environment.type === "DEVELOPMENT" ||
+            (isProduction
+              ? !ability.can("manage", { type: "project" })
+              : project.rootKeyInjectionDisabledAt !== null) ||
             environment.parentEnvironmentId ||
             !(await rootKeyInjectionSettingsEnabled(environment.organization.featureFlags)) ||
             (await getImpersonationState(request, user.id)).isImpersonating
@@ -202,22 +205,25 @@ export const apiKeysAction = dashboardAction(
             return redirectWithErrorMessage(returnPath, request, "Run tokens aren't configured.");
           }
 
-          const { count } = await prisma.runtimeEnvironment.updateMany({
-            where: {
-              id: environment.id,
-              rootKeyInjectionDisabledAt: disabled ? null : { not: null },
-            },
-            data: { rootKeyInjectionDisabledAt: disabled ? new Date() : null },
-          });
+          const data = { rootKeyInjectionDisabledAt: disabled ? new Date() : null };
+          const where = {
+            id: isProduction ? project.id : environment.id,
+            rootKeyInjectionDisabledAt: disabled ? null : { not: null },
+          };
+          const { count } = isProduction
+            ? await prisma.project.updateMany({ where, data })
+            : await prisma.runtimeEnvironment.updateMany({ where, data });
           if (count > 0) {
             auditLogs.record({
               category: "credentials",
               action: "api_key.root_injection_changed",
               organizationId: environment.organizationId,
               projectId: project.id,
-              environmentId: environment.id,
+              environmentId: isProduction ? undefined : environment.id,
               environmentType: environment.type,
-              target: { type: "environment", id: environment.id, name: environment.slug },
+              target: isProduction
+                ? { type: "project", id: project.id, name: project.name }
+                : { type: "environment", id: environment.id, name: environment.slug },
               changes: { rootKeyInjectionDisabled: { before: !disabled, after: disabled } },
             });
           }

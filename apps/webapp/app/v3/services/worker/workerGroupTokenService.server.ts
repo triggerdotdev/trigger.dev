@@ -1027,6 +1027,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
       },
       include: {
         parentEnvironment: true,
+        project: { select: { rootKeyInjectionDisabledAt: true } },
         // Feeds resolveProdApiOrigin and the run-token flag; only loaded when either can apply.
         ...(env.INTERNAL_API_ORIGIN || env.RUN_TOKEN_ISSUER_URL
           ? { organization: { select: { featureFlags: true } } }

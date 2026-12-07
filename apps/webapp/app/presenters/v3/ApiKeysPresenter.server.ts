@@ -60,7 +60,7 @@ export class ApiKeysPresenter {
           orderBy: { slug: "asc" },
           select: { slug: true },
         },
-        project: { select: { id: true } },
+        project: { select: { id: true, rootKeyInjectionDisabledAt: true } },
         organizationId: true,
         organization: { select: { featureFlags: true } },
       },
@@ -132,8 +132,7 @@ export class ApiKeysPresenter {
         },
         select: { id: true },
       }),
-      environment.type !== "DEVELOPMENT" &&
-        rootKeyInjectionSettingsEnabled(environment.organization.featureFlags, this.#prismaClient),
+      rootKeyInjectionSettingsEnabled(environment.organization.featureFlags, this.#prismaClient),
     ]);
 
     const [accessOptions, policyDescriptions, revokedUserKey] = await Promise.all([
@@ -185,11 +184,15 @@ export class ApiKeysPresenter {
     return {
       environment: {
         ...environmentData,
+        project: { id: environment.project.id },
         keyEnvironmentId,
       },
       rootKeyInjection: showRootKeyInjectionSettings
         ? {
-            disabled: keyEnvironment.rootKeyInjectionDisabledAt !== null,
+            disabled:
+              environment.project.rootKeyInjectionDisabledAt !== null ||
+              keyEnvironment.rootKeyInjectionDisabledAt !== null,
+            projectWide: environment.project.rootKeyInjectionDisabledAt !== null,
             inherited: environment.parentEnvironmentId !== null,
           }
         : null,

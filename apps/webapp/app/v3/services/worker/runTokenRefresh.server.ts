@@ -265,6 +265,7 @@ async function loadIdentity(
         type: true,
         organizationId: true,
         projectId: true,
+        project: { select: { rootKeyInjectionDisabledAt: true } },
         rootKeyInjectionDisabledAt: true,
         parentEnvironment: { select: { rootKeyInjectionDisabledAt: true } },
         organization: { select: { featureFlags: true } },

@@ -63,7 +63,11 @@ postgresTest(
     await prisma.featureFlag.create({
       data: { key: FEATURE_FLAG.rootKeyInjectionSettings, value: true },
     });
-    expect((await load()).rootKeyInjection).toEqual({ disabled: true, inherited: true });
+    expect((await load()).rootKeyInjection).toEqual({
+      disabled: true,
+      projectWide: false,
+      inherited: true,
+    });
 
     await prisma.organization.update({
       where: { id: organization.id },
@@ -79,7 +83,65 @@ postgresTest(
       where: { id: organization.id },
       data: { featureFlags: { [FEATURE_FLAG.rootKeyInjectionSettings]: true } },
     });
-    expect((await load()).rootKeyInjection).toEqual({ disabled: true, inherited: true });
+    expect((await load()).rootKeyInjection).toEqual({
+      disabled: true,
+      projectWide: false,
+      inherited: true,
+    });
+  }
+);
+
+postgresTest(
+  "keeps Development settings per member unless the project disables injection",
+  async ({ prisma }) => {
+    const { organization, project, orgMember } = await createTestOrgProjectWithMember(prisma);
+    const teammate = await prisma.orgMember.create({
+      data: {
+        organizationId: organization.id,
+        userId: (await createTestUser(prisma)).id,
+        role: "MEMBER",
+      },
+    });
+    await prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { [FEATURE_FLAG.rootKeyInjectionSettings]: true } },
+    });
+
+    const devFor = (orgMemberId: string) =>
+      createRuntimeEnvironment(prisma, {
+        projectId: project.id,
+        organizationId: organization.id,
+        type: "DEVELOPMENT",
+        orgMemberId,
+      });
+    const ownerDev = await devFor(orgMember.id);
+    const teammateDev = await devFor(teammate.id);
+    const load = async (userId: string, environmentSlug: string) =>
+      (
+        await new ApiKeysPresenter(prisma).call({
+          userId,
+          environmentSlug,
+          organizationSlug: organization.slug,
+          projectSlug: project.slug,
+        })
+      ).rootKeyInjection;
+
+    await prisma.runtimeEnvironment.update({
+      where: { id: ownerDev.id },
+      data: { rootKeyInjectionDisabledAt: new Date() },
+    });
+    expect((await load(orgMember.userId, ownerDev.slug))?.disabled).toBe(true);
+    expect((await load(teammate.userId, teammateDev.slug))?.disabled).toBe(false);
+
+    await prisma.project.update({
+      where: { id: project.id },
+      data: { rootKeyInjectionDisabledAt: new Date() },
+    });
+    expect(await load(teammate.userId, teammateDev.slug)).toEqual({
+      disabled: true,
+      projectWide: true,
+      inherited: false,
+    });
   }
 );
 

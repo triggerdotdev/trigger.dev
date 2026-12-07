@@ -99,8 +99,8 @@ containerTestWithIsolatedRedis(
     expect(legacy.envVars.TRIGGER_SECRET_KEY).toBeTruthy();
     expect(legacy.envVars.TRIGGER_RUN_TOKEN).toBeUndefined();
 
-    await prisma.runtimeEnvironment.update({
-      where: { id: environment.id },
+    await prisma.project.update({
+      where: { id: environment.projectId },
       data: { rootKeyInjectionDisabledAt: new Date() },
     });
     const strict = await dequeue("strict", 2);
@@ -123,8 +123,8 @@ containerTestWithIsolatedRedis(
     expect(started.envVars).not.toHaveProperty("TRIGGER_SECRET_KEY");
     expect(started.envVars.TRIGGER_RUN_TOKEN).toBeTruthy();
 
-    await prisma.runtimeEnvironment.update({
-      where: { id: environment.id },
+    await prisma.project.update({
+      where: { id: environment.projectId },
       data: { rootKeyInjectionDisabledAt: null },
     });
     // Turning root key injection back on doesn't give the running attempt a key.

@@ -744,6 +744,8 @@ model Project {
   /// Runtime used when a deployment config does not specify one. Null preserves the legacy Node 20 fallback.
   defaultRuntime String?
 
+  rootKeyInjectionDisabledAt DateTime?
+
   version ProjectVersion   @default(V2)
   engine  RunEngineVersion @default(V1)
 

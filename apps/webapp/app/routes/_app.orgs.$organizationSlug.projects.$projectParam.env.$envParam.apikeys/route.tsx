@@ -160,6 +160,7 @@ export const loader = dashboardLoader(
         canWriteApiKeys,
         rootKeyInjection: canReadApiKeys ? data.rootKeyInjection : null,
         rootKeyInjectionReadOnly: isImpersonating,
+        canManageProject: ability.can("manage", { type: "project" }),
         runTokensConfigured: Boolean(env.RUN_TOKEN_ISSUER_URL),
         canManagePresets:
           canWriteApiKeys &&
@@ -241,15 +242,16 @@ export default function Page() {
   const { apiKeyParam } = useParams();
   const isShowingInspector = !!apiKeyParam;
   const listPath = v3ApiKeysPath(organization, project, currentEnvironment);
-  const rootKeyInjectionDisabledReason = rootKeyInjection?.inherited
-    ? "Change this setting in the parent environment."
-    : !canWriteApiKeys
-      ? "You don't have permission to manage API keys"
-      : rootKeyInjectionReadOnly
-        ? "You can't change this setting while impersonating."
-        : !rootKeyInjection?.disabled && !runTokensConfigured
-          ? "Run tokens aren't configured."
-          : undefined;
+  const rootKeyInjectionDisabledReason = (() => {
+    if (rootKeyInjection?.projectWide && environment.type !== "PRODUCTION")
+      return "The project setting applies to every environment. Change it in Production.";
+    if (rootKeyInjection?.inherited) return "Change this setting in the parent environment.";
+    if (!canWriteApiKeys) return "You don't have permission to manage API keys.";
+    if (rootKeyInjectionReadOnly) return "You can't change this setting while impersonating.";
+    if (environment.type === "PRODUCTION" && !data.canManageProject)
+      return "You need permission to manage this project.";
+    if (!rootKeyInjection?.disabled && !runTokensConfigured) return "Run tokens aren't configured.";
+  })();
   // Cells take the selected style too, so a selected row keeps it on hover (see deployments).
   const isRootSelected = apiKeyParam === ROOT_API_KEY_PARAM;
   const rowPath = (apiKeyId: string) =>
@@ -374,9 +376,11 @@ export default function Page() {
               <div className="flex h-full min-w-0 flex-col overflow-hidden">
                 {rootKeyInjection && (
                   <RootKeyInjectionBanner
-                    key={String(rootKeyInjection.disabled)}
+                    key={`${rootKeyInjection.disabled}:${rootKeyInjection.projectWide}`}
+                    projectWide={rootKeyInjection.projectWide}
                     disabled={rootKeyInjection.disabled}
                     disabledReason={rootKeyInjectionDisabledReason}
+                    environment={apiKeyEnvironmentLabel}
                     actionPath={`${listPath}${location.search}`}
                   />
                 )}
