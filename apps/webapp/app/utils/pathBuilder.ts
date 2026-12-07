@@ -839,6 +839,10 @@ export function v3SchedulesAddOnPath(organization: OrgForPath) {
   return `/resources/orgs/${organizationParam(organization)}/schedules-addon`;
 }
 
+export function v3BranchesAddOnPath(organization: OrgForPath) {
+  return `/resources/orgs/${organizationParam(organization)}/branches-addon`;
+}
+
 export function concurrencyPath(
   organization: OrgForPath,
   project: ProjectForPath,

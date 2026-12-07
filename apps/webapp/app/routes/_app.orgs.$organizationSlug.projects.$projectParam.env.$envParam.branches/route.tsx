@@ -1,16 +1,10 @@
 import { AutoArchiveSettings } from "~/routes/resources.branches.auto-archive";
-import { getFormProps, getInputProps, useForm } from "@conform-to/react";
-import { parseWithZod } from "~/utils/conform";
-import { ArrowUpCircleIcon, CheckIcon, EnvelopeIcon, PlusIcon } from "@heroicons/react/20/solid";
-import { DialogClose } from "@radix-ui/react-dialog";
-import { useFetcher, useSearchParams } from "@remix-run/react";
-import { type ActionFunctionArgs, json } from "@remix-run/server-runtime";
-import { tryCatch } from "@trigger.dev/core/v3";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { ArrowUpCircleIcon, CheckIcon, PlusIcon } from "@heroicons/react/20/solid";
+import { useSearchParams } from "@remix-run/react";
+import { type ReactNode, useCallback } from "react";
 import { DocsHeaderButton } from "~/components/DocsPanel";
 import { SearchInput } from "~/components/primitives/SearchInput";
 import { typedjson, useTypedLoaderData } from "remix-typedjson";
-import { z } from "zod";
 import { BranchEnvironmentIconSmall } from "~/assets/icons/EnvironmentIcons";
 import { BranchesNoBranchableEnvironment, BranchesNoBranches } from "~/components/BlankStatePanels";
 import { Feedback } from "~/components/Feedback";
@@ -28,19 +22,12 @@ import {
   DialogHeader,
   DialogTrigger,
 } from "~/components/primitives/Dialog";
-import { Fieldset } from "~/components/primitives/Fieldset";
-import { FormButtons } from "~/components/primitives/FormButtons";
-import { FormError } from "~/components/primitives/FormError";
 import { Header3 } from "~/components/primitives/Headers";
-import { InputGroup } from "~/components/primitives/InputGroup";
-import { InputNumberStepper } from "~/components/primitives/InputNumberStepper";
-import { Label } from "~/components/primitives/Label";
 import { NavBar, PageAccessories, PageTitle } from "~/components/primitives/PageHeader";
 import { PaginationControls } from "~/components/primitives/Pagination";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { PopoverMenuItem } from "~/components/primitives/Popover";
 import * as Property from "~/components/primitives/PropertyTable";
-import { SpinnerWhite } from "~/components/primitives/Spinner";
 import { Switch } from "~/components/primitives/Switch";
 import {
   Table,
@@ -58,23 +45,18 @@ import { useShowSelfServe } from "~/hooks/useShowSelfServe";
 import { useOrganization } from "~/hooks/useOrganizations";
 import { useProject } from "~/hooks/useProject";
 
-import { findProjectBySlug } from "~/models/project.server";
-import { redirectWithErrorMessage } from "~/models/message.server";
 import { BranchesPresenter } from "~/presenters/v3/BranchesPresenter.server";
 import { logger } from "~/services/logger.server";
-import { getCurrentPlan, getSelfServePurchaseBlockReason } from "~/services/platform.v3.server";
-import { requireUserId } from "~/services/session.server";
 import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { cn } from "~/utils/cn";
 import {
   branchesPath,
-  EnvironmentParamSchema,
   ProjectParamSchema,
   v3BillingPath,
+  v3BranchesAddOnPath,
 } from "~/utils/pathBuilder";
-import { formatCurrency, formatNumber } from "~/utils/numberFormatter";
-import { SetBranchesAddOnService } from "~/v3/services/setBranchesAddOn.server";
+import { PurchaseBranchesModal } from "~/components/branches/PurchaseBranchesModal";
 import { useCurrentPlan } from "../_app.orgs.$organizationSlug/route";
 import { ArchiveButton } from "../resources.branches.archive";
 import { NewBranchPanel } from "~/components/branches/NewBranchPanel";
@@ -86,17 +68,6 @@ import type { Handle } from "~/utils/handle";
 import { pageMeta } from "~/utils/pageTitle";
 
 export const meta = pageMeta("Preview branches");
-
-const PurchaseSchema = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("purchase"),
-    amount: z.coerce.number().int("Must be a whole number").min(0, "Amount must be 0 or more"),
-  }),
-  z.object({
-    action: z.literal("quota-increase"),
-    amount: z.coerce.number().int("Must be a whole number").min(1, "Amount must be greater than 0"),
-  }),
-]);
 
 export const loader = dashboardLoader(
   {
@@ -125,6 +96,7 @@ export const loader = dashboardLoader(
         canManageBranches:
           ability.can("write", { type: "branches", envType: "PREVIEW" }) ||
           ability.can("write", { type: "deployments", envType: "PREVIEW" }),
+        canManageBilling: ability.can("manage", { type: "billing" }),
       });
     } catch (error) {
       logger.error("Error loading preview branches page", {
@@ -138,75 +110,6 @@ export const loader = dashboardLoader(
     }
   }
 );
-
-export async function action({ request, params }: ActionFunctionArgs) {
-  const userId = await requireUserId(request);
-
-  const formData = await request.formData();
-  const formType = formData.get("_formType");
-
-  if (formType === "purchase-branches") {
-    const { organizationSlug, projectParam, envParam } = EnvironmentParamSchema.parse(params);
-    const project = await findProjectBySlug(organizationSlug, projectParam, userId);
-    const redirectPath = branchesPath(
-      { slug: organizationSlug },
-      { slug: projectParam },
-      { slug: envParam }
-    );
-
-    if (!project) {
-      throw await redirectWithErrorMessage(redirectPath, request, "Project not found");
-    }
-
-    const currentPlan = await getCurrentPlan(project.organizationId);
-    const purchaseBlockReason = getSelfServePurchaseBlockReason(currentPlan);
-    if (purchaseBlockReason === "plan_unavailable") {
-      return json(
-        { ok: false, error: "Unable to verify billing status. Please try again." } as const,
-        { status: 503 }
-      );
-    }
-    if (purchaseBlockReason === "managed_billing") {
-      return json({ ok: false, error: "Contact us to request more branches." } as const, {
-        status: 403,
-      });
-    }
-
-    const submission = parseWithZod(formData, { schema: PurchaseSchema });
-
-    if (submission.status !== "success") {
-      return json(submission.reply());
-    }
-
-    const service = new SetBranchesAddOnService();
-    const [error, result] = await tryCatch(
-      service.call({
-        userId,
-        organizationId: project.organizationId,
-        action: submission.value.action,
-        amount: submission.value.amount,
-      })
-    );
-
-    if (error) {
-      return json(
-        submission.reply({
-          fieldErrors: { amount: [error instanceof Error ? error.message : "Unknown error"] },
-        })
-      );
-    }
-
-    if (!result.success) {
-      return json(submission.reply({ fieldErrors: { amount: [result.error] } }));
-    }
-
-    return json({ ok: true } as const);
-  }
-
-  // Branch creation is handled by the `resources.branches.create` resource
-  // route; this action only services the purchase flow above.
-  return json({ ok: false, error: "Unsupported action" } as const, { status: 400 });
-}
 
 export const handle: Handle = {
   agentPageContext: (data) => branchesAgentPageContext(data),
@@ -223,6 +126,7 @@ export default function Page() {
     hasBranches,
     canPurchaseBranches,
     canManageBranches,
+    canManageBilling,
     autoArchiveAvailable,
     extraBranches,
     branchPricing,
@@ -289,6 +193,7 @@ export default function Page() {
               extraBranches={extraBranches}
               maxBranchQuota={maxBranchQuota}
               planBranchLimit={planBranchLimit}
+              canManageBilling={canManageBilling}
             />
           )}
         </PageAccessories>
@@ -320,6 +225,7 @@ export default function Page() {
                     extraBranches={extraBranches}
                     maxBranchQuota={maxBranchQuota}
                     planBranchLimit={planBranchLimit}
+                    canManageBilling={canManageBilling}
                   />
                 ) : (
                   <NewBranchPanel
@@ -542,6 +448,8 @@ export default function Page() {
 
                     {canPurchaseBranches && branchPricing ? (
                       <PurchaseBranchesModal
+                        actionPath={v3BranchesAddOnPath(organization)}
+                        canManageBilling={canManageBilling}
                         branchPricing={branchPricing}
                         extraBranches={extraBranches}
                         activeBranches={limits.used}
@@ -624,6 +532,7 @@ function UpgradePanel({
   extraBranches,
   maxBranchQuota,
   planBranchLimit,
+  canManageBilling,
 }: {
   limits: {
     used: number;
@@ -635,6 +544,7 @@ function UpgradePanel({
   extraBranches: number;
   maxBranchQuota: number;
   planBranchLimit: number;
+  canManageBilling: boolean;
 }) {
   const organization = useOrganization();
   const showSelfServe = useShowSelfServe();
@@ -642,6 +552,8 @@ function UpgradePanel({
   if (canPurchaseBranches && branchPricing) {
     return (
       <PurchaseBranchesModal
+        actionPath={v3BranchesAddOnPath(organization)}
+        canManageBilling={canManageBilling}
         branchPricing={branchPricing}
         extraBranches={extraBranches}
         activeBranches={limits.used}
@@ -698,277 +610,4 @@ function UpgradePanel({
       </DialogContent>
     </Dialog>
   );
-}
-
-function PurchaseBranchesModal({
-  branchPricing,
-  extraBranches,
-  activeBranches,
-  maxQuota,
-  planBranchLimit,
-  triggerButton,
-}: {
-  branchPricing: {
-    stepSize: number;
-    centsPerStep: number;
-  };
-  extraBranches: number;
-  activeBranches: number;
-  maxQuota: number;
-  planBranchLimit: number;
-  triggerButton?: React.ReactNode;
-}) {
-  const showSelfServe = useShowSelfServe();
-  const fetcher = useFetcher();
-  const lastSubmission =
-    fetcher.data && typeof fetcher.data === "object" && "status" in fetcher.data
-      ? fetcher.data
-      : undefined;
-  const [form, { amount }] = useForm({
-    id: "purchase-branches",
-    lastResult: lastSubmission as any,
-    onValidate({ formData }) {
-      return parseWithZod(formData, { schema: PurchaseSchema });
-    },
-    shouldRevalidate: "onSubmit",
-  });
-
-  const [amountValue, setAmountValue] = useState(extraBranches);
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect, react/no-deriving-state-in-effects -- The authoritative branch count intentionally resets this modal draft.
-    setAmountValue(extraBranches);
-  }, [extraBranches]);
-  const isLoading = fetcher.state !== "idle";
-
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const data = fetcher.data;
-    if (
-      fetcher.state === "idle" &&
-      data !== null &&
-      typeof data === "object" &&
-      "ok" in data &&
-      data.ok
-    ) {
-      // oxlint-disable-next-line react/set-state-in-effect -- This effect intentionally synchronizes route state after an external or lifecycle change.
-      setOpen(false);
-    }
-  }, [fetcher.state, fetcher.data]);
-
-  const state = updateBranchState({
-    value: amountValue,
-    existingValue: extraBranches,
-    quota: maxQuota,
-    activeBranches,
-    planBranchLimit,
-  });
-  const changeClassName =
-    state === "decrease" ? "text-error" : state === "increase" ? "text-success" : undefined;
-
-  const pricePerBranch = branchPricing.centsPerStep / branchPricing.stepSize / 100;
-  const title = extraBranches === 0 ? "Purchase extra branches…" : "Add/remove extra branches…";
-
-  if (!showSelfServe) {
-    return (
-      <Feedback
-        defaultValue="enterprise"
-        button={<Button variant="secondary/small">Request more</Button>}
-      />
-    );
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {triggerButton ?? (
-          <Button variant="primary/small" onClick={() => setOpen(true)}>
-            {title}
-          </Button>
-        )}
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>{title}</DialogHeader>
-        <fetcher.Form method="post" {...getFormProps(form)}>
-          <input type="hidden" name="_formType" value="purchase-branches" />
-          <div className="flex flex-col gap-4 pt-2">
-            <div className="flex flex-col gap-1">
-              <Paragraph variant="small/bright">
-                Purchase extra preview branches at {formatCurrency(pricePerBranch, false)}/month per
-                branch. Reducing the number of branches will take effect at the start of the next
-                billing cycle (1st of the month).
-              </Paragraph>
-            </div>
-            <Fieldset>
-              <InputGroup fullWidth>
-                <Label htmlFor="amount" className="text-text-dimmed">
-                  Total extra branches
-                </Label>
-                <InputNumberStepper
-                  {...getInputProps(amount, { type: "number" })}
-                  step={branchPricing.stepSize}
-                  min={0}
-                  max={undefined}
-                  value={amountValue}
-                  onChange={(e) => setAmountValue(Number(e.target.value))}
-                  disabled={isLoading}
-                />
-                <FormError id={amount.errorId}>{amount.errors}</FormError>
-                <FormError>{form.errors}</FormError>
-              </InputGroup>
-            </Fieldset>
-            {state === "need_to_archive" ? (
-              <div className="flex flex-col pb-3">
-                <Paragraph variant="small" className="text-warning" spacing>
-                  You need to archive{" "}
-                  {formatNumber(activeBranches - (planBranchLimit + amountValue))} more{" "}
-                  {activeBranches - (planBranchLimit + amountValue) === 1 ? "branch" : "branches"}{" "}
-                  before you can reduce to this level.
-                </Paragraph>
-              </div>
-            ) : state === "above_quota" ? (
-              <div className="flex flex-col pb-3">
-                <Paragraph variant="small" className="text-warning" spacing>
-                  Currently you can only have up to {maxQuota} extra preview branches. Send a
-                  request below to lift your current limit. We'll get back to you soon.
-                </Paragraph>
-              </div>
-            ) : (
-              <div className="flex flex-col pb-3 tabular-nums">
-                <div className="grid grid-cols-2 border-b border-grid-dimmed pb-1">
-                  <Header3 className="font-normal text-text-dimmed">Summary</Header3>
-                  <Header3 className="justify-self-end font-normal text-text-dimmed">Total</Header3>
-                </div>
-                <div className="grid grid-cols-2 pt-2">
-                  <Header3 className="pb-0 font-normal text-text-dimmed">
-                    <span className="text-text-bright">{formatNumber(extraBranches)}</span> current
-                    extra
-                  </Header3>
-                  <Header3 className="justify-self-end font-normal text-text-bright">
-                    {formatCurrency(extraBranches * pricePerBranch, true)}
-                  </Header3>
-                </div>
-                <div className="grid grid-cols-2 text-xs">
-                  <span className="text-text-dimmed">
-                    ({extraBranches} {extraBranches === 1 ? "branch" : "branches"})
-                  </span>
-                  <span className="justify-self-end text-text-dimmed">/mth</span>
-                </div>
-                <div className="grid grid-cols-2 pt-2">
-                  <Header3 className={cn("pb-0 font-normal", changeClassName)}>
-                    {state === "increase" ? "+" : null}
-                    {formatNumber(amountValue - extraBranches)}
-                  </Header3>
-                  <Header3 className={cn("justify-self-end font-normal", changeClassName)}>
-                    {state === "increase" ? "+" : null}
-                    {formatCurrency((amountValue - extraBranches) * pricePerBranch, true)}
-                  </Header3>
-                </div>
-                <div className="grid grid-cols-2 text-xs">
-                  <span className="text-text-dimmed">
-                    ({Math.abs(amountValue - extraBranches)}{" "}
-                    {Math.abs(amountValue - extraBranches) === 1 ? "branch" : "branches"} @{" "}
-                    {formatCurrency(pricePerBranch, true)}/mth)
-                  </span>
-                  <span className="justify-self-end text-text-dimmed">/mth</span>
-                </div>
-                <div className="grid grid-cols-2 pt-2">
-                  <Header3 className="pb-0 font-normal text-text-dimmed">
-                    <span className="text-text-bright">{formatNumber(amountValue)}</span> new total
-                  </Header3>
-                  <Header3 className="justify-self-end font-normal text-text-bright">
-                    {formatCurrency(amountValue * pricePerBranch, true)}
-                  </Header3>
-                </div>
-                <div className="grid grid-cols-2 text-xs">
-                  <span className="text-text-dimmed">
-                    ({amountValue} {amountValue === 1 ? "branch" : "branches"})
-                  </span>
-                  <span className="justify-self-end text-text-dimmed">/mth</span>
-                </div>
-              </div>
-            )}
-          </div>
-          <FormButtons
-            confirmButton={
-              state === "above_quota" ? (
-                <>
-                  <input type="hidden" name="action" value="quota-increase" />
-                  <Button
-                    LeadingIcon={isLoading ? SpinnerWhite : EnvelopeIcon}
-                    variant="primary/medium"
-                    type="submit"
-                    disabled={isLoading}
-                  >
-                    <span className="tabular-nums">{`Send request for ${formatNumber(
-                      amountValue
-                    )}`}</span>
-                  </Button>
-                </>
-              ) : state === "decrease" || state === "need_to_archive" ? (
-                <>
-                  <input type="hidden" name="action" value="purchase" />
-                  <Button
-                    variant="danger/medium"
-                    type="submit"
-                    disabled={isLoading || state === "need_to_archive"}
-                    LeadingIcon={isLoading ? SpinnerWhite : undefined}
-                  >
-                    <span className="tabular-nums">{`Remove ${formatNumber(
-                      extraBranches - amountValue
-                    )} ${extraBranches - amountValue === 1 ? "branch" : "branches"}`}</span>
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <input type="hidden" name="action" value="purchase" />
-                  <Button
-                    variant="primary/medium"
-                    type="submit"
-                    disabled={isLoading || state === "no_change"}
-                    LeadingIcon={isLoading ? SpinnerWhite : undefined}
-                  >
-                    <span className="tabular-nums">{`Purchase ${formatNumber(
-                      amountValue - extraBranches
-                    )} ${amountValue - extraBranches === 1 ? "branch" : "branches"}`}</span>
-                  </Button>
-                </>
-              )
-            }
-            cancelButton={
-              <DialogClose asChild>
-                <Button variant="secondary/medium" disabled={isLoading}>
-                  Cancel
-                </Button>
-              </DialogClose>
-            }
-          />
-        </fetcher.Form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function updateBranchState({
-  value,
-  existingValue,
-  quota,
-  activeBranches,
-  planBranchLimit,
-}: {
-  value: number;
-  existingValue: number;
-  quota: number;
-  activeBranches: number;
-  planBranchLimit: number;
-}): "no_change" | "increase" | "decrease" | "above_quota" | "need_to_archive" {
-  if (value === existingValue) return "no_change";
-  if (value < existingValue) {
-    const newTotalLimit = planBranchLimit + value;
-    if (activeBranches > newTotalLimit) {
-      return "need_to_archive";
-    }
-    return "decrease";
-  }
-  if (value > quota) return "above_quota";
-  return "increase";
 }

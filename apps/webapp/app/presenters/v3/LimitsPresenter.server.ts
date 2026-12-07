@@ -1,6 +1,8 @@
 import { Ratelimit } from "@upstash/ratelimit";
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
+import type { PrismaClientOrTransaction } from "~/db.server";
 import { env } from "~/env.server";
+import type { BranchPricing } from "~/components/branches/PurchaseBranchesModal";
 import { type SchedulePricing } from "~/components/schedules/PurchaseSchedulesModal";
 import { getCachedPlans, getCurrentPlan } from "~/services/platform.v3.server";
 import {
@@ -139,6 +141,15 @@ export type LimitsResult = {
     maxScheduleQuota: number;
     planScheduleLimit: number;
   } | null;
+  /** Set when the plan allows self-serve preview branch add-on purchases. */
+  branchPurchase: {
+    branchPricing: BranchPricing;
+    extraBranches: number;
+    maxBranchQuota: number;
+    planBranchLimit: number;
+    /** Extras are org-wide but the limit is per project, so reductions check the busiest project. */
+    busiestProjectActiveBranches: number;
+  } | null;
 };
 
 export class LimitsPresenter extends BasePresenter {
@@ -188,7 +199,10 @@ export class LimitsPresenter extends BasePresenter {
     // Same gate as the scheduled task page's purchase button (ScheduleListPresenter).
     // Cached because this page polls. Started now and awaited at the end so it overlaps
     // with the queries below.
-    const plansPromise = limits?.schedules?.canExceed === true ? getCachedPlans() : undefined;
+    const plansPromise =
+      limits?.schedules?.canExceed === true || limits?.branches?.canExceed === true
+        ? getCachedPlans()
+        : undefined;
 
     // Resolve rate limit configs (org override or default)
     const apiRateLimitConfig = resolveApiRateLimitConfig(organization.apiRateLimiterConfig);
@@ -330,8 +344,19 @@ export class LimitsPresenter extends BasePresenter {
     const hasStagingEnvironment = limits?.hasStagingEnvironment ?? false;
     const supportLevel = limits?.support ?? "community";
 
-    const schedulePricing = (await plansPromise)?.addOnPricing.schedules ?? null;
+    const plans = await plansPromise;
+    const schedulePricing =
+      limits?.schedules?.canExceed === true ? (plans?.addOnPricing.schedules ?? null) : null;
     const extraSchedules = currentPlan?.v3Subscription?.addOns?.schedules?.purchased ?? 0;
+    // Same gate as the Preview branches page (BranchesPresenter).
+    const branchPricing =
+      limits?.branches?.canExceed === true ? (plans?.addOnPricing.branches ?? null) : null;
+    const extraBranches = currentPlan?.v3Subscription?.addOns?.branches?.purchased ?? 0;
+    const busiestProjectBranches =
+      // Only a reduction needs it, and there's nothing to reduce without extras.
+      branchPricing && branchesLimit !== null && extraBranches > 0
+        ? await busiestProjectActiveBranches(this._replica, organizationId)
+        : 0;
 
     return {
       isOnTopPlan,
@@ -342,6 +367,16 @@ export class LimitsPresenter extends BasePresenter {
               extraSchedules,
               maxScheduleQuota: currentPlan?.v3Subscription?.addOns?.schedules?.quota ?? 0,
               planScheduleLimit: schedulesLimit - extraSchedules,
+            }
+          : null,
+      branchPurchase:
+        branchPricing && branchesLimit !== null
+          ? {
+              branchPricing,
+              extraBranches,
+              maxBranchQuota: currentPlan?.v3Subscription?.addOns?.branches?.quota ?? 0,
+              planBranchLimit: branchesLimit,
+              busiestProjectActiveBranches: busiestProjectBranches,
             }
           : null,
       rateLimits: {
@@ -417,7 +452,8 @@ export class LimitsPresenter extends BasePresenter {
             ? {
                 name: "Preview branches",
                 description: "Maximum number of active preview branches per project",
-                limit: branchesLimit,
+                // Purchased branches aren't in the plan number; enforcement adds them.
+                limit: branchesLimit + extraBranches,
                 currentUsage: activeBranchCount,
                 source: "plan",
                 canExceed: limits?.branches?.canExceed,
@@ -672,4 +708,23 @@ async function getBatchRateLimitRemainingTokens(
     });
     return null;
   }
+}
+
+/** Most active preview branches in any one live project of the org. */
+export async function busiestProjectActiveBranches(
+  prisma: PrismaClientOrTransaction,
+  organizationId: string
+): Promise<number> {
+  const perProject = await prisma.runtimeEnvironment.groupBy({
+    by: ["projectId"],
+    where: {
+      organizationId,
+      type: "PREVIEW",
+      parentEnvironmentId: { not: null },
+      archivedAt: null,
+      project: { deletedAt: null },
+    },
+    _count: { _all: true },
+  });
+  return Math.max(0, ...perProject.map((p) => p._count._all));
 }

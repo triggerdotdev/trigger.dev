@@ -26,6 +26,7 @@ import {
   TableRow,
 } from "~/components/primitives/Table";
 import { InfoIconTooltip } from "~/components/primitives/Tooltip";
+import { PurchaseBranchesModal } from "~/components/branches/PurchaseBranchesModal";
 import { PurchaseSchedulesModal } from "~/components/schedules/PurchaseSchedulesModal";
 import { useAutoRevalidate } from "~/hooks/useAutoRevalidate";
 import { useEnvironment } from "~/hooks/useEnvironment";
@@ -50,6 +51,7 @@ import {
   concurrencyLimitsPath,
   EnvironmentParamSchema,
   organizationBillingPath,
+  v3BranchesAddOnPath,
   v3SchedulesAddOnPath,
 } from "~/utils/pathBuilder";
 import { limitsAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
@@ -183,6 +185,7 @@ export default function Page() {
               isOnTopPlan={data.isOnTopPlan}
               billingPath={organizationBillingPath(organization)}
               schedulePurchase={data.schedulePurchase}
+              branchPurchase={data.branchPurchase}
               canManageBilling={data.canManageBilling}
             />
 
@@ -536,12 +539,14 @@ function QuotasSection({
   isOnTopPlan,
   billingPath,
   schedulePurchase,
+  branchPurchase,
   canManageBilling,
 }: {
   quotas: LimitsResult["quotas"];
   isOnTopPlan: boolean;
   billingPath: string;
   schedulePurchase: LimitsResult["schedulePurchase"];
+  branchPurchase: LimitsResult["branchPurchase"];
   canManageBilling: boolean;
 }) {
   // Collect all quotas that should be shown
@@ -607,6 +612,7 @@ function QuotasSection({
               billingPath={billingPath}
               showSelfServe={showSelfServe}
               schedulePurchase={schedulePurchase}
+              branchPurchase={branchPurchase}
               canManageBilling={canManageBilling}
             />
           ))}
@@ -622,6 +628,7 @@ function QuotaRow({
   billingPath,
   showSelfServe,
   schedulePurchase,
+  branchPurchase,
   canManageBilling,
 }: {
   quota: QuotaInfo;
@@ -629,6 +636,7 @@ function QuotaRow({
   billingPath: string;
   showSelfServe: boolean;
   schedulePurchase: LimitsResult["schedulePurchase"];
+  branchPurchase: LimitsResult["branchPurchase"];
   canManageBilling: boolean;
 }) {
   const organization = useOrganization();
@@ -718,6 +726,24 @@ function QuotaRow({
             planScheduleLimit={schedulePurchase.planScheduleLimit}
             canManageBilling={canManageBilling}
             triggerButton={<Button variant="secondary/small">Manage</Button>}
+          />
+        </div>
+      );
+    }
+
+    // Same purchase flow as the Preview branches page
+    if (quota.name === "Preview branches" && branchPurchase) {
+      return (
+        <div className="flex justify-end">
+          <PurchaseBranchesModal
+            actionPath={v3BranchesAddOnPath(organization)}
+            branchPricing={branchPurchase.branchPricing}
+            extraBranches={branchPurchase.extraBranches}
+            activeBranches={branchPurchase.busiestProjectActiveBranches}
+            maxQuota={branchPurchase.maxBranchQuota}
+            planBranchLimit={branchPurchase.planBranchLimit}
+            canManageBilling={canManageBilling}
+            triggerButton={<Button variant="secondary/small">Purchase more…</Button>}
           />
         </div>
       );
