@@ -89,10 +89,13 @@ const callTool = (
   },
 });
 
-async function post(body: ReturnType<typeof callTool>) {
-  const res = await fetch(`${baseUrl}/mcp`, {
+type Ask = { headers?: Record<string, string>; query?: string };
+
+async function post(body: ReturnType<typeof callTool>, ask: Ask = {}) {
+  const res = await fetch(`${baseUrl}/mcp${ask.query ?? ""}`, {
     method: "POST",
     headers: {
+      ...ask.headers,
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
       "MCP-Protocol-Version": MODERN,
@@ -105,44 +108,77 @@ async function post(body: ReturnType<typeof callTool>) {
 }
 
 describe("MCP 2026-07-28 write confirmation", () => {
-  // Mutation: build the modern server with era "legacy" -> -32603 replaces input_required;
-  // drop the gate's era check -> tool-error mode returns isError instead.
-  it.each(["rpc-error", "tool-error"] as const)(
-    "asks for the confirm URL as input_required in %s mode, then runs once approved",
-    async (mode) => {
-      resetConfirmations({ autoApprove: false, mode });
-      runs.length = 0;
+  it.each<[string, Ask, ("rpc-error" | "tool-error")?]>([
+    ["no header", {}],
+    ["no header in tool-error mode", {}, "tool-error"],
+    ["another header value", { headers: { "X-Trigger-Confirmation": "window" } }],
+    ["another query value", { query: "?confirmation=window" }],
+  ])("asks for the confirm URL as input_required with %s, then runs once", async (_, ask, mode) => {
+    resetConfirmations({ autoApprove: false, mode });
+    runs.length = 0;
 
-      const held = await post(callTool(1));
-      const [record] = pending();
-      expect(held).toEqual({
-        status: 200,
-        body: {
-          jsonrpc: "2.0",
-          id: 1,
-          result: expect.objectContaining({
-            resultType: "input_required",
-            inputRequests: {
-              [record!.id]: {
-                method: "elicitation/create",
-                params: {
-                  mode: "url",
-                  url: `https://cloud.test/mcp/confirm/${record!.id}`,
-                  message: expect.stringContaining("Confirmation required"),
-                },
+    const held = await post(callTool(1), ask);
+    const [record] = pending();
+    expect(held).toEqual({
+      status: 200,
+      body: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: expect.objectContaining({
+          resultType: "input_required",
+          inputRequests: {
+            [record!.id]: {
+              method: "elicitation/create",
+              params: {
+                mode: "url",
+                url: `https://cloud.test/mcp/confirm/${record!.id}`,
+                message: expect.stringContaining("Confirmation required"),
               },
             },
-          }),
-        },
-      });
-      expect(runs).toEqual([]);
+          },
+        }),
+      },
+    });
+    expect(runs).toEqual([]);
 
-      await approveAll();
-      const retried = await post(callTool(2));
-      expect(retried.body.result.content).toEqual([{ type: "text", text: "renamed to new" }]);
-      expect(runs).toEqual(["new"]);
-    }
-  );
+    await approveAll();
+    const retried = await post(callTool(2), ask);
+    expect(retried.body.result.content).toEqual([{ type: "text", text: "renamed to new" }]);
+    expect(runs).toEqual(["new"]);
+  });
+
+  it.each<[string, Ask]>([
+    ["header", { headers: { "x-trigger-confirmation": " Text " } }],
+    ["query parameter", { query: "?confirmation=TEXT" }],
+    ["padded query parameter", { query: "?confirmation=%20text" }],
+  ])("returns the URL as text when the %s asks, runs once, then asks again", async (_, ask) => {
+    resetConfirmations({ autoApprove: false });
+    runs.length = 0;
+
+    const held = await post(callTool(1), ask);
+    const [record] = pending();
+    expect(held.status).toBe(200);
+    expect(held.body.result).toMatchObject({ isError: true });
+    expect(held.body.result.inputRequests).toBeUndefined();
+    expect(held.body.result.content[0].text).toContain(
+      `https://cloud.test/mcp/confirm/${record!.id}`
+    );
+    expect(runs).toEqual([]);
+
+    await approveAll();
+    const retried = await post(callTool(2), ask);
+    expect(retried.body.result.content).toEqual([{ type: "text", text: "renamed to new" }]);
+    expect(runs).toEqual(["new"]);
+
+    const again = await post(callTool(3), ask);
+    const [next] = pending();
+    expect(again.body.result).toMatchObject({ isError: true });
+    expect(again.body.result.content[0].text).toContain(
+      `https://cloud.test/mcp/confirm/${next!.id}`
+    );
+    expect(next!.id).not.toBe(record!.id);
+    expect(runs).toEqual(["new"]);
+  });
 
   // Mutation: ignore inputResponses -> the client is asked again instead of getting the link.
   it.each(["cancel", "decline"])("returns the link as a tool error on %s", async (action) => {

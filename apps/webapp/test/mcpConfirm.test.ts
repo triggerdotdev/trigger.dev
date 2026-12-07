@@ -60,7 +60,13 @@ import {
 } from "~/mcp/confirm/confirmation.server";
 import { environmentLabel } from "~/mcp/tools/format/environments";
 import { createMcpConfirmationStore } from "~/mcp/confirm/store.server";
-import type { McpConfirmSpec, McpIdentity, McpPrecheckDenial, McpSubject } from "~/mcp/gate/types";
+import type {
+  McpConfirmSpec,
+  McpIdentity,
+  McpPrecheckDenial,
+  McpRequestExtra,
+  McpSubject,
+} from "~/mcp/gate/types";
 import {
   withMcpToolAuth,
   type McpGateOptions,
@@ -110,7 +116,8 @@ async function setup(prisma: PrismaClient, redisOptions: RedisOptions) {
   const gate = (
     name = "trigger_task",
     resolveSubject?: () => Promise<McpSubject | null>,
-    options: McpGateOptions = {}
+    options: McpGateOptions = {},
+    req = request
   ) => {
     const tool = withMcpToolAuth(
       { action: "write", subject: "runs", confirm: true, resolveSubject },
@@ -121,7 +128,7 @@ async function setup(prisma: PrismaClient, redisOptions: RedisOptions) {
       name,
       { confirmations: () => store, confirmationErrorMode: "rpc-error", ...options }
     );
-    return (args: unknown) => tool(args, identity, request);
+    return (args: unknown, extra?: McpRequestExtra) => tool(args, identity, req, extra);
   };
   const argsA = { projectRef: a.project.externalRef, payload: { n: 1 } };
   const argsB = { projectRef: a.project.externalRef, payload: { n: 2 } };
@@ -531,6 +538,27 @@ describe("MCP write confirmation", () => {
       const result = await t.gate("trigger_task", undefined, {
         confirmationErrorMode: "tool-error",
       })(t.argsA);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0]!.text).toContain("https://cloud.test/mcp/confirm/mcpc_");
+      expect(t.calls).toHaveLength(0);
+    }
+  );
+
+  containerTest(
+    "the text header returns the URL as a tool error in rpc-error mode",
+    async ({ prisma, redisOptions }) => {
+      const t = await setup(prisma, redisOptions);
+      const headers = new Headers(t.request.headers);
+      headers.set("X-Trigger-Confirmation", "text");
+      const request = new Request(t.request, { headers });
+
+      const legacy: McpRequestExtra = {
+        signal: new AbortController().signal,
+        requestId: "",
+        era: "legacy",
+      };
+      const result = await t.gate("trigger_task", undefined, {}, request)(t.argsA, legacy);
 
       expect(result.isError).toBe(true);
       expect(result.content[0]!.text).toContain("https://cloud.test/mcp/confirm/mcpc_");

@@ -19,7 +19,7 @@ import {
   confirmationTokenId,
   describeMcpSubject,
 } from "../confirm/confirmation.server";
-import type { McpConfirmationStore } from "../confirm/store.server";
+import { TTL_SECONDS, type McpConfirmationStore } from "../confirm/store.server";
 import {
   MCP_SESSION_HEADER,
   sanitizeMcpSessionId,
@@ -538,8 +538,22 @@ async function confirm(
     approved: false,
     id,
     url,
-    message: `Confirmation required. Open ${url} to approve "${tool}" for ${fenceUntrusted(target, "confirmation-target")}, then call the same tool again with identical arguments.`,
+    message: `Confirmation required. Open ${url} to approve "${tool}" for ${fenceUntrusted(target, "confirmation-target")}, then call the same tool again with identical arguments. The link is valid for ${TTL_SECONDS / 60} minutes from the first request.`,
   };
+}
+
+const asksForText = (value: string | null) => value?.trim().toLowerCase() === "text";
+
+function pendingAsText(
+  request: Request,
+  mode: "rpc-error" | "tool-error",
+  era: McpRequestExtra["era"]
+) {
+  return (
+    asksForText(request.headers.get("x-trigger-confirmation")) ||
+    asksForText(new URL(request.url).searchParams.get("confirmation")) ||
+    (mode === "tool-error" && era !== "modern")
+  );
 }
 
 export function withMcpToolAuth<TArgs>(
@@ -759,7 +773,7 @@ export function withMcpToolAuth<TArgs>(
         }
         if (!check.approved) {
           outcome = "pending";
-          if (mode === "tool-error" && extra.era !== "modern") {
+          if (pendingAsText(request, mode, extra.era)) {
             return answer({ content: [{ type: "text", text: check.message }], isError: true });
           }
           throw new UrlElicitationRequiredError(

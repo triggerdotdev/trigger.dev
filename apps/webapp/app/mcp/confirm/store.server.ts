@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { RedisClient } from "~/redis.server";
 
-const TTL_SECONDS = 10 * 60;
+export const TTL_SECONDS = 10 * 60;
 const DENIED_TTL_MS = 60 * 1000;
 const ID_PATTERN = /^mcpc_[A-Za-z0-9_-]{32}$/;
 
