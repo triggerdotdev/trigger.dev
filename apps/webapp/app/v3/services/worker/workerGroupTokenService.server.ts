@@ -35,6 +35,7 @@ import {
   type WorkerInstanceGroupType,
 } from "@trigger.dev/database";
 import { acceptsWorkerStamp } from "./workerGroupAccess";
+import { runRuntimeFor } from "./runRuntime";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { matchesAnyManagedWorkerSecret } from "./managedWorkerSecret.server";
 import { sanitizeWorkerHeaders } from "./sanitizeWorkerHeaders";
@@ -954,7 +955,8 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
           : {}),
       },
       engineResult.run.taskEventStore ?? undefined,
-      runToken
+      runToken,
+      runRuntimeFor(stamped ? workerLane : undefined, engineResult.run.workerQueue)
     );
 
     return {
@@ -1356,7 +1358,8 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     machinePreset: MachinePreset,
     metering: Record<string, string>,
     taskEventStore?: string,
-    runToken?: string
+    runToken?: string,
+    runtime?: string
   ): Promise<Record<string, string>> {
     const jwt = await generateJWTTokenForEnvironment(environment, {
       ...metering,
@@ -1374,6 +1377,11 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
 
     if (runToken) {
       variables.push({ key: "TRIGGER_RUN_TOKEN", value: runToken });
+    }
+
+    // Pushed after user variables, so a user variable of the same name can't override it.
+    if (runtime) {
+      variables.push({ key: "TRIGGER_RUNTIME", value: runtime });
     }
 
     if (taskEventStore) {

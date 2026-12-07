@@ -70,6 +70,23 @@ Open the **Regions** page in the dashboard, hover the `us-east-1-next` row and c
   - Deploys can fail if the snapshot step fails. This is by design - boot snapshot creation is what proves your deploy image can actually run on microVM compute. Retrying may succeed, but if it doesn't please switch your default region back for a quick unblock and reach out to us on Slack.
 </Warning>
 
+### Check which runtime a run uses
+
+Inside a run, `process.env.TRIGGER_RUNTIME` is `microvm` or `container`. It reflects where the run actually executes, including when a run falls back to containers. It can be unset on self-hosted workers, so treat a missing value as unknown.
+
+```typescript
+import { task } from "@trigger.dev/sdk";
+
+export const yourTask = task({
+  id: "your-task",
+  run: async () => {
+    if (process.env.TRIGGER_RUNTIME === "microvm") {
+      // running on microVM compute
+    }
+  },
+});
+```
+
 ## Machine sizes
 
 A few things to be aware of during the beta:
