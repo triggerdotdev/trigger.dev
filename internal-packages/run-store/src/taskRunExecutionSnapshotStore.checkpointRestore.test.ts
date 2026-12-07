@@ -1088,11 +1088,11 @@ describe("TaskRunExecutionSnapshotStore state-held checkpoint write", () => {
         expect(pttl).toBeGreaterThan(0);
         expect(pttl).toBeLessThanOrEqual(3_000);
 
-        while ((await t.raw.exists(k.e)) === 1) {
+        // The run row records its redis-primary birth, so the marker expires with the state.
+        while ((await keysOf(t.raw, runId)).length !== 0) {
           expect(Date.now()).toBeLessThan(deadline);
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        expect(await keysOf(t.raw, runId)).toEqual([residencyKey(runId)]);
       } finally {
         await t.cleanup();
       }

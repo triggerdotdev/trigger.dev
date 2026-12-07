@@ -10,7 +10,7 @@ import { PostgresRunStore } from "./PostgresRunStore.js";
 import { RedisSnapshotStore } from "./redisSnapshotStore.js";
 import { TaskRunExecutionSnapshotStore } from "./taskRunExecutionSnapshotStore.js";
 import { hasRedisPrimaryBirth } from "./snapshotResidency.js";
-import { snapshotKeys } from "./snapshotKeys.js";
+import { residencyKey, snapshotKeys } from "./snapshotKeys.js";
 import {
   buildCreateRunData,
   seedSnapshotEnvironment,
@@ -54,6 +54,37 @@ function writer(
       redisPrimaryBirthReady: () => redisPrimaryBirthReady,
     }
   );
+}
+
+// Births a redis-primary run, optionally as a pod from before the flag would have, then finishes it.
+async function finishRedisPrimaryRun(
+  prisma: PrismaClient,
+  store: RedisSnapshotStore,
+  raw: ReturnType<typeof createRedisClient>,
+  bornBeforeFlag: boolean
+): Promise<string> {
+  const env = await seedSnapshotEnvironment(prisma);
+  const runId = generateInternalId();
+  const birthId = generateInternalId();
+  const w = writer(prisma, store, true);
+  await w.createRun({
+    data: buildCreateRunData(runId, env),
+    snapshot: birthSnapshot(env, birthId),
+  });
+  if (bornBeforeFlag) await raw.hdel(snapshotKeys(runId).seq, "bf");
+  await w.createExecutionSnapshot({
+    id: generateInternalId(),
+    createdAt: new Date(),
+    run: { id: runId, status: "COMPLETED_SUCCESSFULLY", attemptNumber: 1 },
+    snapshot: { executionStatus: "FINISHED", description: "Run finished" },
+    previousSnapshotId: birthId,
+    environmentId: env.id,
+    environmentType: env.type,
+    projectId: env.projectId,
+    organizationId: env.organizationId,
+  });
+  expect(await raw.pttl(snapshotKeys(runId).cur)).toBeGreaterThan(0);
+  return runId;
 }
 
 async function annotationsOf(prisma: PrismaClient, runId: string): Promise<unknown> {
@@ -105,6 +136,38 @@ describe("TaskRunExecutionSnapshotStore redis-primary birth flag", () => {
         expect(await store.readBirthResidency(runId)).toBe("mirrored");
         expect(await annotationsOf(prisma, runId)).toEqual(TRIGGER_ANNOTATIONS);
         expect(await raw.hget(snapshotKeys(runId).seq, "bf")).toBeNull();
+      } finally {
+        await raw.quit();
+        await store.quit();
+      }
+    }
+  );
+
+  containerTest(
+    "a flagged redis-primary run's marker takes the terminal TTL with its state",
+    async ({ prisma, redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const raw = createRedisClient(redisOptions);
+      try {
+        const runId = await finishRedisPrimaryRun(prisma, store, raw, false);
+        expect(await raw.pttl(residencyKey(runId))).toBeGreaterThan(0);
+        expect(await raw.pttl(residencyKey(runId))).toBeLessThanOrEqual(60_000);
+      } finally {
+        await raw.quit();
+        await store.quit();
+      }
+    }
+  );
+
+  containerTest(
+    "a redis-primary run born before the flag keeps a permanent marker",
+    async ({ prisma, redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const raw = createRedisClient(redisOptions);
+      try {
+        const runId = await finishRedisPrimaryRun(prisma, store, raw, true);
+        // Its run row cannot be told apart from a run that never had a snapshot, so the marker stays.
+        expect(await raw.pttl(residencyKey(runId))).toBe(-1);
       } finally {
         await raw.quit();
         await store.quit();

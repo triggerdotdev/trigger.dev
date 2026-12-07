@@ -3,7 +3,6 @@ import { createRedisClient } from "@internal/redis";
 import {
   PostgresRunStore,
   RedisSnapshotStore,
-  residencyKey,
   SnapshotReadUnavailableError,
   SnapshotResidencyResolver,
   SnapshotStateExpiredError,
@@ -3040,12 +3039,12 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
         ) {
           const raw = createRedisClient(redisOptions, { onError: () => {} });
           try {
+            // The run row records its redis-primary birth, so the marker expires with the state.
             const deadline = ended + completedTtlMs + 5_000;
-            while ((await raw.exists(snapshotKeys(runId).e)) !== 0) {
+            while ((await raw.keys(`snap:v1:*${runId}*`)).length !== 0) {
               expect(Date.now(), "the run's state outlived its lifetime").toBeLessThan(deadline);
               await setTimeout(250);
             }
-            expect(await raw.keys(`snap:v1:*${runId}*`)).toEqual([residencyKey(runId)]);
           } finally {
             await raw.quit();
           }

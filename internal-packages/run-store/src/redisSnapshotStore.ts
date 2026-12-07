@@ -479,8 +479,9 @@ export class RedisSnapshotStore {
 
   /**
    * The birth residency (`mirrored` or `redis-primary`), or undefined when there is no marker. A
-   * redis-primary marker has no TTL, so an expired redis-primary run stays distinct from a
-   * Postgres-resident one. A mirrored marker expires with the run state.
+   * mirrored marker expires with the run state. So does a redis-primary marker whose run row records
+   * the birth (seq `bf`). An older redis-primary marker has no TTL, so its expired run stays
+   * distinct from a Postgres-resident one.
    */
   async readBirthResidency(runId: string): Promise<string | undefined> {
     const mode = await this.#timed("readBirthResidency", () =>
@@ -768,7 +769,7 @@ export class RedisSnapshotStore {
         }
       }
 
-      const reply = (await this.redis.appendSnapshotEntry(
+      const reply = (await this.redis.appendSnapshotEntryExpiringFlaggedMarker(
         k.e,
         k.idx,
         k.cur,
@@ -1012,7 +1013,7 @@ export class RedisSnapshotStore {
   async finalize(runId: string, transitionToken: string): Promise<FinalizeResult> {
     return this.#timed("finalize", async () => {
       const k = snapshotKeys(runId);
-      const reply = (await this.redis.finalizeSnapshotUnitStampingBirthFlag(
+      const reply = (await this.redis.finalizeSnapshotUnitExpiringFlaggedMarker(
         k.e,
         k.idx,
         k.cur,
@@ -1463,10 +1464,10 @@ export class RedisSnapshotStore {
           for i = 1, high do
             redis.call('PEXPIRE', wpKey(i), ttlMs)
           end
-          -- A mirrored marker expires with the state, because Postgres holds the full copy. A
-          -- redis-primary marker never expires: it is the only proof the run was redis-primary, so
-          -- an expired run fails closed instead of reading an empty Postgres.
-          if redis.call('GET', resKey) == 'mirrored' then
+          -- A mirrored marker expires with the state, because Postgres holds the full copy. So does
+          -- a redis-primary marker with bf: its run row records the birth. Without bf the marker is
+          -- the only proof the run was redis-primary, so it never expires.
+          if redis.call('GET', resKey) == 'mirrored' or redis.call('HGET', seqKey, 'bf') == '1' then
             redis.call('PEXPIRE', resKey, ttlMs)
           end
           if isTerminal and not wasTerminal then
@@ -1514,12 +1515,12 @@ export class RedisSnapshotStore {
       `,
     });
 
-    this.redis.defineCommand("appendSnapshotEntry", {
+    this.redis.defineCommand("appendSnapshotEntryExpiringFlaggedMarker", {
       numberOfKeys: 5,
       lua: `
         ${PRELUDE}
-        -- A separate key, not a seq field, because a redis-primary marker must never take the
-        -- terminal TTL. applyEntry expires a mirrored marker with the state.
+        -- A separate key, not a seq field, because a redis-primary marker without bf must never
+        -- take the terminal TTL. applyEntry expires the others with the state.
         local resKey = KEYS[5]
         ${APPLY_FUNCTION}
         local kind        = ARGV[1]
@@ -1625,7 +1626,7 @@ export class RedisSnapshotStore {
     });
 
     // See finalize().
-    this.redis.defineCommand("finalizeSnapshotUnitStampingBirthFlag", {
+    this.redis.defineCommand("finalizeSnapshotUnitExpiringFlaggedMarker", {
       numberOfKeys: 7,
       lua: `
         ${PRELUDE}
@@ -1975,7 +1976,7 @@ declare module "@internal/redis" {
       seqKey: string,
       callback?: Callback<number>
     ): Result<number, Context>;
-    appendSnapshotEntry(
+    appendSnapshotEntryExpiringFlaggedMarker(
       eKey: string,
       idxKey: string,
       curKey: string,
@@ -2081,7 +2082,7 @@ declare module "@internal/redis" {
       runId: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
-    finalizeSnapshotUnitStampingBirthFlag(
+    finalizeSnapshotUnitExpiringFlaggedMarker(
       eKey: string,
       idxKey: string,
       curKey: string,

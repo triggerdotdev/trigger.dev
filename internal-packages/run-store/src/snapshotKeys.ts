@@ -32,8 +32,9 @@ export function snapshotKeys(runId: string): SnapshotKeys {
 
 /**
  * The birth-residency marker (`mirrored` or `redis-primary`), a key separate from the run state. A
- * redis-primary marker never expires, so an aged-out redis-primary run resolves to `expired`, not
- * Postgres. A mirrored marker expires with the run state.
+ * mirrored marker, and a redis-primary marker whose run row records the birth (seq `bf`), expire with
+ * the run state. An older redis-primary marker never expires, so its aged-out run resolves to
+ * `expired`, not Postgres.
  */
 export function residencyKey(runId: string): string {
   return `${SNAPSHOT_NAMESPACE}:res:{${partitionTag(runToPartition(runId))}}:${runId}`;

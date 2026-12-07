@@ -5,7 +5,7 @@ import type { StateVersionRead } from "./redisSnapshotStore.js";
  * residency or the committed head.
  */
 export interface SnapshotResidencyReads {
-  /** The `res` marker, or undefined. A mirrored marker expires with the run state. */
+  /** The `res` marker, or undefined. Only an unflagged redis-primary marker outlives the run state. */
   readBirthResidency(runId: string): Promise<string | undefined>;
   readStateVersion(runId: string): Promise<StateVersionRead>;
   readPendingState(runId: string): Promise<{ prepared: boolean; quarantined: boolean }>;
@@ -14,7 +14,9 @@ export interface SnapshotResidencyReads {
 /**
  * - `absent`: MemoryDB has nothing. This does not prove that the run is in Postgres.
  * - `pendingBirth`: the caller must resolve the pending unit, then resolve again.
- * - `expired`: a redis-primary run whose state aged out. Reads must fail, not read Postgres.
+ * - `expired`: a redis-primary run whose state aged out before its marker. Reads must fail, not
+ *   read Postgres. Once a flagged marker also ages out the run resolves `absent`, and callers learn
+ *   it finished from its TaskRun row.
  * - `error`: fail closed.
  *
  * `organizationId` is set only when `resolveOrganizationId` is injected.

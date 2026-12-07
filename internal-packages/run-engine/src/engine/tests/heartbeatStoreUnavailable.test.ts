@@ -21,6 +21,7 @@ import {
 import { RunEngine } from "../index.js";
 import { isFinalRunStatus } from "../statuses.js";
 import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
+import { isExpiredSnapshotOfFinishedRun } from "../systems/executionSnapshotSystem.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -564,14 +565,20 @@ describe("heartbeatRun with the snapshot store unavailable", () => {
         expect(latest?.run.status).toBe(await runStatus());
         expect(latest!.snapshot.id).not.toBe(waiting.id);
         expect(SnapshotId.toId(latest!.snapshot.friendlyId)).toBe(latest!.snapshot.id);
-        // Its heartbeat still finds no state to extend; the dev route answers it without an error.
-        await expect(
-          engine.heartbeatRun({
+        // Its heartbeat still finds no state to extend. The flagged marker aged out with the state,
+        // so the read is a not-found; the dev route answers it as finished, without an error.
+        const heartbeatError = await engine
+          .heartbeatRun({
             runId: run.id,
             snapshotId: waiting.id,
             organizationId: env.organizationId,
           })
-        ).rejects.toBeInstanceOf(SnapshotStateExpiredError);
+          .then(
+            () => undefined,
+            (error: unknown) => error
+          );
+        const row = await prisma.taskRun.findFirstOrThrow({ where: { id: run.id } });
+        expect(isExpiredSnapshotOfFinishedRun(heartbeatError, row)).toBe(true);
       } finally {
         await engine.quit();
         await snapshotStore.quit();
