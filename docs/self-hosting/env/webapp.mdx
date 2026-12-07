@@ -22,6 +22,8 @@ mode: "wide"
 | `APP_ORIGIN`                                     | Yes      | http://localhost:3030 | App origin URL.                                                                                                    |
 | `LOGIN_ORIGIN`                                   | Yes      | http://localhost:3030 | Login origin URL. Most likely the same as `APP_ORIGIN`.                                                            |
 | `API_ORIGIN`                                     | No       | `APP_ORIGIN`          | API origin URL.                                                                                                    |
+| `INTERNAL_API_ORIGIN`                            | No       | —                     | API origin for deployed runs (their `TRIGGER_API_URL`) when `INTERNAL_API_ORIGIN_ENABLED` is on, e.g. an in-cluster service URL. |
+| `INTERNAL_API_ORIGIN_ENABLED`                    | No       | 0                     | Set to `1` to give deployed runs `INTERNAL_API_ORIGIN` instead of `API_ORIGIN`.                                    |
 | `STREAM_ORIGIN`                                  | No       | `APP_ORIGIN`          | Realtime stream origin URL.                                                                                        |
 | `ELECTRIC_ORIGIN`                                | No       | http://localhost:3060 | Electric origin URL.                                                                                               |
 | `DOCS_ORIGINS` | No | https://trigger.dev | Comma-separated docs site origins that may read the signed-in user with credentials, for personalized docs. Set it empty to allow none. |

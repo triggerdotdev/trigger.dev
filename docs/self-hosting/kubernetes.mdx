@@ -59,7 +59,7 @@ The following are minimum requirements for running the entire stack on Kubernete
 
 - 6+ vCPU total
 - 12+ GB RAM total
-- Persistent volume support
+- Persistent volume support, with a default StorageClass or `global.storageClass` set. Some clusters, EKS among them, ship without a default, and the bundled datastores stay `Pending` until one is set.
 
 **Individual components:**
 
@@ -105,19 +105,46 @@ Bundled datastores let you run the whole stack with a single command and no exte
     kubectl port-forward svc/trigger-webapp 3040:3030 -n trigger
     ```
 
-    The dashboard is now reachable at `http://localhost:3040`.
+    The dashboard is now reachable at `http://localhost:3040`. This is enough to sign in and trigger runs from the dashboard. Deploying tasks and runs that call the API need more, see [API origin with port-forward](#api-origin-with-port-forward).
   </Step>
 
   <Step title="Log in with the magic link">
     Default installs print the login link to the webapp logs instead of sending email.
 
     ```bash
-    kubectl logs -n trigger deployment/trigger-webapp | grep -A1 "magic link"
+    kubectl logs -n trigger -l app.kubernetes.io/component=webapp -c webapp --prefix --tail=-1 \
+      | grep -A1 "magic link"
     ```
 
-    Open the printed link to sign in.
+    The link is logged by the replica that served the request, so the command reads every webapp pod. Open the printed link to sign in.
   </Step>
 </Steps>
+
+### API origin with port-forward
+
+The webapp hands `webapp.apiOrigin` (default `http://localhost:3040`) to two clients that aren't your browser:
+
+- **`trigger deploy`** indexes the built image in a local Docker container and rewrites `localhost` in the API origin to `host.docker.internal`. `kubectl port-forward` listens on `127.0.0.1` only, so indexing fails with `Failed to fetch environment variables: Connection error.`
+- **Deployed runs** get the API origin as `TRIGGER_API_URL`. A `localhost` origin points at the run's own pod, so any run that calls the API (large payloads, waits, triggering other tasks) hangs until its max duration.
+
+For an evaluation cluster, forward on an address Docker containers can reach, use it as the API origin, and send runs to the webapp Service inside the cluster:
+
+```bash
+# 172.17.0.1 is the Docker bridge address on Linux; use your host's address on other setups
+kubectl port-forward -n trigger svc/trigger-webapp 3040:3030 --address 127.0.0.1,172.17.0.1
+```
+
+```yaml values-eval.yaml
+webapp:
+  apiOrigin: "http://172.17.0.1:3040"
+  extraEnvVars:
+    - name: INTERNAL_API_ORIGIN
+      value: "http://trigger-webapp:3030"
+    - name: INTERNAL_API_ORIGIN_ENABLED
+      value: "1"
+```
+
+Log the CLI in against the same origin: `trigger login -a http://172.17.0.1:3040`. In production, set `apiOrigin` to a URL behind your ingress that both the deploying machine and the cluster can reach; `INTERNAL_API_ORIGIN` is still useful there to keep run traffic inside the cluster.
 
 ### Verify it
 
@@ -269,6 +296,12 @@ postgres:
     directUrl: "" # Optional, defaults to databaseUrl
 ```
 
+<Warning>
+  An external PostgreSQL needs logical replication, or the runs list stays empty: the webapp replicates runs to ClickHouse through a logical replication slot. Set `wal_level = logical` and allow the database user to replicate. On Amazon RDS and Aurora, set `rds.logical_replication = 1` in the parameter group and reboot the instance. The bundled PostgreSQL is configured for this already.
+</Warning>
+
+The replication connection verifies the server certificate when the URL has `sslmode=require` (it is treated as `verify-full`). If your provider's CA isn't in Node's built-in list, as with RDS, mount the CA bundle as described in [PostgreSQL SSL with custom CA certificates](#postgresql-ssl-with-custom-ca-certificates); otherwise replication fails with `self-signed certificate in certificate chain`.
+
 **Using existing secrets (recommended):**
 
 ```yaml
@@ -281,6 +314,8 @@ postgres:
     #   databaseUrlKey: "postgres-database-url" # default
     #   directUrlKey: "postgres-direct-url"     # default
 ```
+
+The direct URL key is optional. If your Secret has only `postgres-database-url`, `helm install` and `helm upgrade` see that and use it for both URLs. Tools that render the chart without cluster access, such as `helm template` or Argo CD, can't look inside the Secret: set `directUrlKey: ""` for them.
 
 #### Redis
 
@@ -381,6 +416,28 @@ s3:
     # existingSecretSecretAccessKeyKey: "secret-access-key" # default
 ```
 
+**AWS credentials from the pod (EKS Pod Identity, IRSA, instance role):**
+
+```yaml
+s3:
+  deploy: false
+  external:
+    endpoint: "https://s3.us-east-1.amazonaws.com"
+    bucket: "my-trigger-bucket"
+    region: "us-east-1"
+    useIamCredentials: true
+
+webapp:
+  serviceAccount:
+    annotations:
+      # IRSA only; Pod Identity associates the role with the service account outside the chart
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/trigger-webapp"
+```
+
+With `useIamCredentials: true` the chart sets no access keys and the webapp signs requests with the AWS SDK credential chain. The role needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the bucket's objects, and `s3:ListBucket` on the bucket. Tasks upload and download through URLs the webapp presigns, so they need no AWS access.
+
+The bundled MinIO is reachable inside the cluster at `http://<release>-s3:9000`; the chart points the webapp there when `s3.deploy` is `true`.
+
 ### PostgreSQL SSL with custom CA certificates
 
 When connecting to PostgreSQL instances that require custom CA certificates (such as AWS RDS with SSL verification), mount the CA certificate as a volume and configure the webapp to use it:
@@ -401,7 +458,7 @@ postgres:
 webapp:
   extraEnvVars:
     - name: NODE_EXTRA_CA_CERTS
-      value: "/etc/ssl/certs/postgres-ca.crt"
+      value: "/etc/trigger/ca/postgres-ca.crt"
 
   extraVolumes:
     - name: postgres-ca-cert
@@ -413,7 +470,8 @@ webapp:
 
   extraVolumeMounts:
     - name: postgres-ca-cert
-      mountPath: /etc/ssl/certs
+      # A dedicated directory: mounting over /etc/ssl/certs hides the image's own CA bundle
+      mountPath: /etc/trigger/ca
       readOnly: true
 ```
 
@@ -441,6 +499,36 @@ registry:
       username: "your-username"
       password: "your-password"
 ```
+
+#### Amazon ECR
+
+Use your account's ECR host as the registry. The webapp creates a repository per project on the first deploy, using its pod's AWS credentials, and the nodes pull with their own role.
+
+```yaml
+registry:
+  deploy: false
+  repositoryNamespace: "trigger"
+  external:
+    host: "123456789012.dkr.ecr.us-east-1.amazonaws.com"
+    auth:
+      enabled: false
+
+webapp:
+  extraEnvVars:
+    # Optional: tags for the repositories the webapp creates
+    - name: DEPLOY_REGISTRY_ECR_TAGS
+      value: "team=platform,env=prod"
+```
+
+- Give the webapp's role `ecr:CreateRepository`, `ecr:DescribeRepositories`, `ecr:PutLifecyclePolicy`, `ecr:PutImageTagMutability` and `ecr:GetAuthorizationToken`, plus `ecr:TagResource` when you set tags.
+- Give the node role ECR pull access (the managed `AmazonEC2ContainerRegistryReadOnly` policy covers it).
+- To create repositories with a role in another account, set `DEPLOY_REGISTRY_ECR_ASSUME_ROLE_ARN` (and `DEPLOY_REGISTRY_ECR_ASSUME_ROLE_EXTERNAL_ID` if the trust policy asks for one). A role assumed from an EKS Pod Identity session needs `sts:TagSession` in its trust policy.
+- The machine that runs `trigger deploy` pushes the image, so log it in first:
+
+  ```bash
+  aws ecr get-login-password --region us-east-1 \
+    | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com
+  ```
 
 <Note>
   The internal registry (`registry.deploy: true`) is experimental and requires proper TLS setup
@@ -496,7 +584,7 @@ webapp:
 
 The supervisor authenticates to the webapp with a worker token. The default bootstrap path generates one for you; supply your own token to manage workers separately.
 
-**Bootstrap (default):** the webapp generates a worker token and makes it available to the supervisor via a shared volume.
+**Bootstrap (default):** the webapp generates a worker token on first start and stores it in the `<release>-worker-token` Secret, which the supervisor reads.
 
 ```yaml
 webapp:
@@ -510,7 +598,8 @@ webapp:
 <Steps>
   <Step title="Read the worker token from the webapp logs">
     ```bash
-    kubectl logs deployment/trigger-webapp -n trigger | grep -A15 "Worker Token"
+    kubectl logs -n trigger -l app.kubernetes.io/component=webapp -c webapp --prefix --tail=-1 \
+      | grep -A15 "Worker Token"
     ```
   </Step>
 
@@ -549,6 +638,18 @@ Your generated secrets, data volumes, and the bundled ClickHouse are preserved a
 
     The chart enables native realtime and removes the Electric service. A remaining `electric` or `shadow` flag value directs run subscriptions to that removed service and breaks realtime updates.
   </Accordion>
+  <Accordion title="You upgrade a release that has the trigger-shared volume">
+    Earlier charts mounted one `<release>-shared` PersistentVolumeClaim (ReadWriteOnce) in every webapp pod, so a second replica on another node never started. `persistence.shared.enabled` now defaults to `false`: each webapp pod gets its own `emptyDir`, and the worker token keeps reaching the supervisor through the `<release>-worker-token` Secret.
+
+    The upgrade needs no action. The old PVC is kept (it carries `helm.sh/resource-policy: keep`) and nothing mounts it anymore. While it exists the chart keeps it in the release, so `helm rollback` to an earlier chart still works. If you expanded the claim since the revision you roll back to, Kubernetes refuses to shrink it: `helm upgrade` to the earlier chart with `persistence.shared.size` set to the claim's current size instead. Once you no longer need to roll back, delete it:
+
+    ```bash
+    kubectl delete pvc trigger-shared -n trigger
+    ```
+
+    If you keep `persistence.shared.enabled: true`, more than one webapp replica needs `persistence.shared.accessMode: ReadWriteMany`; the chart refuses other access modes.
+  </Accordion>
+
   <Accordion title="You supply your own secret (secrets.existingSecret)">
     With `secrets.existingSecret` set, the chart reads every key from your Secret and generates none, so any key the app needs must already be present there.
 
@@ -626,8 +727,8 @@ The chart version's `appVersion` field determines the default image tags. Newer 
 **Check logs:**
 
 ```bash
-# Webapp logs
-kubectl logs deployment/trigger-webapp -n trigger -f
+# Webapp logs, every replica
+kubectl logs -l app.kubernetes.io/component=webapp -c webapp --prefix -n trigger -f
 
 # Supervisor logs
 kubectl logs deployment/trigger-supervisor -n trigger -f

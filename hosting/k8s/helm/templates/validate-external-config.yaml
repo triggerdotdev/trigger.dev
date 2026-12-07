@@ -26,11 +26,22 @@ This template will fail the Helm deployment if external config is missing for re
 {{- if not .Values.s3.external.endpoint }}
 {{- fail "S3 external configuration is required when s3.deploy=false. Please provide s3.external.endpoint" }}
 {{- end }}
-{{- if and (not .Values.s3.external.existingSecret) (or (not .Values.s3.external.accessKeyId) (not .Values.s3.external.secretAccessKey)) }}
-{{- fail "S3 credentials are required when s3.deploy=false. Please provide either s3.external.existingSecret or both s3.external.accessKeyId and s3.external.secretAccessKey" }}
+{{- if .Values.s3.external.useIamCredentials }}
+{{- if not .Values.s3.external.bucket }}
+{{- fail "s3.external.bucket is required when s3.external.useIamCredentials=true" }}
+{{- end }}
+{{- if or .Values.s3.external.existingSecret .Values.s3.external.accessKeyId .Values.s3.external.secretAccessKey }}
+{{- fail "s3.external.useIamCredentials=true can't be combined with access keys. Remove s3.external.existingSecret, accessKeyId and secretAccessKey, or set useIamCredentials=false" }}
+{{- end }}
+{{- else if and (not .Values.s3.external.existingSecret) (or (not .Values.s3.external.accessKeyId) (not .Values.s3.external.secretAccessKey)) }}
+{{- fail "S3 credentials are required when s3.deploy=false. Please provide either s3.external.existingSecret or both s3.external.accessKeyId and s3.external.secretAccessKey, or set s3.external.useIamCredentials=true with s3.external.bucket to use the pod's AWS credentials" }}
 {{- end }}
 {{- end }}
 {{/* When s3.deploy=true the MinIO root password is auto-generated into the datastore Secret and consumed via auth.existingSecret; set s3.auth.rootPassword to pin it. */}}
+
+{{- if and .Values.persistence.shared.enabled (gt (int .Values.webapp.replicaCount) 1) (ne .Values.persistence.shared.accessMode "ReadWriteMany") }}
+{{- fail (printf "persistence.shared.enabled=true with accessMode %s can't be mounted by %d webapp replicas on different nodes: the extra replicas never start. Set persistence.shared.enabled=false (an emptyDir per pod; the worker token reaches the supervisor through a Secret) or persistence.shared.accessMode=ReadWriteMany with a storage class that supports it." .Values.persistence.shared.accessMode (int .Values.webapp.replicaCount)) }}
+{{- end }}
 
 {{- if and .Values.s2.deploy .Values.s2.external.endpoint }}
 {{- fail "S2 configuration conflict: s2.external.endpoint is set but s2.deploy=true, so the external endpoint would be ignored. Set s2.deploy=false to use an external S2 endpoint, or clear s2.external.endpoint to use the bundled s2-lite." }}

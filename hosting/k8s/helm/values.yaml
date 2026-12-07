@@ -142,7 +142,7 @@ webapp:
     #
     # Example: PostgreSQL SSL with custom CA certificate
     # - name: NODE_EXTRA_CA_CERTS
-    #   value: "/etc/ssl/certs/postgres-ca.crt"
+    #   value: "/etc/trigger/ca/postgres-ca.crt"
 
   # Extra volumes for the webapp pod
   extraVolumes:
@@ -172,9 +172,10 @@ webapp:
     #   mountPath: /etc/secrets
     #   readOnly: true
     #
-    # Example: PostgreSQL SSL CA certificate mount
+    # Example: PostgreSQL SSL CA certificate mount (its own directory: mounting over
+    # /etc/ssl/certs would hide the image's system CA bundle)
     # - name: postgres-ca-cert
-    #   mountPath: /etc/ssl/certs
+    #   mountPath: /etc/trigger/ca
     #   readOnly: true
 
   # ServiceMonitor for Prometheus monitoring
@@ -467,7 +468,7 @@ postgres:
     existingSecret: "" # Name of existing secret containing DATABASE_URL
     secretKeys:
       databaseUrlKey: "postgres-database-url" # Key in existing secret containing complete DATABASE_URL
-      directUrlKey: "postgres-direct-url" # Key in existing secret containing direct URL (optional)
+      directUrlKey: "postgres-direct-url" # Key in existing secret containing direct URL (optional: install and upgrade fall back to databaseUrlKey when the secret lacks it; set "" for helm template or Argo CD)
     #
     # Example: For SSL connections with custom CA (e.g., AWS RDS):
     # 1. Set connection.sslMode to "require" or "verify-full"
@@ -786,8 +787,13 @@ s3:
   # External S3 connection (when deploy: false)
   external:
     endpoint: "" # e.g., "https://s3.amazonaws.com" or "https://your-minio.com:9000"
-    accessKeyId: "" # Required when s3.deploy=false — no default. Set explicitly or use existingSecret.
-    secretAccessKey: "" # Required when s3.deploy=false — no default. Set explicitly or use existingSecret.
+    accessKeyId: "" # Required when s3.deploy=false, unless useIamCredentials is true. Set explicitly or use existingSecret.
+    secretAccessKey: "" # Required when s3.deploy=false, unless useIamCredentials is true. Set explicitly or use existingSecret.
+    bucket: "" # Bucket name. Required with useIamCredentials.
+    region: "" # e.g., "us-east-1"
+    # Set to true to use no access keys: the webapp signs requests with the AWS credential chain
+    # (EKS Pod Identity, IRSA, or the node's instance role). Needs bucket.
+    useIamCredentials: false
     #
     # Secure credential management
     existingSecret: "" # Name of existing secret containing S3 credentials
@@ -937,12 +943,17 @@ registry:
 
 # Shared persistent volumes
 persistence:
-  # This is used for the worker token file
+  # Holds the worker token file the webapp writes on first start. The token-syncer
+  # sidecar copies it into the <fullname>-worker-token Secret, which the supervisor
+  # reads, so the file does not need to outlive the pod.
+  # Disabled (default): each webapp pod gets its own emptyDir, so replicas can run on any node.
+  # Enabled: one PersistentVolumeClaim mounted by every webapp pod. With webapp.replicaCount > 1
+  # it must be ReadWriteMany (the chart refuses other access modes).
   shared:
-    enabled: true
+    enabled: false
     size: 5Mi
     accessMode: ReadWriteOnce
-    # accessMode: ReadWriteMany  # Use for cross-node deployment (requires compatible storage class)
+    # accessMode: ReadWriteMany  # Required for more than one webapp replica (needs a compatible storage class)
     storageClass: ""
     retain: true # Prevents deletion on uninstall
 

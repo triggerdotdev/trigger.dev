@@ -45,11 +45,6 @@ jobs:
       - name: Build dependencies
         run: helm dependency build ./hosting/k8s/helm/
 
-      - name: Extract dependency charts
-        run: |
-          cd ./hosting/k8s/helm/
-          for file in ./charts/*.tgz; do echo "Extracting $file"; tar -xzf "$file" -C ./charts; done
-
       - name: Lint Helm Chart
         run: |
           helm lint ./hosting/k8s/helm/ \
@@ -97,11 +92,6 @@ jobs:
 
       - name: Build dependencies
         run: helm dependency build ./hosting/k8s/helm/
-
-      - name: Extract dependency charts
-        run: |
-          cd ./hosting/k8s/helm/
-          for file in ./charts/*.tgz; do echo "Extracting $file"; tar -xzf "$file" -C ./charts; done
 
       - name: Log in to Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

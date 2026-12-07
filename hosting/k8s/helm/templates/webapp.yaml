@@ -380,6 +380,16 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- if not .Values.s3.deploy }}
+            {{- with .Values.s3.external.bucket }}
+            - name: OBJECT_STORE_BUCKET
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.s3.external.region }}
+            - name: OBJECT_STORE_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.webapp.observability }}
             {{- if .Values.webapp.observability.tracing.exporterUrl }}
             - name: INTERNAL_OTEL_TRACE_EXPORTER_URL
@@ -497,7 +507,24 @@ spec:
   selector:
     {{- include "trigger-v4.componentSelectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" $component) | nindent 4 }}
 ---
-{{- if .Values.persistence.shared.enabled }}
+{{- /*
+Releases from before the emptyDir default still have this PVC (kept by its resource policy).
+While it exists, keep rendering it, unmounted, so the release still owns it and `helm rollback`
+to an older chart that mounts it succeeds. Delete the PVC to drop it from the release.
+`helm template` has no cluster to look in and renders it only when enabled.
+A kept claim keeps its live access modes and size (both immutable or shrink-proof once bound), so
+dropping old overrides doesn't fail the upgrade. The storage class still comes from the values, as
+in older charts: a class the cluster defaulted isn't in their manifests, and rendering it would make
+the rollback remove it.
+*/}}
+{{- $sharedClaim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-shared" (include "trigger-v4.fullname" .)) }}
+{{- if or .Values.persistence.shared.enabled $sharedClaim }}
+{{- $accessModes := list .Values.persistence.shared.accessMode }}
+{{- $size := .Values.persistence.shared.size }}
+{{- if and $sharedClaim (not .Values.persistence.shared.enabled) }}
+{{- $accessModes = $sharedClaim.spec.accessModes }}
+{{- $size = $sharedClaim.spec.resources.requests.storage }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -510,10 +537,10 @@ metadata:
     {{- include "trigger-v4.labels" . | nindent 4 }}
 spec:
   accessModes:
-    - {{ .Values.persistence.shared.accessMode }}
+    {{- toYaml $accessModes | nindent 4 }}
   resources:
     requests:
-      storage: {{ .Values.persistence.shared.size }}
+      storage: {{ $size }}
   {{- $storageClass := .Values.persistence.shared.storageClass | default .Values.global.storageClass }}
   {{- if $storageClass }}
   storageClassName: {{ $storageClass | quote }}

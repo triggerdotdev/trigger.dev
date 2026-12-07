@@ -10,8 +10,8 @@
 .github/
 scripts/
 
-# Exclude package files
-*.tgz
+# Exclude packaged copies of this chart (charts/*.tgz are its dependencies and must stay)
+/*.tgz
 
 # Exclude additional values files
 values-*.yaml

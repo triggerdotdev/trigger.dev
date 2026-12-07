@@ -223,11 +223,19 @@ postgres-database-url
 {{- end }}
 
 {{/*
-PostgreSQL external secret direct URL key
+PostgreSQL external secret direct URL key.
+The direct URL is optional: when the existing secret has no such key, use the database URL key,
+as the non-secret path falls back to databaseUrl. `helm template` can't look in the cluster and
+keeps the configured key.
 */}}
 {{- define "trigger-v4.postgres.external.directUrlKey" -}}
 {{- if .Values.postgres.external.existingSecret -}}
-{{ .Values.postgres.external.secretKeys.directUrlKey | default .Values.postgres.external.secretKeys.databaseUrlKey }}
+{{- $key := .Values.postgres.external.secretKeys.directUrlKey | default .Values.postgres.external.secretKeys.databaseUrlKey -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace .Values.postgres.external.existingSecret -}}
+{{- if and $secret (not (hasKey ($secret.data | default dict) $key)) -}}
+{{- $key = .Values.postgres.external.secretKeys.databaseUrlKey -}}
+{{- end -}}
+{{ $key }}
 {{- else -}}
 postgres-direct-url
 {{- end -}}
@@ -503,7 +511,24 @@ S3 hostname
 {{- if .Values.s3.external.endpoint }}
 {{- .Values.s3.external.endpoint }}
 {{- else if .Values.s3.deploy }}
-{{- printf "http://%s-minio:9000" .Release.Name }}
+{{- printf "http://%s:9000" (include "trigger-v4.s3.serviceName" .) }}
+{{- end }}
+{{- end }}
+
+{{/*
+Service name of the bundled MinIO subchart (aliased as "s3"), following the
+subchart's own fullname rules
+*/}}
+{{- define "trigger-v4.s3.serviceName" -}}
+{{- if .Values.s3.fullnameOverride }}
+{{- .Values.s3.fullnameOverride | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- $name := default "s3" .Values.s3.nameOverride }}
+{{- if contains $name .Release.Name }}
+{{- .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
+{{- end }}
 {{- end }}
 {{- end }}
 

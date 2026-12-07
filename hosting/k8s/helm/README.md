@@ -10,9 +10,6 @@ This Helm chart deploys Trigger.dev v4 self-hosting stack to Kubernetes.
 # Build Helm dependencies (required for Bitnami charts)
 helm dependency build
 
-# Extract dependency charts for local template testing
-for file in ./charts/*.tgz; do echo "Extracting $file"; tar -xzf "$file" -C ./charts; done
-
 # Alternative: Use --dependency-update flag for template testing
 helm template trigger . --dependency-update
 ```
@@ -320,16 +317,19 @@ registry:
       kind: "VolumeSnapshot"
       apiGroup: "snapshot.storage.k8s.io"
 
-# Shared persistent volume for worker token file
+# Volume for the worker token file. Off by default: each webapp pod uses an
+# emptyDir and the token reaches the supervisor through a Secret.
 persistence:
   shared:
-    enabled: true
+    enabled: false
     size: 5Mi
     accessMode: ReadWriteOnce
-    # accessMode: ReadWriteMany  # Use for cross-node deployment
+    # accessMode: ReadWriteMany  # Required when enabled with more than one webapp replica
     storageClass: ""
     retain: true # Prevents deletion on uninstall
 ```
+
+Earlier chart versions defaulted `persistence.shared.enabled` to `true`. On upgrade the webapp switches to an `emptyDir`, and the existing `<release>-shared` PVC is left in place (it has `helm.sh/resource-policy: keep` unless you set `retain: false`). Nothing mounts it anymore. While it exists the chart keeps it in the release, so `helm rollback` to an earlier chart still works (unless you expanded the claim since that revision: Kubernetes won't shrink it, so instead `helm upgrade` to the earlier chart with `persistence.shared.size` set to the claim's current size); once you no longer need to roll back, delete it with `kubectl delete pvc <release>-shared`. With `enabled: true` and `webapp.replicaCount` above 1, the chart refuses any access mode other than `ReadWriteMany`.
 
 ### Persistence Configuration Rules
 
