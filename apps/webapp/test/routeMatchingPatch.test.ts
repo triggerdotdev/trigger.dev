@@ -2,7 +2,7 @@ import { matchRoutes, type RouteObject } from "@remix-run/router";
 import { describe, expect, it } from "vitest";
 
 /**
- * Guards `patches/@remix-run__router@1.23.3.patch`.
+ * Guards `patches/@remix-run__router@1.23.4.patch`.
  *
  * The patch buckets ranked route branches by their first static path segment so
  * a request only scans branches that could match it. That is a change to the

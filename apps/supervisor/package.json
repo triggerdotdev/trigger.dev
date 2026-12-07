@@ -15,7 +15,7 @@
     "typecheck": "tsrs --fast --noEmit"
   },
   "dependencies": {
-    "@aws-sdk/client-ecr": "^3.839.0",
+    "@aws-sdk/client-ecr": "^3.1079.0",
     "@kubernetes/client-node": "^1.0.0",
     "@trigger.dev/core": "workspace:*",
     "dockerode": "^4.0.6",

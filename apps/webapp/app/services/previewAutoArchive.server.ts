@@ -14,9 +14,6 @@ import {
 import { archiveBranchesMutation } from "./branchArchiveMutation.server";
 import { deleteEnvironmentSignalStreams } from "./realtime/environmentSignals.server";
 import { logger } from "./logger.server";
-import { trail } from "agentcrumbs"; // @crumbs
-
-const crumb = trail("webapp"); // @crumbs
 const PREVIEW_ARCHIVE_PAGE_SIZE = 100;
 const PREVIEW_ARCHIVE_LANES = 4;
 const PREVIEW_LIMIT = 1_000;
@@ -300,13 +297,6 @@ export async function processPreviewAutoArchivePage(
             previewAutoArchiveCursorId: complete ? null : last.id,
           },
         });
-        // #region @crumbs
-        crumb("preview archive page", {
-          parentId: parent.id,
-          scanned: scanned.length,
-          archived: archived.length,
-        });
-        // #endregion @crumbs
         return {
           parentId: parent.id,
           scanned: scanned.length,

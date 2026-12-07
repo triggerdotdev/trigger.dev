@@ -33,9 +33,6 @@ import { Switch } from "~/components/primitives/Switch";
 import { Spinner } from "~/components/primitives/Spinner";
 import { readBoundedBodyText } from "~/utils/boundedRequestBody.server";
 
-import { trail } from "agentcrumbs"; // @crumbs
-const crumb = trail("webapp"); // @crumbs
-
 export async function action({ request }: ActionFunctionArgs) {
   const userId = await requireUserId(request);
   if (request.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded") {
@@ -240,7 +237,6 @@ function AutoArchiveForm({
   }
 
   function disableAutoArchive() {
-    crumb("disable preview auto-archive", { environmentId: environment.id }); // @crumbs
     fetcher.submit(
       {
         environmentId: environment.id,

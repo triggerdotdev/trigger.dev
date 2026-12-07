@@ -7,9 +7,9 @@ are documented below.
 
 ---
 
-## `@remix-run/router@1.23.2` — route-matching memoization
+## `@remix-run/router@1.23.4` — route-matching memoization
 
-**File:** `patches/@remix-run__router@1.23.2.patch` (patches `dist/router.cjs.js`)
+**File:** `patches/@remix-run__router@1.23.4.patch` (patches `dist/router.cjs.js`)
 
 ### What it does
 

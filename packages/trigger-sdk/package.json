@@ -99,7 +99,7 @@
     "@ai-sdk/react": "3.0.118",
     "@ai-sdk/react-v4": "npm:@ai-sdk/react@4.0.137",
     "@arethetypeswrong/cli": "^0.18.5",
-    "@aws-sdk/client-sts": "3.840.0",
+    "@aws-sdk/client-sts": "3.1079.0",
     "@opentelemetry/sdk-trace-base": "2.8.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
