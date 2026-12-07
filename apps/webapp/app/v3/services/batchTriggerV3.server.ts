@@ -6,7 +6,8 @@ import type {
 import { packetRequiresOffloading, parsePacket } from "@trigger.dev/core/v3";
 import type { BatchTaskRun, TaskRunAttempt } from "@trigger.dev/database";
 import { isUniqueConstraintError, Prisma } from "@trigger.dev/database";
-import type { RunStore } from "@internal/run-store";
+import { MEMORYDB_SHARD_KEY, type RunStore } from "@internal/run-store";
+import { resolveShard } from "@trigger.dev/core/v3/isomorphic";
 import pMap from "p-map";
 import { z } from "zod";
 import type { PrismaClientOrTransaction } from "~/db.server";
@@ -25,6 +26,10 @@ import { resolveInheritedMintKind } from "~/v3/runOpsMigration/resolveInheritedM
 import { mintFriendlyIdForKind } from "~/v3/runOpsMigration/mintAnchoredRunFriendlyId.server";
 import { mintBatchFriendlyId } from "~/v3/runOpsMigration/mintBatchFriendlyId.server";
 import { resolveBatchParentRun } from "~/runEngine/services/resolveBatchParentRun.server";
+import {
+  refuseMemoryDbBatch,
+  refuseMemoryDbParentBatch,
+} from "~/v3/runOpsMigration/memoryDbRejection.server";
 import { batchTriggerWorker } from "../batchTriggerWorker.server";
 import { guardQueueSizeLimitsForEnv } from "../queueSizeLimits.server";
 import { downloadPacketFromObjectStore, uploadPacketToObjectStore } from "../objectStore.server";
@@ -160,6 +165,18 @@ export class BatchTriggerV3Service extends BaseService {
               existingBatch.idempotencyKeyExpiresAt &&
               existingBatch.idempotencyKeyExpiresAt < new Date()
             ) {
+              // A batch of a MemoryDB parent is refused before the expired key is cleared; a parent
+              // that is not found keeps its look-up's answer.
+              if (body.parentRunId && resolveShard(body.parentRunId) === MEMORYDB_SHARD_KEY) {
+                await resolveBatchParentRun({
+                  runStore: this.runStore,
+                  environmentId: environment.id,
+                  parentRunId: body.parentRunId,
+                  resumeParentOnCompletion: false,
+                });
+                refuseMemoryDbParentBatch(body.parentRunId);
+              }
+
               logger.debug("[BatchTriggerV2][call] Idempotency key has expired", {
                 idempotencyKey: options.idempotencyKey,
                 batch: {
@@ -252,6 +269,8 @@ export class BatchTriggerV3Service extends BaseService {
             parentRunId: body.parentRunId,
             resumeParentOnCompletion: false,
           });
+
+          refuseMemoryDbBatch(batchId);
 
           const runs = await this.#prepareRunData(environment, body, batchId);
 

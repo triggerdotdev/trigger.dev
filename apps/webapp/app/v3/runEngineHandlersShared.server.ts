@@ -7,7 +7,7 @@
 import { resolveShard } from "@trigger.dev/core/v3/isomorphic";
 import type { CompleteBatchResult } from "@internal/run-engine";
 import type { RunOpsPrismaClient } from "@internal/run-ops-database";
-import type { RunStore } from "@internal/run-store";
+import { MEMORYDB_SHARD_KEY, type RunStore, UnknownShardKey } from "@internal/run-store";
 import {
   type BatchTaskRunStatus,
   type Prisma,
@@ -39,6 +39,17 @@ export async function readRunForEvent<S extends Prisma.TaskRunSelect>(
   select: S,
   deps: EventReadDeps
 ): Promise<Prisma.TaskRunGetPayload<{ select: S }> | null> {
+  if (resolveShard(runId) === MEMORYDB_SHARD_KEY) {
+    // A MemoryDB run has no Postgres replica: the routed store serves it.
+    try {
+      return await deps.store.findRun({ id: runId }, { select }, deps.newReplica);
+    } catch (error) {
+      // With no store under the MemoryDB key, the run is not found, as for any other id.
+      if (error instanceof UnknownShardKey) return null;
+      throw error;
+    }
+  }
+
   const result = await readThroughRun<Prisma.TaskRunGetPayload<{ select: S }>>({
     id: runId,
     idKind: "run",

@@ -7,6 +7,7 @@
 // must not import from "vitest" — vi.mock declarations live in each test file
 // because vitest hoists them per test module.
 import { RunEngine } from "@internal/run-engine";
+import type { RunStore } from "@internal/run-store";
 import { trace } from "@opentelemetry/api";
 import type { IOPacket } from "@trigger.dev/core/v3";
 import type { TaskRun } from "@trigger.dev/database";
@@ -152,5 +153,27 @@ export function buildEngine(prisma: any, redisOptions: any) {
       baseCostInCents: 0.0005,
     },
     tracer: trace.getTracer("test", "0.0.0"),
+  });
+}
+
+// A run store that records the name of every method called on it. With `inner`, each call goes on
+// to the same method of `inner`, with `inner` as `this` (PostgresRunStore's class fields are not
+// reached through a proxy receiver); without it, each call resolves null. Every RunStore member but
+// `primaryReadClient` is a method, so every other name is counted; `then` reads undefined, so
+// nothing treats the proxy as a promise.
+export function countingRunStore(calls: string[], inner?: RunStore): RunStore {
+  return new Proxy({} as RunStore, {
+    get(_target, prop) {
+      if (prop === "then") return undefined;
+      if (typeof prop !== "string" || prop === "primaryReadClient") {
+        return inner ? Reflect.get(inner, prop, inner) : undefined;
+      }
+      return (...args: unknown[]) => {
+        calls.push(prop);
+        if (!inner) return Promise.resolve(null);
+        const method = Reflect.get(inner, prop, inner) as (...a: unknown[]) => unknown;
+        return method.apply(inner, args);
+      };
+    },
   });
 }

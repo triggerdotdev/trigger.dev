@@ -34,6 +34,7 @@ import { ServiceValidationError, WithRunEngine } from "../../v3/services/baseSer
 import { TriggerTaskService } from "../../v3/services/triggerTask.server";
 import { startActiveSpan } from "../../v3/tracer.server";
 import { resolveBatchParentRun } from "./resolveBatchParentRun.server";
+import { refuseMemoryDbBatch } from "~/v3/runOpsMigration/memoryDbRejection.server";
 import { stringifyPayload } from "../concerns/payloads.server";
 import { checkBatchContextDepth } from "../concerns/triggerContextDepth.server";
 import { TriggerFailedTaskService } from "./triggerFailedTask.server";
@@ -131,6 +132,8 @@ export class RunEngineBatchTriggerService extends WithRunEngine {
           }
 
           span.setAttribute("batchId", friendlyId);
+
+          refuseMemoryDbBatch(friendlyId);
 
           const payloadPacket = await this.#handlePayloadPacket(
             body.items,

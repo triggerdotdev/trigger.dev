@@ -860,6 +860,24 @@ async function streamedBatch(parent: string, wait: boolean) {
   return batchId;
 }
 
+// A child or batch of a run stored in MemoryDB: refused with 422, nothing written.
+const refusedChild = (parent: string) => ({
+  status: 422,
+  retry: null,
+  body: {
+    error: `Cannot trigger a child of run ${parent}: runs stored in MemoryDB do not support parentAndChild yet`,
+  },
+  changed: {},
+});
+const REFUSED_BATCH = {
+  status: 422,
+  body: {
+    error: expect.stringMatching(
+      /^Cannot create batch batch_[a-z0-9]{24}m2: batches of runs stored in MemoryDB are not supported yet$/
+    ),
+  },
+};
+
 describe("a generation 3 parent is found before its child or batch is created", () => {
   for (const setup of ["plain", "on-all-met"]) {
     // Catches: an entry point creating a child or batch of a generation 3 parent it did not find.
@@ -917,95 +935,53 @@ describe("a generation 3 parent is found before its child or batch is created", 
   );
 
   for (const setup of ["on-all-met", "never-on", "on-but-run-record-off"]) {
-    // Catches: a child, batch, item or born-terminal item of a found generation 3 parent losing its shape.
+    // Catches: a child or batch of a found generation 3 parent created, or its parent blocked.
     routeTest(
-      `${setup}: a found generation 3 parent gives its children, batches and items its shape`,
+      `${setup}: a found generation 3 parent's children and batches are refused before anything is written`,
       async () => {
-        // Started first, one at a time, while the queue holds nothing else to dequeue.
-        const started: string[] = [];
-        for (let i = 0; i < 4; i++) started.push(await parentRun(runOn("m"), { start: true }));
-        const [triggerParent, v2Parent, streamedParent, v1TaskParent] = started;
+        const started = await parentRun(runOn("m"), { start: true });
         const idle = await parentRun(runOn("m"));
-        const shapes: Record<string, string[]> = {};
-
-        for (const wait of [false, true]) {
-          const child = await answer(await ENTRIES[TRIGGER]!(wait ? triggerParent! : idle, wait));
-          expect(child.status).toBe(200);
-          shapes[`trigger wait=${wait}`] = [shape(child.body.id)];
-
-          const v2 = await answer(await ENTRIES[V2_BATCH]!(wait ? v2Parent! : idle, wait));
-          expect(v2.status).toBe(202);
-          shapes[`v2 batch wait=${wait}`] = await batchShapes(v2.body.id);
-
-          const streamed = await streamedBatch(wait ? streamedParent! : idle, wait);
-          shapes[`streaming create wait=${wait}`] = await batchShapes(streamed);
+        const answers: Record<string, unknown> = {};
+        for (const [name, entry] of Object.entries(ENTRIES)) {
+          for (const wait of [false, true]) {
+            holder.standInCalls = [];
+            answers[`${name} wait=${wait}`] = await drive(entry, wait ? started : idle, wait);
+            expectStandInWroteNothing();
+          }
         }
-
-        const v1 = await answer(await ENTRIES[V1_BATCH]!(idle, false));
-        expect(v1.status).toBe(202);
-        shapes["v1 batch"] = await batchShapes(v1.body.id);
-
-        // The trigger service refuses the second item (no worker has that version), so the batch
-        // creates a born-terminal run for it.
-        const failed = await answer(
-          await v2BatchAction(
-            args(
-              post("http://localhost/api/v2/tasks/batch", {
-                items: [
-                  { task: TASK, payload: {} },
-                  { task: TASK, payload: {}, options: { lockToVersion: "99990101.1" } },
-                ],
-                parentRunId: idle,
-              })
-            )
-          )
-        );
-        expect(failed.status).toBe(202);
-        const bornTerminal = (await batchItems(failed.body.id)).filter(
-          (item) => item.status === "SYSTEM_FAILURE"
-        );
-        shapes["born-terminal item"] = bornTerminal.map((item) => shape(item.friendlyId));
-
-        expect(shapes).toEqual({
-          "trigger wait=false": ["gen2:m"],
-          "v2 batch wait=false": ["gen2:m", "gen2:m", "gen2:m"],
-          "streaming create wait=false": ["gen2:m", "gen2:m", "gen2:m"],
-          "trigger wait=true": ["gen2:m"],
-          "v2 batch wait=true": ["gen2:m", "gen2:m", "gen2:m"],
-          "streaming create wait=true": ["gen2:m", "gen2:m", "gen2:m"],
-          "v1 batch": ["gen2:m", "gen2:m", "gen2:m"],
-          "born-terminal item": ["gen2:m"],
+        const refusedBatch = { ...REFUSED_BATCH, retry: null, changed: {} };
+        expect(answers).toEqual({
+          [`${TRIGGER} wait=false`]: refusedChild(idle),
+          [`${TRIGGER} wait=true`]: refusedChild(started),
+          [`${V1_BATCH} wait=false`]: refusedBatch,
+          [`${V1_BATCH} wait=true`]: refusedBatch,
+          // No top-level parent: the root batch is written as on base, then each item's child is
+          // refused. The item-parent check of this endpoint belongs to the batches migration.
+          [`${V1_TASK_BATCH} wait=false`]: {
+            ...refusedChild(idle),
+            status: 400,
+            changed: { "legacy.batchTaskRun": 1 },
+          },
+          [`${V1_TASK_BATCH} wait=true`]: {
+            ...refusedChild(started),
+            status: 400,
+            changed: { "legacy.batchTaskRun": 1 },
+          },
+          [`${V2_BATCH} wait=false`]: refusedBatch,
+          [`${V2_BATCH} wait=true`]: refusedBatch,
+          [`${V3_BATCHES} wait=false`]: refusedBatch,
+          [`${V3_BATCHES} wait=true`]: refusedBatch,
         });
 
         // The per-task batch sends no top-level parent, so its batch is a root's: a cuid batch on the
-        // legacy database here. An item's child takes the batch's shape, never the parent's, and
-        // base refuses it at the cross-database foreign key to its run-ops parent.
-        const v1Task = ENTRIES[V1_TASK_BATCH]!;
-        const root = await answer(await v1Task(undefined as never, false));
+        // legacy database here, with cuid items.
+        const root = await answer(await ENTRIES[V1_TASK_BATCH]!(undefined as never, false));
         expect(root.status).toBe(200);
         expect([shape(root.body.batchId), ...root.body.runs.map(shape)]).toEqual([
           "cuid",
           "cuid",
           "cuid",
         ]);
-        for (const wait of [false, true]) {
-          holder.standInCalls = [];
-          expect(await drive(v1Task, wait ? v1TaskParent! : idle, wait)).toEqual({
-            status: 400,
-            retry: null,
-            body: {
-              error: expect.stringContaining(
-                "Foreign key constraint violated on the constraint: `TaskRun_rootTaskRunId_fkey`"
-              ),
-            },
-            changed: { "legacy.batchTaskRun": 1 },
-          });
-          expect(
-            holder.standInCalls.filter((name: string) =>
-              ["createRun", "createFailedRun", "createBatchTaskRun"].includes(name)
-            )
-          ).toEqual([]);
-        }
       },
       { standIn: true, waitpointStore: true, flags: SETUPS[setup] }
     );
@@ -1027,23 +1003,20 @@ describe("a generation 3 parent is found before its child or batch is created", 
           options: key ? { idempotencyKey: key } : {},
         }));
 
-      // A found generation 3 parent, without write:runs: the answer of any found parent (its child).
+      // Found parents, without write:runs: a generation 1 parent's child is created; a generation 3
+      // parent's is refused after the look-up that found it.
       const found = await parentRun(runOn("m"));
       const foundGen1 = await parentRun(RunId.toFriendlyId(generateRunOpsId()));
       holder.canWriteRuns = false;
       const trigger = ENTRIES[TRIGGER]!;
-      for (const [parent, expected] of [
-        [foundGen1, "gen1"],
-        [found, "gen2:m"],
-      ] as const) {
-        const before = await counts();
-        const child = await answer(await trigger(parent, false));
-        expect({
-          status: child.status,
-          shape: child.body.id && shape(child.body.id),
-          changed: delta(before, await counts()),
-        }).toEqual({ status: 200, shape: expected, changed: { "runOps.taskRun": 1 } });
-      }
+      const before = await counts();
+      const child = await answer(await trigger(foundGen1, false));
+      expect({
+        status: child.status,
+        shape: child.body.id && shape(child.body.id),
+        changed: delta(before, await counts()),
+      }).toEqual({ status: 200, shape: "gen1", changed: { "runOps.taskRun": 1 } });
+      expect(await drive(trigger, found, false)).toEqual(refusedChild(found));
       holder.canWriteRuns = true;
 
       // The cached reply comes before the look-up: a batch-level key answers with its batch.
@@ -1250,14 +1223,6 @@ function rootRow(friendlyId: string) {
   ).then(([legacy, runOps]) => ({ legacy: !!legacy, runOps: !!runOps }));
 }
 
-function batchRow(friendlyId: string) {
-  return Promise.all(
-    [holder.prisma14, holder.prisma17].map((client) =>
-      client.batchTaskRun.findFirst({ where: { friendlyId }, select: { id: true } })
-    )
-  ).then(([legacy, runOps]) => ({ legacy: !!legacy, runOps: !!runOps }));
-}
-
 // A root batch from each route; [batch shape, ...item shapes].
 const ROOT_BATCHES: Record<string, () => Promise<string[]>> = {
   [V1_BATCH]: async () => {
@@ -1399,13 +1364,12 @@ describe("a new root of an enrolled organisation, with a store under m", () => {
   );
 
   // Catches: a root batch admitted without the batches flag, a group or the idempotency condition,
-  // a version 1 endpoint minting generation 3, or items not taking the batch's shape.
+  // a version 1 endpoint minting generation 3, items not taking the batch's shape, or a generation 3
+  // root batch written.
   routeTest(
-    "root batches: version 2 and streaming by the batches flag; version 1 keeps today's mint",
+    "root batches: version 2 and streaming by the batches flag, then refused; version 1 keeps today's mint",
     async () => {
-      const all = [V1_BATCH, V1_TASK_BATCH, V2_BATCH, V3_BATCHES];
       const today = ["cuid", "cuid", "cuid"];
-      const gen3 = ["gen2:m", "gen2:m", "gen2:m"];
       const mint = vi.mocked(mintBatchFriendlyId);
       // Today's mint: one call of mintBatchFriendlyId with base's arguments.
       const todayBatch = async (name: string) => {
@@ -1422,23 +1386,28 @@ describe("a new root of an enrolled organisation, with a store under m", () => {
       expect(await todayBatch(V2_BATCH)).toEqual(today);
       expect(await todayBatch(V3_BATCHES)).toEqual(today);
 
+      // A root batch minted generation 3 is refused before anything is written.
+      const refusedRoot = async (name: string) => {
+        const before = await counts();
+        const res = await answer(await ENTRIES[name]!(undefined as never, false));
+        return { ...res, changed: delta(before, await counts()) };
+      };
       await useFlags({ ...ENROLLED, batchStoreEnabled: true, idempotencyStoreEnabled: true });
       holder.standInContexts = [];
-      expect(await rootBatchShapes(all)).toEqual({
+      expect(await rootBatchShapes([V1_BATCH, V1_TASK_BATCH])).toEqual({
         [V1_BATCH]: today,
         [V1_TASK_BATCH]: today,
-        [V2_BATCH]: gen3,
-        [V3_BATCHES]: gen3,
       });
-      const created = holder.standInContexts.filter((c) => c.method === "createBatchTaskRun");
-      expect(created.map((c) => c.bornHere)).toEqual([true, true]);
+      expect(await refusedRoot(V2_BATCH)).toEqual({ ...REFUSED_BATCH, retry: null, changed: {} });
+      expect(await refusedRoot(V3_BATCHES)).toEqual({ ...REFUSED_BATCH, retry: null, changed: {} });
+      expect(holder.standInContexts.filter((c) => c.method === "createBatchTaskRun")).toEqual([]);
 
       await useFlags({ ...ENROLLED, batchStoreEnabled: true });
-      expect(await rootBatchShapes([V1_BATCH, V1_TASK_BATCH, V2_BATCH])).toEqual({
+      expect(await rootBatchShapes([V1_BATCH, V1_TASK_BATCH])).toEqual({
         [V1_BATCH]: today,
         [V1_TASK_BATCH]: today,
-        [V2_BATCH]: gen3,
       });
+      expect(await refusedRoot(V2_BATCH)).toEqual({ ...REFUSED_BATCH, retry: null, changed: {} });
       expect(await todayBatch(V3_BATCHES)).toEqual(today);
       mint.mockClear();
       const keyedItem = await answer(
@@ -1476,8 +1445,7 @@ describe("a new root of an enrolled organisation, with a store under m", () => {
       }
 
       holder.unsupportedGroups = [];
-      const v2 = await answer(await ENTRIES[V2_BATCH]!(undefined as never, false));
-      expect(await batchRow(v2.body.id)).toEqual({ legacy: false, runOps: true });
+      expect(await refusedRoot(V2_BATCH)).toEqual({ ...REFUSED_BATCH, retry: null, changed: {} });
     },
     { standIn: true, flags: ENROLLED }
   );
@@ -1576,14 +1544,13 @@ describe("a new root of an enrolled organisation, with a store under m", () => {
 // keep its shape whatever the switch and the run record flag say, and a generation 3 parent that
 // names no run gets base's answer.
 describe("the parent rule for an enrolled organisation, across the switch", () => {
-  // Catches: a gen 3 root's child or batch losing its shape, or a missing gen 3 parent making one.
+  // Catches: a gen 3 root's child or batch created in any state, or a missing gen 3 parent making one.
   routeTest(
-    "an enrolled root's children and batches stay generation 3; a missing generation 3 parent gets base's answer",
+    "an enrolled root's children and batches are refused in every state; a missing generation 3 parent gets base's answer",
     async () => {
       const root = await answer(await ENTRIES[TRIGGER]!(undefined as never, false));
       expect(root.status).toBe(200);
       expect(root.body.id).toMatch(GEN3);
-      const gen3 = ["gen2:m", "gen2:m", "gen2:m"];
       const states: Array<[string, Record<string, unknown>, string]> = [
         ["enrolled", ENROLLED, "gen2:m"],
         [
@@ -1600,17 +1567,21 @@ describe("the parent rule for an enrolled organisation, across the switch", () =
       ];
       for (const [state, flags, simple] of states) {
         await useFlags(flags);
-        const child = await answer(await ENTRIES[TRIGGER]!(root.body.id, false));
-        expect({ state, status: child.status }).toEqual({ state, status: 200 });
-        const v2 = await answer(await ENTRIES[V2_BATCH]!(root.body.id, false));
-        expect({ state, status: v2.status }).toEqual({ state, status: 202 });
+        // The id is the marker: the root's child and batches are refused whatever the flags say.
+        const refusedBatch = { ...REFUSED_BATCH, retry: null, changed: {} };
         expect({
           state,
-          child: shape(child.body.id),
-          v2: await batchShapes(v2.body.id),
-          streaming: await batchShapes(await streamedBatch(root.body.id, false)),
+          child: await drive(ENTRIES[TRIGGER]!, root.body.id, false),
+          v2: await drive(ENTRIES[V2_BATCH]!, root.body.id, false),
+          streaming: await drive(ENTRIES[V3_BATCHES]!, root.body.id, false),
           simple: shape(await ROOTS.simple!()),
-        }).toEqual({ state, child: "gen2:m", v2: gen3, streaming: gen3, simple });
+        }).toEqual({
+          state,
+          child: refusedChild(root.body.id),
+          v2: refusedBatch,
+          streaming: refusedBatch,
+          simple,
+        });
       }
 
       await useFlags(ENROLLED);

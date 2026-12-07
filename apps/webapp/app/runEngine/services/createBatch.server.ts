@@ -20,6 +20,8 @@ import { BatchRateLimitExceededError, getBatchLimits } from "../concerns/batchLi
 import { DefaultQueueManager } from "../concerns/queues.server";
 import { DefaultTriggerTaskValidator } from "../validators/triggerTaskValidator";
 import { resolveBatchParentRun } from "./resolveBatchParentRun.server";
+import { refuseMemoryDbBatch } from "~/v3/runOpsMigration/memoryDbRejection.server";
+import { runStoreRoutesByShard } from "~/v3/runStore.server";
 
 export type CreateBatchServiceOptions = {
   triggerVersion?: string;
@@ -98,6 +100,19 @@ export class CreateBatchService extends WithRunEngine {
           }
 
           const planType = entitlementValidation.plan?.type;
+
+          // A MemoryDB batch is refused before the rate limiter, so it spends none of the
+          // environment's quota; a MemoryDB parent that is not found keeps its look-up's answer.
+          // A run store that does not route by shard looks nothing up and refuses nothing here.
+          if (resolveShard(friendlyId) === MEMORYDB_SHARD_KEY && runStoreRoutesByShard) {
+            await resolveBatchParentRun({
+              runStore: this._engine.runStore,
+              environmentId: environment.id,
+              parentRunId: body.parentRunId,
+              resumeParentOnCompletion: body.resumeParentOnCompletion,
+            });
+            refuseMemoryDbBatch(friendlyId);
+          }
 
           const { config, rateLimiter } = await getBatchLimits(environment.organization);
 

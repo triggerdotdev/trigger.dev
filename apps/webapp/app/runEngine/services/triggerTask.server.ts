@@ -37,7 +37,11 @@ import { startSpan } from "~/v3/tracing.server";
 import { mintFriendlyIdForKind } from "~/v3/runOpsMigration/mintAnchoredRunFriendlyId.server";
 import { resolveRunMintTarget } from "~/v3/runOpsMigration/resolveRunMintTarget.server";
 import { refuseMemoryDbParentNotFound } from "~/v3/runOpsMigration/memoryDbParent.server";
-import { rootResidency } from "~/v3/runOpsMigration/resolveRootResidency.server";
+import {
+  idempotencyStoreEnabled,
+  rootResidency,
+} from "~/v3/runOpsMigration/resolveRootResidency.server";
+import { refuseUnsupportedMemoryDbChild } from "~/v3/runOpsMigration/memoryDbRejection.server";
 import { MEMORYDB_SHARD_KEY, organizationContext } from "@internal/run-store";
 import type {
   TriggerTaskServiceOptions,
@@ -415,6 +419,18 @@ export class RunEngineTriggerTaskService {
 
           if (!parentRunValidation.ok) {
             throw parentRunValidation.error;
+          }
+
+          if (parentRun) {
+            refuseUnsupportedMemoryDbChild({
+              parentRun,
+              keyed: Boolean(options.idempotencyKey ?? body.options?.idempotencyKey),
+              token: Boolean(options.oneTimeUseToken),
+              delayed: Boolean(body.options?.delay),
+              debounced: Boolean(body.options?.debounce),
+              isIdempotencyFlagOn: () =>
+                idempotencyStoreEnabled(environment.organization.featureFlags),
+            });
           }
 
           const idempotencyKeyConcernResult = await this.idempotencyKeyConcern.handleTriggerRequest(

@@ -1,5 +1,6 @@
 import { containerTest, heteroPostgresTest } from "@internal/testcontainers";
-import { PostgresRunStore } from "@internal/run-store";
+import { MEMORYDB_SHARD_KEY, PostgresRunStore, RoutingRunStore } from "@internal/run-store";
+import { generateRunOpsIdV2, RunId } from "@trigger.dev/core/v3/isomorphic";
 import type { PrismaClient } from "@trigger.dev/database";
 import type { CompleteBatchResult } from "@internal/run-engine";
 import { describe, expect, vi } from "vitest";
@@ -11,6 +12,7 @@ import {
   type BatchCompletionDeps,
   type EventReadDeps,
 } from "~/v3/runEngineHandlersShared.server";
+import { countingRunStore } from "~/runEngine/services/triggerTask.server.test.helpers";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -233,8 +235,8 @@ describe("runEngineHandlers read-through", () => {
     expect(run).toBeNull();
   });
 
-  // Catches: a completion event read that reads some store for a run on shard m or z.
-  it("answers a run id on shard m or z with null, reading no store", async () => {
+  // Catches: a completion event read that reads some store for a run on unconfigured shard z.
+  it("answers a run id on shard z with null, reading no store", async () => {
     const exploding = new Proxy(
       {},
       {
@@ -250,7 +252,7 @@ describe("runEngineHandlers read-through", () => {
       splitEnabled: true,
     };
 
-    for (const shard of ["m", "z"]) {
+    for (const shard of ["z"]) {
       const runId = `run_${"c".repeat(24)}${shard}2`;
       expect(await readRunForEvent(runId, "env_1", EVENT_SELECT, deps)).toBeNull();
       await expect(readRunForEventOrThrow(runId, "env_1", EVENT_SELECT, deps)).rejects.toThrow(
@@ -258,6 +260,106 @@ describe("runEngineHandlers read-through", () => {
       );
     }
   });
+  // Catches: a completion event read that answers "not found" for a MemoryDB run instead of
+  // asking the routed store, or that asks a store for a run on an unconfigured shard.
+  containerTest(
+    "event read reaches a MemoryDB run through the routed store",
+    async ({ prisma }) => {
+      const { organization, project, environment } = await seedEnvironment(prisma, "m");
+      const runId = generateRunOpsIdV2(MEMORYDB_SHARD_KEY);
+      await seedTaskRun(prisma, {
+        id: runId,
+        friendlyId: RunId.toFriendlyId(runId),
+        organizationId: organization.id,
+        projectId: project.id,
+        runtimeEnvironmentId: environment.id,
+      });
+      await prisma.taskRun.update({ where: { id: runId }, data: { status: "EXECUTING" } });
+      const seeded = await prisma.taskRun.findFirst({
+        where: { id: runId },
+        select: EVENT_SELECT,
+      });
+      expect(seeded).not.toBeNull();
+
+      const newCalls: string[] = [];
+      const legacyCalls: string[] = [];
+      const standInCalls: string[] = [];
+      const postgres = () => new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      const store = new RoutingRunStore({
+        new: countingRunStore(newCalls, postgres()),
+        legacy: countingRunStore(legacyCalls, postgres()),
+        shards: [
+          {
+            key: MEMORYDB_SHARD_KEY,
+            store: countingRunStore(standInCalls, postgres()),
+            aliasOf: "new",
+          },
+        ],
+      });
+      const deps: EventReadDeps = {
+        store,
+        newReplica: prisma,
+        legacyReplica: prisma,
+        splitEnabled: true,
+      };
+
+      const run = await readRunForEvent(runId, environment.id, EVENT_SELECT, deps);
+      expect(run).toEqual(seeded);
+      expect(run!.friendlyId).toBe(RunId.toFriendlyId(runId));
+      // The routing store sends a read given a client to the owning store's primary, as the
+      // read-through arm's own store read does for every other id.
+      expect(standInCalls).toEqual(["findRunOnPrimary"]);
+      expect(newCalls).toEqual([]);
+      expect(legacyCalls).toEqual([]);
+
+      expect(await readRunForEventOrThrow(runId, environment.id, EVENT_SELECT, deps)).toEqual(
+        seeded
+      );
+
+      newCalls.length = 0;
+      legacyCalls.length = 0;
+      standInCalls.length = 0;
+      const unconfigured = generateRunOpsIdV2("z");
+      expect(await readRunForEvent(unconfigured, environment.id, EVENT_SELECT, deps)).toBeNull();
+      expect([...newCalls, ...legacyCalls, ...standInCalls]).toEqual([]);
+    }
+  );
+
+  // Catches: a completion event read that throws for a MemoryDB run on a process with no store
+  // under the MemoryDB key, where every other id the store cannot serve answers "not found".
+  containerTest(
+    "event read answers a MemoryDB run with null when no store is under the MemoryDB key",
+    async ({ prisma }) => {
+      const { organization, project, environment } = await seedEnvironment(prisma, "m");
+      const runId = generateRunOpsIdV2(MEMORYDB_SHARD_KEY);
+      await seedTaskRun(prisma, {
+        id: runId,
+        friendlyId: RunId.toFriendlyId(runId),
+        organizationId: organization.id,
+        projectId: project.id,
+        runtimeEnvironmentId: environment.id,
+      });
+
+      const calls: string[] = [];
+      const postgres = () => new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
+      const store = new RoutingRunStore({
+        new: countingRunStore(calls, postgres()),
+        legacy: countingRunStore(calls, postgres()),
+      });
+      const deps: EventReadDeps = {
+        store,
+        newReplica: prisma,
+        legacyReplica: prisma,
+        splitEnabled: true,
+      };
+
+      expect(await readRunForEvent(runId, environment.id, EVENT_SELECT, deps)).toBeNull();
+      await expect(
+        readRunForEventOrThrow(runId, environment.id, EVENT_SELECT, deps)
+      ).rejects.toThrow("Task run not found");
+      expect(calls).toEqual([]);
+    }
+  );
 });
 
 describe("runEngineHandlers read-through cross-version", () => {

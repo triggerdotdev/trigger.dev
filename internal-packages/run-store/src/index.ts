@@ -28,3 +28,4 @@ export {
   ActiveRunStoreUnsupportedError,
   ActiveRunRecordValueError,
 } from "./activeRunStore/errors.js";
+export * from "./memoryDbUnsupportedGroups.js";
