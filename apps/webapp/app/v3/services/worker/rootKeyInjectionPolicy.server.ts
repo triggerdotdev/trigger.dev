@@ -1,4 +1,4 @@
-import type { PrismaClientOrTransaction } from "~/db.server";
+import type { PrismaClientOrTransaction, PrismaReplicaClient } from "~/db.server";
 import { FEATURE_FLAG, isPlainFlagObject } from "~/v3/featureFlags";
 import { makeFlag } from "~/v3/featureFlags.server";
 
@@ -18,4 +18,16 @@ export function rootKeyInjectionDisabled(environment: {
   parentEnvironment?: { rootKeyInjectionDisabledAt: Date | null } | null;
 }) {
   return (environment.parentEnvironment ?? environment).rootKeyInjectionDisabledAt !== null;
+}
+
+/** For callers holding only an authenticated environment. Child environments use their root's setting. */
+export async function findRootKeyInjectionDisabled(
+  reader: PrismaClientOrTransaction | PrismaReplicaClient,
+  environment: { id: string; parentEnvironmentId: string | null }
+): Promise<boolean> {
+  const root = await reader.runtimeEnvironment.findFirst({
+    where: { id: environment.parentEnvironmentId ?? environment.id },
+    select: { rootKeyInjectionDisabledAt: true },
+  });
+  return root ? rootKeyInjectionDisabled(root) : false;
 }

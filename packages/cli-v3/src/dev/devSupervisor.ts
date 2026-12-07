@@ -36,6 +36,11 @@ import { cliLink, prettyError, prettyWarning } from "../utilities/cliOutput.js";
 import { devBranchPathSegment } from "../utilities/devBranch.js";
 import { eventBus } from "../utilities/eventBus.js";
 import { resolveDevEnvVars } from "../utilities/localEnvVars.js";
+import {
+  CLI_CREDENTIAL_ENV_KEYS,
+  DEV_ATTEMPT_START_CAPABILITIES,
+  RUN_TOKEN_ENV_KEY,
+} from "./runToken.js";
 import { logger } from "../utilities/logger.js";
 import { resolveSourceFiles } from "../utilities/sourceFiles.js";
 import { getTmpRoot } from "../utilities/tempDirectories.js";
@@ -617,7 +622,8 @@ class DevSupervisor implements WorkerRuntime {
   async #failRunWithMissingWorker(message: DequeuedMessage) {
     const start = await this.options.client.dev.startRunAttempt(
       message.run.friendlyId,
-      message.snapshot.friendlyId
+      message.snapshot.friendlyId,
+      DEV_ATTEMPT_START_CAPABILITIES
     );
 
     if (!start.success) {
@@ -680,7 +686,7 @@ class DevSupervisor implements WorkerRuntime {
       ","
     );
 
-    return resolveDevEnvVars({
+    const resolved = resolveDevEnvVars({
       envFile: this.options.args.envFile,
       projectEnv: environmentVariablesResponse.success
         ? environmentVariablesResponse.data.variables
@@ -689,11 +695,25 @@ class DevSupervisor implements WorkerRuntime {
       overrides: {
         NODE_ENV: "development",
         TRIGGER_API_URL: this.options.client.apiURL,
-        TRIGGER_SECRET_KEY: this.options.client.accessToken!,
+        ...(this.config?.requiresRunToken
+          ? {}
+          : { TRIGGER_SECRET_KEY: this.options.client.accessToken! }),
         OTEL_EXPORTER_OTLP_COMPRESSION: "none",
         OTEL_IMPORT_HOOK_INCLUDES,
       },
     });
+
+    // Run tokens come only from the attempt start or a refresh, never from the local environment.
+    // When the environment requires them, the CLI's own credential must not reach tasks either.
+    const stripped = [
+      RUN_TOKEN_ENV_KEY,
+      ...(this.config?.requiresRunToken ? CLI_CREDENTIAL_ENV_KEYS : []),
+    ];
+    for (const env of [resolved.processEnv, resolved.envOverrides, resolved.env]) {
+      for (const key of stripped) delete env[key];
+    }
+
+    return resolved;
   }
 
   async #registerWorker(worker: BackgroundWorker) {

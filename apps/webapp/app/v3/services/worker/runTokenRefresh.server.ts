@@ -1,5 +1,10 @@
 import { getMeter } from "@internal/tracing";
-import type { ExecutionResult, TaskRunExecutionStatus } from "@trigger.dev/core/v3";
+import type {
+  ExecutionResult,
+  TaskRunExecution,
+  TaskRunExecutionStatus,
+} from "@trigger.dev/core/v3";
+import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import {
   RUN_TOKEN_INSTALL_FAILURE_REASONS,
   RUN_TOKEN_REFRESH_BEFORE_EXPIRY_SECONDS,
@@ -14,7 +19,7 @@ import { mintRunToken, runTokenInjectionEnabled } from "~/services/oidc/runToken
 import { rootKeyInjectionDisabled } from "./rootKeyInjectionPolicy.server";
 import { singleton } from "~/utils/singleton";
 import { isPlainFlagObject } from "~/v3/featureFlags";
-import { pinnedRunPolicy, runTokenScopes } from "./runExecutionPolicy.server";
+import { pinnedRunPolicy, runTokenScopes, type PinnedRunPolicy } from "./runExecutionPolicy.server";
 
 // Statuses in which the heartbeating runner still owns a live attempt, including the restore
 // window before it continues.
@@ -117,6 +122,44 @@ export async function refreshRunTokenOnHeartbeat(
   const outcome = await issue(request, trigger);
   telemetry.issued.add(1, { trigger, result: outcome.result, reason: outcome.reason });
   return outcome.result === "success" ? outcome.token : undefined;
+}
+
+/** Mints the token for a starting attempt. Undefined when signing fails; `required` only changes the log. */
+export async function mintAttemptRunToken(
+  environment: {
+    id: string;
+    type: RuntimeEnvironmentType;
+    organizationId: string;
+    projectId: string;
+  },
+  execution: TaskRunExecution,
+  pinned: PinnedRunPolicy | undefined,
+  required: boolean
+): Promise<string | undefined> {
+  try {
+    return await mintRunToken({
+      organizationId: environment.organizationId,
+      projectId: environment.projectId,
+      environmentId: environment.id,
+      environmentType: environment.type,
+      runFriendlyId: execution.run.id,
+      attemptNumber: execution.attempt.number,
+      taskIdentifier: execution.task.id,
+      deploymentFriendlyId: execution.deployment?.id,
+      scopes: runTokenScopes(pinned, execution.run.id),
+    });
+  } catch (error) {
+    logger.warn(
+      required
+        ? "Required run token mint failed"
+        : "Failed to mint run token, continuing without it",
+      {
+        runId: execution.run.id,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    );
+    return undefined;
+  }
 }
 
 export async function issueContinueRunToken(

@@ -1293,12 +1293,17 @@ export const WorkersCreateResponseBody = z.object({
 });
 export type WorkersCreateResponseBody = z.infer<typeof WorkersCreateResponseBody>;
 
+/** Sent by dev workers that give tasks run tokens and can run without passing their own key. */
+export const DEV_RUN_TOKENS_HEADER = "x-trigger-dev-run-tokens";
+
 export const DevConfigResponseBody = z.object({
   environmentId: z.string(),
   dequeueIntervalWithRun: z.number(),
   dequeueIntervalWithoutRun: z.number(),
   maxConcurrentRuns: z.number(),
   engineUrl: z.string(),
+  /** Root key injection is disabled: task processes must get a run token and never the CLI's key. */
+  requiresRunToken: z.boolean().optional(),
 });
 export type DevConfigResponseBody = z.infer<typeof DevConfigResponseBody>;
 

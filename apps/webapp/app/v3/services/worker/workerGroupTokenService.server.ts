@@ -59,7 +59,7 @@ import {
 } from "~/runEngine/concerns/workerQueueSubscriptions.server";
 import { generateJWTTokenForEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
-import { mintRunToken, runTokenInjectionEnabled } from "~/services/oidc/runToken.server";
+import { runTokenInjectionEnabled } from "~/services/oidc/runToken.server";
 import { defaultMachine } from "~/services/platform.v3.server";
 import { singleton } from "~/utils/singleton";
 import { resolveAttemptVariables } from "~/services/environmentEncryption/attemptVariables.server";
@@ -67,16 +67,15 @@ import { secretProxy } from "~/services/secretProxy/instance.server";
 import type { SecretProxyExecutionMetadata } from "~/services/secretProxy/service.server";
 import { failAttemptForRunTokenSigning } from "~/services/secretProxy/attemptFailure.server";
 import { rootKeyInjectionDisabled } from "./rootKeyInjectionPolicy.server";
-import {
-  pinnedRunPolicy,
-  runTokenScopes,
-  withoutRootKey,
-  type PinnedRunPolicy,
-} from "./runExecutionPolicy.server";
+import { pinnedRunPolicy, withoutRootKey } from "./runExecutionPolicy.server";
 import type { EnvironmentVariable } from "~/v3/environmentVariables/repository";
 import { machinePresetFromName } from "~/v3/machinePresets.server";
 import { meteringClaims } from "~/v3/utils/meteringClaims.server";
-import { issueContinueRunToken, refreshRunTokenOnHeartbeat } from "./runTokenRefresh.server";
+import {
+  issueContinueRunToken,
+  mintAttemptRunToken,
+  refreshRunTokenOnHeartbeat,
+} from "./runTokenRefresh.server";
 import {
   countInitialUsageAuth,
   initialUsageAuth,
@@ -892,9 +891,9 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     const defaultMachinePreset = machinePresetFromName(defaultMachine);
 
     const runToken = runTokenAvailable
-      ? await this.mintRunTokenOrSkip(
+      ? await mintAttemptRunToken(
           environment,
-          engineResult,
+          engineResult.execution,
           pinned,
           requiresRunToken || !!proxy || !!pinned
         )
@@ -1045,40 +1044,6 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
       secretProxyRequired: requiresSecretProxy(run.annotations),
       taskVersion: "taskVersion" in run ? (run.taskVersion as string | null) : undefined,
     };
-  }
-
-  // Normal runs retain TRIGGER_SECRET_KEY; proxy and policy runs fail closed if signing fails.
-  private async mintRunTokenOrSkip(
-    environment: RuntimeEnvironment,
-    engineResult: StartRunAttemptResult,
-    pinned: PinnedRunPolicy | undefined,
-    required: boolean
-  ): Promise<string | undefined> {
-    const { execution } = engineResult;
-    try {
-      return await mintRunToken({
-        organizationId: environment.organizationId,
-        projectId: environment.projectId,
-        environmentId: environment.id,
-        environmentType: environment.type,
-        runFriendlyId: execution.run.id,
-        attemptNumber: execution.attempt.number,
-        taskIdentifier: execution.task.id,
-        deploymentFriendlyId: execution.deployment?.id,
-        scopes: runTokenScopes(pinned, execution.run.id),
-      });
-    } catch (error) {
-      logger.warn(
-        required
-          ? "Required run token mint failed"
-          : "Failed to mint run token, continuing without it",
-        {
-          runId: execution.run.id,
-          error: error instanceof Error ? error.message : String(error),
-        }
-      );
-      return undefined;
-    }
   }
 
   async completeRunAttempt({

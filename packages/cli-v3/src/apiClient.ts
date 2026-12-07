@@ -24,6 +24,7 @@ import {
   CreateAuthorizationCodeResponseSchema,
   CreateArtifactResponseBody,
   CreateBackgroundWorkerResponse,
+  DEV_RUN_TOKENS_HEADER,
   DevConfigResponseBody,
   DevDequeueResponseBody,
   DevDisconnectResponseBody,
@@ -1044,6 +1045,7 @@ export class CliApiClient {
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
         Accept: "application/json",
+        [DEV_RUN_TOKENS_HEADER]: "1",
         ...this.getBranchHeader(),
       },
     });

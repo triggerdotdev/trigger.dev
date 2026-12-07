@@ -7,12 +7,16 @@ import { RunId, SnapshotId } from "@trigger.dev/core/v3/isomorphic";
 import type { WorkerApiRunAttemptStartResponseBody } from "@trigger.dev/core/v3/workers";
 import { WorkerApiRunAttemptStartRequestBody } from "@trigger.dev/core/v3/workers";
 import { z } from "zod";
-import { prisma } from "~/db.server";
+import { $replica, prisma } from "~/db.server";
+import { env } from "~/env.server";
 import { generateJWTTokenForEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { resolveAttemptVariables } from "~/services/environmentEncryption/attemptVariables.server";
 import { defaultMachine } from "~/services/platform.v3.server";
-import { devWorkerAuthorization } from "~/services/devWorkerAuthorization.server";
+import {
+  devWorkerAuthorization,
+  isDevWorkerCredential,
+} from "~/services/devWorkerAuthorization.server";
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import type { EnvironmentVariable } from "~/v3/environmentVariables/repository";
 import { machinePresetFromName } from "~/v3/machinePresets.server";
@@ -20,6 +24,10 @@ import { meteringClaims } from "~/v3/utils/meteringClaims.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
 import { pinnedRunPolicy } from "~/v3/services/worker/runExecutionPolicy.server";
+import { runTokenInjectionEnabled } from "~/services/oidc/runToken.server";
+import { failAttemptForRunTokenSigning } from "~/services/secretProxy/attemptFailure.server";
+import { findRootKeyInjectionDisabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
+import { mintAttemptRunToken } from "~/v3/services/worker/runTokenRefresh.server";
 
 const { action } = createActionApiRoute(
   {
@@ -51,27 +59,62 @@ const { action } = createActionApiRoute(
         throw new Response("You don't have permissions for this run", { status: 401 });
       }
 
+      const environment = authentication.environment;
+      const requiresRunToken = await findRootKeyInjectionDisabled($replica, environment);
+      const runTokenSupported =
+        isDevWorkerCredential(authentication) && body.supportsRunTokenRefresh === true;
+      if (
+        requiresRunToken &&
+        (!runTokenSupported || !body.supportsRootKeyFreeExecution || !env.RUN_TOKEN_ISSUER_URL)
+      ) {
+        throw json(
+          {
+            error:
+              "This environment requires run tokens. Upgrade the trigger.dev CLI to run tasks in dev.",
+          },
+          { status: 409, headers: { "x-should-retry": "false" } }
+        );
+      }
+
+      const pinned = pinnedRunPolicy(run.annotations);
       // Resolved before the attempt exists, so an unavailable key leaves the run startable.
-      // Dev runs keep the dev key (no run tokens in dev) but only receive granted variables.
-      const { variables } = await resolveAttemptVariables(authentication.environment, undefined, {
-        grant: pinnedRunPolicy(run.annotations)?.policy.envVars,
+      // Dev runs only receive granted variables.
+      const { variables } = await resolveAttemptVariables(environment, undefined, {
+        grant: pinned?.policy.envVars,
       });
 
       const engineResult = await engine.startRunAttempt({
         runId: RunId.toId(runFriendlyId),
         snapshotId: SnapshotId.toId(snapshotFriendlyId),
         isWarmStart: body.isWarmStart,
+        requiresRunToken,
       });
+
+      const runToken =
+        runTokenSupported &&
+        (requiresRunToken || runTokenInjectionEnabled(environment.organization.featureFlags))
+          ? await mintAttemptRunToken(environment, engineResult.execution, pinned, requiresRunToken)
+          : undefined;
+      if (requiresRunToken && !runToken) {
+        return failAttemptForRunTokenSigning({
+          secretProxy: false,
+          engine,
+          run: engineResult.run,
+          snapshotId: engineResult.snapshot.id,
+          environmentId: environment.id,
+        });
+      }
+      if (runToken) variables.push({ key: "TRIGGER_RUN_TOKEN", value: runToken });
 
       const defaultMachinePreset = machinePresetFromName(defaultMachine);
 
       const envVars = await getEnvVars(
         variables,
-        authentication.environment,
+        environment,
         engineResult.run.id,
         engineResult.execution.machine ?? defaultMachinePreset,
         meteringClaims({
-          environmentType: authentication.environment.type,
+          environmentType: environment.type,
           region: run.region,
           workerQueue: run.workerQueue,
         }),
@@ -81,6 +124,7 @@ const { action } = createActionApiRoute(
       return json({
         ...engineResult,
         envVars,
+        ...(requiresRunToken ? { requiresRunToken } : {}),
       });
     } catch (error) {
       logger.error("Failed to record dev log", {

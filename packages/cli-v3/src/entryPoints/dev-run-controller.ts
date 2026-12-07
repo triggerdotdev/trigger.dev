@@ -27,6 +27,8 @@ import { existsSync } from "node:fs";
 import type { BackgroundWorker } from "../dev/backgroundWorker.js";
 import { eventBus } from "../utilities/eventBus.js";
 import type { TaskRunProcessPool } from "../dev/taskRunProcessPool.js";
+import { DEV_ATTEMPT_START_CAPABILITIES } from "../dev/runToken.js";
+import { hasUsableRunToken, RunTokenRefresher } from "./managed/runTokenRefresh.js";
 
 type DevRunControllerOptions = {
   runFriendlyId: string;
@@ -51,6 +53,7 @@ type Snapshot = {
 
 export class DevRunController {
   private taskRunProcess?: TaskRunProcess;
+  private runToken?: RunTokenRefresher;
   private readonly worker: BackgroundWorker;
   private readonly httpClient: CliApiClient;
   private readonly snapshotPoller: IntervalService;
@@ -484,6 +487,7 @@ export class DevRunController {
 
     const start = await this.httpClient.dev.startRunAttempt(runFriendlyId, snapshotFriendlyId, {
       isWarmStart,
+      ...DEV_ATTEMPT_START_CAPABILITIES,
     });
 
     if (!start.success) {
@@ -495,7 +499,7 @@ export class DevRunController {
 
     const attemptDuration = Date.now() - attemptStartedAt;
 
-    const { run, snapshot, execution, envVars } = start.data;
+    const { run, snapshot, execution, envVars, requiresRunToken } = start.data;
 
     eventBus.emit("runStarted", this.opts.worker, execution);
 
@@ -527,7 +531,14 @@ export class DevRunController {
     );
 
     try {
-      return await this.executeRun({ run, snapshot, execution, envVars, metrics });
+      return await this.executeRun({
+        run,
+        snapshot,
+        execution,
+        envVars,
+        requiresRunToken,
+        metrics,
+      });
     } catch (error) {
       logger.debug("Error while executing attempt", {
         error,
@@ -592,6 +603,7 @@ export class DevRunController {
     snapshot,
     execution,
     envVars,
+    requiresRunToken,
     metrics,
   }: WorkloadRunAttemptStartResponseBody & {
     metrics?: TaskRunExecutionMetrics;
@@ -631,6 +643,26 @@ export class DevRunController {
       projectRef: execution.project.ref,
     });
 
+    if (
+      requiresRunToken &&
+      (Object.hasOwn(runEnv, "TRIGGER_SECRET_KEY") ||
+        !hasUsableRunToken(runEnv.TRIGGER_RUN_TOKEN, execution.run.id, execution.attempt.number))
+    ) {
+      throw new Error(
+        "This environment now requires run tokens. Restart `trigger dev` to pick up the change."
+      );
+    }
+
+    const runToken = new RunTokenRefresher({
+      runId: execution.run.id,
+      attemptNumber: execution.attempt.number,
+      initialToken: runEnv.TRIGGER_RUN_TOKEN,
+      install: (update) =>
+        this.taskRunProcess?.installRunToken(update) ??
+        Promise.resolve({ result: "failure", reason: "no_child" }),
+    });
+    this.runToken = runToken;
+
     // Get process from pool instead of creating new one
     const { taskRunProcess, isReused } = await this.opts.taskRunProcessPool.getProcess(
       this.opts.worker.manifest,
@@ -663,17 +695,25 @@ export class DevRunController {
 
       logger.debug("[DevRunController] Sending heartbeat");
 
+      const report = runToken.report("heartbeat");
       const response = await this.httpClient.dev.heartbeatRun(
         this.runFriendlyId,
         this.snapshotFriendlyId,
         {
           cpu: 0,
           memory: 0,
+          runToken: report,
         }
       );
 
       if (!response.success) {
         logger.debug("[DevRunController] Heartbeat failed", { error: response.error });
+        return;
+      }
+
+      // A late heartbeat from an earlier attempt must not install into this one.
+      if (this.runToken === runToken) {
+        await runToken.handleHeartbeatResponse(report, response.data.runToken);
       }
     });
 
@@ -693,6 +733,7 @@ export class DevRunController {
         },
         messageId: run.friendlyId,
         env: runEnv,
+        requiresRunToken,
       },
       isReused
     );
