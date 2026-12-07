@@ -2,15 +2,17 @@ import {
   MEMORYDB_SHARD_KEY,
   PostgresRunStore,
   RedisSnapshotStore,
+  registerWaitpointKeyTransactionLane,
   RoutingRunStore,
+  WaitpointKeyTransactionLane,
   type RunStore,
 } from "@internal/run-store";
 import { containerTest } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
 import type { Logger } from "@trigger.dev/core/logger";
-import { generateRunOpsIdV2, RunId } from "@trigger.dev/core/v3/isomorphic";
-import type { PrismaClient, Waitpoint } from "@trigger.dev/database";
-import { describe, expect, it } from "vitest";
+import { generateRunOpsId, generateRunOpsIdV2, RunId } from "@trigger.dev/core/v3/isomorphic";
+import { PrismaClient, type Waitpoint } from "@trigger.dev/database";
+import { describe, expect, it, vi } from "vitest";
 import { PostgresWaitpointOnMemoryDbAnchor } from "../errors.js";
 import { RunEngine } from "../index.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "../tests/setup.js";
@@ -551,6 +553,121 @@ describe("blockRunWithCreatedBatch with the waitpoint store on", () => {
         expect(await prisma.waitpoint.count({ where: { completedByBatchId: batchId } })).toBe(0);
       } finally {
         await engine.quit();
+      }
+    }
+  );
+});
+
+describe("keyed waits of a MemoryDB owner with the waitpoint store on", () => {
+  // Catches: a keyed wait of a MemoryDB run that takes the Postgres key transaction, its lock or a
+  // claim, or a keyed wait of any other run that stops taking them.
+  containerTest(
+    "take no Postgres lock and no claim, and the first reservation wins",
+    async ({ prisma, postgresContainer, redisOptions }) => {
+      let laneClientsOpened = 0;
+      const lane = new WaitpointKeyTransactionLane(() => {
+        laneClientsOpened++;
+        return new PrismaClient({
+          datasources: { db: { url: postgresContainer.getConnectionUri() } },
+        });
+      });
+      registerWaitpointKeyTransactionLane(prisma, lane);
+      const transactions = vi.spyOn(lane, "run");
+      const calls: string[] = [];
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      const claims = vi.spyOn(store, "beginIdempotencyKeyClaim");
+      const reservations = vi.spyOn(store, "createWithIdempotencyKey");
+      const options = {
+        store,
+        snapshotStore: new RedisSnapshotStore({ redisOptions, completedTtlMs: 60000 }),
+        runStore: routingWithStandIn(prisma, countingStore(calls)),
+        workerDisabled: true,
+      };
+      const engine = makeEngine(prisma, redisOptions, {
+        ...options,
+        isCapabilityReady: () => true,
+      });
+      const toPostgres = makeEngine(prisma, redisOptions, {
+        ...options,
+        isCapabilityReady: () => false,
+      });
+      try {
+        const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        const ids = {
+          environmentId: environment.id,
+          projectId: environment.projectId,
+          organizationId: environment.organizationId,
+        };
+        const completedAfter = new Date(Date.now() + 3_600_000);
+        const waits = (runId: string) =>
+          [
+            (idempotencyKey?: string) =>
+              engine.createDateTimeWaitpoint({ ...ids, runId, completedAfter, idempotencyKey }),
+            (idempotencyKey?: string) =>
+              engine.createManualWaitpoint({ ...ids, runId, idempotencyKey }),
+          ] as const;
+        const waitpoints = await prisma.waitpoint.count();
+
+        const owner = generateRunOpsIdV2(MEMORYDB_SHARD_KEY);
+        for (const [i, wait] of waits(owner).entries()) {
+          expect((await wait()).isCached).toBe(false);
+          const first = await wait(`key-${i}`);
+          expect(first.isCached).toBe(false);
+          expect(await wait(`key-${i}`)).toMatchObject({
+            isCached: true,
+            waitpoint: { id: first.waitpoint.id },
+          });
+        }
+        expect(calls).toEqual([]);
+        expect(laneClientsOpened).toBe(0);
+        expect(transactions).not.toHaveBeenCalled();
+        expect(claims).not.toHaveBeenCalled();
+        // The reservation keeps the scope the router names for the owner.
+        expect(
+          reservations.mock.calls.map(([args]) => [args.claimToken, args.environmentId])
+        ).toEqual(Array(4).fill(["", `${environment.id}:shard:${MEMORYDB_SHARD_KEY}`]));
+        expect(await prisma.waitpoint.count()).toBe(waitpoints);
+
+        // The store on but minting to Postgres: the mint site refuses, before any lock.
+        const anchor = generateRunOpsIdV2(MEMORYDB_SHARD_KEY);
+        const error = await refusalOf(() =>
+          toPostgres.createDateTimeWaitpoint({
+            ...ids,
+            runId: anchor,
+            completedAfter,
+            idempotencyKey: "to-postgres",
+          })
+        );
+        expectRefused(error, anchor);
+        expect(calls).toEqual([]);
+        expect(laneClientsOpened).toBe(0);
+
+        // A generation 1 owner, and a legacy id that merely ends as a MemoryDB id does, keep the
+        // lock and the claim, so the counters above are live.
+        for (const [control, scope] of [
+          [generateRunOpsId(), "new"],
+          [`${RunId.generate().id.slice(0, 23)}m2`, "legacy"],
+        ] as const) {
+          reservations.mockClear();
+          claims.mockClear();
+          transactions.mockClear();
+          for (const [i, wait] of waits(control).entries()) {
+            await wait(`${control}-${i}`);
+            await wait(`${control}-${i}`);
+          }
+          expect(transactions, control).toHaveBeenCalledTimes(4);
+          expect(claims, control).toHaveBeenCalledTimes(4);
+          expect(reservations, control).toHaveBeenCalled();
+          for (const [args] of reservations.mock.calls) {
+            expect(args.claimToken, control).toMatch(/.+/);
+            expect(args.environmentId, control).toBe(`${environment.id}:${scope}`);
+          }
+        }
+        expect(laneClientsOpened).toBeGreaterThan(0);
+      } finally {
+        await engine.quit();
+        await toPostgres.quit();
+        await lane.close();
       }
     }
   );

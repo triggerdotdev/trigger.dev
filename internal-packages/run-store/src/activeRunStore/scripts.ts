@@ -4,16 +4,18 @@
  */
 import { PENDING_CHANGE_LUA } from "../clickhouseFeed.js";
 import { SNAPSHOT_STATE_VERSION } from "../snapshotKeys.js";
+import { CONNECTIONS_KEY_POSITION, EDGES_KEY_POSITION } from "./keys.js";
 
 /**
  * The write frame. Every write script of this store starts with it and passes
  * `activeRunWriteKeys(runId)` as its first `KEYS`, which it binds to `recordKey`,
- * `changeSequenceKey`, `pendingKey`, `pendingIndexKey`, `eKey`, `idxKey`, `curKey`, `seqKey` and
- * `resKey`. It includes `PENDING_CHANGE_LUA` and defines:
+ * `changeSequenceKey`, `pendingKey`, `pendingIndexKey`, `eKey`, `idxKey`, `curKey`, `seqKey`,
+ * `resKey`, `edgesKey` and `connectionsKey`. It includes `PENDING_CHANGE_LUA` and defines:
  * - `removeRunLifetimes()`: `PERSIST` on the record, the change sequence, `e`, `idx`, `cur`, `seq`,
- *   the residency marker and each completed-waitpoint cycle key `wp:1` to `wp:<c>` (`c` from the
- *   `seq` hash, derived from `eKey` as the snapshot store's `PRELUDE` derives its cycle key). The
- *   pending change and its index member never have a lifetime, so it leaves them alone;
+ *   the residency marker, the edges, the connections and each completed-waitpoint cycle key `wp:1`
+ *   to `wp:<c>` (`c` from the `seq` hash, derived from `eKey` as the snapshot store's `PRELUDE`
+ *   derives its cycle key). The pending change and its index member never have a lifetime, so it
+ *   leaves them alone;
  * - `commitRunChange(runId, includesCreation)`: raises the change sequence, reads it back as the
  *   server's decimal string, records the feed's pending change with it and returns it.
  *
@@ -30,11 +32,12 @@ import { SNAPSHOT_STATE_VERSION } from "../snapshotKeys.js";
 export const WRITE_FRAME_LUA = `
 local recordKey, changeSequenceKey, pendingKey, pendingIndexKey = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local eKey, idxKey, curKey, seqKey, resKey = KEYS[5], KEYS[6], KEYS[7], KEYS[8], KEYS[9]
+local edgesKey, connectionsKey = KEYS[${EDGES_KEY_POSITION}], KEYS[${CONNECTIONS_KEY_POSITION}]
 local snapshotBase = string.sub(eKey, 1, #eKey - 2)
 local function wpKey(n) return snapshotBase .. ':wp:' .. n end
 ${PENDING_CHANGE_LUA}
 local function removeRunLifetimes()
-  for _, key in ipairs({ recordKey, changeSequenceKey, eKey, idxKey, curKey, seqKey, resKey }) do
+  for _, key in ipairs({ recordKey, changeSequenceKey, eKey, idxKey, curKey, seqKey, resKey, edgesKey, connectionsKey }) do
     redis.call('PERSIST', key)
   end
   local cycles = tonumber(redis.call('HGET', seqKey, 'c') or '0')

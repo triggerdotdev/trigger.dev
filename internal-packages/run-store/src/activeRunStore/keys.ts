@@ -31,14 +31,44 @@ export function activeRunChangeSequenceKey(runId: string): string {
 }
 
 /**
+ * The run's block edges: a hash with one field per edge, named `<waitpointId>:<batchIndex>` (an
+ * empty string for no batch index), whose value is the edge's columns as JSON.
+ */
+export function activeRunEdgesKey(runId: string): string {
+  return `${ACTIVE_RUN_NAMESPACE}:edge:{${runTag(runId)}}:${runId}`;
+}
+
+/** The run's waitpoint connections: a set of waitpoint ids. */
+export function activeRunConnectionsKey(runId: string): string {
+  return `${ACTIVE_RUN_NAMESPACE}:conn:{${runTag(runId)}}:${runId}`;
+}
+
+/**
+ * The waitpoint index: a sorted set of the ids of the runs blocked on the waitpoint, in the
+ * waitpoint's own slot, every score 0, so its members are in byte order and are read in pages. It
+ * is not a key of any run's slot.
+ */
+export function activeRunWaitpointIndexKey(waitpointId: string): string {
+  return `${ACTIVE_RUN_NAMESPACE}:wpr:{${runTag(waitpointId)}}:${waitpointId}`;
+}
+
+/** The keys of `activeRunWriteKeys` up to the residency marker. */
+const RUN_SLOT_BASE_KEY_COUNT = 9;
+/** The position, from 1, of the edges key in `activeRunWriteKeys`. */
+export const EDGES_KEY_POSITION = RUN_SLOT_BASE_KEY_COUNT + 1;
+/** The position, from 1, of the connections key in `activeRunWriteKeys`. */
+export const CONNECTIONS_KEY_POSITION = RUN_SLOT_BASE_KEY_COUNT + 2;
+
+/**
  * How many keys every write script of this store takes first, in the order of `activeRunWriteKeys`.
  */
-export const ACTIVE_RUN_WRITE_KEY_COUNT = 9;
+export const ACTIVE_RUN_WRITE_KEY_COUNT = CONNECTIONS_KEY_POSITION;
 
 /**
  * The `KEYS` of every write script of this store, in this fixed order: the record, the change
  * sequence, the feed's pending change and its partition's index, the snapshot keys `e`, `idx`,
- * `cur` and `seq`, and the residency marker. `WRITE_FRAME_LUA` binds them by position.
+ * `cur` and `seq`, the residency marker, the edges and the connections. `WRITE_FRAME_LUA` binds
+ * them by position.
  *
  * A later key that several writes need is appended at the end of this list and
  * `ACTIVE_RUN_WRITE_KEY_COUNT` raised. A key only one script needs goes after these keys in that
@@ -58,5 +88,7 @@ export function activeRunWriteKeys(runId: string): string[] {
     snapshot.cur,
     snapshot.seq,
     residencyKey(runId),
+    activeRunEdgesKey(runId),
+    activeRunConnectionsKey(runId),
   ];
 }

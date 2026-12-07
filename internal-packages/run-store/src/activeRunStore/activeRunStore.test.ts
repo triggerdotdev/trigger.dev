@@ -7,20 +7,28 @@ import {
   startLocalRedisCluster,
   type LocalRedisCluster,
 } from "@internal/testcontainers";
+import { RunOpsPrismaClient } from "@internal/run-ops-database";
 import { Logger } from "@trigger.dev/core/logger";
-import { generateRunOpsId, generateRunOpsIdV2 } from "@trigger.dev/core/v3/isomorphic";
+import {
+  generateRunOpsId,
+  generateRunOpsIdV2,
+  mintWaitpointIdFor,
+} from "@trigger.dev/core/v3/isomorphic";
 import { Prisma, PrismaClient } from "@trigger.dev/database";
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   parsePendingChange,
   pendingChangeIndexKeyForRun,
   pendingChangeKey,
 } from "../clickhouseFeed.js";
+import { PostgresRunStore } from "../PostgresRunStore.js";
 import { markReadReplicaClient } from "../readReplicaClient.js";
 import { RedisSnapshotStore, type CompletedWaitpointRecord } from "../redisSnapshotStore.js";
 import { entryFromCreateExecutionSnapshot, entryFromCreateRun } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
 import { RUN_STORE_METHOD_NAMES } from "../runStoreMethodNames.js";
+import { MEMORYDB_SHARD_KEY, RoutingRunStore } from "../runOpsStore.js";
 import { partitionTag, residencyKey, runToPartition, snapshotKeys } from "../snapshotKeys.js";
 import {
   SnapshotReadUnavailableError,
@@ -38,15 +46,21 @@ import {
   type MonitoredCommand,
 } from "../testFixtures/redisMonitor.js";
 import type { SnapshotRoute, SnapshotRouteWire } from "../snapshotResidency.js";
-import type { ReadClient, StateHeldCheckpointInput } from "../types.js";
+import type { ReadClient, RunStore, StateHeldCheckpointInput } from "../types.js";
 import { ActiveRunStore } from "./activeRunStore.js";
 import { ActiveRunRecordValueError, ActiveRunStoreUnsupportedError } from "./errors.js";
 import {
   ACTIVE_RUN_WRITE_KEY_COUNT,
+  CONNECTIONS_KEY_POSITION,
+  EDGES_KEY_POSITION,
   activeRunChangeSequenceKey,
+  activeRunConnectionsKey,
+  activeRunEdgesKey,
   activeRunRecordKey,
+  activeRunWaitpointIndexKey,
   activeRunWriteKeys,
 } from "./keys.js";
+import { removeWaitpointIndexEntries } from "./blockEdges.js";
 import { ActiveRunNotHeldError } from "./notHeldAnswer.js";
 import { decodeActiveRunRecord, encodeActiveRunRecord } from "./record.js";
 import { ActiveRunScriptRunner } from "./scriptRunner.js";
@@ -106,6 +120,26 @@ const READ_ARGUMENTS: ReadonlySet<string> = new Set([
   "readSnapshotRoute",
   "settlePendingUnit",
   "createStateHeldCheckpoint",
+  "blockRunWithWaitpointEdges",
+  "findManyTaskRunWaitpoints",
+  "deleteManyTaskRunWaitpoints",
+  "findWaitpointConnectedRunIds",
+  "countPendingWaitpoints",
+  "countPendingWaitpointsWithPresence",
+  "getWaitpointKeyScope",
+  "getWaitpointKeyScopes",
+  "findWaitpoint",
+  "findWaitpointOnPrimary",
+  "findTaskRunAttempt",
+  "findTaskRunCheckpointById",
+  "findBatchTaskRunById",
+  "findBatchTaskRunByFriendlyId",
+  "findBatchTaskRunByIdempotencyKey",
+  "findManyWaitpoints",
+  "findManyWaitpointTags",
+  "countBatchTaskRunItems",
+  "clearIdempotencyKey",
+  "findRunsByIdempotencyKeys",
 ]);
 const REFUSED_OPERATIONS = RUN_STORE_METHOD_NAMES.filter((name) => !READ_ARGUMENTS.has(name));
 
@@ -299,6 +333,19 @@ function sentCommands(commands: MonitoredCommand[]): string[] {
     .map((command) => [command.name, ...command.args].join(" "));
 }
 
+type SentOnNode = { port: number; command: string };
+
+// One node's MONITOR stream keeps the order that node ran its commands in, but the streams of
+// several nodes reach the test in no fixed order. So the commands sent are compared as a multiset,
+// and the commands each node received in the order `expected` lists them.
+function expectSentByNode(sent: SentOnNode[], expected: string[], label?: string): void {
+  expect(sent.map((s) => s.command).sort(), label).toEqual([...expected].sort());
+  for (const port of new Set(sent.map((s) => s.port))) {
+    const onNode = sent.filter((s) => s.port === port).map((s) => s.command);
+    expect(onNode, label).toEqual(expected.filter((command) => onNode.includes(command)));
+  }
+}
+
 const LIFETIME_COMMANDS = new Set([
   "expire",
   "pexpire",
@@ -384,6 +431,49 @@ const windowAfter = (runId: string, cursor: Date) => ({
   orderBy: { createdAt: "desc" as const },
   take: 50,
 });
+
+// The client, logging `send <command> <arguments>` when a named command is asked of it and
+// `reply <command> <arguments>` when its reply arrives. No command is changed.
+function recordingClient(client: Cluster, names: ReadonlySet<string>, events: string[]): Cluster {
+  return new Proxy(client, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (typeof key !== "string" || !names.has(key)) return value.bind(target);
+      return async (...args: unknown[]) => {
+        const label = [key, ...args].join(" ");
+        events.push(`send ${label}`);
+        const reply = await value.apply(target, args);
+        events.push(`reply ${label}`);
+        return reply;
+      };
+    },
+  });
+}
+
+// Whether the commands hold `expected` ([name, first argument]) in order, as a subsequence.
+function subsequenceOf(commands: MonitoredCommand[], expected: Array<[string, string]>): boolean {
+  let position = 0;
+  for (const command of commands) {
+    const [name, key] = expected[position] ?? [];
+    if (command.name === name && command.args[0] === key) position++;
+  }
+  return position === expected.length;
+}
+
+// A store that records each operation called on it and calls through to `store`.
+function recordingStore(store: RunStore, calls: string[]): RunStore {
+  return new Proxy(store, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        calls.push(String(prop));
+        return value.apply(target, args);
+      };
+    },
+  });
+}
 
 describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", () => {
   let cluster: LocalRedisCluster;
@@ -1170,6 +1260,34 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
                 where: { id: { in: [runId] }, delayUntil: "2026-03-01T10:00:00.1080000Z" },
               }),
             "where.delayUntil",
+          ],
+          ...(
+            [
+              ["cursor", { cursor: { id: "edge" } }],
+              ["skip", { skip: 1 }],
+              ["include", { include: { waitpoint: true } }],
+              ["distinct", { distinct: ["waitpointId"] }],
+              ["orderBy", { orderBy: { createdAt: "asc" } }],
+              ["take", { take: 1 }],
+              ["where", { where: { batchId: "batch" } }],
+              ["select.waitpoint", { select: { waitpoint: true } }],
+            ] as const
+          ).map(
+            ([detail, args]) =>
+              [
+                "findManyTaskRunWaitpoints",
+                () =>
+                  store.findManyTaskRunWaitpoints({
+                    where: { taskRunId: runId },
+                    ...args,
+                  } as never),
+                detail,
+              ] as const
+          ),
+          [
+            "deleteManyTaskRunWaitpoints",
+            () => store.deleteManyTaskRunWaitpoints({ where: { waitpointId: "wp" } }),
+            "where",
           ],
         ] as const
       ).map(([operation, call, detail]: readonly [string, () => Promise<unknown>, string?]) => ({
@@ -1994,6 +2112,548 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     expect(monitor.commands().slice(from, to)).toEqual([]);
   });
 
+  // Catches: a block that writes its edge before the index, skips the frame (a PERSIST, the change
+  // or the pending change), writes for a block that adds nothing, touches the record, leaves the
+  // run's slot or sets a lifetime; or a delete that writes when it matches nothing.
+  it("block edges", async () => {
+    const runId = generation3RunId();
+    await store.createRun(buildActiveRunCreateInput(runId));
+    const keys = runKeys(runId);
+    const tag = `{${partitionTag(runToPartition(runId))}}`;
+    const edgesKey = activeRunEdgesKey(runId);
+    const connectionsKey = activeRunConnectionsKey(runId);
+    const writeKeys = activeRunWriteKeys(runId);
+    expect(writeKeys).toHaveLength(ACTIVE_RUN_WRITE_KEY_COUNT);
+    expect(writeKeys[EDGES_KEY_POSITION - 1]).toBe(edgesKey);
+    expect(writeKeys[CONNECTIONS_KEY_POSITION - 1]).toBe(connectionsKey);
+    // The feed consumed the create's change, so the pending change below is the block's own.
+    await client.del(keys.pending);
+    await client.zrem(keys.pendingIndex, runId);
+    const [w1, w2, w3] = ["a", "b", "c"].map((p) => `${p}wp_${runId}`);
+    const indexKeys = [w1, w2, w3].map(activeRunWaitpointIndexKey);
+    const record = await client.hgetall(keys.record);
+    const events: string[] = [];
+    const blocking = new ActiveRunStore({
+      client: recordingClient(client, new Set(["zadd", "activeRunBlockEdges"]), events),
+    });
+    const block = (waitpointIds: string[]) =>
+      blocking.blockRunWithWaitpointEdges({ runId, waitpointIds, projectId: `proj_${runId}` });
+    const windowOf = async (call: () => Promise<unknown>) => {
+      const from = await monitor.mark();
+      const outcome = await call();
+      const to = await monitor.mark();
+      return { outcome, commands: monitor.commands().slice(from, to) };
+    };
+    const inRunSlot = (commands: MonitoredCommand[]) =>
+      commands.filter((c) => c.script || keysOf(c).some((key) => key.includes(tag)));
+
+    const first = await windowOf(() => block([w1, w2]));
+    expect(
+      first.commands
+        .filter((c) => c.name === "zadd" && !c.script)
+        .map((c) => [c.args[0], c.args[1].toLowerCase(), ...c.args.slice(2)])
+        .sort()
+    ).toEqual([indexKeys[0], indexKeys[1]].map((key) => [key, "nx", "0", runId]).sort());
+    // Each index write is answered before the script is sent.
+    const scriptSent = events.findIndex((e) => e.startsWith("send activeRunBlockEdges"));
+    expect(events.slice(0, scriptSent).filter((e) => e.startsWith("reply zadd"))).toHaveLength(2);
+    expect(
+      subsequenceOf(
+        first.commands.filter((c) => c.script),
+        [
+          ["exists", keys.record],
+          ...[...writeKeys.slice(0, 2), ...writeKeys.slice(4)].map(
+            (key) => ["persist", key] as [string, string]
+          ),
+          ["hset", edgesKey],
+          ["sadd", connectionsKey],
+          ["incr", keys.changeSequence],
+          ["get", keys.changeSequence],
+          ["zadd", keys.pendingIndex],
+          ["hset", keys.pending],
+        ]
+      )
+    ).toBe(true);
+    for (const command of first.commands) {
+      if (command.name === "evalsha" || command.script) {
+        for (const key of keysOf(command)) expect(key).toContain(tag);
+      }
+      expect(["scan", "sscan", "keys"]).not.toContain(command.name);
+      expect(setsLifetime(command)).toBe(false);
+    }
+    expect(await client.get(keys.changeSequence)).toBe("2");
+    const pending = parsePendingChange(Object.entries(await client.hgetall(keys.pending)).flat());
+    expect(pending).toMatchObject({ changeSequence: 2n, includesCreation: false });
+    expect(await client.hgetall(keys.record)).toEqual(record);
+
+    // A block that adds a waitpoint removes every lifetime, the edges' and connections' included.
+    const lasting = [...writeKeys.slice(0, 2), ...writeKeys.slice(4)];
+    for (const key of lasting) {
+      if (await client.exists(key)) await client.pexpire(key, 600_000);
+    }
+    await block([w1, w2, w3]);
+    for (const key of lasting) {
+      expect([key, await client.pttl(key)]).toEqual([key, (await client.exists(key)) ? -1 : -2]);
+    }
+    expect(await client.exists(edgesKey, connectionsKey)).toBe(2);
+    expect(await client.get(keys.changeSequence)).toBe("3");
+
+    // A block that adds nothing reads and writes nothing in the run's slot.
+    const state = async () => ({
+      run: await runState(client, runId),
+      edges: await client.hgetall(edgesKey),
+      connections: (await client.smembers(connectionsKey)).sort(),
+      index: await Promise.all(indexKeys.map((key) => client.zrange(key, 0, -1))),
+    });
+    const before = await state();
+    const repeated = await windowOf(() => block([w1, w2, w3]));
+    const slotCommands = inRunSlot(repeated.commands).filter((c) => c.script);
+    expect([...new Set(slotCommands.map((c) => c.name))].sort()).toEqual([
+      "exists",
+      "hexists",
+      "sismember",
+    ]);
+    expect(await state()).toEqual(before);
+
+    // A delete of one edge runs the frame; one matching nothing writes nothing.
+    const [edge] = await store.findManyTaskRunWaitpoints({ where: { taskRunId: runId } });
+    expect(edge).toBeDefined();
+    const deleted = await windowOf(() =>
+      store.deleteManyTaskRunWaitpoints({
+        where: { taskRunId: runId, id: { in: [edge.id, edge.id] } },
+      })
+    );
+    expect(deleted.outcome).toEqual({ count: 1 });
+    expect(
+      subsequenceOf(
+        deleted.commands.filter((c) => c.script),
+        [
+          ["exists", keys.record],
+          ["persist", edgesKey],
+          ["hdel", edgesKey],
+          ["incr", keys.changeSequence],
+        ]
+      )
+    ).toBe(true);
+    expect(await client.get(keys.changeSequence)).toBe("4");
+    const unmatched = await windowOf(() =>
+      store.deleteManyTaskRunWaitpoints({ where: { taskRunId: runId, id: { in: ["none"] } } })
+    );
+    expect(unmatched.outcome).toEqual({ count: 0 });
+    expect(
+      unmatched.commands
+        .filter((c) => c.script && !["exists", "hgetall"].includes(c.name))
+        .map((c) => c.name)
+    ).toEqual([]);
+    expect(await client.get(keys.changeSequence)).toBe("4");
+  });
+
+  // Catches: an edge write for a run this store does not hold, an index member it leaves that no
+  // read removes, or a not-held answer other than the store's rule for runs it does not hold.
+  it("edges of a run not held", async () => {
+    const errorStore = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    const unknown = generation3RunId();
+    const waitpointId = `wp_${unknown}`;
+    const indexKey = activeRunWaitpointIndexKey(waitpointId);
+    // The partition's pending change index exists whenever another test left a change of a run of
+    // the partition pending.
+    const unknownKeys = activeRunWriteKeys(unknown).filter(
+      (key) => key !== pendingChangeIndexKeyForRun(unknown)
+    );
+    const calls = (s: ActiveRunStore) =>
+      [
+        [
+          "blockRunWithWaitpointEdges",
+          () =>
+            s.blockRunWithWaitpointEdges({
+              runId: unknown,
+              waitpointIds: [waitpointId],
+              projectId: "proj",
+            }),
+        ],
+        [
+          "deleteManyTaskRunWaitpoints",
+          () => s.deleteManyTaskRunWaitpoints({ where: { taskRunId: unknown } }),
+        ],
+        [
+          "findManyTaskRunWaitpoints",
+          () => s.findManyTaskRunWaitpoints({ where: { taskRunId: unknown } }),
+        ],
+      ] as const;
+
+    const answers = [];
+    for (const [, call] of calls(store)) answers.push(await call());
+    expect(answers).toEqual([undefined, { count: 0 }, []]);
+    expect(await client.exists(...unknownKeys)).toBe(0);
+    expect(await client.zscore(pendingChangeIndexKeyForRun(unknown), unknown)).toBeNull();
+    expect(await client.zscore(indexKey, unknown)).toBe("0");
+    expect(await store.findManyTaskRunWaitpoints({ where: { waitpointId } })).toEqual([]);
+    expect(await client.zscore(indexKey, unknown)).toBeNull();
+
+    for (const [operation, call] of calls(errorStore)) {
+      const error = await call().catch((e: unknown) => e);
+      expect(error, operation).toBeInstanceOf(ActiveRunNotHeldError);
+      expect(error, operation).toMatchObject({ runIds: [unknown], operation });
+    }
+    expect(await client.exists(...unknownKeys)).toBe(0);
+
+    const held = generation3RunId();
+    await store.createRun(buildActiveRunCreateInput(held));
+    for (const s of [store, errorStore]) {
+      expect(await s.findManyTaskRunWaitpoints({ where: { taskRunId: held } })).toEqual([]);
+    }
+  });
+
+  // Catches: a completion look-up that scans, reads the index whole, pages in the wrong order,
+  // removes a member whose run is held, keeps one whose run is gone, or a removal of a run's
+  // members that touches another index or the run's keys.
+  it("the waitpoint index", async () => {
+    const waitpointId = `wp_${generation3RunId()}`;
+    const otherWaitpointId = `wp_${generation3RunId()}`;
+    const indexKey = activeRunWaitpointIndexKey(waitpointId);
+    const runIds = Array.from({ length: 250 }, () => generation3RunId());
+    for (let i = 0; i < runIds.length; i += 25) {
+      await Promise.all(
+        runIds.slice(i, i + 25).map(async (runId) => {
+          await store.createRun(buildActiveRunCreateInput(runId));
+          await store.blockRunWithWaitpointEdges({
+            runId,
+            waitpointIds: runId === runIds[0] ? [waitpointId, otherWaitpointId] : [waitpointId],
+            projectId: `proj_${runId}`,
+          });
+        })
+      );
+    }
+    const byteOrder = [...runIds].sort();
+
+    const from = await monitor.mark();
+    const rows = await store.findManyTaskRunWaitpoints({ where: { waitpointId } });
+    const to = await monitor.mark();
+    expect(rows.map((row) => row.taskRunId).sort()).toEqual(byteOrder);
+    const commands = monitor.commands().slice(from, to);
+    const pages = commands.filter((c) => c.name === "zrangebylex");
+    expect(pages.map((c) => c.args.slice(2))).toEqual(Array(3).fill(["+", "LIMIT", "0", "100"]));
+    expect(pages.every((c) => c.args[0] === indexKey)).toBe(true);
+    expect(commands.filter((c) => c.name === "hgetall").map((c) => c.args[0])).toEqual(
+      expect.arrayContaining(runIds.map(activeRunEdgesKey))
+    );
+    expect(commands.filter((c) => c.name === "hgetall")).toHaveLength(250);
+    for (const command of commands) {
+      expect(["scan", "sscan", "keys", "zrange", "smembers"]).not.toContain(command.name);
+    }
+
+    const ordered = async (order: "asc" | "desc") =>
+      (
+        await store.findManyTaskRunWaitpoints({
+          where: { waitpointId },
+          select: { taskRunId: true },
+          orderBy: { taskRunId: order },
+          take: 120,
+        })
+      ).map((row) => row.taskRunId);
+    expect(await ordered("asc")).toEqual(byteOrder.slice(0, 120));
+    expect(await ordered("desc")).toEqual([...byteOrder].reverse().slice(0, 120));
+    expect(await store.findWaitpointConnectedRunIds(waitpointId)).toEqual(byteOrder.slice(0, 5));
+    // A take smaller than a page reads one page.
+    const takeFrom = await monitor.mark();
+    const two = await store.findManyTaskRunWaitpoints({
+      where: { waitpointId },
+      orderBy: { taskRunId: "asc" },
+      take: 2,
+    });
+    const takeTo = await monitor.mark();
+    expect(two.map((row) => row.taskRunId)).toEqual(byteOrder.slice(0, 2));
+    expect(
+      monitor
+        .commands()
+        .slice(takeFrom, takeTo)
+        .filter((c) => c.name === "zrangebylex")
+    ).toHaveLength(1);
+
+    // A held run with no edge on W is ignored and kept; a run never created is removed, after
+    // its record is found absent.
+    const heldElsewhere = `00${generation3RunId().slice(2)}`;
+    await store.createRun(buildActiveRunCreateInput(heldElsewhere));
+    const ghost = generation3RunId();
+    await client.zadd(indexKey, 0, heldElsewhere, 0, ghost);
+    expect(await client.zrange(indexKey, 0, 0)).toEqual([heldElsewhere]);
+    const events: string[] = [];
+    const watched = new ActiveRunStore({
+      client: recordingClient(client, new Set(["exists", "zrem"]), events),
+    });
+    expect((await watched.findManyTaskRunWaitpoints({ where: { waitpointId } })).length).toBe(250);
+    expect(await watched.findWaitpointConnectedRunIds(waitpointId)).not.toContain(heldElsewhere);
+    expect(await client.zscore(indexKey, heldElsewhere)).toBe("0");
+    expect(await client.zscore(indexKey, ghost)).toBeNull();
+    const ghostExists = events.indexOf(`reply exists ${activeRunRecordKey(ghost)}`);
+    expect(ghostExists).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf(`send zrem ${indexKey} ${ghost}`)).toBeGreaterThan(ghostExists);
+    expect(events.filter((e) => e.startsWith("send zrem"))).toEqual([
+      `send zrem ${indexKey} ${ghost}`,
+    ]);
+
+    // A removal that fails is logged at warn and the read still answers. The failure is real: the
+    // store's client signs in as a user every node refuses ZREM to.
+    const logger = new Logger("activeRunStore.test", "error");
+    const warnings = vi.spyOn(logger, "warn");
+    const username = `no_zrem_${randomUUID()}`;
+    const password = randomUUID();
+    const onEveryNode = (...args: string[]) =>
+      Promise.all(client.nodes("all").map((node) => node.call("ACL", ...args)));
+    await onEveryNode("SETUSER", username, "on", `>${password}`, "~*", "&*", "+@all", "-zrem");
+    const refusingRemoval = createRedisClusterClient({
+      nodes: cluster.nodes,
+      redisOptions: { username, password },
+    });
+    try {
+      const failing = new ActiveRunStore({ client: refusingRemoval, logger });
+      await client.zadd(indexKey, 0, ghost);
+      expect((await failing.findManyTaskRunWaitpoints({ where: { waitpointId } })).length).toBe(
+        250
+      );
+      expect(warnings).toHaveBeenCalledTimes(1);
+      expect(warnings.mock.calls[0]?.[1]).toMatchObject({ error: expect.stringMatching(/NOPERM/) });
+    } finally {
+      await refusingRemoval.quit();
+      await onEveryNode("DELUSER", username);
+    }
+    expect(await client.zscore(indexKey, ghost)).toBe("0");
+    await store.findManyTaskRunWaitpoints({ where: { waitpointId } });
+    expect(await client.zscore(indexKey, ghost)).toBeNull();
+
+    // The overlap's removal: both of the run's indexes, no other, and none of its keys.
+    const doubled = runIds[0];
+    const keysBefore = {
+      run: await runState(client, doubled),
+      edges: await client.hgetall(activeRunEdgesKey(doubled)),
+      connections: (await client.smembers(activeRunConnectionsKey(doubled))).sort(),
+    };
+    const context = { client } as unknown as ActiveRunStoreContext;
+    await removeWaitpointIndexEntries(context, doubled);
+    expect(await client.zscore(indexKey, doubled)).toBeNull();
+    expect(await client.zscore(activeRunWaitpointIndexKey(otherWaitpointId), doubled)).toBeNull();
+    expect(await client.zcard(indexKey)).toBe(250);
+    expect({
+      run: await runState(client, doubled),
+      edges: await client.hgetall(activeRunEdgesKey(doubled)),
+      connections: (await client.smembers(activeRunConnectionsKey(doubled))).sort(),
+    }).toEqual(keysBefore);
+    await expect(removeWaitpointIndexEntries(context, doubled)).resolves.toBeUndefined();
+    expect(await client.zcard(indexKey)).toBe(250);
+  });
+
+  // Catches: an edge read sent to a side other than the one its client names, or a member found
+  // not held on a lagging replica that is removed without asking the primary.
+  it("edge replica reads", async () => {
+    const { cluster: replicaCluster, client: replicaClient } = await startActiveRunCluster();
+    const replicaMonitor = await monitorCommands(replicaCluster.nodes);
+    try {
+      const lagging = new ActiveRunStore({ client, replicaClient });
+      const runId = generation3RunId();
+      const waitpointId = `wp_${runId}`;
+      const indexKey = activeRunWaitpointIndexKey(waitpointId);
+      await lagging.createRun(buildActiveRunCreateInput(runId));
+      await lagging.blockRunWithWaitpointEdges({
+        runId,
+        waitpointIds: [waitpointId],
+        projectId: "p",
+      });
+      const windowed = async (call: () => Promise<unknown>) => {
+        const [fromPrimary, fromReplica] = await Promise.all([
+          monitor.mark(),
+          replicaMonitor.mark(),
+        ]);
+        await call();
+        const [toPrimary, toReplica] = await Promise.all([monitor.mark(), replicaMonitor.mark()]);
+        const names = (commands: MonitoredCommand[]): SentOnNode[] =>
+          commands
+            .filter((command) => !CONNECTION_COMMANDS.has(command.name))
+            .map((command) => ({ port: command.port, command: command.name }));
+        return {
+          primary: names(monitor.commands().slice(fromPrimary, toPrimary)),
+          replica: names(replicaMonitor.commands().slice(fromReplica, toReplica)),
+        };
+      };
+      // The commands each side received, by name, in the order each node ran them.
+      const expectWindow = (
+        window: Awaited<ReturnType<typeof windowed>>,
+        expected: { primary: string[]; replica: string[] }
+      ) => {
+        expectSentByNode(window.primary, expected.primary, "primary");
+        expectSentByNode(window.replica, expected.replica, "replica");
+      };
+      const reads = (readClient: ReadClient | undefined) =>
+        [
+          () => lagging.findManyTaskRunWaitpoints({ where: { taskRunId: runId } }, readClient),
+          () => lagging.findManyTaskRunWaitpoints({ where: { waitpointId } }, readClient),
+          () => lagging.findWaitpointConnectedRunIds(waitpointId, readClient),
+        ] as const;
+
+      const branded = markReadReplicaClient({}) as unknown as ReadClient;
+      for (const readClient of [undefined, null as unknown as ReadClient, branded]) {
+        const [byRun, byWaitpoint, connected] = reads(readClient);
+        expectWindow(await windowed(byRun), { primary: [], replica: ["hgetall", "exists"] });
+        expectWindow(await windowed(byWaitpoint), { primary: [], replica: ["zrangebylex"] });
+        expectWindow(await windowed(connected), { primary: [], replica: ["zrangebylex"] });
+      }
+      for (const readClient of [lagging.primaryReadClient, {} as ReadClient]) {
+        const [byRun, byWaitpoint, connected] = reads(readClient);
+        expectWindow(await windowed(byRun), { primary: ["hgetall"], replica: [] });
+        expectWindow(await windowed(byWaitpoint), {
+          primary: ["zrangebylex", "hgetall"],
+          replica: [],
+        });
+        expectWindow(await windowed(connected), {
+          primary: ["zrangebylex", "sismember"],
+          replica: [],
+        });
+      }
+
+      // A member the replica holds for a run held on the primary: confirmed there, kept.
+      await replicaClient.zadd(indexKey, 0, runId);
+      const [, byWaitpoint, connected] = reads(undefined);
+      expectWindow(await windowed(byWaitpoint), {
+        primary: ["exists"],
+        replica: ["zrangebylex", "hgetall", "exists"],
+      });
+      expectWindow(await windowed(connected), {
+        primary: ["exists"],
+        replica: ["zrangebylex", "sismember", "exists"],
+      });
+      expect(await replicaClient.zscore(indexKey, runId)).toBe("0");
+    } finally {
+      await replicaMonitor.stop();
+      await replicaClient.quit();
+      await replicaCluster.stop();
+    }
+  });
+
+  // Catches: a read of what this store does not hold that sends a command or answers other than
+  // "none held", or a Postgres waitpoint or checkpoint of a MemoryDB run that a router sends
+  // anywhere but to this store's refusal. The Postgres stores are real, on Prisma clients that
+  // never connect (Prisma connects on the first query, and their address refuses connections): a
+  // misroute shows in the recorder and fails the query instead of answering it.
+  it("none held and refused", async () => {
+    const unreachable = "postgresql://postgres:postgres@127.0.0.1:1/postgres";
+    const prisma14 = new PrismaClient({ datasources: { db: { url: unreachable } } });
+    const prisma17 = new RunOpsPrismaClient({ datasources: { db: { url: unreachable } } });
+    const runId = generation3RunId();
+    await store.createRun(buildActiveRunCreateInput(runId));
+    const from = await monitor.mark();
+    const answers = [
+      await store.findWaitpoint({ where: { id: `wp_${runId}` } }),
+      await store.findWaitpointOnPrimary({ where: { id: `wp_${runId}` } }),
+      await store.findTaskRunAttempt({ where: { taskRunId: runId } }),
+      await store.findTaskRunCheckpointById(`cp_${runId}`, runId),
+      await store.findBatchTaskRunById(`batch_${runId}`),
+      await store.findBatchTaskRunByFriendlyId(`batch_${runId}`, `env_${runId}`),
+      await store.findBatchTaskRunByIdempotencyKey(`env_${runId}`, "key"),
+      await store.findManyWaitpoints({ where: { id: { in: [`wp_${runId}`] } } }),
+      await store.findManyWaitpointTags({ where: { environmentId: `env_${runId}` } }),
+      await store.findRunsByIdempotencyKeys({
+        runtimeEnvironmentId: `env_${runId}`,
+        taskIdentifier: "task",
+        idempotencyKeys: ["key"],
+      }),
+      await store.countBatchTaskRunItems({ batchTaskRunId: `batch_${runId}` }),
+      await store.clearIdempotencyKey({ byId: { runId, idempotencyKey: "key" } }),
+      await store.clearIdempotencyKey({
+        byPredicate: {
+          idempotencyKey: "key",
+          taskIdentifier: "task",
+          runtimeEnvironmentId: `env_${runId}`,
+        },
+      }),
+      await store.clearIdempotencyKey({ byFriendlyIds: [`run_${runId}`] }),
+    ];
+    expect(answers).toEqual([
+      ...Array(7).fill(null),
+      [],
+      [],
+      [],
+      0,
+      { count: 0 },
+      { count: 0 },
+      { count: 0 },
+    ]);
+
+    const legacyCalls: string[] = [];
+    const newCalls: string[] = [];
+    const routing = new RoutingRunStore({
+      new: recordingStore(
+        new PostgresRunStore({
+          prisma: prisma17 as never,
+          readOnlyPrisma: prisma17 as never,
+          schemaVariant: "dedicated",
+        }),
+        newCalls
+      ),
+      legacy: recordingStore(
+        new PostgresRunStore({
+          prisma: prisma14,
+          readOnlyPrisma: prisma14,
+          schemaVariant: "legacy",
+        }),
+        legacyCalls
+      ),
+      shards: [{ key: MEMORYDB_SHARD_KEY, store }],
+    });
+    const minted = mintWaitpointIdFor(runId);
+    const data = {
+      ...minted,
+      type: "MANUAL" as const,
+      status: "PENDING" as const,
+      idempotencyKey: `key_${runId}`,
+      userProvidedIdempotencyKey: false,
+      projectId: `proj_${runId}`,
+      environmentId: `env_${runId}`,
+    };
+    const colocated = { coLocateWithRunId: runId };
+    const refused: Array<[string, () => Promise<unknown>]> = [
+      ["createWaitpoint", () => routing.createWaitpoint({ data }, undefined, colocated)],
+      ["createWaitpoint", () => routing.createWaitpoint({ data })],
+      [
+        "upsertWaitpoint",
+        () =>
+          routing.upsertWaitpoint(
+            { where: { id: minted.id }, create: data, update: {} },
+            undefined,
+            colocated
+          ),
+      ],
+      [
+        "upsertWaitpoint",
+        () => routing.upsertWaitpoint({ where: { id: minted.id }, create: data, update: {} }),
+      ],
+      [
+        "updateWaitpoint",
+        () =>
+          routing.updateWaitpoint(
+            { where: { idempotencyKey: data.idempotencyKey } as never, data: {} },
+            undefined,
+            colocated
+          ),
+      ],
+      ["updateWaitpoint", () => routing.updateWaitpoint({ where: { id: minted.id }, data: {} })],
+      [
+        "createTaskRunCheckpoint",
+        () =>
+          routing.createTaskRunCheckpoint(
+            { data: checkpointInput(runId, `cp_${runId}`) as never },
+            runId
+          ),
+      ],
+    ];
+    for (const [operation, call] of refused) {
+      const error = await call().catch((e: unknown) => e);
+      expect(error, operation).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+      expect((error as ActiveRunStoreUnsupportedError).operation, operation).toBe(operation);
+    }
+    const to = await monitor.mark();
+    expect(monitor.commands().slice(from, to)).toEqual([]);
+    expect([newCalls, legacyCalls]).toEqual([[], []]);
+  });
+
   // Catches: a read by id with a `select` that reads the whole record (HGETALL, so the payload,
   // output and metadata cross the wire) instead of `id`, the selected columns and the columns its
   // `where` names; or a read without a `select` that no longer reads every column.
@@ -2011,7 +2671,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         .commands()
         .slice(from, to)
         .filter((c) => c.args[0] === key || c.args[0] === missingKey)
-        .map((c) => [c.name, ...c.args]);
+        .map((c) => ({ port: c.port, command: [c.name, ...c.args].join(" ") }));
 
     const from = await monitor.mark();
     const answers = [
@@ -2025,18 +2685,21 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const expected = { id: runId, status: input.data.status, taskIdentifier: "create-task" };
     expect(answers).toEqual([expected, expected, expected, null]);
     const columns = ["id", "status", "taskIdentifier", "runtimeEnvironmentId"];
-    expect(recordCommands(from, to)).toEqual([
-      ["hmget", key, ...columns],
-      ["hmget", key, ...columns],
-      ["hmget", key, ...columns],
-      ["hmget", missingKey, "id", "status", "taskIdentifier"],
-    ]);
+    expectSentByNode(
+      recordCommands(from, to),
+      [
+        ["hmget", key, ...columns],
+        ["hmget", key, ...columns],
+        ["hmget", key, ...columns],
+        ["hmget", missingKey, "id", "status", "taskIdentifier"],
+      ].map((command) => command.join(" "))
+    );
 
     // Without a select the answer is every column, read whole.
     const wholeFrom = await monitor.mark();
     const whole = await store.findRun({ id: runId });
     const wholeTo = await monitor.mark();
     expect(whole?.payload).toBe(input.data.payload);
-    expect(recordCommands(wholeFrom, wholeTo)).toEqual([["hgetall", key]]);
+    expectSentByNode(recordCommands(wholeFrom, wholeTo), [`hgetall ${key}`]);
   });
 });

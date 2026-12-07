@@ -513,6 +513,47 @@ function snapshotCase(name: string, run: DifferentialCase["run"]): DifferentialC
   return { name, group: "Waiting and resuming", run };
 }
 
+function waitsCase(name: string, run: DifferentialCase["run"]): DifferentialCase {
+  return { name, group: "Waiting and resuming", run };
+}
+
+const waitpointOf = (runId: string, n: number) => `wp${n}_${runId}`;
+
+const blocked = (
+  store: RunStore,
+  runId: string,
+  waitpointIds: string[],
+  extra: { batchId?: string; batchIndex?: number } = {}
+) =>
+  store.blockRunWithWaitpointEdges({
+    runId,
+    waitpointIds,
+    projectId: `proj_${runId}`,
+    spanIdToComplete: `span_${runId}`,
+    ...extra,
+  });
+
+// Edges without their generated `id`, by waitpoint, then batch index (none first), then run.
+function edgesOutcome(rows: Array<Record<string, unknown>>): unknown[] {
+  const rank = (row: Record<string, unknown>) =>
+    `${row.waitpointId}|${row.batchIndex === null || row.batchIndex === undefined ? "" : row.batchIndex}|${row.taskRunId}`;
+  return [...rows]
+    .sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0))
+    .map(({ id: _id, ...rest }) => rest);
+}
+
+const readByRun = async (store: RunStore, runId: string) =>
+  edgesOutcome(await store.findManyTaskRunWaitpoints({ where: { taskRunId: runId } }));
+
+// A run and two related runs, each blocked on the row's first waitpoint.
+async function threeBlocked(store: RunStore, runId: string) {
+  await created(store, runId);
+  const runIds = [runId, await relatedRun(store, runId, 1), await relatedRun(store, runId, 2)];
+  for (const id of runIds) await blocked(store, id, [waitpointOf(runId, 1)]);
+}
+
+const UNMATCHED_EDGE_ID = "00000000-0000-4000-8000-000000000000";
+
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
     name: "createRun with every supported field, read back by id",
@@ -1069,6 +1110,148 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
       second: snapshotOutcome(second, { write: true }),
       latest: snapshotOutcome(latest),
     };
+  }),
+  waitsCase("blockRunWithWaitpointEdges on two waitpoints, read by run", async (store, runId) => {
+    await created(store, runId);
+    await blocked(store, runId, [waitpointOf(runId, 1), waitpointOf(runId, 2)]);
+    return readByRun(store, runId);
+  }),
+  waitsCase("the same block twice adds nothing", async (store, runId) => {
+    await created(store, runId);
+    const waitpointIds = [waitpointOf(runId, 1), waitpointOf(runId, 2)];
+    await blocked(store, runId, waitpointIds);
+    await blocked(store, runId, waitpointIds);
+    return readByRun(store, runId);
+  }),
+  waitsCase("batch edges at index 0, 1 and 0 again", async (store, runId) => {
+    await created(store, runId);
+    const batchId = `batch_${runId}`;
+    for (const batchIndex of [0, 1, 0]) {
+      await blocked(store, runId, [waitpointOf(runId, 1)], { batchId, batchIndex });
+    }
+    return readByRun(store, runId);
+  }),
+  waitsCase("read by run with readRunBlockState's select", async (store, runId) => {
+    await created(store, runId);
+    await blocked(store, runId, [waitpointOf(runId, 1)], {
+      batchId: `batch_${runId}`,
+      batchIndex: 0,
+    });
+    await blocked(store, runId, [waitpointOf(runId, 2)]);
+    return edgesOutcome(
+      await store.findManyTaskRunWaitpoints({
+        where: { taskRunId: runId },
+        select: { id: true, batchId: true, batchIndex: true, waitpointId: true, taskRunId: true },
+      })
+    );
+  }),
+  waitsCase("read by waitpoint with completion's select", async (store, runId) => {
+    await threeBlocked(store, runId);
+    return edgesOutcome(
+      await store.findManyTaskRunWaitpoints({
+        where: { waitpointId: waitpointOf(runId, 1) },
+        select: { taskRunId: true, spanIdToComplete: true, createdAt: true },
+      })
+    );
+  }),
+  waitsCase("read by waitpoint in the MCP tool's shape, both orders", async (store, runId) => {
+    await threeBlocked(store, runId);
+    const read = (order: "asc" | "desc") =>
+      store.findManyTaskRunWaitpoints({
+        where: { waitpointId: waitpointOf(runId, 1) },
+        select: { taskRunId: true },
+        orderBy: { taskRunId: order },
+        take: 2,
+      });
+    const withoutId = (rows: Array<Record<string, unknown>>) =>
+      rows.map(({ id: _id, ...rest }) => rest);
+    return { asc: withoutId(await read("asc")), desc: withoutId(await read("desc")) };
+  }),
+  waitsCase("the reads and the delete with { equals } conditions", async (store, runId) => {
+    await created(store, runId);
+    await blocked(store, runId, [waitpointOf(runId, 1)]);
+    const byRun = await store.findManyTaskRunWaitpoints({
+      where: { taskRunId: { equals: runId } },
+    });
+    const byWaitpoint = await store.findManyTaskRunWaitpoints({
+      where: { waitpointId: { equals: waitpointOf(runId, 1) } },
+    });
+    const deleted = await store.deleteManyTaskRunWaitpoints({
+      where: { taskRunId: { equals: runId } },
+    });
+    return { byRun: edgesOutcome(byRun), byWaitpoint: edgesOutcome(byWaitpoint), deleted };
+  }),
+  waitsCase("deleteManyTaskRunWaitpoints by run", async (store, runId) => {
+    await created(store, runId);
+    await blocked(store, runId, [waitpointOf(runId, 1), waitpointOf(runId, 2)]);
+    const deleted = await store.deleteManyTaskRunWaitpoints({ where: { taskRunId: runId } });
+    return { deleted, after: await readByRun(store, runId) };
+  }),
+  waitsCase("deleteManyTaskRunWaitpoints by run and one edge's id", async (store, runId) => {
+    await created(store, runId);
+    await blocked(store, runId, [waitpointOf(runId, 1), waitpointOf(runId, 2)]);
+    const edges = await store.findManyTaskRunWaitpoints({ where: { taskRunId: runId } });
+    const first = edges.find((edge) => edge.waitpointId === waitpointOf(runId, 1))!;
+    const deleted = await store.deleteManyTaskRunWaitpoints({
+      where: { taskRunId: runId, id: { in: [first.id] } },
+    });
+    return { deleted, after: await readByRun(store, runId) };
+  }),
+  waitsCase("deleteManyTaskRunWaitpoints matching nothing", async (store, runId) => {
+    await created(store, runId);
+    await blocked(store, runId, [waitpointOf(runId, 1)]);
+    const deleted = await store.deleteManyTaskRunWaitpoints({
+      where: { taskRunId: runId, id: { in: [UNMATCHED_EDGE_ID] } },
+    });
+    return { deleted, after: await readByRun(store, runId) };
+  }),
+  waitsCase("findWaitpointConnectedRunIds after a block and a delete", async (store, runId) => {
+    await created(store, runId);
+    await blocked(store, runId, [waitpointOf(runId, 1)]);
+    const afterBlock = await store.findWaitpointConnectedRunIds(waitpointOf(runId, 1));
+    await store.deleteManyTaskRunWaitpoints({ where: { taskRunId: runId } });
+    return {
+      afterBlock,
+      afterDelete: await store.findWaitpointConnectedRunIds(waitpointOf(runId, 1)),
+    };
+  }),
+  waitsCase("pending counts for waitpoints neither store holds", async (store, runId) => {
+    await created(store, runId);
+    const ids = [waitpointOf(runId, 1), waitpointOf(runId, 2)];
+    return [
+      await store.countPendingWaitpoints(ids),
+      await store.countPendingWaitpoints(ids, undefined, runId),
+      await store.countPendingWaitpointsWithPresence(ids),
+    ];
+  }),
+  waitsCase("the reads of what neither store holds", async (store, runId) => {
+    await created(store, runId);
+    const waitpointId = waitpointOf(runId, 1);
+    return [
+      await store.findWaitpoint({ where: { id: waitpointId } }),
+      await store.findWaitpointOnPrimary({ where: { id: waitpointId } }),
+      await store.findManyWaitpoints({ where: { id: { in: [waitpointId] } } }),
+      await store.findTaskRunAttempt({ where: { taskRunId: runId } }),
+      await store.findTaskRunCheckpointById(`cp_${runId}`, runId),
+      await store.findBatchTaskRunById(`batch_${runId}`),
+      await store.findBatchTaskRunByFriendlyId(`batch_${runId}`, `env_${runId}`),
+      await store.findBatchTaskRunByIdempotencyKey(`env_${runId}`, `key_${runId}`),
+      await store.countBatchTaskRunItems({ batchTaskRunId: `batch_${runId}` }),
+      await store.findManyWaitpointTags({ where: { environmentId: `env_${runId}` } }),
+      await store.findRunsByIdempotencyKeys({
+        runtimeEnvironmentId: `env_${runId}`,
+        taskIdentifier: "task",
+        idempotencyKeys: [`key_${runId}`],
+      }),
+      await store.clearIdempotencyKey({ byId: { runId, idempotencyKey: `key_${runId}` } }),
+      await store.clearIdempotencyKey({
+        byPredicate: {
+          idempotencyKey: `key_${runId}`,
+          taskIdentifier: "task",
+          runtimeEnvironmentId: `env_${runId}`,
+        },
+      }),
+    ];
   }),
   {
     name: "findRun for an unknown id with a select naming runtimeEnvironment",

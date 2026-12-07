@@ -11,6 +11,7 @@ import {
   parseWaitpointId,
   generateRunOpsId,
   generateRunOpsIdV2,
+  resolveShard,
   RunId,
 } from "@trigger.dev/core/v3/isomorphic";
 import type { ShardKey } from "@trigger.dev/core/v3/isomorphic";
@@ -78,6 +79,7 @@ import type { SystemResources } from "./systems.js";
 import {
   hasStoreWaitpoints,
   batchStoreWaitpointId,
+  MEMORYDB_SHARD_KEY,
   snapshotRouteFromSnapshot,
   WaitpointKeyTransactionBudgetExhaustedError,
   type CompletedWaitpointRecord,
@@ -1040,17 +1042,27 @@ export class WaitpointSystem {
         if (waitpoint) return { kind: "cached", waitpoint };
       }
     }
+    const memoryDbOwner =
+      params.runId !== undefined && resolveShard(params.runId) === MEMORYDB_SHARD_KEY;
     await lowLevel.prepareForKeyedCreation?.();
     // Prearm candidate recovery before taking the PG mutex. Even a cached PG winner can
     // leave this unused candidate: recovery safely fences and retires its absent identity.
     const keyedCreation = {
       scope: `${params.environmentId}:${this.$.runStore.getWaitpointKeyScope(owner)}`,
-      claimToken: nanoid(),
+      claimToken: memoryDbOwner ? "" : nanoid(),
       acceptUntil: Date.now() + 4_500,
     };
     await prepare?.(keyedCreation);
     if (Date.now() >= keyedCreation.acceptUntil) {
       throw new WaitpointKeyTransactionBudgetExhaustedError();
+    }
+    // A MemoryDB owner's store holds no Postgres waitpoint, and no Postgres lock may be taken for
+    // it: the reservation's first writer wins.
+    if (memoryDbOwner) {
+      return withCreationBudget(keyedCreation.acceptUntil, async () => {
+        assertCreationBudget();
+        return create(keyedCreation);
+      });
     }
     return this.$.runStore.runInWaitpointKeyTransaction(
       owner,

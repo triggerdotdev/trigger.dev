@@ -1,4 +1,5 @@
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
+import { waitsOperations } from "./blockEdges.js";
 import { refuseOperations } from "./errors.js";
 import { snapshotOperations } from "./snapshots.js";
 
@@ -30,17 +31,7 @@ export function waitingAndResumingOperations(
     // Snapshot block
     ...snapshotOperations(context),
     // Waits block
-    ...refuseOperations([
-      "blockRunWithWaitpointEdges",
-      "findManyTaskRunWaitpoints",
-      "deleteManyTaskRunWaitpoints",
-      "findWaitpointConnectedRunIds",
-      "countPendingWaitpoints",
-      "countPendingWaitpointsWithPresence",
-      "getWaitpointKeyScope",
-      "getWaitpointKeyScopes",
-      "runInWaitpointKeyTransaction",
-    ]),
+    ...waitsOperations(context),
     // Marker block
     ...refuseOperations(["markRunWaitpointsOnStore"]),
   };
