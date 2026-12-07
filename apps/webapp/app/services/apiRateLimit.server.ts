@@ -190,7 +190,6 @@ export const apiRateLimiter = authorizationRateLimitMiddleware({
     // throttled separately by authCodeRateLimiter.server.ts.
     "/api/v1/authorization-code",
     "/api/v1/token",
-    "/api/v1/usage/ingest",
     "/api/v1/plain/customer-cards",
     "/api/v1/timezones",
     "/api/v1/auth/jwt/claims",

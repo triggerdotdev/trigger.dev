@@ -991,16 +991,6 @@ export async function reportInvocationUsage(
   return result;
 }
 
-export async function reportComputeUsage(request: Request) {
-  if (!client) return undefined;
-
-  return fetch(`${process.env.BILLING_API_URL}/api/v1/usage/ingest/compute`, {
-    method: "POST",
-    headers: request.headers,
-    body: await request.text(),
-  });
-}
-
 export async function getEntitlement(
   organizationId: string
 ): Promise<EntitlementResult | undefined> {
