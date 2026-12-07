@@ -15,6 +15,7 @@ const BACKDROPS = [
       menuBottom: blurredDashboardBackgroundMenuBottom,
       table: blurredDashboardBackgroundTable,
     },
+    menuFill: "#121317",
     tableFill: "#101214",
     /* `light` is a zero-specificity variant, so `light:lg:hidden` ties with
        `lg:block` - the `!` guarantees the dark backdrop loses on Light. */
@@ -26,7 +27,8 @@ const BACKDROPS = [
       menuBottom: blurredDashboardBackgroundMenuBottomLight,
       table: blurredDashboardBackgroundTableLight,
     },
-    tableFill: "#f4f5f7",
+    menuFill: "#e9e9ea",
+    tableFill: "#ececec",
     className: "hidden light:lg:block",
   },
 ];
@@ -34,7 +36,7 @@ const BACKDROPS = [
 export function BackgroundWrapper({ children }: { children: ReactNode }) {
   return (
     <div className="relative h-full w-full overflow-hidden bg-background-dimmed lg:bg-transparent">
-      {BACKDROPS.map(({ images, tableFill, className }) => (
+      {BACKDROPS.map(({ images, menuFill, tableFill, className }) => (
         <div key={tableFill} className={className}>
           <div
             className="absolute left-0 top-0 w-[260px] bg-contain bg-top-left bg-no-repeat"
@@ -43,6 +45,7 @@ export function BackgroundWrapper({ children }: { children: ReactNode }) {
               aspectRatio: "auto",
               height: "100vh",
               backgroundSize: "260px auto",
+              backgroundColor: menuFill,
             }}
           />
 
