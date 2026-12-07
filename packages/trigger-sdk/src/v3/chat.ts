@@ -864,6 +864,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
         this.renewSessionToken(chatId, state, isCurrent),
       outRecordsPages: (chatId, state, renewToken) =>
         this.outRecordsPages(chatId, state, renewToken),
+      steersInjected: (chatId, state, messageIds) =>
+        this.sessions.get(chatId)?.steersInjected(state, messageIds),
+      steersTaken: (chatId, state, inSeqs) => this.sessions.get(chatId)?.steersTaken(state, inSeqs),
       clientData: () => this.defaultMetadata,
       sendWithEvents: (chatId, source, extras, op) =>
         this.sendWithEvents(chatId, source, extras, op),
@@ -1504,12 +1507,18 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   /**
    * Registers a session client and forwards each of its commits to `onSessionChange`,
    * read at call time so `setOnSessionChange` takes effect. The callback gets a copy
-   * of the record, which the host owns.
+   * of the record, which the host owns. A snapshot change that leaves `persisted` as it
+   * was (a steering message sent or settled) is not a session change: each commit builds
+   * a new `persisted`, so the callback runs on those and no others.
    */
   private registerClient(client: ChatSessionClient): ChatSessionClient {
     this.sessions.set(client.chatId, client);
+    let reported = client.getSnapshot().persisted;
     client.subscribe(() => {
-      this._onSessionChange?.(client.chatId, { ...client.getSnapshot().persisted });
+      const { persisted } = client.getSnapshot();
+      if (persisted === reported) return;
+      reported = persisted;
+      this._onSessionChange?.(client.chatId, { ...persisted });
     });
     return client;
   }
@@ -1706,6 +1715,8 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     state.activeInputSeq = undefined;
     state.skipToTurnComplete = false;
     state.supersededInputSeq = undefined;
+    // Before the commit below, so the subscribers hear of the close and the dropped steers once.
+    this.sessions.get(chatId)?.sessionClosed(state);
 
     this.emitEvent({
       type: "session-closed",

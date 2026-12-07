@@ -12,7 +12,10 @@ import {
 import {
   boundaryInCursor,
   isBoundaryBeforeSend,
+  injectedMessageIds,
   MAX_EOF_RESUBSCRIBES,
+  turnJoinSeqs,
+  turnStartInSeq,
   waitBeforeEofResubscribe,
 } from "./ai-shared.js";
 import type { ChatSessionState } from "./chat-session.js";
@@ -122,6 +125,17 @@ export type SessionStreamHost = {
   lastSentMessageId(chatId: string): string | undefined;
   /** Commits `state`, the stream's own, so the session's subscribers hear of it. */
   notifySessionChange(chatId: string, state: ChatSessionState): void;
+  /**
+   * Steering messages the agent injected into the running turn are no longer pending,
+   * when `state`, the stream's own, is still the chat's session.
+   */
+  steersInjected(chatId: string, state: ChatSessionState, messageIds: readonly string[]): void;
+  /**
+   * A turn started for the messages appended at these `.in` seqs, or a `turn-join` folded
+   * them into the running turn: they are no longer pending, when `state` is still the chat's
+   * session.
+   */
+  steersTaken(chatId: string, state: ChatSessionState, inSeqs: readonly number[]): void;
   markSessionClosed(
     chatId: string,
     state: ChatSessionState,
@@ -617,6 +631,20 @@ export function subscribeToSessionStream(
               // SDK as an unrecognised UIMessageChunk.
               continue;
             }
+          }
+
+          // The steers the agent took: the one a turn opens for, those a
+          // `turn-join` folds in, those an injection chunk names. Taken whatever
+          // this reader does with the record, so ahead of the stop gate, which
+          // drops a stopped turn's tail.
+          if (controlValue === TRIGGER_TURN_MARKER_SUBTYPE.TURN_START) {
+            const answers = turnStartInSeq(value.headers);
+            if (answers !== undefined) host.steersTaken(chatId, state, [answers]);
+          } else if (controlValue === TRIGGER_TURN_MARKER_SUBTYPE.TURN_JOIN) {
+            host.steersTaken(chatId, state, turnJoinSeqs(value.headers));
+          } else {
+            const injected = injectedMessageIds(value.chunk);
+            if (injected) host.steersInjected(chatId, state, injected);
           }
 
           if (

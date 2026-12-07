@@ -6,8 +6,31 @@ import {
   isInjectionPart,
 } from "../src/v3/chat-react.js";
 
+import { injectedMessageIds } from "../src/v3/ai-shared.js";
+
 const STEERING = "data-pending-message-injected";
 const BACKGROUND = "data-background-injected";
+
+describe("injectedMessageIds (the one reader of the marker's ids)", () => {
+  it("is undefined for a chunk that is not the steering marker", () => {
+    expect(injectedMessageIds(null)).toBeUndefined();
+    expect(injectedMessageIds("text")).toBeUndefined();
+    expect(injectedMessageIds({})).toBeUndefined();
+    expect(injectedMessageIds({ type: "text-delta", delta: "hi" })).toBeUndefined();
+    expect(injectedMessageIds({ type: BACKGROUND, data: { messageIds: ["m1"] } })).toBeUndefined();
+  });
+
+  it("returns the marker's own ids array", () => {
+    const messageIds = ["m1", "m2"];
+
+    expect(injectedMessageIds({ type: STEERING, data: { messageIds } })).toBe(messageIds);
+  });
+
+  it("is an empty list for a marker that names no ids array", () => {
+    expect(injectedMessageIds({ type: STEERING })).toEqual([]);
+    expect(injectedMessageIds({ type: STEERING, data: { messageIds: "m1" } })).toEqual([]);
+  });
+});
 
 function assistantWith(type: string, data: unknown) {
   return { id: "a1", role: "assistant" as const, parts: [{ type, data }] } as any;

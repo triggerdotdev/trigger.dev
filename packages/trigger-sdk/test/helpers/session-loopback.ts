@@ -33,6 +33,24 @@ export type LoopbackOptions = {
   recordsStatus?: number;
   /** Holds every `.out` subscription until it settles. */
   outGate?: Promise<void>;
+  /**
+   * Holds an append's response (the record is already delivered) until the promise settles;
+   * `attempt` counts this message id's appends from 1.
+   */
+  holdAppendResponse?: (
+    messageId: string | undefined,
+    attempt: number
+  ) => Promise<void> | undefined;
+  /** Answers the append of a message id without the `seq` an older webapp or a lost idempotency claim leaves out. */
+  omitAppendSeq?: (messageId: string | undefined) => boolean;
+  /** Answers an append with this response instead, delivering nothing; `attempt` counts this message id's appends from 1. */
+  refuseAppend?: (messageId: string | undefined, attempt: number) => Response | undefined;
+  /**
+   * Another session, the one an app's `setSession` installs: an append that carries its
+   * token goes to that session's own `.in`, numbered from `firstSeq`, which no agent reads.
+   * Reads still serve the harness's session.
+   */
+  replacementSession?: { token: string; firstSeq: number };
 };
 
 /**
@@ -44,19 +62,31 @@ export type LoopbackOptions = {
  */
 export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions = {}) {
   let nextSeq = options.firstSeq ?? 1;
+  let nextReplacementSeq = options.replacementSession?.firstSeq ?? 1;
   const state = { recordReads: 0, appends: [] as LoopbackAppend[] };
+  const attempts = new Map<string | undefined, number>();
   const original = global.fetch;
   global.fetch = (async (url: string | URL, init?: RequestInit) => {
     const urlStr = typeof url === "string" ? url : url.toString();
     if (urlStr.endsWith("/in/append")) {
-      const seq = nextSeq++;
       const body = JSON.parse(String(init?.body));
-      state.appends.push({
-        authorization: new Headers(init?.headers).get("Authorization"),
-        payload: body.payload ?? {},
-      });
+      const messageId: string | undefined = body?.payload?.message?.id;
+      const attempt = (attempts.get(messageId) ?? 0) + 1;
+      attempts.set(messageId, attempt);
+      const refused = options.refuseAppend?.(messageId, attempt);
+      if (refused) return refused;
+      const authorization = new Headers(init?.headers).get("Authorization");
+      state.appends.push({ authorization, payload: body.payload ?? {} });
+      if (
+        options.replacementSession &&
+        authorization === `Bearer ${options.replacementSession.token}`
+      ) {
+        return Response.json({ ok: true, seq: nextReplacementSeq++ });
+      }
+      const seq = nextSeq++;
       await harness.deliverInput(body, seq);
-      return Response.json({ ok: true, seq });
+      await options.holdAppendResponse?.(messageId, attempt);
+      return Response.json(options.omitAppendSeq?.(messageId) ? { ok: true } : { ok: true, seq });
     }
     if (urlStr.includes("/out/records")) {
       state.recordReads++;

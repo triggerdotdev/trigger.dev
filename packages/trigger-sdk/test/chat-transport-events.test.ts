@@ -142,6 +142,36 @@ describe("transport send events", () => {
     });
   });
 
+  // characterization: the turn counts below are what the transport did before pending steers
+  // were tracked. The event and the result reach their observers on those turns, so a change
+  // to the awaits on the steer path moves code that runs between two of them. They count every
+  // await on that path: `sendWithEvents`, `callWithAuthRetry`, `appendInput` reading the stubbed
+  // fetch's `Response`, and the `async` wrapper in `steer`. If a count moves (an await change, or
+  // a Node or undici upgrade that reads a body differently), re-measure it on the code from
+  // before pending steers were tracked, and update it only if that moves too.
+  it("characterization: sendPendingMessage fires message-sent and resolves on the same microtask turns", async () => {
+    const trace: string[] = [];
+    const { transport } = makeTransport({
+      onEvent: (event) => {
+        if (event.type === "message-sent") trace.push("message-sent");
+      },
+    });
+
+    const result = transport.sendPendingMessage("c1", user("steer", "u-2"));
+    void result.then(() => trace.push("resolved"));
+    let ticks = Promise.resolve();
+    for (let turn = 1; turn <= 80; turn++)
+      ticks = ticks.then(() => void trace.push(`tick ${turn}`));
+    await Promise.all([result, ticks]);
+
+    const turnsBefore = (marker: string) =>
+      trace.filter((entry, at) => entry.startsWith("tick") && at < trace.indexOf(marker)).length;
+    expect({ sent: turnsBefore("message-sent"), resolved: turnsBefore("resolved") }).toEqual({
+      sent: 10,
+      resolved: 12,
+    });
+  });
+
   it("emits action and stop send events", async () => {
     const { transport, events } = makeTransport();
 

@@ -31,6 +31,18 @@ import type { InferUITools, ToolSet, UIDataTypes, UIMessage } from "ai";
 export const PENDING_MESSAGE_INJECTED_TYPE = "data-pending-message-injected" as const;
 
 /**
+ * The message ids a `data-pending-message-injected` chunk or part names, as its own array;
+ * undefined for anything else. The client's reader of the marker's ids: it runs on every data
+ * chunk, so for a chunk that is not the marker it is a type compare and allocates nothing.
+ */
+export function injectedMessageIds(chunk: unknown): string[] | undefined {
+  const part = chunk as { type?: unknown; data?: { messageIds?: unknown } } | null;
+  if (part?.type !== PENDING_MESSAGE_INJECTED_TYPE) return undefined;
+  const ids = part.data?.messageIds;
+  return Array.isArray(ids) ? ids : [];
+}
+
+/**
  * Message-part `type` value marking where `chat.inject` messages drained
  * mid-turn reached the model. Separate from the pending-message type so
  * clients that render injection markers do not render these.
@@ -507,6 +519,21 @@ export function turnStartInSeq(
 }
 
 /**
+ * The `.in` seqs a `turn-join` record names: the messages folded into the running
+ * turn. Empty when it names none; an unreadable seq is left out.
+ */
+export function turnJoinSeqs(
+  headers: ReadonlyArray<readonly [string, string]> | undefined
+): number[] {
+  const raw = headerValue(headers, TURN_START_IN_SEQ_HEADER);
+  if (raw === undefined) return [];
+  return raw
+    .split(",")
+    .map((part) => Number.parseInt(part, 10))
+    .filter((seq) => !Number.isNaN(seq));
+}
+
+/**
  * Whether a `turn-join` record names `.in` seq `seq` among the messages folded
  * into the running turn.
  */
@@ -514,9 +541,7 @@ export function turnJoinCovers(
   headers: ReadonlyArray<readonly [string, string]> | undefined,
   seq: number
 ): boolean {
-  const raw = headerValue(headers, TURN_START_IN_SEQ_HEADER);
-  if (raw === undefined) return false;
-  return raw.split(",").some((part) => Number.parseInt(part, 10) === seq);
+  return turnJoinSeqs(headers).includes(seq);
 }
 
 /**

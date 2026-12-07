@@ -27,6 +27,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { TriggerChatTransport, type TriggerChatTransportOptions } from "./chat.js";
 import type { AnyTask, TaskIdentifier } from "@trigger.dev/core/v3";
 import {
+  injectedMessageIds,
   PENDING_MESSAGE_INJECTED_TYPE,
   type InferChatClientData,
   type InferChatUIMessage,
@@ -421,9 +422,7 @@ export function isInjectionPart(part: unknown): boolean {
 
 /** @internal */
 export function injectedMessageIdsOf(part: unknown): string[] {
-  if (!isInjectionPart(part)) return [];
-  const ids = (part as any).data?.messageIds;
-  return Array.isArray(ids) ? ids : [];
+  return injectedMessageIds(part) ?? [];
 }
 
 /** @internal */
