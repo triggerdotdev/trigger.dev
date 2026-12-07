@@ -1331,8 +1331,19 @@ async function runStationaryScenario(redisContainer: any) {
     const seededExpiresAt: number[] = new Array(B);
     for (const m of members) hintKeyOf[Number(m.split(":ck:s")[1])] = m.replace(":ck:", ":ckHint:");
     const seedAt = Date.now();
+    // A key parks, and so waits for its park or a wake, only if it has a waiter entry: a read
+    // below the park rate keeps the 1s retry and records none. Seed a park for those keys only.
+    const waiterOf = async (idx: number[]): Promise<boolean[]> => {
+      const pipe = queue.redis.pipeline();
+      for (const k of idx) {
+        const gateBase = hintKeyOf[k]!.split(":queue:")[0] + `:queue:${sessionGate}`;
+        pipe.exists(`${gateBase}:ckWaiters:k${k}`);
+      }
+      return ((await pipe.exec()) as Array<[unknown, number]>).map(([, v]) => Number(v) === 1);
+    };
     for (let i = 0; i < B; i += 500) {
       const batch = hintKeyOf.slice(i, i + 500);
+      const hasWaiter = await waiterOf(batch.map((_, j) => i + j));
       const raws: Array<string | null> = await queue.redis.mget(...batch);
       const pipe = queue.redis.pipeline();
       raws.forEach((raw, j) => {
@@ -1348,7 +1359,9 @@ async function runStationaryScenario(redisContainer: any) {
         // Switched off, a blocked key is on the 1s retry like today, however parking is installed.
         const delay =
           PARK_RATE && process.env.BENCH_PARK_ACTIVE !== "0"
-            ? Math.min(PARK_MAX_MS, Math.max(1000, Math.floor((B * 1000) / PARK_RATE)))
+            ? hasWaiter[j]
+              ? Math.min(PARK_MAX_MS, Math.max(1000, Math.floor((B * 1000) / PARK_RATE)))
+              : 1000
             : Math.min(cap, Math.max(1000, Math.floor(age / 6)));
         const member = batch[j]!.replace(":ckHint:", ":ck:");
         pipe.zadd(ckIndexKey, "XX", seedAt + Math.floor(Math.random() * delay), member);

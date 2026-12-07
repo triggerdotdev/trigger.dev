@@ -129,6 +129,11 @@ const ack = (queue: any, runId: string) =>
 /** The waiters zset of GATE's per-key pool `key`. */
 const waiters = (gate = GATE, key = "A") =>
   `${KEY_PREFIX}${keys.queueKey(env, gate)}:ckWaiters:${key}`;
+/** The environment's parked marker, set by every park; wakes return at once without it. */
+const gateParked = () => `${KEY_PREFIX}${keys.queueKey(env, GATE).split(":queue:")[0]}:gateParked`;
+/** The busy marker of GATE's per-key pool `key`, set by parks at or above the park rate. */
+const parkBusy = (gate = GATE, key = "A") =>
+  `${KEY_PREFIX}${keys.queueKey(env, gate)}:ckParkBusy:${key}`;
 
 /** The sub-queue's ckIndex score, or null when it is not in the index. */
 const ckScore = (redisContainer: any, session: string) =>
@@ -218,15 +223,350 @@ describe("gate park", () => {
         await blockTenantA(queue, redisContainer, 5);
         const before = Date.now();
         expect(await dequeueDue(queue, redisContainer)).toEqual([]);
-        // Ten not yet due, at one a second: 10s above the 1s floor's 1s, spread by a quarter either way.
+        // Fifteen waiting (ten not yet due plus the five read) at one a second: 15s, its 14s above
+        // the 1s floor spread by a quarter either way.
         for (let i = 0; i < 5; i++) {
           const score = (await ckScore(redisContainer, `a-session-${i}`))!;
-          expect(score).toBeGreaterThan(before + 7_000);
-          expect(score).toBeLessThanOrEqual(Date.now() + 1000 + 9000 * 1.25);
+          expect(score).toBeGreaterThan(before + 11_000);
+          expect(score).toBeLessThanOrEqual(Date.now() + 1000 + 14_000 * 1.25);
         }
         const members = await raw(redisContainer, (redis) => redis.zrange(waiters(), 0, -1));
         expect(members).toHaveLength(5);
         expect(members[0]).toBe(`${keys.masterQueueKeyForShard(shard())}|${QUEUE}:ck:a-session-0`);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: a block on a queue with a small backlog parked anyway, paying for a waiter entry
+  // and its upkeep for a park no longer than the retry.
+  redisTest(
+    "a block on a queue with fewer waiting than the park rate keeps the 1s retry and records no waiter",
+    async ({ redisContainer }) => {
+      // Ten waiting, below the default rate of 50.
+      const queue = createQueue(redisContainer, {});
+      try {
+        await blockTenantA(queue, redisContainer, 5);
+        const before = Date.now();
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        for (let i = 0; i < 5; i++) {
+          const score = (await ckScore(redisContainer, `a-session-${i}`))!;
+          expect(score).toBeGreaterThanOrEqual(before + 1000);
+          expect(score).toBeLessThanOrEqual(Date.now() + 1000);
+        }
+        expect(await waitersKeys(redisContainer)).toEqual([]);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: the threshold set too high, so a backlog at the park rate is not parked.
+  redisTest(
+    "a block on a queue with at least the park rate waiting is parked",
+    async ({ redisContainer }) => {
+      // Ten waiting at five a second: a 2s park, spread by a quarter either way above the floor.
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 5 });
+      try {
+        await blockTenantA(queue, redisContainer, 3);
+        const before = Date.now();
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        for (let i = 0; i < 3; i++) {
+          const score = (await ckScore(redisContainer, `a-session-${i}`))!;
+          expect(score).toBeGreaterThan(before + 1000);
+        }
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(3);
+        // The pool is busy for twice the longest park (60s by default).
+        const busyTtl = await raw(redisContainer, (redis) => redis.pttl(parkBusy()));
+        expect(busyTtl).toBeGreaterThan(110_000);
+        expect(busyTtl).toBeLessThanOrEqual(120_000);
+
+        // A marker with more than one longest park left is not rewritten by the next park; one
+        // with less is renewed to two.
+        await raw(redisContainer, (redis) => redis.pexpire(parkBusy(), 90_000));
+        await enqueue(queue, "a3", "a-session-3", Date.now() - 50_000, A);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.pttl(parkBusy()))).toBeLessThanOrEqual(
+          90_000
+        );
+        await raw(redisContainer, (redis) => redis.pexpire(parkBusy(), 30_000));
+        await enqueue(queue, "a4", "a-session-4", Date.now() - 50_000, A);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.pttl(parkBusy()))).toBeGreaterThan(
+          110_000
+        );
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: the threshold moved from "fewer than the rate" to "at most the rate", so a queue
+  // with exactly the rate waiting records no waiter (both park and retry last 1s there).
+  redisTest(
+    "a block on a queue with exactly the park rate waiting is parked",
+    async ({ redisContainer }) => {
+      // Eleven at eleven a second: ten idle waiting plus the one blocked sub-queue being read.
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 11 });
+      try {
+        await blockTenantA(queue, redisContainer, 1);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(1);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: a backlog blocked all at once counted as nothing waiting (its retries come due
+  // together, so the not-yet-due count stays near zero), so it never parks and is never woken.
+  redisTest(
+    "a backlog blocked all at once at or above the park rate is parked and woken",
+    async ({ redisContainer }) => {
+      // Default rate 50: 60 blocked plus the helper's 10 idle sub-queues.
+      const queue = createQueue(redisContainer, {});
+      try {
+        await blockTenantA(queue, redisContainer, 60);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        // A second round as a consumer reads it a second later: all 60 are due together.
+        await sleep(1_100);
+        expect(await dequeue(queue)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(60);
+
+        await ack(queue, "holder");
+        expect(await dequeue(queue)).toEqual(["a0"]);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: sub-queues this dequeue already backed off at their own key limit counted twice
+  // (once as read, once as not yet due), so a lone gate block below the rate parks and marks
+  // its pool busy instead of taking the retry.
+  redisTest(
+    "sub-queues backed off earlier in the dequeue are counted once towards the park rate",
+    async ({ redisContainer }) => {
+      // Default rate 50: 25 sub-queues at their own key limit, then one gate-blocked sub-queue.
+      const queue = createQueue(redisContainer, {});
+      try {
+        await queue.updateQueueConcurrencyLimits(env, GATE, 1);
+        await hold(queue, redisContainer);
+        await queue.updateQueueConcurrencyLimits(env, QUEUE, 1);
+        const t0 = Date.now() - 100_000;
+        for (let i = 0; i < 25; i++) {
+          await enqueue(queue, `s${i}-1`, `self-${i}`, t0 + i);
+          await enqueue(queue, `s${i}-2`, `self-${i}`, t0 + 100 + i);
+        }
+        // Admit each key's first run, so every key sits at its own limit of one.
+        const admitted: string[] = [];
+        for (let pass = 0; pass < 10 && admitted.length < 25; pass++) {
+          admitted.push(...(await dequeueDue(queue, redisContainer)));
+        }
+        expect(admitted.sort()).toEqual(Array.from({ length: 25 }, (_, i) => `s${i}-1`).sort());
+        await enqueue(queue, "a0", "a-session-0", t0 + 200, A);
+
+        // One dequeue reads the 25 keys first (older scores), backs each off into the future at
+        // its own limit, then reaches a0, blocked at the full pool. 25 backed off plus a0 itself
+        // is 26 waiting: below the rate, so a0 takes the retry.
+        await raw(redisContainer, async (redis) => {
+          const now = Date.now();
+          for (let i = 0; i < 25; i++) {
+            await redis.zadd(ckIndex(), now - 60_000 + i, keys.queueKey(env, QUEUE, `self-${i}`));
+          }
+          await redis.zadd(ckIndex(), now - 30_000, keys.queueKey(env, QUEUE, "a-session-0"));
+          await redis.zadd(masterKey(), 0, keys.toCkWildcard(keys.queueKey(env, QUEUE, "any")));
+        });
+        expect(await dequeue(queue)).toEqual([]);
+        // Every self key was read and backed off, so a0 really came after them.
+        for (let i = 0; i < 25; i++) {
+          expect(await ckScore(redisContainer, `self-${i}`)).toBeGreaterThan(Date.now());
+        }
+        expect(await waitersKeys(redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.exists(parkBusy()))).toBe(0);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: the retry below the rate scheduled past the head's TTL, holding back the runs
+  // behind an expiring head for up to a second when a park would not have.
+  redisTest(
+    "a block below the park rate retries no later than the head's TTL",
+    async ({ redisContainer }) => {
+      // Ten waiting, below the default rate of 50.
+      const queue = createQueue(redisContainer, {});
+      try {
+        await blockTenantA(queue, redisContainer, 0);
+        const ttlExpiresAt = Date.now() + 400;
+        await enqueue(queue, "a0", "a-session-0", Date.now() - 50_000, A, { ttlExpiresAt });
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        const score = (await ckScore(redisContainer, "a-session-0"))!;
+        expect(score).toBeLessThanOrEqual(ttlExpiresAt);
+        expect(await waitersKeys(redisContainer)).toEqual([]);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: the last keys of a draining backlog dropped to the 1s retry once wakes have popped
+  // its waiters empty, so freed slots sit idle until the retry comes round; or parks below the
+  // rate keeping the pool busy for good.
+  redisTest(
+    "a busy pool keeps parking its keys below the park rate after its waiters are emptied, without extending the marker",
+    async ({ redisContainer }) => {
+      // Ten waiting at five a second parks and creates the pool's waiters.
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 5 });
+      try {
+        await blockTenantA(queue, redisContainer, 3);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(3);
+
+        // The backlog drains below the rate, wakes have popped its waiters empty (Redis then
+        // removes the zset), a new key blocks, and the busy marker has 5s left.
+        await raw(redisContainer, async (redis) => {
+          for (let i = 0; i < 10; i++) {
+            await redis.zrem(ckIndex(), keys.queueKey(env, QUEUE, `idle-${i}`));
+          }
+          await redis.del(waiters());
+          await redis.pexpire(parkBusy(), 5_000);
+        });
+        await enqueue(queue, "a3", "a-session-3", Date.now() - 50_000, A);
+        const before = Date.now();
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+
+        const members: string[] = await raw(redisContainer, (redis) =>
+          redis.zrange(waiters(), 0, -1)
+        );
+        expect(members).toHaveLength(4);
+        expect(members.some((m) => m.endsWith(":ck:a-session-3"))).toBe(true);
+        // Parked for the 1s floor; the marker left as it was; the recreated waiters expire.
+        const score = (await ckScore(redisContainer, "a-session-3"))!;
+        expect(score).toBeGreaterThanOrEqual(before + 1000);
+        expect(score).toBeLessThanOrEqual(Date.now() + 1000);
+        expect(await raw(redisContainer, (redis) => redis.pttl(parkBusy()))).toBeLessThanOrEqual(
+          5_000
+        );
+        const waitersTtl = await raw(redisContainer, (redis) => redis.pttl(waiters()));
+        expect(waitersTtl).toBeGreaterThan(0);
+        expect(waitersTtl).toBeLessThanOrEqual(120_000);
+
+        await ack(queue, "holder");
+        expect(await dequeue(queue)).toEqual(["a0"]);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: a pool that stays in parking once its busy marker has expired, paying for waiter
+  // entries on a backlog below the rate.
+  redisTest(
+    "a pool whose busy marker has expired returns to the 1s retry below the park rate",
+    async ({ redisContainer }) => {
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 5 });
+      try {
+        await blockTenantA(queue, redisContainer, 3);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(3);
+
+        await raw(redisContainer, async (redis) => {
+          for (let i = 0; i < 10; i++) {
+            await redis.zrem(ckIndex(), keys.queueKey(env, QUEUE, `idle-${i}`));
+          }
+          await redis.del(parkBusy(), waiters());
+        });
+        const before = Date.now();
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+
+        // Back on the retry: no waiter recorded, so no waiters zset.
+        expect(await waitersKeys(redisContainer)).toEqual([]);
+        for (let i = 0; i < 3; i++) {
+          const score = (await ckScore(redisContainer, `a-session-${i}`))!;
+          expect(score).toBeGreaterThanOrEqual(before + 1000);
+          expect(score).toBeLessThanOrEqual(Date.now() + 1000);
+        }
+        expect(await raw(redisContainer, (redis) => redis.exists(parkBusy()))).toBe(0);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: a park that does not mark its environment, or marks it for less time than its
+  // waiters live, so a later release skips a wake a waiter is still owed.
+  redisTest(
+    "a park marks its environment parked for at least as long as its waiters live",
+    async ({ redisContainer }) => {
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 1 });
+      try {
+        await blockTenantA(queue, redisContainer, 1);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        const [markerTtl, waitersTtl] = await raw(redisContainer, async (redis) => [
+          await redis.pttl(gateParked()),
+          await redis.pttl(waiters()),
+        ]);
+        expect(markerTtl).toBeGreaterThan(110_000);
+        expect(markerTtl).toBeLessThanOrEqual(120_000);
+        expect(markerTtl).toBeGreaterThanOrEqual(waitersTtl);
+
+        // A longer mark, from parks under a longer longest park, is never shortened.
+        await raw(redisContainer, (redis) => redis.pexpire(gateParked(), 600_000));
+        await enqueue(queue, "a1", "a-session-1", Date.now() - 50_000, A);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.pttl(gateParked()))).toBeGreaterThan(
+          590_000
+        );
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: a release that pops the pools' waiters without first checking that anything in its
+  // environment is parked, the two wasted commands a release paid when nothing parks.
+  redisTest(
+    "a release in an environment with nothing parked does not wake",
+    async ({ redisContainer }) => {
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 1 });
+      try {
+        await blockTenantA(queue, redisContainer, 1);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        const parkedUntil = (await ckScore(redisContainer, "a-session-0"))!;
+        // The mark is gone (as once every park has expired); the waiter entry is left in place.
+        await raw(redisContainer, (redis) => redis.del(gateParked()));
+
+        await ack(queue, "holder");
+        expect(await dequeue(queue)).toEqual([]);
+        expect(await ckScore(redisContainer, "a-session-0")).toBe(parkedUntil);
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(1);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  // Catches: a wake that depends on the backlog at release time, stranding keys parked while
+  // the backlog was large.
+  redisTest(
+    "a run parked while its queue's backlog was large is woken after the backlog shrinks",
+    async ({ redisContainer }) => {
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 1 });
+      try {
+        await blockTenantA(queue, redisContainer, 1);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(1);
+        await raw(redisContainer, async (redis) => {
+          for (let i = 0; i < 10; i++) {
+            await redis.zrem(ckIndex(), keys.queueKey(env, QUEUE, `idle-${i}`));
+          }
+        });
+
+        await ack(queue, "holder");
+        expect(await dequeue(queue)).toEqual(["a0"]);
       } finally {
         await queue.quit();
       }
@@ -738,7 +1078,8 @@ describe("gate park", () => {
 
   // Catches: a pool that stays full keeping a waiter for every sub-queue that ever parked on it.
   redisTest("a pool keeps its oldest 1000 waiters", async ({ redisContainer }) => {
-    const queue = createQueue(redisContainer, { rechecksPerSecond: 50 });
+    // A rate the ten idle sub-queues already reach, so the first call parks rather than retries.
+    const queue = createQueue(redisContainer, { rechecksPerSecond: 1 });
     try {
       await blockTenantA(queue, redisContainer, 0);
       const t0 = Date.now() - 100_000;

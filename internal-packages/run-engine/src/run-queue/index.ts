@@ -153,12 +153,41 @@ local function __waitersKey(setKey)
   if p then return string.sub(variant, 1, p - 1) .. ':ckWaiters:' .. string.sub(variant, p + 4) end
   return variant .. ':waiters'
 end
+-- A pool's busy marker, named the same way: <base>:ckParkBusy:<key>, <base>:parkBusy or
+-- <base>:groupParkBusy. Set by parks at or above the park rate; wakes never remove it.
+local function __parkBusyKey(setKey)
+  local group = ':groupConcurrency'
+  if string.sub(setKey, -#group) == group then
+    return string.sub(setKey, 1, -#group - 1) .. ':groupParkBusy'
+  end
+  local variant = string.sub(setKey, 1, -#':currentConcurrency' - 1)
+  local p = string.find(variant, ':ck:', 1, true)
+  if p then return string.sub(variant, 1, p - 1) .. ':ckParkBusy:' .. string.sub(variant, p + 4) end
+  return variant .. ':parkBusy'
+end
+-- An environment's parked marker: <env>:gateParked, set by every park for twice the longest park
+-- (never shortened), so it outlives every waiters zset in the environment. A wake in an
+-- environment without it has no waiter to pop and returns at once. Read once per pool's
+-- environment a call; a park in the same call marks it set.
+local __envParked = {}
+local function __envParkedKey(setKey)
+  local q = string.find(setKey, ':queue:', 1, true)
+  if not q then return nil end
+  return string.sub(setKey, 1, q - 1) .. ':gateParked'
+end
 -- Pops until count waiters are woken, dropping dead entries (a sub-queue gone or already due)
 -- on the way. It pops no more once 20 have been dropped; a pop takes up to count entries, so a
 -- reconcile wake for many pruned slots can drop more than 20 in its one pop.
 local function __poolWake(setKey, keyPrefix, count)
   local q = string.find(setKey, ':queue:', #keyPrefix + 1, true)
   if not q then return end
+  local parkedKey = __envParkedKey(setKey)
+  local parked = __envParked[parkedKey]
+  if parked == nil then
+    parked = redis.call('EXISTS', parkedKey) == 1
+    __envParked[parkedKey] = parked
+  end
+  if not parked then return end
   local envPart = string.sub(setKey, #keyPrefix + 1, q + 6)
   local waitersKey = __waitersKey(setKey)
   local woken, dropped = 0, 0
@@ -1399,9 +1428,14 @@ export type RunQueueOptions = {
      * head run's TTL. It also waits on its pool, and a slot freed there by a gate release or a
      * reconcile prune makes the oldest few waiters due at once. So a queue re-reads about
      * `rechecksPerSecond` blocked sub-queues a second, however many there are, up to
-     * `rechecksPerSecond * maxMs / 1000` of them. Capacity freed any other way (a limit raised,
-     * gates switched off, a run of the gate's own queue finishing, a waiter past a pool's oldest
-     * 1000) is found when the park ends.
+     * `rechecksPerSecond * maxMs / 1000` of them. A queue with fewer than `rechecksPerSecond`
+     * sub-queues waiting or being read keeps the 1s retry and records no waiter, since its park would be the
+     * 1s floor, unless its pool parked a key at or above that rate in the last `maxMs` (up to
+     * `2 * maxMs`):
+     * then its keys keep being parked and woken, so the end of a draining backlog is not left
+     * to the retry. Capacity freed any other way (a limit raised, gates switched off, a run of
+     * the gate's own queue finishing, a waiter past a pool's oldest 1000) is found when the park
+     * ends.
      */
     park?: {
       /**
@@ -6398,15 +6432,61 @@ ${gatesLua}${parkLua(`
 -- parkMaxMs and no later than its head's TTL, where parked is how many sub-queues of this
 -- queue are not yet due (counted once a call). It also waits on its pool (see __poolWake).
 -- A block with no pool to wait on, or at a pool its own check just pruned, keeps the 1s retry.
+-- So does a block on a queue with fewer than parkRate sub-queues waiting or being read, unless its pool is
+-- busy: its park would be the 1s floor, the retry's own length, so it records no waiter and runs
+-- the retry's one command. A pool is busy for 1-2 * parkMaxMs after its last park at or above the
+-- rate (its parkBusy marker, which wakes never remove), so the last keys of a draining backlog
+-- keep being woken as slots free. Parks below the rate do not extend the marker or the waiters'
+-- expiry, so a pool returns to the retry once that backlog is over.
 local parkRate, parkMaxMs = tonumber(ARGV[15]), tonumber(ARGV[16])
 local parkedCount = nil
-local function __park(candidate, ckQueueName, messageScore)
+local poolBusy = {}
+local envMarked = {}
+local function __park(candidate, ckQueueName, messageScore, dueUnread)
   if not __parkPool then
     redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)
     return
   end
   if parkedCount == nil then
-    parkedCount = redis.call('ZCOUNT', ckIndexKey, '(' .. currentTime, '+inf')
+    -- The sub-queues this call read and has not handled yet are due, and may be blocked too.
+    -- Count them, or a burst blocked all at once never reaches the rate: its retries all come
+    -- due together, so the not-yet-due count stays near zero. Those it has handled are counted
+    -- by the ZCOUNT once a backoff or park moved them into the future, so are left out here.
+    -- Counting runnable ones too only errs towards parking.
+    parkedCount = redis.call('ZCOUNT', ckIndexKey, '(' .. currentTime, '+inf') + dueUnread
+  end
+  local belowRate = parkedCount < parkRate
+  local busyKey = __parkBusyKey(__parkPool)
+  if belowRate then
+    local busy = poolBusy[busyKey]
+    if busy == nil then
+      busy = redis.call('EXISTS', busyKey) == 1
+      poolBusy[busyKey] = busy
+    end
+    if not busy then
+      -- The retry, no later than the head's TTL, as a park would be.
+      local retryAt = currentTime + 1000
+      if type(__parkTtl) == 'number' and __parkTtl > 0 and __parkTtl < retryAt then retryAt = __parkTtl end
+      redis.call('ZADD', ckIndexKey, retryAt, ckQueueName)
+      return
+    end
+  elseif poolBusy[busyKey] == nil then
+    -- Once per pool a call, and only once less than one longest park is left, so a busy pool's
+    -- marker is rewritten about once a longest park, not on every park. It never shortens the
+    -- marker, and a pool stays busy for one to two longest parks after its last park here.
+    if redis.call('PTTL', busyKey) < parkMaxMs then
+      redis.call('SET', busyKey, '1', 'PX', 2 * parkMaxMs)
+    end
+    poolBusy[busyKey] = true
+  end
+  -- Once per environment a call: mark it parked, never shortening the mark.
+  local parkedKey = __envParkedKey(__parkPool)
+  if parkedKey and not envMarked[parkedKey] then
+    if redis.call('PTTL', parkedKey) < 2 * parkMaxMs then
+      redis.call('SET', parkedKey, '1', 'PX', 2 * parkMaxMs)
+    end
+    envMarked[parkedKey] = true
+    __envParked[parkedKey] = true
   end
   local parkMs = math.min(parkMaxMs, math.max(1000, math.floor(parkedCount * 1000 / parkRate)))
   -- Spread above the 1s floor, +-25% by candidate, so one call's parks do not come due together.
@@ -6422,7 +6502,9 @@ local function __park(candidate, ckQueueName, messageScore)
       redis.call('ZREMRANGEBYRANK', waitersKey, 1000, -1)
     end
     -- Never shorten the expiry: keys parked under a longer max still need their waiter entry.
-    if redis.call('PTTL', waitersKey) < 2 * parkMaxMs then
+    -- A park below the rate lasts the 1s floor: it only gives waiters it created an expiry.
+    local ttl = redis.call('PTTL', waitersKey)
+    if (not belowRate and ttl < 2 * parkMaxMs) or ttl < 0 then
       redis.call('PEXPIRE', waitersKey, 2 * parkMaxMs)
     end
   end
@@ -6653,7 +6735,7 @@ for candidate, ckQueueName in ipairs(ckQueues) do
       end
 
       if blockedByGates then
-        ${parkLua("__park(candidate, ckQueueName, messageScore)") || "redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)"}
+        ${parkLua("__park(candidate, ckQueueName, messageScore, #ckQueues - candidate + 1)") || "redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)"}
       else
         local earliest = redis.call('ZRANGE', fullQueueKey, 0, 0, 'WITHSCORES')
         if #earliest == 0 then
