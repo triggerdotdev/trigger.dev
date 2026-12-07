@@ -118,13 +118,22 @@ export function Select({
 }
 
 /** Switch's track and thumb ("small" or "medium" variant). */
-export function Switch({ size, checked }: { size: "small" | "medium"; checked?: boolean }) {
+export function Switch({
+  size,
+  checked,
+  warning,
+}: {
+  size: "small" | "medium";
+  checked?: boolean;
+  /** The "minimal/warning" variant: on in the warning color. */
+  warning?: boolean;
+}) {
   const track = size === "small" ? "h-3 w-5.5" : "h-4 w-7.5";
   const thumb = size === "small" ? "h-2.5 w-2.5" : "h-3 w-3";
   const on = size === "small" ? "translate-x-2" : "translate-x-3.5";
   return (
     <div
-      className={`inline-flex shrink-0 items-center rounded-full border-2 border-transparent ${checked ? "bg-accent-fill" : "bg-background-raised"} ${track}`}
+      className={`inline-flex shrink-0 items-center rounded-full border-2 border-transparent ${checked ? (warning ? "bg-warning" : "bg-accent-fill") : "bg-background-raised"} ${track}`}
     >
       <span
         className={`${thumb} ${checked ? `${on} bg-white` : "translate-x-0 bg-white dark:bg-charcoal-200"} block rounded-full`}

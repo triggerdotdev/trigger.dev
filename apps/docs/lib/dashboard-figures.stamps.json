@@ -344,6 +344,63 @@
     "apps/webapp/app/components/primitives/FormButtons.tsx": "ab4e07df455e749ebbeace54978a00d357301329",
     "apps/webapp/app/components/primitives/Hint.tsx": "dc049ab0b0a79c0cbde88dad61a649423c0f9816"
   },
+  "mcp-access": {
+    "apps/webapp/app/routes/_app.orgs.$organizationSlug.settings.access/route.tsx": "796e1a252dcbeaed54ccdbf25982a220bb70b6ec",
+    "apps/webapp/app/routes/_app.orgs.$organizationSlug.settings.access/McpAccessSection.tsx": "de39ccb8fc9616014f10b35e0cb104494b886dbb",
+    "apps/webapp/app/utils/mcpClient.ts": "b61b5639d711d71580ca513a53ddd964a64a41af",
+    "apps/webapp/app/components/primitives/SettingsLayout.tsx": "83009002ff3d3cf2a45d5745f6138acf0becd03e",
+    "apps/webapp/app/components/primitives/Switch.tsx": "3df40a594d17d2b3f59c2e3b5d0742704d928856",
+    "apps/webapp/app/components/primitives/Table.tsx": "ac2682d2c25b94183ead99ce822892c5db872569",
+    "apps/webapp/app/components/primitives/Buttons.tsx": "4ab30562e301a3c2b73051192fee3495ef9b7502",
+    "apps/webapp/app/components/primitives/Headers.tsx": "2432987fbbe1a9ae959c9020994045e668844274",
+    "apps/webapp/app/components/primitives/Paragraph.tsx": "18c40edee38525da01199219bc5c5cea315fb836",
+    "apps/webapp/app/components/primitives/Label.tsx": "da27dee7eab79f9e55901a97c91632fc29f7bddd",
+    "apps/webapp/app/components/primitives/DateTime.tsx": "c8eef6ece79227171a41f74e96b31304342dd5f7"
+  },
+  "mcp-account-tokens": {
+    "apps/webapp/app/routes/account.tokens/route.tsx": "00cedb3db1eabfa0e61bd65426a39ac6359bed99",
+    "apps/webapp/app/components/primitives/Table.tsx": "ac2682d2c25b94183ead99ce822892c5db872569",
+    "apps/webapp/app/components/primitives/Badge.tsx": "6178c21c613d220226b875525fa1ce9130d314e1",
+    "apps/webapp/app/components/primitives/Buttons.tsx": "4ab30562e301a3c2b73051192fee3495ef9b7502",
+    "apps/webapp/app/components/primitives/PageHeader.tsx": "f86a94a64218aaee2da6d288dc1437a38ab35f98",
+    "apps/webapp/app/components/primitives/DateTime.tsx": "c8eef6ece79227171a41f74e96b31304342dd5f7",
+    "apps/webapp/app/components/primitives/Tooltip.tsx": "c3a6406bc96df72c750d4b792bea24c1770d3f70"
+  },
+  "mcp-confirm": {
+    "apps/webapp/app/routes/mcp.confirm.$confirmationId/route.tsx": "ddd6b59a5820e8f148a6e4d41d05928e65329367",
+    "apps/webapp/app/mcp/confirm/confirmation.server.ts": "114635ecfec9000997891bab9632453fbfde7eff",
+    "apps/webapp/app/services/oauth/consent.server.ts": "ae391cd9f0ab87ede937e7b3fe1077c82cd1ddcc",
+    "apps/webapp/app/components/LoginPageLayout.tsx": "005a38d26ba6e8d98d3f9d6f01b96c0e0954dfbf",
+    "apps/webapp/app/components/primitives/CopyButton.tsx": "22f3c52c7afbc3ef8bcb835bda4f8d53ad78d37e",
+    "apps/webapp/app/components/primitives/Buttons.tsx": "4ab30562e301a3c2b73051192fee3495ef9b7502",
+    "apps/webapp/app/components/primitives/Headers.tsx": "2432987fbbe1a9ae959c9020994045e668844274",
+    "apps/webapp/app/components/primitives/Paragraph.tsx": "18c40edee38525da01199219bc5c5cea315fb836"
+  },
+  "mcp-consent": {
+    "apps/webapp/app/routes/account_.authorization-code.$authorizationCode/route.tsx": "fb3d86e7105395d617c6e47523994d03fed07557",
+    "apps/webapp/app/services/oauth/consent.server.ts": "ae391cd9f0ab87ede937e7b3fe1077c82cd1ddcc",
+    "apps/webapp/app/services/oauth/metadata.server.ts": "c02743873f5dc5fe697bba89557247b15843b2f7",
+    "apps/webapp/app/components/LoginPageLayout.tsx": "005a38d26ba6e8d98d3f9d6f01b96c0e0954dfbf",
+    "apps/webapp/app/components/primitives/Buttons.tsx": "4ab30562e301a3c2b73051192fee3495ef9b7502",
+    "apps/webapp/app/components/primitives/Headers.tsx": "2432987fbbe1a9ae959c9020994045e668844274",
+    "apps/webapp/app/components/primitives/Paragraph.tsx": "18c40edee38525da01199219bc5c5cea315fb836",
+    "apps/webapp/app/components/primitives/TextLink.tsx": "bffcc8d984d6a14d0006ec241ed6349c90d31d84"
+  },
+  "mcp-tool-confirmations": {
+    "apps/webapp/app/routes/_app.orgs.$organizationSlug.settings.access/route.tsx": "796e1a252dcbeaed54ccdbf25982a220bb70b6ec",
+    "apps/webapp/app/routes/_app.orgs.$organizationSlug.settings.access/McpAccessSection.tsx": "de39ccb8fc9616014f10b35e0cb104494b886dbb",
+    "apps/webapp/app/utils/mcpConfirmationArea.ts": "c712350a5cde5f1599864aff21d16bf79d8af6e2",
+    "apps/webapp/app/mcp/policy/catalogue.server.ts": "2e93ca38a37946d4b90e4f037f43df4b188008b9",
+    "apps/webapp/app/mcp/policy/accessPage.server.ts": "0672586fb21c538d0627f2b93b5a604f6dc97b4f",
+    "apps/webapp/app/mcp/tools/alertsManage.server.ts": "3006ce9a23e8acb641d94436cf07cc88253eb5f6",
+    "apps/webapp/app/mcp/tools/alertsWrite.server.ts": "b60afd5e1e76248dda2638dcf1012a51986d0253",
+    "apps/webapp/app/components/primitives/SettingsLayout.tsx": "83009002ff3d3cf2a45d5745f6138acf0becd03e",
+    "apps/webapp/app/components/primitives/Switch.tsx": "3df40a594d17d2b3f59c2e3b5d0742704d928856",
+    "apps/webapp/app/components/primitives/Input.tsx": "9cb2fccda21881a9339143b968207da3d37d42a1",
+    "apps/webapp/app/components/primitives/Table.tsx": "ac2682d2c25b94183ead99ce822892c5db872569",
+    "apps/webapp/app/components/primitives/Headers.tsx": "2432987fbbe1a9ae959c9020994045e668844274",
+    "apps/webapp/app/components/primitives/Paragraph.tsx": "18c40edee38525da01199219bc5c5cea315fb836"
+  },
   "metrics-dashboard": {
     "apps/webapp/app/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.dashboards.$dashboardKey/route.tsx": "3da38b026fcfd14408be36e918efd00ca0ff205e",
     "apps/webapp/app/presenters/v3/BuiltInDashboards.server.ts": "7c609322ab22701ec7fb427064d0e7234f9e17d2",

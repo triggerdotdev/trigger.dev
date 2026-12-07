@@ -1,12 +1,32 @@
 ---
-title: "MCP Introduction"
+title: "MCP servers"
 sidebarTitle: "Introduction"
-description: "Learn how to install and configure the Trigger.dev MCP Server"
+description: "Connect AI assistants to Trigger.dev: the CLI MCP server for local development and deployment, the remote MCP server for monitoring, troubleshooting and managing your projects."
 ---
 
-## What is the Trigger.dev MCP Server?
+**Trigger.dev has two MCP (Model Context Protocol) servers that give AI assistants tools to work with your projects.**
 
-The Trigger.dev MCP (Model Context Protocol) Server enables AI assistants to interact directly with your Trigger.dev projects. It provides a comprehensive set of tools to:
+- **The CLI MCP server** runs on your machine through the Trigger.dev CLI. It is built for local development, testing and deployment: it can set up a project, run the dev server, trigger tasks and deploy.
+- **The [remote MCP server](/mcp-remote)** runs on Trigger.dev. It gives an assistant access to most of the dashboard, for monitoring, troubleshooting, analytics and managing resources, with confirmations your organization controls.
+
+You can connect both. Tools they share have the same names.
+
+## Choose a server
+
+| | CLI server | Remote server |
+| --- | --- | --- |
+| Built for | Local development, testing and deployment | Monitoring, troubleshooting, analytics and managing resources |
+| Runs | On your machine: `npx trigger.dev@latest mcp` | On Trigger.dev: `https://mcp.trigger.dev/mcp` over Streamable HTTP |
+| Signs in with | Your CLI login, or a personal access token in `TRIGGER_ACCESS_TOKEN` | OAuth, or a personal access token |
+| Tools | The [shared tools](/mcp-tools), plus `deploy`, the dev server tools, CLI profiles and `initialize_project` | The [shared tools](/mcp-tools), plus [remote-only tools](/mcp-remote-tools) for logs, errors, queues, schedules, deployments, alerts and more |
+| Changes | Run when the assistant calls them. `--readonly` hides the write tools | Most ask for confirmation by default; owners and admins choose which can [run without asking](/mcp-remote#which-tools-ask) |
+| Access control | Your role in the organization | Your role, the connection's OAuth scopes, and the organization's [Access page](/mcp-remote#organization-access-settings) |
+
+To set up the remote server, see [Remote MCP server](/mcp-remote). The rest of this page covers the CLI server.
+
+## CLI MCP server
+
+The CLI MCP server gives an assistant tools to:
 
 - Search Trigger.dev documentation
 - Initialize new Trigger.dev projects
@@ -16,11 +36,7 @@ The Trigger.dev MCP (Model Context Protocol) Server enables AI assistants to int
 - Monitor run details and list runs with filtering options
 - Query your data with TRQL and run built-in dashboard metrics
 
-<Note>
-  This page covers the CLI MCP server, which runs locally and can deploy and run your dev server.
-</Note>
-
-## Installation
+### Installation
 
 The quickest way to get set up is the interactive installer:
 
@@ -30,7 +46,7 @@ npx trigger.dev@latest install-mcp
 
 It will detect your installed clients and configure them automatically. You can also copy-paste the config for your client below.
 
-## Client Configuration
+### Client Configuration
 
 Each client has a slightly different config format. Copy the snippet for your client into the appropriate file.
 
@@ -295,7 +311,7 @@ Each client has a slightly different config format. Copy the snippet for your cl
 
 After adding the config, restart your client. You should see a server named **trigger** connect automatically.
 
-## Authentication
+### Authentication
 
 The `search_docs` tool works without authentication, and so do the local-only tools `list_profiles`, `dev_server_status` and `stop_dev_server`. All other tools require you to be logged in via the [Trigger.dev CLI](/cli-login-commands). The first time you use an authenticated tool, your MCP client prompts you to log in.
 
@@ -358,9 +374,9 @@ The `mcp` command also accepts `--readonly`, which hides the tools that write to
 
 </Accordion>
 
-## Getting Started
+### Getting Started
 
-Once installed, you can start using the MCP server by asking your AI assistant questions like:
+Once installed, you can start using the CLI MCP server by asking your AI assistant questions like:
 
 - `"Search the trigger docs for a ffmpeg example"`
 - `"Initialize trigger.dev in my project"`
@@ -378,7 +394,10 @@ Once installed, you can start using the MCP server by asking your AI assistant q
 
 <CardGroup cols={2}>
   <Card title="MCP Tools" icon="wrench" href="/mcp-tools">
-    Explore all available MCP tools for managing your projects.
+    Explore the tools of both MCP servers.
+  </Card>
+  <Card title="Remote MCP server" icon="cloud" href="/mcp-remote">
+    Connect an assistant to the dashboard over HTTP.
   </Card>
   <Card title="Skills" icon="wand-magic-sparkles" href="/skills">
     Portable instruction sets that teach AI assistants Trigger.dev patterns.

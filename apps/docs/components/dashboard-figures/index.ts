@@ -25,6 +25,11 @@ import {
 } from "./environment-variables";
 import { EnvironmentVariablesNewFigure } from "./environment-variables-new";
 import { GitHubConnectRepoFigure } from "./github-connect-repo";
+import { McpAccessFigure } from "./mcp-access";
+import { McpAccountTokensFigure } from "./mcp-account-tokens";
+import { McpConfirmFigure } from "./mcp-confirm";
+import { McpConsentFigure } from "./mcp-consent";
+import { McpToolConfirmationsFigure } from "./mcp-tool-confirmations";
 import { MetricsDashboardFigure } from "./metrics-dashboard";
 import { PreviewBranchesFigure, PreviewBranchesRowMenuFigure } from "./preview-branches";
 import { PreviewBranchesNewFigure } from "./preview-branches-new";
@@ -79,6 +84,11 @@ export const figureComponents: Record<DashboardFigureName, ComponentType> = {
   "environment-variables-preview": EnvironmentVariablesPreviewFigure,
   "environment-variables-row-actions": EnvironmentVariablesRowActionsFigure,
   "github-connect-repo": GitHubConnectRepoFigure,
+  "mcp-access": McpAccessFigure,
+  "mcp-account-tokens": McpAccountTokensFigure,
+  "mcp-confirm": McpConfirmFigure,
+  "mcp-consent": McpConsentFigure,
+  "mcp-tool-confirmations": McpToolConfirmationsFigure,
   "metrics-dashboard": MetricsDashboardFigure,
   "preview-branches": PreviewBranchesFigure,
   "preview-branches-new": PreviewBranchesNewFigure,

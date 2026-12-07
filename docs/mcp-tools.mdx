@@ -1,8 +1,20 @@
 ---
-title: "MCP Tools"
+title: "MCP tools"
 sidebarTitle: "Tools"
-description: "Learn about how to use the tools available in the Trigger.dev MCP Server"
+description: "Tools of the Trigger.dev CLI MCP server, which the remote MCP server shares, with availability and confirmation marks."
 ---
+
+**This page lists the tools of the [CLI MCP server](/mcp-introduction). Every tool here is also on the [remote MCP server](/mcp-remote), except the ones marked CLI server only.** The remote server has [more tools of its own](/mcp-remote-tools), such as logs, errors, queues, schedules and deployments.
+
+Tools that change something carry a mark for the remote server:
+
+- **Asks first**: the remote server asks you to confirm the call in the dashboard. An organization owner or admin can let it run without asking.
+- **Always asks**: the remote server asks on every call.
+- **Never asks**: the remote server runs it without a confirmation.
+
+The CLI server runs these tools when the assistant calls them. Start it with `--readonly` to hide them. See [Confirmations](/mcp-remote#confirmations) for how confirmations work.
+
+`get_run_details`, `get_span_details` and `wait_for_run_to_complete` fill in a project, environment or branch you leave out from the run itself, if you can access the run and it matches what you did pass. On the remote server, every tool that needs a run ID does this when you pass no environment or branch; see [How the server handles context](/mcp-remote#how-the-server-handles-context).
 
 ## Documentation and Search Tools
 
@@ -14,6 +26,13 @@ Search the Trigger.dev documentation for guides, examples, and API references.
 - `"How do I create a scheduled task?"`
 - `"Show me webhook examples"`
 - `"What are the deployment options?"`
+
+### submit_feedback
+
+Report a problem with the Trigger.dev MCP server, SDK, or documentation to the Trigger.dev team: a confusing error, docs that disagree with what happened, or a missing capability. The assistant describes the problem in its own words, is told not to include secrets, credentials or your data, and tells you what it reported. Remote server: **Never asks**.
+
+**Example usage:**
+- `"Report that the list_runs error message was confusing"`
 
 ## Project Management Tools
 
@@ -35,7 +54,7 @@ List all projects in your Trigger.dev account.
 
 ### create_project_in_org
 
-Create a new project in an organization.
+Create a new project in an organization. Remote server: **Always asks**.
 
 **Example usage:**
 - `"Create a new project called 'my-app'"`
@@ -43,7 +62,7 @@ Create a new project in an organization.
 
 ### initialize_project
 
-Initialize Trigger.dev in your project with automatic setup and configuration.
+Initialize Trigger.dev in your project with automatic setup and configuration. **CLI server only.**
 
 **Example usage:**
 - `"Set up Trigger.dev in this project"`
@@ -59,9 +78,16 @@ Get the current worker for a project, including the worker version, SDK version,
 - `"What tasks are available?"`
 - `"Show me the tasks in dev"`
 
+### get_task_schema
+
+Get the payload schema of one task. Use `get_current_worker` first to see the task slugs.
+
+**Example usage:**
+- `"What payload does the email-notification task expect?"`
+
 ### trigger_task
 
-Trigger a task to run with a specific payload. You can add a delay, set tags, configure retries, choose a machine size, pick a region, set a TTL, or use an idempotency key.
+Trigger a task to run with a specific payload. You can add a delay, set tags, configure retries, choose a machine size, pick a region, set a TTL, or use an idempotency key. Remote server: **Asks first**.
 
 **Example usage:**
 - `"Run the email-notification task"`
@@ -77,6 +103,13 @@ Get detailed information about a specific task run, including logs and status. E
 **Example usage:**
 - `"Show me details for run run_abc123"`
 - `"Why did this run fail?"`
+
+### get_span_details
+
+Get one span of a run's trace: timing, attributes, and error info, plus model, tokens, cost and response data for AI spans. Use `get_run_details` first to find span IDs, shown as `[spanId]` in the trace.
+
+**Example usage:**
+- `"How many tokens did the LLM call in that run use?"`
 
 ### list_runs
 
@@ -96,7 +129,7 @@ Wait for a specific run to finish and return the result.
 
 ### cancel_run
 
-Cancel a running or queued run.
+Cancel a running or queued run. Remote server: **Asks first**.
 
 **Example usage:**
 - `"Cancel run run_abc123"`
@@ -104,7 +137,7 @@ Cancel a running or queued run.
 
 ### replay_run
 
-Replay a run as a new run of the same task, in the same environment. The new run reuses the original run's payload, metadata, tags, queue, concurrency key, and machine unless you override them. See [Replaying](/replaying) for how each option falls back.
+Replay a run as a new run of the same task, in the same environment. The new run reuses the original run's payload, metadata, tags, queue, concurrency key, and machine unless you override them. See [Replaying](/replaying) for how each option falls back. Remote server: **Asks first**.
 
 **Parameters:**
 - `runId` (required): The run to replay, starting with `run_`
@@ -120,7 +153,7 @@ Replay a run as a new run of the same task, in the same environment. The new run
 
 ### deploy
 
-Deploy your project to staging or production.
+Deploy your project to staging or production. **CLI server only.**
 
 **Example usage:**
 - `"Deploy to production"`
@@ -146,7 +179,7 @@ List all preview branches in the project.
 
 ### whoami
 
-Show the current authenticated user, active CLI profile, email, and API URL.
+Show the current authenticated user, active CLI profile, email, and API URL. **CLI server only.**
 
 **Example usage:**
 - `"Who am I logged in as?"`
@@ -154,7 +187,7 @@ Show the current authenticated user, active CLI profile, email, and API URL.
 
 ### list_profiles
 
-List all configured CLI profiles and which one is currently active.
+List all configured CLI profiles and which one is currently active. **CLI server only.**
 
 **Example usage:**
 - `"What profiles do I have?"`
@@ -162,7 +195,7 @@ List all configured CLI profiles and which one is currently active.
 
 ### switch_profile
 
-Switch the active CLI profile for this MCP session. This changes which Trigger.dev account and API URL are used for all subsequent tool calls.
+Switch the active CLI profile for this MCP session. This changes which Trigger.dev account and API URL are used for all subsequent tool calls. **CLI server only.**
 
 **Example usage:**
 - `"Switch to my production profile"`
@@ -205,7 +238,7 @@ Execute a single widget query from a built-in or custom dashboard. Use `list_das
 
 ### create_dashboard
 
-Create a custom dashboard, optionally with widgets. Each widget has a title, a TRQL query and a display: a table, a bar or line chart, a big number, or a section title. Queries are checked when the dashboard is saved.
+Create a custom dashboard, optionally with widgets. Each widget has a title, a TRQL query and a display: a table, a bar or line chart, a big number, or a section title. Queries are checked when the dashboard is saved. Remote server: **Asks first**.
 
 **Example usage:**
 - `"Make a dashboard for the email tasks with total runs, failures and runs per day"`
@@ -213,7 +246,7 @@ Create a custom dashboard, optionally with widgets. Each widget has a title, a T
 
 ### set_dashboard_widgets
 
-Replace every widget on a custom dashboard, and optionally rename it.
+Replace every widget on a custom dashboard, and optionally rename it. Remote server: **Asks first**.
 
 **Example usage:**
 - `"Add a failed runs widget to the email dashboard"`
@@ -221,7 +254,7 @@ Replace every widget on a custom dashboard, and optionally rename it.
 
 ### get_report
 
-Render an interpreted [health report](/reports) — a deterministic verdict, not a raw panel — as text with sparklines. The `health` report answers whether work is flowing, whether the runs that start are healthy, and whether the telemetry is fresh, with a headline verdict and a suggested next action. Returns markdown by default, or ANSI when `color` is set. Read-only.
+Render the `health` [report](/reports) for an environment as text with sparklines: whether work is flowing, whether the runs that start are healthy, and whether telemetry is fresh, with a headline verdict and a suggested next action. Set `period` for the window (default `1h`, up to `90d`). Returns markdown, or ANSI-colored text when `color` is set.
 
 **Example usage:**
 - `"Is my production project healthy?"`
@@ -232,7 +265,7 @@ Render an interpreted [health report](/reports) — a deterministic verdict, not
 
 ### start_dev_server
 
-Start the Trigger.dev dev server (`trigger dev`) in the background. Waits up to 30 seconds for the worker to be ready.
+Start the Trigger.dev dev server (`trigger dev`) in the background. Waits up to 30 seconds for the worker to be ready. **CLI server only.**
 
 **Example usage:**
 - `"Start the dev server"`
@@ -240,14 +273,14 @@ Start the Trigger.dev dev server (`trigger dev`) in the background. Waits up to 
 
 ### stop_dev_server
 
-Stop the running Trigger.dev dev server.
+Stop the running Trigger.dev dev server. **CLI server only.**
 
 **Example usage:**
 - `"Stop the dev server"`
 
 ### dev_server_status
 
-Check the status of the dev server and view recent output. Shows whether it is stopped, starting, ready, or has errors.
+Check the status of the dev server and view recent output. Shows whether it is stopped, starting, ready, or has errors. **CLI server only.**
 
 **Example usage:**
 - `"Is the dev server running?"`
@@ -255,7 +288,7 @@ Check the status of the dev server and view recent output. Shows whether it is s
 - `"Are there any build errors?"`
 
 <Callout type="warning">
-  The deploy and list_preview_branches tools are not available when the MCP server is running with the `--dev-only` flag. The `--readonly` flag hides deploy, trigger_task, cancel_run, replay_run, create_dashboard, and set_dashboard_widgets.
+  The deploy and list_preview_branches tools are not available when the MCP server is running with the `--dev-only` flag. The `--readonly` flag hides deploy, create_project_in_org, initialize_project, trigger_task, cancel_run, replay_run, create_dashboard, and set_dashboard_widgets.
 </Callout>
 
 ## Agent Chat Tools
@@ -272,7 +305,7 @@ List all chat agents registered in the current worker. Agents are tasks created 
 
 ### start_agent_chat
 
-Start a conversation with a chat agent. Returns a chat ID for use with `send_agent_message`. Optionally preloads the agent so it initializes before the first message.
+Start a conversation with a chat agent. Returns a chat ID for use with `send_agent_message`. Optionally preloads the agent so it initializes before the first message. Remote server: **Asks first**.
 
 **Parameters:**
 - `agentId` (required) — The agent task slug (e.g., `"support-agent"`)
@@ -286,7 +319,7 @@ Start a conversation with a chat agent. Returns a chat ID for use with `send_age
 
 ### send_agent_message
 
-Send a message to an active agent chat and get the full response back. The agent remembers full context from previous messages in the same chat.
+Send a message to an active agent chat and get the full response back. The agent remembers full context from previous messages in the same chat. Remote server: **Never asks**.
 
 **Parameters:**
 - `chatId` (required) — The chat ID from `start_agent_chat`
@@ -298,7 +331,7 @@ Send a message to an active agent chat and get the full response back. The agent
 
 ### close_agent_chat
 
-Close an agent chat conversation. The agent exits its loop gracefully. Without this, the agent will close on its own when its idle timeout expires.
+Close an agent chat conversation. The agent exits its loop gracefully. Without this, the agent will close on its own when its idle timeout expires. Remote server: **Never asks**.
 
 **Parameters:**
 - `chatId` (required) — The chat ID to close
@@ -333,7 +366,7 @@ Read records from a session's realtime stream. By default it returns the records
 
 ### write_session_channel
 
-Append one record to a named side channel's `in` stream. Sends control input to a running agent (e.g. a pause command) without waking or triggering a run. The reserved transcript and a channel's `out` side are not writable here; `out` is producer-only.
+Append one record to a named side channel's `in` stream. Sends control input to a running agent (e.g. a pause command) without waking or triggering a run. The reserved transcript and a channel's `out` side are not writable here; `out` is producer-only. Remote server: **Asks first**.
 
 **Parameters:**
 - `sessionId` (required): the session id or externalId
@@ -346,6 +379,93 @@ Append one record to a named side channel's `in` stream. Sends control input to 
 
 <Callout type="warning">
   `write_session_channel` is a write operation and is not available in readonly mode.
+</Callout>
+
+## Prompt Tools
+
+Manage [prompts](/ai/prompts): read their versions, promote a code version, or override it from the dashboard.
+
+### list_prompts
+
+List the managed prompts in an environment, with each one's slug, current version, override status and version count.
+
+**Example usage:**
+- `"What prompts does this project have?"`
+
+### get_prompt_versions
+
+List the versions of one prompt: version number, labels (current, override, latest), source (code or dashboard), model and content.
+
+**Example usage:**
+- `"Show me the versions of the support-reply prompt"`
+
+### promote_prompt_version
+
+Make a prompt version the current one. Only versions from code can be promoted; use the override tools for dashboard versions. Remote server: **Asks first**.
+
+**Example usage:**
+- `"Promote version 3 of the support-reply prompt"`
+
+### create_prompt_override
+
+Create a dashboard override for a prompt from the full text you provide. The override wins over the current code version when the prompt is resolved. Remote server: **Asks first**.
+
+**Example usage:**
+- `"Override the support-reply prompt with a friendlier tone"`
+
+### update_prompt_override
+
+Change the active dashboard override of a prompt. Only works while an override is active. Remote server: **Asks first**.
+
+### remove_prompt_override
+
+Remove the active dashboard override of a prompt, going back to the current code version. Remote server: **Asks first**.
+
+**Example usage:**
+- `"Remove the override on the support-reply prompt"`
+
+### reactivate_prompt_override
+
+Make an earlier dashboard version the active override again. Use `get_prompt_versions` to find dashboard versions. Remote server: **Asks first**.
+
+<Callout type="warning">
+  `promote_prompt_version`, `create_prompt_override`, `update_prompt_override`, `remove_prompt_override` and `reactivate_prompt_override` are write operations and are not available in readonly mode.
+</Callout>
+
+## Alert Tools
+
+Watch queues, runs and health signals with monitoring alerts.
+
+### list_alert_capabilities
+
+List what a monitoring alert can watch in a project: queues, runs and health signals. Health signals list their tunable parameters, such as thresholds, with defaults. Use it before `create_alert` to find a `capabilityKey` and the condition it accepts.
+
+**Example usage:**
+- `"What can I set alerts on?"`
+
+### list_alerts
+
+List the monitoring alerts of a project and environment. Filter by lifecycle (`active`, `completed`, `expired`, `stopped`) or attention (`clear`, `needs_attention`).
+
+**Example usage:**
+- `"Which alerts need attention in prod?"`
+
+### create_alert
+
+Create a monitoring alert for a project. Use `list_alert_capabilities` first to find a `capabilityKey` and its condition shape. Remote server: **Asks first**.
+
+**Example usage:**
+- `"Alert me when the email queue has more than 1,000 queued runs"`
+
+### resolve_alert
+
+Resolve a monitoring alert that needs attention, acknowledging it. The alert re-arms afterwards. Remote server: **Asks first**.
+
+**Example usage:**
+- `"Resolve the queue depth alert"`
+
+<Callout type="warning">
+  `create_alert`, `resolve_alert` and `submit_feedback` are write operations and are not available in readonly mode.
 </Callout>
 
 ## Webhook Tools
@@ -396,7 +516,7 @@ Get one delivery: its status and error, each subscriber's result (the run or ses
 
 ### replay_webhook_delivery
 
-Replay a delivery from its stored event. Without `targetId` it goes to every subscriber again, with their filters checked again. With `targetId` it goes to that subscriber even if its filter skipped the event.
+Replay a delivery from its stored event. Without `targetId` it goes to every subscriber again, with their filters checked again. With `targetId` it goes to that subscriber even if its filter skipped the event. Remote server: **Always asks**.
 
 **Parameters:**
 - `deliveryId` (required): the delivery's `whd_` id
@@ -407,7 +527,7 @@ Replay a delivery from its stored event. Without `targetId` it goes to every sub
 
 ### generate_webhook_secret
 
-Generate a new signing secret for an endpoint and return it once, for providers where you choose the secret (such as GitHub). It replaces any existing secret.
+Generate a new signing secret for an endpoint and return it once, for providers where you choose the secret (such as GitHub). It replaces any existing secret. Remote server: **Always asks**.
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id
@@ -418,7 +538,7 @@ Generate a new signing secret for an endpoint and return it once, for providers 
 
 ### set_webhook_secret
 
-Store a signing secret or public key the provider issued, such as Stripe's `whsec_` secret. It replaces any existing secret.
+Store a signing secret or public key the provider issued, such as Stripe's `whsec_` secret. It replaces any existing secret. Remote server: **Always asks**.
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id

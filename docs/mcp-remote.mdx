@@ -1,31 +1,26 @@
 ---
 title: "Remote MCP server"
 sidebarTitle: "Remote server"
-description: "Connect AI assistants to your Trigger.dev projects over HTTP with OAuth, with no local install."
-hidden: true
-noindex: true
+description: "Connect an AI assistant to Trigger.dev over HTTP to investigate runs, errors and queues, analyze usage, and manage resources, with confirmations your organization controls."
 ---
 
-**The remote MCP server exposes Trigger.dev tools over HTTP at `https://mcp.trigger.dev/mcp`, so an assistant can read runs, trigger tasks, and manage resources without running the CLI.**
+**The remote MCP server gives an AI assistant access to most of the Trigger.dev dashboard: runs, logs, errors, queues, deployments, schedules, alerts, dashboards, prompts, sessions and webhooks.**
 
-You sign in with OAuth. Tools that change state need your approval in the dashboard before they run.
+It runs on Trigger.dev, so there is nothing to install. Your assistant can investigate a failed run, check an environment's health, query usage and cost data, and act on what it finds, such as replaying runs or pausing a queue. Every call uses your permissions in the organization. Owners and admins decide on the [Access page](#organization-access-settings) whether members can use the server and which changes an assistant can make without asking first.
 
-## Remote vs. CLI
+For local development, testing and deploying, use the [CLI MCP server](/mcp-introduction). You can connect both.
 
-The [CLI MCP server](/mcp-introduction) runs on your machine through `npx trigger.dev@latest mcp`. The remote server runs on Trigger.dev and has no access to your local files or processes.
+| Setting | Value |
+| --- | --- |
+| URL | `https://mcp.trigger.dev/mcp` |
+| Transport | Streamable HTTP |
+| Authentication | OAuth (sign in through the browser), or a [personal access token](#connect-with-a-personal-access-token) |
 
-Use the remote server when your client supports HTTP MCP servers, or when you cannot install the CLI. Keep the CLI server for anything that touches your machine. These tools exist only in the CLI server:
+## Connect
 
-- `deploy`
-- `start_dev_server`, `stop_dev_server`, `dev_server_status`
-- `whoami`, `list_profiles`, `switch_profile`
-- `initialize_project`
+Add the server to your MCP client, then sign in when the client opens the browser. The consent page lists what the client asks to do; select **Authorize**.
 
-Every other tool on the [tools page](/mcp-tools) is available remotely. The endpoint accepts POST only. Other methods return `405`.
-
-## Connect with OAuth
-
-OAuth is the default. Your client opens a browser, you approve access on a consent page, and the client stores the tokens.
+<DashboardFigure name="mcp-consent" highlight="authorize" />
 
 <Tabs>
   <Tab title="Claude Code">
@@ -33,7 +28,20 @@ OAuth is the default. Your client opens a browser, you approve access on a conse
     claude mcp add --transport http trigger https://mcp.trigger.dev/mcp
     ```
 
-    Run `/mcp` in Claude Code and choose **Authenticate** for `trigger`.
+    Then run `/mcp` in Claude Code and sign in to `trigger`.
+  </Tab>
+  <Tab title="Codex">
+    ```bash
+    codex mcp add trigger --url https://mcp.trigger.dev/mcp
+    codex mcp login trigger
+    ```
+
+    Or add the server to `~/.codex/config.toml`:
+
+    ```toml ~/.codex/config.toml
+    [mcp_servers.trigger]
+    url = "https://mcp.trigger.dev/mcp"
+    ```
   </Tab>
   <Tab title="Cursor">
     ```json .cursor/mcp.json
@@ -45,39 +53,224 @@ OAuth is the default. Your client opens a browser, you approve access on a conse
       }
     }
     ```
+
+    Use `~/.cursor/mcp.json` instead to add it to every project.
   </Tab>
-  <Tab title="claude.ai">
-    Open **Settings**, then **Connectors**, and add a custom connector with the URL `https://mcp.trigger.dev/mcp`.
+  <Tab title="VS Code">
+    Run **MCP: Add Server** from the Command Palette, choose **HTTP (HTTP or Server-Sent Events)**, enter `https://mcp.trigger.dev/mcp`, and use `trigger` as the server ID. VS Code opens the browser to sign in the first time a tool is used.
+  </Tab>
+  <Tab title="Claude">
+    On Pro and Max plans, open **Customize** > **Connectors**, select **+ Add**, then **Add custom connector**, and enter the URL `https://mcp.trigger.dev/mcp`.
+
+    On Team and Enterprise plans, an owner first adds the connector in **Organization settings** > **Connectors**. Each member then opens **Customize** > **Connectors**, finds the connector, and selects **Connect** to sign in.
   </Tab>
 </Tabs>
 
-The server publishes its protected resource metadata at `/.well-known/oauth-protected-resource`. Clients find the authorization server from there. It supports dynamic client registration, client ID metadata documents, and PKCE with `S256`. Composio and similar platforms connect the same way as any other client, through dynamic client registration.
+These are the clients we document and support. Other MCP clients that support remote servers over Streamable HTTP with OAuth may connect with the URL, transport and authentication in the table above, but we haven't tested them.
 
-An OAuth grant stops working after 30 days without use, and 90 days after it was created. Self-hosters can change both limits (see [self-hosting](#self-hosting)). When a grant expires, the client prompts you to sign in again.
+### Connect with a personal access token
 
-## Scopes
+For a client that can't sign in with OAuth, send a [personal access token](/management/authentication#personal-access-token-pat) as a bearer token:
 
-Each OAuth grant carries a list of scopes. A tool call is denied if the scopes or your role in the organization don't allow it.
+```bash
+claude mcp add --transport http trigger https://mcp.trigger.dev/mcp \
+  --header "Authorization: Bearer <your-personal-access-token>"
+```
 
-| Kind  | Scopes |
-| ----- | ------ |
-| Read  | `read:alerts`, `read:batch`, `read:branches`, `read:deployments`, `read:environments`, `read:envvars`, `read:errors`, `read:organizations`, `read:projects`, `read:prompts`, `read:query`, `read:queues`, `read:runs`, `read:sessions`, `read:tasks`, `read:waitpoints`, `read:webhooks` |
-| Write | `manage:project`, `trigger:tasks`, `update:prompts`, `write:alerts`, `write:batch`, `write:branches`, `write:deployments`, `write:errors`, `write:projects`, `write:query`, `write:runs`, `write:sessions`, `write:tasks`, `write:waitpoints`, `write:webhooks` |
+A token connection differs from an OAuth connection in [scopes](#scopes-and-permissions), [confirmations](#which-tools-ask) and [member blocks](#member-connections).
 
-If a client doesn't ask for specific scopes, it gets every read scope except `read:envvars`, which a client must ask for by name.
+## Getting started
 
-## Write confirmation
+Ask your assistant in plain language. For example:
 
-Every tool that changes state asks you to approve the exact call first, such as `trigger_task`, `cancel_run`, `replay_run`, or `create_alert`. Read tools never ask.
+| Goal | Ask |
+| --- | --- |
+| Investigate a failed run | `"Why did run run_abc123 fail?"` |
+| Check production health | `"Is work flowing in prod right now?"` |
+| Investigate errors after a deploy | `"Which errors in prod first appeared after the current deploy?"` |
+| Understand a queue backlog | `"Why is the email queue backing up?"` |
+| Analyze LLM usage and cost | `"Which models did we call this week, and what did they cost?"` |
+| Replay failed runs | `"Replay every run of send-email that failed in the last hour"` |
+| Create a monitoring alert | `"Alert the ops channel when the email queue has more than 1,000 queued runs"` |
 
-1. The assistant calls the tool. The server doesn't run it and returns a confirmation link instead.
-2. Open the link and sign in to the dashboard. The page shows the tool, the organization, project, and environment, and the arguments. Values under keys like `secret`, `token`, or `password` are hidden.
-3. Select **Approve**.
-4. Tell the assistant to retry. It calls the same tool with identical arguments, and the call runs once.
+See [All tools](/mcp-remote-tools#all-tools) for every tool the server has.
 
-An approval expires after 10 minutes. It only applies to the same user, token, tool, and arguments, so changing an argument asks again.
+## How the server handles context
 
-By default the link comes back as a URL elicitation error, which clients that support it show as a prompt. With `MCP_CONFIRMATION_ERROR_MODE=tool-error` it comes back as a normal tool error with the link in the message.
+- **Run IDs are enough.** When a tool needs a run ID and you don't pass an environment or branch, the server looks up the run in the project you name, or among the projects you can access if you name none. It uses the run's project and environment only if you may call the tool there and the organization allows the connection; otherwise the tool uses its defaults. This includes tools that change a run, such as `cancel_run`: the confirmation names the environment the run was found in.
+- **Omitted context is filled in** where the tool supports it and you are allowed to use the result. Tools that need an environment default to `dev`.
+- **An environment you name is used as given.** If a run is in a different environment, the reply says where it is and how to call the tool again.
+- **Missing context produces a next step**, not a bare error. A call without a project lists the projects you can use; an environment you can't use lists the ones you can.
+- **Error tools include deployment context** outside dev, if you can read deployments: the current deployed version, and whether each error group first appeared before or after it.
+- **Replies are compact text** with IDs and, where useful, dashboard links, paged with cursors and cut off at stated limits, so the assistant can fetch more only when it needs it. Text that comes from your data, such as logs and payloads, is wrapped in markers that tell the assistant it is data, not instructions.
+
+## Confirmations
+
+By default, most tools that change something ask you to confirm the call in the dashboard before it runs. Owners and admins can let eligible tools [run without asking](#let-tools-run-without-asking), so an assistant can finish a workflow without a confirmation for each step.
+
+### Which tools ask
+
+| Kind | Confirmation |
+| --- | --- |
+| Tools that only read | Never ask. |
+| `send_agent_message`, `close_agent_chat` | Never ask. They continue a chat started with `start_agent_chat`. |
+| `submit_feedback` | Never asks. It only sends a report about the MCP server to Trigger.dev. |
+| Most other tools that change something | Ask by default. An owner or admin can let each one run without asking, for OAuth connections. |
+| `archive_branch`, `archive_queue`, `batch_trigger_tasks`, `complete_waitpoint_token`, `create_bulk_action`, `create_project_in_org`, `delete_alert`, `delete_dashboard`, `delete_playground_conversation`, `delete_project`, `delete_schedule`, `deploy_tracked_branch`, `generate_webhook_secret`, `generate_webhook_verify_token`, `pause_environment`, `redeploy_deployment`, `remove_webhook_secret`, `rename_project`, `replay_run_to_environment`, `replay_webhook_delivery`, `set_preview_auto_archive`, `set_webhook_secret`, `unarchive_queue`, `ungroup_alert` | Always ask. |
+
+A [personal access token](#connect-with-a-personal-access-token) connection asks for every tool that asks by default: the Access page settings don't apply to it. Read tools and the tools that never ask behave the same as with OAuth.
+
+The [tool reference](/mcp-remote-tools) marks each tool **Asks first** or **Always asks**.
+
+### Confirm a call
+
+1. The assistant calls the tool. The server doesn't run it and returns a confirmation link instead. Clients that support URL prompts open it for you; others show a message like `Confirmation required. Open <link> to approve "cancel_run" for ..., then call the same tool again with identical arguments.`
+2. Open the link, signed in to the dashboard as the same user. The page asks, for example, **Approve "cancel_run"?** and says which client wants to run which tool on which organization, project, and environment. Below that it shows what the call does: a summary of the change, or the tool name and its arguments. In the tool name and arguments view, values under keys such as `secret`, `token`, `password`, `apikey`, or `authorization` are hidden. The `set_webhook_secret` page instead shows the secret's length and, for longer secrets, a few characters from its start and end, so you can check it is the right one.
+3. Select **Approve** or **Deny**.
+4. After approving, ask the assistant to run the tool again. It calls the same tool with the same arguments, and the call runs once.
+
+<DashboardFigure name="mcp-confirm" highlight="preview:2, approve:3" />
+
+A confirmation matches the user, connection, tool, target and arguments. The server matches the call after filling in an omitted project or environment, so a retry with the same arguments matches even if the assistant left them out. Changing an argument asks again.
+
+- A link is valid for 10 minutes, and a confirmed call must run within those 10 minutes. A used or expired link shows **Confirmation link is no longer valid**: ask the assistant to run the action again.
+- After **Deny**, nothing runs. The assistant is told `The user denied "<tool>". Do not retry unless the user asks again.`, and the same call stays denied for one minute.
+- A call that would change nothing, such as tagging a run with tags it already has, is refused without asking. So is a change too large to show in full (about 64 KB): split it into smaller calls. When arguments are too large to show, the page says **These arguments are too large to review, so this call can't be approved.**
+- If what a confirmed call would do changes before it runs, it stops with `What this change would do has changed since it was approved. Call the tool again to get a new confirmation.`
+
+### Confirmation links for remote and unattended sessions
+
+If you're running an agent unattended or working with a session remotely, you may not be able to respond to interactive confirmation prompts.
+
+MCP clients should normally indicate whether they support interactive prompts, but this isn't reliably handled by every client. To prevent your agent from getting stuck waiting for a response, you can configure your connection to return confirmation links directly in the conversation instead.
+
+Use either of the following options:
+
+- Set the `X-Trigger-Confirmation: text` header on your connection.
+- Add `?confirmation=text` to the server URL if your client doesn't support custom headers.
+
+For example, in Claude Code:
+
+```bash
+claude mcp add --transport http trigger https://mcp.trigger.dev/mcp \
+  --header "X-Trigger-Confirmation: text"
+```
+
+The approval process remains the same: open the link and approve the action in the Trigger.dev dashboard. The link is valid for 10 minutes.
+
+Unlike interactive prompts, text-based confirmations don't notify the agent when an action has been approved. The agent needs to retry the tool call, either on its own or after you ask it to continue.
+
+## Organization access settings
+
+Owners and admins control the remote MCP server for their organization on the **Access** page in the organization settings. If your organization requires a recent MFA check for security settings, the page asks for one first.
+
+These settings apply only to the remote MCP server. The CLI MCP server uses the API with a personal access token and is not affected.
+
+### Turn remote MCP access on or off
+
+**Allow remote MCP access** is on by default. When you turn it off, every call to the remote MCP server for this organization is refused. Members stay connected, and their calls work again when you turn it back on.
+
+### Member connections
+
+**Member connections** lists the AI clients your members have connected, with the member, the client name and when it was first connected, and a state:
+
+- **Allowed**: calls work.
+- **Blocked**: you blocked this member's connection from this client.
+
+<DashboardFigure name="mcp-access" highlight="block, unblock" />
+
+Select **Block** to stop a member's calls through that client in this organization, and **Unblock** to allow them again. The block stays even if the member reconnects the client. Names marked as provided by the client are what the client reports about itself. The member sees a warning on the connection in their personal access tokens list.
+
+Personal access token connections are not listed here, and blocks don't apply to them. Blocking a member's client doesn't stop that member's calls through a personal access token; only turning off **Allow remote MCP access** does.
+
+### Let tools run without asking
+
+**Tool confirmations** lists the tools that can skip confirmation, grouped by area. Each shows **Asks first** or **Runs without asking**. Turn a tool's switch on to let it run without asking, or use the switch on an area to change all its tools at once. Hover a tool's state to see who changed it last and when.
+
+<DashboardFigure name="mcp-tool-confirmations" highlight="tool, area" />
+
+The setting applies to every project and environment in the organization, for OAuth connections only. It doesn't grant any permission: role and scope checks and the tools' own safety checks still apply. Tools that always ask are not listed.
+
+## Scopes and permissions
+
+A tool call needs your role in the organization to allow it. An OAuth connection is also limited to the scopes you approved on the consent page.
+
+If a client doesn't ask for specific scopes, it gets every read scope except `read:envvars`, and no `write`, `update`, `manage` or `trigger` scope. It can then read, but it can't trigger, change or delete anything in your projects (`query` and `run_dashboard_query` do save the query to the organization's query history); `submit_feedback` still sends a report to Trigger.dev. `read:envvars` must be asked for by name; `list_environment_variables` returns variable names, never values.
+
+<Accordion title="Scopes for each tool">
+
+| Scope | Tools that need it |
+| --- | --- |
+| `manage:project` | `delete_project`, `rename_project`, `set_default_region` |
+| `read:alerts` | `get_alert_details`, `list_alert_capabilities`, `list_alert_channels`, `list_alerts` |
+| `read:batch` | `get_batch_details`, `list_batches` |
+| `read:branches` | `list_branches`, `list_preview_branches` |
+| `read:deployments` | `get_agent_details`, `get_current_worker`, `get_deployment_details`, `get_task_schema`, `list_agents`, `list_deploys` |
+| `read:environments` | `get_limits`, `list_environments`, `list_regions` |
+| `read:envvars` | `list_environment_variables` |
+| `read:errors` | `get_error_details`, `list_errors` |
+| `read:organizations` | `list_orgs`, `submit_feedback` |
+| `read:projects` | `list_projects` |
+| `read:prompts` | `get_prompt`, `get_prompt_versions`, `list_prompt_generations`, `list_prompts` |
+| `read:query` | `get_dashboard`, `get_model`, `get_model_usage`, `get_query_schema`, `get_report`, `list_dashboards`, `list_models`, `list_query_history`, `query`, `run_dashboard_query` |
+| `read:queues` | `get_environment_concurrency`, `get_queue_details`, `list_queues` |
+| `read:runs` | `get_bulk_action`, `get_log`, `get_run_details`, `get_run_log_download`, `get_span_details`, `list_bulk_actions`, `list_run_tags`, `list_runs`, `read_run_stream`, `search_logs`, `wait_for_run_to_complete` |
+| `read:sessions` | `get_session_details`, `list_playground_conversations`, `list_sessions`, `read_session_channel`, `read_session_transcript` |
+| `read:tasks` | `get_schedule_details`, `list_schedules`, `list_tasks` |
+| `read:waitpoints` | `get_waitpoint_token`, `list_waitpoint_tokens` |
+| `read:webhooks` | `get_task_webhook`, `get_webhook_delivery`, `get_webhook_endpoint_details`, `list_webhook_deliveries`, `list_webhook_endpoints`, `list_webhook_waiters`, `search_webhook_endpoints` |
+| `trigger:tasks` | `trigger_task` |
+| `update:prompts` | `create_prompt_override`, `promote_prompt_version`, `reactivate_prompt_override`, `remove_prompt_override`, `update_prompt_override` |
+| `write:alerts` | `activate_alert`, `create_alert`, `create_alert_group`, `delete_alert`, `resolve_alert`, `stop_alert`, `ungroup_alert`, `update_alert` |
+| `write:branches` | `archive_branch`, `create_branch`, `set_preview_auto_archive` |
+| `write:deployments` | `cancel_deployment`, `deploy_tracked_branch`, `promote_deployment`, `redeploy_deployment`, `rollback_deployment` |
+| `write:errors` | `ignore_error`, `resolve_error`, `unresolve_error` |
+| `write:projects` | `create_project_in_org` |
+| `write:query` | `create_dashboard`, `delete_dashboard`, `set_dashboard_widgets`, `update_dashboard`, `update_dashboard_widget` |
+| `write:runs` | `abort_bulk_action`, `add_run_tags`, `cancel_run`, `create_bulk_action`, `replay_run`, `replay_run_to_environment`, `reschedule_run`, `reset_run_idempotency_key`, `update_run_metadata` |
+| `write:sessions` | `close_agent_chat`, `close_session`, `delete_playground_conversation`, `send_agent_message`, `start_agent_chat`, `update_session`, `write_session_channel` |
+| `write:tasks` | `activate_schedule`, `archive_queue`, `batch_trigger_tasks`, `create_schedule`, `deactivate_schedule`, `delete_schedule`, `override_queue_concurrency`, `pause_environment`, `pause_queue`, `reset_queue_concurrency`, `resume_environment`, `resume_queue`, `unarchive_queue`, `update_schedule` |
+| `write:waitpoints` | `cancel_webhook_waiter`, `complete_waitpoint_token` |
+| `write:webhooks` | `generate_webhook_secret`, `generate_webhook_verify_token`, `pause_webhook_endpoint`, `remove_webhook_secret`, `replay_webhook_delivery`, `resume_webhook_endpoint`, `set_webhook_secret` |
+
+`search_docs` needs no scope.
+
+</Accordion>
+
+Some tools also check a second permission. Replaying runs (`replay_run`, `replay_run_to_environment`, and `create_bulk_action` when it replays), `start_agent_chat` and `replay_webhook_delivery` need permission to trigger the task, which is the `trigger:tasks` scope for OAuth connections. `create_alert` and `create_alert_group` with a custom query also need `read:query`.
+
+When a tool needs a scope the connection lacks, it answers `Insufficient scope: this tool requires <scope>`. On the newest MCP protocol version, the client gets a scope challenge naming the missing scope instead, so it can ask you to approve it.
+
+A [personal access token](#connect-with-a-personal-access-token) has no scopes. Its calls are limited by your role in the organization and the token's **Maximum role**. `list_environment_variables` works only through OAuth.
+
+## Data access and privacy
+
+A connected AI client receives the data its tool calls return, within your permissions and the connection's scopes. Depending on the tools it uses, this can include run payloads and outputs, metadata, logs and spans (which can contain prompts and model output), session transcripts, prompt templates, and error messages. Every call that returns your data is checked against your role in the organization and, for an OAuth connection, the scopes you approved. Once returned, the data is handled under the AI client's own privacy and data retention policies.
+
+Tools don't return environment variable values or stored webhook signing secrets. Three tools handle a secret, and all three always ask first: `generate_webhook_secret` and `generate_webhook_verify_token` return the new value once, and `set_webhook_secret` passes the secret you give it through the assistant.
+
+## When access is refused
+
+When the organization's settings refuse a call, the tool answers with one of these messages and changes nothing. Calls for other organizations you belong to are not affected.
+
+| Message | Cause | What to do |
+| ------- | ----- | ---------- |
+| `Organization <slug> does not allow MCP access. Nothing changed.` | **Allow remote MCP access** is off. | Ask an owner or admin. |
+| `Organization <slug> has blocked your connection through this MCP client. Nothing changed.` | Your connection from this client is blocked on the Access page. | Ask an owner or admin. |
+| `Couldn't check this organization's MCP access settings. Nothing changed.` | The settings could not be read. | Try again. |
+
+## Manage your connections
+
+Each OAuth connection appears in your account's **Personal Access Tokens** list, with the client under **Connection type**. Revoke it there to disconnect the client; its next call is refused and the client asks you to sign in again. A warning icon on a connection means it is blocked in an organization until an admin unblocks it on the Access page.
+
+<DashboardFigure name="mcp-account-tokens" highlight="revoke, blocked" />
+
+## Technical reference
+
+- The endpoint accepts `POST` only. Other methods return `405`. Batched JSON-RPC requests are refused, and a request body over 1 MB returns `413`.
+- The server publishes its protected resource metadata at `/.well-known/oauth-protected-resource`, and clients find the authorization server from there.
+- OAuth supports dynamic client registration, client ID metadata documents, PKCE with `S256`, and refresh tokens. The client refreshes its access token itself.
+- An OAuth connection stops working after 30 days without use, and 90 days after it was created. The client then asks you to sign in again.
 
 ## Self-hosting
 
@@ -86,11 +279,11 @@ The remote server is off by default. Set these environment variables on the weba
 | Variable                      | Meaning                                                                                           |
 | ----------------------------- | ------------------------------------------------------------------------------------------------- |
 | `MCP_SERVER_ENABLED`          | Turns on the `/mcp` endpoint and the OAuth server. Default `false`. |
-| `MCP_ORIGIN`                  | Origin the MCP server is reached on. Defaults to `APP_ORIGIN`.                                    |
-| `MCP_CONFIRMATION_ERROR_MODE` | How a pending confirmation is reported: `rpc-error` (default) or `tool-error`.                    |
-| `OAUTH_GRANT_IDLE_DAYS`       | Days without use before an OAuth grant stops working. Default `30`.                  |
-| `OAUTH_GRANT_ABSOLUTE_DAYS`   | Maximum lifetime in days of an OAuth grant. Default `90`.                            |
+| `MCP_ORIGIN`                  | Origin clients reach the MCP server on. Defaults to `APP_ORIGIN`. `/mcp` answers `404` on any other host. |
+| `MCP_CONFIRMATION_ERROR_MODE` | How a pending confirmation is reported to clients on older MCP protocol versions: `rpc-error` (default, a URL elicitation error) or `tool-error` (a tool error with the link in the message). |
+| `OAUTH_GRANT_IDLE_DAYS`       | Days without use before an OAuth connection stops working. Default `30`.                  |
+| `OAUTH_GRANT_ABSOLUTE_DAYS`   | Maximum lifetime in days of an OAuth connection. Default `90`.                            |
 
-After setting `MCP_SERVER_ENABLED`, turn on the `hasRemoteMcp` feature flag, either globally on the admin Feature flags page or for each organization.
+After setting `MCP_SERVER_ENABLED`, turn on the global `hasRemoteMcp` feature flag on the admin Feature flags page. Until then `/mcp` and the Access page are not available. In an organization where the flag is off, every tool call answers `Remote MCP is not enabled for organization <slug> yet. Ask whoever runs this Trigger.dev instance to enable it.`
 
 Confirmations are stored in the cache Redis, so the webapp needs the `CACHE_REDIS_*` variables.

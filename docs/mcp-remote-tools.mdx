@@ -1,10 +1,237 @@
 ---
 title: "Remote MCP server tools"
 sidebarTitle: "Remote server tools"
-description: "Tools of the remote MCP server"
-hidden: true
-noindex: true
+description: "Every tool on the remote MCP server, and the tools only it has: logs, errors, queues, schedules, deployments, bulk actions, alerts, webhooks and more."
 ---
+
+**The [remote MCP server](/mcp-remote) has every tool on the [tools page](/mcp-tools) except those marked CLI server only, plus the tools below.** Apart from the first section, the tools on this page exist only on the remote server. [All tools](#all-tools) lists every tool the remote server has, with its confirmation mark and a link to its description.
+
+By default, tools that change something ask you to [approve the call](/mcp-remote#confirm-a-call) in the dashboard first. Each one carries a mark:
+
+- **Asks first**: asks by default. An organization owner or admin can let it run without asking on the [Access page](/mcp-remote#let-tools-run-without-asking).
+- **Always asks**: asks on every call, whatever the organization settings.
+
+The tools that never ask are listed under [Which tools ask](/mcp-remote#which-tools-ask).
+
+Tools without a mark only read. For the scope each tool needs, see [Scopes and permissions](/mcp-remote#scopes-and-permissions).
+
+## All tools
+
+<Accordion title="Every tool on the remote MCP server">
+
+**Documentation and feedback**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`search_docs`](/mcp-tools#search_docs) |  |
+| [`submit_feedback`](/mcp-tools#submit_feedback) | Never asks |
+
+**Task and schedule**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`activate_schedule`](#activate_schedule-and-deactivate_schedule) | Asks first |
+| [`batch_trigger_tasks`](#batch_trigger_tasks) | Always asks |
+| [`create_schedule`](#create_schedule) | Asks first |
+| [`deactivate_schedule`](#activate_schedule-and-deactivate_schedule) | Asks first |
+| [`delete_schedule`](#delete_schedule) | Always asks |
+| [`get_schedule_details`](#get_schedule_details) |  |
+| [`get_task_schema`](/mcp-tools#get_task_schema) |  |
+| [`list_schedules`](#list_schedules) |  |
+| [`list_tasks`](#list_tasks) |  |
+| [`trigger_task`](/mcp-tools#trigger_task) | Asks first |
+| [`update_schedule`](#update_schedule) | Asks first |
+
+**Run monitoring**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`add_run_tags`](#add_run_tags) | Asks first |
+| [`cancel_run`](/mcp-tools#cancel_run) | Asks first |
+| [`get_log`](#get_log) |  |
+| [`get_run_details`](/mcp-tools#get_run_details) |  |
+| [`get_run_log_download`](#get_run_log_download) |  |
+| [`get_span_details`](/mcp-tools#get_span_details) |  |
+| [`list_run_tags`](#list_run_tags) |  |
+| [`list_runs`](/mcp-tools#list_runs) |  |
+| [`read_run_stream`](#read_run_stream) |  |
+| [`replay_run`](/mcp-tools#replay_run) | Asks first |
+| [`replay_run_to_environment`](#replay_run_to_environment) | Always asks |
+| [`reschedule_run`](#reschedule_run) | Asks first |
+| [`reset_run_idempotency_key`](#reset_run_idempotency_key) | Asks first |
+| [`search_logs`](#search_logs) |  |
+| [`update_run_metadata`](#update_run_metadata) | Asks first |
+| [`wait_for_run_to_complete`](/mcp-tools#wait_for_run_to_complete) |  |
+
+**Batch and waitpoint**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`complete_waitpoint_token`](#complete_waitpoint_token) | Always asks |
+| [`get_batch_details`](#get_batch_details) |  |
+| [`get_waitpoint_token`](#get_waitpoint_token) |  |
+| [`list_batches`](#list_batches) |  |
+| [`list_waitpoint_tokens`](#list_waitpoint_tokens) |  |
+
+**Error**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`get_error_details`](#get_error_details) |  |
+| [`ignore_error`](#ignore_error) | Asks first |
+| [`list_errors`](#list_errors) |  |
+| [`resolve_error`](#resolve_error) | Asks first |
+| [`unresolve_error`](#unresolve_error) | Asks first |
+
+**Bulk action**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`abort_bulk_action`](#abort_bulk_action) | Asks first |
+| [`create_bulk_action`](#create_bulk_action) | Always asks |
+| [`get_bulk_action`](#get_bulk_action) |  |
+| [`list_bulk_actions`](#list_bulk_actions) |  |
+
+**Queue and concurrency**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`archive_queue`](#archive_queue-and-unarchive_queue) | Always asks |
+| [`get_environment_concurrency`](#get_environment_concurrency) |  |
+| [`get_limits`](#get_limits) |  |
+| [`get_queue_details`](#get_queue_details) |  |
+| [`list_queues`](#list_queues) |  |
+| [`override_queue_concurrency`](#override_queue_concurrency) | Asks first |
+| [`pause_environment`](#pause_environment) | Always asks |
+| [`pause_queue`](#pause_queue-and-resume_queue) | Asks first |
+| [`reset_queue_concurrency`](#reset_queue_concurrency) | Asks first |
+| [`resume_environment`](#resume_environment) | Asks first |
+| [`resume_queue`](#pause_queue-and-resume_queue) | Asks first |
+| [`unarchive_queue`](#archive_queue-and-unarchive_queue) | Always asks |
+
+**Deployment**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`cancel_deployment`](#cancel_deployment) | Asks first |
+| [`deploy_tracked_branch`](#deploy_tracked_branch) | Always asks |
+| [`get_agent_details`](#get_agent_details) |  |
+| [`get_current_worker`](/mcp-tools#get_current_worker) |  |
+| [`get_deployment_details`](#get_deployment_details) |  |
+| [`list_deploys`](/mcp-tools#list_deploys) |  |
+| [`list_preview_branches`](/mcp-tools#list_preview_branches) |  |
+| [`promote_deployment`](#promote_deployment-and-rollback_deployment) | Asks first |
+| [`redeploy_deployment`](#redeploy_deployment) | Always asks |
+| [`rollback_deployment`](#promote_deployment-and-rollback_deployment) | Asks first |
+
+**Environment and project**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`archive_branch`](#archive_branch) | Always asks |
+| [`create_branch`](#create_branch) | Asks first |
+| [`create_project_in_org`](/mcp-tools#create_project_in_org) | Always asks |
+| [`delete_project`](#delete_project) | Always asks |
+| [`list_branches`](#list_branches) |  |
+| [`list_environment_variables`](#list_environment_variables) |  |
+| [`list_environments`](#list_environments) |  |
+| [`list_orgs`](/mcp-tools#list_orgs) |  |
+| [`list_projects`](/mcp-tools#list_projects) |  |
+| [`list_regions`](#list_regions) |  |
+| [`rename_project`](#rename_project) | Always asks |
+| [`set_default_region`](#set_default_region) | Asks first |
+| [`set_preview_auto_archive`](#set_preview_auto_archive) | Always asks |
+
+**Query, dashboard and model**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`create_dashboard`](/mcp-tools#create_dashboard) | Asks first |
+| [`delete_dashboard`](#delete_dashboard) | Always asks |
+| [`get_dashboard`](#get_dashboard) |  |
+| [`get_model`](#get_model) |  |
+| [`get_model_usage`](#get_model_usage) |  |
+| [`get_query_schema`](/mcp-tools#get_query_schema) |  |
+| [`get_report`](/mcp-tools#get_report) |  |
+| [`list_dashboards`](/mcp-tools#list_dashboards) |  |
+| [`list_models`](#list_models) |  |
+| [`list_query_history`](#list_query_history) |  |
+| [`query`](/mcp-tools#query) |  |
+| [`run_dashboard_query`](/mcp-tools#run_dashboard_query) |  |
+| [`set_dashboard_widgets`](/mcp-tools#set_dashboard_widgets) | Asks first |
+| [`update_dashboard`](#update_dashboard) | Asks first |
+| [`update_dashboard_widget`](#update_dashboard_widget) | Asks first |
+
+**Prompt**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`create_prompt_override`](/mcp-tools#create_prompt_override) | Asks first |
+| [`get_prompt`](#get_prompt) |  |
+| [`get_prompt_versions`](/mcp-tools#get_prompt_versions) |  |
+| [`list_prompt_generations`](#list_prompt_generations) |  |
+| [`list_prompts`](/mcp-tools#list_prompts) |  |
+| [`promote_prompt_version`](/mcp-tools#promote_prompt_version) | Asks first |
+| [`reactivate_prompt_override`](/mcp-tools#reactivate_prompt_override) | Asks first |
+| [`remove_prompt_override`](/mcp-tools#remove_prompt_override) | Asks first |
+| [`update_prompt_override`](/mcp-tools#update_prompt_override) | Asks first |
+
+**Session**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`close_agent_chat`](/mcp-tools#close_agent_chat) | Never asks |
+| [`close_session`](#close_session) | Asks first |
+| [`delete_playground_conversation`](#delete_playground_conversation) | Always asks |
+| [`get_session_details`](#get_session_details) |  |
+| [`list_agents`](/mcp-tools#list_agents) |  |
+| [`list_playground_conversations`](#list_playground_conversations) |  |
+| [`list_sessions`](#list_sessions) |  |
+| [`read_session_channel`](/mcp-tools#read_session_channel) |  |
+| [`read_session_transcript`](#read_session_transcript) |  |
+| [`send_agent_message`](/mcp-tools#send_agent_message) | Never asks |
+| [`start_agent_chat`](/mcp-tools#start_agent_chat) | Asks first |
+| [`update_session`](#update_session) | Asks first |
+| [`write_session_channel`](/mcp-tools#write_session_channel) | Asks first |
+
+**Alert**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`activate_alert`](#activate_alert) | Asks first |
+| [`create_alert`](/mcp-tools#create_alert) | Asks first |
+| [`create_alert_group`](#create_alert_group) | Asks first |
+| [`delete_alert`](#delete_alert) | Always asks |
+| [`get_alert_details`](#get_alert_details) |  |
+| [`list_alert_capabilities`](/mcp-tools#list_alert_capabilities) |  |
+| [`list_alert_channels`](#list_alert_channels) |  |
+| [`list_alerts`](/mcp-tools#list_alerts) |  |
+| [`resolve_alert`](/mcp-tools#resolve_alert) | Asks first |
+| [`stop_alert`](#stop_alert) | Asks first |
+| [`ungroup_alert`](#ungroup_alert) | Always asks |
+| [`update_alert`](#update_alert) | Asks first |
+
+**Webhook**
+
+| Tool | Confirmation |
+| --- | --- |
+| [`cancel_webhook_waiter`](#cancel_webhook_waiter) | Asks first |
+| [`generate_webhook_secret`](/mcp-tools#generate_webhook_secret) | Always asks |
+| [`generate_webhook_verify_token`](#generate_webhook_verify_token) | Always asks |
+| [`get_task_webhook`](#get_task_webhook) |  |
+| [`get_webhook_delivery`](/mcp-tools#get_webhook_delivery) |  |
+| [`get_webhook_endpoint_details`](/mcp-tools#get_webhook_endpoint_details) |  |
+| [`list_webhook_deliveries`](/mcp-tools#list_webhook_deliveries) |  |
+| [`list_webhook_endpoints`](/mcp-tools#list_webhook_endpoints) |  |
+| [`list_webhook_waiters`](#list_webhook_waiters) |  |
+| [`pause_webhook_endpoint`](#pause_webhook_endpoint) | Asks first |
+| [`remove_webhook_secret`](#remove_webhook_secret) | Always asks |
+| [`replay_webhook_delivery`](/mcp-tools#replay_webhook_delivery) | Always asks |
+| [`resume_webhook_endpoint`](#resume_webhook_endpoint) | Asks first |
+| [`search_webhook_endpoints`](#search_webhook_endpoints) |  |
+| [`set_webhook_secret`](/mcp-tools#set_webhook_secret) | Always asks |
+
+</Accordion>
 
 ## Tools shared with the CLI server
 
@@ -19,11 +246,51 @@ On the remote MCP server, the details include the run's metadata values, cut off
 
 On the remote MCP server, a batch, schedule or bulk action ID that does not start with lowercase `batch_`, `sched_` or `bulk_` is refused.
 
-## Run Monitoring Tools
+## Task and schedule tools
+
+### list_tasks
+
+List the tasks in an environment's current version, like the Tasks page in the dashboard: each task's ID, kind (standard, scheduled, agent, webhook or buffered), file, export name and description, its runs in the last 24 hours by status, and how many are running now. Returns 50 tasks per page, up to 10,000 tasks.
+
+### batch_trigger_tasks
+
+Trigger up to 20 runs in one batch, each item with its own task, payload and the same options as `trigger_task`. Returns the batch ID and the run IDs. The approval page shows every item. **Always asks.**
+
+**Example usage:**
+- `"Trigger send-email for each of these five users"`
+
+### list_schedules
+
+List the schedules in an environment, newest first, like the Schedules page in the dashboard: each schedule's task, cron, timezone, active state, next run, and whether it is declarative (defined in code) or imperative. Filter by task, type or text. Also shows how many schedules the project uses of its plan limit.
+
+### get_schedule_details
+
+Get one schedule: its task, cron with a description, timezone, active state, the next 5 runs, external ID, deduplication key and the environments it runs in. Use `list_runs` with the schedule ID to see the runs it triggered.
+
+### create_schedule
+
+Create a schedule that triggers a scheduled task (one defined with `schedules.task`) on a cron, in this environment only. It is active at once. Outside development environments it counts toward the project's schedule limit. **Asks first.**
+
+**Example usage:**
+- `"Run daily-report every weekday at 9am New York time in staging"`
+
+### update_schedule
+
+Change an imperative schedule's cron, timezone, external ID or window. Omitted fields keep their values. Declarative schedules and schedules that also run in another environment can't be changed here. **Asks first.**
+
+### activate_schedule and deactivate_schedule
+
+Turn an imperative schedule on or off. An activated schedule triggers again at its next fire time; missed fire times are not run. Runs a schedule already triggered are not affected. **Asks first.**
+
+### delete_schedule
+
+Delete an imperative schedule so it triggers no more runs. Runs it already triggered are kept. Remove declarative schedules from your code and deploy instead. **Always asks.**
+
+## Run monitoring tools
 
 ### list_run_tags
 
-List the tags used on runs in an environment, in alphabetical order. Search by part of a tag name, choose how far back to look (the last 7 days by default), and set how many tags to return (up to 100). Only available on the [remote MCP server](/mcp-remote).
+List the tags used on runs in an environment, in alphabetical order. Search by part of a tag name, choose how far back to look (the last 7 days by default), and set how many tags to return (up to 100).
 
 **Example usage:**
 - `"Which run tags did we use this week?"`
@@ -31,15 +298,22 @@ List the tags used on runs in an environment, in alphabetical order. Search by p
 
 ### read_run_stream
 
-Read what a run streamed (`output`), or what was sent to one of its input streams (`input`), like the streams on the run page in the dashboard. Without a stream key, lists the run's output stream keys. Returns up to 200 records per call (50 by default) with a cursor for the next ones, and can wait up to 50 seconds for a record. Each record is cut off after 4,000 characters, and one call returns at most 40,000 characters of records. Chat input streams can't be read through the MCP server (open the run in the dashboard to see them), and runs on the first-generation stream store aren't supported. Only available on the [remote MCP server](/mcp-remote).
+Read what a run streamed (`output`), or what was sent to one of its input streams (`input`), like the streams on the run page in the dashboard. Without a stream key, lists the run's output stream keys. Returns up to 200 records per call (50 by default) with a cursor for the next ones, and can wait up to 50 seconds for a record. Each record is cut off after 4,000 characters, and one call returns at most 40,000 characters of records. Chat input streams can't be read through the MCP server (open the run in the dashboard to see them). Some runs keep their streams in an older format the MCP server can't read; for those, the tool says so and points you to the dashboard.
 
 **Example usage:**
 - `"What did run run_abc123 stream?"`
 - `"Show the progress stream of that run"`
 
+### get_run_log_download
+
+Get a link to download a run's full log as a gzip-encoded file (use `curl --compressed`). The link works once, for 60 seconds, and needs no other credentials. Debug events are left out, and very long logs are cut off with a note at the end.
+
+**Example usage:**
+- `"Give me a download link for the full log of run run_abc123"`
+
 ### search_logs
 
-Search the logs of an environment, newest first, like the Logs page in the dashboard. Filter by text, level (`TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`), task (up to 50), run, and time period (the last day by default, never past your plan's log retention). Pass either `period` or `from` and `to`, not both. Returns up to 100 logs per page. One call keeps searching older logs until the page is full, starts no new read after 10 seconds, and says which part of the time range it searched; when more logs may exist it returns a cursor for the rest. A cursor that does not match the filters is not used, and the reply says the search started again from the newest logs. Messages longer than 500 characters are cut off in the list. Only available on the [remote MCP server](/mcp-remote), for organizations that have the Logs page.
+Search the logs of an environment, newest first, like the Logs page in the dashboard. Filter by text, level (`TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`), task (up to 50), run, and time period (the last day by default, never past your plan's log retention). Pass either `period` or `from` and `to`, not both. Returns up to 100 logs per page. One call keeps searching older logs until the page is full, starts no new read after 10 seconds, and says which part of the time range it searched; when more logs may exist it returns a cursor for the rest. A cursor that does not match the filters is not used, and the reply says the search started again from the newest logs. Messages longer than 500 characters are cut off in the list. Only for organizations that have the Logs page.
 
 **Example usage:**
 - `"Show me error logs from the last hour"`
@@ -48,7 +322,7 @@ Search the logs of an environment, newest first, like the Logs page in the dashb
 
 ### get_log
 
-Get one log entry in full, including its attributes, using a log ID from `search_logs`. The message and the attributes are each cut off after 4,000 characters. Only available on the [remote MCP server](/mcp-remote), for organizations that have the Logs page.
+Get one log entry in full, including its attributes, using a log ID from `search_logs`. The message and the attributes are each cut off after 4,000 characters. Only for organizations that have the Logs page.
 
 **Example usage:**
 - `"Show me the full details of that error log"`
@@ -57,37 +331,94 @@ Get one log entry in full, including its attributes, using a log ID from `search
   Logs and spans contain what your tasks record. For AI SDK calls this includes prompts and model output, unless recording is turned off in the task (for chat agents, `telemetry: { recordUserMessage: false }`, see [Redact chat content from traces](/ai-chat/patterns/redacting-telemetry)). The MCP server returns the same data the dashboard shows.
 </Note>
 
+### replay_run_to_environment
+
+Replay a run into another environment of the same project, like the replay dialog in the dashboard: a new run of the same task in the target environment (and branch, for preview), with the original payload, metadata, tags, queue, concurrency key and machine. Takes the same overrides as `replay_run`. **Always asks.**
+
+**Example usage:**
+- `"Replay run run_abc123 in staging"`
+
 ### reset_run_idempotency_key
 
-Clear the idempotency key of a run, so the next trigger with the same key starts a new run instead of returning this one. A run without an idempotency key is refused without asking for approval. Only available on the [remote MCP server](/mcp-remote), and you approve each call.
+Clear the idempotency key of a run, so the next trigger with the same key starts a new run instead of returning this one. A run without an idempotency key is refused without asking for approval. **Asks first.**
 
 **Example usage:**
 - `"Reset the idempotency key on run run_abc123 so I can trigger it again"`
 
 ### update_run_metadata
 
-Update the metadata of a run that has not finished. Pass `metadata` to replace it all, or `operations` to change single keys (`set`, `delete`, `append`, `remove`, `increment`), applied in order. An `update` operation replaces all metadata with the object you pass. The approval page lists every operation in order with the new value it writes, so a change too large to show in full (about 64 KB) is refused; the API's own size limit applies too. A change that would leave the metadata as it is is refused without asking for approval. Only available on the [remote MCP server](/mcp-remote), and you approve each call.
+Update the metadata of a run that has not finished. Pass `metadata` to replace it all, or `operations` to change single keys (`set`, `delete`, `append`, `remove`, `increment`), applied in order. An `update` operation replaces all metadata with the object you pass. The approval page lists every operation in order with the new value it writes, so a change too large to show in full (about 64 KB) is refused; the API's own size limit applies too. A change that would leave the metadata as it is is refused without asking for approval. **Asks first.**
 
 **Example usage:**
 - `"Set progress to 50 in the metadata of run run_abc123"`
 
 ### add_run_tags
 
-Add tags to a run. A run can have up to 10 tags of up to 128 characters each. The reply names the tags added, the tags skipped because the run already had them, and any duplicate or blank entries ignored; if the run already has every tag, the call is refused without asking for approval. Only available on the [remote MCP server](/mcp-remote), and you approve each call.
+Add tags to a run. A run can have up to 10 tags of up to 128 characters each. The reply names the tags added, the tags skipped because the run already had them, and any duplicate or blank entries ignored; if the run already has every tag, the call is refused without asking for approval. **Asks first.**
 
 **Example usage:**
 - `"Tag run run_abc123 with needs-review"`
 
 ### reschedule_run
 
-Change when a delayed run starts, as a duration like `1h30m` or an ISO 8601 date. A duration is counted from when the approved call runs, not from when it was requested. Runs that are not delayed can't be rescheduled, and are refused without asking for approval. Only available on the [remote MCP server](/mcp-remote), and you approve each call.
+Change when a delayed run starts, as a duration like `1h30m` or an ISO 8601 date. A duration is counted from when the approved call runs, not from when it was requested. Runs that are not delayed can't be rescheduled, and are refused without asking for approval. **Asks first.**
 
 **Example usage:**
 - `"Push run run_abc123 back by two hours"`
 
-## Bulk Action Tools
+## Batch and waitpoint tools
 
-A bulk action cancels or replays many runs at once, like the bulk actions in the dashboard. These tools are only available on the [remote MCP server](/mcp-remote).
+### list_batches
+
+List the batches of an environment, newest first, like the Batches page in the dashboard: each batch's status, run count, version, and when it was created and finished. Filter by status and time period.
+
+### get_batch_details
+
+Get a batch: its status, run counts, idempotency key, timestamps and run creation errors, then the runs it created with each run's status, task and error. Up to 50 runs per call, with a cursor for the next ones. The runs need the `read:runs` scope.
+
+### list_waitpoint_tokens
+
+List the waitpoint tokens of an environment, newest first, like the Waitpoint tokens page in the dashboard: each token's status, when it was created, timed out or completed, its idempotency key and tags. Filter by status, tag, idempotency key and time period.
+
+### get_waitpoint_token
+
+Get a waitpoint: its type, status, idempotency key, tags, timeout, when it completed, its output (shortened when long), and the runs that waited on it.
+
+### complete_waitpoint_token
+
+Complete a waitpoint that a run is waiting on, as the run page in the dashboard does: complete a token with output (JSON the waiting runs receive), complete it as timed out, or skip a `wait.for` or `wait.until` so it ends now. The waiting runs resume at once, and it can't be undone. A token with more than 10,000 waiting runs, or a store-kept token that 100 or more runs have waited on, must be completed from the dashboard. **Always asks.**
+
+**Example usage:**
+- `"Approve the waitpoint token waitpoint_abc123 with { approved: true }"`
+
+## Error tools
+
+### list_errors
+
+List an environment's error groups, most occurrences first, like the Errors page in the dashboard. Filter by status, task, version, text and time period (the last day by default); occurrence counts are for that period. Outside dev, if you can read deployments, the reply names the current deployed version and whether each group first appeared before or after it.
+
+**Example usage:**
+- `"What are the most common errors in prod today?"`
+
+### get_error_details
+
+Get one error group: type, message, task, status with its resolve or ignore details, total occurrences, first and last seen, the affected versions, and recent runs that failed with it (the last 7 days by default). Outside dev, if you can read deployments, it also says whether the group first appeared before or after the current deployed version.
+
+### resolve_error
+
+Mark an error group resolved, like Resolve on the Errors page, optionally with the version the fix ships in. If the error occurs again, the project's error alerts report it as a regression and it becomes unresolved. **Asks first.**
+
+### ignore_error
+
+Ignore an error group so it sends no error alerts. Optionally stop ignoring after a duration, once it occurs more than a rate per minute, or after a number of further occurrences, whichever comes first. **Asks first.**
+
+### unresolve_error
+
+Mark a resolved or ignored error group unresolved again, removing its resolution or ignore setting. **Asks first.**
+
+## Bulk action tools
+
+A bulk action cancels or replays many runs at once, like the bulk actions in the dashboard.
 
 ### list_bulk_actions
 
@@ -105,7 +436,7 @@ Get one bulk action: its type, status, how many runs it selected, succeeded and 
 
 ### create_bulk_action
 
-Cancel or replay runs, selected by up to 500 run IDs or by a filter (status, task, version, tag, queue, machine, region, batch, schedule, bulk action, error, root runs only, and a time range). Root runs only can't be combined with batch or schedule, which always include child runs. A filter field with several values matches runs that have any of them, and every field you set must match. Without a time range, only runs created in the last 7 days are selected; pass `period`, or `from` and `to`, to reach older runs. The filter is checked again as each batch of runs is processed. Run IDs that are not in the environment, or that are older than 7 days, are skipped. You approve every bulk action, whatever its size: the approval page shows the action, the environment, every filter value and the time window or every run ID, and how many runs match now. The number may differ by the time the action starts, because runs change status and new runs are indexed. Replaying creates a new run for every selected run, and the new runs consume compute.
+Cancel or replay runs, selected by up to 500 run IDs or by a filter (status, task, version, tag, queue, machine, region, batch, schedule, bulk action, error, root runs only, and a time range). Root runs only can't be combined with batch or schedule, which always include child runs. A filter field with several values matches runs that have any of them, and every field you set must match. Without a time range, only runs created in the last 7 days are selected; pass `period`, or `from` and `to`, to reach older runs. A run that no longer matches the filter when its batch is processed is skipped. Run IDs that are not in the environment, or that are older than 7 days, are skipped. The approval page shows the action, the environment, every filter value and the time window or every run ID, and how many runs match now. The number may differ by the time the action starts, because runs change status and new runs are indexed. Replaying creates a new run for every selected run, and the new runs consume compute. **Always asks**, whatever its size.
 
 **Example usage:**
 - `"Cancel the queued runs of my-task in prod from the last 7 days"`
@@ -113,18 +444,208 @@ Cancel or replay runs, selected by up to 500 run IDs or by a filter (status, tas
 
 ### abort_bulk_action
 
-Stop a bulk action that is still in progress. No new batch of runs starts, but a batch already being processed may finish. Runs it already cancelled stay cancelled, and runs it already replayed keep running. A bulk action that has already finished, or that is not in the environment, is refused without asking for approval. You approve each call.
+Stop a bulk action that is still in progress. No new batch of runs starts, but a batch already being processed may finish. Runs it already cancelled stay cancelled, and runs it already replayed keep running. A bulk action that has already finished, or that is not in the environment, is refused without asking for approval. **Asks first.**
 
 **Example usage:**
 - `"Stop bulk action bulk_abc123"`
 
-## Alert Tools
+## Queue and concurrency tools
 
-Inspect and manage monitoring alerts. Alert channels are created and configured in the dashboard; these tools list them and choose existing ones as notifiers. These tools are available on the remote MCP server only. Every change asks you to approve it first, listing each field it changes and everything else that goes with it.
+### list_queues
+
+List the queues and named concurrency limits of an environment, like the Concurrency page in the dashboard: running and queued runs, paused and archived state, and limits with any override. Where queue metrics are available, each queue also shows its scheduling delay, peak backlog and throttling over a period. 25 per page.
+
+### get_queue_details
+
+Get one queue in full: running and queued runs, limits and overrides. Where queue metrics are available, also the oldest queue position, the concurrency keys with queued runs, and the backlog and throttling over a period.
+
+### get_environment_concurrency
+
+Get an environment's concurrency now, like the header of the Concurrency page: runs running and queued across all queues, the concurrency limit and burst factor, the queued-runs limit per queue, whether the environment is paused and why, and how much of the limit queues have reserved.
+
+### get_limits
+
+Get the limits that apply to an environment and its organization, like the Limits page in the dashboard: rate limits with the tokens available now, quotas with current usage, and the plan's features.
+
+### pause_queue and resume_queue
+
+Pause a queue or named concurrency limit: no new run starts on it until it is resumed. Runs already executing finish normally, and waiting or newly triggered runs stay queued. Deploys do not resume it. Resuming lets its waiting runs start again up to its limits. **Asks first.**
+
+**Example usage:**
+- `"Pause the email queue in prod"`
+
+### override_queue_concurrency
+
+Override the concurrency limits of a queue or named concurrency limit, replacing the limits set in code until `reset_queue_concurrency`. Pass a limit per key (or for the whole queue), a percent of the environment limit, and/or a total limit across all keys. Neither may exceed the environment limit. Running runs are not stopped. **Asks first.**
+
+### reset_queue_concurrency
+
+Remove the concurrency override of a queue or named concurrency limit, restoring the limits set in code. Running runs are not stopped. **Asks first.**
+
+### archive_queue and unarchive_queue
+
+Archive a queue that is no longer used, so it is hidden from the queue list; nothing else changes. Only a queue with no waiting or running runs, not paused, without a limit of 0 and not declared by the current deploy can be archived. Unarchiving shows it again. **Always asks.**
+
+### pause_environment
+
+Pause a whole environment: no new run starts in any of its queues until it is resumed. Runs already executing finish normally; queued and newly triggered runs wait. **Always asks.**
+
+### resume_environment
+
+Resume a paused environment so queued runs start again. An environment paused because the organization reached its billing limit, or by an administrator, can't be resumed here. **Asks first.**
+
+## Deployment tools
+
+### get_deployment_details
+
+Get one deployment as the deployment page shows it: status, version, timings, error, git metadata, who deployed it and the tasks it contains. Pass the `deployment_` ID or the short code from `list_deploys`.
+
+### get_agent_details
+
+Get one chat agent as the agent page shows it: its file, config, and its activity over a period (runs and sessions by status, LLM cost and tokens). Use `list_agents` to find the slug.
+
+### promote_deployment and rollback_deployment
+
+Make another deployed version the current deployment of an environment, like Promote and Rollback on the Deployments page. New runs use it from then on. Identify it by its short code from `list_deploys`; for preview, pass the branch. **Asks first.**
+
+**Example usage:**
+- `"Roll prod back to the previous deployment"`
+
+### redeploy_deployment
+
+Rebuild a finished deployment (deployed, failed, canceled or timed out) as a new deployment, like Redeploy on the Deployments page: from the same git commit, or from the files uploaded for it. Only recent deployments can be redeployed. By default the new deployment becomes current if its build succeeds and nothing newer is current by then. **Always asks.**
+
+### deploy_tracked_branch
+
+Build and deploy the latest commit of the branch tracked for an environment from the connected GitHub repository, like Deploy now in the dashboard. The build runs in the background. **Always asks.**
+
+### cancel_deployment
+
+Cancel a deployment that is still being built or deployed. It never becomes current, and this can't be undone. **Asks first.**
+
+## Environment and project tools
+
+### list_environments
+
+List a project's environments (prod, staging, preview and your dev environment) with whether each is paused, its current deployment, the preview branch auto-archive policy and whether your dev CLI is connected.
+
+### list_branches
+
+List preview branches, or your own development branches, like the Branches pages in the dashboard: archived state, last deployment, when automatic archiving is due and whether the dev CLI is connected. 25 per page.
+
+### create_branch
+
+Create a preview branch, or a branch of your own dev environment. Each branch is its own environment with its own runs. **Asks first.**
+
+### archive_branch
+
+Archive a preview branch, or a branch of your own dev environment. It becomes permanently read-only: no runs can be triggered or executed in it. This can't be undone. **Always asks.**
+
+### set_preview_auto_archive
+
+Set or turn off automatic archiving of preview branches: branches are archived a number of days after their last deployment (or creation), except excluded branch names. **Always asks.**
+
+### list_regions
+
+List the regions this project's runs can execute in, like the Regions page, and which one is the project's default.
+
+### set_default_region
+
+Set the project's default region. Runs triggered afterwards in deployed environments without their own region run there. **Asks first.**
+
+### rename_project
+
+Rename a project. The name must be 3 to 50 characters; its ref and slug don't change. **Always asks.**
+
+### delete_project
+
+Delete a project. Its schedules stop and its API keys stop working. Queued runs are cancelled when they are picked up, though one may still start. This can't be undone. **Always asks.**
+
+### list_environment_variables
+
+List the environment variable names of a project, never their values: for each name, the environments where it is set and whether it is secret there, then the names set in some environments but not others. Environments your role may not read are named but not read. Up to 100 names per call. Only through an OAuth connection with the `read:envvars` scope, which a client must ask for by name.
+
+## Query, dashboard and model tools
+
+### get_dashboard
+
+Get one custom dashboard in full: its title, description, and every widget with its display settings, grid position and TRQL query.
+
+### list_query_history
+
+List the 20 most recent queries run in the organization, newest first, as the Query page's history shows them: title, who ran it and when, scope, time range and the TRQL text.
+
+### update_dashboard_widget
+
+Change one widget of a custom dashboard: its title, TRQL query, display or grid position. Fields you leave out keep their values; a new query is checked before saving. **Asks first.**
+
+### update_dashboard
+
+Rename a custom dashboard or change its description. Its widgets don't change. **Asks first.**
+
+### delete_dashboard
+
+Delete a custom dashboard and all its widgets for everyone in the organization. This can't be undone. **Always asks.**
+
+### list_models
+
+List the public LLM model catalogue, as the Models page shows it: each model's ID, provider, context window, prices per 1M tokens, release date and features. Filter by provider or name.
+
+### get_model
+
+Get one LLM model: its description, context window and pricing tiers, plus this environment's usage of it over the last 7 days (calls, cost, tokens, latency and the tasks that called it).
+
+### get_model_usage
+
+List the LLM models this environment called over a period, most calls first: calls, cost, tokens, average latency, tokens per second and cache read rate per model.
+
+## Prompt tools
+
+### get_prompt
+
+Get a prompt's details (description, type, tags, default model and config, variables, source file, version counts) and resolve one version with its full template. By default it resolves the `current` label; pass a label or a version number to resolve another. Pass variables to also get the rendered text. An active dashboard override always wins over a label, as it does when your code resolves the prompt.
+
+### list_prompt_generations
+
+List the LLM generations that used a prompt, newest first, as the prompt's Generations tab shows them: time, run, span, task, model, prompt version, tokens, cost and duration. It doesn't return the generated text; open the run to see that.
+
+## Session tools
+
+### list_sessions
+
+List the sessions in an environment, newest first, like the Sessions page in the dashboard. Filter by status, type, agent, external ID, tags and creation time. Up to 50 per page.
+
+### get_session_details
+
+Get one session: status, agent, type, external ID, tags, metadata, timing, its current run, the runs behind it (newest 50) and the names of its channels.
+
+### read_session_transcript
+
+Read a session's saved conversation, as the session's Conversation tab shows it: what the end user sent and what the agent answered. Pages go backward from the newest message. Each message is cut off after 4,000 characters, and one call returns at most 40,000 characters. Sessions whose agent loads its history from its own store have no saved transcript.
+
+### update_session
+
+Replace a session's tags, its metadata, or both. Omitted fields keep their values; this also works on a closed session. The external ID can't be changed. **Asks first.**
+
+### close_session
+
+Close a session for good. It accepts no more input and starts no more runs, and its current run is asked to stop. **Asks first.**
+
+### list_playground_conversations
+
+List your own recent playground conversations with an agent, like the conversation list on the agent's Playground page. Each shows its title, chat ID and run.
+
+### delete_playground_conversation
+
+Delete one of your own playground conversations and its saved messages. The session behind it and its runs are kept. This can't be undone. **Always asks.**
+
+## Alert tools
+
+Inspect and manage monitoring alerts. Alert channels are created and configured in the dashboard; these tools list them and choose existing ones as notifiers. The approval page lists each field a change makes and everything else that goes with it.
 
 ### get_alert_details
 
-Get one alert: its status, condition, scope, notifiers and expiry, its 20 most recent activity events and, for a group alert, up to 50 members. For those events it also shows how each notification went: delivered, pending, or failed with the reason, and the number of attempts (up to 10 per event and 50 in total). The metric chart from the alert page is not included.
+Get one alert: its status, condition, scope, notifiers and expiry, its 20 most recent activity events and, for a group alert, up to 50 members. For those events it also shows how each notification went: delivered, pending, delivering, or failed with the reason, and how many attempts each delivery took. It lists up to 10 deliveries per event and 50 in total. The metric chart from the alert page is not included.
 
 **Parameters:**
 - `alertId` (required): the alert's id, from `list_alerts`
@@ -134,14 +655,14 @@ Get one alert: its status, condition, scope, notifiers and expiry, its 20 most r
 
 ### list_alert_channels
 
-List the project's alert channels that deliver for the environment, up to 50: each one's `channelId` (the id to pass as a channel notifier), friendly id, name, type, whether it is enabled, the alert and environment types it takes, and its target. Email channels show the address and Slack channels the channel name. Webhook channels show only the host, never the full URL or signing secret. The list does not show each channel's last delivery.
+List the project's alert channels that deliver for the environment, up to 50: each one's `channelId` (the id to pass as a channel notifier), friendly id, name, type, whether it is enabled, the alert and environment types it takes, and its target. Email channels show the address and Slack channels the channel name. Webhook channels show only the host, never the full URL or signing secret. Each channel also shows its latest monitoring alert delivery among the last 200 alert events of the past 30 days.
 
 **Example usage:**
 - `"Which channels can my production alerts notify?"`
 
 ### update_alert
 
-Change an alert's name, notifiers or expiry, or an alert group's composite mode. Only the fields you pass change.
+Change an alert's name, notifiers or expiry, or an alert group's composite mode. Only the fields you pass change. **Asks first.**
 
 **Parameters:**
 - `alertId` (required): the alert's id
@@ -152,46 +673,46 @@ Change an alert's name, notifiers or expiry, or an alert group's composite mode.
 
 ### stop_alert
 
-Stop an active alert so it no longer evaluates or notifies. Stopping a group releases its members, which keep running on their own.
+Stop an active alert so it no longer evaluates or notifies. Stopping a group releases its members, which keep running on their own. **Asks first.**
 
 **Example usage:**
 - `"Stop the failure rate alert"`
 
 ### activate_alert
 
-Start a stopped, completed or expired alert again, optionally with a new `expiresAt` or `notifiers`.
+Start a stopped, completed or expired alert again, optionally with a new `expiresAt` or `notifiers`. **Asks first.**
 
 **Example usage:**
 - `"Turn my queue depth alert back on until Friday"`
 
 ### delete_alert
 
-Delete a stopped, completed or expired alert with its activity history. Deleting a group releases its members. A group left with fewer than two members is deleted too. This tool always asks for approval.
+Delete a stopped, completed or expired alert with its activity history. Deleting a group releases its members. A group left with fewer than two members is deleted too. **Always asks.**
 
 **Example usage:**
 - `"Delete the stopped alerts I made for the load test"`
 
 ### create_alert_group
 
-Combine 2 to 20 alerts into one group alert that notifies when any or all of them need attention. Pass `memberAlertIds` for existing active alerts, or `members` to define new alerts shaped like `create_alert`.
+Combine 2 to 20 alerts into one group alert that notifies when any or all of them need attention. Pass `memberAlertIds` for existing active alerts, or `members` to define new alerts shaped like `create_alert`. **Asks first.**
 
 **Example usage:**
 - `"Group my queue alerts into one that notifies the ops channel"`
 
 ### ungroup_alert
 
-Dissolve a group: the group alert and its history are deleted, and every member keeps running on its own. This tool always asks for approval.
+Dissolve a group: the group alert and its history are deleted, and every member keeps running on its own. **Always asks.**
 
 **Example usage:**
 - `"Ungroup the checkout alerts"`
 
-## Webhook Tools
+## Webhook tools
 
-On a remote MCP server where the webhook engine is not enabled, `list_webhook_waiters` and the write tools answer that webhooks are not enabled on this server. A pause, resume or secret removal that would change nothing is refused before a confirmation is asked.
+Where the webhook engine is not enabled on the server, `list_webhook_waiters` and the write tools answer that webhooks are not enabled on this server. A pause, resume or secret removal that would change nothing is refused before a confirmation is asked.
 
 ### search_webhook_endpoints
 
-Search the environment's endpoints, including per-tenant instances, the way the dashboard's endpoint list filters them. Returns up to 50 endpoints per page and the subscriber and source values you can filter by. Only on the [remote MCP server](/mcp-remote).
+Search the environment's endpoints, including per-tenant instances, the way the dashboard's endpoint list filters them. Returns up to 50 endpoints per page and the subscriber and source values you can filter by.
 
 **Parameters:**
 - `subscribers` (optional): only endpoints one of these tasks or agents subscribes to
@@ -206,7 +727,7 @@ Search the environment's endpoints, including per-tenant instances, the way the 
 
 ### get_task_webhook
 
-Get a webhook task (a task defined with `webhook()`) in the environment's current version: its file path, when it was created, and the endpoints it subscribes to, each with the filter that decides which events reach the task. Lists up to 50 endpoints. Header values in filters are hidden: you see which header a filter tests, not the value it expects. Values of body fields a condition compares with a header are hidden too. Only on the [remote MCP server](/mcp-remote).
+Get a webhook task (a task defined with `webhook()`) in the environment's current version: its file path, when it was created, and the endpoints it subscribes to, each with the filter that decides which events reach the task. Lists up to 50 endpoints. Header values in filters are hidden: you see which header a filter tests, not the value it expects. Values of body fields a condition compares with a header are hidden too.
 
 **Parameters:**
 - `taskId` (required): the webhook task's id
@@ -216,7 +737,7 @@ Get a webhook task (a task defined with `webhook()`) in the environment's curren
 
 ### list_webhook_waiters
 
-List the runs waiting on an endpoint for a matching event, soonest expiry first. Each waiter shows the waitpoint id the run waits on, its match, its filter and when it expires. Header values in match and filter conditions are hidden: you see which header is tested, not the value it expects. Values of body fields a condition compares with a header are hidden too. Only on the [remote MCP server](/mcp-remote).
+List the runs waiting on an endpoint for a matching event, soonest expiry first. Each waiter shows the waitpoint id the run waits on, its match, its filter and when it expires. Header values in match and filter conditions are hidden: you see which header is tested, not the value it expects. Values of body fields a condition compares with a header are hidden too.
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id
@@ -228,14 +749,14 @@ List the runs waiting on an endpoint for a matching event, soonest expiry first.
 
 ### remove_webhook_secret
 
-Remove an endpoint's signing secret, including a replaced secret still accepted during a rotation. Every delivery is then rejected and not recorded until a new secret is set. A source that sends its own secret, such as Notion, adopts the next one it sends. Only on the [remote MCP server](/mcp-remote).
+Remove an endpoint's signing secret, including a replaced secret still accepted during a rotation. Every delivery is then rejected and not recorded until a new secret is set. A source that sends its own secret, such as Notion, adopts the next one it sends. **Always asks.**
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id
 
 ### generate_webhook_verify_token
 
-Generate a new verification token for an endpoint whose source verifies its URL with a GET request, such as Meta's `hub.verify_token`, and return it once. It replaces the current token. Only on the [remote MCP server](/mcp-remote).
+Generate a new verification token for an endpoint whose source verifies its URL with a GET request, such as Meta's `hub.verify_token`, and return it once. It replaces the current token. **Always asks.**
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id
@@ -245,14 +766,14 @@ Generate a new verification token for an endpoint whose source verifies its URL 
 
 ### pause_webhook_endpoint
 
-Pause an endpoint. Its URL answers `404` and records nothing, so events the provider sends while it is paused are lost unless the provider retries them. Deliveries already accepted still run. A deploy does not resume it. Only on the [remote MCP server](/mcp-remote).
+Pause an endpoint. Its URL answers `404` and records nothing, so events the provider sends while it is paused are lost unless the provider retries them. Deliveries already accepted still run. A deploy does not resume it. **Asks first.**
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id
 
 ### resume_webhook_endpoint
 
-Resume a paused endpoint so its URL accepts deliveries again. Events sent while it was paused are not recovered. Only on the [remote MCP server](/mcp-remote).
+Resume a paused endpoint so its URL accepts deliveries again. Events sent while it was paused are not recovered. It also reactivates an endpoint that is inactive because the current version no longer declares it: deliveries go to the subscribers of the version that last declared it, until a deploy that still leaves it out makes it inactive again. **Asks first.**
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id
@@ -262,7 +783,7 @@ Resume a paused endpoint so its URL accepts deliveries again. Events sent while 
 
 ### cancel_webhook_waiter
 
-Cancel a waiter on an endpoint. Its waitpoint is completed with a `WebhookWaiterCancelledError`, so every run waiting on it resumes with that error: `webhooks.waiter.wait` returns `{ ok: false }` and `.unwrap()` throws it. No event is delivered and it cannot be undone. If a delivery matched the waiter first, nothing is cancelled. Needs the `write:waitpoints` scope. Only on the [remote MCP server](/mcp-remote).
+Cancel a waiter on an endpoint. Its waitpoint is completed with a `WebhookWaiterCancelledError`, so every run waiting on it resumes with that error: `webhooks.waiter.wait` returns `{ ok: false }` and `.unwrap()` throws it. No event is delivered and it cannot be undone. If a delivery matched the waiter first, nothing is cancelled. Needs the `write:waitpoints` scope. **Asks first.**
 
 **Parameters:**
 - `endpointId` (required): the endpoint's declared id (such as `payments`) or `wh_` id
@@ -270,7 +791,3 @@ Cancel a waiter on an endpoint. Its waitpoint is completed with a `WebhookWaiter
 
 **Example usage:**
 - `"Cancel the waiter that is holding the order run on the payments webhook"`
-
-<Callout type="warning">
-  `remove_webhook_secret`, `generate_webhook_verify_token`, `pause_webhook_endpoint`, `resume_webhook_endpoint` and `cancel_webhook_waiter` are write operations and are not available in readonly mode.
-</Callout>

@@ -25,6 +25,12 @@ const sizes = {
     gap: "gap-x-2.5",
     shortcut: "-ml-0.5 -mr-1.5 rounded justify-self-center",
   },
+  large: {
+    button: "h-10 px-2 text-base font-medium",
+    icon: "h-5",
+    gap: "gap-x-0.5",
+    shortcut: "-ml-0.5 -mr-1.5 rounded justify-self-center",
+  },
 };
 
 const themes = {
@@ -94,6 +100,7 @@ export function Button({
   shortcut,
   mark,
   markBadge,
+  fullWidth,
   className = "",
   children,
 }: {
@@ -110,6 +117,7 @@ export function Button({
   /** data-mark: an element a page can highlight; markBadge places its badge where there's room. */
   mark?: string;
   markBadge?: "below" | "left";
+  fullWidth?: boolean;
   className?: string;
   children?: ReactNode;
 }) {
@@ -123,7 +131,7 @@ export function Button({
     <div
       data-mark={mark}
       data-mark-badge={markBadge}
-      className={`flex w-fit font-normal text-center font-sans justify-center items-center shrink-0 rounded-[3px] ${s.button} ${t.button} ${disabled ? t.disabled : ""} ${className}`}
+      className={`flex ${fullWidth ? "w-full min-w-0 shrink" : "w-fit shrink-0"} ${size === "large" ? "" : "font-normal"} text-center font-sans justify-center items-center rounded-[3px] ${s.button} ${t.button} ${disabled ? t.disabled : ""} ${className}`}
     >
       <div className="relative flex w-full items-center">
         <div className={`justify-center flex w-full items-center ${t.text} ${s.gap}`}>
@@ -133,7 +141,11 @@ export function Button({
           )}
           {TrailingIcon && <TrailingIcon className={`${s.icon} ${t.icon} shrink-0 justify-end`} />}
           {shortcut && (
-            <ShortcutKey k={shortcut} size={size} className={`${s.shortcut} ${t.shortcut}`} />
+            <ShortcutKey
+              k={shortcut}
+              size={size === "large" ? "medium" : size}
+              className={`${s.shortcut} ${t.shortcut}`}
+            />
           )}
         </div>
       </div>

@@ -158,7 +158,7 @@
               "building-with-ai",
               {
                 "group": "MCP Server",
-                "pages": ["mcp-introduction", "mcp-tools"]
+                "pages": ["mcp-introduction", "mcp-tools", "mcp-remote", "mcp-remote-tools"]
               },
               "skills",
               "mcp-agent-rules"
