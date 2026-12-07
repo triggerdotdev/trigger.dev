@@ -23,7 +23,9 @@ const WORKERS =
 // Must be greater than the upstream load balancer's idle timeout to avoid the
 // LB pipelining a request onto a connection Node has already closed (→ 502).
 const HTTP_KEEPALIVE_TIMEOUT_MS =
-  Number.parseInt(process.env.HTTP_KEEPALIVE_TIMEOUT_MS || "", 10) || 65 * 1000;
+  process.env.HTTP_KEEPALIVE_TIMEOUT_MS !== undefined && process.env.HTTP_KEEPALIVE_TIMEOUT_MS !== ""
+    ? Number.parseInt(process.env.HTTP_KEEPALIVE_TIMEOUT_MS, 10)
+    : 65 * 1000;
 
 function forkWorkers() {
   for (let i = 0; i < WORKERS; i++) {
