@@ -126,6 +126,8 @@ export type RunEngineOptions = {
     shardCount?: number;
     masterQueueConsumersDisabled?: boolean;
     processWorkerQueueDebounceMs?: number;
+    /** Per-script run queue metrics, tagged by caller path. Off by default. */
+    scriptMetricsEnabled?: boolean;
     masterQueueConsumersIntervalMs?: number;
     masterQueueCooloffPeriodMs?: number;
     masterQueueCooloffCountThreshold?: number;

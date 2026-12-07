@@ -51,6 +51,7 @@ import type {
 import { OutputPayload } from "./types.js";
 import { weightedWorkerQueueOrder } from "./weightedWorkerQueueOrder.js";
 import { WorkerQueueResolver } from "./workerQueueResolver.js";
+import { RunQueueScriptMetrics } from "./scriptMetrics.js";
 
 const SemanticAttributes = {
   QUEUE: "runqueue.queue",
@@ -1339,6 +1340,11 @@ export type RunQueueOptions = {
   masterQueueConsumerDequeueCount?: number;
   processWorkerQueueDebounceMs?: number;
   /**
+   * Per-script call counts and latency (`runqueue.script.*`) and `runqueue.dequeue.wait`, tagged
+   * by caller path. Off by default: it wraps every script call.
+   */
+  scriptMetricsEnabled?: boolean;
+  /**
    * TTL (seconds) applied to the per-base-queue lengthCounter/runningCounter on
    * lazy-init. Bounds the maximum window for any drift accumulated during a
    * rolling-deploy v1/v2 overlap. INCR/DECR do NOT extend the TTL, so the
@@ -1589,6 +1595,7 @@ export class RunQueue {
   #baseScripts = new Map<string, string>();
   private _gateSkipAheadExhausted: Counter;
   private _dequeueScriptDuration: Histogram;
+  private _scriptMetrics: RunQueueScriptMetrics;
   private _reconcilePasses: Counter;
   private _reconcileSkipped: Counter;
   private _reconcileScanned: Counter;
@@ -1629,6 +1636,10 @@ export class RunQueue {
 
     this.workerQueueResolver = new WorkerQueueResolver({ logger: this.logger });
     this._meter = options.meter ?? getMeter("run-queue");
+    this._scriptMetrics = new RunQueueScriptMetrics(
+      this._meter,
+      options.scriptMetricsEnabled ?? false
+    );
 
     const workerQueueObservableGauge = this._meter.createObservableGauge(
       "runqueue.workerQueue.length",
@@ -1653,7 +1664,7 @@ export class RunQueue {
 
     this._dequeueScriptDuration = this._meter.createHistogram("runqueue.dequeue.script.duration", {
       description:
-        "Wall-clock latency of one dequeue Lua script execution, split by whether a reconcile pass ran",
+        "Wall-clock latency of one dequeue Lua script execution, split by whether a reconcile pass ran and by caller path",
       unit: "ms",
       valueType: ValueType.DOUBLE,
     });
@@ -1731,13 +1742,17 @@ export class RunQueue {
       logger: new Logger("RunQueueWorker", options.logLevel ?? "info"),
       jobs: {
         processQueueForWorkerQueue: async (job) => {
-          await this.#processQueueForWorkerQueue(job.payload.queueKey, job.payload.environmentId);
+          await this._scriptMetrics.withPath("job", () =>
+            this.#processQueueForWorkerQueue(job.payload.queueKey, job.payload.environmentId)
+          );
         },
         scanConcurrencySets: async (job) => {
-          await this.scanConcurrencySets();
+          await this._scriptMetrics.withPath("concurrency_sweeper", () =>
+            this.scanConcurrencySets()
+          );
         },
         processMarkedRuns: async (job) => {
-          await this.processMarkedRuns();
+          await this._scriptMetrics.withPath("concurrency_sweeper", () => this.processMarkedRuns());
         },
       },
     });
@@ -1752,6 +1767,7 @@ export class RunQueue {
     this.#startTtlConsumers();
     this.#registerCommands(false);
     if (this.gatePark) this.#registerCommands(true);
+    this._scriptMetrics.instrument(this.redis);
   }
 
   get name() {
@@ -2562,6 +2578,11 @@ export class RunQueue {
 
         span.setAttribute("fastPath", fastPathTaken);
 
+        if (fastPathTaken && this._scriptMetrics.enabled) {
+          // The enqueue script pushed the run straight to its worker queue.
+          this._scriptMetrics.recordDequeueWait([{ message: messagePayload }]);
+        }
+
         this.#emitQueueMetric(queueKey, { op: "enqueue", q: queueKey });
 
         if (!fastPathTaken && !skipDequeueProcessing) {
@@ -2614,12 +2635,16 @@ export class RunQueue {
     return this.#trace(
       "dequeueMessageFromWorkerQueue",
       async (span) => {
-        const dequeuedMessage = await this.#callDequeueMessageFromWorkerQueues({
-          workerQueues,
-          blockingPop: options?.blockingPop ?? true,
-          blockingPopTimeoutSeconds:
-            options?.blockingPopTimeoutSeconds ?? this.options.dequeueBlockingTimeoutSeconds ?? 10,
-        });
+        const dequeuedMessage = await this._scriptMetrics.withPath("worker_pop", () =>
+          this.#callDequeueMessageFromWorkerQueues({
+            workerQueues,
+            blockingPop: options?.blockingPop ?? true,
+            blockingPopTimeoutSeconds:
+              options?.blockingPopTimeoutSeconds ??
+              this.options.dequeueBlockingTimeoutSeconds ??
+              10,
+          })
+        );
 
         if (!dequeuedMessage) {
           return;
@@ -3174,14 +3199,16 @@ export class RunQueue {
         const now = performance.now();
 
         const [error, results] = await tryCatch(
-          this.#processMasterQueueShard(
-            shard,
-            consumerId,
-            // A count below 1 would dequeue nothing and strand runs only the sweep can move.
-            Math.max(
-              1,
-              this.options.masterQueueConsumerDequeueCount ??
-                MASTER_QUEUE_DEFAULTS.consumerDequeueCount
+          this._scriptMetrics.withPath("sweep", () =>
+            this.#processMasterQueueShard(
+              shard,
+              consumerId,
+              // A count below 1 would dequeue nothing and strand runs only the sweep can move.
+              Math.max(
+                1,
+                this.options.masterQueueConsumerDequeueCount ??
+                  MASTER_QUEUE_DEFAULTS.consumerDequeueCount
+              )
             )
           )
         );
@@ -3443,7 +3470,9 @@ export class RunQueue {
   async processMasterQueueForEnvironment(environmentId: string, maxCount: number = 10) {
     const shard = this.keys.masterQueueShardForEnvironment(environmentId, this.shardCount);
 
-    return this.#processMasterQueueShard(shard, environmentId, maxCount);
+    return this._scriptMetrics.withPath("sweep", () =>
+      this.#processMasterQueueShard(shard, environmentId, maxCount)
+    );
   }
 
   // Test-only: directly dequeue from a queue (CK or non-CK) without enqueuing to worker queue
@@ -3686,7 +3715,17 @@ export class RunQueue {
         operations,
       });
 
-      await pipeline.exec();
+      const results = await pipeline.exec();
+
+      if (!this._scriptMetrics.enabled) return;
+
+      // Only runs whose push succeeded reached a worker queue.
+      this._scriptMetrics.recordDequeueWait(
+        messages.filter((_, index) => {
+          const result = results?.[index];
+          return result !== undefined && !result[0];
+        })
+      );
     });
   }
 
@@ -3762,10 +3801,12 @@ export class RunQueue {
   ): void {
     const reconcile = this.#parseReconcileReply(reconcileReply);
     const passes = reconcile ? reconcile.passesGroup + reconcile.passesGate : 0;
+    const path = this._scriptMetrics.currentPath;
 
     this._dequeueScriptDuration.record(performance.now() - startedAt, {
       script,
       reconciled: passes > 0,
+      ...(path ? { path } : {}),
     });
 
     if (!reconcile) return;

@@ -305,6 +305,7 @@ export class RunEngine {
       masterQueueCooloffCountThreshold: options.queue?.masterQueueCooloffCountThreshold,
       masterQueueConsumerDequeueCount: options.queue?.masterQueueConsumerDequeueCount,
       processWorkerQueueDebounceMs: options.queue?.processWorkerQueueDebounceMs,
+      scriptMetricsEnabled: options.queue?.scriptMetricsEnabled,
       dequeueBlockingTimeoutSeconds: options.queue?.dequeueBlockingTimeoutSeconds,
       meter: options.meter,
       ttlSystem: options.queue?.ttlSystem?.disabled
