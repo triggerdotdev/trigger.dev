@@ -3,7 +3,7 @@ import { env } from "~/env.server";
 import { getIpLocation } from "~/services/platform.v3.server";
 import { signalsEmitter } from "~/services/signals.server";
 import { singleton } from "~/utils/singleton";
-import { countMissingFingerprint, getRequestAuditContext } from "./auditContext.server";
+import { captureRequestAuditContext, countMissingFingerprint } from "./auditContext.server";
 import { createAuditLogs } from "./auditLogHost.server";
 import { loadAuditLogPlugin } from "./auditLogPlugin.server";
 import { isAuditRecordingEnabledFor } from "./auditRecordingFlag.server";
@@ -31,7 +31,7 @@ export const auditLogs = singleton("auditLogs", () => {
     isRecordingEnabled: () => env.AUDIT_LOGS_RECORDING_ENABLED,
     isRecordingEnabledFor: isAuditRecordingEnabledFor,
     // Resolved at call time: the context module imports this one.
-    getContext: (occurredAt) => getRequestAuditContext(occurredAt),
+    captureContext: (occurredAt) => captureRequestAuditContext(occurredAt),
     onRecord: (context) => countMissingFingerprint(context),
   });
   // Hands events and revocations still in flight to the plugin before the process exits.

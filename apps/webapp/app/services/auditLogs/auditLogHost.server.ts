@@ -11,6 +11,7 @@ import type {
   AuditLogListedEvent,
 } from "@trigger.dev/plugins";
 import { logger } from "~/services/logger.server";
+import type { KnownOrganizationFlags } from "./auditRecordingFlag.server";
 
 export type AuditLogs = {
   /**
@@ -22,16 +23,33 @@ export type AuditLogs = {
    * `record` for an event that needs reads to describe it, e.g. role names, so the change doesn't
    * wait for them. The request context and time are taken now; `build` runs in the background,
    * only while recording is on, and returning null records nothing. The built event's org decides
-   * whether it is recorded. Never throws: a failing `build` is logged. `flush` waits for it.
+   * whether it is recorded. Pass `organizationId` when the event's org is known before `build`
+   * runs: for an org that doesn't record, `build` and its reads are then skipped. Never throws: a
+   * failing `build` is logged. `flush` waits for it.
    */
-  recordLater(build: () => Promise<AuditLogInput | null>): void;
+  recordLater(
+    build: () => Promise<AuditLogInput | null>,
+    options?: { organizationId?: string | null }
+  ): void;
   /**
    * Whether `record` may store events now, for some org: the env switch only. Check it before work
    * done only to build an event, e.g. reading the previous value, so it costs nothing while
    * recording is off. The org's flag is checked later, so the work can still record nothing. True
-   * without the plugin when the switch is on: `record` is then a no-op anyway.
+   * without the plugin when the switch is on: `record` is then a no-op anyway. When the org is
+   * known, `isRecordingEnabledFor` also skips the work for orgs that don't record.
    */
   isRecordingEnabled(): boolean;
+  /**
+   * Whether `record` stores this org's events now: the env switch, then the org's flag (cached
+   * per org). Check it before costly work done only to build an event, so orgs that don't record
+   * skip it while only some orgs do. A caller that has already read the org's `featureFlags`
+   * passes them as `known`, so an uncached check doesn't read the org again. False when the lookup
+   * fails. Never throws.
+   */
+  isRecordingEnabledFor(
+    organizationId: string | null,
+    known?: KnownOrganizationFlags
+  ): Promise<boolean>;
   /**
    * Resolves when every recorded event, revocation and grace update has been handled. For tests
    * and shutdown.
@@ -208,13 +226,21 @@ function toEventSummary(summary: AuditLogEventSummary): AuditLogEventSummary {
 export function createAuditLogs(options: {
   controller: () => Promise<AuditLogController | null>;
   isRecordingEnabled: () => boolean;
-  /** The per-org gate, checked in the background after `isRecordingEnabled`. Never throws. */
-  isRecordingEnabledFor: (organizationId: string | null) => Promise<boolean>;
   /**
-   * Called synchronously inside the request, so read request state before any await. May resolve
-   * later, e.g. to wait for a credential lookup started during authentication.
+   * The per-org gate, checked in the background after `isRecordingEnabled`. `known` is the org's
+   * `featureFlags` when the caller already read them. Never throws.
    */
-  getContext: (occurredAt: Date) => AuditLogContext | Promise<AuditLogContext>;
+  isRecordingEnabledFor: (
+    organizationId: string | null,
+    known?: KnownOrganizationFlags
+  ) => Promise<boolean>;
+  /**
+   * Called synchronously inside the request, so read request state there. Returns how to finish
+   * the context, which is called only for an event that has passed the recording gates and may
+   * resolve later, e.g. to wait for the credential's fingerprint lookup: that lookup then runs only
+   * for events that are recorded.
+   */
+  captureContext: (occurredAt: Date) => () => AuditLogContext | Promise<AuditLogContext>;
   /** Called with an event's context once it has passed the recording gates, before it's recorded. */
   onRecord?: (context: AuditLogContext) => void;
 }): AuditLogs {
@@ -233,38 +259,41 @@ export function createAuditLogs(options: {
 
   async function recordWithController(
     input: AuditLogInput,
-    context: Promise<AuditLogContext>
+    finishContext: () => Promise<AuditLogContext>
   ): Promise<void> {
     if (!(await options.isRecordingEnabledFor(input.organizationId ?? null))) return;
 
     const controller = await options.controller();
     if (!controller) return;
 
-    const resolved = await context;
+    const resolved = await finishContext();
     options.onRecord?.(resolved);
     await controller.record(input, resolved);
   }
 
-  /** The request context, read now because it lives in the request. */
-  function currentContext(): Promise<AuditLogContext> {
-    let context: Promise<AuditLogContext>;
+  /**
+   * The request context, read now because it lives in the request, and finished only when an
+   * event is recorded. Once finished, its result is shared.
+   */
+  function captureContext(): () => Promise<AuditLogContext> {
+    let finish: () => AuditLogContext | Promise<AuditLogContext>;
     try {
-      context = Promise.resolve(options.getContext(new Date()));
+      finish = options.captureContext(new Date());
     } catch (error) {
-      context = Promise.reject(error);
+      return () => Promise.reject(error);
     }
-    // Handled now: without a plugin, or while it loads, nothing else waits on the context yet.
-    context.catch(() => {});
-    return context;
+    let finished: Promise<AuditLogContext> | undefined;
+    // `then`, so a finish that throws rejects instead.
+    return () => (finished ??= Promise.resolve().then(finish));
   }
 
   return {
     record(input) {
       if (!options.isRecordingEnabled()) return;
 
-      const context = currentContext();
+      const finishContext = captureContext();
       inBackground(
-        () => recordWithController(input, context),
+        () => recordWithController(input, finishContext),
         "Audit logs: failed to record event",
         {
           action: input.action,
@@ -272,18 +301,40 @@ export function createAuditLogs(options: {
       );
     },
 
-    recordLater(build) {
+    recordLater(build, named) {
       if (!options.isRecordingEnabled()) return;
 
-      const context = currentContext();
+      const organizationId = named?.organizationId;
+      const finishContext = captureContext();
       inBackground(async () => {
+        // Saves the build for an org that doesn't record. The built event is still checked when
+        // it's recorded: the answer can change while the build reads, e.g. recording turned off.
+        if (
+          organizationId !== undefined &&
+          !(await options.isRecordingEnabledFor(organizationId))
+        ) {
+          return;
+        }
         const input = await build();
-        if (input) await recordWithController(input, context);
+        if (input) await recordWithController(input, finishContext);
       }, "Audit logs: failed to record event");
     },
 
     isRecordingEnabled() {
       return options.isRecordingEnabled();
+    },
+
+    async isRecordingEnabledFor(organizationId, known) {
+      if (!options.isRecordingEnabled()) return false;
+      try {
+        return await options.isRecordingEnabledFor(organizationId, known);
+      } catch (error) {
+        logger.error("Audit logs: failed to check the recording flag", {
+          organizationId,
+          error: errorMessage(error),
+        });
+        return false;
+      }
     },
 
     async flush() {

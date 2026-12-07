@@ -6,7 +6,7 @@ import type {
   AuditLogInput,
 } from "@trigger.dev/plugins";
 import { resolveAuditEventAttribution } from "@trigger.dev/plugins";
-import { Prisma } from "@trigger.dev/database";
+import { Prisma, type PrismaClient } from "@trigger.dev/database";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import { runWithHttpContext } from "~/services/httpAsyncStorage.server";
 
@@ -128,6 +128,31 @@ export function auditRecordingEnv<T extends { env: object }>(module: T): T {
 /** Drops the per-org recording flag's cache, so no answer leaks from one test into the next. */
 function resetAuditRecordingFlagCache() {
   delete (globalThis as any).__trigger_singletons?.auditRecordingFlag;
+}
+
+/**
+ * Sets the org's own `auditLogsRecording` override, which wins over the global flag
+ * `enableAuditRecording` sets, and drops the cached answers so the host reads it.
+ */
+export async function setOrganizationAuditRecording(
+  prisma: PrismaClient,
+  organizationId: string,
+  enabled: boolean
+): Promise<void> {
+  const organization = await prisma.organization.findFirstOrThrow({
+    where: { id: organizationId },
+    select: { featureFlags: true },
+  });
+  await prisma.organization.update({
+    where: { id: organizationId },
+    data: {
+      featureFlags: {
+        ...((organization.featureFlags as Record<string, unknown> | null) ?? {}),
+        [FEATURE_FLAG.auditLogsRecording]: enabled,
+      },
+    },
+  });
+  resetAuditRecordingFlagCache();
 }
 
 /**

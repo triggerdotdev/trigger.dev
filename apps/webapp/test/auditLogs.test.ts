@@ -123,7 +123,7 @@ function host(options: {
     controller: options.controller,
     isRecordingEnabled: () => options.enabled ?? true,
     isRecordingEnabledFor: options.isRecordingEnabledFor ?? (async () => true),
-    getContext: contextAt,
+    captureContext: (occurredAt) => () => contextAt(occurredAt),
   });
 }
 
@@ -189,7 +189,7 @@ describe("audit logs host", () => {
       controller: async () => controller,
       isRecordingEnabled: () => true,
       isRecordingEnabledFor: async () => true,
-      getContext: async (occurredAt) => ({
+      captureContext: (occurredAt) => async () => ({
         ...contextAt(occurredAt),
         credential: { kind: "root_api_key", id: "env_1", last4: "k9Qz", fingerprintId: "fp_9" },
       }),
@@ -211,9 +211,9 @@ describe("audit logs host", () => {
       controller: async () => controller,
       isRecordingEnabled: () => enabled,
       isRecordingEnabledFor: async () => true,
-      getContext: (occurredAt) => {
+      captureContext: (occurredAt) => {
         contextTimes.push(occurredAt);
-        return contextAt(occurredAt);
+        return () => contextAt(occurredAt);
       },
     });
     let builds = 0;
@@ -303,19 +303,22 @@ describe("audit logs host", () => {
       const controller = inMemoryController();
       const failingContexts = [
         () => {
-          throw new Error("context threw");
+          throw new Error("capture threw");
         },
-        () => Promise.reject(new Error("context rejected")),
+        () => () => {
+          throw new Error("finish threw");
+        },
+        () => () => Promise.reject(new Error("finish rejected")),
       ];
       const plugins = [async () => null, () => slowPlugin, async () => controller];
 
-      const hosts = failingContexts.flatMap((getContext) =>
+      const hosts = failingContexts.flatMap((captureContext) =>
         plugins.map((plugin) =>
           createAuditLogs({
             controller: plugin,
             isRecordingEnabled: () => true,
             isRecordingEnabledFor: async () => true,
-            getContext,
+            captureContext,
           })
         )
       );
@@ -816,6 +819,121 @@ describe("audit logs host, per-org recording gate", () => {
 
     expect(gate.asked).toEqual([null]);
     expect(controller.recorded).toEqual([[withoutOrg, expect.anything()]]);
+  });
+
+  // Catches: an org without the flag still finishing the context, which for a root key starts a
+  // fingerprint query on the control plane for an event that is then dropped.
+  it("finishes the context only for events that are recorded", async () => {
+    const controller = inMemoryController();
+    const gate = orgGate(["org_1"]);
+    const captured: Date[] = [];
+    let finished = 0;
+    const audit = createAuditLogs({
+      controller: async () => controller,
+      isRecordingEnabled: () => true,
+      isRecordingEnabledFor: gate.isRecordingEnabledFor,
+      captureContext: (occurredAt) => {
+        captured.push(occurredAt);
+        return () => {
+          finished++;
+          return contextAt(occurredAt);
+        };
+      },
+    });
+
+    audit.record({ ...input, organizationId: "org_2" });
+    audit.record(input);
+    await audit.flush();
+
+    expect(captured).toHaveLength(2);
+    expect(finished).toBe(1);
+    expect(controller.recorded.map(([recorded]) => recorded.organizationId)).toEqual(["org_1"]);
+  });
+
+  // Catches: recordLater running an event's reads for an org that doesn't record though the caller
+  // named it.
+  it("skips recordLater's build for a named org that doesn't record", async () => {
+    const controller = inMemoryController();
+    const gate = orgGate(["org_1"]);
+    const audit = host({ controller: async () => controller, ...gate });
+    const built: string[] = [];
+    const build = (organizationId: string) => async () => {
+      built.push(organizationId);
+      return { ...input, organizationId };
+    };
+
+    audit.recordLater(build("org_2"), { organizationId: "org_2" });
+    audit.recordLater(build("org_1"), { organizationId: "org_1" });
+    await audit.flush();
+
+    expect(built).toEqual(["org_1"]);
+    // org_1 twice: before the build, and for the built event.
+    expect(gate.asked).toEqual(["org_2", "org_1", "org_1"]);
+    expect(controller.recorded.map(([recorded]) => recorded.organizationId)).toEqual(["org_1"]);
+  });
+
+  // Catches: an event recorded after recording was turned off for its org while it was being built,
+  // because the check before the build is trusted for the built event.
+  it("checks the named org again once the event is built", async () => {
+    const controller = inMemoryController();
+    let recording = true;
+    const asked: Array<string | null> = [];
+    const audit = host({
+      controller: async () => controller,
+      isRecordingEnabledFor: async (organizationId) => {
+        asked.push(organizationId);
+        return recording;
+      },
+    });
+
+    audit.recordLater(
+      async () => {
+        recording = false; // turned off while the build reads
+        return input;
+      },
+      { organizationId: "org_1" }
+    );
+    await audit.flush();
+
+    expect(asked).toEqual(["org_1", "org_1"]);
+    expect(controller.recorded).toHaveLength(0);
+  });
+
+  // Catches: an event built for a different org than the one named recording under the named org's
+  // answer.
+  it("checks the built event's org when it isn't the one named", async () => {
+    const controller = inMemoryController();
+    const gate = orgGate(["org_1"]);
+    const audit = host({ controller: async () => controller, ...gate });
+
+    audit.recordLater(async () => ({ ...input, organizationId: "org_2" }), {
+      organizationId: "org_1",
+    });
+    await audit.flush();
+
+    expect(gate.asked).toEqual(["org_1", "org_2"]);
+    expect(controller.recorded).toHaveLength(0);
+  });
+
+  // Catches: the per-org check asking the database while the env switch is off, or throwing into
+  // a write when the lookup fails.
+  it("isRecordingEnabledFor answers false while off and when the lookup fails", async () => {
+    const controller = inMemoryController();
+    const gate = orgGate(["org_1"]);
+
+    const off = host({ controller: async () => controller, enabled: false, ...gate });
+    await expect(off.isRecordingEnabledFor("org_1")).resolves.toBe(false);
+    expect(gate.asked).toEqual([]);
+
+    const on = host({ controller: async () => controller, ...gate });
+    await expect(on.isRecordingEnabledFor("org_1")).resolves.toBe(true);
+    await expect(on.isRecordingEnabledFor("org_2")).resolves.toBe(false);
+
+    const failing = host({
+      controller: async () => controller,
+      isRecordingEnabledFor: () => Promise.reject(new Error("replica unavailable")),
+    });
+    await expect(failing.isRecordingEnabledFor("org_1")).resolves.toBe(false);
   });
 
   // Catches: flush (and so shutdown) resolving while the per-org lookup is still in flight, so the

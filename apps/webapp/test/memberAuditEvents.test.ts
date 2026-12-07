@@ -241,6 +241,7 @@ import {
   enableAuditRecording,
   inAuditedRequest,
   installAuditLogPlugin,
+  setOrganizationAuditRecording,
   uninstallAuditLogPlugin,
 } from "./helpers/auditLogPlugin";
 
@@ -883,6 +884,40 @@ describe("reads made only for audit events", () => {
       });
       await flushAuditEvents();
       // The role it replaced comes from the plugin's write, so only the role names are read.
+      expect(rbacHolder.reads).toEqual({ getUserRole: 0, allRoles: 1 });
+      expect(recorded).toHaveLength(1);
+    })
+  );
+
+  // Catches: a member change describing its event (reading role names) for an org that doesn't
+  // record while recording is on for others. The second half is the control.
+  postgresTest("are skipped for an org that doesn't record", async ({ prisma }) =>
+    inAuditedRequest(async () => {
+      prismaHolder.client = prisma;
+      useRoleStandIn();
+      const { setOrgMemberRole } = await import("~/models/orgMember.server");
+      const { organization, member } = await seedOrg(prisma);
+      const recorded = await startRecording();
+      await setOrganizationAuditRecording(prisma, organization.id, false);
+
+      const roleChange = await setOrgMemberRole({
+        userId: member.id,
+        organizationId: organization.id,
+        roleId: rbacHolder.roles.admin.id,
+      });
+      await flushAuditEvents();
+
+      expect(roleChange).toMatchObject({ ok: true, changed: true });
+      expect(rbacHolder.reads).toEqual({ getUserRole: 0, allRoles: 0 });
+      expect(recorded).toEqual([]);
+
+      await setOrganizationAuditRecording(prisma, organization.id, true);
+      await setOrgMemberRole({
+        userId: member.id,
+        organizationId: organization.id,
+        roleId: rbacHolder.roles.developer.id,
+      });
+      await flushAuditEvents();
       expect(rbacHolder.reads).toEqual({ getUserRole: 0, allRoles: 1 });
       expect(recorded).toHaveLength(1);
     })

@@ -65,6 +65,7 @@ import {
   enableAuditRecording,
   inAuditedRequest,
   installAuditLogPlugin,
+  setOrganizationAuditRecording,
   uninstallAuditLogPlugin,
 } from "./helpers/auditLogPlugin";
 import {
@@ -128,6 +129,29 @@ async function setup(prisma: PrismaClient) {
 }
 
 let disableRecording: (() => void) | undefined;
+
+/**
+ * Looks up the org's recording flag now, so the next write finds it cached. A write waits at most
+ * 200 ms for an uncached lookup before reading anyway, which a slow test database can exceed.
+ */
+async function warmRecordingCheck(organizationId: string) {
+  await auditLogs.isRecordingEnabledFor(organizationId);
+}
+
+/**
+ * Makes the per-org recording check answer `answer` only after `delayMs`, like a slow replica, by
+ * replacing the check the host resolves through its singleton. Returns the function that removes it.
+ */
+function slowRecordingCheck(answer: boolean, delayMs: number) {
+  const global = globalThis as any;
+  global.__trigger_singletons ??= {};
+  const singletons = global.__trigger_singletons;
+  singletons.auditRecordingFlag = () =>
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(answer), delayMs));
+  return () => {
+    delete singletons.auditRecordingFlag;
+  };
+}
 
 /**
  * Commits `between` once the next write's transaction has begun, before its first raw query: the
@@ -713,11 +737,12 @@ describe("env var audit events", () => {
     }
   );
 
-  // Catches: audit-only reads of stored values running while recording is off.
+  // Catches: audit-only reads of stored values running while recording is off, or for an org that
+  // doesn't record while others do.
   postgresTest(
-    "edit and editValue read the stored value only while recording is on",
+    "edit and editValue read the stored value only while the org records",
     async ({ prisma }) => {
-      const { project, production, repository, variableId } = await setup(prisma);
+      const { organization, project, production, repository, variableId } = await setup(prisma);
       await repository.create(project.id, {
         override: true,
         environmentIds: [production.id],
@@ -741,7 +766,16 @@ describe("env var audit events", () => {
         await editBoth(`${VALUE_MARKER}-us`);
         expect(secretReads).toHaveBeenCalledTimes(2);
 
+        // Recording stays on for every other org.
         secretReads.mockClear();
+        await setOrganizationAuditRecording(prisma, organization.id, false);
+        await warmRecordingCheck(organization.id);
+        await editBoth(`${VALUE_MARKER}-sa`);
+        expect(secretReads).not.toHaveBeenCalled();
+
+        secretReads.mockClear();
+        await setOrganizationAuditRecording(prisma, organization.id, true);
+        await warmRecordingCheck(organization.id);
         disableRecording?.();
         await editBoth(`${VALUE_MARKER}-ap`);
         expect(secretReads).not.toHaveBeenCalled();
@@ -751,8 +785,99 @@ describe("env var audit events", () => {
       const stored = await prisma.environmentVariableValue.findFirstOrThrow({
         where: { variableId: id, environmentId: production.id },
       });
-      expect(stored.version).toBe(5);
+      expect(stored.version).toBe(7);
     }
+  );
+
+  // Catches: a save that changed nothing recorded as envvar.value_updated because the org started
+  // recording after the write had skipped reading the stored value it would compare against.
+  postgresTest(
+    "a write that skipped the stored-value read records nothing when the org starts recording during it",
+    async ({ prisma }) =>
+      inAuditedRequest(async () => {
+        const { organization, project, production, staging, repository, events, variableId } =
+          await setup(prisma);
+        const value = `${VALUE_MARKER}-eu`;
+        await repository.create(project.id, {
+          override: true,
+          environmentIds: [production.id, staging.id],
+          variables: [{ key: "REGION", value }],
+        });
+        const id = await variableId("REGION");
+        const before = (await events()).length;
+        const unchangedWrites = [
+          () =>
+            repository.edit(project.id, { id, values: [{ environmentId: production.id, value }] }),
+          () => repository.editValue(project.id, { id, environmentId: production.id, value }),
+          () =>
+            repository.copyValues(project.id, {
+              sourceEnvironmentId: staging.id,
+              targetEnvironmentId: production.id,
+              variableIds: [id],
+            }),
+        ];
+
+        for (const write of unchangedWrites) {
+          await setOrganizationAuditRecording(prisma, organization.id, false);
+          await warmRecordingCheck(organization.id);
+          // Turned on after the write decided not to read, before it commits and records.
+          const interleaved = interleaveBeforeLock(() =>
+            setOrganizationAuditRecording(prisma, organization.id, true)
+          );
+          expect(await write()).toMatchObject({ success: true });
+          expect(interleaved.ran).toBe(true);
+        }
+        expect((await events()).slice(before)).toEqual([]);
+
+        // The control: with the org recording from the start, a real change is recorded here.
+        await warmRecordingCheck(organization.id);
+        expect(
+          await repository.editValue(project.id, {
+            id,
+            environmentId: production.id,
+            value: `${VALUE_MARKER}-us`,
+          })
+        ).toEqual({ success: true });
+        expect((await events()).slice(before).map((event) => event.action)).toEqual([
+          "envvar.value_updated",
+        ]);
+      })
+  );
+
+  // Catches: a write waiting for a slow per-org check, or skipping the stored-value read when the
+  // check doesn't answer in time (which would let an unchanged save record as a change).
+  postgresTest(
+    "a write reads the stored value when the per-org check doesn't answer in time",
+    async ({ prisma }) =>
+      inAuditedRequest(async () => {
+        const { project, production, repository, events, variableId } = await setup(prisma);
+        await repository.create(project.id, {
+          override: true,
+          environmentIds: [production.id],
+          variables: [{ key: "REGION", value: `${VALUE_MARKER}-eu` }],
+        });
+        const id = await variableId("REGION");
+        const before = (await events()).length;
+        const secretReads = vi.spyOn(EnvironmentSecretStore.prototype, "getSecretsByKeys");
+        // Answers only after the write's 200 ms limit, and answers "doesn't record": a write that
+        // waited for it would skip the read.
+        const restoreCheck = slowRecordingCheck(false, 1_000);
+        try {
+          expect(
+            await repository.editValue(project.id, {
+              id,
+              environmentId: production.id,
+              value: `${VALUE_MARKER}-us`,
+            })
+          ).toEqual({ success: true });
+          expect(secretReads).toHaveBeenCalledTimes(1);
+          // The event's own check answers "doesn't record" once it settles.
+          expect((await events()).slice(before)).toEqual([]);
+        } finally {
+          restoreCheck();
+          secretReads.mockRestore();
+        }
+      })
   );
 
   // Catches: edit skipping an event when another write replaced the value between its read and its update.
@@ -1153,11 +1278,13 @@ describe("env var audit events", () => {
     })
   );
 
-  // Catches: audit-only reads of the target's values running while recording is off.
+  // Catches: audit-only reads of the target's values running while recording is off, or for an
+  // org that doesn't record while others do.
   postgresTest(
-    "copyValues reads the target's values only while recording is on",
+    "copyValues reads the target's values only while the org records",
     async ({ prisma }) => {
-      const { project, production, staging, repository, variableId } = await setup(prisma);
+      const { organization, project, production, staging, repository, variableId } =
+        await setup(prisma);
       await repository.create(project.id, {
         override: true,
         environmentIds: [staging.id, production.id],
@@ -1177,7 +1304,16 @@ describe("env var audit events", () => {
         // The source, read by the copy, and the target, read for the audit log.
         expect(secretReads).toHaveBeenCalledTimes(2);
 
+        // Recording stays on for every other org.
         secretReads.mockClear();
+        await setOrganizationAuditRecording(prisma, organization.id, false);
+        await warmRecordingCheck(organization.id);
+        await copy();
+        expect(secretReads).toHaveBeenCalledTimes(1);
+
+        secretReads.mockClear();
+        await setOrganizationAuditRecording(prisma, organization.id, true);
+        await warmRecordingCheck(organization.id);
         disableRecording?.();
         await copy();
         expect(secretReads).toHaveBeenCalledTimes(1);

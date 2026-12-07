@@ -12,6 +12,7 @@ import plugin from "@trigger.dev/rbac";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  captureRequestAuditContext,
   countMissingFingerprint,
   getRequestAuditContext,
   noteLegacyApiKeyAuthentication,
@@ -348,6 +349,38 @@ describe("credential fingerprints in the request audit context", () => {
 
     expect(identity?.lookUpCredentialFingerprint).toBeDefined();
     expect(lookups).toEqual([]);
+  });
+
+  /**
+   * Catches: the lookup starting when an event's context is captured, before the host knows the
+   * event's org records events, so orgs that don't record still query the control plane.
+   */
+  it("starts the lookup only when the captured context is finished", async () => {
+    const { lookups } = installFingerprintLookupPlugin(async () => ({ fingerprintId: "fp_root" }));
+
+    const finish = await runWithHttpContext(
+      {
+        requestId: "req_test",
+        path: "/api/v1/test",
+        host: "api.trigger.dev",
+        method: "GET",
+        abortController: new AbortController(),
+      },
+      async () => {
+        noteLegacyRootKey(LEGACY_ROOT_KEY);
+        return captureRequestAuditContext(new Date());
+      }
+    );
+    // Short: only proves the lookup hasn't started by itself.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lookups).toEqual([]);
+
+    // Finished after the request, as the host does once the event passes its gates.
+    expect((await finish()).credential).toMatchObject({
+      kind: "root_api_key",
+      fingerprintId: "fp_root",
+    });
+    expect(lookups).toEqual([hashApiKey(LEGACY_ROOT_KEY)]);
   });
 
   /** Catches: each event in a request querying the plugin again for the same credential. */

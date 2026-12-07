@@ -61,19 +61,22 @@ export async function auditRoleName(
 
 /**
  * Records the event `build` returns, or nothing for null, without making the change wait for the
- * reads that describe it. Does nothing, not even the reads, while recording is off. Never throws:
- * a failure is logged. `auditLogs.flush` waits for it.
+ * reads that describe it. Does nothing, not even the reads, while recording is off or the
+ * organization doesn't record. Never throws: a failure is logged. `auditLogs.flush` waits for it.
  */
 export function recordMemberAuditEventInBackground(
   build: () => Promise<AuditLogInput | null>,
   details: { action: AuditLogInput["action"]; organizationId: string }
 ): void {
-  auditLogs.recordLater(async () => {
-    try {
-      return await build();
-    } catch (error) {
-      logger.error("Member audit: failed to describe the change", { ...details, error });
-      return null;
-    }
-  });
+  auditLogs.recordLater(
+    async () => {
+      try {
+        return await build();
+      } catch (error) {
+        logger.error("Member audit: failed to describe the change", { ...details, error });
+        return null;
+      }
+    },
+    { organizationId: details.organizationId }
+  );
 }

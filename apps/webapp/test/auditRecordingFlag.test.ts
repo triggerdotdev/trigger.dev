@@ -115,6 +115,32 @@ describe("audit recording flag", () => {
     expect(reads.organization).toBe(0);
   });
 
+  // Catches: a caller that already read the org's flags (an env var write) paying for the org read
+  // again, or the flags it passes being ignored, or null flags failing the lookup.
+  postgresTest("uses an org's flags when the caller already read them", async ({ prisma }) => {
+    await makeSetFlag(prisma)({ key: KEY, value: true });
+    const overridden = await createOrg(prisma, { [KEY]: false });
+    const plain = await createOrg(prisma);
+    const { client, reads } = countingClient(prisma);
+    const isRecordingEnabledFor = gate(client);
+
+    // The org's own override answers without a read.
+    await expect(
+      isRecordingEnabledFor(overridden.id, { featureFlags: overridden.featureFlags })
+    ).resolves.toBe(false);
+    expect(reads).toEqual({ organization: 0, featureFlag: 0 });
+
+    // Without one (here null flags), only the global row is read.
+    await expect(
+      isRecordingEnabledFor(plain.id, { featureFlags: plain.featureFlags })
+    ).resolves.toBe(true);
+    expect(reads).toEqual({ organization: 0, featureFlag: 1 });
+
+    // The answer is cached for later events, which pass no flags.
+    await expect(isRecordingEnabledFor(overridden.id)).resolves.toBe(false);
+    expect(reads).toEqual({ organization: 0, featureFlag: 1 });
+  });
+
   // Catches: a database read per recorded event, an org's answer reused for another org or for
   // events without an org, or a flag change never taking effect.
   postgresTest("caches each org's answer for the TTL", async ({ prisma }) => {

@@ -37,7 +37,7 @@ function captureAuditEvents(
     controller: async () => controller,
     isRecordingEnabled: () => true,
     isRecordingEnabledFor: async () => true,
-    getContext: (occurredAt) => ({
+    captureContext: (occurredAt) => () => ({
       occurredAt,
       ...request,
       credential: null,

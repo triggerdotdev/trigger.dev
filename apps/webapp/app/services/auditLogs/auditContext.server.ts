@@ -18,9 +18,9 @@ import { auditLogs } from "./auditLogs.server";
 
 // The auth functions call these on success to say who is making the request. They run on every
 // authenticated request, so they only read what auth already resolved. The one query is the
-// credential's fingerprint lookup, which starts only when the request records an event, and the
-// request never waits for it. The presented credential is hashed only then. They never throw, and
-// they do nothing outside an HTTP request.
+// credential's fingerprint lookup, which starts only when the request records an event for an org
+// that records events, and the request never waits for it. The presented credential is hashed only
+// then. They never throw, and they do nothing outside an HTTP request.
 
 const MAX_USER_AGENT_LENGTH = 300;
 
@@ -59,6 +59,17 @@ export function countMissingFingerprint(context: AuditLogContext): void {
 export function getRequestAuditContext(
   occurredAt: Date
 ): AuditLogContext | Promise<AuditLogContext> {
+  return captureRequestAuditContext(occurredAt)();
+}
+
+/**
+ * `getRequestAuditContext` in two steps: reads the request now, and returns the function that
+ * finishes the context. The credential's fingerprint lookup starts only when that is called, so the
+ * host calls it only for events an org records.
+ */
+export function captureRequestAuditContext(
+  occurredAt: Date
+): () => AuditLogContext | Promise<AuditLogContext> {
   const httpContext = getHttpContext();
   const identity = httpContext?.auditIdentity;
 
@@ -75,18 +86,19 @@ export function getRequestAuditContext(
 
   const credential = context.credential;
   const lookUpFingerprint = identity?.lookUpCredentialFingerprint;
-  if (!credential || !lookUpFingerprint) return context;
+  if (!credential || !lookUpFingerprint) return () => context;
 
-  return settleWithin(lookUpFingerprint(), FINGERPRINT_WAIT_MS).then((found) => {
-    const resolved: AuditLogContext = {
-      ...context,
-      credential: { ...credential, fingerprintId: typeof found === "string" ? found : null },
-    };
-    // Undefined without the plugin: nothing is fingerprinted, so nothing is missing.
-    if (found === TIMED_OUT) missingFingerprint.set(resolved, "request_lookup_timed_out");
-    else if (found === null) missingFingerprint.set(resolved, "request_not_found");
-    return resolved;
-  });
+  return () =>
+    settleWithin(lookUpFingerprint(), FINGERPRINT_WAIT_MS).then((found) => {
+      const resolved: AuditLogContext = {
+        ...context,
+        credential: { ...credential, fingerprintId: typeof found === "string" ? found : null },
+      };
+      // Undefined without the plugin: nothing is fingerprinted, so nothing is missing.
+      if (found === TIMED_OUT) missingFingerprint.set(resolved, "request_lookup_timed_out");
+      else if (found === null) missingFingerprint.set(resolved, "request_not_found");
+      return resolved;
+    });
 }
 
 /**

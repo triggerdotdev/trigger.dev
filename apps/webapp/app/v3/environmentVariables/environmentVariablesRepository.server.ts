@@ -193,6 +193,9 @@ type WrittenValue = {
   isSecret: boolean;
 };
 
+/** How long a write waits to learn whether its org records audit events before reading anyway. */
+const AUDIT_RECORDING_CHECK_WAIT_MS = 200;
+
 /**
  * What a caller is told when a write throws. An error from the database never reaches them as
  * text (it names tables, constraints and source lines): it is logged here and replaced with a
@@ -460,6 +463,27 @@ export class EnvironmentVariablesRepository implements Repository {
         )
       )
     );
+  }
+
+  /**
+   * Whether the org records audit events, so a write reads stored values only for an event that
+   * may be recorded. `featureFlags` are the org's, as the write already read them: an uncached
+   * lookup then reads at most the global flag. That read can wait on the replica: after
+   * `AUDIT_RECORDING_CHECK_WAIT_MS` this answers whether recording is on at all, as before the
+   * per-org check, so a write never waits longer than that. Never rejects.
+   */
+  #recordsAuditEvents(organizationId: string, featureFlags: unknown): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<boolean>((resolve) => {
+      timer = setTimeout(
+        () => resolve(auditLogs.isRecordingEnabled()),
+        AUDIT_RECORDING_CHECK_WAIT_MS
+      );
+    });
+    return Promise.race([
+      auditLogs.isRecordingEnabledFor(organizationId, { featureFlags }),
+      timedOut,
+    ]).finally(() => clearTimeout(timer));
   }
 
   /**
@@ -998,9 +1022,17 @@ export class EnvironmentVariablesRepository implements Repository {
     }
 
     try {
+      // Started first, so it overlaps the encryption setup.
+      const recordsAuditEvents = this.#recordsAuditEvents(
+        project.organizationId,
+        project.organization.featureFlags
+      );
       const prepared = await this.#prepareWrites(projectId, project.environments);
-      // Read only to decide whether to record an event, so skipped when recording is off.
-      const storedValues = auditLogs.isRecordingEnabled()
+      // Kept for the record step: a write that skipped the read records nothing, or a value it
+      // couldn't compare would be recorded as changed if the org starts recording meanwhile.
+      const recordsEvents = await recordsAuditEvents;
+      // Read only to decide whether to record an event, so skipped when the org doesn't record.
+      const storedValues = recordsEvents
         ? await this.#readStoredValues(
             projectId,
             [environmentVariable.id],
@@ -1109,7 +1141,7 @@ export class EnvironmentVariablesRepository implements Repository {
 
         return changes;
       });
-      recordEnvironmentVariableChanges(projectId, project, committed ?? []);
+      if (recordsEvents) recordEnvironmentVariableChanges(projectId, project, committed ?? []);
 
       return {
         success: true as const,
@@ -1196,9 +1228,16 @@ export class EnvironmentVariablesRepository implements Repository {
     }
 
     try {
+      // Started first, so it overlaps the encryption setup.
+      const recordsAuditEvents = this.#recordsAuditEvents(
+        project.organizationId,
+        project.organization.featureFlags
+      );
       const prepared = await this.#prepareWrites(projectId, project.environments);
-      // Read only to decide whether to record an event, so skipped when recording is off.
-      const stored = auditLogs.isRecordingEnabled()
+      // Kept for the record step, as in `edit`.
+      const recordsEvents = await recordsAuditEvents;
+      // Read only to decide whether to record an event, so skipped when the org doesn't record.
+      const stored = recordsEvents
         ? (
             await this.#readStoredValues(
               projectId,
@@ -1254,7 +1293,7 @@ export class EnvironmentVariablesRepository implements Repository {
         }
       );
       // Saving the stored value again is still written, but changes nothing to record.
-      if (valueChanged) {
+      if (recordsEvents && valueChanged) {
         recordEnvironmentVariableChanges(projectId, project, [
           {
             action: "envvar.value_updated",
@@ -1949,10 +1988,17 @@ export class EnvironmentVariablesRepository implements Repository {
     );
 
     try {
+      // Started first, so it overlaps the encryption setup.
+      const recordsAuditEvents = this.#recordsAuditEvents(
+        project.organizationId,
+        project.organization.featureFlags
+      );
       const prepared = await this.#prepareWrites(projectId, [target]);
-      // The target's values, read only to tell a copy that changes nothing, so skipped when
-      // recording is off.
-      const storedTargetValues = auditLogs.isRecordingEnabled()
+      // Kept for the record step, as in `edit`.
+      const recordsEvents = await recordsAuditEvents;
+      // The target's values, read only to tell a copy that changes nothing, so skipped when the
+      // org doesn't record.
+      const storedTargetValues = recordsEvents
         ? await this.#readStoredValues(projectId, variableIds, [target.id])
         : new Map<string, StoredValue>();
       // Flat, so every field of `changes` stays a value or a before/after pair.
@@ -2092,7 +2138,7 @@ export class EnvironmentVariablesRepository implements Repository {
       if (!copied) {
         return { success: false as const, error: "Something went wrong" };
       }
-      recordEnvironmentVariableChanges(projectId, project, copied.changes);
+      if (recordsEvents) recordEnvironmentVariableChanges(projectId, project, copied.changes);
       return { success: true as const, copied: copied.result };
     } catch (error) {
       if (error instanceof CopyRefusedError) {
