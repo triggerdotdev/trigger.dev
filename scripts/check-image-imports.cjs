@@ -39,8 +39,8 @@ const roots = [
 
 // Matches that never load at runtime, as `<kind> <specifier> <directory>`: text inside code samples
 // and messages in the server bundle, optional requires the AWS SDK wraps in a try/catch, and the
-// SDK's optional peer dependencies, which only its AI chat and `oidc/aws` entry points import. The
-// server loads neither.
+// SDK's optional peer dependencies, which only its AI chat, `chat/react` and `oidc/aws` entry points
+// import. The server loads none of them (it bundles the `chat/react` hooks it uses).
 const KNOWN_UNRESOLVED = new Set([
   "import @ai-sdk/anthropic apps/webapp/build",
   "import @trigger.dev/slack apps/webapp/build",
@@ -50,6 +50,7 @@ const KNOWN_UNRESOLVED = new Set([
   "import ai packages/trigger-sdk/dist",
   "import() ai packages/trigger-sdk/dist",
   "import @aws-sdk/client-sts packages/trigger-sdk/dist",
+  "import react packages/trigger-sdk/dist",
 ]);
 
 // Browser bundles and source maps are served, never loaded by Node.
