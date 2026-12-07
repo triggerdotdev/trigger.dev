@@ -34,7 +34,7 @@ import type { ChatInputChunk, ChatTaskWirePayload } from "./ai-shared.js";
 import {
   appendedInSeq,
   boundaryInCursor,
-  chatRunTags,
+  chatSessionTriggerConfig,
   MAX_EOF_RESUBSCRIBES,
   slimSubmitMessageForWire,
   waitBeforeEofResubscribe,
@@ -47,7 +47,6 @@ import {
   sessionOutUrl,
   TurnOwnership,
 } from "./chat-turn-reader.js";
-import { triggerConcurrencyBody } from "./concurrency-shared.js";
 import { sessions, type SessionTriggerConfigInput } from "./sessions.js";
 
 // ─── Type inference ────────────────────────────────────────────────
@@ -865,50 +864,12 @@ export class AgentChat<TAgent = unknown> {
   private async ensureStarted(options?: { idleTimeoutInSeconds?: number }): Promise<void> {
     if (this.state.started && this.state.pinRefreshed) return;
 
-    const idleTimeoutInSeconds =
-      options?.idleTimeoutInSeconds ?? this.triggerConfigDefault?.idleTimeoutInSeconds;
-
-    const triggerConfig: SessionTriggerConfigInput = {
-      basePayload: {
-        // `trigger: "preload"` mirrors the browser-mediated
-        // `chat.createStartSessionAction` shape so the agent runtime fires
-        // `onPreload` (not `onChatStart` with `preloaded: true`). Without
-        // this, AgentChat's first run skips both preload and start hooks,
-        // which is where customer apps typically upsert their Chat row.
-        // Slim wire — preload carries no message body.
-        trigger: "preload",
-        ...(this.triggerConfigDefault?.basePayload ?? {}),
-        chatId: this.chatId,
-        ...(this.clientData ? { metadata: this.clientData } : {}),
-      },
-      ...(this.triggerConfigDefault?.machine ? { machine: this.triggerConfigDefault.machine } : {}),
-      ...(this.triggerConfigDefault?.queue ? { queue: this.triggerConfigDefault.queue } : {}),
-      ...(this.triggerConfigDefault?.concurrency !== undefined
-        ? triggerConcurrencyBody(this.triggerConfigDefault.concurrency)
-        : {}),
-      ...(this.triggerConfigDefault?.concurrencyKey !== undefined
-        ? { concurrencyKey: this.triggerConfigDefault.concurrencyKey }
-        : {}),
-      tags: chatRunTags(this.chatId, this.triggerConfigDefault?.tags),
-      ...(this.triggerConfigDefault?.maxAttempts !== undefined
-        ? { maxAttempts: this.triggerConfigDefault.maxAttempts }
-        : {}),
-      ...(this.triggerConfigDefault?.maxDuration !== undefined
-        ? { maxDuration: this.triggerConfigDefault.maxDuration }
-        : {}),
-      ...(this.triggerConfigDefault?.region ? { region: this.triggerConfigDefault.region } : {}),
-      ...(this.triggerConfigDefault?.lockToVersion
-        ? { lockToVersion: this.triggerConfigDefault.lockToVersion }
-        : {}),
-      ...(this.triggerConfigDefault?.ttl !== undefined
-        ? { ttl: this.triggerConfigDefault.ttl }
-        : {}),
-      // Not truthiness: `null` opts out and must reach the resolver in `sessions.start`.
-      ...(this.triggerConfigDefault?.externalDeploymentId !== undefined
-        ? { externalDeploymentId: this.triggerConfigDefault.externalDeploymentId }
-        : {}),
-      ...(idleTimeoutInSeconds !== undefined ? { idleTimeoutInSeconds } : {}),
-    };
+    const triggerConfig = chatSessionTriggerConfig({
+      chatId: this.chatId,
+      clientData: this.clientData,
+      defaults: this.triggerConfigDefault,
+      idleTimeoutInSeconds: options?.idleTimeoutInSeconds,
+    });
 
     const created = await sessions.start({
       type: "chat.agent",

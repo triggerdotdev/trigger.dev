@@ -155,6 +155,23 @@ describe("transport closed-session handling", () => {
     expect(closed?.source).toBe("append");
   });
 
+  // Catches: two appends refused as closed at the same time each closing the session:
+  // one close is one event, however many requests saw it.
+  it("closes once when two appends are refused as closed at the same time", async () => {
+    const { transport, events } = makeTransport({
+      fetch: async () => closedAppendResponse("Monthly budget reached"),
+    });
+
+    const sent = await Promise.all([
+      transport.sendPendingMessage("c1", user("a", "u-a")),
+      transport.sendPendingMessage("c1", user("b", "u-b")),
+    ]);
+
+    expect(sent).toEqual([false, false]);
+    expect(events.filter((e) => e.type === "session-closed")).toHaveLength(1);
+    expect(transport.sessionClosedReason("c1")).toBe("Monthly budget reached");
+  });
+
   it("keeps a hydrated session closed across a reload", async () => {
     const { transport } = makeTransport({
       sessions: {

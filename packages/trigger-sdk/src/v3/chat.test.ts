@@ -2194,6 +2194,44 @@ describe("TriggerChatTransport", () => {
       expect(appendPartId).toBeDefined();
       expect(appendPartId).not.toBe("STATIC-OVERRIDE");
     });
+
+    // Catches: an append that drops the transport-wide headers, the session token as
+    // the bearer, the content type or the `sdk` source label the audit context reads.
+    it("sends the transport-wide headers with the append's own", async () => {
+      let appendHeaders: Record<string, string> | undefined;
+      global.fetch = vi.fn().mockImplementation(async (url: string | URL, init?: RequestInit) => {
+        const urlStr = typeof url === "string" ? url : url.toString();
+        if (isSessionStreamAppendUrl(urlStr)) {
+          appendHeaders = init!.headers as Record<string, string>;
+          return defaultAppendResponse();
+        }
+        if (isSessionOutSubscribeUrl(urlStr)) return defaultSseResponse();
+        throw new Error(`Unexpected URL: ${urlStr}`);
+      });
+
+      const transport = new TriggerChatTransport({
+        task: "my-chat-task",
+        accessToken: () => "pat",
+        headers: { "X-Tenant": "t1" },
+        sessions: { "chat-hdr-fixed": { publicAccessToken: "p" } },
+      });
+
+      const stream = await transport.sendMessages({
+        trigger: "submit-message",
+        chatId: "chat-hdr-fixed",
+        messageId: undefined,
+        messages: [createUserMessage("hi")],
+        abortSignal: undefined,
+      });
+      await drainChunks(stream);
+
+      expect(appendHeaders).toMatchObject({
+        "X-Tenant": "t1",
+        "Content-Type": "application/json",
+        Authorization: "Bearer p",
+        "x-trigger-source": "sdk",
+      });
+    });
   });
 
   describe("reconnectToStream", () => {

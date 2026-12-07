@@ -130,42 +130,25 @@ export function byteLength(body: string): number {
 
 /** The ports a `TriggerChatTransport` gives its sessions: its `accessToken`, `startSession` and `clientData` callbacks and its `fetch`, each read live on every call. */
 export function browserSessionPorts(host: BrowserSessionHost): SessionPorts {
+  const appendRoute: AppendRoute = {
+    resolveBaseURL: (ctx) => host.resolveBaseURL(ctx),
+    fetch: (ctx, url, init) => host.fetch(ctx, url, init),
+    emitEvent: (event) => host.emitEvent(event),
+    // extraHeaders first so the fixed headers below win: a transport-wide
+    // X-Part-Id must not override the per-append idempotency key.
+    headers: (token, partId) => ({
+      ...host.extraHeaders,
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+      "x-trigger-source": "sdk",
+      "X-Part-Id": partId,
+    }),
+  };
   return {
     endpoint: {
-      async appendInput({ chatId, token, body, partId }) {
-        const ctx: ChatTransportEndpointContext = { endpoint: "in", chatId };
-        const url = `${host.resolveBaseURL(ctx)}/realtime/v1/sessions/${encodeURIComponent(chatId)}/in/append`;
-        // extraHeaders first so the fixed headers below win: a transport-wide
-        // X-Part-Id must not override the per-append idempotency key.
-        const headers: Record<string, string> = {
-          ...host.extraHeaders,
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "x-trigger-source": "sdk",
-          "X-Part-Id": partId ?? crypto.randomUUID(),
-        };
-        const response = await host.fetch(ctx, url, { method: "POST", headers, body });
-        if (!response.ok) {
-          // Read the body here, not in an async helper: its extra turn of the
-          // microtask queue would let a send start before a stop's renewal ends.
-          const text = await response.text().catch(() => "");
-          throw appendRefusal(response.status, text);
-        }
-        // The appended record's `.in` seq, for correlating the response stream to
-        // this send. Omitted by older webapps / a lost idempotency claim.
-        const data = (await response.json().catch(() => undefined)) as
-          | { seq?: unknown; pendingVersion?: unknown }
-          | undefined;
-        if (data?.pendingVersion === true) {
-          host.emitEvent({
-            type: "run-pending-version",
-            chatId,
-            timestamp: Date.now(),
-            source: "send",
-          });
-        }
-        return appendedInSeq(data);
-      },
+      // Not `async`: the caller awaits the append's own promise, so its result arrives
+      // on the same turn of the microtask queue as when the append was written here.
+      appendInput: (request) => appendToSession(appendRoute, request),
       // Not `async`: the caller awaits the drain's own promise, so a page's result
       // arrives on the same turn of the microtask queue as before the ports existed.
       outRecordsReader(chatId) {
@@ -216,6 +199,45 @@ export function browserSessionPorts(host: BrowserSessionHost): SessionPorts {
       broadcastSession: (chatId, session) => host.coordinator()?.broadcastSession(chatId, session),
     },
   };
+}
+
+/** How an append reaches the endpoint: the browser and server ports differ in headers, base URL and `fetch`, not in the request. */
+export type AppendRoute = {
+  resolveBaseURL(ctx: ChatTransportEndpointContext): string;
+  fetch(ctx: ChatTransportEndpointContext, url: string, init: RequestInit): Promise<Response>;
+  emitEvent(event: ChatTransportEvent): void;
+  headers(token: string, partId: string): Record<string, string>;
+};
+
+/** `async`, like the append it was moved from: the caller's turns of the microtask queue are unchanged. */
+export async function appendToSession(
+  route: AppendRoute,
+  { chatId, token, body, partId }: { chatId: string; token: string; body: string; partId?: string }
+): Promise<number | undefined> {
+  const ctx: ChatTransportEndpointContext = { endpoint: "in", chatId };
+  const url = `${route.resolveBaseURL(ctx)}/realtime/v1/sessions/${encodeURIComponent(chatId)}/in/append`;
+  const headers = route.headers(token, partId ?? crypto.randomUUID());
+  const response = await route.fetch(ctx, url, { method: "POST", headers, body });
+  if (!response.ok) {
+    // Read the body here, not in an async helper: its extra turn of the
+    // microtask queue would let a send start before a stop's renewal ends.
+    const text = await response.text().catch(() => "");
+    throw appendRefusal(response.status, text);
+  }
+  // The appended record's `.in` seq, for correlating the response stream to
+  // this send. Omitted by older webapps / a lost idempotency claim.
+  const data = (await response.json().catch(() => undefined)) as
+    | { seq?: unknown; pendingVersion?: unknown }
+    | undefined;
+  if (data?.pendingVersion === true) {
+    route.emitEvent({
+      type: "run-pending-version",
+      chatId,
+      timestamp: Date.now(),
+      source: "send",
+    });
+  }
+  return appendedInSeq(data);
 }
 
 /** A tab hidden at least this long likely lost its TCP socket to the OS. */
@@ -294,6 +316,34 @@ export function isAuthError(error: unknown): boolean {
   if (error === null || typeof error !== "object") return false;
   const e = error as { name?: string; status?: number };
   return e.name === "TriggerApiError" && (e.status === 401 || e.status === 403);
+}
+
+/**
+ * Detect the closed-session refusal from `.in/append`: HTTP 409 with the
+ * stable `session_closed` code. Terminal — never retried.
+ */
+export function isSessionClosedError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const e = error as { name?: string; status?: number; code?: string };
+  return e.name === "TriggerApiError" && e.status === 409 && e.code === "session_closed";
+}
+
+export function sessionClosedReasonOf(error: unknown): string | undefined {
+  if (error === null || typeof error !== "object") return undefined;
+  const reason = (error as { closedReason?: unknown }).closedReason;
+  return typeof reason === "string" ? reason : undefined;
+}
+
+/** The local form of the refusal, for sends a client rejects itself. */
+export function sessionClosedError(chatId: string, reason?: string): Error {
+  const err = new Error(
+    reason ? `Chat session ${chatId} is closed: ${reason}` : `Chat session ${chatId} is closed`
+  ) as Error & { name: string; status: number; code: string; closedReason?: string };
+  err.name = "TriggerApiError";
+  err.status = 409;
+  err.code = "session_closed";
+  if (reason) err.closedReason = reason;
+  return err;
 }
 
 /** The refusal of an append, in the `TriggerApiError` shape callers classify by `name` and `status`. */

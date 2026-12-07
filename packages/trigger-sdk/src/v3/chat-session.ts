@@ -12,6 +12,7 @@ import type {
   ChatActionOptions,
   ChatSessionPersistedState,
   ChatTaskWirePayload,
+  ChatTransportEvent,
   ChatTransportSendSource,
 } from "./chat.js";
 
@@ -223,6 +224,78 @@ export type SessionCommandHost = SessionStreamHost & {
 };
 
 /**
+ * What the client's own commands (`steer`, `stop`) read from the host that owns it: a
+ * server client is built on this much, a transport's `SessionCommandHost` is more.
+ */
+export type ClientCommandHost = Pick<
+  SessionCommandHost,
+  "clientData" | "sendWithEvents" | "callWithAuthRetry" | "streams"
+> & {
+  ports: {
+    endpoint: SessionCommandHost["ports"]["endpoint"];
+    tabs: Pick<SessionCommandHost["ports"]["tabs"], "release">;
+  };
+};
+
+/**
+ * Flips a session's state to closed, terminally: nothing streams, and no stop gate or
+ * turn is outstanding. False when it was closed already, and nothing changed.
+ */
+export function applySessionClosed(state: ChatSessionState, reason: string | undefined): boolean {
+  if (state.closed) return false;
+  state.closed = true;
+  if (reason) state.closedReason = reason;
+  state.isStreaming = false;
+  state.turnStart = undefined;
+  state.activeInputSeq = undefined;
+  state.skipToTurnComplete = false;
+  state.supersededInputSeq = undefined;
+  return true;
+}
+
+/**
+ * Runs a send op and emits its terminal `message-sent` / `message-send-failed` event.
+ * `onSent` runs once the op has landed, before the event. `async` with the op's own
+ * await, so a wrapper that returns this promise keeps the caller's microtask turns.
+ */
+export async function sendWithEvents<T>(
+  emit: (event: ChatTransportEvent) => void,
+  chatId: string,
+  source: ChatTransportSendSource,
+  extras: { messageId?: string; partId?: string; bodyBytes?: number },
+  op: () => Promise<T>,
+  onSent?: () => void
+): Promise<T> {
+  const startedAt = Date.now();
+  try {
+    const result = await op();
+    onSent?.();
+    emit({
+      type: "message-sent",
+      chatId,
+      timestamp: Date.now(),
+      source,
+      durationMs: Date.now() - startedAt,
+      ...extras,
+    });
+    return result;
+  } catch (error) {
+    const status = (error as { status?: unknown }).status;
+    emit({
+      type: "message-send-failed",
+      chatId,
+      timestamp: Date.now(),
+      source,
+      error: error instanceof Error ? error : new Error(String(error)),
+      status: typeof status === "number" ? status : undefined,
+      durationMs: Date.now() - startedAt,
+      ...extras,
+    });
+    throw error;
+  }
+}
+
+/**
  * One chat's session state: the live internal record the transport reads and
  * writes as records arrive, and a snapshot of it that changes only on `commit`
  * and when a steering message is sent or settles.
@@ -235,7 +308,7 @@ export class ChatSessionClient {
 
   constructor(
     readonly chatId: string,
-    private readonly host: SessionCommandHost,
+    private readonly host: ClientCommandHost,
     record: ChatSessionPersistedState,
     cursor?: TranscriptCursor
   ) {

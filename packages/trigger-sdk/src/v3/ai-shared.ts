@@ -23,6 +23,8 @@ import {
   TURN_START_IN_SEQ_HEADER,
 } from "@trigger.dev/core/v3";
 import type { InferUITools, ToolSet, UIDataTypes, UIMessage } from "ai";
+import { triggerConcurrencyBody } from "./concurrency-shared.js";
+import type { SessionTriggerConfigInput } from "./sessions.js";
 
 /**
  * Message-part `type` value for the pending-message data part the agent
@@ -458,6 +460,55 @@ export function chatRunTags(chatId: string, userTags: string[] = []): string[] {
   const chatTag = `chat:${chatId}`;
   const tags = chatTag.length <= MAX_RUN_TAG_LENGTH ? [chatTag, ...userTags] : [...userTags];
   return tags.slice(0, MAX_RUN_TAGS);
+}
+
+/**
+ * The `triggerConfig` of the session create a server-side chat client sends: the one
+ * home of what `AgentChat` and the server session client put in it. The webapp replaces
+ * a session's whole stored config with each create's, so every field the caller set has
+ * to ride on every create. `externalDeploymentId` is passed through as given (`null` opts
+ * out) for `sessions.start` / `withResolvedExternalDeploymentId` to resolve.
+ */
+export function chatSessionTriggerConfig(options: {
+  chatId: string;
+  clientData: Record<string, unknown> | undefined;
+  /** What the caller configured for the chat's runs. */
+  defaults: SessionTriggerConfigInput | undefined;
+  /** Overrides `defaults.idleTimeoutInSeconds`. */
+  idleTimeoutInSeconds?: number;
+}): SessionTriggerConfigInput {
+  const { chatId, clientData, defaults } = options;
+  const idleTimeoutInSeconds = options.idleTimeoutInSeconds ?? defaults?.idleTimeoutInSeconds;
+
+  return {
+    basePayload: {
+      // `trigger: "preload"` mirrors the browser-mediated
+      // `chat.createStartSessionAction` shape so the agent runtime fires
+      // `onPreload` (not `onChatStart` with `preloaded: true`). Without
+      // this, a server client's first run skips both preload and start hooks,
+      // which is where customer apps typically upsert their Chat row.
+      // Slim wire — preload carries no message body.
+      trigger: "preload",
+      ...(defaults?.basePayload ?? {}),
+      chatId,
+      ...(clientData ? { metadata: clientData } : {}),
+    },
+    ...(defaults?.machine ? { machine: defaults.machine } : {}),
+    ...(defaults?.queue ? { queue: defaults.queue } : {}),
+    ...(defaults?.concurrency !== undefined ? triggerConcurrencyBody(defaults.concurrency) : {}),
+    ...(defaults?.concurrencyKey !== undefined ? { concurrencyKey: defaults.concurrencyKey } : {}),
+    tags: chatRunTags(chatId, defaults?.tags),
+    ...(defaults?.maxAttempts !== undefined ? { maxAttempts: defaults.maxAttempts } : {}),
+    ...(defaults?.maxDuration !== undefined ? { maxDuration: defaults.maxDuration } : {}),
+    ...(defaults?.region ? { region: defaults.region } : {}),
+    ...(defaults?.lockToVersion ? { lockToVersion: defaults.lockToVersion } : {}),
+    ...(defaults?.ttl !== undefined ? { ttl: defaults.ttl } : {}),
+    // Not truthiness: `null` opts out and must reach the resolver in `sessions.start`.
+    ...(defaults?.externalDeploymentId !== undefined
+      ? { externalDeploymentId: defaults.externalDeploymentId }
+      : {}),
+    ...(idleTimeoutInSeconds !== undefined ? { idleTimeoutInSeconds } : {}),
+  };
 }
 
 /**
