@@ -1,3 +1,8 @@
+import type {
+  DashboardAgentAnswerRating,
+  DashboardAgentAnswerRatingKind,
+  DashboardAgentAnswerRatingReason,
+} from "@internal/dashboard-agent-contracts";
 import { PostHog } from "posthog-node";
 import { z } from "zod";
 import { env } from "~/env.server";
@@ -262,6 +267,39 @@ class Telemetry {
         projectId,
         environmentId,
         eventProperties: { chatId, message, toolName },
+      });
+      return true;
+    },
+    answerRated: ({
+      userId,
+      organizationId,
+      projectId,
+      environmentId,
+      ...properties
+    }: {
+      userId: string;
+      organizationId: string;
+      projectId: string;
+      environmentId: string;
+      chatId: string;
+      messageId: string;
+      kind: DashboardAgentAnswerRatingKind;
+      rating: DashboardAgentAnswerRating;
+      previousRating?: DashboardAgentAnswerRating;
+      reasons?: DashboardAgentAnswerRatingReason[];
+      comment?: string;
+    }): boolean => {
+      if (this.#posthogClient === undefined) return false;
+      if (!IS_MANAGED_CLOUD) return false;
+      this.#capture({
+        userId,
+        event: "dashboard_agent_answer_rated",
+        organizationId,
+        projectId,
+        environmentId,
+        eventProperties: Object.fromEntries(
+          Object.entries(properties).filter(([, value]) => value !== undefined)
+        ),
       });
       return true;
     },

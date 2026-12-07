@@ -81,22 +81,30 @@ export function ChatTurn({
 
 export function ChatSeries({
   copyText,
+  actions,
   children,
 }: {
   copyText?: string;
+  actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const hasCopy = Boolean(copyText?.trim());
   return (
-    <div className={cn("group/series", TURN_GAP, copyText?.trim() && "last:pb-4")}>
+    <div className={cn("group/series", TURN_GAP, (hasCopy || actions) && "last:pb-4")}>
       {children}
-      {copyText?.trim() ? (
+      {hasCopy || actions ? (
         <div className={cn("relative flex", TRANSCRIPT_INSET_X)}>
-          <CopyButton
-            value={copyText}
-            variant="icon"
-            size="extra-small"
-            buttonClassName="absolute -top-2 -ml-[5px] cursor-pointer border-transparent bg-transparent opacity-0 transition-opacity group-hover/series:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-          />
+          <div className="absolute -top-2 -ml-[5px] flex items-center gap-0.5">
+            {hasCopy ? (
+              <CopyButton
+                value={copyText!}
+                variant="icon"
+                size="extra-small"
+                buttonClassName="cursor-pointer border-transparent bg-transparent opacity-0 transition-opacity group-hover/series:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+              />
+            ) : null}
+            {actions}
+          </div>
         </div>
       ) : null}
     </div>

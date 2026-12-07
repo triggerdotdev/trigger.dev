@@ -654,6 +654,7 @@ export function DashboardAgentChat({
           onIntent={handleIntent}
           pagePaths={pagePaths}
           resolveUri={resolveUri}
+          feedback={{ chatId, actionPath }}
         />
       )}
       {isDraftState ? null : <PlanWizardSlot />}

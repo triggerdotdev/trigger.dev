@@ -1,11 +1,12 @@
 import type { UIMessage } from "@ai-sdk/react";
 import { ArrowPathIcon, BookOpenIcon, XMarkIcon } from "@heroicons/react/20/solid";
-import type { AgentIntent } from "@internal/dashboard-agent-contracts";
+import { isTrailingAgentRecord, type AgentIntent } from "@internal/dashboard-agent-contracts";
 import { useNavigate } from "@remix-run/react";
 import { memo, useMemo, useRef } from "react";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
 import { Callout } from "~/components/primitives/Callout";
 import { renderPart, toSafeUrl } from "~/components/runs/v3/agent/AgentMessageView";
+import { useAnswerFeedback } from "./AnswerFeedback";
 import { AlertActionBlock, AlertActionsProvider } from "./AlertActionBlock";
 import type { ToolResultPayload } from "./alert-creation/draftPatch";
 import { draftResultLines } from "./alert-creation/useCreationAgentSend";
@@ -32,7 +33,7 @@ import {
 import { activeTurnMessage } from "./active-turn";
 import { isProsePart } from "./prose-part";
 import { reportBlockFromToolPart } from "./report-block-adapter";
-import { shouldShowLiveTurnError } from "./turn-error";
+import { isTurnErrorMessageId, shouldShowLiveTurnError } from "./turn-error";
 import type { ResolvedUri } from "./ReportView";
 import { answerContinuesAfter } from "./view-actions";
 import { ViewBlocks } from "./view-catalog";
@@ -50,6 +51,8 @@ export type DashboardAgentMessagesProps = {
   onIntent?: (intent: AgentIntent) => boolean | void;
   resolveUri?: (uri: string) => ResolvedUri | null;
   pagePaths?: Record<string, string>;
+  /** Enables the thumbs on settled answers. */
+  feedback?: { chatId: string; actionPath: string };
 };
 
 // Cached so a stripped message keeps its identity across renders and memoization holds:
@@ -390,6 +393,7 @@ const DashboardAgentTurn = memo(function DashboardAgentTurn({
 function SeriesTurns({
   messages,
   working,
+  feedback,
   ...turnProps
 }: {
   messages: UIMessage[];
@@ -398,7 +402,9 @@ function SeriesTurns({
   resolveUri?: (uri: string) => ResolvedUri | null;
   pagePaths?: Record<string, string>;
   investigationWinners?: Map<string, string>;
+  feedback?: { chatId: string; actionPath: string };
 }) {
+  const answerFeedback = useAnswerFeedback(feedback?.chatId ?? "", feedback?.actionPath ?? "");
   const isLiveProposal = useLiveProposal();
   const series: UIMessage[][] = [];
   for (const message of messages.filter(rendersTurn)) {
@@ -414,20 +420,30 @@ function SeriesTurns({
         .at(-1)
     : undefined;
   const streamingSeries = shown ? series.find((group) => group.includes(shown)) : undefined;
-  return series.map((group) => (
-    <ChatSeries
-      key={group[0]!.id}
-      copyText={
-        group === streamingSeries || group[0]!.role !== "assistant"
-          ? undefined
-          : seriesCopyText(group.filter((m) => !hasLiveProposal(m, isLiveProposal)))
-      }
-    >
-      {group.map((message) => (
-        <DashboardAgentTurn key={message.id} message={message} {...turnProps} />
-      ))}
-    </ChatSeries>
-  ));
+  return series.map((group) => {
+    const reply = group
+      .filter((m) => !isTrailingAgentRecord(m.id) && !isTurnErrorMessageId(m.id))
+      .at(-1);
+    const rating =
+      feedback && reply && group[0]!.role === "assistant"
+        ? answerFeedback.forSeries(group[0]!.id, reply.id, group !== streamingSeries)
+        : undefined;
+    return (
+      <ChatSeries
+        key={group[0]!.id}
+        actions={rating?.actions}
+        copyText={
+          group === streamingSeries || group[0]!.role !== "assistant"
+            ? undefined
+            : seriesCopyText(group.filter((m) => !hasLiveProposal(m, isLiveProposal)))
+        }
+      >
+        {group.map((message) => (
+          <DashboardAgentTurn key={message.id} message={message} {...turnProps} />
+        ))}
+      </ChatSeries>
+    );
+  });
 }
 
 export function DashboardAgentTurns({
@@ -440,6 +456,7 @@ export function DashboardAgentTurns({
   onIntent,
   resolveUri,
   pagePaths,
+  feedback,
 }: DashboardAgentMessagesProps) {
   // Must be the exact parts the turns render: the winners map keys by part index.
   const stripped = useMemo(() => messages.map(stripStepParts), [messages]);
@@ -461,6 +478,7 @@ export function DashboardAgentTurns({
           onIntent={onIntent}
           resolveUri={resolveUri}
           pagePaths={pagePaths}
+          feedback={feedback}
           investigationWinners={investigationWinners}
         />
         {progress && (

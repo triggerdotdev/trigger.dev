@@ -15,6 +15,12 @@ import {
   setChatPinned,
   softDeleteChat,
 } from "@internal/dashboard-agent-db";
+import {
+  DASHBOARD_AGENT_ANSWER_RATING_KINDS,
+  DASHBOARD_AGENT_ANSWER_RATING_LIMITS,
+  DASHBOARD_AGENT_ANSWER_RATING_REASONS,
+  DASHBOARD_AGENT_ANSWER_RATINGS,
+} from "@internal/dashboard-agent-contracts";
 import { dashboardAgentProvider } from "@internal/dashboard-agent/model-provider";
 import { generateFriendlyId } from "@trigger.dev/core/v3/isomorphic";
 import type { UIMessage } from "ai";
@@ -59,6 +65,7 @@ import {
 import { logger } from "~/services/logger.server";
 import { resolveTriggerUrisInOrganization } from "~/services/resolveTriggerUriInOrganization.server";
 import { getImpersonatorUserId, requireUser } from "~/services/session.server";
+import { telemetry } from "~/services/telemetry.server";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { canAccessDashboardAgent } from "~/v3/canAccessDashboardAgent.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
@@ -81,6 +88,7 @@ const ActionBody = z.object({
     "read",
     "resolve",
     "resolve-many",
+    "rate",
   ]),
   // Omitted for `create` (the server generates it); required for the rest.
   chatId: z.string().min(1).optional(),
@@ -93,7 +101,52 @@ const ActionBody = z.object({
   uri: z.string().optional(),
   // A JSON array of `trigger://` URIs, for `resolve-many`.
   uris: z.string().optional(),
+  // For `rate`, checked by RateBody.
+  messageId: z.string().optional(),
+  kind: z.string().optional(),
+  rating: z.string().optional(),
+  previousRating: z.string().optional(),
+  // A JSON array of reason ids.
+  reasons: z.string().optional(),
+  comment: z.string().optional(),
 });
+
+const RateBody = z
+  .object({
+    messageId: z.string().min(1).max(DASHBOARD_AGENT_ANSWER_RATING_LIMITS.messageId),
+    kind: z.enum(DASHBOARD_AGENT_ANSWER_RATING_KINDS),
+    rating: z.enum(DASHBOARD_AGENT_ANSWER_RATINGS),
+    previousRating: z.enum(DASHBOARD_AGENT_ANSWER_RATINGS).optional(),
+    reasons: z
+      .string()
+      .transform((value, ctx) => {
+        try {
+          return JSON.parse(value) as unknown;
+        } catch {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: "reasons must be JSON" });
+          return z.NEVER;
+        }
+      })
+      .pipe(
+        z
+          .array(z.enum(DASHBOARD_AGENT_ANSWER_RATING_REASONS))
+          .max(DASHBOARD_AGENT_ANSWER_RATING_LIMITS.reasons)
+          .refine((reasons) => new Set(reasons).size === reasons.length)
+      )
+      .transform((reasons) => (reasons.length > 0 ? reasons : undefined))
+      .optional(),
+    comment: z
+      .string()
+      .trim()
+      .max(DASHBOARD_AGENT_ANSWER_RATING_LIMITS.comment)
+      .transform((comment) => comment || undefined)
+      .optional(),
+  })
+  .refine(
+    (body) =>
+      (body.reasons === undefined && body.comment === undefined) ||
+      (body.kind === "details" && body.rating === "down")
+  );
 
 // History list by default. `?chatId=` returns the stored transcript plus session,
 // `?unread=1` the unread work count, `?quota=1` the message count.
@@ -726,6 +779,34 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         organizationId: project.organizationId,
       });
       return json({ ok: true });
+    }
+
+    case "rate": {
+      const rate = RateBody.safeParse(parsed.data);
+      if (!rate.success) return json({ error: "Invalid request" }, { status: 400 });
+      if (
+        !(await chatExists(dashboardAgentDb, {
+          chatId,
+          userId,
+          actingUserId,
+          organizationId: project.organizationId,
+        }))
+      ) {
+        return json({ error: "Chat not found" }, { status: 404 });
+      }
+      if (actingUserId) return json({ ok: true, recorded: false });
+      const runtimeEnv = await findEnvironmentBySlug(project.id, envParam, userId);
+      if (!runtimeEnv) return json({ error: "Environment not found" }, { status: 404 });
+
+      const recorded = telemetry.dashboardAgent.answerRated({
+        userId,
+        organizationId: project.organizationId,
+        projectId: project.id,
+        environmentId: runtimeEnv.id,
+        chatId,
+        ...rate.data,
+      });
+      return json({ ok: true, recorded });
     }
   }
 };
