@@ -121,3 +121,18 @@ it("does not cancel or restart a search for an interrupted navigation", async ()
     await page.cleanup();
   }
 });
+
+it("reports the time range when the deferred filters arrive as strings", async () => {
+  const page = await mount(
+    Promise.resolve({
+      ...queryResult,
+      filters: { from: new Date(0).toISOString(), to: new Date(3600_000).toISOString() },
+    }) as unknown as Promise<typeof queryResult>
+  );
+  try {
+    expect(page.events[1]?.event).toBe("logs_search_result");
+    expect(page.events[1].properties).toMatchObject({ time_range_bucket: "up_to_1h" });
+  } finally {
+    await page.cleanup();
+  }
+});

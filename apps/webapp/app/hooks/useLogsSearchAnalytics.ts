@@ -5,7 +5,8 @@ import { usePostHogTracking } from "./usePostHog";
 
 type SearchData = {
   logs: unknown[];
-  filters?: { from: Date; to: Date };
+  // Dates inside a typeddefer promise reach the client as ISO strings: only <TypedAwait> revives them.
+  filters?: { from: Date | string; to: Date | string };
   searchProgress: {
     complete: boolean;
     timedOut: boolean;
@@ -28,7 +29,7 @@ export function reportLogsSearchResponse(
     expired: data.searchProgress.expired,
     queryElapsedMs: data.searchProgress.queryElapsedMs,
     rangeDurationMs: data.filters
-      ? data.filters.to.getTime() - data.filters.from.getTime()
+      ? new Date(data.filters.to).getTime() - new Date(data.filters.from).getTime()
       : undefined,
   });
 }
