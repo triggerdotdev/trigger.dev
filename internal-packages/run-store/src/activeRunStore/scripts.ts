@@ -64,3 +64,89 @@ local function writeBirthSnapshotEntry(id, raw)
   redis.call('SET', curKey, id)
 end
 `;
+
+/**
+ * Defines `snapshotStateLost()`, placed after `WRITE_FRAME_LUA`: whether the run's snapshot state is
+ * partly gone, so that a write would build on a history it cannot see. Every entry writes `e` and
+ * `seq` together, so either one without the other, both without the index, or the index or head
+ * without both, is partial loss. A state with none of them (no entries) or with `e` alone (only
+ * checkpoints) is whole.
+ */
+export const SNAPSHOT_STATE_LOST_LUA = `
+local function snapshotStateLost()
+  local entries = redis.call('EXISTS', eKey) == 1
+  local sequence = redis.call('EXISTS', seqKey) == 1
+  if entries and sequence then return redis.call('EXISTS', idxKey) == 0 end
+  if sequence then return true end
+  return redis.call('EXISTS', idxKey) == 1 or redis.call('EXISTS', curKey) == 1
+end
+`;
+
+/**
+ * The snapshot store's transition, placed after `WRITE_FRAME_LUA` and using its locals. It defines:
+ * - `headMatches(expectedCur)`: whether the run's head is `expectedCur` (`''` for none), the check
+ *   `prepareSnapshotUnit` makes, with no gap mark;
+ * - `applyTransitionEntry(...)`: the snapshot store's `applyEntry` for a transition, line for line,
+ *   so its readers read the entry: the sequence, the completed-waitpoint cycle (minted, or carried
+ *   with its mismatch rule), the entry and its fields, the index and head for a valid entry and the
+ *   terminal mark. It returns `{ seq, cycleSeq, mismatch }`.
+ *
+ * It has no birth branch and leaves out `applyEntry`'s lifetimes: no write of this store sets a
+ * lifetime, a final snapshot included. The overlap is the only place that gives these keys one.
+ */
+export const SNAPSHOT_TRANSITION_LUA = `
+local function headMatches(expectedCur)
+  return (redis.call('GET', curKey) or '') == expectedCur
+end
+local function applyTransitionEntry(id, raw, isValid, isTerminal, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson)
+  local seq = redis.call('HINCRBY', seqKey, 'e', 1)
+
+  local cycleSeq = 0
+  local mismatch = 0
+
+  local function mintCycle()
+    local minted = redis.call('HINCRBY', seqKey, 'c', 1)
+    redis.call('HSET', wpKey(minted), 'order', orderJson, 'count', orderCount, 'distinct', distinctJson)
+    if records ~= '' then
+      redis.call('HSET', wpKey(minted), 'records', records)
+    else
+      redis.call('HDEL', wpKey(minted), 'records')
+    end
+    return minted
+  end
+
+  if cycleMode == 'new' then
+    cycleSeq = mintCycle()
+  elseif cycleMode == 'carry' then
+    local minted = tonumber(redis.call('HGET', seqKey, 'c') or '0')
+    local c = redis.call('HGET', wpKey(cycleSeqIn), 'count')
+    if not c or minted < cycleSeqIn then
+      mismatch = 1
+      if distinctJson ~= '' then
+        cycleSeq = mintCycle()
+      end
+    else
+      cycleSeq = cycleSeqIn
+      orderCount = c
+    end
+  end
+
+  redis.call('HSET', eKey, id, raw, id .. '#s', seq)
+  if cycleSeq > 0 then
+    redis.call('HSET', eKey, id .. '#c', cycleSeq .. ':' .. orderCount)
+  end
+
+  -- Only valid entries are indexed. ZADD comes before SET cur: Redis never rolls back a partial
+  -- script.
+  if isValid then
+    redis.call('ZADD', idxKey, seq, id)
+    redis.call('SET', curKey, id)
+  end
+
+  if isTerminal then
+    redis.call('HSET', seqKey, 't', '1')
+  end
+
+  return { seq, cycleSeq, mismatch }
+end
+`;

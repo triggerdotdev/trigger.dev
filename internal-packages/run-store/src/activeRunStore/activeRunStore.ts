@@ -1,5 +1,7 @@
 import type { RedisClient } from "@internal/redis";
 import { Logger } from "@trigger.dev/core/logger";
+import { RedisSnapshotStore } from "../redisSnapshotStore.js";
+import type { TaskRunExecutionSnapshotStoreOptions } from "../taskRunExecutionSnapshotStore.js";
 import type { ReadClient, RunStore } from "../types.js";
 import { attemptsOperations } from "./attempts.js";
 import { cancellationOperations } from "./cancellation.js";
@@ -26,6 +28,7 @@ export type ActiveRunStoreOptions = {
   /** How a read answers a run this store does not hold; absent, `"notFound"`. */
   notHeldAnswer?: "notFound" | "error";
   logger?: Logger;
+  resolveCompletedWaitpointsWithContext?: TaskRunExecutionSnapshotStoreOptions["resolveCompletedWaitpointsWithContext"];
 };
 
 /**
@@ -119,6 +122,11 @@ export class ActiveRunStore implements RunStore {
       primaryReadClient: Object.freeze({}) as unknown as ReadClient,
       notHeldAnswer: options.notHeldAnswer ?? "notFound",
       logger,
+      // Only the snapshot store's reads are reachable through the context, so `completedTtlMs`,
+      // which only its writes read, is never read. Registers its commands on the client and sends
+      // none.
+      snapshotReader: new RedisSnapshotStore({ client: options.client, completedTtlMs: 0, logger }),
+      resolveCompletedWaitpointsWithContext: options.resolveCompletedWaitpointsWithContext,
     };
     const operations: RunStoreOperations = {
       ...createOperations(this.#context),

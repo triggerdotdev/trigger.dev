@@ -1,7 +1,12 @@
 import { generateRunOpsIdV2 } from "@trigger.dev/core/v3/isomorphic";
 import type { TaskRun } from "@trigger.dev/database";
 import { MEMORYDB_SHARD_KEY } from "../runOpsStore.js";
-import type { CreateRunData, CreateRunInput, CreateRunSnapshotInput } from "../types.js";
+import type {
+  CreateExecutionSnapshotInput,
+  CreateRunData,
+  CreateRunInput,
+  CreateRunSnapshotInput,
+} from "../types.js";
 
 const INT_MAX = 2_147_483_647;
 const INT_MIN = -2_147_483_648;
@@ -286,5 +291,31 @@ export function buildActiveRunCreateInput(
       organizationId: snapshotOrganizationId,
       ...overrides.snapshot,
     },
+  };
+}
+
+/**
+ * A transition's input for the run `buildActiveRunCreateInput` creates, with the run's organisation
+ * and synthetic environment, project, worker and runner ids. The caller sets the snapshot's id and
+ * time, so neither is minted.
+ */
+export function buildActiveRunSnapshotInput(
+  runId: string,
+  overrides: { id: string; createdAt: Date } & Partial<CreateExecutionSnapshotInput>
+): CreateExecutionSnapshotInput {
+  return {
+    run: { id: runId, status: "EXECUTING", attemptNumber: 1 },
+    snapshot: {
+      executionStatus: "EXECUTING",
+      description: "Attempt created",
+      metadata: { note: "transition" },
+    },
+    environmentId: `env_${runId}`,
+    environmentType: "PRODUCTION",
+    projectId: `proj_${runId}`,
+    organizationId: `org_${runId}`,
+    workerId: `worker_${runId}`,
+    runnerId: `runner_${runId}`,
+    ...overrides,
   };
 }

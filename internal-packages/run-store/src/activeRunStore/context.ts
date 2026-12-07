@@ -1,11 +1,24 @@
 import type { RedisClient } from "@internal/redis";
 import type { Logger } from "@trigger.dev/core/logger";
 import { isReadReplicaClient } from "../readReplicaClient.js";
+import type { RedisSnapshotStore } from "../redisSnapshotStore.js";
+import type { TaskRunExecutionSnapshotStoreOptions } from "../taskRunExecutionSnapshotStore.js";
 import type { ReadClient, RunStore } from "../types.js";
 import type { ActiveRunScriptRunner } from "./scriptRunner.js";
 
 /** Every operation of the interface; `primaryReadClient` is the class's own getter. */
 export type RunStoreOperations = Omit<RunStore, "primaryReadClient">;
+
+/** The snapshot store's reads, and none of its writes, so no write of it is reachable here. */
+type ActiveRunSnapshotReader = Pick<
+  RedisSnapshotStore,
+  | "getLatest"
+  | "findById"
+  | "getSinceCreatedAt"
+  | "getSnapshotWaitpointIds"
+  | "getSnapshotCompletedWaitpoints"
+  | "readCheckpoint"
+>;
 
 /** What every operation module of the active run store is built from. */
 export type ActiveRunStoreContext = {
@@ -17,6 +30,8 @@ export type ActiveRunStoreContext = {
   /** How a read answers a run this store does not hold (see `notHeldAnswer.ts`). */
   notHeldAnswer: "notFound" | "error";
   logger: Logger;
+  snapshotReader: ActiveRunSnapshotReader;
+  resolveCompletedWaitpointsWithContext: TaskRunExecutionSnapshotStoreOptions["resolveCompletedWaitpointsWithContext"];
 };
 
 /**

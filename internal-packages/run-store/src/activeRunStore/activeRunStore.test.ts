@@ -17,20 +17,28 @@ import {
   pendingChangeKey,
 } from "../clickhouseFeed.js";
 import { markReadReplicaClient } from "../readReplicaClient.js";
-import { RedisSnapshotStore } from "../redisSnapshotStore.js";
-import { entryFromCreateRun } from "../snapshotEntry.js";
+import { RedisSnapshotStore, type CompletedWaitpointRecord } from "../redisSnapshotStore.js";
+import { entryFromCreateExecutionSnapshot, entryFromCreateRun } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
 import { RUN_STORE_METHOD_NAMES } from "../runStoreMethodNames.js";
 import { partitionTag, residencyKey, runToPartition, snapshotKeys } from "../snapshotKeys.js";
-import { SnapshotReadUnavailableError } from "../taskRunExecutionSnapshotStore.js";
-import { buildActiveRunCreateInput, generation3RunId } from "../testFixtures/activeRunFixtures.js";
+import {
+  SnapshotReadUnavailableError,
+  SnapshotStateExpiredError,
+  SnapshotWriteUnavailableError,
+} from "../taskRunExecutionSnapshotStore.js";
+import {
+  buildActiveRunCreateInput,
+  buildActiveRunSnapshotInput,
+  generation3RunId,
+} from "../testFixtures/activeRunFixtures.js";
 import {
   monitorCommands,
   type CommandMonitor,
   type MonitoredCommand,
 } from "../testFixtures/redisMonitor.js";
-import type { SnapshotRoute } from "../snapshotResidency.js";
-import type { ReadClient } from "../types.js";
+import type { SnapshotRoute, SnapshotRouteWire } from "../snapshotResidency.js";
+import type { ReadClient, StateHeldCheckpointInput } from "../types.js";
 import { ActiveRunStore } from "./activeRunStore.js";
 import { ActiveRunRecordValueError, ActiveRunStoreUnsupportedError } from "./errors.js";
 import {
@@ -42,6 +50,12 @@ import {
 import { ActiveRunNotHeldError } from "./notHeldAnswer.js";
 import { decodeActiveRunRecord, encodeActiveRunRecord } from "./record.js";
 import { ActiveRunScriptRunner } from "./scriptRunner.js";
+import { writeActiveRun } from "./activeRunWrite.js";
+import type { ActiveRunStoreContext } from "./context.js";
+import { reproduceActiveRunWindow, stageActiveRunEntry } from "./snapshotState.js";
+// The engine's resolver, imported from its source: the engine depends on this package, so this
+// package cannot depend on the engine.
+import { createCompletedWaitpointResolver } from "../../../run-engine/src/engine/systems/completedWaitpointResolver.js";
 
 // A client that never connects: lazy, and nothing may send a command on it.
 function idleClient() {
@@ -83,6 +97,15 @@ const READ_ARGUMENTS: ReadonlySet<string> = new Set([
   "findRunOnPrimary",
   "findRuns",
   "findRunsByIds",
+  "createExecutionSnapshot",
+  "findLatestExecutionSnapshot",
+  "findExecutionSnapshot",
+  "findManyExecutionSnapshots",
+  "findSnapshotCompletedWaitpointIds",
+  "findSnapshotCompletedWaitpointIdsWithPresence",
+  "readSnapshotRoute",
+  "settlePendingUnit",
+  "createStateHeldCheckpoint",
 ]);
 const REFUSED_OPERATIONS = RUN_STORE_METHOD_NAMES.filter((name) => !READ_ARGUMENTS.has(name));
 
@@ -293,6 +316,74 @@ function setsLifetime(command: MonitoredCommand): boolean {
     command.args.some((arg) => ["ex", "px", "exat", "pxat"].includes(arg.toLowerCase()))
   );
 }
+
+// The run's completed-waitpoint cycle keys wp:1 to wp:<count>, built from `e` as the frame builds them.
+function cycleKeys(runId: string, count: number): string[] {
+  const base = snapshotKeys(runId).e.slice(0, -2);
+  return Array.from({ length: count }, (_, i) => `${base}:wp:${i + 1}`);
+}
+
+async function cycleCount(client: Cluster, runId: string): Promise<number> {
+  return Number((await client.hget(snapshotKeys(runId).seq, "c")) ?? "0");
+}
+
+function waitpointRecord(id: string): CompletedWaitpointRecord {
+  return {
+    id,
+    friendlyId: `waitpoint_${id}`,
+    type: "MANUAL",
+    completedAt: "2026-03-01T10:30:00.000Z",
+    outputType: "application/json",
+    outputIsError: false,
+    output: { inline: `{"id":"${id}"}` },
+  };
+}
+
+// The production completed-waitpoint resolver, reading completing runs through `runStore`, with an
+// observer that keeps the context of every call and calls through.
+function observedResolver(runStore: ActiveRunStore) {
+  const calls: Array<{ organizationId: string }> = [];
+  const resolver = createCompletedWaitpointResolver(runStore);
+  const resolve = (args: Parameters<typeof resolver>[0], context: { organizationId: string }) => {
+    calls.push(context);
+    return resolver(args);
+  };
+  return { calls, resolve };
+}
+
+// Snapshot times far from the test's clock.
+const at = (seconds: number) => new Date(Date.UTC(2026, 2, 1, 11, 0, seconds));
+
+function birthInput(runId: string) {
+  return buildActiveRunCreateInput(runId, { snapshot: { id: `birth_${runId}`, createdAt: at(0) } });
+}
+
+function checkpointInput(runId: string, id: string): StateHeldCheckpointInput {
+  return {
+    id,
+    friendlyId: `checkpoint_${id}`,
+    type: "DOCKER",
+    location: `location_${id}`,
+    imageRef: `image_${id}`,
+    reason: "suspend",
+    projectId: `proj_${runId}`,
+    runtimeEnvironmentId: `env_${runId}`,
+  };
+}
+
+const route = (runId: string): SnapshotRouteWire => ({
+  version: 1,
+  residency: "redis-primary",
+  organizationId: `org_${runId}`,
+});
+
+// The engine's window read after a cursor.
+const windowAfter = (runId: string, cursor: Date) => ({
+  where: { runId, isValid: true, createdAt: { gt: cursor } },
+  include: { checkpoint: true },
+  orderBy: { createdAt: "desc" as const },
+  take: 50,
+});
 
 describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", () => {
   let cluster: LocalRedisCluster;
@@ -1113,6 +1204,794 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     expect(monitor.commands().slice(from, to)).toEqual([]);
     expect(await client.exists(pendingChangeKey(runId))).toBe(0);
     expect(await client.zscore(pendingChangeIndexKeyForRun(runId), runId)).toBeNull();
+  });
+
+  // Catches: a transition or checkpoint write that skips the frame (no change, no pending change, a
+  // lifetime left on a key or a cycle key), leaves the run's slot, sets a lifetime or changes the
+  // record; a refused write that changes anything; a read that loses or misplaces its waitpoints.
+  it("snapshot transitions", async () => {
+    const runId = generation3RunId();
+    const keys = runKeys(runId);
+    const tag = `{${partitionTag(runToPartition(runId))}}`;
+    const { calls, resolve } = observedResolver(store);
+    const resolving = new ActiveRunStore({
+      client,
+      resolveCompletedWaitpointsWithContext: resolve,
+    });
+    await store.createRun(birthInput(runId));
+    // The feed consumed the birth's change, so each pending change below is the transition's own.
+    await client.del(keys.pending);
+    await client.zrem(keys.pendingIndex, runId);
+    const [w1, w2, w3] = ["w1", "w2", "w3"].map((w) => `${w}_${runId}`);
+    const refs = [{ id: w1, index: 0 }, { id: w2 }];
+    const transition = (n: number, previous: string, extra: Record<string, unknown> = {}) =>
+      buildActiveRunSnapshotInput(runId, {
+        id: `t${n}_${runId}`,
+        createdAt: at(n),
+        previousSnapshotId: previous,
+        ...extra,
+      });
+    // w2 is a run's completion, whose output the resolver reads from the completing run's record.
+    // This store does not complete runs yet, so the output is written into the record directly.
+    const childId = generation3RunId();
+    await store.createRun(birthInput(childId));
+    await client.hset(
+      activeRunRecordKey(childId),
+      ...encodeActiveRunRecord({ output: `{"child":"${childId}"}`, outputType: "application/json" })
+        .set
+    );
+    const completedByRun: CompletedWaitpointRecord = {
+      ...waitpointRecord(w2),
+      type: "RUN",
+      output: { deriveFromRun: true },
+      completedByTaskRunId: childId,
+    };
+    const mint = transition(1, `birth_${runId}`, {
+      completedWaitpoints: refs,
+      resolveCompletedWaitpointRecords: async () => [waitpointRecord(w1), completedByRun],
+    });
+    const readsBothWaitpoints = async (snapshotId: string) => {
+      const latest = await resolving.findLatestExecutionSnapshot(runId);
+      expect(latest?.id).toBe(snapshotId);
+      expect(
+        latest?.completedWaitpoints
+          .map((w) => [w.id, w.output, w.completedByTaskRunId])
+          .sort(([a], [b]) => String(a).localeCompare(String(b)))
+      ).toEqual([
+        [w1, `{"id":"${w1}"}`, null],
+        [w2, `{"child":"${childId}"}`, childId],
+      ]);
+      expect(latest?.completedWaitpointOrder).toEqual([w1]);
+      expect(calls[calls.length - 1]).toEqual({ organizationId: `org_${runId}` });
+    };
+
+    const writes: Array<{
+      label: string;
+      write: () => Promise<unknown>;
+      after?: () => Promise<void>;
+    }> = [
+      {
+        label: "mint",
+        write: () => resolving.createExecutionSnapshot(mint),
+        after: async () => {
+          await readsBothWaitpoints(`t1_${runId}`);
+          const unresolved = await store.findLatestExecutionSnapshot(runId).catch((e) => e);
+          expect(unresolved).toBeInstanceOf(SnapshotReadUnavailableError);
+          expect(unresolved.reason).toBe("no completed-waitpoint resolver");
+        },
+      },
+      {
+        label: "carry",
+        write: () =>
+          resolving.createExecutionSnapshot(
+            transition(2, `t1_${runId}`, { completedWaitpoints: refs })
+          ),
+        after: async () => {
+          await readsBothWaitpoints(`t2_${runId}`);
+          const ids = await resolving.findSnapshotCompletedWaitpointIds(
+            `t2_${runId}`,
+            undefined,
+            runId
+          );
+          expect(ids.sort()).toEqual([w1, w2].sort());
+          const window = await resolving.findManyExecutionSnapshots(windowAfter(runId, at(0)));
+          expect(window.map((row) => [row.id, row.completedWaitpointOrder])).toEqual([
+            [`t2_${runId}`, [w1]],
+            [`t1_${runId}`, []],
+          ]);
+        },
+      },
+      {
+        label: "checkpoint",
+        write: () =>
+          resolving.createStateHeldCheckpoint(
+            checkpointInput(runId, `cp_${runId}`),
+            runId,
+            route(runId)
+          ),
+      },
+      {
+        label: "second mint",
+        write: () =>
+          resolving.createExecutionSnapshot(
+            transition(3, `t2_${runId}`, {
+              completedWaitpoints: [{ id: w3 }],
+              resolveCompletedWaitpointRecords: async () => [waitpointRecord(w3)],
+            })
+          ),
+      },
+      {
+        label: "final",
+        write: () =>
+          resolving.createExecutionSnapshot(
+            transition(4, `t3_${runId}`, {
+              run: { id: runId, status: "COMPLETED_SUCCESSFULLY", attemptNumber: 1 },
+              snapshot: { executionStatus: "FINISHED", description: "Run finished" },
+            })
+          ),
+      },
+    ];
+
+    for (const { label, write, after } of writes) {
+      const lifetimeKeys = [
+        ...[keys.record, keys.changeSequence, keys.e, keys.idx, keys.cur, keys.seq, keys.residency],
+        ...cycleKeys(runId, await cycleCount(client, runId)),
+      ];
+      const existed: string[] = [];
+      for (const key of lifetimeKeys) {
+        if ((await client.exists(key)) === 0) continue;
+        await client.pexpire(key, 600_000);
+        expect(await client.pttl(key), `${label}: ${key}`).toBeGreaterThan(0);
+        existed.push(key);
+      }
+      const sequence = Number(await client.get(keys.changeSequence));
+      const record = await client.hgetall(keys.record);
+      const from = await monitor.mark();
+      await write();
+      const to = await monitor.mark();
+
+      expect(await client.get(keys.changeSequence), label).toBe(String(sequence + 1));
+      const pending = parsePendingChange(Object.entries(await client.hgetall(keys.pending)).flat());
+      expect(pending?.changeSequence, label).toBe(BigInt(sequence + 1));
+      expect(pending?.includesCreation, label).toBe(false);
+      expect(await client.zscore(keys.pendingIndex, runId), label).not.toBeNull();
+      expect(await client.hgetall(keys.record), label).toEqual(record);
+      for (const key of [...existed, ...cycleKeys(runId, await cycleCount(client, runId))]) {
+        expect([await client.exists(key), await client.pttl(key)], `${label}: ${key}`).toEqual([
+          1, -1,
+        ]);
+      }
+      for (const command of monitor.commands().slice(from, to)) {
+        for (const key of keysOf(command)) expect(key, label).toContain(tag);
+        expect(["scan", "keys"], label).not.toContain(command.name);
+        expect(setsLifetime(command), `${label}: ${command.name}`).toBe(false);
+      }
+      await after?.();
+    }
+    expect(await cycleCount(client, runId)).toBe(2);
+    expect(await client.hget(keys.seq, "t")).toBe("1");
+
+    // A read by id needs a snapshot id, and refuses without one before any command.
+    const from = await monitor.mark();
+    const noSnapshotId = await store.findExecutionSnapshot({ where: { runId } }).catch((e) => e);
+    expect(monitor.commands().slice(from, await monitor.mark())).toEqual([]);
+    expect(noSnapshotId).toBeInstanceOf(SnapshotReadUnavailableError);
+    // A window read needs a cursor, and refuses without one before any command.
+    const noCursorFrom = await monitor.mark();
+    const noCursor = await store.findManyExecutionSnapshots({ where: { runId } }).catch((e) => e);
+    expect(monitor.commands().slice(noCursorFrom, await monitor.mark())).toEqual([]);
+    expect([noCursor.constructor, noCursor.reason]).toEqual([
+      SnapshotReadUnavailableError,
+      "redis-primary window read without a cursor",
+    ]);
+
+    // Refused writes change nothing. A repeated write is answered with the echo.
+    const refusals: Array<[string, () => Promise<unknown>, (outcome: any) => void]> = [
+      [
+        "repeated",
+        () => resolving.createExecutionSnapshot(mint),
+        (echo) =>
+          expect(echo).toMatchObject({ id: `t1_${runId}`, previousSnapshotId: `birth_${runId}` }),
+      ],
+      [
+        // The head has moved past the carry's cycle, so the carry can no longer be rebuilt.
+        "repeated carry",
+        () =>
+          resolving.createExecutionSnapshot(
+            transition(2, `t1_${runId}`, { completedWaitpoints: refs })
+          ),
+        (echo) =>
+          expect(echo).toMatchObject({ id: `t2_${runId}`, previousSnapshotId: `t1_${runId}` }),
+      ],
+      [
+        "repeated carry, naming another organisation",
+        () =>
+          resolving.createExecutionSnapshot(
+            transition(2, `t1_${runId}`, {
+              completedWaitpoints: refs,
+              organizationId: `org_other_${runId}`,
+            })
+          ),
+        (error) => {
+          expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+          expect(error.message).toContain("forward-carry found no head cycle to carry");
+        },
+      ],
+      [
+        "forked",
+        () => store.createExecutionSnapshot(transition(5, `t1_${runId}`)),
+        (error) =>
+          expect([error.constructor, error.message]).toEqual([
+            Error,
+            "snapshot prepare rejected: forkGuard",
+          ]),
+      ],
+      [
+        "another organisation",
+        () =>
+          store.createExecutionSnapshot(
+            transition(5, `t4_${runId}`, { organizationId: `org_other_${runId}` })
+          ),
+        (error) => {
+          expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+          expect(error.message).toContain("snapshot organization mismatch");
+        },
+      ],
+      [
+        "repeated, naming another organisation",
+        () => resolving.createExecutionSnapshot({ ...mint, organizationId: `org_other_${runId}` }),
+        (error) => {
+          expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+          expect(error.message).toContain("snapshot organization mismatch");
+        },
+      ],
+      [
+        "carry with no head cycle",
+        () =>
+          store.createExecutionSnapshot(
+            transition(5, `t4_${runId}`, { completedWaitpoints: refs })
+          ),
+        (error) => {
+          expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+          expect(error.message).toContain("forward-carry found no head cycle to carry");
+        },
+      ],
+    ];
+    // A refused write leaves the lifetimes it found.
+    for (const [label, call, check] of refusals) {
+      for (const key of [keys.record, keys.e]) await client.pexpire(key, 600_000);
+      const before = await runState(client, runId);
+      check(await call().catch((e) => e));
+      expect(await runState(client, runId), label).toEqual(before);
+      for (const key of [keys.record, keys.e]) {
+        expect(await client.pttl(key), `${label}: ${key}`).toBeGreaterThan(0);
+      }
+    }
+
+    // A write that names no previous snapshot is not checked against the head.
+    const unguarded = { ...transition(5, `t1_${runId}`), previousSnapshotId: undefined };
+    await store.createExecutionSnapshot(unguarded);
+    expect((await store.findLatestExecutionSnapshot(runId))?.id).toBe(`t5_${runId}`);
+  });
+
+  // Catches: a duplicate probe that fails after a cycle build failed and replaces the build's
+  // write error, its reason and phase with a read error of its own.
+  it("a failed duplicate probe keeps the write error", async () => {
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    // A user on every node that may send any command but HEXISTS, which only the probe sends.
+    const username = `no_hexists_${runId}`;
+    for (const { port } of cluster.nodes) {
+      expect(
+        cluster.cli(
+          port,
+          "ACL",
+          "SETUSER",
+          username,
+          "on",
+          "nopass",
+          "~*",
+          "&*",
+          "+@all",
+          "-hexists"
+        )
+      ).toBe("OK");
+    }
+    const denied = createRedisClusterClient({
+      nodes: cluster.nodes,
+      redisOptions: { username, password: "unused" },
+    });
+    try {
+      // The probe's own read fails, so a passing write error below is the one the build threw.
+      await expect(denied.hexists(snapshotKeys(runId).e, "x")).rejects.toThrow(/NOPERM/);
+      const before = await runState(client, runId);
+      // Refs with no records carry the head's cycle, and the birth has none.
+      const error = await new ActiveRunStore({ client: denied })
+        .createExecutionSnapshot(
+          buildActiveRunSnapshotInput(runId, {
+            id: `t1_${runId}`,
+            createdAt: at(1),
+            previousSnapshotId: `birth_${runId}`,
+            completedWaitpoints: [{ id: `w1_${runId}`, index: 0 }],
+          })
+        )
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+      expect([error.message, error.phase]).toEqual([
+        `snapshot write unavailable for ${runId}: forward-carry found no head cycle to carry`,
+        "transaction",
+      ]);
+      expect(await runState(client, runId)).toEqual(before);
+    } finally {
+      denied.disconnect();
+      for (const { port } of cluster.nodes) cluster.cli(port, "ACL", "DELUSER", username);
+    }
+  });
+
+  // Catches: a write whose later entries are not checked to chain, before anything is sent.
+  it("a write of several entries", async () => {
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    const context = {
+      runner: new ActiveRunScriptRunner(client, new Logger("test", "error")),
+    } as unknown as ActiveRunStoreContext;
+    const staged = (n: number, expectedCur: string) => ({
+      ...stageActiveRunEntry(
+        entryFromCreateExecutionSnapshot(
+          { id: `t${n}_${runId}`, runId, createdAt: at(n) },
+          buildActiveRunSnapshotInput(runId, { id: `t${n}_${runId}`, createdAt: at(n) })
+        ),
+        undefined
+      ),
+      expectedCur,
+    });
+    const write = (second: string) =>
+      writeActiveRun(context, {
+        runId,
+        operation: "test",
+        organizationId: `org_${runId}`,
+        entries: [staged(1, `birth_${runId}`), staged(2, second)],
+      });
+    const from = await monitor.mark();
+    const unchained = await write(`birth_${runId}`).catch((e) => e);
+    expect(monitor.commands().slice(from, await monitor.mark())).toEqual([]);
+    expect([unchained.constructor, unchained.message]).toEqual([
+      Error,
+      "snapshot prepare rejected: forkGuard",
+    ]);
+    expect(await write(`t1_${runId}`)).toEqual({ outcome: "committed", changeSequence: "2" });
+    expect((await store.findLatestExecutionSnapshot(runId))?.id).toBe(`t2_${runId}`);
+  });
+
+  // Catches: a checkpoint written outside the run's state or in another shape, or a read that does
+  // not load it from there, or loads it only when the entry says so, or with its times as strings.
+  it("state-held checkpoints", async () => {
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    const checkpointId = `cp_${runId}`;
+    const written = await store.createStateHeldCheckpoint(
+      checkpointInput(runId, checkpointId),
+      runId,
+      route(runId)
+    );
+    const stored = JSON.parse((await client.hget(runKeys(runId).e, `${checkpointId}#cp`))!);
+    expect(Object.keys(stored)).toEqual([
+      "id",
+      "friendlyId",
+      "type",
+      "location",
+      "imageRef",
+      "reason",
+      "metadata",
+      "projectId",
+      "runtimeEnvironmentId",
+      "createdAt",
+      "updatedAt",
+    ]);
+    expect(stored.createdAt).toBe(written.createdAt.toISOString());
+    expect(written).toEqual({
+      ...stored,
+      createdAt: new Date(stored.createdAt),
+      updatedAt: new Date(stored.updatedAt),
+    });
+
+    const transition = (n: number, extra: Record<string, unknown>) =>
+      store.createExecutionSnapshot(
+        buildActiveRunSnapshotInput(runId, {
+          id: `t${n}_${runId}`,
+          createdAt: at(n),
+          previousSnapshotId: n === 1 ? `birth_${runId}` : `t${n - 1}_${runId}`,
+          ...extra,
+        })
+      );
+    await transition(1, { checkpointId, checkpointStore: "state" });
+    const latest = await store.findLatestExecutionSnapshot(runId);
+    expect([latest?.checkpoint, latest?.checkpointStore]).toEqual([written, "state"]);
+    const byId = await store.findExecutionSnapshot({
+      where: { runId, id: `t1_${runId}` },
+      include: { checkpoint: true },
+    });
+    expect(byId?.checkpoint).toEqual(written);
+    const window = await store.findManyExecutionSnapshots(windowAfter(runId, at(0)));
+    expect(window.map((row) => row.checkpoint)).toEqual([written]);
+
+    await transition(2, { checkpointId });
+    expect((await store.findLatestExecutionSnapshot(runId))?.checkpoint).toEqual(written);
+    await transition(3, { checkpointId: `cp_missing_${runId}`, checkpointStore: "state" });
+    expect((await store.findLatestExecutionSnapshot(runId))?.checkpoint).toBeNull();
+  });
+
+  // Catches: a snapshot read that resolves the completed waitpoints, reading each completing run's
+  // output, or reads the checkpoint, for a caller that did not ask for them; or a read that, not
+  // resolving them, stops failing closed on a dangling cycle or answers anything else differently.
+  it("snapshot reads resolve completed waitpoints only when asked", async () => {
+    const runId = generation3RunId();
+    const childId = generation3RunId();
+    const { calls, resolve } = observedResolver(store);
+    const resolving = new ActiveRunStore({
+      client,
+      resolveCompletedWaitpointsWithContext: resolve,
+    });
+    await store.createRun(birthInput(runId));
+    // w2 is a run's completion, whose output the resolver reads from the completing run's record.
+    await store.createRun(birthInput(childId));
+    await client.hset(
+      activeRunRecordKey(childId),
+      ...encodeActiveRunRecord({ output: `{"child":"${childId}"}`, outputType: "application/json" })
+        .set
+    );
+    const [w1, w2] = [`w1_${runId}`, `w2_${runId}`];
+    const checkpointId = `cp_${runId}`;
+    await store.createStateHeldCheckpoint(
+      checkpointInput(runId, checkpointId),
+      runId,
+      route(runId)
+    );
+    await resolving.createExecutionSnapshot(
+      buildActiveRunSnapshotInput(runId, {
+        id: `t1_${runId}`,
+        createdAt: at(1),
+        previousSnapshotId: `birth_${runId}`,
+        checkpointId,
+        checkpointStore: "state",
+        completedWaitpoints: [{ id: w1, index: 0 }, { id: w2 }],
+        resolveCompletedWaitpointRecords: async () => [
+          waitpointRecord(w1),
+          {
+            ...waitpointRecord(w2),
+            type: "RUN",
+            output: { deriveFromRun: true },
+            completedByTaskRunId: childId,
+          },
+        ],
+      })
+    );
+
+    // The latest read's fifth argument, which the store takes before the interface names it.
+    type LatestRead = (
+      runId: string,
+      client: undefined,
+      environmentId: undefined,
+      organizationId: undefined,
+      options: { skipCompletedWaitpoints: boolean }
+    ) => ReturnType<ActiveRunStore["findLatestExecutionSnapshot"]>;
+    const latestSkipping = (s: ActiveRunStore) =>
+      (s.findLatestExecutionSnapshot as unknown as LatestRead)(
+        runId,
+        undefined,
+        undefined,
+        undefined,
+        { skipCompletedWaitpoints: true }
+      );
+    // A read's answer, and what it read: the resolver, the completing run's record, the checkpoint.
+    const observe = async (read: () => Promise<unknown>) => {
+      const resolvedBefore = calls.length;
+      const from = await monitor.mark();
+      const result = await read();
+      // Up to a second marker: a node's monitor can show a read's last command after the first.
+      await monitor.mark();
+      const sent = monitor.commands().slice(from, await monitor.mark());
+      return {
+        result,
+        reads: {
+          resolver: calls.length - resolvedBefore,
+          completingRun: sent.some((c) => keysOf(c).includes(activeRunRecordKey(childId))),
+          checkpoint: sent.some((c) => c.name === "hget" && c.args[1] === `${checkpointId}#cp`),
+        },
+      };
+    };
+
+    const full = await observe(() => resolving.findLatestExecutionSnapshot(runId));
+    expect(full.reads).toEqual({ resolver: 1, completingRun: true, checkpoint: true });
+    const resolved = full.result as Awaited<
+      ReturnType<ActiveRunStore["findLatestExecutionSnapshot"]>
+    >;
+    expect(resolved?.completedWaitpoints.map((w) => w.id).sort()).toEqual([w1, w2].sort());
+    expect(resolved?.completedWaitpointOrder).toEqual([w1]);
+    expect(resolved?.checkpoint?.id).toBe(checkpointId);
+    const unresolved = { ...resolved, completedWaitpoints: [] };
+
+    // Skipped: the same answer without the completed waitpoints, their order kept, the resolver not
+    // called and the completing run not read, also on a store with no resolver.
+    const skipped = await observe(() => latestSkipping(resolving));
+    expect(skipped).toEqual({
+      result: unresolved,
+      reads: { resolver: 0, completingRun: false, checkpoint: true },
+    });
+    expect(await latestSkipping(store)).toEqual(unresolved);
+    const noResolver = await store.findLatestExecutionSnapshot(runId).catch((e) => e);
+    expect([noResolver.constructor, noResolver.reason]).toEqual([
+      SnapshotReadUnavailableError,
+      "no completed-waitpoint resolver",
+    ]);
+
+    // By id: resolved, and the checkpoint read, only when `include` or `select` names them.
+    const byId = (relations: Record<string, unknown>) =>
+      observe(() =>
+        resolving.findExecutionSnapshot({ where: { runId, id: `t1_${runId}` }, ...relations })
+      );
+    expect(
+      await byId({ select: { createdAt: true, organizationId: true, metadata: true } })
+    ).toEqual({
+      result: { ...unresolved, checkpoint: null },
+      reads: { resolver: 0, completingRun: false, checkpoint: false },
+    });
+    expect(await byId({ select: { runnerId: true } })).toEqual({
+      result: { ...unresolved, checkpoint: null },
+      reads: { resolver: 0, completingRun: false, checkpoint: false },
+    });
+    expect(await byId({ select: { completedWaitpoints: true } })).toEqual({
+      result: { ...resolved, checkpoint: null },
+      reads: { resolver: 1, completingRun: true, checkpoint: false },
+    });
+    expect(await byId({ include: { completedWaitpoints: true, checkpoint: true } })).toEqual({
+      result: resolved,
+      reads: { resolver: 1, completingRun: true, checkpoint: true },
+    });
+    expect(await byId({ include: { checkpoint: true } })).toEqual({
+      result: unresolved,
+      reads: { resolver: 0, completingRun: false, checkpoint: true },
+    });
+
+    // A dangling cycle still fails closed when the waitpoints are not resolved.
+    await client.del(cycleKeys(runId, 1)[0]);
+    for (const read of [
+      () => latestSkipping(resolving),
+      () => resolving.findExecutionSnapshot({ where: { runId, id: `t1_${runId}` } }),
+    ]) {
+      const error = await read().catch((e) => e);
+      expect([error.constructor, error.reason]).toEqual([
+        SnapshotReadUnavailableError,
+        "redis-primary cycle unreachable",
+      ]);
+    }
+  });
+
+  // Catches: a window read that reads its rows' checkpoints one after another, or that answers
+  // differently from the store's window.
+  it("a window reads its rows' checkpoints at once", async () => {
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    const checkpointIds = [1, 2, 3].map((n) => `cp${n}_${runId}`);
+    for (const [i, checkpointId] of checkpointIds.entries()) {
+      await store.createStateHeldCheckpoint(
+        checkpointInput(runId, checkpointId),
+        runId,
+        route(runId)
+      );
+      await store.createExecutionSnapshot(
+        buildActiveRunSnapshotInput(runId, {
+          id: `t${i + 1}_${runId}`,
+          createdAt: at(i + 1),
+          previousSnapshotId: i === 0 ? `birth_${runId}` : `t${i}_${runId}`,
+          checkpointId,
+          checkpointStore: "state",
+        })
+      );
+    }
+    const reader = new RedisSnapshotStore({
+      client,
+      completedTtlMs: 0,
+      logger: new Logger("test", "error"),
+    });
+    // An observer of the checkpoint reads in flight, calling through to the snapshot store.
+    let inFlight = 0;
+    let mostInFlight = 0;
+    const context = {
+      snapshotReader: {
+        readCheckpoint: async (id: string, checkpointId: string) => {
+          inFlight++;
+          mostInFlight = Math.max(mostInFlight, inFlight);
+          try {
+            return await reader.readCheckpoint(id, checkpointId);
+          } finally {
+            inFlight--;
+          }
+        },
+      },
+    } as unknown as ActiveRunStoreContext;
+    const hit = await reader.getSinceCreatedAt(runId, at(0));
+    if (hit.kind !== "hit") throw new Error(`window read: ${hit.kind}`);
+
+    const rows = await reproduceActiveRunWindow(context, runId, hit);
+    expect(mostInFlight).toBe(3);
+    expect(rows.map((row) => row.checkpoint?.id)).toEqual([...checkpointIds].reverse());
+    expect(rows).toEqual(await store.findManyExecutionSnapshots(windowAfter(runId, at(0))));
+  });
+
+  // Catches: a run not held that answers as empty or held, or that a write recreates; a held run
+  // with no snapshot that fails; or an id-less read or settle that sends a command.
+  it("snapshot state not held", async () => {
+    const [unknown, deleted, emptied, broken, noIndex, noSequence, badHead, noEntries] = Array.from(
+      { length: 8 },
+      () => generation3RunId()
+    );
+    for (const runId of [deleted, emptied, broken, noIndex, noSequence, badHead, noEntries]) {
+      await store.createRun(birthInput(runId));
+      await store.createExecutionSnapshot(
+        buildActiveRunSnapshotInput(runId, {
+          id: `t1_${runId}`,
+          createdAt: at(1),
+          previousSnapshotId: `birth_${runId}`,
+          completedWaitpoints: [{ id: `w_${runId}` }],
+          resolveCompletedWaitpointRecords: async () => [waitpointRecord(`w_${runId}`)],
+        })
+      );
+    }
+    const dropped = (runId: string) => {
+      const k = runKeys(runId);
+      return [k.record, k.changeSequence, k.pending, k.e, k.idx, k.cur, k.seq, k.residency];
+    };
+    for (const key of [...dropped(deleted), ...cycleKeys(deleted, 1)]) await client.del(key);
+    await client.zrem(runKeys(deleted).pendingIndex, deleted);
+    const emptiedKeys = runKeys(emptied);
+    for (const key of [emptiedKeys.e, emptiedKeys.idx, emptiedKeys.cur, emptiedKeys.seq]) {
+      await client.del(key);
+    }
+    await client.del(cycleKeys(emptied, 1)[0]);
+
+    const reads = (runId: string) => [
+      () => store.findLatestExecutionSnapshot(runId),
+      () => store.findExecutionSnapshot({ where: { runId, id: `t1_${runId}` } }),
+      () => store.findManyExecutionSnapshots(windowAfter(runId, at(0))),
+      () => store.findSnapshotCompletedWaitpointIds(`t1_${runId}`, undefined, runId),
+      () => store.findSnapshotCompletedWaitpointIdsWithPresence(`t1_${runId}`, undefined, runId),
+    ];
+    for (const runId of [unknown, deleted]) {
+      for (const read of reads(runId)) {
+        await expect(read()).rejects.toBeInstanceOf(SnapshotStateExpiredError);
+      }
+      const writes: Array<[() => Promise<unknown>, string]> = [
+        [
+          () =>
+            store.createExecutionSnapshot(
+              buildActiveRunSnapshotInput(runId, { id: `t2_${runId}`, createdAt: at(2) })
+            ),
+          "durable residency unresolved (expired)",
+        ],
+        [
+          () => store.readSnapshotRoute(runId, `org_${runId}`),
+          "durable residency unresolved (expired)",
+        ],
+        [
+          () =>
+            store.createStateHeldCheckpoint(
+              checkpointInput(runId, `cp_${runId}`),
+              runId,
+              route(runId)
+            ),
+          "checkpoint write: snapshot state missing",
+        ],
+      ];
+      for (const [write, reason] of writes) {
+        const error = (await write().catch((e) => e)) as SnapshotWriteUnavailableError;
+        expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+        expect([error.message.includes(reason), error.phase]).toEqual([true, "transaction"]);
+      }
+      for (const key of [...dropped(runId), ...cycleKeys(runId, 1)]) {
+        expect(await client.exists(key), key).toBe(0);
+      }
+      expect(await client.zscore(runKeys(runId).pendingIndex, runId)).toBeNull();
+    }
+
+    // A held run whose state has entries but lacks a cycle, carries a gap mark or lacks its head
+    // fails closed, as the decorator does.
+    const failsClosed = async (read: () => Promise<unknown>, reason: string) => {
+      const error = await read().then(
+        () => undefined,
+        (e) => e
+      );
+      expect([error?.constructor, error?.reason]).toEqual([SnapshotReadUnavailableError, reason]);
+    };
+    const brokenKeys = runKeys(broken);
+    await client.del(cycleKeys(broken, 1)[0]);
+    for (const read of reads(broken).slice(3)) {
+      await failsClosed(read, "redis-primary waitpoints missing");
+    }
+    await client.hset(brokenKeys.seq, "g", "1");
+    await failsClosed(reads(broken)[1], "redis-primary snapshot missing");
+    await failsClosed(reads(broken)[2], "redis-primary window missing");
+    await client.hdel(brokenKeys.seq, "g");
+    await client.del(brokenKeys.cur);
+    await failsClosed(reads(broken)[0], "redis-primary head missing");
+    // Its index gone: each read that finds nothing fails closed.
+    await client.del(runKeys(noIndex).idx);
+    await failsClosed(reads(noIndex)[2], "redis-primary window missing");
+    await failsClosed(
+      () => store.findSnapshotCompletedWaitpointIds(`unknown_${noIndex}`, undefined, noIndex),
+      "redis-primary waitpoints missing"
+    );
+    // Its sequence gone: every read fails closed.
+    await client.del(runKeys(noSequence).seq);
+    const reasons = ["head", "snapshot", "window", "waitpoints", "waitpoints"];
+    for (const [i, read] of reads(noSequence).entries()) {
+      await failsClosed(read, `redis-primary ${reasons[i]} missing`);
+    }
+    // Its entries gone while its sequence, index and head remain: every read fails closed.
+    await client.del(runKeys(noEntries).e);
+    for (const [i, read] of reads(noEntries).entries()) {
+      await failsClosed(read, `redis-primary ${reasons[i]} missing`);
+    }
+    // A transition or checkpoint on a run whose entries, sequence or index are gone is refused and
+    // changes nothing, so no write rebuilds a history it cannot see.
+    for (const runId of [noEntries, noSequence, noIndex]) {
+      const writes: Array<[() => Promise<unknown>, string]> = [
+        [
+          () =>
+            store.createExecutionSnapshot(
+              buildActiveRunSnapshotInput(runId, {
+                id: `t2_${runId}`,
+                createdAt: at(2),
+                previousSnapshotId: `t1_${runId}`,
+              })
+            ),
+          "snapshot state incomplete",
+        ],
+        [
+          () =>
+            store.createStateHeldCheckpoint(
+              checkpointInput(runId, `cp_${runId}`),
+              runId,
+              route(runId)
+            ),
+          "checkpoint write: snapshot state incomplete",
+        ],
+      ];
+      for (const [write, reason] of writes) {
+        const before = await runState(client, runId);
+        const error = (await write().catch((e) => e)) as SnapshotWriteUnavailableError;
+        expect(error, reason).toBeInstanceOf(SnapshotWriteUnavailableError);
+        expect([error.message.includes(reason), error.phase], reason).toEqual([
+          true,
+          "transaction",
+        ]);
+        expect(await runState(client, runId), reason).toEqual(before);
+      }
+    }
+    // Its head names an entry `e` does not hold.
+    await client.set(runKeys(badHead).cur, `missing_${badHead}`);
+    await failsClosed(reads(badHead)[0], "redis-primary head missing");
+
+    const answers = [];
+    for (const read of reads(emptied)) answers.push(await read());
+    expect(answers).toEqual([null, null, [], [], { present: false, ids: [] }]);
+    expect(await store.readSnapshotRoute(emptied, `org_${emptied}`)).toEqual({
+      runId: emptied,
+      organizationId: `org_${emptied}`,
+      residency: "redis-primary",
+    });
+
+    const from = await monitor.mark();
+    const idless = [
+      await store.findExecutionSnapshot({ where: { id: `t1_${emptied}` } }),
+      await store.findManyExecutionSnapshots({ where: { createdAt: { gt: at(0) } } }),
+      await store.findSnapshotCompletedWaitpointIds(`t1_${emptied}`),
+      await store.findSnapshotCompletedWaitpointIdsWithPresence(`t1_${emptied}`),
+      await store.settlePendingUnit(emptied),
+    ];
+    const to = await monitor.mark();
+    expect(idless).toEqual([null, [], [], { present: false, ids: [] }, undefined]);
+    expect(monitor.commands().slice(from, to)).toEqual([]);
   });
 
   // Catches: a read by id with a `select` that reads the whole record (HGETALL, so the payload,

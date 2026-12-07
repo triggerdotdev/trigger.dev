@@ -1,5 +1,6 @@
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import { refuseOperations } from "./errors.js";
+import { snapshotOperations } from "./snapshots.js";
 
 export function waitingAndResumingOperations(
   context: ActiveRunStoreContext
@@ -27,17 +28,7 @@ export function waitingAndResumingOperations(
 > {
   return {
     // Snapshot block
-    ...refuseOperations([
-      "createExecutionSnapshot",
-      "findLatestExecutionSnapshot",
-      "findExecutionSnapshot",
-      "findManyExecutionSnapshots",
-      "findSnapshotCompletedWaitpointIds",
-      "findSnapshotCompletedWaitpointIdsWithPresence",
-      "readSnapshotRoute",
-      "settlePendingUnit",
-      "createStateHeldCheckpoint",
-    ]),
+    ...snapshotOperations(context),
     // Waits block
     ...refuseOperations([
       "blockRunWithWaitpointEdges",

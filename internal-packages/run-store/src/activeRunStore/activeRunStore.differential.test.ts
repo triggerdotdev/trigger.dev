@@ -44,6 +44,7 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 import { PostgresRunStore } from "../PostgresRunStore.js";
 import {
   buildActiveRunCreateInput,
+  buildActiveRunSnapshotInput,
   generation3RunId,
   minimalCreateRunData,
 } from "../testFixtures/activeRunFixtures.js";
@@ -462,6 +463,55 @@ const BATCH_MEMBER_RUN_SELECT = {
     orderBy: { createdAt: "desc" },
   },
 } as const;
+
+// The stated differences of a snapshot: the stamp is removed from its metadata (a metadata left
+// empty is null), a null completedWaitpointOrder is [], and a write's return drops lastHeartbeatAt.
+function snapshotOutcome(snapshot: unknown, { write = false } = {}): unknown {
+  if (snapshot === null || typeof snapshot !== "object") return snapshot;
+  const { metadata, completedWaitpointOrder, lastHeartbeatAt, ...rest } = snapshot as Record<
+    string,
+    unknown
+  >;
+  let unstamped = metadata;
+  if (metadata !== null && typeof metadata === "object") {
+    const { snapshotStore: _stamp, ...others } = metadata as Record<string, unknown>;
+    unstamped = Object.keys(others).length === 0 ? null : others;
+  }
+  return {
+    ...rest,
+    metadata: unstamped,
+    completedWaitpointOrder: completedWaitpointOrder ?? [],
+    ...(write ? {} : { lastHeartbeatAt }),
+  };
+}
+
+// Snapshot times far from the test's clock.
+const snapshotAt = (seconds: number) => new Date(Date.UTC(2026, 2, 1, 12, 0, seconds));
+
+const createdWithBirth = (store: RunStore, runId: string) =>
+  store.createRun(
+    buildActiveRunCreateInput(runId, {
+      snapshot: { id: `birth_${runId}`, createdAt: snapshotAt(0) },
+    })
+  );
+
+// The n-th transition after the birth, each naming the one before it.
+const transitionInput = (runId: string, n: number, extra: Record<string, unknown> = {}) =>
+  buildActiveRunSnapshotInput(runId, {
+    id: `t${n}_${runId}`,
+    createdAt: snapshotAt(n),
+    previousSnapshotId: n === 1 ? `birth_${runId}` : `t${n - 1}_${runId}`,
+    ...extra,
+  });
+
+async function transitioned(store: RunStore, runId: string, count: number) {
+  await createdWithBirth(store, runId);
+  for (let n = 1; n <= count; n++) await store.createExecutionSnapshot(transitionInput(runId, n));
+}
+
+function snapshotCase(name: string, run: DifferentialCase["run"]): DifferentialCase {
+  return { name, group: "Waiting and resuming", run };
+}
 
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
@@ -925,6 +975,101 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
   readCase("findRuns by id in with the batch results' member select", (store, runId) =>
     store.findRuns({ where: { id: { in: [runId] } }, select: BATCH_MEMBER_RUN_SELECT })
   ),
+  snapshotCase("createExecutionSnapshot after the birth, then the latest", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const written = await store.createExecutionSnapshot(transitionInput(runId, 1));
+    return {
+      written: snapshotOutcome(written, { write: true }),
+      latest: snapshotOutcome(await store.findLatestExecutionSnapshot(runId)),
+    };
+  }),
+  snapshotCase(
+    "findExecutionSnapshot by id with its waitpoints and checkpoint",
+    async (store, runId) => {
+      await transitioned(store, runId, 1);
+      return snapshotOutcome(
+        await store.findExecutionSnapshot({
+          where: { runId, id: `t1_${runId}` },
+          include: { completedWaitpoints: true, checkpoint: true },
+        })
+      );
+    }
+  ),
+  snapshotCase("findExecutionSnapshot for an id the run does not have", async (store, runId) => {
+    await transitioned(store, runId, 1);
+    return store.findExecutionSnapshot({
+      where: { runId, id: `unknown_${runId}` },
+      include: { completedWaitpoints: true, checkpoint: true },
+    });
+  }),
+  snapshotCase(
+    "findManyExecutionSnapshots, the engine's window, after three transitions",
+    async (store, runId) => {
+      await transitioned(store, runId, 3);
+      const window = await store.findManyExecutionSnapshots({
+        where: { runId, isValid: true, createdAt: { gt: snapshotAt(0) } },
+        include: { checkpoint: true },
+        orderBy: { createdAt: "desc" },
+        take: 2,
+      });
+      return window.map((row) => snapshotOutcome(row));
+    }
+  ),
+  snapshotCase(
+    "completed waitpoint ids of the latest and of an unknown snapshot",
+    async (store, runId) => {
+      await transitioned(store, runId, 1);
+      const ids = async (snapshotId: string) => [
+        await store.findSnapshotCompletedWaitpointIds(snapshotId, undefined, runId),
+        await store.findSnapshotCompletedWaitpointIdsWithPresence(snapshotId, undefined, runId),
+      ];
+      return { latest: await ids(`t1_${runId}`), unknown: await ids(`unknown_${runId}`) };
+    }
+  ),
+  snapshotCase(
+    "findLatestExecutionSnapshot scoped to another environment",
+    async (store, runId) => {
+      await transitioned(store, runId, 1);
+      return store.findLatestExecutionSnapshot(runId, undefined, `env_other_${runId}`);
+    }
+  ),
+  snapshotCase("a transition with error set, then the latest", async (store, runId) => {
+    await transitioned(store, runId, 1);
+    const written = await store.createExecutionSnapshot(
+      transitionInput(runId, 2, { error: "boom" })
+    );
+    return {
+      written: snapshotOutcome(written, { write: true }),
+      latest: snapshotOutcome(await store.findLatestExecutionSnapshot(runId)),
+      byId: snapshotOutcome(
+        await store.findExecutionSnapshot({
+          where: { runId, id: `t2_${runId}` },
+          include: { completedWaitpoints: true, checkpoint: true },
+        })
+      ),
+    };
+  }),
+  snapshotCase("a transition of a DEQUEUED run, then the latest", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const written = await store.createExecutionSnapshot(
+      transitionInput(runId, 1, { run: { id: runId, status: "DEQUEUED", attemptNumber: 1 } })
+    );
+    return {
+      written: snapshotOutcome(written, { write: true }),
+      latest: snapshotOutcome(await store.findLatestExecutionSnapshot(runId)),
+    };
+  }),
+  snapshotCase("createExecutionSnapshot repeated with the same input", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const first = await store.createExecutionSnapshot(transitionInput(runId, 1));
+    const second = await store.createExecutionSnapshot(transitionInput(runId, 1));
+    const latest = await store.findLatestExecutionSnapshot(runId);
+    return {
+      first: snapshotOutcome(first, { write: true }),
+      second: snapshotOutcome(second, { write: true }),
+      latest: snapshotOutcome(latest),
+    };
+  }),
   {
     name: "findRun for an unknown id with a select naming runtimeEnvironment",
     group: "Reads by id",
