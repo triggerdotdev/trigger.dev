@@ -1,4 +1,4 @@
-import { containerTestWithIsolatedRedis } from "@internal/testcontainers";
+import { containerTest } from "@internal/testcontainers";
 import type { PrismaClient, WorkerDeploymentStatus } from "@trigger.dev/database";
 import type { RedisOptions } from "ioredis";
 import { describe, expect, vi } from "vitest";
@@ -14,7 +14,9 @@ const DIGEST = `sha256:${"d".repeat(64)}`;
 
 // Finalize publishes to the project pub/sub, which reads its Redis from the env at import, so the
 // env must point at the container BEFORE the modules load. Hence dynamic imports; vitest runs each
-// file in its own fork, so the change can't leak into other suites.
+// file in its own fork, so the change can't leak into other suites. The modules load once per
+// file, so every test here shares the file's Redis: a Redis per test would leave later tests
+// waiting on the first test's stopped container.
 async function load(redisOptions: RedisOptions) {
   process.env.REDIS_HOST = redisOptions.host;
   process.env.REDIS_PORT = String(redisOptions.port);
@@ -69,7 +71,7 @@ async function seed(prisma: PrismaClient, loaded: Loaded, status: WorkerDeployme
 }
 
 describe("finalize and deployment checks", () => {
-  containerTestWithIsolatedRedis(
+  containerTest(
     "queues a check only once the deployment is DEPLOYED, and never on a repeat or a refused finalize",
     async ({ prisma, redisOptions }) => {
       // Catches: a check queued before the guarded DEPLOYED write, again on a repeated finalize,
@@ -120,12 +122,11 @@ describe("finalize and deployment checks", () => {
     }
   );
 
-  containerTestWithIsolatedRedis(
+  containerTest(
     "queues the check as soon as the deployment is DEPLOYED, before later finalize steps run",
     async ({ prisma, redisOptions }) => {
       // Catches: the check queued after the DEPLOYED write instead of immediately after it. A
-      // later step is made to fail on purpose, before finalize publishes to the project pub/sub,
-      // whose Redis was set by the first test in this file (modules are cached per file).
+      // later step is made to fail on purpose, before finalize publishes to the project pub/sub.
       const loaded = await load(redisOptions);
       const queue = loaded.createDeploymentChecksWorker({
         redisOptions,
@@ -168,7 +169,7 @@ describe("finalize and deployment checks", () => {
     }
   );
 
-  containerTestWithIsolatedRedis(
+  containerTest(
     "refuses a keyless deployment when the primary shows computeOnly and the env's flags don't",
     async ({ prisma, redisOptions }) => {
       // Catches: finalize trusting replica-loaded flags, so an org's first compute-only deploy
@@ -200,7 +201,7 @@ describe("finalize and deployment checks", () => {
     }
   );
 
-  containerTestWithIsolatedRedis(
+  containerTest(
     "fails a refused deployment, and keeps the resolved digest when it goes on",
     async ({ prisma, redisOptions }) => {
       // Catches: a refused deployment marked DEPLOYED or given a follow-up check, the client's
@@ -280,6 +281,56 @@ describe("finalize and deployment checks", () => {
         include: { deployment: true },
       });
       expect(uncheckedRow.deployment.status).toBe("FAILED");
+    }
+  );
+
+  containerTest(
+    "stores the digest check's digest and still queues the check after, and pins nothing without an image",
+    async ({ prisma, redisOptions }) => {
+      // Catches: the client's digest stored when the digest check enforced the tag's, the check
+      // after the deploy skipped for it, or a "null@sha256:..." reference that looks runnable.
+      const loaded = await load(redisOptions);
+      const TAGGED = `sha256:${"f".repeat(64)}`;
+      const queued: string[] = [];
+      const serviceWith = (gate: Loaded["gateDeployment"]) =>
+        new loaded.FinalizeDeploymentService(
+          prisma,
+          async (deploymentId) => {
+            queued.push(deploymentId);
+          },
+          gate
+        );
+
+      const enforced = await seed(prisma, loaded, "DEPLOYING");
+      await serviceWith(async () => ({
+        kind: "proceed",
+        checked: false,
+        imageDigest: TAGGED,
+      })).call(enforced.authenticated, enforced.deployment.friendlyId, {
+        skipPromotion: true,
+        imageDigest: DIGEST,
+      });
+      expect(
+        (await prisma.workerDeployment.findFirstOrThrow({ where: { id: enforced.deployment.id } }))
+          .imageReference
+      ).toBe(`registry.example.com/deployments/proj_test:20260101.1.prod@${TAGGED}`);
+      expect(queued).toEqual([enforced.deployment.id]);
+
+      const imageless = await seed(prisma, loaded, "DEPLOYING");
+      await prisma.workerDeployment.update({
+        where: { id: imageless.deployment.id },
+        data: { imageReference: null },
+      });
+      await serviceWith(async () => ({ kind: "proceed", checked: false })).call(
+        imageless.authenticated,
+        imageless.deployment.friendlyId,
+        { skipPromotion: true, imageDigest: DIGEST }
+      );
+      const imagelessRow = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: imageless.deployment.id },
+      });
+      expect(imagelessRow.status).toBe("DEPLOYED");
+      expect(imagelessRow.imageReference).toBeNull();
     }
   );
 });

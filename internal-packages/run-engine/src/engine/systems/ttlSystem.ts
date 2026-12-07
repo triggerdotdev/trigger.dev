@@ -72,7 +72,8 @@ export class TtlSystem {
         runId,
         this.$.runStore,
         route ?? organizationId,
-        { id: true }
+        { id: true },
+        { skipCompletedWaitpoints: true }
       );
       if (finishedRun) {
         this.$.logger.debug("expireRun: snapshot state expired, run already finished", {

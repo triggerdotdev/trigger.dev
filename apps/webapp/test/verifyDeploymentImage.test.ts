@@ -403,9 +403,10 @@ describe("resolveEcrImageDigest", () => {
       },
       send
     );
-    expect(other).toEqual({ kind: "unknown" });
+    expect(other).toEqual({ kind: "unknown", unsupported: true });
     expect(await resolve(send, `${ECR_HOST}/deployments-test/proj_abc`)).toEqual({
       kind: "unknown",
+      unsupported: true,
     });
     expect(called).toBe(false);
   });

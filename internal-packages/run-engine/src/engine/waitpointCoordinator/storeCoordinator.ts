@@ -1196,7 +1196,9 @@ export class WaitpointStoreCoordinator {
 
     this.metrics.completions?.add(1, { outcome, fanout });
 
-    return { outcome, completion: parseJson<WaitpointCompletion>(reply[1]), fanout };
+    const completion =
+      outcome === "completed" ? args.completion : parseJson<WaitpointCompletion>(reply[1]);
+    return { outcome, completion, fanout };
   }
 
   /**
@@ -1482,7 +1484,7 @@ export class WaitpointStoreCoordinator {
       return;
     }
     // The producer can crash after the canonical flip but before pruning status candidates.
-    if (source) await this.manualCatalog.reconcileStatus(source.record);
+    if (source) await this.manualCatalog.reconcileStatus(source.record, source);
     await this.beforeCommand?.();
     // Read expiry and registration holds atomically: releasing the final hold can arm expiry.
     const [remaining, held, permanent] = (await this.redis.eval(
@@ -3302,6 +3304,13 @@ ${RETAIN_WAITPOINT_RECORD}
       delivered: Number(reply[10]),
       fanoutFailures: Number(reply[11]),
     };
+  }
+
+  /** The record blob alone, without the completion and its output. Undefined when absent. */
+  async readRecord(waitpointId: string): Promise<WaitpointRecordInput | undefined> {
+    await this.beforeCommand?.();
+    const r = await this.redis.hget(waitpointKeys(waitpointId).record, "r");
+    return parseJson<WaitpointRecordInput>(r ?? undefined);
   }
 
   /**

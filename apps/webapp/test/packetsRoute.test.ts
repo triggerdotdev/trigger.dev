@@ -127,6 +127,15 @@ describe("resources.packets download", () => {
     expect(await response.text()).toBe('{"legacy":true}');
   });
 
+  // Catches: a dev environment's URL serving a packet stored under another environment's path.
+  it("refuses a packet stored under another environment's path", async () => {
+    const { project, environment, cookie } = await seedMember();
+    const foreign = "env/cm_other_environment/run_abc/output.json";
+    await putPacket(project.externalRef, environment.slug, foreign, '{"ok":1}', true);
+
+    expect((await download(environment.id, foreign, cookie)).status).toBe(404);
+  });
+
   it("reports a missing packet as 404 instead of downloading the store's error", async () => {
     const { environment, cookie } = await seedMember();
 

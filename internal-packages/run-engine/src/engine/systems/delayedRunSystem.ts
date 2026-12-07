@@ -54,7 +54,8 @@ export class DelayedRunSystem {
             runId,
             this.$.runStore,
             undefined,
-            organizationId
+            organizationId,
+            { skipCompletedWaitpoints: true }
           );
 
           // Check if the run is still in DELAYED status (or legacy RUN_CREATED for older runs)
@@ -144,7 +145,8 @@ export class DelayedRunSystem {
         runId,
         this.$.runStore,
         undefined,
-        { id: true }
+        { id: true },
+        { skipCompletedWaitpoints: true }
       );
       if (finishedRun) {
         this.$.logger.warn(

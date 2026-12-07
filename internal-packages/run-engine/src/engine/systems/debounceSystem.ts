@@ -773,7 +773,14 @@ return 0
       // Get the latest execution snapshot
       let snapshot;
       try {
-        snapshot = await getLatestExecutionSnapshot(prisma, existingRunId, this.$.runStore);
+        snapshot = await getLatestExecutionSnapshot(
+          prisma,
+          existingRunId,
+          this.$.runStore,
+          undefined,
+          undefined,
+          { skipCompletedWaitpoints: true }
+        );
       } catch (error) {
         // Run no longer exists or has no snapshot
         this.$.logger.debug("handleExistingRun: existing run not found or has no snapshot", {

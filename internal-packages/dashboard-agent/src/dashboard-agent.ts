@@ -42,6 +42,8 @@ import {
   dashboardAgentTitleModel,
   maxOutputTokensFor,
   promptModel,
+  refuseDownloads,
+  textOnlyUserMessages,
   turnProviderOptions,
   withCacheBreakpoint,
 } from "./model-provider";
@@ -431,7 +433,11 @@ export function prepareTurnMessages(args: {
   return withCacheBreakpointOnLast(
     withNativeReasoningMetadata(
       sanitizeReplayedToolInputs(
-        args.reason === "run" ? args.messages : withDurableState(args.messages, chat.history.all())
+        textOnlyUserMessages(
+          args.reason === "run"
+            ? args.messages
+            : withDurableState(args.messages, chat.history.all())
+        )
       )
     )
   );
@@ -691,6 +697,7 @@ export const dashboardAgent = chat.agent({
         clientData?.toolScope === "alert_creation" ? clientData.alertDraft : undefined
       ),
       abortSignal: signal,
+      experimental_download: refuseDownloads,
       prepareStep: stepCachePrepareStep(options) as never,
       // Per model call, so the head-start prefix and this one can be compared.
       onStepFinish: (finished) =>

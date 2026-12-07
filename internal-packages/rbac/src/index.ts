@@ -562,6 +562,14 @@ class LazyController implements RoleBaseAccessController {
     return (await this.c()).removeFormerMemberRoles(...args);
   }
 
+  async removableMembers(
+    ...args: Parameters<NonNullable<RoleBaseAccessController["removableMembers"]>>
+  ): Promise<string[]> {
+    const controller = await this.c();
+    // Fail closed: a plugin that predates this method can't say whose removal its roles allow.
+    return controller.removableMembers ? controller.removableMembers(...args) : [];
+  }
+
   async getTokenRole(
     ...args: Parameters<RoleBaseAccessController["getTokenRole"]>
   ): Promise<Role | null> {

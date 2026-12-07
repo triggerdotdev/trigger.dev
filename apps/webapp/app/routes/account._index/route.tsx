@@ -635,7 +635,8 @@ function PendingEmailChange({ pendingEmail }: { pendingEmail: string }) {
   return (
     <div className="flex w-full items-center justify-between gap-4 pb-3">
       <Paragraph variant="extra-small" className="min-w-0 break-all text-text-dimmed">
-        Confirm {pendingEmail} using the link we emailed to it.
+        Confirm {pendingEmail} using the link we emailed to it. No email? That address may already
+        be in use.
       </Paragraph>
       <div className="flex flex-none items-center gap-2">
         <resend.fetcher.Form method="post">

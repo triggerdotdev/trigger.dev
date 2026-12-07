@@ -371,7 +371,7 @@ describe("redis-primary lockRunToWorker carries the completed-waitpoint cycle (F
   );
 
   // Catches: a carry that passes hydrated waitpoints (as startRunAttempt does) putting every output
-  // into the prepared unit's cycle refs, beside the records.
+  // into the prepared unit's cycle refs, and records stored in `unit` as well as in `staged`.
   containerTest(
     "a carry from hydrated waitpoints prepares only their ids and indexes, and keeps every record",
     async ({ prisma, redisOptions }) => {
@@ -452,12 +452,14 @@ describe("redis-primary lockRunToWorker carries the completed-waitpoint cycle (F
           kind: "carryForward",
           cycleSeq: 1,
           completedWaitpoints: [{ id: "A", index: 0 }, { id: "B" }],
-          records: [rec("A"), rec("B")],
         });
         expect(JSON.parse(preparedStaged[last]!)[0].records).toBe(
           JSON.stringify([rec("A"), rec("B")])
         );
-        for (const unitJson of preparedUnits) expect(unitJson).not.toContain("hydrated output");
+        for (const unitJson of preparedUnits) {
+          expect(unitJson).not.toContain("hydrated output");
+          expect(unitJson).not.toContain("record of");
+        }
         const read = await store.getSnapshotCompletedWaitpoints(runId, executingId);
         expect(read.order).toEqual(["A"]);
         expect(read.records).toEqual([rec("A"), rec("B")]);

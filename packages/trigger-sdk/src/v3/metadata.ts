@@ -9,9 +9,6 @@ import {
 import { tracer } from "./tracer.js";
 import { streams } from "./streams.js";
 
-const parentMetadataUpdater: RunMetadataUpdater = runMetadata.parent;
-const rootMetadataUpdater: RunMetadataUpdater = runMetadata.root;
-
 /**
  * Provides access to run metadata operations.
  * @namespace
@@ -39,8 +36,13 @@ export const metadata = {
   replace: replaceMetadata,
   stream: stream,
   fetchStream: fetchStream,
-  parent: parentMetadataUpdater,
-  root: rootMetadataUpdater,
+  // Read on each access: a task file can be imported before the run's metadata manager exists.
+  get parent(): RunMetadataUpdater {
+    return runMetadata.parent;
+  },
+  get root(): RunMetadataUpdater {
+    return runMetadata.root;
+  },
   refresh: refreshMetadata,
   ...metadataUpdater,
 };

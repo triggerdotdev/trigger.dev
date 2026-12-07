@@ -27,7 +27,7 @@ const scopedLoader = createLoaderApiRoute(
     },
   },
   async ({ params, authentication }) => {
-    assertPacketNamespaceAccess(authentication);
+    assertPacketNamespaceAccess(authentication, params["*"]);
     return downloadPacket(authentication, params["*"]);
   }
 );
@@ -79,6 +79,7 @@ export async function loader(args: LoaderFunctionArgs) {
       projectId: authentication.environment.projectId,
       environmentType: authentication.environment.type,
     });
+    assertPacketNamespaceAccess(authentication, parsed.data["*"], { allowShared: true });
     return apiCors(request, await downloadPacket(authentication, parsed.data["*"]));
   } catch (error) {
     if (error instanceof Response) return apiCors(request, error);

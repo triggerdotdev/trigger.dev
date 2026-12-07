@@ -431,6 +431,11 @@ class RoleBaseAccessFallbackController implements RoleBaseAccessController {
     return { ok: true };
   }
 
+  // No roles to compare: any target is removable, subject to the host's own checks.
+  async removableMembers(params: { targetUserIds: string[] }): Promise<string[]> {
+    return params.targetUserIds;
+  }
+
   async getTokenRole(): Promise<Role | null> {
     return null;
   }

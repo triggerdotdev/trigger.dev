@@ -17,15 +17,20 @@ import { runWithHttpContext } from "~/services/httpAsyncStorage.server";
  * `enableAuditRecording`), and hands events over in the background (`auditLogs.flush()` waits).
  * An event the real plugin would drop lands in `dropped` instead, with the reason.
  * `listEvents` answers listings; without it there are no events. `summarizeEvents` answers key
- * summaries; without it the plugin has none, like one that predates them.
+ * summaries; without it the plugin has none, like one that predates them. `batch` gives it the
+ * batch save and mark methods, which keep each input like the single calls do and log one
+ * `saveMany` or `markManyRevoked` entry per call in `batches`; without it the host falls back to
+ * single calls, like a plugin that predates them.
  */
 export function installAuditLogPlugin({
   failSaves = false,
   onSave,
   listEvents,
   summarizeEvents,
+  batch = false,
 }: {
   failSaves?: boolean;
+  batch?: boolean;
   onSave?: (input: AuditLogCredentialFingerprintInput) => Promise<void>;
   listEvents?: AuditLogController["listEvents"];
   summarizeEvents?: AuditLogController["summarizeEvents"];
@@ -40,6 +45,7 @@ export function installAuditLogPlugin({
   const revoked: AuditLogCredentialRevokedInput[] = [];
   const graceUpdates: Array<{ hash: string; graceUntil: Date | null }> = [];
   const calls: Array<{ call: "save" | "markRevoked"; hash: string }> = [];
+  const batches: Array<{ call: "saveMany" | "markManyRevoked"; count: number }> = [];
   const controller: AuditLogController = {
     async record(input, context) {
       // The rule the real plugin applies before it stores an event, shared with it, so a call-site
@@ -73,12 +79,30 @@ export function installAuditLogPlugin({
       return listEvents ? listEvents(query) : { events: [], nextCursor: null };
     },
     ...(summarizeEvents ? { summarizeEvents } : {}),
+    ...(batch
+      ? {
+          async saveCredentialFingerprints(inputs: AuditLogCredentialFingerprintInput[]) {
+            if (failSaves) throw new Error("control plane unavailable");
+            for (const input of inputs) await onSave?.(input);
+            saved.push(...inputs);
+            calls.push(...inputs.map((input) => ({ call: "save" as const, hash: input.hash })));
+            batches.push({ call: "saveMany", count: inputs.length });
+          },
+          async markCredentialsRevoked(inputs: AuditLogCredentialRevokedInput[]) {
+            revoked.push(...inputs);
+            calls.push(
+              ...inputs.map((input) => ({ call: "markRevoked" as const, hash: input.hash }))
+            );
+            batches.push({ call: "markManyRevoked", count: inputs.length });
+          },
+        }
+      : {}),
   };
   // The host resolves its plugin through this singleton; a test sets it like a loaded plugin.
   const global = globalThis as any;
   global.__trigger_singletons ??= {};
   global.__trigger_singletons.auditLogController = Promise.resolve(controller);
-  return { saved, revoked, graceUpdates, calls, recorded, dropped };
+  return { saved, revoked, graceUpdates, calls, batches, recorded, dropped };
 }
 
 /** Whether the host records events; `enableAuditRecording` turns it on. Off, as in production. */

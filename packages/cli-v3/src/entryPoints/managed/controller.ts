@@ -351,6 +351,7 @@ export class ManagedRunController {
         });
 
         const previousTaskRunEnv = this.currentExecution.taskRunEnv;
+        const preload = this.currentExecution.takePreload();
 
         // Create a fresh execution for the next run
         this.currentExecution = new RunExecution({
@@ -362,8 +363,10 @@ export class ManagedRunController {
           taskRunProcessProvider: this.taskRunProcessProvider,
         });
 
+        // A fresh process starts importing the last run's task here, and keeps going while we wait for a run.
         await this.currentExecution.prepareForExecution({
           taskRunEnv: previousTaskRunEnv,
+          preload,
         });
       }
 

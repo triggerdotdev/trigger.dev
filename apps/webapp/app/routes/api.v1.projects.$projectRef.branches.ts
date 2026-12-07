@@ -10,14 +10,20 @@ import {
   authenticateApiRequestWithPersonalAccessToken,
   personalAccessTokenUnauthorizedResponse,
 } from "~/services/personalAccessToken.server";
+import { hydrateEnvsWithActivity } from "~/presenters/v3/BranchesPresenter.server";
 import { UpsertBranchService } from "~/services/upsertBranch.server";
-import { toBranchableEnvironmentType } from "~/utils/branchableEnvironment";
+import { rootEnvironmentWhere, toBranchableEnvironmentType } from "~/utils/branchableEnvironment";
 
 const ParamsSchema = z.object({
   projectRef: z.string(),
 });
 
 type ParamsSchema = z.infer<typeof ParamsSchema>;
+
+// Defaults to "preview" so existing CLIs that don't send `env` keep working.
+const ListSearchParams = z.object({
+  env: z.enum(["preview", "development"]).default("preview"),
+});
 
 export async function action({ request, params }: ActionFunctionArgs) {
   if (request.method !== "POST") {
@@ -210,9 +216,18 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   const { projectRef } = parsedParams.data;
 
+  const parsedSearch = ListSearchParams.safeParse(
+    Object.fromEntries(new URL(request.url).searchParams)
+  );
+  if (!parsedSearch.success) {
+    return json({ error: parsedSearch.error.message }, { status: 400 });
+  }
+  const { env } = parsedSearch.data;
+
   const project = await prisma.project.findFirst({
     select: {
       id: true,
+      organizationId: true,
     },
     where: {
       externalRef: projectRef,
@@ -228,6 +243,66 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   if (!project) {
     return json({ error: "Project not found" }, { status: 404 });
+  }
+
+  const branchSelect = {
+    id: true,
+    type: true,
+    branchName: true,
+    createdAt: true,
+    updatedAt: true,
+    git: true,
+    paused: true,
+  } as const;
+
+  if (env === "development") {
+    const denied = await authorizePatEnvironmentAccess({
+      request,
+      authType: "personalAccessToken",
+      organizationId: project.organizationId,
+      projectId: project.id,
+      envType: "DEVELOPMENT",
+      resource: "branches",
+      action: "read",
+    });
+    if (denied) return denied;
+
+    // Dev branches belong to the member, so this lists the caller's own branches.
+    const devRoot = await prisma.runtimeEnvironment.findFirst({
+      select: { id: true },
+      where: {
+        projectId: project.id,
+        ...rootEnvironmentWhere("DEVELOPMENT", { userId: authenticationResult.userId }),
+      },
+    });
+
+    const branches = devRoot
+      ? await prisma.runtimeEnvironment.findMany({
+          where: { parentEnvironmentId: devRoot.id, archivedAt: null },
+          select: branchSelect,
+          orderBy: { createdAt: "asc" },
+        })
+      : [];
+
+    const withActivity = await hydrateEnvsWithActivity(
+      authenticationResult.userId,
+      project.id,
+      branches
+    );
+
+    return json({
+      env: "development",
+      branches: withActivity.map((branch) => ({
+        id: branch.id,
+        name: branch.branchName ?? "",
+        createdAt: branch.createdAt,
+        updatedAt: branch.updatedAt,
+        git: branch.git ?? undefined,
+        isPaused: branch.paused,
+        lastActivityAt: branch.lastActivity,
+        isConnected: branch.isConnected ?? false,
+      })),
+    });
   }
 
   const previewEnvironment = await prisma.runtimeEnvironment.findFirst({
@@ -253,14 +328,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       parentEnvironmentId: previewEnvironment.id,
       archivedAt: null,
     },
-    select: {
-      id: true,
-      branchName: true,
-      createdAt: true,
-      updatedAt: true,
-      git: true,
-      paused: true,
-    },
+    select: branchSelect,
   });
 
   return json({

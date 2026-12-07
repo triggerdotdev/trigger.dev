@@ -31,3 +31,5 @@ export function isAtOrBelow(
   if (inviter === undefined || invited === undefined) return false;
   return invited <= inviter;
 }
+
+export const REMOVE_MEMBER_ABOVE_ACTOR = "You can only remove members at or below your own role";

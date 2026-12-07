@@ -13,6 +13,7 @@ import {
 } from "./fixtures/environmentVariablesFixtures";
 import type { createTaskListTools as CreateTaskListTools } from "~/mcp/tools/tasksList.server";
 import type * as TasksListModule from "~/mcp/tools/tasksList.server";
+import { waitForQueryLog } from "./helpers/clickhouseQueryLog";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 180_000 });
@@ -360,7 +361,7 @@ describe("list_tasks", () => {
         await held;
       }
       await answer;
-      await query("SYSTEM FLUSH LOGS");
+      await waitForQueryLog(query, since);
       const limits = await query(
         `SELECT arrayStringConcat(arraySort(groupUniqArray(Settings['max_execution_time'])), ',')
          FROM system.query_log

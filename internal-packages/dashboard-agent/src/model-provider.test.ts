@@ -10,6 +10,8 @@ import {
   dashboardAgentTitleModel,
   maxOutputTokensFor,
   promptModel,
+  refuseDownloads,
+  textOnlyUserMessages,
   turnProviderOptions,
   withoutThinking,
   isLongLivedCacheBreakpoint,
@@ -314,5 +316,37 @@ describe("Bedrock region and credential resolution", () => {
   it("keeps the default chain when only one half of the dedicated pair is set", () => {
     process.env.DASHBOARD_AGENT_AWS_ACCESS_KEY_ID = "AKIA_DASHBOARD_AGENT";
     expect(bedrockProviderSettings()).toEqual({ region: undefined });
+  });
+});
+
+describe("message URLs", () => {
+  it("refuses every download, and answers an empty request with nothing", async () => {
+    await expect(refuseDownloads([])).resolves.toEqual([]);
+    await expect(
+      refuseDownloads([
+        { url: new URL("http://files.internal.test/x"), isUrlSupportedByModel: true },
+      ])
+    ).rejects.toThrow();
+  });
+
+  it("keeps only the text of user messages", () => {
+    const messages = textOnlyUserMessages([
+      { role: "user", content: "plain" },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "read this" },
+          { type: "file", data: new URL("http://files.internal.test/x"), mediaType: "text/plain" },
+        ],
+      },
+      { role: "user", content: [{ type: "image", image: "http://files.internal.test/y.png" }] },
+      { role: "assistant", content: [{ type: "text", text: "ok" }] },
+    ]);
+
+    expect(messages[0]).toEqual({ role: "user", content: "plain" });
+    expect(messages[1]?.content).toEqual([{ type: "text", text: "read this" }]);
+    expect(JSON.stringify(messages[2])).not.toContain("internal.test");
+    expect(messages[2]?.content).toHaveLength(1);
+    expect(messages[3]).toEqual({ role: "assistant", content: [{ type: "text", text: "ok" }] });
   });
 });

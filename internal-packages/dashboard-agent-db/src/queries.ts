@@ -330,11 +330,25 @@ export async function getChatScope(
   kind: ChatKind | null;
   metadata: Record<string, unknown>;
   alertCreated: boolean;
+  /** A stored user message has a part other than text, which a model call could fetch. */
+  hasNonTextUserParts: boolean;
 } | null> {
   const rows = await db
     .select({
       kind: chats.kind,
       metadata: chats.metadata,
+      hasNonTextUserParts: exists(
+        db
+          .select({ one: sql`1` })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.chatId, chats.id),
+              eq(chatMessages.role, "user"),
+              sql`jsonb_path_exists(${chatMessages.message}, '$.parts[*] ? (@.type != "text")')`
+            )
+          )
+      ),
       alertCreated: exists(
         db
           .select({ one: sql`1` })
@@ -361,6 +375,7 @@ export async function getChatScope(
     kind: row.kind ?? null,
     metadata: (row.metadata as Record<string, unknown>) ?? {},
     alertCreated: Boolean(row.alertCreated),
+    hasNonTextUserParts: Boolean(row.hasNonTextUserParts),
   };
 }
 

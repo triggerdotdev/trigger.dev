@@ -64,7 +64,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -94,7 +94,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -129,7 +129,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -165,7 +165,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -229,7 +229,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -266,7 +266,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -508,7 +508,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -659,7 +659,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -739,7 +739,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -775,7 +775,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -869,7 +869,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -938,7 +938,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -979,7 +979,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1014,7 +1014,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1071,7 +1071,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1119,7 +1119,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1193,7 +1193,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1229,7 +1229,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "branch": {
                   "type": "string",
@@ -1294,7 +1294,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 }
               }
             },
@@ -1314,7 +1314,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "branch": {
                   "type": "string",
@@ -1351,7 +1351,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1394,7 +1394,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "offset": {
                   "type": "integer",
@@ -1426,7 +1426,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 }
               }
             },
@@ -1446,7 +1446,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -1487,7 +1487,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 }
               }
             },
@@ -1507,7 +1507,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1542,7 +1542,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1595,7 +1595,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1625,7 +1625,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1682,7 +1682,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1725,7 +1725,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1755,7 +1755,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1809,7 +1809,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1845,7 +1845,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1881,7 +1881,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1911,7 +1911,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -1946,7 +1946,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2004,7 +2004,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2070,7 +2070,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2100,7 +2100,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2162,7 +2162,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2270,7 +2270,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2307,7 +2307,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2357,7 +2357,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2400,7 +2400,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "area": {
                   "type": "string",
@@ -2424,7 +2424,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2464,7 +2464,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2499,7 +2499,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2529,7 +2529,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2559,7 +2559,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2594,7 +2594,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2657,7 +2657,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2692,7 +2692,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2758,7 +2758,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2794,7 +2794,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2840,7 +2840,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -2905,7 +2905,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3003,7 +3003,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3227,7 +3227,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3262,7 +3262,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3334,7 +3334,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3370,7 +3370,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3431,7 +3431,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3467,7 +3467,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3736,7 +3736,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3772,7 +3772,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -3998,7 +3998,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4224,7 +4224,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4273,7 +4273,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4339,7 +4339,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4382,7 +4382,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4600,7 +4600,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4647,7 +4647,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4802,7 +4802,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4839,7 +4839,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4880,7 +4880,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4927,7 +4927,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -4974,7 +4974,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -5009,7 +5009,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -5627,7 +5627,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -5826,7 +5826,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -5861,7 +5861,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -5915,7 +5915,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -5976,7 +5976,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6011,14 +6011,14 @@
           {
             "name": "trigger_task",
             "title": "Trigger Task",
-            "description": "Trigger a task in the project. Use the get_tasks tool to get a list of tasks and ask the user to select one if it's not clear which one to use. The run executes in the background, so only wait for it to complete (with the wait_for_run_to_complete tool) if the user asked you to.",
+            "description": "Trigger a task in the project. List the project's tasks first and ask the user to select one if it's not clear which one to use. The run executes in the background, so only wait for it to complete (with the wait_for_run_to_complete tool) if the user asked you to.",
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6032,7 +6032,7 @@
                 },
                 "taskId": {
                   "type": "string",
-                  "description": "The ID/slug of the task to trigger. Use the get_tasks tool to get a list of tasks and ask the user to select one if it's not clear which one to use."
+                  "description": "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
                 },
                 "payload": {
                   "description": "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
@@ -6200,7 +6200,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6221,7 +6221,7 @@
                     "properties": {
                       "taskId": {
                         "type": "string",
-                        "description": "The ID/slug of the task to trigger. Use the get_tasks tool to get a list of tasks and ask the user to select one if it's not clear which one to use."
+                        "description": "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
                       },
                       "payload": {
                         "description": "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
@@ -6394,7 +6394,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6461,7 +6461,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6537,7 +6537,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6574,7 +6574,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6611,7 +6611,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6648,7 +6648,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6687,7 +6687,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6728,7 +6728,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6774,7 +6774,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6811,7 +6811,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6848,7 +6848,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6885,7 +6885,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6922,7 +6922,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -6964,7 +6964,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7010,7 +7010,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -7047,7 +7047,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -7084,7 +7084,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -7125,7 +7125,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -7157,7 +7157,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -7194,7 +7194,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -7226,7 +7226,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "type": "string",
@@ -7258,7 +7258,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "days": {
                   "anyOf": [
@@ -7302,7 +7302,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "region": {
                   "type": "string",
@@ -7329,7 +7329,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7385,7 +7385,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7428,7 +7428,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7458,7 +7458,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7488,7 +7488,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7525,7 +7525,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7562,7 +7562,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7618,7 +7618,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7655,7 +7655,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7692,7 +7692,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7729,7 +7729,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
@@ -7759,7 +7759,7 @@
               "properties": {
                 "projectRef": {
                   "type": "string",
-                  "description": "Project ref (proj_…). Required. Get it from list_projects."
+                  "description": "Project ref (proj_…). Get it from list_projects. Without it the call is refused with the projects you can use."
                 },
                 "environment": {
                   "default": "dev",
