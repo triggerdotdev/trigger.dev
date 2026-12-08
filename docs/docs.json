@@ -178,6 +178,7 @@
               "concurrency",
               "versioning",
               "machines",
+              "named-machines",
               "idempotency",
               "runs/max-duration",
               "runs/heartbeats",

@@ -253,8 +253,8 @@ type CommonTaskOptions<
   concurrency?: TaskConcurrency;
   /** Configure the spec of the [machine](https://trigger.dev/docs/machines) you want your task to run on.
    *
-   * Preview: a machine from `machine()` runs the task on its own image. Named machines need to be
-   * enabled for your organization.
+   * A [named machine](https://trigger.dev/docs/named-machines) from `machine()` runs the task on
+   * its own image.
    *
    * @example
    *

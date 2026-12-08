@@ -3,10 +3,16 @@
  * for your organization.
  */
 import type { PreviewTaskOptions } from "@trigger.dev/core/v3";
+import { machine as rootMachine, type NamedMachine as RootNamedMachine } from "./machines.js";
 import * as rootSchedules from "./schedules/index.js";
 import { schemaTask as rootSchemaTask, task as rootTask } from "./tasks.js";
 
-export { machine, type NamedMachine } from "./machines.js";
+/** @deprecated Import `machine` from `@trigger.dev/sdk`. */
+export const machine = rootMachine;
+
+/** @deprecated Import `NamedMachine` from `@trigger.dev/sdk`. */
+export type NamedMachine = RootNamedMachine;
+
 export type { PreviewTaskOptions };
 
 /** @deprecated `task()` from `@trigger.dev/sdk` accepts `sandbox` and a named machine. */

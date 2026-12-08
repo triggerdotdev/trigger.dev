@@ -3,6 +3,7 @@ export * from "./config.js";
 export { retry, type RetryOptions } from "./retry.js";
 export { queue, concurrencyLimit, BatchTriggerError } from "./shared.js";
 export * from "./tasks.js";
+export { machine, type NamedMachine } from "./machines.js";
 export * from "./batch.js";
 export * from "./wait.js";
 export * from "./waitUntil.js";

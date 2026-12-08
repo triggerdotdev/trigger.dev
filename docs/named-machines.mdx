@@ -1,0 +1,82 @@
+---
+title: "Named machines"
+description: "Define custom container images with system packages and Containerfile instructions, paired with a default compute preset, and share them across tasks."
+---
+
+**A named machine defines a custom container image and default compute preset that one or more tasks share.** Use it when specific tasks need extra system packages or CLI tools without adding those layers to every task in your project.
+
+```ts /trigger/render-pdf.ts
+import { machine, task } from "@trigger.dev/sdk";
+
+export const browserMachine = machine({
+  id: "browser-box",
+  preset: "medium-2x",
+  image: {
+    pkgs: ["chromium", "fonts-liberation"],
+    instructions: ["RUN npm install -g playwright-core"],
+  },
+});
+
+export const renderPdf = task({
+  id: "render-pdf",
+  machine: browserMachine,
+  run: async (payload: { url: string }) => {
+    // Runs on the browser-box image with Chromium installed
+  },
+});
+```
+
+<Warning>
+  In `trigger dev`, tasks run on your local machine so `image` packages and instructions do not
+  apply. Deploy to Staging, Preview, or Production to test a named machine image.
+</Warning>
+
+## Machine options
+
+Define a machine with `machine()` from `@trigger.dev/sdk` and pass it to `task()`, `schemaTask()`, or `schedules.task()` from `@trigger.dev/sdk` via the `machine` option.
+
+<ParamField path="id" type="string" required>
+  Unique identifier for the machine within the deployment. 1 to 32 lowercase letters, digits, and
+  dashes, starting and ending with a letter or digit. Up to 10 named machines per deployment.
+</ParamField>
+
+<ParamField path="preset" type="MachinePresetName">
+  Default compute preset for tasks using this machine (for example `"medium-2x"` or `"large-1x"`).
+  See [Machines](/machines#machine-configurations) for available presets.
+</ParamField>
+
+<ParamField path="image.pkgs" type="string[]">
+  Debian `apt` packages to install on top of the project's base image.
+</ParamField>
+
+<ParamField path="image.instructions" type="string[]">
+  Containerfile instructions run as `root` on top of the project's base image (for example `RUN`
+  or `ENV`). Cannot start a new stage with `FROM`.
+</ParamField>
+
+## Sharing machines across tasks
+
+Export a machine from a shared module and pass it to multiple tasks so they reuse the same image:
+
+```ts /trigger/machines.ts
+import { machine } from "@trigger.dev/sdk";
+
+export const codingMachine = machine({
+  id: "coding-box",
+  preset: "medium-2x",
+  image: {
+    pkgs: ["git", "ripgrep"],
+  },
+});
+```
+
+Two tasks can share the same machine `id` only if their definitions are identical. Defining two different machines with the same `id` fails the deploy.
+
+## How builds work
+
+During deploy, Trigger.dev builds each named machine as a stage layered onto your project's base image, then applies your bundled task code on top. A machine's custom layers stay cached across deploys until its `pkgs` or `instructions` change.
+
+- Named machines require a native build (`--native-build`) or a local build (`--local-build`). Depot builds do not build machine images.
+- Deploying tasks on a named machine requires a current `trigger.dev` CLI.
+
+<Gated id="y056vt" />
