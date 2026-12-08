@@ -20,6 +20,7 @@ import {
   typedJsonWithSuccessMessage,
 } from "~/models/message.server";
 import { findProjectBySlug } from "~/models/project.server";
+import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
 import {
   API_KEY_PRESET_PERMISSION_MESSAGE,
@@ -203,6 +204,17 @@ export const apiKeysAction = dashboardAction(
           }
           if (disabled && !env.RUN_TOKEN_ISSUER_URL) {
             return redirectWithErrorMessage(returnPath, request, "Run tokens aren't configured.");
+          }
+
+          if (disabled) {
+            const readiness = await rootKeyInjectionReadiness(
+              prisma,
+              environment,
+              project.id,
+              ability
+            );
+            if (readiness?.blocked)
+              return redirectWithErrorMessage(returnPath, request, readiness.message);
           }
 
           const data = { rootKeyInjectionDisabledAt: disabled ? new Date() : null };

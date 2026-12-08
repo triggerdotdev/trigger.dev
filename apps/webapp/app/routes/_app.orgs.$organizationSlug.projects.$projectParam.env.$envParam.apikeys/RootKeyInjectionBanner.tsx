@@ -18,13 +18,17 @@ import { cn } from "~/utils/cn";
 export function RootKeyInjectionBanner({
   disabled,
   projectWide,
+  readiness,
   disabledReason,
+  canChange,
   actionPath,
   environment,
 }: {
   disabled: boolean;
   projectWide: boolean;
+  readiness?: { blocked: boolean; message: string } | null;
   disabledReason?: string;
+  canChange: boolean;
   actionPath: string;
   environment: ComponentProps<typeof EnvironmentLabel>["environment"];
 }) {
@@ -46,59 +50,67 @@ export function RootKeyInjectionBanner({
       icon={!disabled && <KeyIcon className="mt-0.5 size-5 shrink-0 text-callout-docs" />}
       className={cn("mx-2 mt-2 w-auto", !disabled && "items-end")}
       cta={
-        <Dialog>
-          <DialogTrigger asChild>
-            <Button
-              variant={disabled ? "tertiary/small" : "secondary/small"}
-              className="shrink-0"
-              disabled={Boolean(disabledReason)}
-              tooltip={disabledReason}
-            >
-              {disabled ? "Re-enable" : actionLabel}
-            </Button>
-          </DialogTrigger>
-          <DialogContent>
-            <DialogHeader>{actionLabel}</DialogHeader>
-            <div className="mt-3 grid gap-3">
-              <Paragraph variant="small">
-                {disabled ? "Re-enable" : "Disable"} <code>TRIGGER_SECRET_KEY</code> injection for
-                every run {isProduction ? "in this project" : environmentScope}.
-              </Paragraph>
-              {disabled && isProduction && (
+        canChange && (
+          <Dialog>
+            <DialogTrigger asChild>
+              <Button
+                variant={disabled ? "tertiary/small" : "secondary/small"}
+                className="shrink-0"
+                disabled={Boolean(disabledReason)}
+                tooltip={disabledReason}
+              >
+                {disabled ? "Re-enable" : actionLabel}
+              </Button>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>{actionLabel}</DialogHeader>
+              <div className="mt-3 grid gap-3">
                 <Paragraph variant="small">
-                  Environments with injection disabled keep their setting.
+                  {disabled ? "Re-enable" : "Disable"} <code>TRIGGER_SECRET_KEY</code> injection for
+                  every run {isProduction ? "in this project" : environmentScope}.
                 </Paragraph>
-              )}
-              {!disabled && (isDevelopment || isProduction) && (
-                <Paragraph variant="small">
-                  Update your development CLI to the latest version.
-                </Paragraph>
-              )}
-              {!disabled && !isDevelopment && (
-                <Paragraph variant="small">
-                  Make sure your deployments were built with CLI v4.8.9 or later.
-                </Paragraph>
-              )}
-            </div>
-            <DialogFooter>
-              <DialogClose asChild>
-                <Button variant="tertiary/small">Cancel</Button>
-              </DialogClose>
-              <fetcher.Form method="post" action={actionPath}>
-                <input type="hidden" name="disabled" value={String(!disabled)} />
-                <Button
-                  type="submit"
-                  name="action"
-                  value="set-root-key-injection"
-                  variant="primary/small"
-                  disabled={fetcher.state !== "idle"}
-                >
-                  {actionLabel}
-                </Button>
-              </fetcher.Form>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+                {disabled && isProduction && (
+                  <Paragraph variant="small">
+                    Environments with injection disabled keep their setting.
+                  </Paragraph>
+                )}
+                {!disabled && (isDevelopment || isProduction) && (
+                  <Paragraph variant="small">
+                    Update your development CLI to the latest version.
+                  </Paragraph>
+                )}
+                {!disabled && readiness && (
+                  <Callout variant={readiness.blocked ? "warning" : "docs"}>
+                    {readiness.message}
+                  </Callout>
+                )}
+                {!disabled && (
+                  <Paragraph variant="small">
+                    Check your task code and dependencies for direct uses of{" "}
+                    <code>TRIGGER_SECRET_KEY</code>. They may stop working without the injected key.
+                  </Paragraph>
+                )}
+              </div>
+              <DialogFooter>
+                <DialogClose asChild>
+                  <Button variant="tertiary/small">Cancel</Button>
+                </DialogClose>
+                <fetcher.Form method="post" action={actionPath}>
+                  <input type="hidden" name="disabled" value={String(!disabled)} />
+                  <Button
+                    type="submit"
+                    name="action"
+                    value="set-root-key-injection"
+                    variant="primary/small"
+                    disabled={fetcher.state !== "idle" || (!disabled && readiness?.blocked)}
+                  >
+                    {actionLabel}
+                  </Button>
+                </fetcher.Form>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )
       }
     >
       {disabled ? (

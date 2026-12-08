@@ -88,6 +88,8 @@ import { ApiKeyNameCell, EditApiKeyNoteButton } from "./ApiKeyNote";
 import { apiKeysAction, canManageOrganizationPresets } from "./apiKeysAction.server";
 import { EditApiKeyAccessDialog, type EditableApiKey } from "./EditApiKeyAccessDialog";
 import { NewApiKeyDialog } from "./NewApiKeyDialog";
+import { $replica } from "~/db.server";
+import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
 import { RootKeyInjectionBanner } from "./RootKeyInjectionBanner";
 
 export type { ApiKeyActionData } from "./apiKeysAction.server";
@@ -134,6 +136,29 @@ export const loader = dashboardLoader(
         envType: data.environment.type,
       });
 
+      const policy = canReadApiKeys ? data.rootKeyInjection : null;
+      const isProduction = data.environment.type === "PRODUCTION";
+      const canChange =
+        canWriteApiKeys &&
+        !isImpersonating &&
+        !policy?.inherited &&
+        (isProduction ? ability.can("manage", { type: "project" }) : !policy?.projectWide);
+      const rootKeyInjection =
+        policy && (policy.disabled || canChange)
+          ? {
+              ...policy,
+              canChange,
+              readiness: !policy.disabled
+                ? await rootKeyInjectionReadiness(
+                    $replica,
+                    data.environment,
+                    data.environment.project.id,
+                    ability
+                  )
+                : null,
+            }
+          : null;
+
       // "View history" and each key's "View activity": shown where the org has the audit log,
       // enabled for roles that can read it.
       const auditLog =
@@ -158,9 +183,7 @@ export const loader = dashboardLoader(
         capabilityCatalogue: canReadApiKeys ? data.capabilityCatalogue : null,
         canReadApiKeys,
         canWriteApiKeys,
-        rootKeyInjection: canReadApiKeys ? data.rootKeyInjection : null,
-        rootKeyInjectionReadOnly: isImpersonating,
-        canManageProject: ability.can("manage", { type: "project" }),
+        rootKeyInjection,
         runTokensConfigured: Boolean(env.RUN_TOKEN_ISSUER_URL),
         canManagePresets:
           canWriteApiKeys &&
@@ -216,7 +239,6 @@ export default function Page() {
     environment,
     rootApiKey,
     rootKeyInjection,
-    rootKeyInjectionReadOnly,
     runTokensConfigured,
     quarantinedRootApiKeys,
     apiKeys,
@@ -242,16 +264,6 @@ export default function Page() {
   const { apiKeyParam } = useParams();
   const isShowingInspector = !!apiKeyParam;
   const listPath = v3ApiKeysPath(organization, project, currentEnvironment);
-  const rootKeyInjectionDisabledReason = (() => {
-    if (rootKeyInjection?.projectWide && environment.type !== "PRODUCTION")
-      return "The project setting applies to every environment. Change it in Production.";
-    if (rootKeyInjection?.inherited) return "Change this setting in the parent environment.";
-    if (!canWriteApiKeys) return "You don't have permission to manage API keys.";
-    if (rootKeyInjectionReadOnly) return "You can't change this setting while impersonating.";
-    if (environment.type === "PRODUCTION" && !data.canManageProject)
-      return "You need permission to manage this project.";
-    if (!rootKeyInjection?.disabled && !runTokensConfigured) return "Run tokens aren't configured.";
-  })();
   // Cells take the selected style too, so a selected row keeps it on hover (see deployments).
   const isRootSelected = apiKeyParam === ROOT_API_KEY_PARAM;
   const rowPath = (apiKeyId: string) =>
@@ -377,9 +389,15 @@ export default function Page() {
                 {rootKeyInjection && (
                   <RootKeyInjectionBanner
                     key={`${rootKeyInjection.disabled}:${rootKeyInjection.projectWide}`}
+                    readiness={rootKeyInjection.readiness}
                     projectWide={rootKeyInjection.projectWide}
                     disabled={rootKeyInjection.disabled}
-                    disabledReason={rootKeyInjectionDisabledReason}
+                    canChange={rootKeyInjection.canChange}
+                    disabledReason={
+                      !rootKeyInjection.disabled && !runTokensConfigured
+                        ? "Run tokens aren't configured."
+                        : undefined
+                    }
                     environment={apiKeyEnvironmentLabel}
                     actionPath={`${listPath}${location.search}`}
                   />

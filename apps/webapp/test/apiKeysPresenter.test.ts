@@ -2,6 +2,7 @@ import { containerTest, postgresTest } from "@internal/testcontainers";
 import type { ApiKeyCapabilityCatalogue } from "@trigger.dev/plugins";
 import { expect, vi } from "vitest";
 import { ApiKeysPresenter } from "~/presenters/v3/ApiKeysPresenter.server";
+import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import {
   createRuntimeEnvironment,
@@ -11,6 +12,46 @@ import {
 } from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000 });
+
+postgresTest(
+  "project readiness discloses only deployments readable in their own environment",
+  async ({ prisma }) => {
+    const { organization, project } = await createTestOrgProjectWithMember(prisma);
+    const scope = { organizationId: organization.id, projectId: project.id };
+    const production = await createRuntimeEnvironment(prisma, { ...scope, type: "PRODUCTION" });
+    const staging = await createRuntimeEnvironment(prisma, { ...scope, type: "STAGING" });
+    await prisma.workerDeployment.create({
+      data: {
+        environmentId: staging.id,
+        projectId: project.id,
+        contentHash: "hash",
+        friendlyId: uniqueId("deployment"),
+        shortCode: "stg",
+        version: "20261207.1",
+        cliVersion: "4.8.8",
+        promotions: { create: { environmentId: staging.id, label: "current" } },
+      },
+    });
+    const check = (readableEnv: string) =>
+      rootKeyInjectionReadiness(prisma, production, project.id, {
+        can: (action, resource) =>
+          !Array.isArray(resource) &&
+          action === "read" &&
+          resource.type === "deployments" &&
+          resource.envType === readableEnv,
+        canSuper: () => false,
+      });
+    expect(await check("PRODUCTION")).toEqual({
+      blocked: true,
+      message:
+        "An active deployment was built with an older CLI. Promote a deployment built with v4.8.9 or later.",
+    });
+    expect(await check("STAGING")).toMatchObject({
+      blocked: true,
+      message: expect.stringContaining(`20261207.1 (${staging.slug}) was built with CLI v4.8.8`),
+    });
+  }
+);
 
 containerTest("binds API key reads to the organization in the route", async ({ prisma }) => {
   const first = await createTestOrgProjectWithMember(prisma);
