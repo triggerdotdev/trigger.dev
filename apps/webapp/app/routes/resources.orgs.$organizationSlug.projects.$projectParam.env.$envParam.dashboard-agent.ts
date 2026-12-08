@@ -161,7 +161,6 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       userId,
       isAdmin: user.admin,
       isImpersonating: user.isImpersonating,
-      organizationSlug,
     }))
   ) {
     return json({ error: "Not found" }, { status: 404 });
@@ -299,7 +298,6 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       userId,
       isAdmin: user.admin,
       isImpersonating: user.isImpersonating,
-      organizationSlug,
     }))
   ) {
     return json({ error: "Not found" }, { status: 404 });

@@ -363,7 +363,7 @@ export function SideMenu({
   const isFreeUser = currentPlan?.v3Subscription?.isPaying === false;
   const isAdmin = useHasAdminAccess();
   const isViewingAsUser = useIsViewingAsUser();
-  const { isManagedCloud, alertsConfigured } = useFeatures();
+  const { isManagedCloud, alertsConfigured, webhooksEnabled, logsAvailable } = useFeatures();
   const featureFlags = useFeatureFlags();
   const incidentStatus = useIncidentStatus();
   const isV3Project = project.engine === "V1";
@@ -769,6 +769,7 @@ export function SideMenu({
     alertsConfigured,
     featureFlags,
     isManagedCloud,
+    logsAvailable,
     dashboards: {
       action: (
         <CreateDashboardButton
@@ -982,10 +983,7 @@ export function SideMenu({
                 isCollapsed={isCollapsed}
                 yieldActiveToFavorite
               />
-              {(isManagedCloud ||
-                user.admin ||
-                user.isImpersonating ||
-                featureFlags.hasWebhooksAccess) && (
+              {webhooksEnabled && (
                 <SideMenuItem
                   name="Webhooks"
                   icon={WebhookIcon}
@@ -1485,8 +1483,7 @@ function OrgSelector({
   const currentPlan = useCurrentPlan();
   const [isOrgMenuOpen, setOrgMenuOpen] = useState(false);
   const navigation = useNavigation();
-  const { isManagedCloud } = useFeatures();
-  const featureFlags = useFeatureFlags();
+  const { isManagedCloud, hasPrivateConnections } = useFeatures();
   const showSelfServe = useShowSelfServe();
   const isUsingRbacPlugin = useIsUsingRbacPlugin();
   const isUsingCouponsPlugin = useIsUsingCouponsPlugin();
@@ -1604,7 +1601,7 @@ function OrgSelector({
             leadingIconClassName={SIDE_MENU_POPOVER_ITEM_ICON}
             className={SIDE_MENU_POPOVER_ITEM_LABEL}
           />
-          {featureFlags.hasPrivateConnections && (
+          {hasPrivateConnections && (
             <PopoverMenuItem
               to={v3PrivateConnectionsPath(organization)}
               title="Private connections"

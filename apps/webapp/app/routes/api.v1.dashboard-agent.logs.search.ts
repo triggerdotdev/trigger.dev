@@ -11,7 +11,6 @@ import { json } from "@remix-run/server-runtime";
 import type { z } from "zod";
 import { isRunFriendlyId } from "~/components/dashboard-agent/run-id";
 import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
-import { hasLogsPageAccess } from "~/services/logsAccess.server";
 import { searchLogsInEnvironment } from "~/services/logsSearch.server";
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { DASHBOARD_AGENT_CLIENT } from "~/services/userActorEnvironment.server";
@@ -27,10 +26,6 @@ const { action, loader } = createActionApiRoute(
   async ({ body, authentication: { actor, environment } }) => {
     if (!actor?.verified || actor.client !== DASHBOARD_AGENT_CLIENT || actor.pat) {
       return json({ error: "Dashboard agent access required" }, { status: 403 });
-    }
-
-    if (!(await hasLogsPageAccess(actor.sub, false, false, environment.organization.slug))) {
-      return json({ error: "Logs are not available for this organization." }, { status: 403 });
     }
 
     const { from, to, ...filters } = body;

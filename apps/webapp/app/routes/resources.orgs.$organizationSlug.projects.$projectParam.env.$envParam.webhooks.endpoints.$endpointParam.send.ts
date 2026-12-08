@@ -15,8 +15,6 @@ import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { webhookIngressUrl } from "~/utils/webhookIngressUrl.server";
 import { webhookEngine } from "~/v3/webhookEngine.server";
 import { webhookHttpResponseFor } from "~/v3/webhookIngressResponse.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { flag } from "~/v3/featureFlags.server";
 import { webhookSigningSecretKey } from "~/v3/webhookSigningSecret.server";
 
 const ParamsSchema = EnvironmentParamSchema.extend({ endpointParam: z.string() });
@@ -50,7 +48,7 @@ export type WebhookSendResult =
 
 /**
  * Authenticated dashboard test-send. Session/cookie auth via requireUser; authorization via
- * findProjectBySlug (org membership) + findEnvironmentBySlug (env access) + the webhooks feature flag.
+ * findProjectBySlug (org membership) + findEnvironmentBySlug (env access).
  * The delivery is injected in-process through the engine (verify -> filter -> route -> run), never by
  * looping back through the public ingress, so it does not consume the provider's ingress rate budget
  * and is not gated by WEBHOOK_INGRESS_ENABLED.
@@ -67,19 +65,6 @@ export async function action({ request, params }: ActionFunctionArgs): Promise<W
   if (!project) return { success: false, error: "Project not found" };
   const environment = await findEnvironmentBySlug(project.id, envParam, user.id);
   if (!environment) return { success: false, error: "Environment not found" };
-
-  if (!user.admin && !user.isImpersonating) {
-    const org = await $replica.organization.findFirst({
-      where: { id: project.organizationId },
-      select: { featureFlags: true },
-    });
-    const enabled = await flag({
-      key: FEATURE_FLAG.hasWebhooksAccess,
-      defaultValue: false,
-      overrides: (org?.featureFlags as Record<string, unknown>) ?? {},
-    });
-    if (!enabled) return { success: false, error: "Not found" };
-  }
 
   const rateLimit = await webhookConsoleSendRateLimiter.limit(user.id);
   if (!rateLimit.success) {

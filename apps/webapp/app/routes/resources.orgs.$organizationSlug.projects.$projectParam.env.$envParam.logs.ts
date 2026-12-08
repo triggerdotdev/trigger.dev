@@ -13,7 +13,6 @@ import { getCurrentPlan } from "~/services/platform.v3.server";
 import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
 import { requireUser } from "~/services/session.server";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
-import { hasLogsPageAccess } from "~/services/logsAccess.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 
 // Valid log levels for filtering
@@ -30,10 +29,6 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const userId = user.id;
 
   const { projectParam, organizationSlug, envParam } = EnvironmentParamSchema.parse(params);
-  if (!(await hasLogsPageAccess(user.id, user.admin, user.isImpersonating, organizationSlug))) {
-    throw new Response("Logs are not available", { status: 403 });
-  }
-
   const project = await findProjectBySlug(organizationSlug, projectParam, userId);
   if (!project) {
     throw new Response("Project not found", { status: 404 });

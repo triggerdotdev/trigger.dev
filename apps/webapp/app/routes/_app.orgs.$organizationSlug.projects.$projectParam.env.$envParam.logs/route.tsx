@@ -1,4 +1,5 @@
 import { type LoaderFunctionArgs, redirect } from "@remix-run/server-runtime";
+import { logsAvailable } from "~/v3/eventRepository/logsAvailable.server";
 import { useNavigation, useLocation, useNavigate, Form } from "@remix-run/react";
 import { XMarkIcon } from "@heroicons/react/20/solid";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
@@ -45,7 +46,6 @@ import { Button } from "~/components/primitives/Buttons";
 import { sectionAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
 import type { Handle } from "~/utils/handle";
 import { pageMeta } from "~/utils/pageTitle";
-import { hasLogsPageAccess } from "~/services/logsAccess.server";
 import { MIN_LOGS_SEARCH_LENGTH, normalizeLogsSearchTerm } from "~/utils/logSearch";
 import {
   logsSearchKey as logsFilterState,
@@ -105,14 +105,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 
   const { projectParam, organizationSlug, envParam } = EnvironmentParamSchema.parse(params);
 
-  const canAccess = await hasLogsPageAccess(
-    userId,
-    user.admin,
-    user.isImpersonating,
-    organizationSlug
-  );
-
-  if (!canAccess) {
+  if (!logsAvailable()) {
     throw redirect("/");
   }
 

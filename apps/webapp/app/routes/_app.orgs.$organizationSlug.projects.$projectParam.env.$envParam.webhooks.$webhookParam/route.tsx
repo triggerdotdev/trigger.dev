@@ -44,7 +44,7 @@ import { pageMeta } from "~/utils/pageTitle";
 import { v3EnvironmentPath, v3WebhookEndpointPath } from "~/utils/pathBuilder";
 import { parseFiniteInt } from "~/utils/searchParams";
 import { webhookIngressUrl } from "~/utils/webhookIngressUrl.server";
-import { requireWebhooksAccess } from "~/v3/webhooksAccess.server";
+import { requireWebhooksEnabled } from "~/v3/webhooksAccess.server";
 
 export const meta = pageMeta<typeof loader>(({ data, params }) => [
   data?.task?.slug ?? params.webhookParam ?? "Webhook",
@@ -56,13 +56,13 @@ export const meta = pageMeta<typeof loader>(({ data, params }) => [
  * received first, its endpoints as a tab, and each endpoint's URL and signing state in the rail.
  */
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
-  const { user, project, environment, time, page } = await loadTaskDetailPage({
+  const { project, environment, time, page } = await loadTaskDetailPage({
     request,
     params: { ...(params as Record<string, string>), taskParam: params.webhookParam },
     triggerSource: "WEBHOOK",
     defaultTab: "deliveries",
   });
-  await requireWebhooksAccess(user, project.organizationId);
+  requireWebhooksEnabled();
 
   const clickhouse = await clickhouseFactory.getClickhouseForOrganization(
     project.organizationId,

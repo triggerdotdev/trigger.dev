@@ -466,9 +466,6 @@ export async function replaceGlobalFeatureFlags(
 export async function globalFeatureFlags() {
   return flags({
     defaultValues: {
-      hasAiAccess: env.AI_FEATURES_ENABLED === "1",
-      hasDashboardAgentAccess: env.DASHBOARD_AGENT_ENABLED === "1",
-      hasPrivateConnections: env.PRIVATE_CONNECTIONS_ENABLED === "1",
       alertsEnabled: isAlertsEnabledEnv(env.ALERTS_ENABLED),
     },
   });

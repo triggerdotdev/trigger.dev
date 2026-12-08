@@ -478,7 +478,7 @@ heteroPostgresTest(
   "resolveAuthenticatedEnv carries the organisation's feature flags, first and cached",
   async ({ prisma14 }) => {
     const { environment, org } = await seedControlPlane(prisma14);
-    const featureFlags = { runOpsMintKind: "runOpsId", hasQueryAccess: true };
+    const featureFlags = { runOpsMintKind: "runOpsId", hasDocsPanel: true };
     await prisma14.organization.update({ where: { id: org.id }, data: { featureFlags } });
     const { client: counting, reads } = countQueries(prisma14);
     const resolver = new ControlPlaneResolver({

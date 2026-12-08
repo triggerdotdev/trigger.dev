@@ -1,6 +1,5 @@
 import stableStringify from "json-stable-stringify";
 import { z } from "zod";
-import { DeployBuildPath } from "@trigger.dev/core/v3";
 
 export function hasAgentVault(flags: unknown) {
   return !!flags && typeof flags === "object" && "agentVault" in flags && flags.agentVault === true;
@@ -21,29 +20,18 @@ export const FEATURE_FLAG = {
   allowEmptyEnvironmentVariableValues: "allowEmptyEnvironmentVariableValues",
   agentVault: "agentVault",
   defaultWorkerInstanceGroupId: "defaultWorkerInstanceGroupId",
-  taskEventRepository: "taskEventRepository",
-  hasQueryAccess: "hasQueryAccess",
-  hasLogsPageAccess: "hasLogsPageAccess",
-  hasWebhooksAccess: "hasWebhooksAccess",
   deploymentIndexCaptureEnabled: "deploymentIndexCaptureEnabled",
-  hasAiAccess: "hasAiAccess",
-  hasDashboardAgentAccess: "hasDashboardAgentAccess",
   dashboardAgentTurnEvalsEnabled: "dashboardAgentTurnEvalsEnabled",
   alertsEnabled: "alertsEnabled",
   promotedDashboardAgentPrompt: "promotedDashboardAgentPrompt",
   hasComputeAccess: "hasComputeAccess",
-  hasPrivateConnections: "hasPrivateConnections",
   hasRemoteMcp: "hasRemoteMcp",
   hasRemoteMcpEndpoints: "hasRemoteMcpEndpoints",
-  hasSso: "hasSso",
-  hasThemeSwitcher: "hasThemeSwitcher",
   hasDocsPanel: "hasDocsPanel",
   mollifierEnabled: "mollifierEnabled",
   workerQueueCompatibility: "workerQueueCompatibility",
   workerQueueChannel: "workerQueueChannel",
   workerQueueEnvironmentOverrides: "workerQueueEnvironmentOverrides",
-  internalApiOriginEnabled: "internalApiOriginEnabled",
-  realtimeBackend: "realtimeBackend",
   computeMigrationEnabled: "computeMigrationEnabled",
   computeOnlyDeploys: "computeOnlyDeploys",
   computeMigrationFreePercentage: "computeMigrationFreePercentage",
@@ -68,9 +56,7 @@ export const FEATURE_FLAG = {
   // Grace stamp carried alongside runResidencyEnabled on change. See mintFlipGrace.ts.
   runResidencyEnabledPrev: "runResidencyEnabledPrev",
   runResidencyEnabledFlippedAt: "runResidencyEnabledFlippedAt",
-  queueMetricsUiEnabled: "queueMetricsUiEnabled",
   // Build path for CLI deploys, resolved by DeploymentService.getDeploySettings.
-  deployBuildPath: "deployBuildPath",
   // Global only, read per dequeue from the in-memory flag snapshot; RUN_ENGINE_DEPLOYMENT_STATUS_MODE
   // applies when unset.
   deploymentStatusMode: "deploymentStatusMode",
@@ -85,9 +71,6 @@ export const FEATURE_FLAG = {
   masterQueueConsumersIntervalMs: "masterQueueConsumersIntervalMs",
   masterQueueCooloffCountThreshold: "masterQueueCooloffCountThreshold",
   masterQueueCooloffPeriodMs: "masterQueueCooloffPeriodMs",
-  deployBuildPathPreview: "deployBuildPathPreview",
-  deployBuildPathStaging: "deployBuildPathStaging",
-  deployBuildPathProduction: "deployBuildPathProduction",
   deployCliVersionEnforcedFrom: "deployCliVersionEnforcedFrom",
   deployNowEnabled: "deployNowEnabled",
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
@@ -156,10 +139,6 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.allowEmptyEnvironmentVariableValues]: z.boolean(),
   [FEATURE_FLAG.agentVault]: z.boolean(),
   [FEATURE_FLAG.defaultWorkerInstanceGroupId]: z.string(),
-  [FEATURE_FLAG.taskEventRepository]: z.enum(["clickhouse", "clickhouse_v2", "postgres"]),
-  [FEATURE_FLAG.hasQueryAccess]: z.coerce.boolean(),
-  [FEATURE_FLAG.hasLogsPageAccess]: z.coerce.boolean(),
-  [FEATURE_FLAG.hasWebhooksAccess]: z.coerce.boolean(),
   /** Global switch for deployment index capture. Unset falls back to DEPLOYMENT_INDEX_CAPTURE_ENABLED (default off). */
   [FEATURE_FLAG.deploymentIndexCaptureEnabled]: z.boolean(),
   /**
@@ -168,10 +147,6 @@ export const FeatureFlagCatalog = {
    * cached rate-limit resolution path, so a flip takes effect within that cache's lifetime.
    */
   [FEATURE_FLAG.apiRateLimitMetricsEnabled]: z.boolean(),
-  [FEATURE_FLAG.hasAiAccess]: z.coerce.boolean(),
-  // Gates the in-dashboard AI agent panel. Controllable globally and per-org
-  // (org wins). Defaults off via DASHBOARD_AGENT_ENABLED.
-  [FEATURE_FLAG.hasDashboardAgentAccess]: z.coerce.boolean(),
   // Whether this org's agent turns may be sampled for the quality judge. A data-handling
   // switch, not an entitlement: an org that turns it off has its turns judged never, and a
   // setting that can't be read is treated as off. Per-org override wins; on by default.
@@ -186,13 +161,9 @@ export const FeatureFlagCatalog = {
   // Set by the deploy path, never by hand: the org's deployed runs execute only on compute
   // (microVM) lanes, with no container fallback. Org-scoped only. Strict z.boolean().
   [FEATURE_FLAG.computeOnly]: z.boolean(),
-  [FEATURE_FLAG.hasPrivateConnections]: z.coerce.boolean(),
   // Lets an organization use the remote MCP server. Strict: a stray string must not turn it on.
   [FEATURE_FLAG.hasRemoteMcp]: z.boolean(),
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: z.boolean(),
-  [FEATURE_FLAG.hasSso]: z.coerce.boolean(),
-  // Gates the Interface theme setting in /account. Off by default.
-  [FEATURE_FLAG.hasThemeSwitcher]: z.coerce.boolean(),
   // Docs links that opt in open the docs in a panel beside the page instead of a new tab.
   [FEATURE_FLAG.hasDocsPanel]: z.coerce.boolean(),
   [FEATURE_FLAG.mollifierEnabled]: z.coerce.boolean(),
@@ -203,16 +174,6 @@ export const FeatureFlagCatalog = {
     WorkerQueueEnvironmentOverrideKey,
     WorkerQueueEnvironmentOverride
   ),
-  // Routes deployed runs' TRIGGER_API_URL to INTERNAL_API_ORIGIN. Per-org, with
-  // INTERNAL_API_ORIGIN_ENABLED as the global default (org wins). No-op unless
-  // INTERNAL_API_ORIGIN is set.
-  // Strict z.boolean(): coercion turns the string "false" into true, which
-  // would silently enable the wrong orgs if written as a string.
-  [FEATURE_FLAG.internalApiOriginEnabled]: z.boolean(),
-  // Which backend serves the realtime run feed. Controllable
-  // globally and per-org (org wins). Defaults to "electric" when unset.
-  // "shadow" serves Electric but diffs the native path in the background.
-  [FEATURE_FLAG.realtimeBackend]: z.enum(["electric", "native", "shadow"]),
   // Strict z.boolean() (not z.coerce.boolean()): coercion turns the string "false"
   // into true, which would silently flip this kill switch / per-org exclude the wrong
   // way if written as a string via the admin PAT route. The admin toggle sends a real
@@ -289,10 +250,6 @@ export const FeatureFlagCatalog = {
   // stampBooleanFlip on a change. Display-only (see ORG_LOCKED_FLAGS).
   [FEATURE_FLAG.runResidencyEnabledPrev]: z.boolean(),
   [FEATURE_FLAG.runResidencyEnabledFlippedAt]: z.string().datetime(),
-  // Per-org access to the Queue Metrics dashboard UI (view only; emission is global and
-  // separate). Off unless enabled for the org.
-  [FEATURE_FLAG.queueMetricsUiEnabled]: z.coerce.boolean(),
-  [FEATURE_FLAG.deployBuildPath]: DeployBuildPath,
   [FEATURE_FLAG.deploymentStatusMode]: z.enum(["off", "shadow", "enforce"]),
   [FEATURE_FLAG.gateParkEnabled]: z.boolean(),
   [FEATURE_FLAG.strandedRunReclaimEnabled]: z.boolean(),
@@ -310,9 +267,6 @@ export const FeatureFlagCatalog = {
   // same bounds.
   [FEATURE_FLAG.masterQueueCooloffCountThreshold]: z.coerce.number().int().min(1).max(100),
   [FEATURE_FLAG.masterQueueCooloffPeriodMs]: z.coerce.number().int().min(1_000).max(300_000),
-  [FEATURE_FLAG.deployBuildPathPreview]: DeployBuildPath,
-  [FEATURE_FLAG.deployBuildPathStaging]: DeployBuildPath,
-  [FEATURE_FLAG.deployBuildPathProduction]: DeployBuildPath,
   // Moves DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM later for one org; an earlier date is ignored.
   [FEATURE_FLAG.deployCliVersionEnforcedFrom]: z.string().datetime({ offset: true }),
   // Strict z.boolean() (not z.coerce.boolean()): coercion reads the string
@@ -359,7 +313,6 @@ export type FeatureFlagKey = keyof typeof FeatureFlagCatalog;
 // offer a setting that does nothing.
 export const GLOBAL_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.defaultWorkerInstanceGroupId,
-  FEATURE_FLAG.taskEventRepository,
   FEATURE_FLAG.runOpsMintShard,
   FEATURE_FLAG.runOpsMintShardEnvPins,
   FEATURE_FLAG.apiRateLimitMetricsEnabled,
@@ -385,7 +338,6 @@ export const GLOBAL_LOCKED_FLAGS: FeatureFlagKey[] = [
 // Shown with global value but no controls (org can't override these).
 export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.defaultWorkerInstanceGroupId,
-  FEATURE_FLAG.taskEventRepository,
   FEATURE_FLAG.runOpsMintKindPrev,
   FEATURE_FLAG.runOpsMintKindFlippedAt,
   // The active mint-shard list is deployment-wide; only the pins are per-org.
@@ -416,16 +368,15 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.hasRemoteMcpEndpoints,
 ];
 
-export type OrgLockedFlagEffect = "live" | "ignored" | "derived";
+export type OrgLockedFlagEffect = "ignored" | "derived";
 
 /**
  * What the runtime does with an org's stored value for each locked flag, so the dialog can label
- * it. "live": flag() reads the org override (eventRepository). "ignored": every reader goes to
+ * it. "ignored": every reader goes to
  * the global row (workerGroupService, RegionsPresenter, runOpsMintShard). "derived": a grace stamp
  * the server writes (mintFlipGrace). Re-check those readers when adding a key here.
  */
 export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFlagEffect>> = {
-  [FEATURE_FLAG.taskEventRepository]: "live",
   [FEATURE_FLAG.defaultWorkerInstanceGroupId]: "ignored",
   [FEATURE_FLAG.runOpsMintShardSet]: "ignored",
   [FEATURE_FLAG.runOpsMintShardSetPrev]: "ignored",
@@ -623,38 +574,9 @@ export function mergeReplacedOrgFlags(
 
 // Utility types for catalog-driven UI rendering
 /**
- * Resolve whether deployed runs should use the internal API origin, from the
- * org's feature-flags JSON. Precedence: a per-org override wins in BOTH
- * directions; the global default applies only when the org has not set the
- * flag (or set it to something invalid).
- */
-export function resolveInternalApiOriginEnabled({
-  orgFeatureFlags,
-  globalDefault,
-}: {
-  orgFeatureFlags: unknown;
-  globalDefault: boolean;
-}): boolean {
-  const override =
-    orgFeatureFlags && typeof orgFeatureFlags === "object" && !Array.isArray(orgFeatureFlags)
-      ? (orgFeatureFlags as Record<string, unknown>)[FEATURE_FLAG.internalApiOriginEnabled]
-      : undefined;
-
-  if (override !== undefined) {
-    const parsed = FeatureFlagCatalog[FEATURE_FLAG.internalApiOriginEnabled].safeParse(override);
-
-    if (parsed.success) {
-      return parsed.data;
-    }
-  }
-
-  return globalDefault;
-}
-
-/**
  * Whether the org set `dashboardAgentTurnEvalsEnabled` to something the schema rejects.
  * That flag is a consent switch, not an entitlement, so an unreadable override must not fall
- * through to the global default the way `resolveInternalApiOriginEnabled` does: the org that
+ * through to the global default: the org that
  * wrote it was trying to say something, and the only safe reading of an unknown answer is no.
  */
 export function hasUnreadableTurnEvalsOverride(orgFeatureFlags: unknown): boolean {

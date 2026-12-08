@@ -28,5 +28,3 @@ export function legacyEventStoreWarning(
 
   return `⚠️  EVENT_REPOSITORY_V1_REROUTE_ENABLED=0 keeps the retired clickhouse event store. This is temporary: switch to EVENT_REPOSITORY_DEFAULT_STORE=clickhouse_v2 before it's removed: ${LEGACY_STORE_DOCS_URL}`;
 }
-
-export const LEGACY_FLAG_STORE_WARNING = `⚠️  A taskEventRepository feature flag still selects the retired clickhouse event store. Set it to clickhouse_v2, and copy older events over if you want to keep them: ${LEGACY_STORE_DOCS_URL}`;

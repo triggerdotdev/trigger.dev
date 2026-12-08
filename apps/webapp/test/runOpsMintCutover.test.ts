@@ -283,7 +283,6 @@ const RULE_FLAGS = {
   clickhouseFeedEnabled: true,
   waitpointStoreEnabled: true,
   realtimeNativeOnly: true,
-  realtimeBackend: "native",
 };
 const SIMPLE = { keyed: false, token: false, delayed: false, debounced: false };
 const STATUSES = [

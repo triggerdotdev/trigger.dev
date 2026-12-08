@@ -10,8 +10,7 @@ import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstan
 import { requireUser } from "~/services/session.server";
 import { webhookDeliveriesRepository } from "~/services/webhookDeliveriesRepository/webhookDeliveriesRepository.server";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { flag } from "~/v3/featureFlags.server";
+import { webhooksEnabled } from "~/v3/webhooksAccess.server";
 
 const ParamsSchema = EnvironmentParamSchema.extend({ endpointParam: z.string() });
 
@@ -78,18 +77,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (!environment)
     return typedjson({ kind: "error", error: "Environment not found" } as ReplaySourceData);
 
-  if (!user.admin && !user.isImpersonating) {
-    const org = await $replica.organization.findFirst({
-      where: { id: project.organizationId },
-      select: { featureFlags: true },
-    });
-    const enabled = await flag({
-      key: FEATURE_FLAG.hasWebhooksAccess,
-      defaultValue: false,
-      overrides: (org?.featureFlags as Record<string, unknown>) ?? {},
-    });
-    if (!enabled) return typedjson({ kind: "error", error: "Not found" } as ReplaySourceData);
-  }
+  if (!webhooksEnabled())
+    return typedjson({ kind: "error", error: "Not found" } as ReplaySourceData);
 
   const clickhouse = await clickhouseFactory.getClickhouseForOrganization(
     project.organizationId,

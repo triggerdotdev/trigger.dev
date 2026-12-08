@@ -3,10 +3,14 @@ import { isAlertsConfigured } from "./v3/services/alerts/alertsConfigured.server
 import { queueMetricsEnabled } from "./v3/services/alerts/offeredCapabilities.server";
 import { requestUrl } from "./utils/requestUrl.server";
 import { remoteMcpOpen } from "./v3/canUseRemoteMcp.server";
+import { webhooksEnabled } from "./v3/webhooksAccess.server";
+import { logsAvailable } from "./v3/eventRepository/logsAvailable.server";
 
 export type TriggerFeatures = {
   isManagedCloud: boolean;
   hasPrivateConnections: boolean;
+  webhooksEnabled: boolean;
+  logsAvailable: boolean;
   isMcpServerEnabled: boolean;
   queueMetricsQueryTables: boolean;
   queueMetricsEnabled: boolean;
@@ -36,6 +40,8 @@ function featuresForHost(host: string): TriggerFeatures {
   return {
     isManagedCloud: isManagedCloud(host),
     hasPrivateConnections: hasPrivateConnections(host),
+    webhooksEnabled: webhooksEnabled(),
+    logsAvailable: logsAvailable(),
     isMcpServerEnabled: env.MCP_SERVER_ENABLED && remoteMcpOpen(),
     queueMetricsQueryTables: env.QUEUE_METRICS_QUERY_TABLES_VISIBLE === "1",
     queueMetricsEnabled: queueMetricsEnabled(),

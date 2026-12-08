@@ -7,8 +7,6 @@ import { WebhookEndpointsListPresenter } from "~/presenters/v3/WebhookEndpointsL
 import { logger } from "~/services/logger.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
 import { webhookIngressUrl } from "~/utils/webhookIngressUrl.server";
-import { hasWebhooksAccess } from "~/v3/webhooksAccess.server";
-import type { McpToolContext } from "../gate/types";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { findWebhookEndpointResource } from "~/presenters/v3/ApiWebhookEndpointPresenter.server";
@@ -36,8 +34,6 @@ type ResourceAuth = Parameters<typeof findWebhookEndpointResource>[0];
 
 const auth = { action: "read", subject: "webhooks" } as const;
 
-export const WEBHOOKS_NOT_AVAILABLE = "Webhooks are not available for this organization.";
-
 export const WEBHOOKS_NOT_ENABLED = "Webhooks are not enabled on this server.";
 
 export const WEBHOOKS_ENGINE_ERROR = "Could not reach the webhook engine. Try again later.";
@@ -49,17 +45,6 @@ export function logWebhookToolError(tool: string, error: unknown) {
     tool,
     error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
   });
-}
-
-export async function webhooksAvailable(ctx: McpToolContext): Promise<boolean> {
-  const organizationId = ctx.subject?.organizationId;
-  if (!organizationId) return false;
-  const user = await $replica.user.findFirst({
-    where: { id: ctx.identity.userId },
-    select: { admin: true },
-  });
-  if (!user) return false;
-  return hasWebhooksAccess({ admin: user.admin, isImpersonating: false }, organizationId);
 }
 
 export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefinition[] {
@@ -74,7 +59,7 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
         if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
-        if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
+        if (!deps.enabled()) return errorResult(WEBHOOKS_NOT_ENABLED);
 
         const clickhouse = await deps.clickhouse(environment.organizationId);
         const list = await new WebhookEndpointsListPresenter(clickhouse).call({
@@ -112,7 +97,7 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
         if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
-        if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
+        if (!deps.enabled()) return errorResult(WEBHOOKS_NOT_ENABLED);
 
         const clickhouse = await deps.clickhouse(environment.organizationId);
         const webhook = await new WebhookDetailPresenter($replica, clickhouse).findWebhook({
@@ -139,7 +124,6 @@ export function createWebhooksReadTools(deps: WebhooksReadDeps): McpToolDefiniti
         const environment = await resolveToolEnvironment(ctx);
         if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
         if (!deps.enabled()) return errorResult(WEBHOOKS_NOT_ENABLED);
-        if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
 
         const friendlyId = isWebhookEndpointFriendlyId(input.endpointId)
           ? input.endpointId

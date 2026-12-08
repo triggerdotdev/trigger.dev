@@ -43,7 +43,7 @@ export type GateInputs = {
   // AuthenticatedEnvironment at the call site. The repo-wide `flag()` helper
   // queries the global `FeatureFlag` table; passing per-org overrides lets the
   // mollifier opt in a single org without touching the global row, matching
-  // the pattern used by `canAccessAi`, `canAccessPrivateConnections`, and the
+  // the pattern used by `canAccessAi` and the
   // compute-template beta gate.
   orgFeatureFlags: Record<string, unknown> | null;
   // Trigger options that drive the debounce / OTU / triggerAndWait

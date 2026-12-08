@@ -51,7 +51,6 @@ type LoaderData = {
 };
 
 const LOCKED_EFFECT_LABEL: Record<OrgLockedFlagEffect, string> = {
-  live: "overrides global",
   ignored: "stored, ignored",
   derived: "grace stamp",
 };

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { webhookPrisma } from "~/db.server";
 import { webhookEndpointLookup } from "~/v3/webhookEndpointLookup";
 import { webhookEngine } from "~/v3/webhookEngine.server";
-import { organizationHasWebhooksAccess } from "~/v3/webhooksAccess.server";
 import type { McpToolDefinition } from "../registry.server";
 import { errorResult, resolveToolEnvironment, textResult } from "./define.server";
 import { defineWriteTool, staleApproval } from "./defineWrite.server";
@@ -12,9 +11,7 @@ import { EndpointWriteInput } from "./schemas/webhooks";
 import {
   logWebhookToolError,
   WEBHOOKS_ENGINE_ERROR,
-  WEBHOOKS_NOT_AVAILABLE,
   WEBHOOKS_NOT_ENABLED,
-  webhooksAvailable,
   webhooksEngineEnabled,
 } from "./webhooksRead.server";
 import { ENVIRONMENT_NOT_FOUND, webhookEndpointNotFound } from "./format/toolErrors";
@@ -120,9 +117,6 @@ export function createWebhookWaiterWriteTools(
         preview: async (args, subject) => {
           if (!subject?.environmentId) return { refuse: ENVIRONMENT_NOT_FOUND };
           if (!enabled()) return { refuse: WEBHOOKS_NOT_ENABLED };
-          if (!(await organizationHasWebhooksAccess(subject.organizationId))) {
-            return { refuse: WEBHOOKS_NOT_AVAILABLE };
-          }
           const plan = await buildPlan(engine, args, subject.environmentId);
           return plan.kind === "ready" ? plan.preview : { refuse: plan.message };
         },
@@ -131,7 +125,6 @@ export function createWebhookWaiterWriteTools(
         const environment = await resolveToolEnvironment(ctx);
         if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
         if (!enabled()) return errorResult(WEBHOOKS_NOT_ENABLED);
-        if (!(await webhooksAvailable(ctx))) return errorResult(WEBHOOKS_NOT_AVAILABLE);
 
         const plan = await buildPlan(engine, input, environment.id);
         if (plan.kind === "refuse") return errorResult(plan.message);

@@ -29,7 +29,7 @@ export const loader = createLoaderApiRoute(
   },
   async ({ authentication, request, resource: batchRun, apiVersion }) => {
     // Resolve the native realtime client; it implements streamBatch.
-    const client = await resolveRealtimeStreamClient(authentication.environment);
+    const client = resolveRealtimeStreamClient();
 
     return client.streamBatch(
       request.url,

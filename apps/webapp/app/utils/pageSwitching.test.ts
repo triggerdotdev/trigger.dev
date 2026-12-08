@@ -53,10 +53,6 @@ const GATE_REJECTS = new RegExp(
   String.raw`if \(\s*(?:(\w+) === "([^"]+)" &&\s*)?!\(await ${ORGANIZATION_GATE}\)\s*\)\s*\{\s*throw`
 );
 
-const GATE_REJECTS_VIA_FLAG = new RegExp(
-  String.raw`const canAccess = await ${ORGANIZATION_GATE};\s*if \(!canAccess\) \{\s*throw`
-);
-
 // A role the caller holds in one organization but not the next: an `authorization` block on the
 // loader, or the denial thrown directly for a check the block cannot express.
 const GATE_REJECTS_ON_ROLE = /throwPermissionDenied\(|authorization: \{/;
@@ -83,8 +79,6 @@ function organizationGatedPage(suffix: string, file: string): string | undefined
   const guarded = GATE_REJECTS.exec(source);
 
   if (guarded === null) {
-    if (GATE_REJECTS_VIA_FLAG.test(source)) return suffix;
-
     return GATE_REJECTS_ON_ROLE.test(loaderSource(source)) && !suffix.includes(":")
       ? suffix
       : undefined;
@@ -295,7 +289,7 @@ describe("pages an organization switch cannot carry", () => {
     const gatedPage = (suffix: string) =>
       belowEnvironment.find((route) => route.suffix === suffix)?.organizationGatedPage;
 
-    expect(gatedPage("logs")).toBe("logs");
+    expect(gatedPage("logs")).toBeUndefined();
     expect(gatedPage("dashboards/:dashboardKey")).toBe("dashboards/queues");
     expect(gatedPage("settings/integrations")).toBe("settings/integrations");
     expect(gatedPage("bulk-actions/:bulkActionParam")).toBeUndefined();
@@ -364,9 +358,7 @@ describe("pages an organization switch cannot carry", () => {
     const read = (search: string) =>
       requestedOrganizationPortablePage(new Request(`http://localhost/orgs/acme${search}`));
 
-    expect(portablePageSearch(organizationPortablePage("logs"))).toBe("");
-    expect(read("?page=logs")).toBe("");
-    expect(read("?page=query")).toBe("");
+    expect(read("?page=alerts/new")).toBe("");
     expect(read("?page=dashboards/queues")).toBe("dashboards");
     expect(read("?page=settings/integrations")).toBe("settings");
     expect(read("?page=apikeys")).toBe("apikeys");

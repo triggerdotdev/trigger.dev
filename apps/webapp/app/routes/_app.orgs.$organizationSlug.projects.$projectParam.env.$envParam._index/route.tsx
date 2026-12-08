@@ -65,12 +65,12 @@ import { ACTIVITY_CELL_WIDTH, TaskActivityGraph } from "~/components/tasks/TaskA
 import { useEnvironment } from "~/hooks/useEnvironment";
 import { useEventSource } from "~/hooks/useEventSource";
 import { useFeatureFlags } from "~/hooks/useFeatureFlags";
+import { useFeatures } from "~/hooks/useFeatures";
 import { useFuzzyFilter } from "~/hooks/useFuzzyFilter";
-import { useIsImpersonating, useOrganization } from "~/hooks/useOrganizations";
+import { useOrganization } from "~/hooks/useOrganizations";
 import { useProject } from "~/hooks/useProject";
 import { useSearchParams } from "~/hooks/useSearchParam";
 import { useShortcutKeys } from "~/hooks/useShortcutKeys";
-import { useOptionalUser } from "~/hooks/useUser";
 import { prisma } from "~/db.server";
 import { findProjectBySlug } from "~/models/project.server";
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
@@ -278,13 +278,8 @@ const TASK_TYPE_SEGMENTS: {
   { value: "BUFFERED", tooltip: "Buffered tasks", source: "BUFFERED" },
 ];
 
-/** Mirrors the side menu's Webhooks gate, so the two surfaces can't disagree
- *  about whether this org has webhooks. */
 function useHasWebhooksAccess() {
-  const user = useOptionalUser();
-  const isImpersonating = useIsImpersonating();
-  const featureFlags = useFeatureFlags();
-  return Boolean(user?.admin || isImpersonating || featureFlags.hasWebhooksAccess);
+  return useFeatures().webhooksEnabled;
 }
 
 const PAGE_SIZE = 25;
@@ -553,10 +548,15 @@ function TaskRow({
   environment,
   isPanelAnimating,
 }: TaskRowProps) {
-  const rowPath = v3TaskPagePath(organization, project, environment, {
-    slug: item.slug,
-    triggerSource: item.kind,
-  });
+  const hasWebhooksAccess = useHasWebhooksAccess();
+  // A webhook task's page needs hosted webhooks, so its row isn't a link without them.
+  const rowPath =
+    item.kind === "WEBHOOK" && !hasWebhooksAccess
+      ? undefined
+      : v3TaskPagePath(organization, project, environment, {
+          slug: item.slug,
+          triggerSource: item.kind,
+        });
 
   // A webhook task runs from a verified inbound event, not a hand-built
   // payload, so it has no Test page.

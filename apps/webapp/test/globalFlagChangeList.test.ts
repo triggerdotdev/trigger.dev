@@ -149,10 +149,10 @@ describe("buildFlagChangeList — what the confirm dialog must show", () => {
 describe("flagsNeedingWrite — one round trip per CHANGED flag, not per submitted flag", () => {
   it("drops a submitted flag whose stored value already matches", () => {
     const out = flagsNeedingWrite(
-      { mollifierEnabled: true, hasAiAccess: true },
-      { mollifierEnabled: true, hasAiAccess: false }
+      { mollifierEnabled: true, hasDocsPanel: true },
+      { mollifierEnabled: true, hasDocsPanel: false }
     );
-    expect(out).toEqual({ hasAiAccess: true });
+    expect(out).toEqual({ hasDocsPanel: true });
   });
 
   it("keeps a flag that is absent from storage", () => {

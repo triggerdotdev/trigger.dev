@@ -81,7 +81,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
   postgresTest("managed cloud still sweeps ordinary flags it was not sent", async ({ prisma }) => {
     await makeSetMultipleFlags(prisma)({
       [FEATURE_FLAG.defaultWorkerInstanceGroupId]: WORKER_GROUP_ID,
-      [FEATURE_FLAG.hasAiAccess]: true,
+      [FEATURE_FLAG.hasDocsPanel]: true,
     });
 
     await replaceGlobalFeatureFlags(prisma, {
@@ -93,7 +93,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
     });
 
     expect(await readFlag(prisma, FEATURE_FLAG.defaultWorkerInstanceGroupId)).toBe(WORKER_GROUP_ID);
-    expect(await readFlag(prisma, FEATURE_FLAG.hasAiAccess)).toBeUndefined();
+    expect(await readFlag(prisma, FEATURE_FLAG.hasDocsPanel)).toBeUndefined();
     expect(await readFlag(prisma, FEATURE_FLAG.mollifierEnabled)).toBe(true);
   });
 
@@ -101,14 +101,14 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
   postgresTest("a submitted key is never also swept", async ({ prisma }) => {
     await makeSetMultipleFlags(prisma)({
       [FEATURE_FLAG.mollifierEnabled]: true,
-      [FEATURE_FLAG.hasAiAccess]: true,
+      [FEATURE_FLAG.hasDocsPanel]: true,
       [FEATURE_FLAG.defaultWorkerInstanceGroupId]: WORKER_GROUP_ID,
     });
 
     await replaceGlobalFeatureFlags(prisma, {
       requestedFlags: {
         [FEATURE_FLAG.mollifierEnabled]: false,
-        [FEATURE_FLAG.hasAiAccess]: true,
+        [FEATURE_FLAG.hasDocsPanel]: true,
       },
       catalogKeys: CATALOG_KEYS,
       isManagedCloud: false,
@@ -119,7 +119,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
     // Both submitted keys survive with their new values rather than being swept by the same
     // statement that wrote them.
     expect(await readFlag(prisma, FEATURE_FLAG.mollifierEnabled)).toBe(false);
-    expect(await readFlag(prisma, FEATURE_FLAG.hasAiAccess)).toBe(true);
+    expect(await readFlag(prisma, FEATURE_FLAG.hasDocsPanel)).toBe(true);
     expect(await readFlag(prisma, FEATURE_FLAG.defaultWorkerInstanceGroupId)).toBeUndefined();
   });
 
@@ -140,7 +140,7 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
   postgresTest("submitted flags are upserted and omitted ones swept", async ({ prisma }) => {
     await makeSetMultipleFlags(prisma)({
       [FEATURE_FLAG.mollifierEnabled]: true,
-      [FEATURE_FLAG.hasAiAccess]: true,
+      [FEATURE_FLAG.hasDocsPanel]: true,
     });
 
     await replaceGlobalFeatureFlags(prisma, {
@@ -152,6 +152,6 @@ describe("replaceGlobalFeatureFlags — locked flags the UI never submitted", ()
     });
 
     expect(await readFlag(prisma, FEATURE_FLAG.mollifierEnabled)).toBe(false);
-    expect(await readFlag(prisma, FEATURE_FLAG.hasAiAccess)).toBeUndefined();
+    expect(await readFlag(prisma, FEATURE_FLAG.hasDocsPanel)).toBeUndefined();
   });
 });

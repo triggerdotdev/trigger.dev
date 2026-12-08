@@ -329,12 +329,12 @@ describe("GET /resources/docs/me", () => {
 
     // Catches: `me` handing the docs (and so the browser) internal flags that no docs page uses.
     it("never reports a flag outside the docs allowlist", async () => {
-      mocks.globalFeatureFlags.mockResolvedValue({ hasAiAccess: true });
-      mocks.organizationFindMany.mockResolvedValue([org("acme", { hasPrivateConnections: true })]);
+      mocks.globalFeatureFlags.mockResolvedValue({ hasComputeAccess: true });
+      mocks.organizationFindMany.mockResolvedValue([org("acme", { mollifierEnabled: true })]);
       const body = await (await callMe(DOCS_ORIGIN)).json();
       expect(body.docsFlags).toEqual([]);
       expect(body.grant).toBeNull();
-      expect(JSON.stringify(body)).not.toMatch(/hasPrivateConnections|hasAiAccess/);
+      expect(JSON.stringify(body)).not.toMatch(/mollifierEnabled|hasComputeAccess/);
     });
 
     it("reads the global flags once however many orgs the reader has", async () => {

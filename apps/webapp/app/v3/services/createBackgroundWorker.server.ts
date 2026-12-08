@@ -38,7 +38,7 @@ import { $transaction, Prisma, boundedIn, webhookPrisma } from "~/db.server";
 import { sanitizeQueueName } from "~/models/taskQueue.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
-import { organizationHasWebhooksAccess } from "~/v3/webhooksAccess.server";
+import { webhooksEnabled } from "~/v3/webhooksAccess.server";
 import { namedMachinesEnabled, sandboxTasksEnabled } from "~/v3/sandboxTasksFlag.server";
 import { safeEnvironmentLogFields } from "~/services/safeEnvironmentLog";
 import { syncTaskIdentifiers } from "~/services/taskIdentifierRegistry.server";
@@ -1237,9 +1237,9 @@ export async function syncDeclarativeWebhooks(
 ) {
   const { endpoints } = declared;
   if (endpoints === undefined) return;
-  if (!(await organizationHasWebhooksAccess(environment.organizationId, prisma))) {
+  if (!webhooksEnabled()) {
     if (endpoints.length > 0) {
-      logger.warn("Not syncing webhook endpoints: the organization doesn't have webhooks access", {
+      logger.warn("Not syncing webhook endpoints: webhooks are not enabled on this instance", {
         organizationId: environment.organizationId,
         environmentId: environment.id,
         endpoints: endpoints.length,

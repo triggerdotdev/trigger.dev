@@ -1,8 +1,4 @@
-import {
-  redirect,
-  type ActionFunctionArgs,
-  type LoaderFunctionArgs,
-} from "@remix-run/server-runtime";
+import { type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { typedjson, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { QueryEditor } from "~/components/query/QueryEditor";
@@ -13,7 +9,6 @@ import { QueryPresenter } from "~/presenters/v3/QueryPresenter.server";
 import { executeQuery, getDefaultPeriod } from "~/services/queryService.server";
 import { hasAdminDisplayAccess, requireUser } from "~/services/session.server";
 import { EnvironmentParamSchema, queryPath, v3ProjectAlertsPath } from "~/utils/pathBuilder";
-import { canAccessQuery } from "~/v3/canAccessQuery.server";
 import { canUseAlertsList, canUseAlertsListForSlug } from "~/v3/canUseAlertsList.server";
 import { tryAnalyzeDashboardQuery } from "~/v3/services/alerts/queryAlerts/queryAlertPrefill.server";
 import { useCurrentPlan } from "../_app.orgs.$organizationSlug/route";
@@ -37,16 +32,6 @@ function toISOString(value: Date | string): string {
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
   const { projectParam, organizationSlug, envParam } = EnvironmentParamSchema.parse(params);
-
-  const canAccess = await canAccessQuery({
-    userId: user.id,
-    isAdmin: user.admin,
-    isImpersonating: user.isImpersonating,
-    organizationSlug,
-  });
-  if (!canAccess) {
-    throw redirect("/");
-  }
 
   const project = await findProjectWithOrgFlagsBySlug(organizationSlug, projectParam, user.id);
   if (!project) {
@@ -97,30 +82,6 @@ const ActionSchema = z.object({
 export const action = async ({ request, params }: ActionFunctionArgs) => {
   const user = await requireUser(request);
   const { projectParam, organizationSlug, envParam } = EnvironmentParamSchema.parse(params);
-
-  const canAccess = await canAccessQuery({
-    userId: user.id,
-    isAdmin: user.admin,
-    isImpersonating: user.isImpersonating,
-    organizationSlug,
-  });
-
-  if (!canAccess) {
-    return typedjson(
-      {
-        error: "Unauthorized",
-        rows: null,
-        columns: null,
-        stats: null,
-        hiddenColumns: null,
-        reachedMaxRows: null,
-        explainOutput: null,
-        generatedSql: null,
-        periodClipped: null,
-      },
-      { status: 403 }
-    );
-  }
 
   const project = await findProjectBySlug(organizationSlug, projectParam, user.id);
   if (!project) {

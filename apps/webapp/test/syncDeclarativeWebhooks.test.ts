@@ -1,12 +1,24 @@
 import { containerTest } from "@internal/testcontainers";
 import type { WebhookEndpointResource, WebhookSubscriberResource } from "@trigger.dev/core/v3";
 import type { BackgroundWorker, PrismaClient } from "@trigger.dev/database";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, onTestFinished, vi } from "vitest";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import {
   MAX_WEBHOOK_SUBSCRIBERS_PER_ENDPOINT,
   syncDeclarativeWebhooks,
 } from "~/v3/services/createBackgroundWorker.server";
+
+const env = vi.hoisted(() => ({ WEBHOOK_ENABLED: "1" }));
+vi.mock("~/env.server", async (importOriginal) => {
+  const original = (await importOriginal()) as { env: Record<string, unknown> };
+  return {
+    ...original,
+    env: new Proxy(original.env, {
+      get: (target, key) =>
+        key === "WEBHOOK_ENABLED" ? env.WEBHOOK_ENABLED : target[key as string],
+    }),
+  };
+});
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -16,7 +28,7 @@ const noWorker = {} as unknown as WorkerArg;
 async function seedProjectWithEnv(prisma: PrismaClient) {
   const slug = `sdw_${Math.random().toString(36).slice(2, 10)}`;
   const organization = await prisma.organization.create({
-    data: { title: slug, slug, featureFlags: { hasWebhooksAccess: true } },
+    data: { title: slug, slug },
   });
   const project = await prisma.project.create({
     data: { name: slug, slug, organizationId: organization.id, externalRef: slug },
@@ -122,12 +134,12 @@ const asEnv = (env: unknown) => env as AuthenticatedEnvironment;
 
 describe("syncDeclarativeWebhooks status reconciliation", () => {
   containerTest(
-    "an org without webhooks access syncs no endpoints and leaves existing ones alone",
+    "with webhooks disabled, syncs no endpoints and leaves existing ones alone",
     async ({ prisma }) => {
       const { organization, project, environment } = await seedProjectWithEnv(prisma);
-      await prisma.organization.update({
-        where: { id: organization.id },
-        data: { featureFlags: {} },
+      env.WEBHOOK_ENABLED = "0";
+      onTestFinished(() => {
+        env.WEBHOOK_ENABLED = "1";
       });
       const worker = await seedWorkerWithTask(prisma, project, environment, "handle-stripe");
       const existing = await seedEndpoint(

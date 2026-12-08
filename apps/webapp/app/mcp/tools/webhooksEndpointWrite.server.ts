@@ -9,7 +9,6 @@ import {
   clearWebhookSigningSecret,
   webhookSigningSecretKey,
 } from "~/v3/webhookSigningSecret.server";
-import { organizationHasWebhooksAccess } from "~/v3/webhooksAccess.server";
 import type { McpSubject } from "../gate/types";
 import type { McpToolContext, McpToolResult } from "../gate/withMcpToolAuth.server";
 import type { McpToolDefinition } from "../registry.server";
@@ -17,12 +16,7 @@ import { errorResult, resolveToolEnvironment, textResult } from "./define.server
 import { defineWriteTool } from "./defineWrite.server";
 import { quoteForPreview } from "./format/webhooks";
 import { EndpointWriteInput } from "./schemas/webhooks";
-import {
-  WEBHOOKS_NOT_AVAILABLE,
-  WEBHOOKS_NOT_ENABLED,
-  webhooksAvailable,
-  webhooksEngineEnabled,
-} from "./webhooksRead.server";
+import { WEBHOOKS_NOT_ENABLED, webhooksEngineEnabled } from "./webhooksRead.server";
 import { ENVIRONMENT_NOT_FOUND, webhookEndpointNotFound } from "./format/toolErrors";
 
 const auth = { action: "write", subject: "webhooks" } as const;
@@ -89,7 +83,6 @@ async function findWritableEndpoint(
   if (!deps.enabled()) return { error: errorResult(WEBHOOKS_NOT_ENABLED) };
   const environment = await resolveToolEnvironment(ctx);
   if (!environment) return { error: errorResult(ENVIRONMENT_NOT_FOUND) };
-  if (!(await webhooksAvailable(ctx))) return { error: errorResult(WEBHOOKS_NOT_AVAILABLE) };
 
   const endpoint = await webhookPrisma.webhookEndpoint.findFirst({
     where: webhookEndpointLookup(environment.id, input.endpointId),
@@ -108,11 +101,8 @@ function withChecks(
 ) {
   return async (args: EndpointArgs, subject: McpSubject | null) => {
     if (!deps.enabled()) return { refuse: WEBHOOKS_NOT_ENABLED };
-    if (!subject || !(await organizationHasWebhooksAccess(subject.organizationId))) {
-      return { refuse: WEBHOOKS_NOT_AVAILABLE };
-    }
     const endpoint =
-      subject.environmentId &&
+      subject?.environmentId &&
       (await webhookPrisma.webhookEndpoint.findFirst({
         where: webhookEndpointLookup(subject.environmentId, args.endpointId),
         select: endpointSelect,

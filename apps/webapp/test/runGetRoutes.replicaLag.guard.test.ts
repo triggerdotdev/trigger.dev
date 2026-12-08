@@ -272,7 +272,7 @@ async function seedTenant(prisma: PrismaClient, suffix: string) {
     data: {
       title: `Org ${suffix}`,
       slug: `org-${suffix}`,
-      featureFlags: { hasLogsPageAccess: true },
+      featureFlags: { hasComputeAccess: true },
     },
   });
   const project = await prisma.project.create({

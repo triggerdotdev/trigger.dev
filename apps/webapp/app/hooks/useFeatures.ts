@@ -9,6 +9,8 @@ export function useFeatures(): TriggerFeatures {
     routeMatch?.features ?? {
       isManagedCloud: false,
       hasPrivateConnections: false,
+      webhooksEnabled: false,
+      logsAvailable: false,
       isMcpServerEnabled: false,
       queueMetricsQueryTables: false,
       queueMetricsEnabled: true,

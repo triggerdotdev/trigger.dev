@@ -160,7 +160,7 @@ describe("resolveApiRateLimitOverride — tenant", () => {
       organizationId: "org_1",
       projectId: "proj_1",
       apiRateLimiterConfig: null,
-      featureFlags: { apiRateLimitMetricsEnabled: true, hasQueryAccess: true },
+      featureFlags: { apiRateLimitMetricsEnabled: true, hasDocsPanel: true },
     });
 
     const override = await resolveApiRateLimitOverride("Bearer tr_prod_sk_abcdefghijklmnop");
@@ -196,7 +196,7 @@ describe("readApiRateLimitMetricsFlag", () => {
     expect(readApiRateLimitMetricsFlag({ apiRateLimitMetricsEnabled: true })).toBe(true);
     expect(readApiRateLimitMetricsFlag({ apiRateLimitMetricsEnabled: false })).toBe(false);
     expect(readApiRateLimitMetricsFlag({ apiRateLimitMetricsEnabled: "true" })).toBe(false);
-    expect(readApiRateLimitMetricsFlag({ hasQueryAccess: true })).toBe(false);
+    expect(readApiRateLimitMetricsFlag({ hasDocsPanel: true })).toBe(false);
     expect(readApiRateLimitMetricsFlag(null)).toBe(false);
     expect(readApiRateLimitMetricsFlag(undefined)).toBe(false);
     expect(readApiRateLimitMetricsFlag("garbage")).toBe(false);

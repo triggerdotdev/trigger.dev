@@ -154,7 +154,13 @@ async function seed(
   await prisma.runtimeEnvironment.update({ where: { id: environment.id }, data: { slug: "prod" } });
   await prisma.organization.update({
     where: { id: environment.organizationId },
-    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, queueMetricsUiEnabled: metrics } },
+    data: { featureFlags: TEST_ORG_FEATURE_FLAGS },
+  });
+  const { env } = await import("~/env.server");
+  const emitEnabled = env.QUEUE_METRICS_EMIT_ENABLED;
+  env.QUEUE_METRICS_EMIT_ENABLED = metrics ? "1" : "0";
+  onTestFinished(() => {
+    env.QUEUE_METRICS_EMIT_ENABLED = emitEnabled;
   });
   await setupBackgroundWorker(engine, environment, "my-task");
 

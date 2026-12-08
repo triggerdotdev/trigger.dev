@@ -159,8 +159,6 @@ export const loader = dashboardLoader(
           userId: user.id,
           isAdmin: showAdminUi && user.admin,
           isImpersonating: showAdminUi && user.isImpersonating,
-          organizationSlug,
-          orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
         });
       }),
       hasLegacyAlerts(project.id),

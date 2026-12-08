@@ -47,7 +47,7 @@ export const loader = createLoaderApiRoute(
   },
   async ({ searchParams, authentication, request, apiVersion }) => {
     // Resolve the native realtime client; it implements streamRuns.
-    const client = await resolveRealtimeStreamClient(authentication.environment);
+    const client = resolveRealtimeStreamClient();
 
     return client.streamRuns(
       request.url,

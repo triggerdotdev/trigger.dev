@@ -10,7 +10,6 @@ import { $replica } from "~/db.server";
 import { runStore } from "~/v3/runStore.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 import type { TaskRunStatus } from "@trigger.dev/database";
-import { hasLogsPageAccess } from "~/services/logsAccess.server";
 
 const LogIdParamsSchema = z.object({
   organizationSlug: z.string(),
@@ -23,10 +22,6 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
   const userId = user.id;
   const { organizationSlug, projectParam, envParam, logId } = LogIdParamsSchema.parse(params);
-
-  if (!(await hasLogsPageAccess(user.id, user.admin, user.isImpersonating, organizationSlug))) {
-    throw new Response("Logs are not available", { status: 403 });
-  }
 
   // Validate access to project and environment
   const project = await findProjectBySlug(organizationSlug, projectParam, userId);

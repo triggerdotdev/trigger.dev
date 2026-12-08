@@ -31,7 +31,7 @@ import {
 import { READ_BUDGET_MS, startReadBudget, stoppedText } from "./readBudget.server";
 import { ListQueuesInput, QueueDetailsInput } from "./schemas/queues";
 import { CommonProjectsInput } from "./schemas/common";
-import { webhooksAvailable } from "./webhooksRead.server";
+import { webhooksEnabled } from "~/v3/webhooksAccess.server";
 
 const ENVIRONMENT_NOT_FOUND = "Environment not found";
 const CK_LIVE_LIMIT = 50;
@@ -305,15 +305,13 @@ export function createQueuesTools(
         const environment = found.value;
         if (!environment) return plainError(ENVIRONMENT_NOT_FOUND);
 
-        const hasWebhooks = await budget.read(() => webhooksAvailable(ctx));
-        if (!hasWebhooks.ok) return stopped(hasWebhooks);
         const result = await budget.read(() =>
           new LimitsPresenter().call({
             organizationId: environment.organizationId,
             projectId: environment.projectId,
             environmentId: environment.id,
             environmentType: environment.type,
-            hasWebhooks: hasWebhooks.value,
+            hasWebhooks: webhooksEnabled(),
           })
         );
         if (!result.ok) return stopped(result);

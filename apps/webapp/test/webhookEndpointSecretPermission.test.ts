@@ -19,7 +19,7 @@ vi.mock("~/models/runtimeEnvironment.server", () => ({
   findEnvironmentBySlug: async () => ({ id: "env_1", type: "PRODUCTION" }),
 }));
 vi.mock("~/v3/webhooksAccess.server", () => ({
-  requireWebhooksAccess: async () => {},
+  requireWebhooksEnabled: () => {},
 }));
 vi.mock("~/services/rbac.server", () => ({
   rbac: {

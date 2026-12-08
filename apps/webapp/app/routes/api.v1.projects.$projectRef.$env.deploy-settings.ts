@@ -58,11 +58,6 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
                 { error: "API key does not belong to this project environment" },
                 { status: 403 }
               );
-            case "failed_to_load_global_flags":
-            default:
-              error.type satisfies "failed_to_load_global_flags";
-              logger.error("Failed to load the global feature flags", { error: error.cause });
-              return json({ error: "Internal Server Error" }, { status: 500 });
           }
         }
       );

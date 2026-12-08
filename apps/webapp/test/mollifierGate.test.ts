@@ -467,7 +467,7 @@ describe("resolveMollifierFlag — hot path", () => {
       envId: "e",
       orgId: "o",
       taskId: "t",
-      orgFeatureFlags: { hasAiAccess: true },
+      orgFeatureFlags: { hasDocsPanel: true },
     });
 
     expect(fromNull).toBe(false);
@@ -680,7 +680,7 @@ describe("evaluateGate — per-org isolation via Organization.featureFlags", () 
     const orgB = {
       ...inputs,
       orgId: "org_b",
-      orgFeatureFlags: { hasComputeAccess: true, hasAiAccess: true },
+      orgFeatureFlags: { hasComputeAccess: true, hasDocsPanel: true },
     };
 
     const a = makeIsolationDeps(resolve);
@@ -704,7 +704,7 @@ describe("evaluateGate — per-org isolation via Organization.featureFlags", () 
     const orgUnrelated = {
       ...inputs,
       orgId: "org_unrelated",
-      orgFeatureFlags: { hasAiAccess: true },
+      orgFeatureFlags: { hasDocsPanel: true },
     };
 
     const inheritsDeps = makeIsolationDeps(resolve);

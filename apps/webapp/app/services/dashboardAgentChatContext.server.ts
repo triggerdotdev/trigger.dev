@@ -54,8 +54,6 @@ export async function authorizeAgentEnvironmentById(params: {
     userId: params.userId,
     isAdmin,
     isImpersonating: false,
-    organizationSlug: environment.organization.slug,
-    orgFeatureFlags: environment.organization.featureFlags as Record<string, unknown> | null,
   });
   return allowed ? toAuthenticated(environment) : null;
 }

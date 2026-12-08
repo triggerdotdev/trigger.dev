@@ -66,7 +66,7 @@ import { isDeliveryStillBeingRecorded } from "~/v3/webhookDeliveryRecording";
 import { matchedWaiterCount, routedSubscriberCount } from "~/v3/webhookDeliveryTargets";
 import { webhookEngine } from "~/v3/webhookEngine.server";
 import { webhookLimitsForEnvironment } from "~/v3/webhookLimits.server";
-import { requireWebhooksAccess } from "~/v3/webhooksAccess.server";
+import { requireWebhooksEnabled } from "~/v3/webhooksAccess.server";
 
 const DeliveryParamSchema = EnvironmentParamSchema.extend({
   deliveryParam: z.string(),
@@ -89,7 +89,7 @@ async function requireDeliveryScope(request: Request, params: LoaderFunctionArgs
   const environment = await findEnvironmentBySlug(project.id, envParam, user.id);
   if (!environment) throw new Response("Environment not found", { status: 404 });
 
-  await requireWebhooksAccess(user, project.organizationId);
+  requireWebhooksEnabled();
 
   return { user, project, environment, deliveryParam };
 }

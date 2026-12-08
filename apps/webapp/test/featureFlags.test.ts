@@ -152,7 +152,7 @@ describe("flags()", () => {
       data: [
         { key: FEATURE_FLAG.waitpointStoreEnabled, value: true },
         { key: "notInTheCatalogue", value: true },
-        { key: FEATURE_FLAG.realtimeBackend, value: "not-a-backend" },
+        { key: FEATURE_FLAG.snapshotStoreMode, value: "not-a-mode" },
       ],
     });
 
@@ -307,7 +307,7 @@ const ENROLLED_ENV: RuleDeps["env"] = {
   RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: "redis://127.0.0.1:7101",
   RUN_ENGINE_WAITPOINT_STORE_REDIS_URL: "redis://127.0.0.1:7101",
   REALTIME_BACKEND_NATIVE_ENABLED: "1",
-  REALTIME_BACKEND_DEFAULT: "electric",
+  REALTIME_BACKEND_DEFAULT: "native",
   TRIGGER_MOLLIFIER_ENABLED: "1",
 };
 
@@ -317,7 +317,6 @@ const ENROLLED_FLAGS: Record<string, unknown> = {
   activeRunStoreEnabled: true,
   checkpointStoreEnabled: true,
   clickhouseFeedEnabled: true,
-  realtimeBackend: "native",
   mollifierEnabled: false,
 };
 
@@ -519,8 +518,8 @@ describe("createRunResidencyAllowedResolver", () => {
       { env: { REALTIME_BACKEND_NATIVE_ENABLED: "true" } },
       {},
     ],
-    ['realtimeBackend: "electric"', {}, { realtimeBackend: "electric" }],
-    ['realtimeBackend: "shadow"', {}, { realtimeBackend: "shadow" }],
+    ['REALTIME_BACKEND_DEFAULT "electric"', { env: { REALTIME_BACKEND_DEFAULT: "electric" } }, {}],
+    ['REALTIME_BACKEND_DEFAULT "shadow"', { env: { REALTIME_BACKEND_DEFAULT: "shadow" } }, {}],
     ["mollifierEnabled: true", {}, { mollifierEnabled: true }],
   ])("refuses with %s", async (_name, deps, flags) => {
     expect(await enrolledRule(deps).rule(enrolledFlags(flags))).toBe(false);
@@ -528,8 +527,8 @@ describe("createRunResidencyAllowedResolver", () => {
 
   const realtimeChanges: [string, Parameters<typeof enrolledRule>[0], Record<string, unknown>][] = [
     ["native disabled", { env: { REALTIME_BACKEND_NATIVE_ENABLED: "0" } }, {}],
-    ['"electric"', {}, { realtimeBackend: "electric" }],
-    ['"shadow"', {}, { realtimeBackend: "shadow" }],
+    ['"electric"', { env: { REALTIME_BACKEND_DEFAULT: "electric" } }, {}],
+    ['"shadow"', { env: { REALTIME_BACKEND_DEFAULT: "shadow" } }, {}],
   ];
 
   // Catches: realtimeNativeOnly read as "and" with the backend, or coerced from a string.
@@ -557,37 +556,6 @@ describe("createRunResidencyAllowedResolver", () => {
       enrolledFlags({ ...flags, realtimeNativeOnly: nativeOnly })
     );
     expect(result).toBe(expected);
-  });
-
-  // Catches: the realtime backend resolved out of the flag's order (override, global, process default).
-  it.each<
-    [string, unknown, Record<string, unknown>, RuleDeps["env"]["REALTIME_BACKEND_DEFAULT"], boolean]
-  >([
-    ['no override, global "native"', undefined, { realtimeBackend: "native" }, "electric", true],
-    ['no override, global "electric"', undefined, { realtimeBackend: "electric" }, "native", false],
-    ['no override, no global, default "native"', undefined, {}, "native", true],
-    ['no override, no global, default "electric"', undefined, {}, "electric", false],
-    [
-      'override "native", global "electric"',
-      "native",
-      { realtimeBackend: "electric" },
-      "electric",
-      true,
-    ],
-    [
-      'override "electric", global "native"',
-      "electric",
-      { realtimeBackend: "native" },
-      "native",
-      false,
-    ],
-    ['override "fast", global "native"', "fast", { realtimeBackend: "native" }, "electric", true],
-  ])("realtime backend: %s", async (_name, override, global, processDefault, expected) => {
-    const { rule } = enrolledRule({
-      env: { REALTIME_BACKEND_DEFAULT: processDefault },
-      readGlobalFlags: globals(global),
-    });
-    expect(await rule(enrolledFlags({ realtimeBackend: override }))).toBe(expected);
   });
 
   // Catches: the mollifier condition reading the global value or ignoring the process switch.

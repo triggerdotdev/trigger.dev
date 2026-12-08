@@ -1,7 +1,12 @@
 import { containerTest } from "@internal/testcontainers";
 import { CreateBackgroundWorkerRequestBody } from "@trigger.dev/core/v3";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
+
+vi.mock("~/env.server", async (importOriginal) => {
+  const original = (await importOriginal()) as { env: Record<string, unknown> };
+  return { ...original, env: { ...original.env, WEBHOOK_ENABLED: "1" } };
+});
 
 // Catches: a restricted worker registration interpreting omitted declarations as schedule deletions.
 containerTest(
@@ -20,7 +25,7 @@ containerTest(
       await import("~/v3/services/createBackgroundWorker.server");
     const slug = `restricted_${crypto.randomUUID()}`;
     const organization = await prisma.organization.create({
-      data: { title: slug, slug, featureFlags: { hasWebhooksAccess: true } },
+      data: { title: slug, slug },
     });
     const project = await prisma.project.create({
       data: { name: slug, slug, externalRef: slug, organizationId: organization.id },

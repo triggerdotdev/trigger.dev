@@ -817,7 +817,7 @@ const EnvironmentSchema = z
 
     // Master switch for the native realtime backend; off = Electric serves everything, publishes no-op.
     REALTIME_BACKEND_NATIVE_ENABLED: z.string().default("0"),
-    // Default backend when an org has no `realtimeBackend` override and no global flag row is set.
+    // Backend that serves the realtime run feed when REALTIME_BACKEND_NATIVE_ENABLED is on.
     REALTIME_BACKEND_DEFAULT: z.enum(["electric", "native", "shadow"]).default("electric"),
     // Live long-poll backstop hold (ms); matches Electric's ~20s cadence.
     REALTIME_BACKEND_NATIVE_LIVE_POLL_TIMEOUT_MS: z.coerce.number().int().default(20_000),
@@ -852,9 +852,6 @@ const EnvironmentSchema = z
     // TTL/size of the single-run read-through cache that collapses duplicate refetch bursts.
     REALTIME_BACKEND_NATIVE_RUN_CACHE_TTL_MS: z.coerce.number().int().default(250),
     REALTIME_BACKEND_NATIVE_RUN_CACHE_MAX_ENTRIES: z.coerce.number().int().default(5_000),
-    // TTL/size of the per-org realtimeBackend flag cache used to pick the serving backend.
-    REALTIME_BACKEND_FLAG_CACHE_TTL_MS: z.coerce.number().int().default(30_000),
-    REALTIME_BACKEND_FLAG_CACHE_MAX_ENTRIES: z.coerce.number().int().default(50_000),
     REALTIME_BACKEND_NATIVE_RUN_READS_FROM_PRIMARY: z.string().default("0"),
     // "1" enables the read-your-writes gate: wake hydrates wait out the measured replica lag
     // (anchored to the change record's updatedAtMs) and stale reads are retried.
@@ -1122,6 +1119,8 @@ const EnvironmentSchema = z
     TEMPLATE_BUILDER_DEPLOY_SNAPSHOTS: BoolEnvWithDefault(false),
 
     DEPLOY_IMAGE_PLATFORM: z.string().default("linux/amd64"),
+    // How CLI deploys build when the build server is configured.
+    DEPLOY_BUILD_PATH: z.enum(["depot", "native", "native_local_bundle"]).default("depot"),
     DEPLOY_BASE_IMAGES: z
       .string()
       .optional()
@@ -2670,7 +2669,7 @@ const EnvironmentSchema = z
 
     // Run-ops id mint cutover — per-env, canary-first, OFF by default.
     // Even when on, an env mints run-ops ids only if its per-org runOpsMintKind flag is
-    // "runOpsId" AND isSplitEnabled() is true. Cache mirrors REALTIME_BACKEND_FLAG_CACHE_*.
+    // "runOpsId" AND isSplitEnabled() is true.
     RUN_OPS_MINT_ENABLED: BoolEnv.default(false),
     RUN_OPS_MINT_FLAG_CACHE_TTL_MS: z.coerce.number().int().default(30_000),
     RUN_OPS_MINT_FLAG_CACHE_MAX_ENTRIES: z.coerce.number().int().default(10_000),
@@ -2840,12 +2839,6 @@ const EnvironmentSchema = z
     // Logs list pagination tuning.
     LOGS_LIST_DEFAULT_PAGE_SIZE: z.coerce.number().int().positive().default(50),
     LOGS_LIST_MAX_PAGE_SIZE: z.coerce.number().int().positive().default(100),
-
-    // Query feature flag
-    QUERY_FEATURE_ENABLED: z.string().default("1"),
-
-    // AI features (Prompts, Models, AI Metrics sidebar section)
-    AI_FEATURES_ENABLED: z.string().default("0"),
 
     // Query page ClickHouse limits (for TSQL queries)
     QUERY_CLICKHOUSE_URL: z

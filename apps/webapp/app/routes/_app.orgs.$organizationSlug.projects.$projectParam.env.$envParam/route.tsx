@@ -113,8 +113,6 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     userId: user.id,
     isAdmin: showAdminUi && user.admin,
     isImpersonating: showAdminUi && user.isImpersonating,
-    organizationSlug,
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
   });
 
   const dashboardAgentActingUserId = user.isImpersonating

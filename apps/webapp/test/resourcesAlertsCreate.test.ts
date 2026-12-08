@@ -76,6 +76,7 @@ const test = alertEngineTest.extend<{ app: void }>({
       delete process.env.DATABASE_READ_REPLICA_URL;
       delete process.env.DASHBOARD_AGENT_DATABASE_URL;
       process.env.DASHBOARD_AGENT_SECRET_KEY = "test-dashboard-agent-secret";
+      process.env.DASHBOARD_AGENT_ENABLED = "1";
       (globalThis as any).__trigger_singletons = {};
       vi.resetModules();
       await applyDashboardAgentMigrations((statement) => prisma.$executeRawUnsafe(statement));
@@ -95,7 +96,7 @@ async function seed(prisma: PrismaClient) {
     data: {
       title: slug,
       slug,
-      featureFlags: { alertsEnabled: true, hasDashboardAgentAccess: true },
+      featureFlags: { alertsEnabled: true },
       members: { create: { userId: user.id, role: "ADMIN" } },
     },
   });

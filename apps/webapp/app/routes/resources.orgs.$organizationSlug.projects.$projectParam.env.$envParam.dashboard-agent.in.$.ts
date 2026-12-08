@@ -112,7 +112,6 @@ export async function action({ request, params }: ActionFunctionArgs) {
       userId: user.id,
       isAdmin: user.admin,
       isImpersonating: user.isImpersonating,
-      organizationSlug,
     }))
   ) {
     return json({ error: "Not found" }, { status: 404 });

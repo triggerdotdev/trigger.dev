@@ -162,11 +162,7 @@ export class TriggerFailedTaskService {
 
       const { repository, store } =
         this.eventRepository ??
-        (await getEventRepository(
-          request.environment.organization.id,
-          request.environment.organization.featureFlags as Record<string, unknown>,
-          undefined
-        ));
+        (await getEventRepository(request.environment.organization.id, undefined));
 
       // Resolve parent run for rootTaskRunId and depth (same as triggerTask.server.ts)
       const parentRun = request.parentRunId

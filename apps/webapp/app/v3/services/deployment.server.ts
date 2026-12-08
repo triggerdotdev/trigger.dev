@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { type WorkerDeployment, type Project, boundedIn } from "@trigger.dev/database";
 import {
   BuildServerMetadata,
-  DeployBuildPath,
+  type DeployBuildPath,
   logger,
   type GitMeta,
   type DeploymentEvent,
@@ -21,9 +21,6 @@ import {
   generateRegistryCredentials,
   isBillingConfigured,
 } from "~/services/platform.v3.server";
-import { FEATURE_FLAG, type FeatureFlagKey } from "../featureFlags";
-import { flags } from "../featureFlags.server";
-import { globalFlagsRegistry } from "../globalFlagsRegistry.server";
 import { type DeployCliVersionPolicy } from "../cliVersionPolicy.server";
 import { deployCliVersionPolicy } from "../cliVersionPolicyInstance.server";
 import { AppendInput, AppendRecord } from "@s2-dev/streamstore";
@@ -45,12 +42,6 @@ const s2TokenRedis = createRedisClient("s2-token-cache", {
 });
 const s2 = createDeploymentLogsS2Client();
 
-const DEPLOY_BUILD_PATH_ENV_FLAG: Partial<Record<RuntimeEnvironmentType, FeatureFlagKey>> = {
-  PREVIEW: FEATURE_FLAG.deployBuildPathPreview,
-  STAGING: FEATURE_FLAG.deployBuildPathStaging,
-  PRODUCTION: FEATURE_FLAG.deployBuildPathProduction,
-};
-
 const DEPLOY_ENV_SLUG_FOR_TYPE: Record<RuntimeEnvironmentType, DeployEnvSlug> = {
   DEVELOPMENT: "dev",
   STAGING: "staging",
@@ -60,13 +51,7 @@ const DEPLOY_ENV_SLUG_FOR_TYPE: Record<RuntimeEnvironmentType, DeployEnvSlug> = 
 
 type DeployEnvSlug = "dev" | "staging" | "prod" | "preview";
 
-type DeployBuildPathSource =
-  | "unavailable"
-  | "organization_environment"
-  | "organization"
-  | "global_environment"
-  | "global"
-  | "default";
+type DeployBuildPathSource = "unavailable" | "env";
 
 type BuildPathSettings = { buildPath: DeployBuildPath; buildPathSource: DeployBuildPathSource };
 
@@ -339,56 +324,15 @@ export class DeploymentService extends BaseService {
       return okAsync(undefined);
     };
 
-    const loadGlobalFlags = () =>
-      fromPromise(Promise.resolve(globalFlagsRegistry.current() ?? flags()), (error) => ({
-        type: "failed_to_load_global_flags" as const,
-        cause: error,
-      }));
+    const resolveBuildPath = (): BuildPathSettings =>
+      isBillingConfigured()
+        ? { buildPath: env.DEPLOY_BUILD_PATH, buildPathSource: "env" }
+        : { buildPath: "depot", buildPathSource: "unavailable" };
 
-    const pickBuildPath = (globalFlagSet: Record<string, unknown>): BuildPathSettings => {
-      const envKey = DEPLOY_BUILD_PATH_ENV_FLAG[authenticatedEnv.type];
-      const orgFlags = authenticatedEnv.organization.featureFlags;
-      const orgFlagSet: Record<string, unknown> =
-        orgFlags && typeof orgFlags === "object" && !Array.isArray(orgFlags)
-          ? (orgFlags as Record<string, unknown>)
-          : {};
-
-      const candidates: Array<
-        [Record<string, unknown>, FeatureFlagKey | undefined, DeployBuildPathSource]
-      > = [
-        [orgFlagSet, envKey, "organization_environment"],
-        [orgFlagSet, FEATURE_FLAG.deployBuildPath, "organization"],
-        [globalFlagSet, envKey, "global_environment"],
-        [globalFlagSet, FEATURE_FLAG.deployBuildPath, "global"],
-      ];
-
-      for (const [flagSet, key, buildPathSource] of candidates) {
-        if (!key) continue;
-        const parsed = DeployBuildPath.safeParse(flagSet[key]);
-        if (parsed.success) {
-          return { buildPath: parsed.data, buildPathSource };
-        }
-      }
-
-      return { buildPath: "depot", buildPathSource: "default" };
-    };
-
-    const resolveBuildPath = (): ResultAsync<
-      BuildPathSettings,
-      { type: "failed_to_load_global_flags"; cause: unknown }
-    > => {
-      if (!isBillingConfigured()) {
-        return okAsync({ buildPath: "depot" as const, buildPathSource: "unavailable" as const });
-      }
-      return loadGlobalFlags().map(pickBuildPath);
-    };
-
-    return validateTarget()
-      .andThen(resolveBuildPath)
-      .map((settings): DeploySettings => ({
-        ...settings,
-        cliVersionPolicy: deployCliVersionPolicy(authenticatedEnv.organization),
-      }));
+    return validateTarget().map((): DeploySettings => ({
+      ...resolveBuildPath(),
+      cliVersionPolicy: deployCliVersionPolicy(authenticatedEnv.organization),
+    }));
   }
 
   /**

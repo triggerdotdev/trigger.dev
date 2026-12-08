@@ -12,6 +12,7 @@ const build = (isAdmin: boolean) =>
     alertsConfigured: true,
     featureFlags: {},
     isManagedCloud: false,
+    logsAvailable: true,
   });
 
 // Catches: exposing OIDC navigation before server-side enablement or on self-hosted installs.
@@ -31,6 +32,7 @@ it.each([
       alertsConfigured: true,
       featureFlags: { oidcEnabled },
       isManagedCloud,
+      logsAvailable: true,
     });
     expect(sections.flatMap((section) => section.items).some((item) => item.id === "oidc")).toBe(
       visible
@@ -67,8 +69,9 @@ describe("buildSideMenuSections alerts placement", () => {
       environment: { slug: "dev" },
       isAdmin: false,
       alertsConfigured: false,
-      featureFlags: { hasQueryAccess: true },
+      featureFlags: {},
       isManagedCloud: false,
+      logsAvailable: true,
     });
     const observability = sections.find((s) => s.id === "metrics")!;
     expect(observability.items.some((i) => i.id === "alerts")).toBe(false);
@@ -88,20 +91,13 @@ describe("buildSideMenuSections alerts placement", () => {
       environment: { slug: "dev" },
       isAdmin: false,
       alertsConfigured: false,
-      featureFlags: { hasQueryAccess: true, alertsEnabled: true },
+      featureFlags: { alertsEnabled: true },
       isManagedCloud: false,
+      logsAvailable: true,
     });
     const alerts = sections.find((s) => s.id === "metrics")!.items.find((i) => i.id === "alerts")!;
     expect(isValidElement(alerts.badge) && alerts.badge.type).toBe(NewBadge);
     const manage = sections.find((s) => s.id === "manage")!;
     expect(manage.items.some((i) => i.id === "alerts")).toBe(false);
-  });
-
-  it("keeps Alerts in Manage after Bulk actions when Observability is hidden", () => {
-    const sections = build(false);
-    expect(sections.some((s) => s.id === "metrics")).toBe(false);
-
-    const ids = sections.find((s) => s.id === "manage")!.items.map((i) => i.id);
-    expect(ids.indexOf("alerts")).toBe(ids.indexOf("bulk-actions") + 1);
   });
 });

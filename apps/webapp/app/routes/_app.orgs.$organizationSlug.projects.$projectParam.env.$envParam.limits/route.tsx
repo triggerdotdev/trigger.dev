@@ -44,7 +44,7 @@ import {
 } from "~/presenters/v3/LimitsPresenter.server";
 import { rbac } from "~/services/rbac.server";
 import { requireUser } from "~/services/session.server";
-import { hasWebhooksAccess } from "~/v3/webhooksAccess.server";
+import { webhooksEnabled } from "~/v3/webhooksAccess.server";
 import { cn } from "~/utils/cn";
 import { formatNumber } from "~/utils/numberFormatter";
 import {
@@ -99,7 +99,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       projectId: project.id,
       environmentId: environment.id,
       environmentType: environment.type,
-      hasWebhooks: await hasWebhooksAccess(user, project.organizationId),
+      hasWebhooks: webhooksEnabled(),
     })
   );
 

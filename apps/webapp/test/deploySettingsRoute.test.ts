@@ -50,7 +50,7 @@ describe("deploy settings route", () => {
       authentication: { environment: environment() },
     });
     mocks.getDeploySettings.mockReturnValue(
-      okAsync({ buildPath: "depot", buildPathSource: "default" })
+      okAsync({ buildPath: "depot", buildPathSource: "env" })
     );
   });
 
@@ -89,7 +89,7 @@ describe("deploy settings route", () => {
       authentication: { environment: env },
     });
     mocks.getDeploySettings.mockReturnValue(
-      okAsync({ buildPath: "native", buildPathSource: "organization_environment" })
+      okAsync({ buildPath: "native", buildPathSource: "env" })
     );
 
     const response = await load("preview");
@@ -110,7 +110,7 @@ describe("deploy settings route", () => {
     mocks.getDeploySettings.mockReturnValue(
       okAsync({
         buildPath: "native",
-        buildPathSource: "global",
+        buildPathSource: "env",
         cliVersionPolicy: { minimum: "4.5.20", enforcedFrom: new Date("2027-01-15T00:00:00Z") },
       })
     );
@@ -120,15 +120,6 @@ describe("deploy settings route", () => {
       build_path: "native",
       cli_version_policy: { minimum: "4.5.20", enforced_from: "2027-01-15T00:00:00.000Z" },
     });
-  });
-
-  it("returns 500 when the global flags cannot be loaded", async () => {
-    mocks.getDeploySettings.mockReturnValue(
-      errAsync({ type: "failed_to_load_global_flags", cause: new Error("db down") })
-    );
-    const response = await load();
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "Internal Server Error" });
   });
 
   it("rethrows a Response thrown by authentication", async () => {

@@ -2,7 +2,6 @@ import { parseDate } from "@trigger.dev/core/v3/isomorphic";
 import { $replica } from "~/db.server";
 import { LogDetailPresenter } from "~/presenters/v3/LogDetailPresenter.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
-import { hasLogsPageAccess } from "~/services/logsAccess.server";
 import { LOGS_SEARCH_BUDGET_MS, searchLogsInEnvironment } from "~/services/logsSearch.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
@@ -17,21 +16,11 @@ import { GetLogInput, SearchLogsInput } from "./schemas/logs";
 const invalidTime = (name: "from" | "to", value: string | undefined) =>
   `The ${name} argument ${fence(value ?? "", `logs-${name}`)} is not a date. Use an ISO 8601 date such as 2025-01-31T00:00:00Z.`;
 
-const LOGS_NOT_AVAILABLE = "Logs are not available for this organization.";
-
 async function resolveLogsEnvironment(
   ctx: McpToolContext
 ): Promise<{ environment: AuthenticatedEnvironment } | { error: string }> {
   const environment = await resolveToolEnvironment(ctx);
-  if (!environment) return { error: ENVIRONMENT_NOT_FOUND };
-
-  const allowed = await hasLogsPageAccess(
-    ctx.identity.userId,
-    false,
-    false,
-    environment.organization.slug
-  );
-  return allowed ? { environment } : { error: LOGS_NOT_AVAILABLE };
+  return environment ? { environment } : { error: ENVIRONMENT_NOT_FOUND };
 }
 
 function parseTime(value: string | undefined): number | undefined | null {

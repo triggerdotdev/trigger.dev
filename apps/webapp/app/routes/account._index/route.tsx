@@ -99,7 +99,7 @@ import {
   SystemLightTheme,
   ThemePreference,
 } from "~/utils/themePreference";
-import { cachedFlag, resolveOrganizationFeatureFlags } from "~/v3/featureFlags.server";
+import { resolveOrganizationFeatureFlags } from "~/v3/featureFlags.server";
 import { requireUser } from "~/services/session.server";
 import { emailSchema, MAX_EMAIL_LENGTH } from "~/utils/emailValidation";
 import { pageMeta } from "~/utils/pageTitle";
@@ -227,25 +227,8 @@ async function requireOwnAccountWrite(request: Request) {
   return { user };
 }
 
-/** The gate above, plus the theme-switcher flag. */
-async function requireAppearanceAccess(request: Request) {
-  const gate = await requireOwnAccountWrite(request);
-  if ("error" in gate) return gate;
-
-  const showThemeSwitcher =
-    gate.user.admin || (await cachedFlag({ key: "hasThemeSwitcher", defaultValue: false }));
-  if (!showThemeSwitcher) {
-    return { error: profileUpdateError("Not available", 404) };
-  }
-
-  return gate;
-}
-
 export async function loader({ request }: LoaderFunctionArgs) {
   const user = await requireUser(request);
-  const showThemeSwitcher =
-    user.admin || (await cachedFlag({ key: "hasThemeSwitcher", defaultValue: false }));
-
   // Null when the user has no project yet; the row hides itself.
   let sidebarContext: {
     organization: { slug: string };
@@ -280,14 +263,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
     });
   }
 
-  return json({ showThemeSwitcher, sidebarContext });
+  return json({ sidebarContext });
 }
 
 export const action: ActionFunction = async ({ request }) => {
   const formData = await request.formData();
 
   if (formData.get("action") === "update-theme") {
-    const gate = await requireAppearanceAccess(request);
+    const gate = await requireOwnAccountWrite(request);
     if ("error" in gate) return gate.error;
     // Strict, matching /resources/preferences/theme: an unknown value must fail
     // rather than quietly resetting a saved theme to the default.
@@ -298,7 +281,7 @@ export const action: ActionFunction = async ({ request }) => {
   }
 
   if (formData.get("action") === "update-contrast") {
-    const gate = await requireAppearanceAccess(request);
+    const gate = await requireOwnAccountWrite(request);
     if ("error" in gate) return gate.error;
     const contrast = normalizeThemeContrast(formData.get("contrast"));
     await updateContrastPreference({ user: gate.user, contrast });
@@ -306,7 +289,7 @@ export const action: ActionFunction = async ({ request }) => {
   }
 
   if (formData.get("action") === "update-icon-contrast") {
-    const gate = await requireAppearanceAccess(request);
+    const gate = await requireOwnAccountWrite(request);
     if ("error" in gate) return gate.error;
     await updateIconContrastPreference({
       user: gate.user,
@@ -316,7 +299,7 @@ export const action: ActionFunction = async ({ request }) => {
   }
 
   if (formData.get("action") === "update-underline-links") {
-    const gate = await requireAppearanceAccess(request);
+    const gate = await requireOwnAccountWrite(request);
     if ("error" in gate) return gate.error;
     await updateUnderlineLinksPreference({
       user: gate.user,
@@ -326,7 +309,7 @@ export const action: ActionFunction = async ({ request }) => {
   }
 
   if (formData.get("action") === "update-system-theme") {
-    const gate = await requireAppearanceAccess(request);
+    const gate = await requireOwnAccountWrite(request);
     if ("error" in gate) return gate.error;
     // Strict: an unknown value must fail, not silently reset.
     const end = formData.get("end");
@@ -736,7 +719,7 @@ function CustomizeSidebarButton({
 }) {
   const user = useUser();
   const isAdmin = useHasAdminAccess();
-  const { isManagedCloud, alertsConfigured } = useFeatures();
+  const { isManagedCloud, alertsConfigured, logsAvailable } = useFeatures();
   const favorites = useFavorites();
   const [isOpen, setIsOpen] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
@@ -778,18 +761,22 @@ function CustomizeSidebarButton({
           },
         ]
       : []),
-    ...buildSideMenuSections({ ...context, isAdmin, alertsConfigured, isManagedCloud }).map(
-      (section) => ({
-        id: section.id,
-        title: section.title,
-        items: section.items.map((item) => ({
-          id: item.id,
-          name: item.name,
-          icon: item.icon,
-          defaultHidden: item.defaultHidden,
-        })),
-      })
-    ),
+    ...buildSideMenuSections({
+      ...context,
+      isAdmin,
+      alertsConfigured,
+      isManagedCloud,
+      logsAvailable,
+    }).map((section) => ({
+      id: section.id,
+      title: section.title,
+      items: section.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        icon: item.icon,
+        defaultHidden: item.defaultHidden,
+      })),
+    })),
   ];
 
   return (
@@ -867,7 +854,7 @@ function ChatOpenModePicker({
 
 export default function Page() {
   const user = useUser();
-  const { showThemeSwitcher, sidebarContext } = useLoaderData<typeof loader>();
+  const { sidebarContext } = useLoaderData<typeof loader>();
   const toast = useToast();
   const themeFetcher = useFetcher<ProfileUpdateResult>();
   const contrastFetcher = useFetcher();
@@ -1049,145 +1036,139 @@ export default function Page() {
               </div>
             </div>
           </div>
-          {showThemeSwitcher && (
-            <>
-              <div className={cn(SETTINGS_SECTION_GAP, "w-full border-b border-grid-dimmed pb-3")}>
-                <Header2>Appearance</Header2>
+          <div className={cn(SETTINGS_SECTION_GAP, "w-full border-b border-grid-dimmed pb-3")}>
+            <Header2>Appearance</Header2>
+          </div>
+          <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
+            <div className="flex w-full items-center justify-between gap-4">
+              <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
+                <Label>Interface theme</Label>
+                <SettingsRowDescription>Choose your interface color scheme</SettingsRowDescription>
               </div>
+              <div className="flex flex-none items-center">
+                <Select<ThemePreference, ThemePreference>
+                  aria-label="Interface theme"
+                  value={theme}
+                  setValue={(value) => {
+                    // Applied here so the theme lands before the loader's next pass.
+                    applyThemePreference(normalizeThemePreference(value), systemThemes);
+                    themeFetcher.submit(
+                      { action: "update-theme", theme: value },
+                      { method: "post" }
+                    );
+                  }}
+                  variant="secondary/small"
+                  dropdownIcon
+                  items={ALL_THEME_OPTIONS.map((option) => option.value)}
+                  text={(value) => themeOptionLabel(value, appearance)}
+                  className="w-fit"
+                  // Match the trigger rather than the popover's wider default floor.
+                  popoverClassName="min-w-27"
+                >
+                  {(items) =>
+                    items.map((item) => (
+                      <SelectItem
+                        key={item}
+                        value={item}
+                        icon={themeIcon(item, appearance)}
+                        className="text-text-bright"
+                      >
+                        {THEME_OPTIONS_BY_VALUE[item].label}
+                      </SelectItem>
+                    ))
+                  }
+                </Select>
+              </div>
+            </div>
+          </div>
+          {/* Animating the grid row track keeps the rows at their natural size. */}
+          <div
+            className="grid w-full transition-[grid-template-rows,opacity,visibility] duration-200 ease-in-out"
+            style={{
+              gridTemplateRows: theme === "system" ? "1fr" : "0fr",
+              opacity: theme === "system" ? 1 : 0,
+              visibility: theme === "system" ? "visible" : "hidden",
+            }}
+          >
+            {/* Clips the rows as the track shrinks, and lets them shrink at all: a grid
+                item only drops below its content height once its overflow isn't visible.
+                Left unpositioned on purpose, so the theme selects' popovers — absolute,
+                against a containing block further up — still escape it when open. */}
+            <div className="overflow-hidden">
               <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
                 <div className="flex w-full items-center justify-between gap-4">
                   <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
-                    <Label>Interface theme</Label>
+                    <Label>Light</Label>
                     <SettingsRowDescription>
-                      Choose your interface color scheme
+                      Choose a theme for the light system setting
                     </SettingsRowDescription>
                   </div>
                   <div className="flex flex-none items-center">
-                    <Select<ThemePreference, ThemePreference>
-                      aria-label="Interface theme"
-                      value={theme}
-                      setValue={(value) => {
-                        // Applied here so the theme lands before the loader's next pass.
-                        applyThemePreference(normalizeThemePreference(value), systemThemes);
-                        themeFetcher.submit(
-                          { action: "update-theme", theme: value },
-                          { method: "post" }
-                        );
-                      }}
-                      variant="secondary/small"
-                      dropdownIcon
-                      items={ALL_THEME_OPTIONS.map((option) => option.value)}
-                      text={(value) => themeOptionLabel(value, appearance)}
-                      className="w-fit"
-                      // Match the trigger rather than the popover's wider default floor.
-                      popoverClassName="min-w-27"
-                    >
-                      {(items) =>
-                        items.map((item) => (
-                          <SelectItem
-                            key={item}
-                            value={item}
-                            icon={themeIcon(item, appearance)}
-                            className="text-text-bright"
-                          >
-                            {THEME_OPTIONS_BY_VALUE[item].label}
-                          </SelectItem>
-                        ))
-                      }
-                    </Select>
-                  </div>
-                </div>
-              </div>
-              {/* Animating the grid row track keeps the rows at their natural size. */}
-              <div
-                className="grid w-full transition-[grid-template-rows,opacity,visibility] duration-200 ease-in-out"
-                style={{
-                  gridTemplateRows: theme === "system" ? "1fr" : "0fr",
-                  opacity: theme === "system" ? 1 : 0,
-                  visibility: theme === "system" ? "visible" : "hidden",
-                }}
-              >
-                {/* Clips the rows as the track shrinks, and lets them shrink at all: a grid
-                    item only drops below its content height once its overflow isn't visible.
-                    Left unpositioned on purpose, so the theme selects' popovers — absolute,
-                    against a containing block further up — still escape it when open. */}
-                <div className="overflow-hidden">
-                  <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
-                    <div className="flex w-full items-center justify-between gap-4">
-                      <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
-                        <Label>Light</Label>
-                        <SettingsRowDescription>
-                          Choose a theme for the light system setting
-                        </SettingsRowDescription>
-                      </div>
-                      <div className="flex flex-none items-center">
-                        <SystemThemeSelect
-                          label="Light"
-                          value={systemLightTheme}
-                          options={SYSTEM_LIGHT_OPTIONS}
-                          appearance={appearance}
-                          onChange={(value) => saveSystemTheme("light", value)}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
-                    <div className="flex w-full items-center justify-between gap-4">
-                      <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
-                        <Label>Dark</Label>
-                        <SettingsRowDescription>
-                          Choose the theme for the dark system setting
-                        </SettingsRowDescription>
-                      </div>
-                      <div className="flex flex-none items-center">
-                        <SystemThemeSelect
-                          label="Dark"
-                          value={systemDarkTheme}
-                          options={SYSTEM_DARK_OPTIONS}
-                          appearance={appearance}
-                          onChange={(value) => saveSystemTheme("dark", value)}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
-                <div className="flex w-full items-center justify-between gap-4">
-                  <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
-                    <Label>Contrast</Label>
-                    <SettingsRowDescription>Adjust the interface contrast</SettingsRowDescription>
-                  </div>
-                  <div className="flex flex-none items-center">
-                    <Slider
-                      variant="settings"
-                      className="w-44"
-                      aria-label="Contrast"
-                      min={MIN_CONTRAST}
-                      max={100}
-                      step={1}
-                      marks={[
-                        {
-                          value: DEFAULT_CONTRAST_MARK,
-                          label: "Reset to default",
-                          onSelect: () => {
-                            previewContrast(DEFAULT_CONTRAST_MARK);
-                            saveContrast(DEFAULT_CONTRAST_MARK);
-                          },
-                        },
-                      ]}
-                      valueTooltip={(value) =>
-                        value === DEFAULT_CONTRAST_MARK ? "Default" : `${value}%`
-                      }
-                      value={[contrastPreview]}
-                      onValueChange={(values) => previewContrast(values[0] ?? 0)}
-                      onValueCommit={(values) => saveContrast(values[0] ?? 0)}
+                    <SystemThemeSelect
+                      label="Light"
+                      value={systemLightTheme}
+                      options={SYSTEM_LIGHT_OPTIONS}
+                      appearance={appearance}
+                      onChange={(value) => saveSystemTheme("light", value)}
                     />
                   </div>
                 </div>
               </div>
-            </>
-          )}
+              <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
+                <div className="flex w-full items-center justify-between gap-4">
+                  <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
+                    <Label>Dark</Label>
+                    <SettingsRowDescription>
+                      Choose the theme for the dark system setting
+                    </SettingsRowDescription>
+                  </div>
+                  <div className="flex flex-none items-center">
+                    <SystemThemeSelect
+                      label="Dark"
+                      value={systemDarkTheme}
+                      options={SYSTEM_DARK_OPTIONS}
+                      appearance={appearance}
+                      onChange={(value) => saveSystemTheme("dark", value)}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
+            <div className="flex w-full items-center justify-between gap-4">
+              <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
+                <Label>Contrast</Label>
+                <SettingsRowDescription>Adjust the interface contrast</SettingsRowDescription>
+              </div>
+              <div className="flex flex-none items-center">
+                <Slider
+                  variant="settings"
+                  className="w-44"
+                  aria-label="Contrast"
+                  min={MIN_CONTRAST}
+                  max={100}
+                  step={1}
+                  marks={[
+                    {
+                      value: DEFAULT_CONTRAST_MARK,
+                      label: "Reset to default",
+                      onSelect: () => {
+                        previewContrast(DEFAULT_CONTRAST_MARK);
+                        saveContrast(DEFAULT_CONTRAST_MARK);
+                      },
+                    },
+                  ]}
+                  valueTooltip={(value) =>
+                    value === DEFAULT_CONTRAST_MARK ? "Default" : `${value}%`
+                  }
+                  value={[contrastPreview]}
+                  onValueChange={(values) => previewContrast(values[0] ?? 0)}
+                  onValueCommit={(values) => saveContrast(values[0] ?? 0)}
+                />
+              </div>
+            </div>
+          </div>
           {/* Always visible: the Interface section holds the chat-open-mode preference,
               which every user (not just admins/flag holders) can set. */}
           <div className={cn(SETTINGS_SECTION_GAP, "w-full border-b border-grid-dimmed pb-3")}>
@@ -1221,70 +1202,64 @@ export default function Page() {
               </div>
             </div>
           </div>
-          {showThemeSwitcher && (
-            <>
-              <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
-                <div className="flex w-full items-center justify-between gap-4">
-                  <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
-                    <Label>Stronger colors</Label>
-                    <SettingsRowDescription>
-                      Make colored text, icons and charts easier to read
-                    </SettingsRowDescription>
-                  </div>
-                  {/* The preview is a sibling of the switch inside this hover
-                      group rather than tooltip content, so flipping the switch
-                      can't dismiss it - a Radix tooltip closes on pointerdown,
-                      which fought the one interaction the preview exists for.
-                      Hovering anywhere in this group (chip, gap or switch) shows
-                      it; leaving hides it. */}
-                  <div className="group/preview flex flex-none items-center gap-2">
-                    <StrongerColorsPreview />
-                    <Switch
-                      variant="minimal/medium"
-                      aria-label="Stronger colors"
-                      checked={iconContrast}
-                      onCheckedChange={(checked) =>
-                        iconContrastFetcher.submit(
-                          {
-                            action: "update-icon-contrast",
-                            iconContrast: checked ? "true" : "false",
-                          },
-                          { method: "post" }
-                        )
-                      }
-                      className="w-fit"
-                    />
-                  </div>
-                </div>
+          <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
+            <div className="flex w-full items-center justify-between gap-4">
+              <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
+                <Label>Stronger colors</Label>
+                <SettingsRowDescription>
+                  Make colored text, icons and charts easier to read
+                </SettingsRowDescription>
               </div>
-              <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
-                <div className="flex w-full items-center justify-between gap-4">
-                  <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
-                    <Label>Underline links</Label>
-                    <SettingsRowDescription>
-                      Always underline links in body text
-                    </SettingsRowDescription>
-                  </div>
-                  <div className="flex flex-none items-center">
-                    <Switch
-                      variant="minimal/medium"
-                      aria-label="Underline links"
-                      checked={underlineLinks}
-                      onCheckedChange={(checked) =>
-                        underlineLinksFetcher.submit(
-                          {
-                            action: "update-underline-links",
-                            underlineLinks: checked ? "true" : "false",
-                          },
-                          { method: "post" }
-                        )
-                      }
-                    />
-                  </div>
-                </div>
+              {/* The preview is a sibling of the switch inside this hover
+                  group rather than tooltip content, so flipping the switch
+                  can't dismiss it - a Radix tooltip closes on pointerdown,
+                  which fought the one interaction the preview exists for.
+                  Hovering anywhere in this group (chip, gap or switch) shows
+                  it; leaving hides it. */}
+              <div className="group/preview flex flex-none items-center gap-2">
+                <StrongerColorsPreview />
+                <Switch
+                  variant="minimal/medium"
+                  aria-label="Stronger colors"
+                  checked={iconContrast}
+                  onCheckedChange={(checked) =>
+                    iconContrastFetcher.submit(
+                      {
+                        action: "update-icon-contrast",
+                        iconContrast: checked ? "true" : "false",
+                      },
+                      { method: "post" }
+                    )
+                  }
+                  className="w-fit"
+                />
               </div>
-            </>
-          )}
+            </div>
+          </div>
+          <div className="flex min-h-16 w-full items-center border-b border-grid-dimmed">
+            <div className="flex w-full items-center justify-between gap-4">
+              <div className={cn("flex-1", SETTINGS_ROW_TITLE_GAP)}>
+                <Label>Underline links</Label>
+                <SettingsRowDescription>Always underline links in body text</SettingsRowDescription>
+              </div>
+              <div className="flex flex-none items-center">
+                <Switch
+                  variant="minimal/medium"
+                  aria-label="Underline links"
+                  checked={underlineLinks}
+                  onCheckedChange={(checked) =>
+                    underlineLinksFetcher.submit(
+                      {
+                        action: "update-underline-links",
+                        underlineLinks: checked ? "true" : "false",
+                      },
+                      { method: "post" }
+                    )
+                  }
+                />
+              </div>
+            </div>
+          </div>
         </MainHorizontallyCenteredContainer>
       </PageBody>
     </PageContainer>

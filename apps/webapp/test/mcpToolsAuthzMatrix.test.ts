@@ -688,7 +688,7 @@ const MISSING_ARGS: Array<{
     tool: "get_task_webhook",
     args: { ...project, taskId: "orders" },
     scope: "read:webhooks",
-    names: ["not available"],
+    names: ["not enabled on this server"],
   },
   {
     tool: "batch_trigger_tasks",

@@ -107,7 +107,7 @@ vi.mock("~/services/requestIdempotencyInstance.server", () => ({
 // before reaching it; stubbing it just keeps the import light. `getRequestAbortSignal` is likewise only
 // reached on the found path, so httpAsyncStorage.server is left real (the logger needs getHttpContext).
 vi.mock("~/services/realtime/resolveRealtimeStreamClient.server", () => ({
-  resolveRealtimeStreamClient: async () => ({
+  resolveRealtimeStreamClient: () => ({
     streamBatch: async () => new Response("stream", { status: 200 }),
   }),
 }));

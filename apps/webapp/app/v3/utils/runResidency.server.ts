@@ -119,7 +119,7 @@ export function createRunResidencyAllowedResolver(deps: RunResidencyAllowedDeps)
         read(OTHER_PROJECT_FLAGS.clickhouseFeedEnabled) &&
         (read(OTHER_PROJECT_FLAGS.realtimeNativeOnly) ||
           (deps.env.REALTIME_BACKEND_NATIVE_ENABLED === "1" &&
-            realtimeBackend(organizationFlags, globalFlags, deps.env) === "native")) &&
+            deps.env.REALTIME_BACKEND_DEFAULT === "native")) &&
         // Only the process switch and the organisation override, as the mollifier gate reads them.
         !(
           deps.env.TRIGGER_MOLLIFIER_ENABLED === "1" &&
@@ -135,18 +135,4 @@ export function createRunResidencyAllowedResolver(deps: RunResidencyAllowedDeps)
       return false;
     }
   };
-}
-
-/** The backend in the realtime flag's order, from the global flags in memory, not the database. */
-function realtimeBackend(
-  organizationFlags: unknown,
-  globalFlags: Partial<FeatureFlagCatalog> | undefined,
-  processEnv: RunResidencyAllowedDeps["env"]
-) {
-  const override = FeatureFlagCatalog[FEATURE_FLAG.realtimeBackend].safeParse(
-    readOverride(organizationFlags, FEATURE_FLAG.realtimeBackend)
-  );
-  return override.success
-    ? override.data
-    : (globalFlags?.realtimeBackend ?? processEnv.REALTIME_BACKEND_DEFAULT);
 }

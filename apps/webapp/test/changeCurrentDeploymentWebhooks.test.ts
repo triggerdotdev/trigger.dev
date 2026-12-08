@@ -1,5 +1,10 @@
 import { describe, expect, vi } from "vitest";
 
+vi.mock("~/env.server", async (importOriginal) => {
+  const original = (await importOriginal()) as { env: Record<string, unknown> };
+  return { ...original, env: { ...original.env, WEBHOOK_ENABLED: "1" } };
+});
+
 const db = vi.hoisted(() => ({ client: undefined as any }));
 vi.mock("~/db.server", async (importOriginal) => {
   const client = new Proxy(
@@ -39,7 +44,7 @@ type Webhooks = Pick<BackgroundWorkerMetadata, "webhookEndpoints" | "webhookSubs
 async function seedEnvironment(prisma: PrismaClient) {
   const slug = `ccdw_${Math.random().toString(36).slice(2, 10)}`;
   const organization = await prisma.organization.create({
-    data: { title: slug, slug, featureFlags: { hasWebhooksAccess: true } },
+    data: { title: slug, slug },
   });
   const project = await prisma.project.create({
     data: { name: slug, slug, organizationId: organization.id, externalRef: slug },

@@ -90,6 +90,7 @@ export function buildSideMenuSections({
   alertsConfigured,
   featureFlags,
   isManagedCloud,
+  logsAvailable,
   dashboards,
 }: {
   organization: OrgForPath;
@@ -99,44 +100,40 @@ export function buildSideMenuSections({
   isAdmin: boolean;
   alertsConfigured: boolean;
   featureFlags: {
-    hasAiAccess?: boolean;
-    hasQueryAccess?: boolean;
-    hasLogsPageAccess?: boolean;
     alertsEnabled?: boolean;
     oidcEnabled?: boolean;
     trustedDeploysEnabled?: boolean;
   };
   isManagedCloud: boolean;
+  logsAvailable: boolean;
   /** Side-menu-only extras on the Dashboards item; the customize modal has no use for them. */
   dashboards?: { action?: ReactNode; after?: ReactNode };
 }): SideMenuSectionConfig[] {
   const staticSections: SideMenuSectionConfig[] = [];
 
-  if (isAdmin || featureFlags.hasAiAccess) {
-    staticSections.push({
-      id: "ai",
-      title: "AI",
-      items: [
-        {
-          id: "prompts",
-          name: "Prompts",
-          icon: AIPenIcon,
-          trailingIconClassName: "size-6",
-          activeIconColor: "text-aiPrompts",
-          to: v3PromptsPath(organization, project, environment),
-          dataAction: "prompts",
-        },
-        {
-          id: "models",
-          name: "Models",
-          icon: Box3DIcon,
-          activeIconColor: "text-models",
-          to: v3ModelsPath(organization, project, environment),
-          dataAction: "models",
-        },
-      ],
-    });
-  }
+  staticSections.push({
+    id: "ai",
+    title: "AI",
+    items: [
+      {
+        id: "prompts",
+        name: "Prompts",
+        icon: AIPenIcon,
+        trailingIconClassName: "size-6",
+        activeIconColor: "text-aiPrompts",
+        to: v3PromptsPath(organization, project, environment),
+        dataAction: "prompts",
+      },
+      {
+        id: "models",
+        name: "Models",
+        icon: Box3DIcon,
+        activeIconColor: "text-models",
+        to: v3ModelsPath(organization, project, environment),
+        dataAction: "models",
+      },
+    ],
+  });
 
   const alertsItem = {
     id: "alerts",
@@ -146,78 +143,66 @@ export function buildSideMenuSections({
     to: v3ProjectAlertsPath(organization, project, environment),
     dataAction: "alerts",
   } satisfies SideMenuItemConfig;
-  const showObservability =
-    isAdmin || featureFlags.hasQueryAccess || featureFlags.hasLogsPageAccess;
-  const alertsInObservability =
-    showObservability &&
-    computeCanUseAlertsList(featureFlags.alertsEnabled === true, isAdmin, alertsConfigured);
+  const alertsInObservability = computeCanUseAlertsList(
+    featureFlags.alertsEnabled === true,
+    isAdmin,
+    alertsConfigured
+  );
 
-  if (showObservability) {
-    staticSections.push({
-      id: "metrics",
-      title: "Observability",
-      items: [
-        ...(alertsInObservability
-          ? [{ ...alertsItem, matchPrefix: true, badge: <NewBadge /> }]
-          : []),
-        ...(isAdmin || featureFlags.hasLogsPageAccess
-          ? [
-              {
-                id: "logs",
-                name: "Logs",
-                icon: LogsIcon,
-                activeIconColor: "text-logs",
-                to: v3LogsPath(organization, project, environment),
-                dataAction: "logs",
-                badge: <NewBadge />,
-              } satisfies SideMenuItemConfig,
-            ]
-          : []),
-        ...(isAdmin || featureFlags.hasQueryAccess
-          ? [
-              {
-                id: "errors",
-                name: "Errors",
-                icon: BugIcon,
-                activeIconColor: "text-errors",
-                to: v3ErrorsPath(organization, project, environment),
-                dataAction: "errors",
-              } satisfies SideMenuItemConfig,
-            ]
-          : []),
-        ...(isAdmin || featureFlags.hasQueryAccess
-          ? [
-              {
-                id: "query",
-                name: "Query",
-                icon: CodeSquareIcon,
-                activeIconColor: "text-query",
-                to: queryPath(organization, project, environment),
-                dataAction: "query",
-              } satisfies SideMenuItemConfig,
-              {
-                id: "queues",
-                name: "Concurrency",
-                icon: QueuesIcon,
-                activeIconColor: "text-queues",
-                to: concurrencyPath(organization, project, environment),
-                dataAction: "queues",
-              } satisfies SideMenuItemConfig,
-              {
-                id: "dashboards",
-                name: "Dashboards",
-                icon: ChartBarIcon,
-                activeIconColor: "text-metrics",
-                to: v3DashboardsLandingPath(organization, project, environment),
-                dataAction: "dashboards-landing",
-                action: dashboards?.action,
-                after: dashboards?.after,
-              } satisfies SideMenuItemConfig,
-            ]
-          : []),
-      ],
-    });
-  }
+  staticSections.push({
+    id: "metrics",
+    title: "Observability",
+    items: [
+      ...(alertsInObservability ? [{ ...alertsItem, matchPrefix: true, badge: <NewBadge /> }] : []),
+      ...(logsAvailable
+        ? [
+            {
+              id: "logs",
+              name: "Logs",
+              icon: LogsIcon,
+              activeIconColor: "text-logs",
+              to: v3LogsPath(organization, project, environment),
+              dataAction: "logs",
+              badge: <NewBadge />,
+            } satisfies SideMenuItemConfig,
+          ]
+        : []),
+      {
+        id: "errors",
+        name: "Errors",
+        icon: BugIcon,
+        activeIconColor: "text-errors",
+        to: v3ErrorsPath(organization, project, environment),
+        dataAction: "errors",
+      } satisfies SideMenuItemConfig,
+      {
+        id: "query",
+        name: "Query",
+        icon: CodeSquareIcon,
+        activeIconColor: "text-query",
+        to: queryPath(organization, project, environment),
+        dataAction: "query",
+      } satisfies SideMenuItemConfig,
+      {
+        id: "queues",
+        name: "Concurrency",
+        icon: QueuesIcon,
+        activeIconColor: "text-queues",
+        to: concurrencyPath(organization, project, environment),
+        dataAction: "queues",
+      } satisfies SideMenuItemConfig,
+      {
+        id: "dashboards",
+        name: "Dashboards",
+        icon: ChartBarIcon,
+        activeIconColor: "text-metrics",
+        to: v3DashboardsLandingPath(organization, project, environment),
+        dataAction: "dashboards-landing",
+        action: dashboards?.action,
+        after: dashboards?.after,
+      } satisfies SideMenuItemConfig,
+    ],
+  });
 
   staticSections.push({
     id: "deployments",

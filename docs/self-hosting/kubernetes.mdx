@@ -40,7 +40,7 @@ Each component maps to a top-level key in `values.yaml`: `webapp`, `supervisor`,
 Realtime run subscriptions use the native backend with the configured PostgreSQL, Redis, and ClickHouse services. The chart sets `REALTIME_BACKEND_NATIVE_ENABLED=1` and `REALTIME_BACKEND_DEFAULT=native`; no Electric service is required. These settings are separate from the S2-backed realtime streams configuration.
 
 <Warning>
-  Before upgrading from a chart that deploys Electric, unset the global `realtimeBackend` feature flag and any organization overrides, or set them to `native`. Both take precedence over the environment default. Values of `electric` or `shadow` still select the Electric backend, which this chart no longer deploys.
+  Before upgrading from a chart that deploys Electric, make sure `REALTIME_BACKEND_DEFAULT` isn't overridden to `electric` or `shadow`. Both select the Electric backend, which this chart no longer deploys.
 </Warning>
 
 ## Requirements
@@ -636,9 +636,9 @@ Each webapp pod migrates the databases when it starts, and pods that start toget
 
 <AccordionGroup>
   <Accordion title="You upgrade from a chart that deploys Electric">
-    Unset the global `realtimeBackend` feature flag and any organization overrides, or set them to `native`, before upgrading. Organization overrides take precedence over the global flag, and the global flag takes precedence over `REALTIME_BACKEND_DEFAULT`.
+    Make sure `REALTIME_BACKEND_DEFAULT` isn't overridden to `electric` or `shadow` before upgrading.
 
-    The chart enables native realtime and removes the Electric service. A remaining `electric` or `shadow` flag value directs run subscriptions to that removed service and breaks realtime updates.
+    The chart enables native realtime and removes the Electric service. A remaining `electric` or `shadow` value directs run subscriptions to that removed service and breaks realtime updates.
   </Accordion>
   <Accordion title="You upgrade a release that has the trigger-shared volume">
     Earlier charts mounted one `<release>-shared` PersistentVolumeClaim (ReadWriteOnce) in every webapp pod, so a second replica on another node never started. `persistence.shared.enabled` now defaults to `false`: each webapp pod gets its own `emptyDir`, and the worker token keeps reaching the supervisor through the `<release>-worker-token` Secret.

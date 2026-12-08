@@ -43,8 +43,6 @@ import { getSsoEntitlement } from "~/services/platform.v3.server";
 import type { DirectorySyncEffect, DirectorySyncStatus, Role } from "@trigger.dev/plugins";
 import { applyDirectorySyncEffects } from "~/services/directorySyncEffects.server";
 import { logger } from "~/services/logger.server";
-import { flag } from "~/v3/featureFlags.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { cn } from "~/utils/cn";
 import { throwPermissionDenied } from "~/utils/permissionDenied";
@@ -83,18 +81,6 @@ const EMPTY_DIRECTORY_SYNC_STATUS: DirectorySyncStatus = {
   directories: [],
   groups: [],
 };
-
-// Per-org flag wins, else global (default off). Single knob for both SSO and
-// Directory Sync (no separate dsync flag).
-async function resolveHasSso(orgId: string): Promise<boolean> {
-  const org = await prisma.organization.findFirst({
-    where: { id: orgId },
-    select: { featureFlags: true },
-  });
-  const perOrg = (org?.featureFlags as Record<string, unknown> | null)?.[FEATURE_FLAG.hasSso];
-  if (perOrg === true) return true;
-  return (await flag({ key: FEATURE_FLAG.hasSso, defaultValue: false })) === true;
-}
 
 const EMPTY_SSO_STATUS = {
   hasIdpOrg: false,
@@ -147,7 +133,6 @@ export const loader = dashboardLoader(
         orgTitle: context.orgTitle,
         jitRoles: [] as Role[],
         directorySync: EMPTY_DIRECTORY_SYNC_STATUS,
-        hasSso: false,
         isEntitled: false,
       });
     }
@@ -158,12 +143,11 @@ export const loader = dashboardLoader(
       throwPermissionDenied();
     }
 
-    const [statusResult, allRoles, assignableIds, dsyncResult, hasSso] = await Promise.all([
+    const [statusResult, allRoles, assignableIds, dsyncResult] = await Promise.all([
       ssoController.getStatus(orgId),
       rbac.allRoles(orgId),
       rbac.getAssignableRoleIds(orgId),
       ssoController.getDirectorySyncStatus(orgId),
-      resolveHasSso(orgId),
     ]);
     const status = statusResult.isOk() ? statusResult.value : EMPTY_SSO_STATUS;
     const directorySync = dsyncResult.isOk() ? dsyncResult.value : EMPTY_DIRECTORY_SYNC_STATUS;
@@ -176,7 +160,6 @@ export const loader = dashboardLoader(
       orgTitle: context.orgTitle,
       jitRoles,
       directorySync,
-      hasSso,
       isEntitled: true,
     });
   }
@@ -386,7 +369,7 @@ function useOverrideDraft<T>(serverValue: T): {
 }
 
 export default function Page() {
-  const { status, orgTitle, jitRoles, directorySync, hasSso, isEntitled } =
+  const { status, orgTitle, jitRoles, directorySync, isEntitled } =
     useTypedLoaderData<typeof loader>();
   const organization = useOrganization();
 
@@ -477,7 +460,6 @@ export default function Page() {
               domains={status.domains}
               directorySync={directorySync}
               jitRoles={jitRoles}
-              hasSso={hasSso}
               onOpenSso={() => openPortal("sso")}
               onOpenDomain={() => openPortal("domain_verification")}
               onOpenDsync={() => openPortal("dsync")}
@@ -489,7 +471,6 @@ export default function Page() {
               activeConnections={activeConnections}
               jitRoles={jitRoles}
               directorySync={directorySync}
-              hasSso={hasSso}
               draftEnforced={draftEnforced}
               draftJitEnabled={draftJitEnabled}
               draftJitRoleId={draftJitRoleId}
@@ -588,7 +569,6 @@ function NoActiveConnectionState({
   domains,
   directorySync,
   jitRoles,
-  hasSso,
   onOpenSso,
   onOpenDomain,
   onOpenDsync,
@@ -596,7 +576,6 @@ function NoActiveConnectionState({
   domains: ReadonlyArray<DomainRow>;
   directorySync: DirectorySyncStatus;
   jitRoles: ReadonlyArray<Role>;
-  hasSso: boolean;
   onOpenSso: () => void;
   onOpenDomain: () => void;
   onOpenDsync: () => void;
@@ -648,7 +627,7 @@ function NoActiveConnectionState({
       )}
 
       {/* Directory Sync is independent of SSO (needs only a verified domain). */}
-      {hasVerifiedDomain && hasSso ? (
+      {hasVerifiedDomain ? (
         <DirectorySyncSection
           directorySync={directorySync}
           jitRoles={jitRoles}
@@ -719,7 +698,6 @@ function ActiveConnectionState({
   activeConnections,
   jitRoles,
   directorySync,
-  hasSso,
   draftEnforced,
   draftJitEnabled,
   draftJitRoleId,
@@ -741,7 +719,6 @@ function ActiveConnectionState({
   activeConnections: ReadonlyArray<{ id: string; name: string | null; connectionType: string }>;
   jitRoles: ReadonlyArray<Role>;
   directorySync: DirectorySyncStatus;
-  hasSso: boolean;
   draftEnforced: boolean;
   draftJitEnabled: boolean;
   draftJitRoleId: string;
@@ -841,13 +818,11 @@ function ActiveConnectionState({
         </SettingsActions>
       </SettingsSection>
 
-      {hasSso ? (
-        <DirectorySyncSection
-          directorySync={directorySync}
-          jitRoles={jitRoles}
-          onOpenPortal={() => onOpenPortal("dsync")}
-        />
-      ) : null}
+      <DirectorySyncSection
+        directorySync={directorySync}
+        jitRoles={jitRoles}
+        onOpenPortal={() => onOpenPortal("dsync")}
+      />
     </>
   );
 }

@@ -11,8 +11,8 @@ import {
 describe("parseStoredOrgFlags", () => {
   it("matches validatePartialFeatureFlags for an all-valid blob", () => {
     const blob = {
-      [FEATURE_FLAG.hasLogsPageAccess]: true,
-      [FEATURE_FLAG.taskEventRepository]: "clickhouse",
+      [FEATURE_FLAG.hasComputeAccess]: true,
+      [FEATURE_FLAG.workerQueueChannel]: "stable",
       [FEATURE_FLAG.computeMigrationFreePercentage]: "40",
     };
 
@@ -28,26 +28,26 @@ describe("parseStoredOrgFlags", () => {
 
   it("keeps the valid keys when one value is invalid", () => {
     const result = parseStoredOrgFlags({
-      [FEATURE_FLAG.hasLogsPageAccess]: true,
-      [FEATURE_FLAG.taskEventRepository]: "clickhouse",
-      [FEATURE_FLAG.realtimeBackend]: "not-a-backend",
+      [FEATURE_FLAG.hasComputeAccess]: true,
+      [FEATURE_FLAG.workerQueueChannel]: "stable",
+      [FEATURE_FLAG.snapshotStoreMode]: "not-a-mode",
     });
 
     expect(result.valid).toEqual({
-      [FEATURE_FLAG.hasLogsPageAccess]: true,
-      [FEATURE_FLAG.taskEventRepository]: "clickhouse",
+      [FEATURE_FLAG.hasComputeAccess]: true,
+      [FEATURE_FLAG.workerQueueChannel]: "stable",
     });
-    expect(result.invalid).toEqual({ [FEATURE_FLAG.realtimeBackend]: "not-a-backend" });
+    expect(result.invalid).toEqual({ [FEATURE_FLAG.snapshotStoreMode]: "not-a-mode" });
     expect(result.unknownKeys).toEqual({});
   });
 
   it("returns unknown keys with their raw values", () => {
     const result = parseStoredOrgFlags({
       someNewerFlag: { nested: 1 },
-      [FEATURE_FLAG.hasQueryAccess]: true,
+      [FEATURE_FLAG.hasDocsPanel]: true,
     });
 
-    expect(result.valid).toEqual({ [FEATURE_FLAG.hasQueryAccess]: true });
+    expect(result.valid).toEqual({ [FEATURE_FLAG.hasDocsPanel]: true });
     expect(result.invalid).toEqual({});
     expect(result.unknownKeys).toEqual({ someNewerFlag: { nested: 1 } });
   });
@@ -67,10 +67,6 @@ describe("parseStoredOrgFlags", () => {
 describe("ORG_LOCKED_FLAG_EFFECT", () => {
   it("classifies every org-locked flag and nothing else", () => {
     expect(Object.keys(ORG_LOCKED_FLAG_EFFECT).sort()).toEqual([...ORG_LOCKED_FLAGS].sort());
-  });
-
-  it("marks taskEventRepository as a live override", () => {
-    expect(ORG_LOCKED_FLAG_EFFECT[FEATURE_FLAG.taskEventRepository]).toBe("live");
   });
 });
 

@@ -43,7 +43,6 @@ import {
   normalizeThemePreference,
   type ThemePreference,
 } from "~/utils/themePreference";
-import { cachedFlag } from "~/v3/featureFlags.server";
 import { getTimezonePreference } from "./services/preferences/uiPreferences.server";
 import { appTitle } from "./utils/pageTitle";
 
@@ -92,11 +91,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const timezone = await getTimezonePreference(request);
 
   const user = await getUser(request);
-  // Feature-flagged; while off everyone stays on Dark at contrast 0. Admins
-  // always get it. Cached: this loader runs on every request and navigation.
-  const showThemeSwitcher = user
-    ? user.admin || (await cachedFlag({ key: "hasThemeSwitcher", defaultValue: false }))
-    : false;
+  const showThemeSwitcher = !!user;
   // Logged-out pages always render the branded dark look.
   const themePreference: ThemePreference = showThemeSwitcher
     ? normalizeThemePreference(user?.dashboardPreferences.theme)

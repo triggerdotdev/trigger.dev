@@ -10,11 +10,15 @@ import { setTimeout } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import {
-  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
+
+vi.mock("~/env.server", async (importOriginal) => {
+  const original = (await importOriginal()) as { env: Record<string, unknown> };
+  return { ...original, env: { ...original.env, WEBHOOK_ENABLED: "1" } };
+});
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -85,11 +89,7 @@ import {
   verifyTokenPreview,
   createWebhooksEndpointWriteTools,
 } from "~/mcp/tools/webhooksEndpointWrite.server";
-import {
-  createWebhooksReadTools,
-  WEBHOOKS_NOT_AVAILABLE,
-  WEBHOOKS_NOT_ENABLED,
-} from "~/mcp/tools/webhooksRead.server";
+import { createWebhooksReadTools, WEBHOOKS_NOT_ENABLED } from "~/mcp/tools/webhooksRead.server";
 import { createWebhookWaiterWriteTools } from "~/mcp/tools/webhooksWaiterWrite.server";
 import { webhooksWriteTools } from "~/mcp/tools/webhooksWrite.server";
 import type { McpToolDefinition } from "~/mcp/registry.server";
@@ -255,10 +255,6 @@ async function seed(prisma: PrismaClient, redisOptions: RedisOptions, engineDisa
 
   const a = await createTestOrgProjectWithMember(prisma);
   const b = await createTestOrgProjectWithMember(prisma);
-  await prisma.organization.update({
-    where: { id: a.organization.id },
-    data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, hasWebhooksAccess: true } },
-  });
   const sameOrgProject = await prisma.project.create({
     data: {
       name: "Other",
@@ -824,57 +820,6 @@ describe("hosted webhook endpoint write tools", () => {
     }
   );
 
-  // Catches: the organization webhooks access check removed from a tool.
-  containerTest(
-    "every tool says webhooks are not available without the feature and changes nothing",
-    async ({ prisma, redisOptions }) => {
-      const { a, call, own } = await seed(prisma, redisOptions);
-      const endpoint = await createEndpoint(prisma, own);
-      await prisma.organization.update({
-        where: { id: a.organization.id },
-        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
-      });
-      const tools = WRITE_TOOLS;
-
-      const outcomes: Record<string, string> = {};
-      for (const name of tools) {
-        outcomes[name] = textOf(await call(name, { endpointId: "payments" }));
-      }
-      const after = await prisma.webhookEndpoint.findFirstOrThrow({ where: { id: endpoint.id } });
-
-      expect(outcomes).toEqual(
-        Object.fromEntries(tools.map((name) => [name, WEBHOOKS_NOT_AVAILABLE]))
-      );
-      expect(after).toMatchObject({ status: "ACTIVE", manuallyDeactivatedAt: null });
-      expect(after.signingSecretKey).not.toBeNull();
-      expect(await verifyToken(prisma, endpoint.id)).toBeUndefined();
-    }
-  );
-
-  // Catches: a preview offered for approval although the organization has no webhooks, so the human approves a change the run then refuses.
-  containerTest(
-    "every tool refuses before a confirmation exists when the organization has no webhooks",
-    async ({ prisma, redisOptions }) => {
-      const { a, call, own } = await seed(prisma, redisOptions);
-      await createEndpoint(prisma, own);
-      await prisma.organization.update({
-        where: { id: a.organization.id },
-        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
-      });
-      resetConfirmations({ autoApprove: false });
-
-      const outcomes: Record<string, string> = {};
-      for (const name of WRITE_TOOLS) {
-        outcomes[name] = textOf(await call(name, { endpointId: "payments" }));
-      }
-
-      expect(outcomes).toEqual(
-        Object.fromEntries(WRITE_TOOLS.map((name) => [name, WEBHOOKS_NOT_AVAILABLE]))
-      );
-      expect(pending()).toEqual([]);
-    }
-  );
-
   // Catches: the endpoint id length bound removed, letting a preview outgrow the confirmation store.
   containerTest(
     "an oversized endpoint id is refused before a confirmation is created",
@@ -1408,33 +1353,6 @@ describe("cancel_webhook_waiter", () => {
         ],
       });
       expect(await waitpointRow(prisma, waiterId)).toMatchObject({ outputIsError: false });
-    }
-  );
-
-  // Catches: either webhooks access check (preview or run) removed from cancel_webhook_waiter.
-  containerTest(
-    "says webhooks are not available without the feature, before and after approval",
-    async ({ prisma, redisOptions }) => {
-      const { a, own, engine, waiterCall } = await waiterTools(prisma, redisOptions);
-      const endpoint = await createEndpoint(prisma, own);
-      const waiterId = await waiterOn(engine, endpoint, { "event.id": "evt_flag" });
-      await prisma.organization.update({
-        where: { id: a.organization.id },
-        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS } },
-      });
-      const args = { endpointId: "payments", waiterId };
-
-      resetConfirmations({ autoApprove: false });
-      const beforeApproval = await waiterCall("cancel_webhook_waiter", args);
-      resetConfirmations({ autoApprove: true });
-      const approved = await waiterCall("cancel_webhook_waiter", args);
-
-      expect([textOf(beforeApproval), textOf(approved)]).toEqual([
-        WEBHOOKS_NOT_AVAILABLE,
-        WEBHOOKS_NOT_AVAILABLE,
-      ]);
-      expect(pending()).toEqual([]);
-      expect(await waitpointRow(prisma, waiterId)).toMatchObject({ status: "PENDING" });
     }
   );
 

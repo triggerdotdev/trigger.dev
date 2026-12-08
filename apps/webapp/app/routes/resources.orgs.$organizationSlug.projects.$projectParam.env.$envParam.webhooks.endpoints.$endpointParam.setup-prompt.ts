@@ -6,7 +6,7 @@ import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
 import { requireUser } from "~/services/session.server";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { buildWebhookSetupPrompt, webhookSetupPromptSelect } from "~/v3/webhookSetupPrompt.server";
-import { requireWebhooksAccess } from "~/v3/webhooksAccess.server";
+import { requireWebhooksEnabled } from "~/v3/webhooksAccess.server";
 
 const ParamsSchema = EnvironmentParamSchema.extend({ endpointParam: z.string() });
 
@@ -19,7 +19,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const environment = await findEnvironmentBySlug(project.id, envParam, user.id);
   if (!environment) throw new Response("Environment not found", { status: 404 });
 
-  await requireWebhooksAccess(user, project.organizationId);
+  requireWebhooksEnabled();
 
   const endpoint = await webhookReplica.webhookEndpoint.findFirst({
     where: { friendlyId: endpointParam, runtimeEnvironmentId: environment.id },

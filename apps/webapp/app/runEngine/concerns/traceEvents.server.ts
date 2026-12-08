@@ -10,11 +10,7 @@ export class DefaultTraceEventsConcern implements TraceEventConcern {
     request: TriggerTaskRequest,
     parentStore: string | undefined
   ): Promise<{ repository: IEventRepository; store: string }> {
-    return await getEventRepository(
-      request.environment.organization.id,
-      request.environment.organization.featureFlags as Record<string, unknown>,
-      parentStore
-    );
+    return await getEventRepository(request.environment.organization.id, parentStore);
   }
 
   async traceRun<T>(

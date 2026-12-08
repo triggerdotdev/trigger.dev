@@ -31,7 +31,7 @@ import {
   organizationPath,
   v3PrivateConnectionsPath,
 } from "~/utils/pathBuilder";
-import { canAccessPrivateConnections } from "~/v3/canAccessPrivateConnections.server";
+import { featuresForRequest } from "~/features.server";
 import { useCurrentPlan } from "../_app.orgs.$organizationSlug/route";
 import { pageMeta } from "~/utils/pageTitle";
 
@@ -41,8 +41,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
   const userId = await requireUserId(request);
   const { organizationSlug } = OrganizationParamsSchema.parse(params);
 
-  const canAccess = await canAccessPrivateConnections({ organizationSlug, userId });
-  if (!canAccess) {
+  if (!featuresForRequest(request).hasPrivateConnections) {
     return redirect(organizationPath({ slug: organizationSlug }));
   }
 

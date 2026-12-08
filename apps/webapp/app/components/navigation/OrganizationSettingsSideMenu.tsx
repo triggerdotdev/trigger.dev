@@ -70,7 +70,7 @@ export function OrganizationSettingsSideMenu({
   isUsingPlugin: boolean;
   isSsoUsingPlugin: boolean;
 }) {
-  const { isManagedCloud, isMcpServerEnabled } = useFeatures();
+  const { isManagedCloud, isMcpServerEnabled, hasPrivateConnections } = useFeatures();
   const featureFlags = useFeatureFlags();
   const currentPlan = useCurrentPlan();
   const showSelfServe = useShowSelfServe();
@@ -187,7 +187,7 @@ export function OrganizationSettingsSideMenu({
               data-action="access"
             />
           )}
-          {featureFlags.hasPrivateConnections && (
+          {hasPrivateConnections && (
             <SideMenuItem
               name="Private Connections"
               icon={ChainLinkIcon}

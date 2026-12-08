@@ -99,7 +99,7 @@ import {
   hideCapturedWebhookSigningSecret,
   storeWebhookSigningSecret,
 } from "~/v3/webhookSigningSecret.server";
-import { requireWebhooksAccess } from "~/v3/webhooksAccess.server";
+import { requireWebhooksEnabled } from "~/v3/webhooksAccess.server";
 import { rbac } from "~/services/rbac.server";
 
 const EndpointParamSchema = EnvironmentParamSchema.extend({
@@ -122,7 +122,7 @@ async function requireWebhookAccess(request: Request, params: LoaderFunctionArgs
   const environment = await findEnvironmentBySlug(project.id, envParam, user.id);
   if (!environment) throw new Response("Environment not found", { status: 404 });
 
-  await requireWebhooksAccess(user, project.organizationId);
+  requireWebhooksEnabled();
 
   return { user, project, environment, endpointParam };
 }

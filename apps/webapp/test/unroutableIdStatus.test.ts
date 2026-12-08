@@ -730,7 +730,6 @@ const NEVER_ON = {
   outflowEnabled: true,
   realtimeNativeOnly: true,
   waitpointStoreEnabled: true,
-  realtimeBackend: "native",
 };
 const ON = { ...NEVER_ON, runResidencyEnabled: true };
 const SETUPS: Record<string, Record<string, unknown> | undefined> = {
@@ -1471,8 +1470,8 @@ describe("a new root of an enrolled organisation, with a store under m", () => {
           { realtimeNativeOnly: false },
           "cuid",
         ],
-        ["native-only, backend electric", {}, { realtimeBackend: "electric" }, "gen2:m"],
-        ["native-only, backend shadow", {}, { realtimeBackend: "shadow" }, "gen2:m"],
+        ["native-only, backend electric", { REALTIME_BACKEND_DEFAULT: "electric" }, {}, "gen2:m"],
+        ["native-only, backend shadow", { REALTIME_BACKEND_DEFAULT: "shadow" }, {}, "gen2:m"],
         [
           "native-only, native realtime off",
           { REALTIME_BACKEND_NATIVE_ENABLED: "0" },

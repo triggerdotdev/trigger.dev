@@ -6,7 +6,6 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
 import { describe, expect, vi } from "vitest";
 import {
-  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   uniqueId,
@@ -71,12 +70,6 @@ import { action as searchDashboardAgentLogs } from "~/routes/api.v1.dashboard-ag
 import { signPublicJwtActor } from "~/services/publicJwtActor.server";
 import { publicTokenSecret } from "~/services/publicTokenSubject.server";
 
-const LOGS_FLAGS = {
-  ...TEST_ORG_FEATURE_FLAGS,
-  hasLogsPageAccess: true,
-  taskEventRepository: "clickhouse_v2",
-};
-
 function tool(name: string, tools = createLogsTools()) {
   return tools.find((t) => t.name === name)!.handler;
 }
@@ -132,10 +125,6 @@ async function seed(prisma: PrismaClient, clickhouseUrl: string) {
 
   const a = await createTestOrgProjectWithMember(prisma);
   const b = await createTestOrgProjectWithMember(prisma);
-  await prisma.organization.updateMany({
-    where: { id: { in: [a.organization.id, b.organization.id] } },
-    data: { featureFlags: LOGS_FLAGS },
-  });
   const env = (org: typeof a, type: "PRODUCTION" | "STAGING") =>
     createRuntimeEnvironment(prisma, {
       projectId: org.project.id,
@@ -196,7 +185,7 @@ const listedMessages = (text: string) =>
 const listedIds = (text: string) => [...text.matchAll(/\| id: (.+)$/gm)].map((m) => m[1]);
 
 containerTestWithClickhouse(
-  "Ask Trigger log search requires verified user delegation, collection read scope and Logs access",
+  "Ask Trigger log search requires verified user delegation and collection read scope",
   async ({ prisma, clickhouseContainer }) => {
     const { a, clickhouse, prod, staging } = await seed(
       prisma,
@@ -285,12 +274,6 @@ containerTestWithClickhouse(
       complete: true,
       retentionClamped: true,
     });
-
-    await prisma.organization.update({
-      where: { id: a.organization.id },
-      data: { featureFlags: { ...LOGS_FLAGS, hasLogsPageAccess: false } },
-    });
-    expect((await search(["read:runs"])).status).toBe(403);
   }
 );
 
@@ -319,31 +302,6 @@ describe("search_logs", () => {
       for (const [args, expected] of cases) {
         const text = textOf(await call("search_logs", args));
         expect(listedMessages(text), JSON.stringify(args)).toEqual(expected);
-      }
-    }
-  );
-
-  // Catches: the Logs access gate skipped, so an organization without Logs gets data.
-  containerTestWithClickhouse(
-    "denies an organization without Logs access",
-    async ({ prisma, clickhouseContainer }) => {
-      const { a, clickhouse, prod, call } = await seed(
-        prisma,
-        clickhouseContainer.getConnectionUrl()
-      );
-      await insertLogs(clickhouse, [{ ...prod, message: "secret log" }]);
-      await prisma.organization.update({
-        where: { id: a.organization.id },
-        data: { featureFlags: { ...TEST_ORG_FEATURE_FLAGS, taskEventRepository: "clickhouse_v2" } },
-      });
-
-      for (const [name, args] of [
-        ["search_logs", {}],
-        ["get_log", { logId: "t::s::run_1::0" }],
-      ] as const) {
-        const result = await call(name, args);
-        expect(result.isError, name).toBe(true);
-        expect(textOf(result), name).toContain("Logs are not available");
       }
     }
   );

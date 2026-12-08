@@ -133,7 +133,7 @@ describe("admin feature flags action", () => {
     await seed(prisma);
 
     const response = await post("localhost:3030", {
-      flags: { [FEATURE_FLAG.realtimeBackend]: "not-a-backend" },
+      flags: { [FEATURE_FLAG.snapshotStoreMode]: "not-a-mode" },
     });
 
     expect(response.status).toBe(400);
@@ -144,11 +144,11 @@ describe("admin feature flags action", () => {
     await seed(prisma);
 
     await post("localhost:3030", {
-      flags: { [FEATURE_FLAG.hasAiAccess]: true },
+      flags: { [FEATURE_FLAG.hasDocsPanel]: true },
       unlockLockedFlags: false,
     });
 
-    expect(await readFlag(prisma, FEATURE_FLAG.hasAiAccess)).toBe(true);
+    expect(await readFlag(prisma, FEATURE_FLAG.hasDocsPanel)).toBe(true);
     expect(await readFlag(prisma, FEATURE_FLAG.mollifierEnabled)).toBeUndefined();
     expect(await readFlag(prisma, FEATURE_FLAG.defaultWorkerInstanceGroupId)).toBe(WORKER_GROUP_ID);
   });

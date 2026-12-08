@@ -125,6 +125,7 @@ mode: "wide"
 | `DEPLOY_REGISTRY_NAMESPACE`                      | No       | trigger               | Deploy registry namespace.                                                                                         |
 | `DEPLOY_REGISTRY_ECR_DEFAULT_REPOSITORY_POLICY`  | No       | —                     | Raw IAM policy JSON applied via SetRepositoryPolicy to every ECR repo created by the webapp. Use to grant cross-account pull access to EKS workers when the ECR account is separate from the cluster account. |
 | `DEPLOY_IMAGE_PLATFORM`                          | No       | linux/amd64           | Deploy image platform, same values as docker `--platform` flag.                                                    |
+| `DEPLOY_BUILD_PATH`                              | No       | depot                 | How CLI deploys build when billing and the build server are configured. One of `depot`, `native`, `native_local_bundle`. Other installs always use `depot`. |
 | `DEPLOY_BASE_IMAGES`                             | No       | —                     | Base images every deploy must build on, as comma-separated `runtime=image@sha256:<digest>`. See [custom base images](/self-hosting/overview#custom-base-images). |
 | `DEPLOY_BUILD_BASE_IMAGES`                       | No       | —                     | Build-stage images, in the same format as `DEPLOY_BASE_IMAGES`. See [custom base images](/self-hosting/overview#custom-base-images). |
 | `DEPLOY_TIMEOUT_MS`                              | No       | 480000 (8m)           | Deploy timeout (ms).                                                                                               |
@@ -198,7 +199,7 @@ mode: "wide"
 | `EVENTS_CLICKHOUSE_RETENTION_DAYS`               | No       | 30                    | Days to keep task events stored in ClickHouse (`clickhouse_v2`). The table deletes them 7 days after that. Only applies to events written after a change: existing events keep the expiry they were stored with. Set `365` to keep the previous one-year retention. With Docker set it in `.env`, with the Helm chart through `webapp.extraEnvVars`.|
 | **Realtime**                                     |          |                       |                                                                                                                    |
 | `REALTIME_BACKEND_NATIVE_ENABLED`                | No       | 0                     | Set to `1` to enable native realtime run subscriptions and change notifications. When `0`, subscriptions use Electric. The Helm chart sets this to `1`. |
-| `REALTIME_BACKEND_DEFAULT`                       | No       | electric              | Backend for run subscriptions when native realtime is enabled and no `realtimeBackend` feature-flag override is set. One of `electric`, `native`, `shadow`. The Helm chart sets this to `native`. Separate from realtime stream version settings. |
+| `REALTIME_BACKEND_DEFAULT`                       | No       | electric              | Backend for run subscriptions when native realtime is enabled. One of `electric`, `native`, `shadow`. The Helm chart sets this to `native`. Separate from realtime stream version settings. |
 | `REALTIME_STREAM_VERSION`                        | No       | v1                    | Stream version exposed to tasks via the `TRIGGER_REALTIME_STREAM_VERSION` variable. Distinct from `REALTIME_STREAMS_DEFAULT_VERSION`. One of `v1`, `v2`. |
 | `REALTIME_STREAM_MAX_LENGTH`                     | No       | 1000                  | Realtime stream max length.                                                                                        |
 | `REALTIME_STREAM_TTL`                            | No       | 86400 (1d)            | Realtime stream TTL (s).                                                                                           |
@@ -261,8 +262,7 @@ mode: "wide"
 Hosted webhooks are off on a self-hosted instance until you turn them on:
 
 1. Run a Redis (or Valkey) cluster for webhooks and point `WEBHOOK_REDIS_HOST` and `WEBHOOK_REDIS_PORT` at one of its nodes. The webhook engine connects in cluster mode, so a standalone Redis won't work.
-2. Set `WEBHOOK_ENABLED=1` on the webapp.
-3. Give organizations access with the `hasWebhooksAccess` feature flag: turn it on for everyone on the admin dashboard's **Global Feature Flags** page, or for one organization from its feature flags on the **Organizations** page. An organization without it doesn't see Webhooks in the dashboard, and its deploys don't sync endpoints.
+2. Set `WEBHOOK_ENABLED=1` on the webapp. Without it, Webhooks doesn't show in the dashboard and deploys don't sync endpoints.
 
 Webhook URLs are served from `WEBHOOK_INGRESS_ORIGIN`, which defaults to `API_ORIGIN`, so providers need to reach that origin from the internet.
 
@@ -270,11 +270,10 @@ The Docker Compose setup only passes the variables listed under the webapp servi
 
 ## Logs page
 
-The dashboard [Logs page](/observability/logs) needs three things on a self-hosted instance:
+The dashboard [Logs page](/observability/logs) needs two things on a self-hosted instance:
 
 1. Store task events in ClickHouse: set `EVENT_REPOSITORY_DEFAULT_STORE=clickhouse_v2` (the default is `postgres`). See [Task events](/self-hosting/docker#task-events). The Logs page only searches events stored in ClickHouse. Switching the default doesn't move existing runs, and runs that already write to PostgreSQL keep writing there.
 2. Set `LOGS_SEARCH_DUAL_WRITE_ACTIVE=on` so new logs are also written to the table the Logs page searches. It's `off` by default, which leaves the page empty. It doesn't backfill: logs written before you turn it on aren't searchable. Setting it back to `off` stops new writes but keeps the rows already written. To turn it on for some organizations only, set it to `by-id` and list their IDs, comma-separated, in `LOGS_SEARCH_DUAL_WRITE_ORGANIZATION_IDS`.
-3. Give organizations access with the `hasLogsPageAccess` feature flag: turn it on for everyone on the admin dashboard's **Global Feature Flags** page, or for one organization from its feature flags on the **Organizations** page. Without it, only admins see **Logs** in the sidebar.
 
 The Logs page searches at most 30 days back, which isn't configurable. The search table keeps rows for 90 days.
 

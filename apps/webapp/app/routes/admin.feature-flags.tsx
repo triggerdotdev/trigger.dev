@@ -6,7 +6,6 @@ import { typedjson, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { LockClosedIcon } from "@heroicons/react/20/solid";
 import { prisma } from "~/db.server";
-import { env } from "~/env.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import {
   FEATURE_FLAG,
@@ -64,11 +63,6 @@ export const loader = dashboardLoader(
     ]);
     const controlTypes = getAllFlagControlTypes();
 
-    // Resolve env-based defaults for locked flags
-    const resolvedDefaults: Record<string, string> = {
-      [FEATURE_FLAG.taskEventRepository]: env.EVENT_REPOSITORY_DEFAULT_STORE,
-    };
-
     // Look up worker group name if the flag is set
     const workerGroupId = (globalFlags as Record<string, unknown>)?.[
       FEATURE_FLAG.defaultWorkerInstanceGroupId
@@ -83,7 +77,6 @@ export const loader = dashboardLoader(
     return typedjson({
       globalFlags,
       controlTypes,
-      resolvedDefaults,
       workerGroupName,
       workerGroups,
       isManagedCloud,
@@ -154,14 +147,8 @@ export const action = dashboardAction(
 );
 
 export default function AdminFeatureFlagsRoute() {
-  const {
-    globalFlags,
-    controlTypes,
-    resolvedDefaults,
-    workerGroupName,
-    workerGroups,
-    isManagedCloud,
-  } = useTypedLoaderData<typeof loader>();
+  const { globalFlags, controlTypes, workerGroupName, workerGroups, isManagedCloud } =
+    useTypedLoaderData<typeof loader>();
   const saveFetcher = useFetcher<{ success?: boolean; error?: string }>();
 
   const [values, setValues] = useState<Record<string, unknown>>({});
@@ -220,7 +207,6 @@ export default function AdminFeatureFlagsRoute() {
   };
 
   const typedControlTypes = controlTypes as Record<string, FlagControlType>;
-  const typedResolvedDefaults = resolvedDefaults as Record<string, string>;
   const allFlags = (globalFlags ?? {}) as Record<string, unknown>;
   const sortedFlagKeys = Object.keys(typedControlTypes).sort();
   const workerGroupMap = new Map((workerGroups as WorkerGroup[]).map((wg) => [wg.id, wg.name]));
@@ -266,7 +252,6 @@ export default function AdminFeatureFlagsRoute() {
                   key={key}
                   flagKey={key}
                   value={allFlags[key]}
-                  resolvedDefault={typedResolvedDefaults[key]}
                   workerGroupName={workerGroupName as string | undefined}
                 />
               );
@@ -299,9 +284,7 @@ export default function AdminFeatureFlagsRoute() {
                       ? isWorkerGroup
                         ? resolveWorkerGroupDisplay(values[key] as string)
                         : `value: ${String(values[key])}`
-                      : typedResolvedDefaults[key]
-                        ? `${typedResolvedDefaults[key]} (from env)`
-                        : "not set"}
+                      : "not set"}
                   </div>
                 </div>
 
@@ -428,12 +411,10 @@ export default function AdminFeatureFlagsRoute() {
 function LockedFlagRow({
   flagKey,
   value,
-  resolvedDefault,
   workerGroupName,
 }: {
   flagKey: string;
   value: unknown;
-  resolvedDefault: string | undefined;
   workerGroupName: string | undefined;
 }) {
   const isSet = value !== undefined;
@@ -446,8 +427,6 @@ function LockedFlagRow({
     } else {
       displayValue = String(value);
     }
-  } else if (resolvedDefault) {
-    displayValue = `${resolvedDefault} (from env)`;
   } else {
     displayValue = "not set (required)";
   }

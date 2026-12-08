@@ -1,12 +1,10 @@
 import { prisma } from "~/db.server";
 import { env } from "~/env.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
 
 /**
- * Whether the in-dashboard AI agent is available to this user in this org, per the
- * `hasDashboardAgentAccess` flag with a per-org override winning. Must stay server-side.
- * Both env defaults are off, so an unflagged install has no agent and can start no session.
+ * Whether the in-dashboard AI agent is available to this user: on for everyone when
+ * DASHBOARD_AGENT_ENABLED is set, and for admins and impersonators when
+ * DASHBOARD_AGENT_ADMIN_PREVIEW is set. Must stay server-side.
  */
 export async function canAccessDashboardAgent(options: {
   userId: string;
@@ -14,39 +12,17 @@ export async function canAccessDashboardAgent(options: {
   // which is read off the user row instead so both answer the preview the same way.
   isAdmin?: boolean;
   isImpersonating: boolean;
-  organizationSlug: string;
-  // The org's already-loaded `featureFlags`. Omitted means we query the org ourselves.
-  orgFeatureFlags?: Record<string, unknown> | null;
 }): Promise<boolean> {
-  const { userId, isAdmin, isImpersonating, organizationSlug, orgFeatureFlags } = options;
+  const { userId, isAdmin, isImpersonating } = options;
+
+  if (env.DASHBOARD_AGENT_ENABLED === "1") return true;
 
   if (env.DASHBOARD_AGENT_ADMIN_PREVIEW === "1") {
     const admin =
       isAdmin ??
       (await prisma.user.findFirst({ where: { id: userId }, select: { admin: true } }))?.admin;
-    if (admin || isImpersonating) return true;
+    return Boolean(admin || isImpersonating);
   }
 
-  let overrides = orgFeatureFlags;
-  if (overrides === undefined) {
-    const org = await prisma.organization.findFirst({
-      where: {
-        slug: organizationSlug,
-        members: { some: { userId } },
-      },
-      select: {
-        featureFlags: true,
-      },
-    });
-    overrides = (org?.featureFlags as Record<string, unknown>) ?? {};
-  }
-
-  const flag = makeFlag();
-  const flagResult = await flag({
-    key: FEATURE_FLAG.hasDashboardAgentAccess,
-    defaultValue: env.DASHBOARD_AGENT_ENABLED === "1",
-    overrides: overrides ?? {},
-  });
-
-  return Boolean(flagResult);
+  return false;
 }

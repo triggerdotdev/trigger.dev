@@ -448,9 +448,9 @@ describe("stampBooleanFlip", () => {
 
   // Catches: a save that does not set the switch gaining a stamp.
   it("returns outgoing flags with no valid value of the key unchanged", () => {
-    const outgoing = { runResidencyEnabled: "true", hasQueryAccess: true };
+    const outgoing = { runResidencyEnabled: "true", hasDocsPanel: true };
     expect(flip({ runResidencyEnabled: true }, null, outgoing)).toBe(outgoing);
-    expect(outgoing).toEqual({ runResidencyEnabled: "true", hasQueryAccess: true });
+    expect(outgoing).toEqual({ runResidencyEnabled: "true", hasDocsPanel: true });
     expect(flip({ runResidencyEnabled: true }, null, {})).toEqual({});
   });
 });
@@ -480,9 +480,9 @@ describe("stampBooleanRemoval", () => {
 
   // Catches: a removal inventing a stamp where there was nothing.
   it("own with neither writes no stamp key", () => {
-    expect(
-      stampBooleanRemoval(SWITCH, { hasQueryAccess: true }, { hasQueryAccess: true }, T)
-    ).toEqual({ hasQueryAccess: true });
+    expect(stampBooleanRemoval(SWITCH, { hasDocsPanel: true }, { hasDocsPanel: true }, T)).toEqual({
+      hasDocsPanel: true,
+    });
   });
 });
 
@@ -847,7 +847,7 @@ describe("storeFlagChangeRefusal", () => {
   });
 
   it("allows an unrelated key", () => {
-    expect(refusal(PENDING_ON, PENDING_ON, { hasLogsPageAccess: true }, T + 1_000)).toBeUndefined();
+    expect(refusal(PENDING_ON, PENDING_ON, { hasComputeAccess: true }, T + 1_000)).toBeUndefined();
   });
 
   it("allows a change once the grace ends", () => {

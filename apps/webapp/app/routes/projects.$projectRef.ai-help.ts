@@ -49,8 +49,6 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
     userId,
     isAdmin: showAdminUi && user.admin,
     isImpersonating: showAdminUi && user.isImpersonating,
-    organizationSlug: project.organization.slug,
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
   });
 
   if (!canOpenAgent) {

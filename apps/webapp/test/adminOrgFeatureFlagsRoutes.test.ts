@@ -150,9 +150,9 @@ async function expectSwitchStampFromDbClock(
 }
 
 const MIXED = {
-  hasLogsPageAccess: true,
-  taskEventRepository: "clickhouse",
-  realtimeBackend: "not-a-backend",
+  hasComputeAccess: true,
+  workerQueueChannel: "stable",
+  snapshotStoreMode: "not-a-mode",
   someNewerFlag: true,
 };
 
@@ -162,8 +162,8 @@ describe("v2 org flags loader", () => {
 
     const data = await callV2Loader(orgId);
 
-    expect(data.orgFlags).toEqual({ hasLogsPageAccess: true, taskEventRepository: "clickhouse" });
-    expect(data.invalidOrgFlags).toEqual({ realtimeBackend: "not-a-backend" });
+    expect(data.orgFlags).toEqual({ hasComputeAccess: true, workerQueueChannel: "stable" });
+    expect(data.invalidOrgFlags).toEqual({ snapshotStoreMode: "not-a-mode" });
     expect(JSON.stringify(data)).not.toContain("someNewerFlag");
   });
 });
@@ -173,90 +173,90 @@ describe("v2 org flags action", () => {
     "keeps an invalid stored value the body sends back unchanged",
     async ({ prisma }) => {
       const orgId = await seedOrg(prisma, {
-        hasLogsPageAccess: true,
-        realtimeBackend: "not-a-backend",
+        hasComputeAccess: true,
+        snapshotStoreMode: "not-a-mode",
       });
 
       const res = await callV2Action(orgId, {
-        hasLogsPageAccess: false,
-        realtimeBackend: "not-a-backend",
+        hasComputeAccess: false,
+        snapshotStoreMode: "not-a-mode",
       });
 
       expect(res.status).toBe(200);
       expect(await storedFlags(prisma, orgId)).toEqual({
-        hasLogsPageAccess: false,
-        realtimeBackend: "not-a-backend",
+        hasComputeAccess: false,
+        snapshotStoreMode: "not-a-mode",
       });
     }
   );
 
   postgresTest("removes an invalid stored value the body leaves out", async ({ prisma }) => {
     const orgId = await seedOrg(prisma, {
-      hasLogsPageAccess: true,
-      realtimeBackend: "not-a-backend",
+      hasComputeAccess: true,
+      snapshotStoreMode: "not-a-mode",
     });
 
-    await callV2Action(orgId, { hasLogsPageAccess: true });
+    await callV2Action(orgId, { hasComputeAccess: true });
 
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasLogsPageAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasComputeAccess: true });
   });
 
   postgresTest("rejects a new invalid value and writes nothing", async ({ prisma }) => {
-    const stored = { hasLogsPageAccess: true, realtimeBackend: "not-a-backend" };
+    const stored = { hasComputeAccess: true, snapshotStoreMode: "not-a-mode" };
     const orgId = await seedOrg(prisma, stored);
 
     const res = await callV2Action(orgId, {
-      hasLogsPageAccess: false,
-      realtimeBackend: "still-not-a-backend",
+      hasComputeAccess: false,
+      snapshotStoreMode: "still-not-a-mode",
     });
 
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toContain("realtimeBackend");
+    expect((await res.json()).error).toContain("snapshotStoreMode");
     expect(await storedFlags(prisma, orgId)).toEqual(stored);
   });
 
   postgresTest("rejects an unknown key the org doesn't store", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { hasLogsPageAccess: true });
+    const orgId = await seedOrg(prisma, { hasComputeAccess: true });
 
     const res = await callV2Action(orgId, { notAFlag: true });
 
     expect(res.status).toBe(400);
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasLogsPageAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasComputeAccess: true });
   });
 
   postgresTest("keeps stored keys unknown to this release", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { someNewerFlag: true, hasLogsPageAccess: true });
+    const orgId = await seedOrg(prisma, { someNewerFlag: true, hasComputeAccess: true });
 
-    await callV2Action(orgId, { hasLogsPageAccess: false });
+    await callV2Action(orgId, { hasComputeAccess: false });
 
     expect(await storedFlags(prisma, orgId)).toEqual({
       someNewerFlag: true,
-      hasLogsPageAccess: false,
+      hasComputeAccess: false,
     });
   });
 
   postgresTest("keeps the locked live override across an unrelated save", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { taskEventRepository: "clickhouse" });
+    const orgId = await seedOrg(prisma, { workerQueueChannel: "stable" });
     const { orgFlags, invalidOrgFlags } = await callV2Loader(orgId);
 
     // What the dialog posts after toggling one unrelated flag.
-    await callV2Action(orgId, { ...orgFlags, ...invalidOrgFlags, hasQueryAccess: true });
+    await callV2Action(orgId, { ...orgFlags, ...invalidOrgFlags, hasDocsPanel: true });
 
     expect(await storedFlags(prisma, orgId)).toEqual({
-      taskEventRepository: "clickhouse",
-      hasQueryAccess: true,
+      workerQueueChannel: "stable",
+      hasDocsPanel: true,
     });
   });
 
   postgresTest("unsetting the locked live override removes it", async ({ prisma }) => {
     const orgId = await seedOrg(prisma, {
-      taskEventRepository: "clickhouse",
-      hasQueryAccess: true,
+      workerQueueChannel: "stable",
+      hasDocsPanel: true,
     });
 
-    await callV2Action(orgId, { hasQueryAccess: true });
+    await callV2Action(orgId, { hasDocsPanel: true });
 
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasQueryAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasDocsPanel: true });
   });
 
   postgresTest("a runOpsMintKind flip is still grace-stamped", async ({ prisma }) => {
@@ -272,36 +272,36 @@ describe("v2 org flags action", () => {
 
   // Catches: the v2 route storing a mint grace stamp the caller sent instead of computing it.
   postgresTest("does not store a body-supplied mint grace stamp", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { hasLogsPageAccess: true });
+    const orgId = await seedOrg(prisma, { hasComputeAccess: true });
 
     const res = await callV2Action(orgId, {
-      hasLogsPageAccess: true,
+      hasComputeAccess: true,
       runOpsMintKindPrev: "runOpsId",
       runOpsMintKindFlippedAt: "2026-01-01T00:00:00.000Z",
     });
 
     expect(res.status).toBe(200);
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasLogsPageAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasComputeAccess: true });
   });
 
   // Catches: a v2 save that resends the same mint kind re-stamping or dropping the grace stamp.
   postgresTest("a save with the same runOpsMintKind keeps the stamps", async ({ prisma }) => {
     const orgId = await seedOrg(prisma, STAMPED);
 
-    await callV2Action(orgId, { runOpsMintKind: "runOpsId", hasQueryAccess: true });
+    await callV2Action(orgId, { runOpsMintKind: "runOpsId", hasDocsPanel: true });
 
-    expect(await storedFlags(prisma, orgId)).toEqual({ ...STAMPED, hasQueryAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ ...STAMPED, hasDocsPanel: true });
   });
 
   // Catches: a v2 save that removes runOpsMintKind but leaves its grace stamp behind.
   postgresTest(
     "a save without runOpsMintKind removes the kind and both stamps",
     async ({ prisma }) => {
-      const orgId = await seedOrg(prisma, { ...STAMPED, hasQueryAccess: true });
+      const orgId = await seedOrg(prisma, { ...STAMPED, hasDocsPanel: true });
 
-      await callV2Action(orgId, { hasQueryAccess: true });
+      await callV2Action(orgId, { hasDocsPanel: true });
 
-      expect(await storedFlags(prisma, orgId)).toEqual({ hasQueryAccess: true });
+      expect(await storedFlags(prisma, orgId)).toEqual({ hasDocsPanel: true });
     }
   );
 
@@ -321,21 +321,21 @@ describe("v2 org flags action", () => {
 
   // Catches: the v2 route storing a switch stamp the caller sent instead of computing it.
   postgresTest("does not store a body-supplied switch grace stamp", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { hasLogsPageAccess: true });
+    const orgId = await seedOrg(prisma, { hasComputeAccess: true });
 
-    const res = await callV2Action(orgId, { hasLogsPageAccess: true, ...SWITCH_STAMP_ON });
+    const res = await callV2Action(orgId, { hasComputeAccess: true, ...SWITCH_STAMP_ON });
 
     expect(res.status).toBe(200);
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasLogsPageAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasComputeAccess: true });
   });
 
   // Catches: removing an on switch without a stamp recording on (a merge-style removal).
   postgresTest(
     "removing an on switch stores no switch and a stamp recording on",
     async ({ prisma }) => {
-      const orgId = await seedOrg(prisma, { runResidencyEnabled: true, hasQueryAccess: true });
+      const orgId = await seedOrg(prisma, { runResidencyEnabled: true, hasDocsPanel: true });
 
-      await callV2Action(orgId, { hasQueryAccess: true });
+      await callV2Action(orgId, { hasDocsPanel: true });
 
       const stored = (await storedFlags(prisma, orgId)) as Record<string, unknown>;
       expect(stored).not.toHaveProperty("runResidencyEnabled");
@@ -350,13 +350,13 @@ describe("v2 org flags action", () => {
   postgresTest(
     "a save that leaves the switch unset carries the organisation's stamp",
     async ({ prisma }) => {
-      const orgId = await seedOrg(prisma, { ...SWITCH_STAMP_ON, hasQueryAccess: true });
+      const orgId = await seedOrg(prisma, { ...SWITCH_STAMP_ON, hasDocsPanel: true });
 
-      await callV2Action(orgId, { hasQueryAccess: false });
+      await callV2Action(orgId, { hasDocsPanel: false });
 
       expect(await storedFlags(prisma, orgId)).toEqual({
         ...SWITCH_STAMP_ON,
-        hasQueryAccess: false,
+        hasDocsPanel: false,
       });
     }
   );
@@ -401,27 +401,27 @@ describe("v2 org flags action", () => {
   postgresTest(
     "a save of another flag stores no switch key for an org with no switch",
     async ({ prisma }) => {
-      const orgId = await seedOrg(prisma, { hasQueryAccess: true });
+      const orgId = await seedOrg(prisma, { hasDocsPanel: true });
       await seedGlobalFlags(prisma, {
         runResidencyEnabled: true,
         runResidencyEnabledPrev: false,
         runResidencyEnabledFlippedAt: "2026-01-01T00:00:00.000Z",
       });
 
-      await callV2Action(orgId, { hasQueryAccess: false, hasLogsPageAccess: true });
+      await callV2Action(orgId, { hasDocsPanel: false, hasComputeAccess: true });
 
       expect(await storedFlags(prisma, orgId)).toEqual({
-        hasQueryAccess: false,
-        hasLogsPageAccess: true,
+        hasDocsPanel: false,
+        hasComputeAccess: true,
       });
     }
   );
 
   postgresTest("clear-all clears every known flag", async ({ prisma }) => {
     const orgId = await seedOrg(prisma, {
-      hasLogsPageAccess: true,
-      taskEventRepository: "clickhouse",
-      realtimeBackend: "not-a-backend",
+      hasComputeAccess: true,
+      workerQueueChannel: "stable",
+      snapshotStoreMode: "not-a-mode",
     });
 
     const res = await callV2Action(orgId, null);
@@ -442,10 +442,10 @@ describe("v2 org flags action", () => {
   postgresTest(
     "unsetting the last visible flag in the dialog keeps hidden keys",
     async ({ prisma }) => {
-      const orgId = await seedOrg(prisma, { hasQueryAccess: true, someNewerFlag: true });
+      const orgId = await seedOrg(prisma, { hasDocsPanel: true, someNewerFlag: true });
       const { orgFlags, invalidOrgFlags } = await callV2Loader(orgId);
       const draft: Record<string, unknown> = { ...orgFlags, ...invalidOrgFlags };
-      delete draft.hasQueryAccess;
+      delete draft.hasDocsPanel;
 
       // What the dialog posts once nothing is left to override.
       await callV2Action(orgId, Object.keys(draft).length === 0 ? null : draft);
@@ -464,41 +464,41 @@ describe("v1 org flags API", () => {
       const data = await (await callV1(v1Loader, orgId)).json();
 
       expect(data.featureFlags).toEqual({
-        hasLogsPageAccess: true,
-        taskEventRepository: "clickhouse",
+        hasComputeAccess: true,
+        workerQueueChannel: "stable",
       });
     }
   );
 
   postgresTest("merge write keeps invalid and unknown stored values", async ({ prisma }) => {
     const orgId = await seedOrg(prisma, {
-      hasLogsPageAccess: true,
-      realtimeBackend: "not-a-backend",
+      hasComputeAccess: true,
+      snapshotStoreMode: "not-a-mode",
       someNewerFlag: 1,
     });
 
-    const res = await callV1(v1Action, orgId, { hasQueryAccess: true });
+    const res = await callV1(v1Action, orgId, { hasDocsPanel: true });
 
     expect(res.status).toBe(200);
     expect(await storedFlags(prisma, orgId)).toEqual({
-      hasLogsPageAccess: true,
-      realtimeBackend: "not-a-backend",
+      hasComputeAccess: true,
+      snapshotStoreMode: "not-a-mode",
       someNewerFlag: 1,
-      hasQueryAccess: true,
+      hasDocsPanel: true,
     });
     expect((await res.json()).featureFlags).toEqual({
-      hasLogsPageAccess: true,
-      hasQueryAccess: true,
+      hasComputeAccess: true,
+      hasDocsPanel: true,
     });
   });
 
   postgresTest("an invalid request body is still rejected", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { hasLogsPageAccess: true });
+    const orgId = await seedOrg(prisma, { hasComputeAccess: true });
 
-    const res = await callV1(v1Action, orgId, { realtimeBackend: "not-a-backend" });
+    const res = await callV1(v1Action, orgId, { snapshotStoreMode: "not-a-mode" });
 
     expect(res.status).toBe(400);
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasLogsPageAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasComputeAccess: true });
   });
 
   // Catches: a v1 mint kind change that is not grace-stamped.
@@ -515,7 +515,7 @@ describe("v1 org flags API", () => {
 
   // Catches: the v1 route storing a mint grace stamp the caller sent instead of computing it.
   postgresTest("does not store a body-supplied mint grace stamp", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { hasLogsPageAccess: true });
+    const orgId = await seedOrg(prisma, { hasComputeAccess: true });
 
     const res = await callV1(v1Action, orgId, {
       runOpsMintKindPrev: "runOpsId",
@@ -523,7 +523,7 @@ describe("v1 org flags API", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasLogsPageAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasComputeAccess: true });
   });
 
   // Catches: a v1 save that resends the same mint kind re-stamping or dropping the grace stamp.
@@ -550,12 +550,12 @@ describe("v1 org flags API", () => {
 
   // Catches: the v1 route storing a switch stamp the caller sent instead of computing it.
   postgresTest("does not store a body-supplied switch grace stamp", async ({ prisma }) => {
-    const orgId = await seedOrg(prisma, { hasLogsPageAccess: true });
+    const orgId = await seedOrg(prisma, { hasComputeAccess: true });
 
     const res = await callV1(v1Action, orgId, SWITCH_STAMP_ON);
 
     expect(res.status).toBe(200);
-    expect(await storedFlags(prisma, orgId)).toEqual({ hasLogsPageAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ hasComputeAccess: true });
   });
 
   // Catches: an override of off equal to the global value replacing the stamp that records on.
@@ -593,27 +593,27 @@ describe("v1 org flags API", () => {
     const seeded = { runResidencyEnabled: false, ...SWITCH_STAMP_ON };
     const orgId = await seedOrg(prisma, seeded);
 
-    await callV1(v1Action, orgId, { hasQueryAccess: true });
+    await callV1(v1Action, orgId, { hasDocsPanel: true });
 
-    expect(await storedFlags(prisma, orgId)).toEqual({ ...seeded, hasQueryAccess: true });
+    expect(await storedFlags(prisma, orgId)).toEqual({ ...seeded, hasDocsPanel: true });
   });
 
   // Catches: a save of another flag writing a switch key for an organisation that has none.
   postgresTest(
     "a save of another flag stores no switch key for an org with no switch",
     async ({ prisma }) => {
-      const orgId = await seedOrg(prisma, { hasLogsPageAccess: true });
+      const orgId = await seedOrg(prisma, { hasComputeAccess: true });
       await seedGlobalFlags(prisma, {
         runResidencyEnabled: true,
         runResidencyEnabledPrev: false,
         runResidencyEnabledFlippedAt: "2026-01-01T00:00:00.000Z",
       });
 
-      await callV1(v1Action, orgId, { hasQueryAccess: true });
+      await callV1(v1Action, orgId, { hasDocsPanel: true });
 
       expect(await storedFlags(prisma, orgId)).toEqual({
-        hasLogsPageAccess: true,
-        hasQueryAccess: true,
+        hasComputeAccess: true,
+        hasDocsPanel: true,
       });
     }
   );
@@ -637,7 +637,7 @@ describe("org store flag changes inside the grace", () => {
       Date.parse(stored[`${KEY}FlippedAt`] as string)
     );
 
-    expect((await callV1(v1Action, orgId, { [KEY]: true, hasLogsPageAccess: true })).status).toBe(
+    expect((await callV1(v1Action, orgId, { [KEY]: true, hasComputeAccess: true })).status).toBe(
       200
     );
   });
@@ -655,6 +655,6 @@ describe("org store flag changes inside the grace", () => {
     expect((await refused.json()).flag).toBe(KEY);
     expect(await storedFlags(prisma, orgId)).toBeNull();
 
-    expect((await callV2Action(orgId, { hasLogsPageAccess: true })).status).toBe(200);
+    expect((await callV2Action(orgId, { hasComputeAccess: true })).status).toBe(200);
   });
 });

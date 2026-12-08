@@ -305,35 +305,6 @@ class Telemetry {
     },
   };
 
-  webhooks = {
-    /**
-     * Same event the marketing site's beta form sends, so requests from both land in one
-     * PostHog insight broken down by `orgSlug`.
-     */
-    betaRequested: ({
-      user,
-      organization,
-    }: {
-      user: { id: string; email: string };
-      organization: { id: string; slug: string; title: string };
-    }) => {
-      if (this.#posthogClient === undefined) return;
-      if (!IS_MANAGED_CLOUD) return;
-      this.#capture({
-        userId: user.id,
-        event: "webhooks_beta_requested",
-        organizationId: organization.id,
-        eventProperties: {
-          source: "dashboard",
-          email: user.email,
-          orgId: organization.id,
-          orgSlug: organization.slug,
-          orgTitle: organization.title,
-        },
-      });
-    },
-  };
-
   mcp = {
     isEnabled: () => IS_MANAGED_CLOUD && this.#posthogClient !== undefined,
 

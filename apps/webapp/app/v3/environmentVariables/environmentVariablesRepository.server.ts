@@ -58,8 +58,6 @@ import {
   newKeysOverMaxLength,
   removeBlacklistedVariables,
 } from "../environmentVariableRules.server";
-import { FEATURE_FLAG, resolveInternalApiOriginEnabled } from "../featureFlags";
-import { globalFlagsRegistry } from "../globalFlagsRegistry.server";
 import { generateFriendlyId } from "../friendlyIdentifiers";
 import {
   type CreateAuditOptions,
@@ -2461,14 +2459,7 @@ function resolveProdApiOrigin(runtimeEnvironment: RuntimeEnvironmentForEnvRepo):
     return publicOrigin;
   }
 
-  const enabled = resolveInternalApiOriginEnabled({
-    orgFeatureFlags: runtimeEnvironment.organization?.featureFlags,
-    globalDefault:
-      globalFlagsRegistry.current()?.[FEATURE_FLAG.internalApiOriginEnabled] ??
-      env.INTERNAL_API_ORIGIN_ENABLED === "1",
-  });
-
-  return enabled ? env.INTERNAL_API_ORIGIN : publicOrigin;
+  return env.INTERNAL_API_ORIGIN_ENABLED === "1" ? env.INTERNAL_API_ORIGIN : publicOrigin;
 }
 
 async function resolveBuiltInProdVariables(

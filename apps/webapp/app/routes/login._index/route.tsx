@@ -31,7 +31,6 @@ import {
   getUserSession,
 } from "~/services/sessionStorage.server";
 import { ssoController } from "~/services/sso.server";
-import { flags as getGlobalFlags } from "~/v3/featureFlags.server";
 import { requestUrl } from "~/utils/requestUrl.server";
 import { SSO_SESSION_EXPIRED_REASON } from "~/utils/ssoSession";
 import { cn } from "~/utils/cn";
@@ -112,15 +111,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       ? "Your SSO session expired. Please sign in again."
       : null;
 
-  // SSO login requires both an active plugin (SSO_ENABLED on + a real plugin loaded)
-  // and the hasSso global flag — a DB-backed runtime kill switch that disables the
-  // SSO login button without a redeploy. isUsingPlugin() is cheap and short-circuits
-  // before the flag fetch, so self-hosted/no-plugin deployments pay nothing.
-  let showSsoAuth = false;
-  if (await ssoController.isUsingPlugin()) {
-    const globalFlags = await getGlobalFlags();
-    showSsoAuth = (globalFlags as Record<string, unknown>).hasSso === true;
-  }
+  // SSO login needs an active plugin: SSO_ENABLED on and a real plugin loaded.
+  const showSsoAuth = await ssoController.isUsingPlugin();
 
   // Read the flashed auth error and, when one exists, commit the session so
   // the flash is consumed. Reading without committing leaves the flash in the
