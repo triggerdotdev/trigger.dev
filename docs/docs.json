@@ -130,7 +130,7 @@
               },
               {
                 "group": "API keys",
-                "pages": ["apikeys", "apikeys/custom-access"]
+                "pages": ["apikeys", "apikeys/custom-access", "apikeys/leaked-keys"]
               },
               {
                 "group": "OIDC",
