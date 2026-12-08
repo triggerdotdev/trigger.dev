@@ -18,6 +18,7 @@ export function createSweepingEngine(
   overrides: {
     concurrencySweeper?: NonNullable<RunEngineOptions["queue"]>["concurrencySweeper"];
     meter?: Meter;
+    legacyWorkerQueuesOnV2?: readonly string[];
     queueMetrics?: NonNullable<RunEngineOptions["queue"]>["queueMetrics"];
   } = {}
 ) {
@@ -51,6 +52,7 @@ export function createSweepingEngine(
     },
     tracer: trace.getTracer("test", "0.0.0"),
     meter: overrides.meter,
+    legacyWorkerQueuesOnV2: overrides.legacyWorkerQueuesOnV2,
   });
 }
 
@@ -75,7 +77,9 @@ export async function triggerRun(
   engine: RunEngine,
   prisma: PrismaClient,
   environment: Environment,
-  number: number
+  number: number,
+  workerQueue = "main",
+  ttl?: string
 ) {
   return engine.trigger(
     {
@@ -89,8 +93,9 @@ export async function triggerRun(
       traceContext: {},
       traceId: `t${number}`,
       spanId: `s${number}`,
-      workerQueue: "main",
+      workerQueue,
       queue: TASK_QUEUE,
+      ttl,
       isTest: false,
       tags: [],
     },
@@ -144,12 +149,12 @@ export async function waitUntil(condition: () => Promise<boolean>, timeoutMs = 1
 }
 
 /** Dequeues until a run comes back or the deadline passes. */
-export async function dequeueWithin(engine: RunEngine, timeoutMs: number) {
+export async function dequeueWithin(engine: RunEngine, timeoutMs: number, workerQueue = "main") {
   const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
     const dequeued = await engine.dequeueFromWorkerQueue({
       consumerId: "test",
-      workerQueue: "main",
+      workerQueue,
       blockingPopTimeoutSeconds: 1,
     });
     if (dequeued.length > 0) return dequeued;

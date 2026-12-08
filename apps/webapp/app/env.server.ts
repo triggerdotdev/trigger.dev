@@ -1630,6 +1630,8 @@ const EnvironmentSchema = z
     RUN_ENGINE_CONCURRENCY_SWEEPER_SCAN_COUNT: OptionalLimitEnv,
     /** Fallback for the strandedRunReclaimEnabled global flag. Off unless "1". */
     RUN_ENGINE_STRANDED_RUN_RECLAIM_ENABLED: z.string().default("0"),
+    /** A stranded run older than this is failed instead of requeued. Blank or 0: the default, 30 days. */
+    RUN_ENGINE_STRANDED_RUN_MAX_AGE_MS: OptionalLimitEnv,
 
     // TTL System settings for automatic run expiration
     RUN_ENGINE_TTL_SYSTEM_DISABLED: BoolEnv.default(false),

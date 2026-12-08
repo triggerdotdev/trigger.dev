@@ -203,6 +203,12 @@ export type RunEngineOptions = {
       /** ...and only after it is still stranded this long after the sweeper first saw it. Default 2 min. */
       strandedRunConfirmMs?: number;
       /**
+       * A stranded run whose QUEUED snapshot is older than this is failed instead of requeued, so a
+       * long-forgotten run doesn't start with an old payload. A run past its TTL is expired first,
+       * whatever its age. Default 30 days.
+       */
+      strandedRunMaxAgeMs?: number;
+      /**
        * Most stranded-run checks per sweep (each is a snapshot read plus a worker-queue scan). When a
        * sweep has more candidates, each is checked with probability budget / candidates, so the
        * rest wait for a later sweep and none is skipped every time. Default 1,000.

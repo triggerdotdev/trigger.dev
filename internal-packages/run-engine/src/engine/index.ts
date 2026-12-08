@@ -65,7 +65,7 @@ import type {
 import { FairQueueSelectionStrategy } from "../run-queue/fairQueueSelectionStrategy.js";
 import { type ConcurrencySweep, RunQueue } from "../run-queue/index.js";
 import { RunQueueFullKeyProducer } from "../run-queue/keyProducer.js";
-import type { WorkerQueueSelection } from "../run-queue/types.js";
+import type { OutputPayload, WorkerQueueSelection } from "../run-queue/types.js";
 import type { AuthenticatedEnvironment, MinimalAuthenticatedEnvironment } from "../shared/index.js";
 import { BillingCache } from "./billingCache.js";
 import { QUEUED_SNAPSHOT_DESCRIPTION, QUEUED_SNAPSHOT_STATUS } from "./consts.js";
@@ -692,7 +692,7 @@ export class RunEngine {
       "run_engine.stranded_runs.reclaimed",
       {
         description:
-          "Runs the concurrency sweeper found stranded off their queues while holding a slot, by result: requeued, failed because the dequeue budget was spent, or message_missing when the message was gone before the requeue",
+          "Runs the concurrency sweeper found stranded off their queues while holding a slot, by result: requeued, failed because the dequeue budget was spent, expired when past the run's TTL, too_old when stranded longer than the maximum age, or message_missing when the message was gone before the requeue",
         unit: "runs",
       }
     );
@@ -4724,6 +4724,7 @@ export class RunEngine {
     const sweeper = this.options.queue?.concurrencySweeper;
     const minAgeMs = sweeper?.strandedRunMinAgeMs ?? 10 * 60_000;
     const confirmAfterMs = sweeper?.strandedRunConfirmMs ?? 2 * 60_000;
+    const maxAgeMs = sweeper?.strandedRunMaxAgeMs ?? 30 * 24 * 60 * 60_000;
     const maxChecks = Math.max(1, sweeper?.strandedRunMaxChecksPerSweep ?? 1_000);
     const random = sweeper?.strandedRunSampleRandom ?? Math.random;
     const queuedBefore = new Date(Date.now() - minAgeMs);
@@ -4735,7 +4736,7 @@ export class RunEngine {
         updatedAt: { lte: queuedBefore },
         organizationId: { not: null },
       },
-      select: { id: true, organizationId: true },
+      select: { id: true, organizationId: true, lockedAt: true },
     });
 
     // Without a sweep (a direct call), the budget covers this call only.
@@ -4760,7 +4761,7 @@ export class RunEngine {
       }
 
       const [error] = await tryCatch(
-        this.#reclaimStrandedRun(run.id, run.organizationId!, queuedBefore, confirmAfterMs)
+        this.#reclaimStrandedRun(run, run.organizationId!, queuedBefore, confirmAfterMs, maxAgeMs)
       );
       if (error) {
         this.logger.error("Failed to reclaim a stranded run", { runId: run.id, error });
@@ -4831,11 +4832,13 @@ export class RunEngine {
   }
 
   async #reclaimStrandedRun(
-    runId: string,
+    run: { id: string; lockedAt: Date | null },
     orgId: string,
     queuedBefore: Date,
-    confirmAfterMs: number
+    confirmAfterMs: number,
+    maxAgeMs: number
   ) {
+    const runId = run.id;
     const check = async () => {
       const snapshot = await getLatestExecutionSnapshot(
         this.prisma,
@@ -4853,7 +4856,11 @@ export class RunEngine {
         snapshotId: snapshot.id,
         confirmAfterMs,
       });
-      return { stranded: state === "stranded", snapshotId: snapshot.id };
+      return {
+        stranded: state === "stranded",
+        snapshotId: snapshot.id,
+        queuedAt: snapshot.createdAt,
+      };
     };
 
     // Check without the lock first: nearly every candidate is a healthy run waiting on a queue.
@@ -4864,6 +4871,50 @@ export class RunEngine {
     await this.runLock.lock("reclaimStrandedRun", [runId], async () => {
       const recheck = await check();
       if (!recheck.stranded) {
+        return;
+      }
+
+      // A run past its TTL would have expired had it stayed in its queue: expire it, as the TTL
+      // system does. The deadline is the one the queue armed when it published the run, which a
+      // promoted, debounced or child run counts from that publish, not from its queue position.
+      // A run that never locked to a version is the only kind the TTL system expires.
+      const message = await this.runQueue.readMessage(orgId, runId);
+      const ttlExpiresAt = message?.ttlExpiresAt;
+      if (ttlExpiresAt !== undefined && ttlExpiresAt <= Date.now() && !run.lockedAt) {
+        this.logger.warn("Expiring a run stranded off its queues past its TTL", {
+          runId,
+          orgId,
+          snapshotId: recheck.snapshotId,
+          ttlExpiresAt: new Date(ttlExpiresAt).toISOString(),
+        });
+        await this.ttlSystem.expireRun({ runId, organizationId: orgId });
+        await this.runQueue.clearStrandedSuspect(runId, recheck.snapshotId);
+        this.strandedRunsReclaimedCounter.add(1, { result: "expired" });
+        return;
+      }
+
+      // Stranded this long, the run is fixed in place: starting it now would run an old payload.
+      // Fail it instead, which releases the slot.
+      const strandedForMs = Date.now() - recheck.queuedAt.getTime();
+      if (strandedForMs > maxAgeMs) {
+        this.logger.warn("Failing a run stranded off its queues for longer than the maximum age", {
+          runId,
+          orgId,
+          snapshotId: recheck.snapshotId,
+          strandedForMs,
+          maxAgeMs,
+        });
+        await this.runAttemptSystem.systemFailure({
+          runId,
+          organizationId: orgId,
+          error: {
+            type: "INTERNAL_ERROR",
+            code: "TASK_RUN_DEQUEUED_MAX_RETRIES",
+            message: `This run was stuck in the queue for too long, so it was failed instead of being started`,
+          },
+        });
+        await this.runQueue.clearStrandedSuspect(runId, recheck.snapshotId);
+        this.strandedRunsReclaimedCounter.add(1, { result: "too_old" });
         return;
       }
 
@@ -4887,7 +4938,6 @@ export class RunEngine {
           },
         });
 
-      const message = await this.runQueue.readMessage(orgId, runId);
       if (message && this.runQueue.isLastDequeueAttempt(message)) {
         // Fail the run before its slot is released, not after a nack dead-letters it. If this
         // process dies in between, the run is already final and the sweep releases a final run's
@@ -4899,7 +4949,13 @@ export class RunEngine {
         return;
       }
 
-      const requeued = await this.runQueue.nackMessage({ orgId, messageId: runId });
+      // Requeue onto the run's current worker queue: a run born before the v2 worker-queue cutover
+      // still names a legacy queue, which nothing may consume.
+      const requeued = await this.runQueue.nackMessage({
+        orgId,
+        messageId: runId,
+        workerQueue: message ? this.#strandedRunWorkerQueue(message) : undefined,
+      });
       await this.runQueue.clearStrandedSuspect(runId, recheck.snapshotId);
       if (requeued === undefined) {
         // The message was gone by the time of the nack: nothing was requeued.
@@ -4914,6 +4970,16 @@ export class RunEngine {
       await failRun();
       this.strandedRunsReclaimedCounter.add(1, { result: "failed" });
     });
+  }
+
+  /** The v2 worker queue for a stranded run still on a legacy one, or undefined to keep its own. */
+  #strandedRunWorkerQueue(message: OutputPayload): string | undefined {
+    const legacyToV2 = this.#resources.legacyToV2WorkerQueues;
+    if (!legacyToV2 || legacyToV2.size === 0) return undefined;
+    if (message.version !== "2" || message.environmentType === "DEVELOPMENT") {
+      return undefined;
+    }
+    return legacyToV2.get(message.workerQueue);
   }
 
   /** Call when an org's plan changes. Never throws. */

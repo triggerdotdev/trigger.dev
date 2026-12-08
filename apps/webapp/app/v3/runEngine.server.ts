@@ -171,6 +171,7 @@ function createRunEngine() {
             env.RUN_ENGINE_STRANDED_RUN_RECLAIM_ENABLED === "1"
           );
         },
+        strandedRunMaxAgeMs: env.RUN_ENGINE_STRANDED_RUN_MAX_AGE_MS,
       },
       ttlSystem: {
         disabled: env.RUN_ENGINE_TTL_SYSTEM_DISABLED,
