@@ -7,8 +7,8 @@
  * The entries live in other slots than the run's record, so they are written after the record
  * commits and not atomically with it. A read confirms every entry against the record before it
  * answers the run, and the repair reader (`entryRepair.ts`) rebuilds the entries from the record for
- * every run its create listed in the partition's unsettled stream. Between the record and its
- * entries, a reader sees the run as not yet listed.
+ * every run its create listed in the partition's unsettled stream and did not settle within the
+ * reader's `minIdleMs`. Between the record and its entries, a reader sees the run as not yet listed.
  */
 import type { TaskRun } from "@trigger.dev/database";
 import type { ActiveRunStoreContext } from "./context.js";
@@ -17,6 +17,7 @@ import {
   activeRunChildrenEntryKey,
   activeRunParentSpanEntryKey,
   activeRunSpanEntryKey,
+  activeRunUnsettledRunsKey,
   activeRunUnsettledStreamKey,
 } from "./keys.js";
 
@@ -31,8 +32,10 @@ export const ENTRY_PAGE_SIZE = 100;
 const DELETE_SPAN_ENTRY_LUA =
   "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0";
 
-const SETTLE_LUA =
-  "redis.call('XACK', KEYS[1], ARGV[1], ARGV[2]); redis.call('XDEL', KEYS[1], ARGV[2]); return 1";
+// KEYS: the partition's unsettled stream, then its unsettled set. ARGV: the group, the stream entry
+// id, the run id. The run leaves the set last, so a script stopped part-way leaves it listed.
+const SETTLE_AND_UNLIST_LUA =
+  "redis.call('XACK', KEYS[1], ARGV[1], ARGV[2]); redis.call('XDEL', KEYS[1], ARGV[2]); redis.call('SREM', KEYS[2], ARGV[3]); return 1";
 
 type EntryClient = Pick<ActiveRunStoreContext, "client">;
 
@@ -132,20 +135,24 @@ export async function deleteRunEntries(
 }
 
 /**
- * Acknowledges and deletes a stream entry in one script, as the snapshot store's pending index
- * settles its own. With no group yet, or an entry never delivered, the acknowledgement does nothing
- * and the entry is still deleted. Safe to repeat.
+ * Acknowledges and deletes a stream entry and removes its run from the partition's unsettled set,
+ * in one script, as the snapshot store's pending index settles its own. With no group yet, or an
+ * entry never delivered, the acknowledgement does nothing and the entry is still deleted. Safe to
+ * repeat.
  */
 export async function settleUnsettledRun(
   context: EntryClient,
   partition: number,
-  streamEntryId: string
+  streamEntryId: string,
+  runId: string
 ): Promise<void> {
   await context.client.eval(
-    SETTLE_LUA,
-    1,
+    SETTLE_AND_UNLIST_LUA,
+    2,
     activeRunUnsettledStreamKey(partition),
+    activeRunUnsettledRunsKey(partition),
     ACTIVE_RUN_REPAIR_GROUP,
-    streamEntryId
+    streamEntryId,
+    runId
   );
 }

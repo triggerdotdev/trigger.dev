@@ -39,8 +39,10 @@ import { partitionTag, runToPartition } from "./snapshotKeys.js";
  *   entry's id. A mark never exists without its entry. An entry can name a run with no mark, or whose
  *   mark names another entry, only after a script stopped part-way; the outflow treats such an entry
  *   like any other;
- * - the run's status was final at the write that listed it and stays final; a read of the record
- *   afterwards holds that write's change, at that change sequence or a higher one;
+ * - the run's status was final at the write that listed it; a read of the record afterwards holds
+ *   that write's change, at that change sequence or a higher one. A later write that leaves the run
+ *   not final unlists it in the same write, so an entry the outflow already holds can name a run
+ *   that is no longer final: the outflow reads the status before it copies;
  * - the entry's `organizationId` is the run's, so the outflow's flag check reads no record;
  * - a marked run has no lifetime on any of its keys;
  * - neither the mark, an entry nor a stream has a lifetime; only `outflowClearMark` removes a mark or
@@ -118,14 +120,17 @@ export const OUTFLOW_CONSUMER_GROUP = "outflow";
  * - In the active run record's overlap operation, which takes from the outflow the run id, the change
  *   sequence the archive returned and the claimed entry id. That operation is one script of its own
  *   that changes nothing in the run record (the ClickHouse feed's contract). When the run is held, its
- *   current change sequence equals the one passed and no pending change exists, the script sets every
- *   lifetime of the overlap and then, as its last step, calls `outflowClearMark`. When the sequence
- *   differs or a pending change exists, it calls nothing and changes nothing; the outflow retries in
- *   its next set (it copies again after a change, and repeats only the overlap request for a pending
- *   change). When the run is not held, it calls `outflowClearMark` and answers "not held".
+ *   status is final, its current change sequence equals the one passed and no pending change exists,
+ *   the script sets every lifetime of the overlap and then, as its last step, calls
+ *   `outflowClearMark`. When the sequence differs or a pending change exists, it calls nothing and
+ *   changes nothing, and a status that is not final, or entries in other slots not yet settled,
+ *   answers as a changed sequence does; the outflow retries in its next set (it copies again after a
+ *   change, and repeats only the overlap request for a pending change). When the run is not held, it calls `outflowClearMark` and answers "not held".
  * - In the outflow, for a listed run that another operation of the active run record answers "not
  *   held": a script of the outflow's own in the run's slot that includes `OUTFLOW_MARK_LUA` and calls
  *   `outflowClearMark`.
+ * - In the active run record's write frame, for a write after which the run is not final, with the
+ *   mark's own value as the entry id.
  * - Nothing else removes a mark or an entry. The stream key is shared by every run of its partition:
  *   no script gives it a lifetime or deletes it, and it is not one of "every hash key of the run" that
  *   the overlap gives a lifetime. If the overlap gives the mark a lifetime as one of the run's hash

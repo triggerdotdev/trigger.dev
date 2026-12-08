@@ -8,7 +8,11 @@ import { runToPartition } from "../snapshotKeys.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import { settleUnsettledRun, writeRunEntries } from "./entries.js";
 import { ActiveRunStoreUnsupportedError, refuseOperations } from "./errors.js";
-import { activeRunUnsettledStreamKeyForRun, activeRunWriteKeys } from "./keys.js";
+import {
+  activeRunUnsettledRunsKeyForRun,
+  activeRunUnsettledStreamKeyForRun,
+  activeRunWriteKeys,
+} from "./keys.js";
 import {
   activeRunRecordFromCreate,
   decodeActiveRunRecord,
@@ -16,9 +20,9 @@ import {
 } from "./record.js";
 import { SNAPSHOT_BIRTH_LUA, UNSETTLED_ENTRY_LUA, WRITE_FRAME_LUA } from "./scripts.js";
 
-const CREATE_RUN_SCRIPT = "activeRunCreateRunBeforeDeadline";
+const CREATE_RUN_SCRIPT = "activeRunCreateRunBeforeDeadlineListedUnsettled";
 
-// KEYS: `activeRunWriteKeys(runId)`, then the run's unsettled stream. ARGV: run id, entry id,
+// KEYS: `activeRunUnsettledKeys(runId)`. ARGV: run id, entry id,
 // entry JSON, the deadline (epoch milliseconds), then the record's field-value list. A script that
 // runs after its deadline by the server's clock writes nothing and answers `expired`: its caller
 // may already have had an error. A held run id writes nothing and answers `held`; a created run
@@ -40,7 +44,7 @@ local unsettledId = listUnsettledRun(runId)
 return { 'created', commitRunChange(runId, true), unsettledId }
 `;
 
-const CREATE_FAILED_RUN_SCRIPT = "activeRunCreateFailedRun";
+const CREATE_FAILED_RUN_SCRIPT = "activeRunCreateFailedRunListedUnsettled";
 
 // A run born final: `CREATE_RUN_LUA` without the birth entry, since a run that is never dequeued has
 // no snapshot (nor residency marker). KEYS as `CREATE_RUN_LUA`'s; ARGV: run id, then the record's
@@ -56,6 +60,16 @@ redis.call('HSET', recordKey, unpack(ARGV, 2))
 local unsettledId = listUnsettledRun(runId)
 return { 'created', commitRunChange(runId, true), unsettledId }
 `;
+
+// `activeRunWriteKeys(runId)`, then the run's unsettled stream and set, as `UNSETTLED_ENTRY_LUA`
+// takes them.
+function activeRunUnsettledKeys(runId: string): string[] {
+  return [
+    ...activeRunWriteKeys(runId),
+    activeRunUnsettledStreamKeyForRun(runId),
+    activeRunUnsettledRunsKeyForRun(runId),
+  ];
+}
 
 function isSet(value: unknown): boolean {
   return value !== undefined && value !== null;
@@ -133,7 +147,7 @@ export function createOperations(
   async function settleRunEntries(row: TaskRun, unsettledId: string) {
     try {
       await writeRunEntries(context, row);
-      await settleUnsettledRun(context, runToPartition(row.id), unsettledId);
+      await settleUnsettledRun(context, runToPartition(row.id), unsettledId, row.id);
     } catch (error) {
       context.logger.warn("ActiveRunStore left a run's entries to the repair reader", {
         runId: row.id,
@@ -172,7 +186,7 @@ export function createOperations(
     const reply = (await context.runner.write(
       runId,
       CREATE_RUN_SCRIPT,
-      [...activeRunWriteKeys(runId), activeRunUnsettledStreamKeyForRun(runId)],
+      activeRunUnsettledKeys(runId),
       // The deadline is taken once the write preflight has passed, so a slow preflight does not
       // use up the margin.
       () => [
@@ -219,7 +233,7 @@ export function createOperations(
     const reply = (await context.runner.write(
       runId,
       CREATE_FAILED_RUN_SCRIPT,
-      [...activeRunWriteKeys(runId), activeRunUnsettledStreamKeyForRun(runId)],
+      activeRunUnsettledKeys(runId),
       [runId, ...fields]
     )) as string[];
     if (reply[0] === "held") throw heldRunError(runId);

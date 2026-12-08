@@ -1792,6 +1792,12 @@ const EnvironmentSchema = z
       .int()
       .positive()
       .default(4 * 24 * 60 * 60 * 1_000),
+    // How long a run moved to the archive stays readable in the in-memory run store.
+    RUN_ENGINE_ACTIVE_RUN_STORE_OVERLAP_TTL_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(60 * 60 * 1_000),
     // Background sweep that resolves snapshot units left pending by an interrupted transition
     // (see snapshotRecoveryWorker.server.ts). Inert without RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL.
     // Off unless set to "1": enable it on one background replica. Several replicas with it on are

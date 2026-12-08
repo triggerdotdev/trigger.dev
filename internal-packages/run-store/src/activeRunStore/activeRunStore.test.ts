@@ -94,11 +94,13 @@ import {
   activeRunChildrenEntryKey,
   activeRunConnectionsKey,
   activeRunEdgesKey,
+  activeRunLifetimeKeys,
   activeRunParentSpanEntryKey,
   activeRunRecordKey,
   activeRunRepairLeaseKey,
   activeRunSpanEntryKey,
   activeRunUnsettledStreamKey,
+  activeRunUnsettledRunsKeyForRun,
   activeRunUnsettledStreamKeyForRun,
   activeRunWaitpointIndexKey,
   activeRunWriteKeys,
@@ -3248,6 +3250,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
     const parentKey = activeRunParentSpanEntryKey(parent);
     const streamKey = activeRunUnsettledStreamKeyForRun(runId);
+    const setKey = activeRunUnsettledRunsKeyForRun(runId);
     const keys = runKeys(runId);
     const tag = `{${partitionTag(runToPartition(runId))}}`;
 
@@ -3259,16 +3262,18 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       isScript(c) ? `script ${keysOf(c).join(" ")}` : [c.name, ...c.args].join(" ");
     expect(calls.map(label).sort()).toEqual(
       [
-        `script ${[...activeRunWriteKeys(runId), streamKey].join(" ")}`,
+        `script ${[...activeRunWriteKeys(runId), streamKey, setKey].join(" ")}`,
         `set ${spanKey} ${runId}`,
         `sadd ${parentKey} ${runId}`,
-        `script ${streamKey}`,
+        `script ${streamKey} ${setKey}`,
       ].sort()
     );
-    for (const key of [...activeRunWriteKeys(runId), streamKey]) expect(key).toContain(tag);
+    for (const key of [...activeRunWriteKeys(runId), streamKey, setKey]) {
+      expect(key).toContain(tag);
+    }
     // The create script and the settle run on the stream's node, in this order.
-    const createCall = calls.findIndex((c) => isScript(c) && keysOf(c).length > 1);
-    const settleCall = calls.findIndex((c) => isScript(c) && keysOf(c).length === 1);
+    const createCall = calls.findIndex((c) => isScript(c) && keysOf(c).length > 2);
+    const settleCall = calls.findIndex((c) => isScript(c) && keysOf(c).length === 2);
     expect(createCall).toBeLessThan(settleCall);
 
     // The script lists the run after its birth entry and before the change sequence.
@@ -3287,6 +3292,13 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     expect(acked?.args.slice(1, 2)).toEqual([ACTIVE_RUN_REPAIR_GROUP]);
     const deleted = scripted.find((c) => c.name === "xdel" && c.args[0] === streamKey);
     expect(deleted?.args.slice(1)).toEqual(acked?.args.slice(2));
+    // The create adds the run to the unsettled set, and the settle removes it.
+    expect(
+      scripted
+        .filter((c) => c.args[0] === setKey)
+        .map((c) => [c.name, ...c.args.slice(1)].join(" "))
+    ).toEqual([`sadd ${runId}`, `srem ${runId}`]);
+    expect(await client.sismember(setKey, runId)).toBe(0);
 
     for (const command of commands) {
       expect(["scan", "keys"]).not.toContain(command.name);
@@ -3350,6 +3362,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       client,
       owner: `entry_repair_${runId}`,
       leaseTtlMs: 30_000,
+      minIdleMs: 0,
     });
     try {
       const first = await sweeper.tick();
@@ -5792,8 +5805,10 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       ...created,
       associatedWaitpoint: undefined,
     });
-    const scripts = clientCalls(commands).filter((c) => isScript(c) && keysOf(c).length > 1);
-    expect(scripts.map(keysOf)).toEqual([[...activeRunWriteKeys(runId), streamKey]]);
+    const scripts = clientCalls(commands).filter((c) => isScript(c) && keysOf(c).length > 2);
+    expect(scripts.map(keysOf)).toEqual([
+      [...activeRunWriteKeys(runId), streamKey, activeRunUnsettledRunsKeyForRun(runId)],
+    ]);
     for (const key of keysOf(scripts[0])) expect(key).toContain(tag);
     expect(
       subsequenceOf(
@@ -5896,6 +5911,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       client,
       owner: `born_terminal_${repaired}`,
       leaseTtlMs: 30_000,
+      minIdleMs: 0,
     });
     try {
       const tick = await sweeper.tick();
@@ -6855,7 +6871,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       cluster.cli(paused, "CLIENT", "PAUSE", "60000", "WRITE");
       const ticking = sweeper.tick();
       // The tick has reached a partition on the paused primary and waits there.
-      await untilBlocked(paused, "xautoclaim");
+      await untilBlocked(paused, "xreadgroup");
       let stopped = false;
       const stopping = sweeper.stop().then(() => {
         stopped = true;
@@ -6904,7 +6920,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const parentKey = activeRunParentSpanEntryKey(parent);
     const stream = activeRunUnsettledStreamKeyForRun(runId);
     const owner = `draining_${runId}`;
-    const sweeper = new ActiveRunRepairSweeper({ client, owner, leaseTtlMs: 30_000 });
+    const sweeper = new ActiveRunRepairSweeper({ client, owner, leaseTtlMs: 30_000, minIdleMs: 0 });
     let entry: string | null = null;
     try {
       // The first tick makes the groups, so the next one goes straight to the partitions.
@@ -7607,17 +7623,18 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const childrenKey = activeRunChildrenEntryKey(parent);
     const membersKey = activeRunBatchMembersEntryKey(`env_${child}`, batch);
     const streamKey = activeRunUnsettledStreamKeyForRun(child);
+    const setKey = activeRunUnsettledRunsKeyForRun(child);
     const created = await windowed(() =>
       store.createRun(spannedInput(child, undefined, childOf(parent, { batchId: batch })))
     );
     expect(created.outcome.id).toBe(child);
     expect(created.calls.map(label).sort()).toEqual(
       [
-        `script ${[...activeRunWriteKeys(child), streamKey].join(" ")}`,
+        `script ${[...activeRunWriteKeys(child), streamKey, setKey].join(" ")}`,
         `set ${activeRunSpanEntryKey(`env_${child}`, `span_${child}`)} ${child}`,
         `sadd ${childrenKey} ${child}`,
         `sadd ${membersKey} ${child}`,
-        `script ${streamKey}`,
+        `script ${streamKey} ${setKey}`,
       ].sort()
     );
     for (const command of created.calls) {
@@ -7704,6 +7721,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         client,
         owner: `children_repair_${plantedChild}`,
         leaseTtlMs: 30_000,
+        minIdleMs: 0,
       });
       try {
         const tick = await sweeper.tick();
@@ -8225,6 +8243,717 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         { select: { id: true, status: true, parentTaskRun: { select: { id: true } } } }
       )
     ).toEqual({ id: g, status: "CANCELED", parentTaskRun: null });
+  });
+
+  // Catches: an overlap for a changed, not final or pending run, or a lifetime on the wrong keys.
+  it("the overlap", async () => {
+    const replica = idleClient();
+    const { resolve } = observedResolver(store);
+    const options = {
+      client,
+      replicaClient: replica,
+      resolveCompletedWaitpointsWithContext: resolve,
+    };
+    const s = new ActiveRunStore({ ...options, overlapTtlMs: 600_000 });
+    const errorStore = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    const opCommands: MonitoredCommand[] = [];
+    // One outflow operation, its commands recorded.
+    const op = async <T>(call: () => Promise<T>) => {
+      const from = await monitor.mark();
+      const outcome = await call().catch((error: unknown) => error as T);
+      const commands = (await commandsSince(monitor, from)).filter(
+        (c) => !CONNECTION_COMMANDS.has(c.name)
+      );
+      opCommands.push(...commands);
+      return { outcome, commands };
+    };
+    // The run: a child with its own span and parent span ids, a batch, an idempotency key and a
+    // token, blocked on a waitpoint, with one completed-waitpoint cycle, then completed.
+    const parent = generation3RunId();
+    await store.createRun(spannedInput(parent, undefined, { depth: 0 }));
+    const makeRun = async () => {
+      const runId = generation3RunId();
+      await s.createRun(
+        buildActiveRunCreateInput(runId, {
+          data: {
+            spanId: `span_${runId}`,
+            parentSpanId: `pspan_${runId}`,
+            parentTaskRunId: parent,
+            rootTaskRunId: parent,
+            batchId: `batch_${runId}`,
+            idempotencyKey: `key_${runId}`,
+            idempotencyKeyExpiresAt: new Date("2026-03-02T12:00:00.000Z"),
+          },
+          snapshot: { id: `birth_${runId}`, createdAt: at(0) },
+        })
+      );
+      await s.blockRunWithWaitpointEdges({
+        runId,
+        waitpointIds: [`wpb_${runId}`],
+        projectId: `proj_${runId}`,
+      });
+      await s.createExecutionSnapshot(
+        buildActiveRunSnapshotInput(runId, {
+          id: `t1_${runId}`,
+          createdAt: at(1),
+          previousSnapshotId: `birth_${runId}`,
+          completedWaitpoints: [{ id: `wpc_${runId}` }],
+          resolveCompletedWaitpointRecords: async () => [waitpointRecord(`wpc_${runId}`)],
+        })
+      );
+      await s.failRunPermanently(runId, failureOf("COMPLETED_WITH_ERRORS"), STATUS_SELECT);
+      return runId;
+    };
+    const entryKeys = (runId: string) => [
+      activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`),
+      activeRunParentSpanEntryKey(`pspan_${runId}`),
+      activeRunChildrenEntryKey(parent),
+      activeRunBatchMembersEntryKey(`env_${runId}`, `batch_${runId}`),
+      activeRunWaitpointIndexKey(`wpb_${runId}`),
+    ];
+    const entriesNaming = async (runId: string) => {
+      const [span, ...sets] = entryKeys(runId);
+      return [
+        (await client.get(span)) === runId,
+        await client.sismember(sets[0], runId),
+        await client.sismember(sets[1], runId),
+        await client.sismember(sets[2], runId),
+        (await client.zscore(sets[3], runId)) !== null,
+      ];
+    };
+    const valueOf = async (key: string) => {
+      const type = await client.type(key);
+      if (type === "hash") return client.hgetall(key);
+      if (type === "string") return client.get(key);
+      if (type === "set") return (await client.smembers(key)).sort();
+      if (type === "zset") return client.zrange(key, 0, -1, "WITHSCORES");
+      return type;
+    };
+    // Every key of the run's slot with its lifetime, the pending change, the mark and its entries.
+    const slotState = async (runId: string) => {
+      const keys = [
+        ...activeRunLifetimeKeys(runId, await cycleCount(client, runId)),
+        pendingChangeKey(runId),
+        outflowMarkKey(runId),
+      ];
+      const state: Array<[string, unknown, number]> = [];
+      for (const key of keys) state.push([key, await valueOf(key), await client.pttl(key)]);
+      return {
+        state,
+        pendingIndex: await client.zscore(pendingChangeIndexKeyForRun(runId), runId),
+        entries: await outflowEntries(client, runId),
+      };
+    };
+    const lifetimes = async (runId: string) =>
+      Promise.all(
+        activeRunLifetimeKeys(runId, await cycleCount(client, runId)).map((key) => client.pttl(key))
+      );
+    const sequenceOf = async (runId: string) =>
+      BigInt((await client.get(activeRunChangeSequenceKey(runId)))!);
+    const plantPendingChange = (runId: string) =>
+      client.hset(pendingChangeKey(runId), "changeSequence", "1");
+    // The overlap's keys: the write keys, then the run's unsettled set.
+    const overlapKeys = (runId: string) => [
+      ...activeRunWriteKeys(runId),
+      activeRunUnsettledRunsKeyForRun(runId),
+    ];
+    // A refused request: the answer, nothing changed, no lifetime, one script on the write keys.
+    const expectRefused = async (
+      runId: string,
+      changeSequence: bigint,
+      entryId: string,
+      kind: string,
+      label: string
+    ) => {
+      const before = await slotState(runId);
+      const { outcome, commands } = await op(() =>
+        s.startOverlap({ runId, changeSequence, entryId })
+      );
+      expect(outcome, label).toEqual({ kind });
+      expect(await slotState(runId), label).toEqual(before);
+      expect(commands.filter(setsLifetime), label).toEqual([]);
+      expect(
+        clientCalls(commands).map((c) => [isScript(c), keysOf(c)]),
+        label
+      ).toEqual([[true, overlapKeys(runId)]]);
+    };
+
+    const runId = await makeRun();
+    expect(await cycleCount(client, runId)).toBe(1);
+    for (const key of activeRunLifetimeKeys(runId, 1))
+      expect(await client.exists(key), key).toBe(1);
+    expect(await entriesNaming(runId)).toEqual([true, 1, 1, 1, true]);
+    expect(new Set(await lifetimes(runId))).toEqual(new Set([-1]));
+    let entryId = await expectListed(client, runId, "completed");
+    await consumedPendingChange(client, runId);
+    const sequence = await sequenceOf(runId);
+
+    // Another sequence, with and without a pending change; a pending change at the sequence.
+    await expectRefused(runId, sequence - 1n, entryId, "changed", "an older sequence");
+    await plantPendingChange(runId);
+    await expectRefused(runId, sequence - 1n, entryId, "changed", "an older sequence, pending");
+    await expectRefused(runId, sequence, entryId, "pending", "a pending change");
+    await consumedPendingChange(client, runId);
+
+    // The read, and the removal of the entries in other slots.
+    const read = await op(() => s.readRunsForOutflow([runId, generation3RunId(), runId]));
+    const reads = read.outcome as Map<string, unknown>;
+    expect(reads.size).toBe(2);
+    expect(reads.get(runId)).toEqual({
+      kind: "held",
+      run: await s.findRunOnPrimary({ id: runId }),
+      changeSequence: sequence,
+    });
+    expect([...reads.values()].filter((r) => (r as { kind: string }).kind === "notHeld")).toEqual([
+      { kind: "notHeld" },
+    ]);
+    const slotBefore = await slotState(runId);
+    for (const label of ["removed", "removed again"]) {
+      expect((await op(() => s.removeEntries(runId))).outcome, label).toEqual({ kind: "removed" });
+      expect(await entriesNaming(runId), label).toEqual([false, 0, 0, 0, false]);
+      expect(await slotState(runId), label).toEqual(slotBefore);
+    }
+    const unknownRemoval = await op(() => s.removeEntries(generation3RunId()));
+    expect(unknownRemoval.outcome).toEqual({ kind: "notHeld" });
+    expect(unknownRemoval.commands.map((c) => c.name)).toEqual(["hgetall"]);
+    // No command reached the replica client: it never connected.
+    expect(replica.status).toBe("wait");
+
+    // Started, then repeated. A member of another run keeps the partition's pending index in place.
+    const lifetimeKeys = activeRunLifetimeKeys(runId, 1);
+    await client.zadd(pendingChangeIndexKeyForRun(runId), 0, `other_${runId}`);
+    const started = await op(() => s.startOverlap({ runId, changeSequence: sequence, entryId }));
+    expect(started.outcome).toEqual({ kind: "started" });
+    expect(clientCalls(started.commands).map((c) => [isScript(c), keysOf(c)])).toEqual([
+      [true, overlapKeys(runId)],
+    ]);
+    const pexpired = started.commands.filter((c) => c.script && c.name === "pexpire");
+    expect(pexpired.map((c) => c.args)).toEqual(lifetimeKeys.map((key) => [key, "600000"]));
+    for (const pttl of await lifetimes(runId)) {
+      expect(pttl).toBeGreaterThan(0);
+      expect(pttl).toBeLessThanOrEqual(600_000);
+    }
+    await expectUnlisted(client, runId, "started");
+    for (const key of [
+      pendingChangeIndexKeyForRun(runId),
+      outflowStreamKeyForRun(runId),
+      activeRunUnsettledStreamKeyForRun(runId),
+    ]) {
+      expect(await client.pttl(key), key).toBe(-1);
+    }
+    expect(await sequenceOf(runId)).toBe(sequence);
+    await client.zrem(pendingChangeIndexKeyForRun(runId), `other_${runId}`);
+    expect(await client.exists(pendingChangeKey(runId))).toBe(0);
+    expect(
+      (await op(() => s.startOverlap({ runId, changeSequence: sequence, entryId }))).outcome
+    ).toEqual({
+      kind: "started",
+    });
+
+    // Each change during the overlap cancels it in its own script and lists the run again.
+    const second = await makeRun();
+    await consumedPendingChange(client, second);
+    const secondEntry = await expectListed(client, second, "second completed");
+    // The metadata version, read before each measured write.
+    let version = 0;
+    const writes: Array<[string, string, () => Promise<unknown>]> = [
+      [
+        "pushTags",
+        runId,
+        () => s.pushTags(runId, ["late"], { runtimeEnvironmentId: `env_${runId}` }),
+      ],
+      [
+        "updateMetadata",
+        runId,
+        () =>
+          s.updateMetadata(
+            runId,
+            { metadata: '{"a":1}', metadataVersion: { increment: 1 }, updatedAt: new Date() },
+            {}
+          ),
+      ],
+      [
+        "updateMetadata with the version",
+        runId,
+        () =>
+          s.updateMetadata(
+            runId,
+            { metadata: '{"b":2}', metadataVersion: { increment: 1 }, updatedAt: new Date() },
+            { expectedMetadataVersion: version }
+          ),
+      ],
+      [
+        "clearIdempotencyKey by id",
+        runId,
+        () => s.clearIdempotencyKey({ byId: { runId, idempotencyKey: `key_${runId}` } }),
+      ],
+      ["recordBulkActionMembership", runId, () => s.recordBulkActionMembership(runId, "bulk_1")],
+      [
+        "clearIdempotencyKey by public ids",
+        second,
+        () => s.clearIdempotencyKey({ byFriendlyIds: [`run_${second}`] }),
+      ],
+    ];
+    const entryOf = new Map([
+      [runId, entryId],
+      [second, secondEntry],
+    ]);
+    let persisted: string[] | undefined;
+    for (const [label, target, write] of writes) {
+      await consumedPendingChange(client, target);
+      const at = await sequenceOf(target);
+      expect(
+        await s.startOverlap({ runId: target, changeSequence: at, entryId: entryOf.get(target)! }),
+        label
+      ).toEqual({ kind: "started" });
+      expect(Math.min(...(await lifetimes(target))), label).toBeGreaterThan(0);
+      version = (await s.findRunOnPrimary({ id: target }))!.metadataVersion;
+      const from = await monitor.mark();
+      await write();
+      const commands = await commandsSince(monitor, from);
+      expect(
+        clientCalls(commands).map((c) => [isScript(c), keysOf(c)]),
+        label
+      ).toEqual([[true, activeRunWriteKeys(target)]]);
+      persisted ??= commands.filter((c) => c.script && c.name === "persist").map((c) => c.args[0]);
+      expect(new Set(await lifetimes(target)), label).toEqual(new Set([-1]));
+      expect(await sequenceOf(target), label).toBe(at + 1n);
+      expect(await client.exists(pendingChangeKey(target)), label).toBe(1);
+      entryOf.set(target, await expectListed(client, target, label));
+    }
+    expect(persisted).toEqual(lifetimeKeys);
+    entryId = entryOf.get(runId)!;
+
+    // A run no longer final, in each status the store does not treat as final, answers `changed` at
+    // its current sequence, pending change or not.
+    const notFinal = Object.values(TaskRunStatus).filter(
+      (status) => !ACTIVE_RUN_FINAL_STATUSES.includes(status)
+    );
+    expect(notFinal).toContain("EXECUTING");
+    for (const status of notFinal) {
+      await s.failRunPermanently(runId, failureOf(status), STATUS_SELECT);
+      await expectUnlisted(client, runId, status);
+      await consumedPendingChange(client, runId);
+      await expectRefused(runId, await sequenceOf(runId), entryId, "changed", status);
+      await plantPendingChange(runId);
+      await expectRefused(runId, await sequenceOf(runId), entryId, "changed", `${status}, pending`);
+    }
+    // A run not held: its planted mark and entry are cleared.
+    const unknown = generation3RunId();
+    const planted = (await client.xadd(
+      outflowStreamKeyForRun(unknown),
+      "*",
+      "runId",
+      unknown,
+      "organizationId",
+      `org_${unknown}`
+    ))!;
+    await client.set(outflowMarkKey(unknown), planted);
+    expect(
+      (await op(() => s.startOverlap({ runId: unknown, changeSequence: 1n, entryId: planted })))
+        .outcome
+    ).toEqual({ kind: "notHeld" });
+    await expectUnlisted(client, unknown, "not held");
+
+    // After expiry no key of the run is left and every operation answers "not held".
+    const expiring = new ActiveRunStore({ ...options, overlapTtlMs: 300 });
+    await s.failRunPermanently(runId, failureOf("COMPLETED_WITH_ERRORS"), STATUS_SELECT);
+    await consumedPendingChange(client, runId);
+    const finalEntry = await expectListed(client, runId, "final again");
+    const finalSequence = await sequenceOf(runId);
+    const expiry = await op(() =>
+      expiring.startOverlap({ runId, changeSequence: finalSequence, entryId: finalEntry })
+    );
+    expect(expiry.outcome).toEqual({ kind: "started" });
+    const token = `ott_${runId}`;
+    const namedKeys = async (pattern: string) => {
+      const found: string[] = [];
+      for (const node of client.nodes("master")) found.push(...(await node.keys(pattern)));
+      return found;
+    };
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const left = [
+        ...(await Promise.all(lifetimeKeys.map((key) => client.exists(key)))).filter((n) => n),
+        ...(await namedKeys(`*${runId}*`)),
+      ];
+      if (left.length === 0 && (await client.exists(pendingChangeKey(runId))) === 0) break;
+      if (Date.now() > deadline) throw new Error(`keys left after expiry: ${left.join(", ")}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(await namedKeys(`*${token}*`)).toEqual([]);
+    expect(await store.findRun({ id: runId })).toBeNull();
+    for (const call of [
+      () => store.findRunOrThrow({ id: runId }),
+      () => errorStore.findRun({ id: runId }),
+      () => store.pushTags(runId, ["after"], { runtimeEnvironmentId: `env_${runId}` }),
+    ]) {
+      expect(await call().catch((e: unknown) => e)).toBeInstanceOf(ActiveRunNotHeldError);
+    }
+    expect(await store.findLatestExecutionSnapshot(runId).catch((e: unknown) => e)).toBeInstanceOf(
+      SnapshotStateExpiredError
+    );
+    expect((await s.readRunsForOutflow([runId])).get(runId)).toEqual({ kind: "notHeld" });
+    expect(await s.removeEntries(runId)).toEqual({ kind: "notHeld" });
+    expect(await s.startOverlap({ runId, changeSequence: sequence, entryId })).toEqual({
+      kind: "notHeld",
+    });
+
+    // No command of the outflow operations names the token.
+    expect(opCommands.length).toBeGreaterThan(0);
+    expect(opCommands.filter((c) => c.args.some((arg) => arg.includes(token)))).toEqual([]);
+
+    // No lifetime configured, and a readiness hook that rejects: nothing is sent.
+    const hookError = new Error("not ready");
+    const refusing = new ActiveRunStore({
+      client,
+      overlapTtlMs: 600_000,
+      beforeCommand: async () => {
+        throw hookError;
+      },
+    });
+    const refusals: Array<[() => Promise<unknown>, (thrown: unknown) => void]> = [
+      [
+        () => store.startOverlap({ runId: second, changeSequence: 1n, entryId }),
+        (thrown) => {
+          expect(thrown).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+          expect(thrown).toMatchObject({ operation: "startOverlap", detail: "overlapTtlMs" });
+        },
+      ],
+      [
+        () => refusing.readRunsForOutflow([second]),
+        (thrown) => {
+          expect(thrown).toBeInstanceOf(SnapshotReadUnavailableError);
+          expect((thrown as { cause?: unknown }).cause).toBe(hookError);
+        },
+      ],
+      [
+        () => refusing.removeEntries(second),
+        (thrown) => {
+          expect(thrown).toBeInstanceOf(SnapshotReadUnavailableError);
+          expect((thrown as { cause?: unknown }).cause).toBe(hookError);
+        },
+      ],
+      [
+        () => refusing.startOverlap({ runId: second, changeSequence: 1n, entryId }),
+        (thrown) => {
+          expect(thrown).toBeInstanceOf(SnapshotWriteUnavailableError);
+          expect(thrown).toMatchObject({ phase: "transaction" });
+          expect((thrown as { cause?: unknown }).cause).toBe(hookError);
+        },
+      ],
+    ];
+    for (const [call, check] of refusals) {
+      const { outcome, commands } = await op(call);
+      check(outcome);
+      expect(commands).toEqual([]);
+    }
+
+    // A readiness hook that refuses writes only: the removal reads the record and the unsettled set,
+    // then sends no delete.
+    const writeRefusing = new ActiveRunStore({
+      client,
+      overlapTtlMs: 600_000,
+      beforeCommand: async (kind) => {
+        if (kind === "write") throw hookError;
+      },
+    });
+    expect(await entriesNaming(second)).toEqual([true, 1, 1, 1, true]);
+    const refusedRemoval = await op(() => writeRefusing.removeEntries(second));
+    expect(refusedRemoval.outcome).toBeInstanceOf(SnapshotWriteUnavailableError);
+    expect(refusedRemoval.outcome).toMatchObject({ phase: "transaction", cause: hookError });
+    expect(refusedRemoval.commands.map((c) => c.name)).toEqual(["hgetall", "sismember"]);
+    expect(await entriesNaming(second)).toEqual([true, 1, 1, 1, true]);
+    replica.disconnect();
+  });
+
+  // Catches: an overlap started while the run's create or the repair reader may still write its
+  // entries in other slots, which then name a run that expires and never get a lifetime.
+  // Catches: entries the repair reader writes after the outflow removed them, left with no lifetime
+  // once the overlap starts.
+  it("the outflow removes no entry of a run not yet settled", async () => {
+    const s = new ActiveRunStore({ client, overlapTtlMs: 600_000 });
+    const runId = generation3RunId();
+    const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
+    const batchKey = activeRunBatchMembersEntryKey(`env_${runId}`, `batch_${runId}`);
+    const entriesNaming = async () => [
+      await client.get(spanKey),
+      await client.sismember(batchKey, runId),
+    ];
+    const lifetimes = () =>
+      Promise.all(
+        [activeRunRecordKey(runId), activeRunChangeSequenceKey(runId)].map((key) =>
+          client.pttl(key)
+        )
+      );
+    const unsettledSet = () => client.sismember(activeRunUnsettledRunsKeyForRun(runId), runId);
+    // SADD on a string answers WRONGTYPE: the create of a run born final writes its span entry, leaves
+    // its batch entry to the repair reader, and the run stays unsettled.
+    await client.set(batchKey, "planted");
+    await s.createFailedRun(
+      buildActiveRunFailedInput(runId, { data: { batchId: `batch_${runId}` } })
+    );
+    expect(await unsettledEntries(client, runId)).toHaveLength(1);
+    await client.del(batchKey);
+    expect(await entriesNaming()).toEqual([runId, 0]);
+    const entryId = await expectListed(client, runId, "born final");
+    await consumedPendingChange(client, runId);
+    const sequence = BigInt((await client.get(activeRunChangeSequenceKey(runId)))!);
+
+    // The outflow asks to remove the entries: nothing is removed. The overlap is refused.
+    expect(await s.removeEntries(runId)).toEqual({ kind: "unsettled" });
+    expect(await entriesNaming()).toEqual([runId, 0]);
+    expect(await s.startOverlap({ runId, changeSequence: sequence, entryId })).toEqual({
+      kind: "changed",
+    });
+    expect(await lifetimes()).toEqual([-1, -1]);
+    expect(await expectListed(client, runId, "refused")).toBe(entryId);
+
+    // The repair reader writes the entries and settles the run.
+    const sweeper = new ActiveRunRepairSweeper({
+      client,
+      owner: `overlap_${runId}`,
+      leaseTtlMs: 30_000,
+      minIdleMs: 0,
+    });
+    try {
+      const tick = await sweeper.tick();
+      expect(tick.outcomes.filter((o) => o.runId === runId)).toEqual([{ kind: "repaired", runId }]);
+    } finally {
+      await sweeper.stop();
+    }
+    expect(await entriesNaming()).toEqual([runId, 1]);
+    expect(await unsettledEntries(client, runId)).toEqual([]);
+    expect(await unsettledSet()).toBe(0);
+
+    // The outflow copies again: the entries are removed and the overlap starts with none left.
+    expect(await s.removeEntries(runId)).toEqual({ kind: "removed" });
+    expect(await s.startOverlap({ runId, changeSequence: sequence, entryId })).toEqual({
+      kind: "started",
+    });
+    expect(await entriesNaming()).toEqual([null, 0]);
+    for (const pttl of await lifetimes()) expect(pttl).toBeGreaterThan(0);
+    await expectUnlisted(client, runId, "started");
+  });
+
+  // A promise the test settles: `opened` resolves once `open()` is called.
+  function gate() {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  }
+
+  // The cluster client, calling through to it, except that the first command `picks` is held before
+  // it is sent: `held` resolves then, and the command is sent once `release()` is called. `picks`
+  // is given every argument of the command, so a command is picked by the keys it names, whatever
+  // its method or script. `picked()` counts the commands picked, the held one included.
+  function holding(picks: (args: unknown[]) => boolean) {
+    const held = gate();
+    const released = gate();
+    let picked = 0;
+    const holder = new Proxy(client, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          if (!picks(args.flat())) return value.apply(target, args);
+          if (++picked > 1) return value.apply(target, args);
+          held.open();
+          return released.opened.then(() => value.apply(target, args));
+        };
+      },
+    });
+    return { client: holder, held: held.opened, release: released.open, picked: () => picked };
+  }
+
+  // The outflow's half for a final run, as the pass drives it: read, remove, then the overlap only
+  // once the entries are removed. The archive copy writes no key of the run and is left out.
+  async function outflowOf(s: ActiveRunStore, runId: string) {
+    const read = (await s.readRunsForOutflow([runId])).get(runId);
+    expect(read?.kind).toBe("held");
+    const changeSequence = (read as { changeSequence: bigint }).changeSequence;
+    const entryId = (await outflowEntries(client, runId))[0][0];
+    const removal = await s.removeEntries(runId);
+    const overlap =
+      removal.kind === "removed"
+        ? await s.startOverlap({ runId, changeSequence, entryId })
+        : undefined;
+    return { removal, overlap };
+  }
+
+  // Catches: a repair reader that writes the entries of a fresh stream entry whose create has not
+  // settled, so they land after the create settled and the outflow removed them and started the
+  // overlap, and name an expiring run with no lifetime of their own.
+  it("the repair reader leaves a run whose create is still settling", async () => {
+    const s = new ActiveRunStore({ client, overlapTtlMs: 600_000 });
+    const runId = generation3RunId();
+    const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
+    const batchKey = activeRunBatchMembersEntryKey(`env_${runId}`, `batch_${runId}`);
+    const recordKey = activeRunRecordKey(runId);
+    const unsettledSetKey = activeRunUnsettledRunsKeyForRun(runId);
+    // The create holds its settle until released: its first command that names the run's unsettled
+    // set but not its record (the create's own script names both, and its entry writes neither).
+    const settle = holding((args) => args.includes(unsettledSetKey) && !args.includes(recordKey));
+    const creator = new ActiveRunStore({ client: settle.client, overlapTtlMs: 600_000 });
+    // The reader holds its first command that names the run's record until released.
+    const read = holding((args) => args.includes(recordKey));
+    const sweeper = new ActiveRunRepairSweeper({
+      client: read.client,
+      owner: `settling_${runId}`,
+      leaseTtlMs: 120_000,
+    });
+    try {
+      const created = creator.createFailedRun(
+        buildActiveRunFailedInput(runId, { data: { batchId: `batch_${runId}` } })
+      );
+      await settle.held;
+      // The tick delivers the run's stream entry while its create is between its entries and its
+      // settle: either the reader holds a command on the record, or the tick ends.
+      const ticking = sweeper.tick();
+      await Promise.race([read.held, ticking]);
+      settle.release();
+      await created;
+      await consumedPendingChange(client, runId);
+      const { removal, overlap } = await outflowOf(s, runId);
+      read.release();
+      const tick = await ticking;
+
+      expect(await client.get(spanKey)).toBeNull();
+      expect(await client.sismember(batchKey, runId)).toBe(0);
+      expect(read.picked()).toBe(0);
+      expect(tick.outcomes.filter((o) => o.runId === runId)).toEqual([]);
+      expect(removal).toEqual({ kind: "removed" });
+      expect(overlap).toEqual({ kind: "started" });
+      expect(await client.pttl(recordKey)).toBeGreaterThan(0);
+    } finally {
+      settle.release();
+      read.release();
+      await sweeper.stop();
+    }
+  });
+
+  // Catches: a repair reader that settles a fresh stream entry while its create's own entry write
+  // is still in flight, so the outflow removes the entries and starts the overlap before that write
+  // lands, with no lifetime.
+  it("the repair reader leaves a run whose create is still writing its entries", async () => {
+    const s = new ActiveRunStore({ client, overlapTtlMs: 600_000 });
+    const runId = generation3RunId();
+    const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
+    // The create holds its first command that names the span entry, before it is sent, until released.
+    const write = holding((args) => args.includes(spanKey));
+    const creator = new ActiveRunStore({ client: write.client, overlapTtlMs: 600_000 });
+    const sweeper = new ActiveRunRepairSweeper({
+      client,
+      owner: `writing_${runId}`,
+      leaseTtlMs: 120_000,
+    });
+    try {
+      const created = creator.createFailedRun(
+        buildActiveRunFailedInput(runId, { data: { batchId: `batch_${runId}` } })
+      );
+      await write.held;
+      const tick = await sweeper.tick();
+      const member = await client.sismember(activeRunUnsettledRunsKeyForRun(runId), runId);
+      await consumedPendingChange(client, runId);
+      const early = await outflowOf(s, runId);
+      write.release();
+      await created;
+      // Once the create settled, the outflow removes the entries and starts the overlap.
+      const later = early.removal.kind === "unsettled" ? await outflowOf(s, runId) : early;
+
+      expect(await client.get(spanKey)).toBeNull();
+      expect(tick.outcomes.filter((o) => o.runId === runId)).toEqual([]);
+      expect(member).toBe(1);
+      expect(early.removal).toEqual({ kind: "unsettled" });
+      expect(later).toEqual({ removal: { kind: "removed" }, overlap: { kind: "started" } });
+      expect(await client.pttl(activeRunRecordKey(runId))).toBeGreaterThan(0);
+    } finally {
+      write.release();
+      await sweeper.stop();
+    }
+  });
+
+  // Catches: a stream entry left unrepaired because the reader delivered it fresh and never repairs
+  // it once it is idle, or one repaired before it is idle past minIdleMs.
+  it("the repair reader repairs a run once its stream entry is idle", async () => {
+    const s = new ActiveRunStore({ client, overlapTtlMs: 600_000 });
+    const runId = generation3RunId();
+    const batchKey = activeRunBatchMembersEntryKey(`env_${runId}`, `batch_${runId}`);
+    // SADD on a string answers WRONGTYPE: the create leaves its batch entry to the reader.
+    await client.set(batchKey, "planted");
+    await s.createFailedRun(
+      buildActiveRunFailedInput(runId, { data: { batchId: `batch_${runId}` } })
+    );
+    await client.del(batchKey);
+    const minIdleMs = 1_000;
+    const sweeper = new ActiveRunRepairSweeper({
+      client,
+      owner: `idle_${runId}`,
+      leaseTtlMs: 120_000,
+      minIdleMs,
+    });
+    try {
+      const first = await sweeper.tick();
+      expect(first.outcomes.filter((o) => o.runId === runId)).toEqual([]);
+      expect(await client.sismember(batchKey, runId)).toBe(0);
+      expect(await s.removeEntries(runId)).toEqual({ kind: "unsettled" });
+      await new Promise((resolve) => setTimeout(resolve, minIdleMs + 100));
+      const second = await sweeper.tick();
+      expect(second.outcomes.filter((o) => o.runId === runId)).toEqual([
+        { kind: "repaired", runId },
+      ]);
+      expect(await client.sismember(batchKey, runId)).toBe(1);
+      expect(await unsettledEntries(client, runId)).toEqual([]);
+    } finally {
+      await sweeper.stop();
+    }
+  });
+
+  // Catches: a settled run refused the overlap while its partition holds many other unsettled runs,
+  // or a run refused only up to some number of other unsettled runs.
+  it("the overlap waits only for the run's own entries", async () => {
+    const s = new ActiveRunStore({ client, overlapTtlMs: 600_000 });
+    const runId = generation3RunId();
+    await s.createFailedRun(buildActiveRunFailedInput(runId));
+    expect(await unsettledEntries(client, runId)).toEqual([]);
+    const entryId = await expectListed(client, runId, "born final");
+    await consumedPendingChange(client, runId);
+    const sequence = BigInt((await client.get(activeRunChangeSequenceKey(runId)))!);
+    expect(await s.removeEntries(runId)).toEqual({ kind: "removed" });
+
+    // More than a hundred other runs of the partition are unsettled, listed as a create lists them.
+    const streamKey = activeRunUnsettledStreamKeyForRun(runId);
+    const setKey = activeRunUnsettledRunsKeyForRun(runId);
+    const list = async (id: string) => {
+      await client.sadd(setKey, id);
+      return (await client.xadd(streamKey, "*", "runId", id))!;
+    };
+    const others = Array.from({ length: 101 }, (_, i) => `other_${i}_${runId}`);
+    const otherEntries: string[] = [];
+    for (const other of others) otherEntries.push(await list(other));
+    try {
+      // The run is settled while the others stay unsettled: started.
+      expect(await s.startOverlap({ runId, changeSequence: sequence, entryId })).toEqual({
+        kind: "started",
+      });
+      await expectUnlisted(client, runId, "started");
+
+      // The run itself listed among them, after the others: refused, and nothing is removed.
+      const own = await list(runId);
+      expect(await s.startOverlap({ runId, changeSequence: sequence, entryId })).toEqual({
+        kind: "changed",
+      });
+      expect(await s.removeEntries(runId)).toEqual({ kind: "unsettled" });
+      await client.xdel(streamKey, own);
+      await client.srem(setKey, runId);
+      expect(await client.scard(setKey)).toBeGreaterThanOrEqual(101);
+      expect(await s.startOverlap({ runId, changeSequence: sequence, entryId })).toEqual({
+        kind: "started",
+      });
+    } finally {
+      await client.xdel(streamKey, ...otherEntries);
+      await client.srem(setKey, ...others);
+    }
   });
 
   // Catches: a parent, root, child or batch member read whole (HGETALL, payload and output

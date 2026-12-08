@@ -2,13 +2,15 @@
  * The repair reader of the active run store's entries. Every create lists its run in the
  * partition's unsettled stream in the same script as the record, and settles that stream entry once
  * the run's entries are written. An entry the create did not settle (an entry write failed, or the
- * process stopped between the record and the entries) is read here: the reader reads the run's
- * record on the primary, writes the entries from it and settles the stream entry.
+ * process stopped between the record and the entries) is read here once it has been pending for
+ * `minIdleMs`: the reader reads the run's record on the primary, writes the entries from it and
+ * settles the stream entry. An entry is never repaired the tick it is delivered, so the reader does
+ * not write or settle a run whose create may still be writing its entries.
  *
  * A copy in shape of the snapshot store's recovery sweep (`PendingIndex`,
  * `PendingRecoveryWorker.processPartition` and `RecoverySweeper`): one fleet-wide lease, a consumer
- * group per partition stream made once by the holder, `XAUTOCLAIM` with a per-partition cursor and
- * then `XREADGROUP`, and every outcome but a retry settled. Its caller drives `tick()` on an
+ * group per partition stream made once by the holder, `XREADGROUP` and then `XAUTOCLAIM` with a
+ * per-partition cursor, and every outcome but a retry settled. Its caller drives `tick()` on an
  * interval and calls `stop()` on shutdown. It reads no flag and starts nothing on its own.
  */
 import type { RedisClient } from "@internal/redis";
@@ -47,7 +49,10 @@ export type ActiveRunRepairSweeperOptions = {
   owner: string;
   leaseTtlMs: number;
   logger?: Logger;
-  /** How long a delivered entry stays pending before another tick reclaims it. */
+  /**
+   * How long a delivered entry stays pending before a tick reclaims and repairs it. Only reclaimed
+   * entries are repaired, so this is also how long a create has to settle its own entry.
+   */
   minIdleMs?: number;
 };
 
@@ -154,15 +159,22 @@ export class ActiveRunRepairSweeper {
   }
 
   async #processPartition(partition: number): Promise<ActiveRunRepairOutcome[]> {
+    // Delivered now, repaired only once idle past minIdleMs: a create still writing its entries
+    // settles its own entry first.
+    await this.#readGroup(partition);
     const reclaimed = await this.#autoclaim(partition, this.#cursors.get(partition) ?? "0");
     this.#cursors.set(partition, reclaimed.cursor);
-    const fresh = await this.#readGroup(partition);
     const outcomes: ActiveRunRepairOutcome[] = [];
-    for (const entry of [...reclaimed.entries, ...fresh]) {
+    for (const entry of reclaimed.entries) {
       const outcome = await this.#repair(entry);
       // A retry stays pending, so it is delivered again.
       if (outcome.kind !== "retry") {
-        await settleUnsettledRun({ client: this.#client }, partition, entry.id);
+        await settleUnsettledRun(
+          { client: this.#client },
+          partition,
+          entry.id,
+          entry.fields.runId ?? ""
+        );
       }
       outcomes.push(outcome);
     }

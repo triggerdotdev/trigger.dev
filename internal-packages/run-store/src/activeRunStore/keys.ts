@@ -19,6 +19,9 @@
  *   id, the tag of every other key of a batch;
  * - `activeRunUnsettledStreamKey(partition)`: the partition's stream of runs whose entries may not
  *   all be written yet, shared by every run of the partition and never given a lifetime;
+ * - `activeRunUnsettledRunsKey(partition)`: the set of the ids of the runs the stream lists and
+ *   nobody has settled yet, beside the stream in its slot; a settle removes the run, so it holds no
+ *   more members than the stream holds entries, and never has a lifetime;
  * - `activeRunRepairLeaseKey()`: the repair reader's fleet lease, the only one of them with a
  *   lifetime.
  */
@@ -120,6 +123,30 @@ export function activeRunWriteKeys(runId: string): string[] {
   ];
 }
 
+/**
+ * The keys of the run's slot that the overlap gives a lifetime and every write removes it from, in
+ * the order of `setRunLifetimes()` and `removeRunLifetimes()`: the record, the change sequence, the
+ * snapshot keys `e`, `idx`, `cur` and `seq`, the residency marker, the edges, the connections, then
+ * the completed-waitpoint cycle keys `wp:1` to `wp:<cycleCount>`, built from `e` as the write frame
+ * builds them. Not the pending change, its index, the mark or any stream.
+ */
+export function activeRunLifetimeKeys(runId: string, cycleCount: number): string[] {
+  const snapshot = snapshotKeys(runId);
+  const snapshotBase = snapshot.e.slice(0, -2);
+  return [
+    activeRunRecordKey(runId),
+    activeRunChangeSequenceKey(runId),
+    snapshot.e,
+    snapshot.idx,
+    snapshot.cur,
+    snapshot.seq,
+    residencyKey(runId),
+    activeRunEdgesKey(runId),
+    activeRunConnectionsKey(runId),
+    ...Array.from({ length: cycleCount }, (_, i) => `${snapshotBase}:wp:${i + 1}`),
+  ];
+}
+
 /** The run id of the run with this span id in this environment: a string. */
 export function activeRunSpanEntryKey(environmentId: string, spanId: string): string {
   const tag = partitionTag(runToPartition(`${environmentId}:${spanId}`));
@@ -150,6 +177,16 @@ export function activeRunUnsettledStreamKey(partition: number): string {
 /** The stream of the run's partition. It carries the run's tag, so the run's scripts can add to it. */
 export function activeRunUnsettledStreamKeyForRun(runId: string): string {
   return activeRunUnsettledStreamKey(runToPartition(runId));
+}
+
+/** The ids of the partition's runs listed in its unsettled stream and not settled yet: a set. */
+export function activeRunUnsettledRunsKey(partition: number): string {
+  return `${ACTIVE_RUN_NAMESPACE}:unsettled-runs:{${partitionTag(partition)}}`;
+}
+
+/** The unsettled set of the run's partition, in the run's slot. */
+export function activeRunUnsettledRunsKeyForRun(runId: string): string {
+  return activeRunUnsettledRunsKey(runToPartition(runId));
 }
 
 /** Only the holder of this fleet-wide lease runs the repair reader. */

@@ -96,6 +96,9 @@ const ACTIVE_RUN_STORE_METHODS: Record<ActiveRunStoreMethod, true> = {
   upsertWaitpointTag: true,
   findManyWaitpointTags: true,
   readRunForFeed: true,
+  readRunsForOutflow: true,
+  removeEntries: true,
+  startOverlap: true,
 };
 
 /**
@@ -206,6 +209,7 @@ function buildPlace(): MemoryDbRunStorePlace | undefined {
       },
       logger,
       resolveCompletedWaitpointsWithContext,
+      overlapTtlMs: env.RUN_ENGINE_ACTIVE_RUN_STORE_OVERLAP_TTL_MS,
     });
   });
   return {

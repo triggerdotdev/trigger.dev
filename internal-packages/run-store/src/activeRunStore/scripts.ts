@@ -99,6 +99,27 @@ end
 `;
 
 /**
+ * The overlap's lifetimes, placed after `WRITE_FRAME_LUA` by the script that uses it and using its
+ * locals. It defines `setRunLifetimes(ttlMs)`: `PEXPIRE` on the record, the change sequence, `e`,
+ * `idx`, `cur`, `seq`, the residency marker, the edges, the connections and each completed-waitpoint
+ * cycle key `wp:1` to `wp:<c>`, and on no other key: never the pending change, its index, the mark or
+ * a stream.
+ *
+ * It is the counterpart of the frame's `removeRunLifetimes()`, key for key and in its order: a key
+ * added to one is added to the other, and to `activeRunLifetimeKeys`, so every write cancels every
+ * lifetime the overlap set.
+ */
+export const RUN_LIFETIMES_LUA = `
+local function setRunLifetimes(ttlMs)
+  for _, key in ipairs({ recordKey, changeSequenceKey, eKey, idxKey, curKey, seqKey, resKey, edgesKey, connectionsKey }) do
+    redis.call('PEXPIRE', key, ttlMs)
+  end
+  local cycles = tonumber(redis.call('HGET', seqKey, 'c') or '0')
+  for i = 1, cycles do redis.call('PEXPIRE', wpKey(i), ttlMs) end
+end
+`;
+
+/**
  * Defines `writeBirthSnapshotEntry(id, raw)`, placed after `WRITE_FRAME_LUA`. It writes a run's
  * first snapshot entry as the snapshot store's `applyEntry` writes a valid, non-terminal birth with
  * no completed-waitpoint cycle and birth mode `redis-primary`, and nothing else of `applyEntry`: no
@@ -203,17 +224,20 @@ end
 
 /**
  * The unsettled-entry list, placed after `WRITE_FRAME_LUA`. A script that places it passes
- * `activeRunUnsettledStreamKeyForRun(runId)` directly after `activeRunWriteKeys(runId)`, bound here
- * as `unsettledKey`. It defines `listUnsettledRun(runId)`, which adds an entry with field `runId` to
- * the partition's stream and returns the entry's id.
+ * `activeRunUnsettledStreamKeyForRun(runId)`, then `activeRunUnsettledRunsKeyForRun(runId)`,
+ * directly after `activeRunWriteKeys(runId)`, bound here as `unsettledKey` and `unsettledRunsKey`.
+ * It defines `listUnsettledRun(runId)`, which adds the run to the partition's unsettled set and an
+ * entry with field `runId` to its stream, and returns the entry's id.
  *
  * Every create of a run calls `listUnsettledRun` in the same script as the record, so a committed
- * record is always listed for repair until its entries are written and the entry settled. The
- * stream never has a lifetime.
+ * record is always listed for repair until its entries are written and the entry settled; the settle
+ * removes the run from the set. Neither the stream nor the set ever has a lifetime.
  */
 export const UNSETTLED_ENTRY_LUA = `
 local unsettledKey = KEYS[${ACTIVE_RUN_WRITE_KEY_COUNT} + 1]
+local unsettledRunsKey = KEYS[${ACTIVE_RUN_WRITE_KEY_COUNT} + 2]
 local function listUnsettledRun(runId)
+  redis.call('SADD', unsettledRunsKey, runId)
   return redis.call('XADD', unsettledKey, '*', 'runId', runId)
 end
 `;

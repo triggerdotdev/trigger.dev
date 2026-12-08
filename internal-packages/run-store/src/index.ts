@@ -30,4 +30,5 @@ export {
 } from "./activeRunStore/errors.js";
 export { ActiveRunNotHeldError } from "./activeRunStore/notHeldAnswer.js";
 export { ActiveRunRepairSweeper } from "./activeRunStore/entryRepair.js";
+export { activeRunLifetimeKeys } from "./activeRunStore/keys.js";
 export * from "./memoryDbUnsupportedGroups.js";

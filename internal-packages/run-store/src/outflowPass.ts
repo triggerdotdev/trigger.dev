@@ -1,5 +1,6 @@
 import { Logger } from "@trigger.dev/core/logger";
 import type { TaskRun } from "@trigger.dev/database";
+import { ACTIVE_RUN_FINAL_STATUSES } from "./activeRunStore/scripts.js";
 import {
   copyAndConfirm,
   type ArchiveCopyRecord,
@@ -36,21 +37,26 @@ export type ActiveRunOutflowStore = {
    */
   readRunsForOutflow(runIds: string[]): Promise<Map<string, OutflowRunRead>>;
   /**
-   * Removes the run's repairable entries (span id, parent span id, children by parent, batch members),
-   * which live in other slots than the run's: one single-slot write per entry. Safe to repeat, and to
-   * stop part-way and repeat. `notHeld` when the run is not in the record.
+   * Removes the run's repairable entries (span id, parent span id, children by parent, batch members)
+   * and its place in the waitpoint index of each waitpoint it waited on, which live in other slots
+   * than the run's: one single-slot write per entry. Safe to repeat, and to stop part-way and repeat.
+   * `notHeld` when the run is not in the record. `unsettled`, with nothing removed, while the run's
+   * create or repair may still write its entries.
    */
-  removeEntries(runId: string): Promise<{ kind: "removed" } | { kind: "notHeld" }>;
+  removeEntries(
+    runId: string
+  ): Promise<{ kind: "removed" } | { kind: "notHeld" } | { kind: "unsettled" }>;
   /**
    * One script in the run's slot that changes nothing in the run record. When the run is held, its
    * current change sequence equals `changeSequence` (the sequence the archive returned for the copy)
    * and no pending change exists, it gives every key of the run the overlap lifetime, then calls
    * `outflowClearMark(mark, stream, entryId)`, and answers `started`. Otherwise it changes nothing and
-   * answers `changed` (another sequence) or `pending` (a pending change), checked in that order. When
-   * the run is not held it calls `outflowClearMark` and answers `notHeld`. It never raises the change
-   * sequence. A request repeated at the current sequence after a started overlap answers `started`
-   * again. Any later change to the run cancels the lifetime, raises the sequence and sets the mark
-   * again, in the same write.
+   * answers `changed` (another sequence, a status that is not final, or entries in other slots that
+   * the run's create or repair may still write) or `pending` (a pending change), checked in that
+   * order. When the run is not held it calls `outflowClearMark` and answers `notHeld`. It never
+   * raises the change sequence. A request repeated at the current sequence after a started overlap
+   * answers `started` again. Any later change to the run cancels the lifetime, raises the sequence
+   * and sets the mark again, in the same write.
    */
   startOverlap(request: {
     runId: string;
@@ -158,7 +164,9 @@ type RunGroup = { runId: string; slots: number[]; copy: boolean };
  * pending, the run's entries are removed and the overlap is asked for, once per entry, with the
  * sequence the archive returned. The overlap-only runs ask for the overlap with the sequence each
  * entry carries, once the copy has answered (at once when no copy run is held). A changed entry goes
- * into the next set's `copy`, an entry with a pending change into its `overlapOnly`.
+ * into the next set's `copy`, an entry with a pending change into its `overlapOnly`. A run whose
+ * entries are not settled yet goes into the next set's `copy` without an overlap request. A held run
+ * whose status is not final is answered `refused` and is not copied.
  *
  * When the copy fails for the whole call, the pass answers `failed` with the set as given and makes
  * no further call for any run of it. Any other dependency's rejection gives the entries of that run
@@ -249,6 +257,15 @@ export async function runOutflowPass(
     }
     await deps.onStep?.("overlapStarted", [group.runId]);
   };
+  // Entries the run's create or repair may still write: nothing was removed, and the run is copied
+  // again, as for a changed overlap answer.
+  const copyAgain = (group: RunGroup) => {
+    for (const index of group.slots) {
+      deps.metrics?.recordOverlapRefused("changed");
+      slots[index].outcome = { kind: "copyAgain" };
+      next.copy.push(slots[index].entry);
+    }
+  };
   const overlapOnlyRuns = () => overlapGroups.map((group) => guarded(group, () => overlap(group)));
 
   let reads: Map<string, OutflowRunRead> | undefined;
@@ -271,6 +288,8 @@ export async function runOutflowPass(
       failRun(group, new Error(`Active run record gave no read for run ${group.runId}`));
     } else if (read.kind === "notHeld") {
       steps.push(guarded(group, () => settleAll(group)));
+    } else if (!ACTIVE_RUN_FINAL_STATUSES.includes(read.run.status)) {
+      answerRest(group, { kind: "refused", reason: "the run is not final" });
     } else {
       held.push({ group, record: { run: read.run, changeSequence: read.changeSequence } });
     }
@@ -329,9 +348,9 @@ export async function runOutflowPass(
           if ((await deps.readRunWaitpoint(group.runId)) === "pending") {
             return answerRest(group, { kind: "waiting" });
           }
-          if ((await deps.records.removeEntries(group.runId)).kind === "notHeld") {
-            return settleAll(group);
-          }
+          const removal = await deps.records.removeEntries(group.runId);
+          if (removal.kind === "notHeld") return settleAll(group);
+          if (removal.kind === "unsettled") return copyAgain(group);
           await deps.onStep?.("entriesRemoved", [group.runId]);
           await overlap(group, answer.changeSequence);
         })

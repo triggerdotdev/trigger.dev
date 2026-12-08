@@ -19,6 +19,7 @@ import { signalsEmitter } from "~/services/signals.server";
 import { initActiveRunRepairWorker } from "~/v3/activeRunRepairWorker.server";
 import { initSnapshotRecoveryWorker } from "~/v3/snapshotRecoveryWorker.server";
 import { createSnapshotConnection } from "~/v3/utils/snapshotStoreConnection.server";
+import { ACTIVE_RUN_REPAIR_GROUP } from "../../../internal-packages/run-store/src/activeRunStore/entries.js";
 import {
   activeRunRepairLeaseKey,
   activeRunSpanEntryKey,
@@ -288,14 +289,32 @@ describe.skipIf(!hasLocalRedisServer())("initActiveRunRepairWorker", () => {
     };
   }
 
-  // A run whose span entry is lost and whose stream entry the create did not settle.
+  // A run whose span entry is lost and whose stream entry the create did not settle, delivered to a
+  // reader that stopped two minutes ago: idle past the reader's 60 s, so the next tick repairs it.
   async function unsettledRun() {
     const runId = generation3RunId();
     const store = new ActiveRunStore({ client });
     await store.createRun(buildActiveRunCreateInput(runId, { data: { spanId: `span_${runId}` } }));
     const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
     await client.del(spanKey);
-    await client.xadd(activeRunUnsettledStreamKeyForRun(runId), "*", "runId", runId);
+    const stream = activeRunUnsettledStreamKeyForRun(runId);
+    await client
+      .xgroup("CREATE", stream, ACTIVE_RUN_REPAIR_GROUP, "0", "MKSTREAM")
+      .catch((error: Error) => {
+        if (!error.message.includes("BUSYGROUP")) throw error;
+      });
+    const entry = await client.xadd(stream, "*", "runId", runId);
+    await client.xreadgroup(
+      "GROUP",
+      ACTIVE_RUN_REPAIR_GROUP,
+      "stopped",
+      "COUNT",
+      1000,
+      "STREAMS",
+      stream,
+      ">"
+    );
+    await client.xclaim(stream, ACTIVE_RUN_REPAIR_GROUP, "stopped", 0, entry!, "IDLE", 120_000);
     return { runId, spanKey };
   }
 

@@ -1,6 +1,7 @@
 import type { RedisClient } from "@internal/redis";
 import { Logger } from "@trigger.dev/core/logger";
 import type { ActiveRunFeedReader } from "../clickhouseFeed.js";
+import type { ActiveRunOutflowStore } from "../outflowPass.js";
 import { RedisSnapshotStore } from "../redisSnapshotStore.js";
 import type { TaskRunExecutionSnapshotStoreOptions } from "../taskRunExecutionSnapshotStore.js";
 import type { ReadClient, RunStore } from "../types.js";
@@ -13,6 +14,7 @@ import { feedReaderOperations } from "./feedReader.js";
 import { idempotencyKeyFieldsOperations } from "./idempotencyKeyFields.js";
 import { metadataTagsStreamsOperations } from "./metadataTagsStreams.js";
 import { notHeldOperations } from "./notHeld.js";
+import { overlapOperations } from "./overlap.js";
 import { pendingVersionOperations } from "./pendingVersion.js";
 import { queueAndDequeueOperations } from "./queueAndDequeue.js";
 import { readsByIdOperations } from "./readsById.js";
@@ -36,6 +38,8 @@ export type ActiveRunStoreOptions = {
    * first attempt. A rejection sends nothing and fails the call retryably. Absent, nothing waits.
    */
   beforeCommand?: ActiveRunBeforeCommand;
+  /** The overlap lifetime in milliseconds; absent, `startOverlap` is refused. */
+  overlapTtlMs?: number;
 };
 
 /**
@@ -43,7 +47,7 @@ export type ActiveRunStoreOptions = {
  * behaviour group; the object literal's type makes the compiler refuse a build in which any
  * operation has no module. The class holds no other logic.
  */
-export class ActiveRunStore implements RunStore, ActiveRunFeedReader {
+export class ActiveRunStore implements RunStore, ActiveRunFeedReader, ActiveRunOutflowStore {
   declare readonly getWaitpointKeyScope: RunStore["getWaitpointKeyScope"];
   declare readonly getWaitpointKeyScopes: RunStore["getWaitpointKeyScopes"];
   declare readonly runInWaitpointKeyTransaction: RunStore["runInWaitpointKeyTransaction"];
@@ -118,6 +122,9 @@ export class ActiveRunStore implements RunStore, ActiveRunFeedReader {
   declare readonly upsertWaitpointTag: RunStore["upsertWaitpointTag"];
   declare readonly findManyWaitpointTags: RunStore["findManyWaitpointTags"];
   declare readonly readRunForFeed: ActiveRunFeedReader["readRunForFeed"];
+  declare readonly readRunsForOutflow: ActiveRunOutflowStore["readRunsForOutflow"];
+  declare readonly removeEntries: ActiveRunOutflowStore["removeEntries"];
+  declare readonly startOverlap: ActiveRunOutflowStore["startOverlap"];
   readonly #context: ActiveRunStoreContext;
 
   constructor(options: ActiveRunStoreOptions) {
@@ -161,6 +168,7 @@ export class ActiveRunStore implements RunStore, ActiveRunFeedReader {
     };
     Object.assign(this, operations);
     Object.assign(this, feedReaderOperations(this.#context));
+    Object.assign(this, overlapOperations(this.#context, options.overlapTtlMs));
   }
 
   get primaryReadClient(): ReadClient {
