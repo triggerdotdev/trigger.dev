@@ -735,6 +735,10 @@ const QUEUE_GATES_PARK_LUA_HELPERS = queueGatesLuaHelpers(true);
 
 /** Suffix of the gate-parking variant of a script, e.g. acknowledgeMessageGatePark. */
 const GATE_PARK_SUFFIX = "GatePark";
+/** The park-length buckets of the parking dequeue's reply, in its order (see __parkStats). */
+const GATE_PARK_LENGTH_BUCKETS = ["le_1s", "le_5s", "le_15s", "le_30s", "gt_30s"] as const;
+/** Bucket bounds for runqueue.gate.park.backlog; the park rate defaults to 50. */
+const GATE_PARK_BACKLOG_BUCKETS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000];
 /** The scripts gate parking changes: every one that releases a gate slot, reconciles or parks. */
 const GATE_PARK_COMMANDS = [
   "enqueueMessage",
@@ -1831,6 +1835,9 @@ export class RunQueue {
   /** Each script's base text, so the parking pass defines only the scripts parking changes. */
   #baseScripts = new Map<string, string>();
   private _gateSkipAheadExhausted: Counter;
+  private _gateParkBlocks: Counter;
+  private _gateParkLength: Counter;
+  private _gateParkBacklog: Histogram;
   private _dequeueScriptDuration: Histogram;
   private _scriptMetrics: RunQueueScriptMetrics;
   private _reconcilePasses: Counter;
@@ -1915,6 +1922,25 @@ export class RunQueue {
         "Dequeue calls that used up their whole read stepping over gate-blocked sub-queues, with more sub-queues still due",
       unit: "calls",
       valueType: ValueType.INT,
+    });
+    this._gateParkBlocks = this._meter.createCounter("runqueue.gate.park.blocks", {
+      description:
+        "Gate-blocked sub-queues a parking dequeue handled, by outcome: parked (waits on its pool), retried_below_rate (fewer waiting than the park rate, back in 1s with no waiter) or retried_no_pool (no pool to wait on, back in 1s)",
+      unit: "sub-queues",
+      valueType: ValueType.INT,
+    });
+    this._gateParkLength = this._meter.createCounter("runqueue.gate.park.length", {
+      description:
+        "Parks by length after the longest-park and TTL clamps: le_1s, le_5s, le_15s, le_30s or gt_30s",
+      unit: "parks",
+      valueType: ValueType.INT,
+    });
+    this._gateParkBacklog = this._meter.createHistogram("runqueue.gate.park.backlog", {
+      description:
+        "The count a parking dequeue sizes parks by, once per call that met a full pool with one to wait on: the queue's sub-queues not yet due plus those the call read and had not yet handled (runnable ones and one read-ahead included), so an upper bound on its blocked backlog",
+      unit: "sub-queues",
+      valueType: ValueType.INT,
+      advice: { explicitBucketBoundaries: GATE_PARK_BACKLOG_BUCKETS },
     });
     this._reconcilePasses = this._meter.createCounter("runqueue.reconcile.passes", {
       description: "Reconcile passes over saturated concurrency sets, by set kind",
@@ -4044,6 +4070,36 @@ export class RunQueue {
     return this.options.queueMetrics?.sampledSync() ? "1" : "0";
   }
 
+  /**
+   * Records a parking dequeue's blocks (the reply's sixth slot, absent when it handled none):
+   * [parked, retried below the rate, retried with no pool, backlog or -1, longest park ms,
+   * then parks per GATE_PARK_LENGTH_BUCKETS]. Per-queue detail goes on the span only.
+   */
+  #recordGateParks(span: Span, stats: number[] | undefined): void {
+    if (!stats) return;
+    const value = (i: number) => Number(stats[i]) || 0;
+    const outcomes = [
+      ["parked", value(0)],
+      ["retried_below_rate", value(1)],
+      ["retried_no_pool", value(2)],
+    ] as const;
+    for (const [outcome, count] of outcomes) {
+      if (count <= 0) continue;
+      span.setAttribute(`gate_park_${outcome}`, count);
+      this._gateParkBlocks.add(count, { outcome });
+    }
+    const backlog = Number(stats[3]);
+    if (Number.isFinite(backlog) && backlog >= 0) {
+      span.setAttribute("gate_park_backlog", backlog);
+      this._gateParkBacklog.record(backlog);
+    }
+    if (value(0) > 0) span.setAttribute("gate_park_max_ms", value(4));
+    GATE_PARK_LENGTH_BUCKETS.forEach((bucket, i) => {
+      const count = value(5 + i);
+      if (count > 0) this._gateParkLength.add(count, { bucket });
+    });
+  }
+
   // Gauge returned on a script reply as a flat [ql, cc, lim, eql, ec, elim, thr] array,
   // plus an optional [ckq, ckw] tail on CK-path scripts.
   // Unlike counters, gauges are NOT base-normalized: the q label keeps its :ck: suffix so
@@ -4665,13 +4721,14 @@ export class RunQueue {
         ...argsTail
       );
 
-      /** Reply is [flatMessages|null, gauge|null, reconcile|null, skipAheadExhausted?]; the CK aggregate gauge rides here. */
+      /** Reply is [flatMessages|null, gauge|null, reconcile|null, skipAheadExhausted?, workerQueuePushFailures?, parks?]; the CK aggregate gauge rides here. */
       this.#recordDequeueScript(span, "ck", ckWildcardQueue, scriptStartedAt, reply?.[2]);
       this.#recordWorkerQueuePushFailures(span, ckWildcardQueue, reply?.[4]);
       if (Number(reply?.[3]) === 1) {
         span.setAttribute("gate_skip_ahead_exhausted", true);
         this._gateSkipAheadExhausted.add(1);
       }
+      this.#recordGateParks(span, reply?.[5]);
       const gauge = reply?.[1] ?? null;
       if (gauge) this.#emitGauge(ckWildcardQueue, gauge);
       const result = reply?.[0] ?? null;
@@ -6566,9 +6623,14 @@ local parkRate, parkMaxMs = tonumber(ARGV[17]), tonumber(ARGV[18])
 local parkedCount = nil
 local poolBusy = {}
 local envMarked = {}
+-- This call's blocks, for the run queue's park metrics. Rides the reply's sixth slot when it
+-- handled any: {parked, retried below the rate, retried with no pool to wait on, parkedCount
+-- (-1 when not counted), longest park ms, then parks of <=1s, <=5s, <=15s, <=30s, longer}.
+local __parkStats = {0, 0, 0, -1, 0, 0, 0, 0, 0, 0}
 local function __park(candidate, ckQueueName, messageScore, dueUnread)
   if not __parkPool then
     redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)
+    __parkStats[3] = __parkStats[3] + 1
     return
   end
   if parkedCount == nil then
@@ -6578,6 +6640,7 @@ local function __park(candidate, ckQueueName, messageScore, dueUnread)
     -- by the ZCOUNT once a backoff or park moved them into the future, so are left out here.
     -- Counting runnable ones too only errs towards parking.
     parkedCount = redis.call('ZCOUNT', ckIndexKey, '(' .. currentTime, '+inf') + dueUnread
+    __parkStats[4] = parkedCount
   end
   local belowRate = parkedCount < parkRate
   local busyKey = __parkBusyKey(__parkPool)
@@ -6592,6 +6655,7 @@ local function __park(candidate, ckQueueName, messageScore, dueUnread)
       local retryAt = currentTime + 1000
       if type(__parkTtl) == 'number' and __parkTtl > 0 and __parkTtl < retryAt then retryAt = __parkTtl end
       redis.call('ZADD', ckIndexKey, retryAt, ckQueueName)
+      __parkStats[2] = __parkStats[2] + 1
       return
     end
   elseif poolBusy[busyKey] == nil then
@@ -6618,6 +6682,13 @@ local function __park(candidate, ckQueueName, messageScore, dueUnread)
   local parkUntil = currentTime + parkMs
   if type(__parkTtl) == 'number' and __parkTtl > 0 and __parkTtl < parkUntil then parkUntil = __parkTtl end
   redis.call('ZADD', ckIndexKey, parkUntil, ckQueueName)
+  __parkStats[1] = __parkStats[1] + 1
+  local parkedMs = parkUntil - currentTime
+  if parkedMs > __parkStats[5] then __parkStats[5] = parkedMs end
+  local bucket = 10
+  if parkedMs <= 1000 then bucket = 6 elseif parkedMs <= 5000 then bucket = 7
+  elseif parkedMs <= 15000 then bucket = 8 elseif parkedMs <= 30000 then bucket = 9 end
+  __parkStats[bucket] = __parkStats[bucket] + 1
   local q = string.find(ckQueueName, ':queue:', 1, true)
   if q then
     local waitersKey = __waitersKey(__parkPool)
@@ -6665,7 +6736,17 @@ do
     reply[5] = __wqPushFailuresReply()
     return reply
   end
-end
+end${parkLua(`
+do
+  local __qmret_sampled = __qmret
+  __qmret = function(r)
+    local reply = __qmret_sampled(r)
+    if __parkStats[1] + __parkStats[2] + __parkStats[3] > 0 then
+      reply[6] = __parkStats
+    end
+    return reply
+  end
+end`)}
 
 local function decrLengthCounter()
   if tonumber(redis.call('GET', lengthCounterKey) or '0') > 0 then
@@ -8166,7 +8247,14 @@ declare module "@internal/redis" {
         | [metricsEnabled: string]
         | [gateParkRate: string, gateParkMaxMs: string, metricsEnabled: string]
     ): Result<
-      [string[] | null, number[] | null, number[] | null, number?, ([number, string] | null)?],
+      [
+        string[] | null,
+        number[] | null,
+        number[] | null,
+        number?,
+        ([number, string] | null)?,
+        number[]?,
+      ],
       Context
     >;
 

@@ -3,6 +3,12 @@ import { redisTest } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
 import { Logger } from "@trigger.dev/core/logger";
 import { Decimal } from "@trigger.dev/database";
+import {
+  AggregationTemporality,
+  InMemoryMetricExporter,
+  MeterProvider,
+  PeriodicExportingMetricReader,
+} from "@opentelemetry/sdk-metrics";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect } from "vitest";
 import { FairQueueSelectionStrategy } from "../fairQueueSelectionStrategy.js";
@@ -208,6 +214,83 @@ async function blockTenantA(
   await addIdleSubQueues(redisContainer);
   const t0 = Date.now() - 100_000;
   for (let i = 0; i < blocked; i++) await enqueue(queue, `a${i}`, `a-session-${i}`, t0 + i, A);
+}
+
+/** A meter to give a queue, and the gate park metrics it has recorded so far. */
+function parkMetrics() {
+  const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const reader = new PeriodicExportingMetricReader({ exporter, exportIntervalMillis: 60_000 });
+  const provider = new MeterProvider({ readers: [reader] });
+  const metric = (name: string) =>
+    exporter
+      .getMetrics()
+      .flatMap((r) => r.scopeMetrics)
+      .flatMap((s) => s.metrics)
+      .findLast((m) => m.descriptor.name === name);
+  /** A counter's totals keyed by one attribute. */
+  const byAttribute = (name: string, attribute: string) => {
+    const counts: Record<string, number> = {};
+    for (const point of metric(name)?.dataPoints ?? []) {
+      counts[String(point.attributes[attribute])] = Number(point.value);
+    }
+    return counts;
+  };
+  return {
+    meter: provider.getMeter("run-queue-test"),
+    shutdown: () => provider.shutdown(),
+    read: async () => {
+      await reader.forceFlush();
+      const backlog = metric("runqueue.gate.park.backlog")?.dataPoints[0]?.value as
+        | { count: number; min?: number; max?: number }
+        | undefined;
+      return {
+        blocks: byAttribute("runqueue.gate.park.blocks", "outcome"),
+        length: byAttribute("runqueue.gate.park.length", "bucket"),
+        backlog: backlog
+          ? { count: backlog.count, min: backlog.min, max: backlog.max }
+          : { count: 0 },
+      };
+    },
+  };
+}
+
+/**
+ * A tracer that records each span's attributes by name and otherwise does what the global
+ * (no-op) tracer does, so a test can read what a dequeue put on its span.
+ */
+function recordingTracer() {
+  const base = trace.getTracer("rq");
+  const spans: Array<Record<string, unknown>> = [];
+  const tracer = {
+    startSpan: base.startSpan.bind(base),
+    startActiveSpan: (name: string, ...args: any[]) => {
+      const fn = args[args.length - 1];
+      return (base.startActiveSpan as any)(name, ...args.slice(0, -1), (span: any) => {
+        const seen: Record<string, unknown> = { name };
+        spans.push(seen);
+        const recording: any = new Proxy(span, {
+          get(target, prop) {
+            if (prop === "setAttribute") {
+              return (key: string, value: unknown) => {
+                seen[key] = value;
+                return recording;
+              };
+            }
+            if (prop === "setAttributes") {
+              return (attributes: Record<string, unknown>) => {
+                Object.assign(seen, attributes);
+                return recording;
+              };
+            }
+            const value = target[prop];
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+        return fn(recording);
+      });
+    },
+  };
+  return { tracer, spans };
 }
 
 const waitersKeys = (redisContainer: any): Promise<string[]> =>
@@ -1303,6 +1386,240 @@ describe("gate park", () => {
       }
     );
   }
+
+  // Catches: a park, a below-rate retry or a no-pool retry not counted, or counted as another
+  // outcome; the backlog not recorded once per call; a park counted in the wrong length bucket.
+  redisTest(
+    "parks and retries are counted by outcome, with the backlog and park length",
+    async ({ redisContainer }) => {
+      const below = parkMetrics();
+      // Fifteen waiting (ten not yet due plus the five read), below the default rate of 50.
+      const queue = createQueue(redisContainer, {}, true, { meter: below.meter });
+      try {
+        await blockTenantA(queue, redisContainer, 5);
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        expect(await below.read()).toEqual({
+          blocks: { retried_below_rate: 5 },
+          length: {},
+          backlog: { count: 1, min: 15, max: 15 },
+        });
+      } finally {
+        await queue.quit();
+        await below.shutdown();
+      }
+
+      await raw(redisContainer, (redis) => redis.flushall());
+      const atRate = parkMetrics();
+      // Thirteen waiting at five a second: a 2.6s park, spread by a quarter either way above the
+      // 1s floor, so each is between 2.2s and 3s.
+      const parking = createQueue(redisContainer, { rechecksPerSecond: 5 }, true, {
+        meter: atRate.meter,
+      });
+      try {
+        await blockTenantA(parking, redisContainer, 3);
+        expect(await dequeueDue(parking, redisContainer)).toEqual([]);
+        expect(await atRate.read()).toEqual({
+          blocks: { parked: 3 },
+          length: { le_5s: 3 },
+          backlog: { count: 1, min: 13, max: 13 },
+        });
+      } finally {
+        await parking.quit();
+        await atRate.shutdown();
+      }
+
+      await raw(redisContainer, (redis) => redis.flushall());
+      const longPark = parkMetrics();
+      // Thirteen waiting at one a second: 13s spread by a quarter, between 10s and 16s, and none
+      // above 30s; a 20s longest park caps none of them.
+      const slow = createQueue(redisContainer, { rechecksPerSecond: 1, maxMs: 20_000 }, true, {
+        meter: longPark.meter,
+      });
+      try {
+        await blockTenantA(slow, redisContainer, 3);
+        expect(await dequeueDue(slow, redisContainer)).toEqual([]);
+        const { blocks, length } = await longPark.read();
+        expect(blocks).toEqual({ parked: 3 });
+        // The spread by candidate is fixed: about 13.7s, 11.4s and 15.1s.
+        expect(length).toEqual({ le_15s: 2, le_30s: 1 });
+      } finally {
+        await slow.quit();
+        await longPark.shutdown();
+      }
+
+      await raw(redisContainer, (redis) => redis.flushall());
+      const off = parkMetrics();
+      // Parking switched off: the base script, which reports nothing.
+      const offQueue = createQueue(
+        redisContainer,
+        { rechecksPerSecond: 5, active: () => false },
+        true,
+        { meter: off.meter }
+      );
+      try {
+        await blockTenantA(offQueue, redisContainer, 3);
+        expect(await dequeueDue(offQueue, redisContainer)).toEqual([]);
+        expect(await off.read()).toEqual({ blocks: {}, length: {}, backlog: { count: 0 } });
+      } finally {
+        await offQueue.quit();
+        await off.shutdown();
+      }
+    }
+  );
+
+  // Catches: the 1s retry of a block with no pool to wait on (its own check just pruned the
+  // pool) not counted, or counted as a below-rate retry.
+  redisTest(
+    "a block at a pool its check just pruned is counted as a no-pool retry",
+    async ({ redisContainer }) => {
+      const metrics = parkMetrics();
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 1 }, true, {
+        meter: metrics.meter,
+      });
+      try {
+        await queue.updateQueueConcurrencyLimits(env, GATE, 1);
+        await hold(queue, redisContainer, "h1");
+        await addIdleSubQueues(redisContainer);
+        // The holder vanishes without a release; the next run to meet the pool prunes it.
+        await raw(redisContainer, (redis) =>
+          redis.del(
+            `${KEY_PREFIX}${keys.messageKey(env.organization.id, "h1")}`,
+            `${pool()}:reconcileLock`
+          )
+        );
+        await enqueue(queue, "s", "s", Date.now() - 1000, A);
+        expect(await dequeue(queue)).toEqual([]);
+        expect(await metrics.read()).toEqual({
+          blocks: { retried_no_pool: 1 },
+          length: {},
+          backlog: { count: 0 },
+        });
+      } finally {
+        await queue.quit();
+        await metrics.shutdown();
+      }
+    }
+  );
+
+  // Catches: a park at the 1s floor (a busy pool below the rate) counted in the wrong length bucket.
+  redisTest("a park at the 1s floor is counted as le_1s", async ({ redisContainer }) => {
+    const metrics = parkMetrics();
+    // Thirteen waiting at five a second parks three and marks the pool busy.
+    const queue = createQueue(redisContainer, { rechecksPerSecond: 5 }, true, {
+      meter: metrics.meter,
+    });
+    try {
+      await blockTenantA(queue, redisContainer, 3);
+      expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+      // The backlog drains below the rate while the pool is still busy: its blocks park for
+      // the 1s floor.
+      await raw(redisContainer, async (redis) => {
+        for (let i = 0; i < 10; i++) {
+          await redis.zrem(ckIndex(), keys.queueKey(env, QUEUE, `idle-${i}`));
+        }
+      });
+      await enqueue(queue, "a3", "a-session-3", Date.now() - 50_000, A);
+      expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+      const { blocks, length } = await metrics.read();
+      // dequeueDue makes the three parked keys due again, so the second call parks all four,
+      // each for the floor.
+      expect(blocks).toEqual({ parked: 7 });
+      expect(length).toEqual({ le_5s: 3, le_1s: 4 });
+    } finally {
+      await queue.quit();
+      await metrics.shutdown();
+    }
+  });
+
+  // Catches: parks near the longest park counted in a shorter bucket, so a backlog reaching
+  // gateParkMaxMs does not show.
+  redisTest("parks longer than 30s are counted as gt_30s", async ({ redisContainer }) => {
+    const metrics = parkMetrics();
+    // Forty waiting at one a second: 40s spread by a quarter above the 1s floor, so between
+    // 30.25s and 49.75s, under the 60s longest park.
+    const queue = createQueue(redisContainer, { rechecksPerSecond: 1 }, true, {
+      meter: metrics.meter,
+    });
+    try {
+      await blockTenantA(queue, redisContainer, 30);
+      expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+      expect(await metrics.read()).toEqual({
+        blocks: { parked: 30 },
+        length: { gt_30s: 30 },
+        backlog: { count: 1, min: 40, max: 40 },
+      });
+    } finally {
+      await queue.quit();
+      await metrics.shutdown();
+    }
+  });
+
+  // Catches: a park cut short at its head's TTL counted at its uncut length.
+  redisTest(
+    "a park cut short at its head's TTL is counted at the cut length",
+    async ({ redisContainer }) => {
+      const metrics = parkMetrics();
+      const traced = recordingTracer();
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 1 }, true, {
+        meter: metrics.meter,
+        tracer: traced.tracer,
+      });
+      try {
+        await queue.updateQueueConcurrencyLimits(env, GATE, 1);
+        await hold(queue, redisContainer);
+        await addIdleSubQueues(redisContainer);
+        // Eleven waiting at one a second would park 8s to 13.5s; the TTL cuts it to 1.5s.
+        await enqueue(queue, "x", "sx", Date.now() - 100_000, A, {
+          ttlExpiresAt: Date.now() + 1500,
+        });
+        expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+        const { blocks, length } = await metrics.read();
+        expect(blocks).toEqual({ parked: 1 });
+        expect(length).toEqual({ le_5s: 1 });
+        const span = traced.spans.find((s) => s.gate_park_parked !== undefined);
+        expect(span?.gate_park_max_ms).toBeGreaterThan(0);
+        expect(span?.gate_park_max_ms).toBeLessThanOrEqual(1500);
+      } finally {
+        await queue.quit();
+        await metrics.shutdown();
+      }
+    }
+  );
+
+  // Catches: park counts, the backlog or the longest park missing from the dequeue span, or
+  // under the wrong attribute names.
+  redisTest("the dequeue span carries the call's park counts", async ({ redisContainer }) => {
+    const below = recordingTracer();
+    // Fifteen waiting, below the default rate of 50: five retries.
+    const queue = createQueue(redisContainer, {}, true, { tracer: below.tracer });
+    try {
+      await blockTenantA(queue, redisContainer, 5);
+      expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+      const span = below.spans.find((s) => s.gate_park_retried_below_rate !== undefined);
+      expect(span).toMatchObject({ gate_park_retried_below_rate: 5, gate_park_backlog: 15 });
+      expect(span).not.toHaveProperty("gate_park_parked");
+      expect(span).not.toHaveProperty("gate_park_max_ms");
+    } finally {
+      await queue.quit();
+    }
+
+    await raw(redisContainer, (redis) => redis.flushall());
+    const atRate = recordingTracer();
+    // Thirteen waiting at five a second: three parks of 2.2s to 3s.
+    const parking = createQueue(redisContainer, { rechecksPerSecond: 5 }, true, {
+      tracer: atRate.tracer,
+    });
+    try {
+      await blockTenantA(parking, redisContainer, 3);
+      expect(await dequeueDue(parking, redisContainer)).toEqual([]);
+      const span = atRate.spans.find((s) => s.gate_park_parked !== undefined);
+      expect(span).toMatchObject({ gate_park_parked: 3, gate_park_backlog: 13 });
+      expect(span?.gate_park_max_ms).toBeGreaterThanOrEqual(2200);
+      expect(span?.gate_park_max_ms).toBeLessThanOrEqual(3000);
+    } finally {
+      await parking.quit();
+    }
+  });
 });
 
 // During a deploy, queues with parking (new) and without it (old, the scripts as before) share one Redis.
