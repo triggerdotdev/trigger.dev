@@ -5,6 +5,7 @@ import {
   hasReservedPrismaJsonKey,
   reservedPrismaJsonKeyMessage,
 } from "@trigger.dev/database";
+import type { RbacResource } from "@trigger.dev/plugins";
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
 import {
@@ -28,6 +29,10 @@ import {
   createActionApiRoute,
   createLoaderApiRoute,
 } from "~/services/routeBuilders/apiBuilder.server";
+import {
+  acceptsSandboxedAgentGrants,
+  sandboxedAgentGrantResource,
+} from "~/services/realtime/sandboxedAgentGrants.server";
 
 const ParamsSchema = z.object({
   session: z.string(),
@@ -38,25 +43,32 @@ export const loader = createLoaderApiRoute(
     params: ParamsSchema,
     allowJWT: true,
     corsStrategy: "all",
-    findResource: async (params, auth) => {
-      return resolveSessionByIdOrExternalId($replica, auth.environment.id, params.session);
+    findResource: async (params, auth, _searchParams, subject) => {
+      const session = await resolveSessionByIdOrExternalId(
+        $replica,
+        auth.environment.id,
+        params.session
+      );
+      return session
+        ? { session, sandboxedAgent: acceptsSandboxedAgentGrants(subject, auth) }
+        : undefined;
     },
     authorization: {
       action: "read",
-      // Multi-key: a session is addressable by both friendlyId and (when
-      // set) externalId. A JWT scoped to either id grants access; type-
-      // level `read:sessions` (no id) matches both elements; `read:all`
-      // / `admin` bypass via the JWT ability's wildcard branches.
-      resource: (session) =>
-        session.externalId
-          ? anyResource([
-              { type: "sessions", id: session.friendlyId },
-              { type: "sessions", id: session.externalId },
-            ])
-          : { type: "sessions", id: session.friendlyId },
+      // Multi-key: a session is addressable by both friendlyId and (when set)
+      // externalId. A JWT scoped to either id grants access; type-level
+      // `read:sessions` (no id) matches both elements; `read:all` / `admin`
+      // bypass via the JWT ability's wildcard branches. A sandbox run token may
+      // instead hold `sessionPins` for the session it was started for, which
+      // reads only the version pins.
+      resource: ({ session, sandboxedAgent }) =>
+        anyResource([
+          ...sessionReadResources(session),
+          ...(sandboxedAgent ? [sandboxedAgentGrantResource("sessionPins", session)] : []),
+        ]),
     },
   },
-  async ({ resource: session, authentication }) => {
+  async ({ resource: { session }, authentication, ability }) => {
     const body = await serializeSessionWithFriendlyRunId(session);
     // A pin below the skew protection threshold is ignored when runs start, so it reads as unset:
     // an agent that follows the pin would otherwise ask for a deployment it is never given.
@@ -75,9 +87,35 @@ export const loader = createLoaderApiRoute(
         };
       }
     }
+    if (!ability.can("read", sessionReadResources(session))) {
+      return json<RetrieveSessionResponseBody>(pinsOnly(body));
+    }
     return json<RetrieveSessionResponseBody>(body);
   }
 );
+
+function sessionReadResources(session: {
+  friendlyId: string;
+  externalId: string | null;
+}): RbacResource[] {
+  return [session.friendlyId, session.externalId]
+    .filter((id): id is string => !!id)
+    .map((id) => ({ type: "sessions", id }));
+}
+
+/** The session with everything but its identity and version pins left empty. */
+function pinsOnly(body: RetrieveSessionResponseBody): RetrieveSessionResponseBody {
+  return {
+    ...body,
+    tags: [],
+    metadata: null,
+    triggerConfig: body.triggerConfig && {
+      basePayload: {},
+      lockToVersion: body.triggerConfig.lockToVersion,
+      externalDeploymentId: body.triggerConfig.externalDeploymentId,
+    },
+  };
+}
 
 const { action } = createActionApiRoute(
   {

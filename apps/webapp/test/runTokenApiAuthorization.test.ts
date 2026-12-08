@@ -1485,6 +1485,239 @@ describe("run-token API authorization", () => {
     }
   );
 
+  // Catches: a sandboxed agent losing its transcript, reaching another session's snapshot (also by
+  // an externalId equal to its own friendlyId), or the grant working without the org flag.
+  it("lets a sandboxed agent's run token presign only its own session's snapshot", async () => {
+    const { environment, organization } = await seedDeployedEnvironment();
+    const own = await seedTestApiSession(database.prisma, environment);
+    const other = await seedTestApiSession(database.prisma, environment, {
+      externalId: `alias_${own.friendlyId}`,
+    });
+    const aliased = await seedTestApiSession(database.prisma, environment, {
+      externalId: `ext-${randomBytes(4).toString("hex")}`,
+    });
+    // An externalId spelled like the agent's friendlyId: rows from before the reserved prefix.
+    await database.prisma.session.update({
+      where: { id: aliased.id },
+      data: { externalId: own.friendlyId },
+    });
+    const token = await tokenFor(environment, [
+      `read:sessionSnapshots:${own.friendlyId}`,
+      `write:sessionSnapshots:${own.friendlyId}`,
+      `write:sessions:${own.friendlyId}:out`,
+    ]);
+    const route = await import("~/routes/api.v1.sessions.$sessionId.snapshot-url");
+    const presign = (method: "GET" | "PUT", sessionId: string, bearer = token) => {
+      const request = new Request("https://api.example.com/api/v1/sessions/x/snapshot-url", {
+        method,
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      const args = { request, params: { sessionId }, context: {} };
+      return method === "GET" ? route.loader(args) : route.action(args);
+    };
+    const setSandboxTasks = (enabled: boolean) =>
+      database.prisma.organization.update({
+        where: { id: organization.id },
+        data: { featureFlags: { sandboxTasks: enabled } },
+      });
+
+    await setSandboxTasks(true);
+    for (const method of ["GET", "PUT"] as const) {
+      expect((await presign(method, own.friendlyId)).status).toBe(200);
+      expect((await presign(method, own.externalId!)).status).toBe(200);
+      expect((await presign(method, other.friendlyId)).status).toBe(403);
+      expect((await presign(method, other.externalId!)).status).toBe(403);
+      // The friendlyId form resolves to the agent's own row; the aliased row is not reachable.
+      expect((await presign(method, aliased.friendlyId)).status).toBe(403);
+    }
+    // A `.out` stream grant alone never reaches the snapshot.
+    const outOnly = await tokenFor(environment, [`write:sessions:${own.friendlyId}:out`]);
+    expect((await presign("PUT", own.friendlyId, outOnly)).status).toBe(403);
+
+    await setSandboxTasks(false);
+    expect((await presign("GET", own.friendlyId)).status).toBe(403);
+    expect((await presign("PUT", own.friendlyId)).status).toBe(403);
+  });
+
+  // Catches: the scopes the sandboxed-agent docs suggest not opening what they say, or opening more.
+  it("lets declared scopes open a session side channel and one task's trigger, and nothing wider", async () => {
+    const { environment } = await seedDeployedEnvironment();
+    const own = await seedTestApiSession(database.prisma, environment);
+    const token = await tokenFor(environment, [
+      `write:sessions:${own.friendlyId}:channels:screenshots:out`,
+      "trigger:tasks:run-tests",
+    ]);
+    const channel = await import("~/routes/realtime.v1.sessions.$session.channels.$channel.$io");
+    const initialize = (name: string, io: "in" | "out") =>
+      channel.action({
+        request: new Request("https://api.example.com/test", {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        params: { session: own.friendlyId, channel: name, io },
+        context: {},
+      });
+    // Past authorization: the test environment has no S2 backend for session streams.
+    expect((await initialize("screenshots", "out")).status).not.toBe(403);
+    expect((await initialize("screenshots", "in")).status).toBe(403);
+    expect((await initialize("progress", "out")).status).toBe(403);
+
+    const trigger = await import("~/routes/api.v1.tasks.$taskId.trigger");
+    const triggerTask = (taskId: string) =>
+      trigger.action({
+        request: new Request(`https://api.example.com/api/v1/tasks/${taskId}/trigger`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "Content-Length": "2",
+          },
+          body: "{}",
+        }),
+        params: { taskId },
+        context: {},
+      });
+    // Past authorization: no worker is deployed, so the trigger itself fails.
+    expect((await triggerTask("run-tests")).status).not.toBe(403);
+    expect((await triggerTask("other-task")).status).toBe(403);
+  });
+
+  // Catches: a sandboxed agent unable to follow its session's version pin, the pin grant leaking
+  // the session's metadata or payload, or reaching another session.
+  it("lets a sandboxed agent's run token read only its own session's version pins", async () => {
+    const { environment, organization } = await seedDeployedEnvironment();
+    const own = await seedTestApiSession(database.prisma, environment);
+    const other = await seedTestApiSession(database.prisma, environment);
+    await database.prisma.session.update({
+      where: { id: own.id },
+      data: {
+        metadata: { secret: "meta" },
+        tags: ["tag-a"],
+        triggerConfig: {
+          basePayload: { clientData: "private" },
+          externalDeploymentId: "deploy-2",
+        },
+      },
+    });
+    await database.prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { sandboxTasks: true } },
+    });
+    const { loader } = await import("~/routes/api.v1.sessions.$session");
+    const retrieve = async (session: string, scopes: string[]) =>
+      loader({
+        request: new Request(`https://api.example.com/api/v1/sessions/${session}`, {
+          headers: { Authorization: `Bearer ${await tokenFor(environment, scopes)}` },
+        }),
+        params: { session },
+        context: {},
+      });
+    const pins = [`read:sessionPins:${own.friendlyId}`];
+
+    const response = await retrieve(own.friendlyId, pins);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      id: own.friendlyId,
+      tags: [],
+      metadata: null,
+      triggerConfig: { basePayload: {}, externalDeploymentId: "deploy-2" },
+    });
+    expect((await retrieve(own.externalId!, pins)).status).toBe(200);
+    expect((await retrieve(other.friendlyId, pins)).status).toBe(403);
+
+    const full = await retrieve(own.friendlyId, [`read:sessions:${own.friendlyId}`]);
+    expect(await full.json()).toMatchObject({
+      metadata: { secret: "meta" },
+      triggerConfig: { basePayload: { clientData: "private" } },
+    });
+
+    await database.prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { sandboxTasks: false } },
+    });
+    expect((await retrieve(own.friendlyId, pins)).status).toBe(403);
+  });
+
+  // Catches: a sandboxed agent unable to hand its session to a new run, handing over as another
+  // run, or reaching another session. Authorization runs before the handoff; a request it lets
+  // through reaches the closed-session check instead of a 403.
+  it("lets a sandboxed agent's run token hand over only its own run in its own session", async () => {
+    const { environment, organization } = await seedDeployedEnvironment();
+    const own = await seedTestApiSession(database.prisma, environment);
+    const other = await seedTestApiSession(database.prisma, environment);
+    const closedAt = new Date();
+    await database.prisma.session.updateMany({
+      where: { id: { in: [own.id, other.id] } },
+      data: { closedAt },
+    });
+    const runId = `run_${randomBytes(8).toString("hex")}`;
+    const token = await tokenFor(environment, [`write:sessionHandoffs:${own.friendlyId}`], {
+      runId,
+    });
+    const { action } = await import("~/routes/api.v1.sessions.$session.end-and-continue");
+    const handOver = (session: string, callingRunId: string, bearer = token) => {
+      const body = JSON.stringify({ callingRunId, reason: "upgrade" });
+      return action({
+        request: new Request(
+          `https://api.example.com/api/v1/sessions/${session}/end-and-continue`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${bearer}`,
+              "Content-Type": "application/json",
+              "Content-Length": String(Buffer.byteLength(body)),
+            },
+            body,
+          }
+        ),
+        params: { session },
+        context: {},
+      });
+    };
+    const setSandboxTasks = (enabled: boolean) =>
+      database.prisma.organization.update({
+        where: { id: organization.id },
+        data: { featureFlags: { sandboxTasks: enabled } },
+      });
+
+    await setSandboxTasks(true);
+    // Past authorization: the seeded session is closed, so the handoff itself is refused.
+    expect((await handOver(own.friendlyId, runId)).status).toBe(400);
+    expect((await handOver(own.externalId!, runId)).status).toBe(400);
+    expect((await handOver(own.friendlyId, "run_someoneelse")).status).toBe(403);
+    expect((await handOver(other.friendlyId, runId)).status).toBe(403);
+
+    // A run another run replaced is refused before it can start a successor.
+    const { project } = await database.prisma.runtimeEnvironment.findFirstOrThrow({
+      where: { id: environment.id },
+      select: { project: { select: { id: true } } },
+    });
+    const replaced = await seedTestRun(database.prisma, {
+      environmentId: environment.id,
+      projectId: project.id,
+    });
+    const current = await seedTestRun(database.prisma, {
+      environmentId: environment.id,
+      projectId: project.id,
+    });
+    const open = await seedTestApiSession(database.prisma, environment);
+    await database.prisma.session.update({
+      where: { id: open.id },
+      data: { currentRunId: current.run.id },
+    });
+    const replacedToken = await tokenFor(
+      environment,
+      [`write:sessionHandoffs:${open.friendlyId}`],
+      { runId: replaced.runFriendlyId }
+    );
+    expect((await handOver(open.friendlyId, replaced.runFriendlyId, replacedToken)).status).toBe(
+      409
+    );
+
+    await setSandboxTasks(false);
+    expect((await handOver(own.friendlyId, runId)).status).toBe(403);
+  });
+
   // Catches: session output setup ignoring direction-scoped session grants, or a `.out` grant opening `.in`.
   it("lets a direction-scoped run token initialize only that session direction", async () => {
     const { environment } = await seedDeployedEnvironment();

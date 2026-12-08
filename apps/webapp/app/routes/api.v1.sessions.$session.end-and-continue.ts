@@ -3,18 +3,48 @@ import {
   EndAndContinueSessionRequestBody,
   type EndAndContinueSessionResponseBody,
 } from "@trigger.dev/core/v3";
+import type { RbacResource } from "@trigger.dev/plugins";
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import { swapSessionRun } from "~/services/realtime/sessionRunManager.server";
 import { resolveSessionByIdOrExternalId } from "~/services/realtime/sessions.server";
 import { anyResource, createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
+import {
+  acceptsSandboxedAgentGrants,
+  sandboxedAgentGrantResource,
+} from "~/services/realtime/sandboxedAgentGrants.server";
 import { SESSION_RUN_REASONS } from "~/utils/sessionMove";
 import { runStore } from "~/v3/runStore.server";
 
 const ParamsSchema = z.object({
   session: z.string(),
 });
+
+/** True when `runId` is the session's current run, re-reading the primary if the replica disagrees. */
+async function ownsSession(
+  session: { id: string; currentRunId: string | null },
+  runId: string
+): Promise<boolean> {
+  if (session.currentRunId === runId) return true;
+  const fresh = await prisma.session.findFirst({
+    where: { id: session.id },
+    select: { currentRunId: true },
+  });
+  return fresh?.currentRunId === runId;
+}
+
+function sessionResources(
+  urlKey: string,
+  session: { friendlyId: string; externalId: string | null } | undefined
+): RbacResource[] {
+  const ids = new Set<string>([urlKey]);
+  if (session) {
+    ids.add(session.friendlyId);
+    if (session.externalId) ids.add(session.externalId);
+  }
+  return [...ids].map((id) => ({ type: "sessions", id }));
+}
 
 // POST /api/v1/sessions/:session/end-and-continue
 //
@@ -40,28 +70,45 @@ const { action, loader } = createActionApiRoute(
     // Resolved before authorization so the auth scope can expand to both
     // addressing forms (friendlyId + externalId). Handler reads the row
     // from `resource` instead of re-fetching.
-    findResource: async (params, auth) =>
-      resolveSessionByIdOrExternalId($replica, auth.environment.id, params.session),
+    findResource: async (params, auth, _searchParams, subject) => {
+      const session = await resolveSessionByIdOrExternalId(
+        $replica,
+        auth.environment.id,
+        params.session
+      );
+      return session
+        ? { session, sandboxedAgent: acceptsSandboxedAgentGrants(subject, auth) }
+        : undefined;
+    },
     authorization: {
       action: "write",
       // Multi-key: the session is addressable by URL param, friendlyId,
       // and externalId — a JWT scoped to any of them grants access.
       // Type-level `write:sessions` (no id) also matches; `write:all` /
       // `admin` bypass via the JWT ability's wildcard branches.
-      resource: (params, _, __, ___, session) => {
-        const ids = new Set<string>([params.session]);
-        if (session) {
-          ids.add(session.friendlyId);
-          if (session.externalId) ids.add(session.externalId);
+      // A sandbox run token may instead hold `sessionHandoffs` for the session it was started for.
+      resource: (params, _, __, ___, resource) => {
+        const resources = sessionResources(params.session, resource?.session);
+        if (resource?.sandboxedAgent) {
+          resources.push(sandboxedAgentGrantResource("sessionHandoffs", resource.session));
         }
-        return anyResource([...ids].map((id) => ({ type: "sessions", id })));
+        return anyResource(resources);
       },
     },
   },
-  async ({ authentication, params, body, resource: session }) => {
+  async ({ authentication, params, body, resource, ability, subject }) => {
+    const session = resource?.session;
     if (!session) {
       // Unreachable — `findResource` 404s before this runs. Type narrow.
       return json({ error: "Session not found" }, { status: 404 });
+    }
+
+    // Through the narrow grant, a run can only hand over its own place in the session.
+    const narrowGrant =
+      subject.type === "runToken" &&
+      !ability.can("write", sessionResources(params.session, session));
+    if (narrowGrant && body.callingRunId !== subject.runId) {
+      return json({ error: "A run can only hand over its own session run" }, { status: 403 });
     }
 
     if (session.closedAt) {
@@ -99,6 +146,12 @@ const { action, loader } = createActionApiRoute(
     }
     if (!callingRun) {
       return json({ error: "callingRunId not found in this environment" }, { status: 404 });
+    }
+
+    // A run another run already replaced must not start a successor. The swap only refuses it after
+    // triggering one, which a narrow grant would otherwise let a replaced sandbox run do at will.
+    if (narrowGrant && !(await ownsSession(session, callingRun.id))) {
+      return json({ error: "This run no longer owns the session" }, { status: 409 });
     }
 
     try {

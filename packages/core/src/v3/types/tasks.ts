@@ -172,31 +172,13 @@ export type HandleErrorArgs = {
 
 export type HandleErrorFunction = AnyOnCatchErrorHookFunction;
 
-/** Task options in preview, accepted by `task()` from `@trigger.dev/sdk/preview`. */
-export type PreviewTaskOptions = {
-  /**
-   * Run deployed tasks in a sandbox with access to only their own payload and output by default.
-   * `trigger dev` still runs locally with development credentials and is not an isolation boundary.
-   */
-  sandbox?:
-    | boolean
-    | {
-        /** Environment variables to grant. Defaults to none. */
-        envVars?: EnvVarGrant;
-        /** Additional API scopes. Use `basic` to inspect/manage this run and exchange messages with its session, `oidc` for OIDC tokens, or explicit scope strings. */
-        scopes?: string | string[];
-        /**
-         * Outbound internet access. Defaults to `"restricted"`: only Trigger.dev's own services, plus
-         * the allowed domains of any granted Vault (proxy-only) variables. `{ allow: [...] }` also
-         * allows HTTPS to the listed hosts (`"api.example.com"` or `"*.example.com"`). Restricted
-         * sandboxes can only make outbound connections on port 443.
-         */
-        network?: SandboxNetwork;
-      };
-
-  /** A preset or size, or a machine from `machine()`: the task runs on its image. */
-  machine?: CommonTaskOptions<string>["machine"] | NamedMachine;
-};
+/**
+ * The task options that are in preview: `sandbox` and a machine from `machine()`. Every task
+ * accepts them.
+ *
+ * @deprecated Use `TaskOptions`, which includes these options.
+ */
+export type PreviewTaskOptions = Pick<CommonTaskOptions<string>, "sandbox" | "machine">;
 
 type CommonTaskOptions<
   TIdentifier extends string,
@@ -271,6 +253,9 @@ type CommonTaskOptions<
   concurrency?: TaskConcurrency;
   /** Configure the spec of the [machine](https://trigger.dev/docs/machines) you want your task to run on.
    *
+   * Preview: a machine from `machine()` runs the task on its own image. Named machines need to be
+   * enabled for your organization.
+   *
    * @example
    *
    * ```ts
@@ -311,10 +296,35 @@ type CommonTaskOptions<
 
         /** Preset to use for the machine. Defaults to small-1x */
         preset?: MachinePresetName;
-        /** A machine from `machine()` is set from `@trigger.dev/sdk/preview`. */
+        /** A machine from `machine()` is passed as the whole `machine` value. */
         id?: never;
       }
-    | MachinePresetName;
+    | MachinePresetName
+    | NamedMachine;
+
+  /**
+   * Preview: run deployed runs of this task in a sandbox, an isolated microVM with access to only
+   * its own payload and output by default. Needs to be enabled for your organization.
+   *
+   * `trigger dev` still runs locally with development credentials and is not an isolation boundary.
+   *
+   * @experimental
+   */
+  sandbox?:
+    | boolean
+    | {
+        /** Environment variables to grant. Defaults to none. */
+        envVars?: EnvVarGrant;
+        /** Additional API scopes. Use `basic` to inspect/manage this run and use its session, `oidc` for OIDC tokens, or explicit scope strings. */
+        scopes?: string | string[];
+        /**
+         * Outbound internet access. Defaults to `"restricted"`: only Trigger.dev's own services, plus
+         * the allowed domains of any granted Vault (proxy-only) variables. `{ allow: [...] }` also
+         * allows HTTPS to the listed hosts (`"api.example.com"` or `"*.example.com"`). Restricted
+         * sandboxes can only make outbound connections on port 443.
+         */
+        network?: SandboxNetwork;
+      };
 
   /**
    * The maximum duration in compute-time seconds that a task run is allowed to run. If the task run exceeds this duration, it will be stopped.

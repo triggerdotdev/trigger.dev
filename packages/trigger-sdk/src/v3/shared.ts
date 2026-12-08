@@ -79,7 +79,6 @@ import {
   type Task,
   type TaskIdentifier,
   type TaskMetadata,
-  type PreviewTaskOptions,
   type TaskOptions,
   type TaskOptionsWithSchema,
   type TaskOutput,
@@ -135,7 +134,6 @@ export type {
   Task,
   TaskFromIdentifier,
   TaskIdentifier,
-  PreviewTaskOptions,
   TaskOptions,
   TaskOptionsWithSchema,
   TaskOutput,
@@ -267,7 +265,7 @@ export function concurrencyLimit(options: ConcurrencyLimitOptions): ConcurrencyL
 function sandboxTaskMetadata({
   sandbox,
   triggerSource,
-}: PreviewTaskOptions & Pick<TaskOptions<string>, "triggerSource">): Pick<
+}: Pick<TaskOptions<string>, "sandbox" | "triggerSource">): Pick<
   TaskMetadata,
   "sandbox" | "triggerSource"
 > {
@@ -289,6 +287,12 @@ function sandboxTaskMetadata({
               `write:runs:${RUN_SCOPE_PLACEHOLDER}`,
               `read:sessions:${SESSION_SCOPE_PLACEHOLDER}:in`,
               `write:sessions:${SESSION_SCOPE_PLACEHOLDER}:out`,
+              // What a chat agent needs to resume, keep its transcript and move to a new version.
+              `read:sessions:${SESSION_SCOPE_PLACEHOLDER}:out`,
+              `read:sessionSnapshots:${SESSION_SCOPE_PLACEHOLDER}`,
+              `write:sessionSnapshots:${SESSION_SCOPE_PLACEHOLDER}`,
+              `read:sessionPins:${SESSION_SCOPE_PLACEHOLDER}`,
+              `write:sessionHandoffs:${SESSION_SCOPE_PLACEHOLDER}`,
             ];
           case "oidc":
             return ["write:oidc"];
@@ -325,11 +329,9 @@ export function createTask<
   TOutput = unknown,
   TInitOutput extends InitOutput = any,
 >(
-  params: (
+  params:
     | TaskOptions<TIdentifier, TInput, TOutput, TInitOutput>
     | TaskOptionsWithSchema<TIdentifier, TOutput, TInitOutput>
-  ) &
-    PreviewTaskOptions
 ): Task<TIdentifier, TInput, TOutput> | Task<TIdentifier, any, TOutput> {
   const normalizedQueue = normalizeTaskQueue(params.queue);
 
@@ -491,14 +493,13 @@ export function createSchemaTask<
 >(
   params: TaskWithSchemaOptions<TIdentifier, TSchema, TOutput, TInitOutput>
 ): TaskWithSchema<TIdentifier, TSchema, TOutput>;
-// The preview entry point passes its options through here.
 export function createSchemaTask<
   TIdentifier extends string,
   TSchema extends TaskSchema | undefined = undefined,
   TOutput = unknown,
   TInitOutput extends InitOutput = any,
 >(
-  params: TaskWithSchemaOptions<TIdentifier, TSchema, TOutput, TInitOutput> & PreviewTaskOptions
+  params: TaskWithSchemaOptions<TIdentifier, TSchema, TOutput, TInitOutput>
 ): TaskWithSchema<TIdentifier, TSchema, TOutput> {
   const parsePayload = params.schema
     ? getSchemaParseFn<inferSchemaIn<TSchema>>(params.schema)

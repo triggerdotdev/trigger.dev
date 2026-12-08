@@ -266,7 +266,8 @@ describe("route-session-waitpoint reads under replica lag", () => {
         authentication: { environment: seed.environment },
         params: { session: session.friendlyId },
         body: { callingRunId: friendlyId, reason: "upgrade" },
-        resource: session,
+        resource: { session, sandboxedAgent: false },
+        subject: { type: "apiKey" },
       });
 
       // The replica WAS consulted (frozen -> missed): the read genuinely went through the lagging
@@ -325,12 +326,16 @@ describe("route-session-waitpoint reads under replica lag", () => {
           params: { session: `session_${suffix}` },
           body: { callingRunId: friendlyId, reason: "skew-threshold", handover },
           resource: {
-            id: `session_${suffix}`,
-            friendlyId: `session_${suffix}`,
-            externalId: null,
-            closedAt: null,
-            expiresAt: null,
+            session: {
+              id: `session_${suffix}`,
+              friendlyId: `session_${suffix}`,
+              externalId: null,
+              closedAt: null,
+              expiresAt: null,
+            },
+            sandboxedAgent: false,
           },
+          subject: { type: type === "PRIVATE" ? "apiKey" : "publicJWT" },
         });
         expect(res.status).toBe(200);
       }

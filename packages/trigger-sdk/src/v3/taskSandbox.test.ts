@@ -65,6 +65,11 @@ describe("task sandbox registration", () => {
       "write:runs:$run",
       "read:sessions:$session:in",
       "write:sessions:$session:out",
+      "read:sessions:$session:out",
+      "read:sessionSnapshots:$session",
+      "write:sessionSnapshots:$session",
+      "read:sessionPins:$session",
+      "write:sessionHandoffs:$session",
     ];
     expect(indexedTask("schema").sandbox?.scopes).toEqual(basic);
     expect(indexedTask("tool").sandbox).toMatchObject({
@@ -88,22 +93,21 @@ describe("task sandbox registration", () => {
     });
   });
 
-  // Catches: `sandbox` or a named machine leaking back onto the stable `task()` while
-  // they are in preview
-  it("accepts sandbox and a named machine only from the preview entry point", () => {
+  // Catches: the root `task()` losing `sandbox` or a named machine, or the `/preview` aliases
+  // drifting from it.
+  it("accepts sandbox and a named machine from the root task()", () => {
     const box = machine({ id: "box", preset: "medium-1x" });
-    // @ts-expect-error sandbox is a preview option
-    stableTask({ id: "stable-sandbox", sandbox: true, run: async () => undefined });
-    // @ts-expect-error a named machine is a preview option
-    stableTask({ id: "stable-machine", machine: box, run: async () => undefined });
-
-    const preview = task({
-      id: "preview-machine",
+    const root = stableTask({
+      id: "root-machine",
       machine: box,
+      sandbox: true,
       run: async (payload: { value: string }) => payload.value,
     });
-    expectTypeOf(preview).toEqualTypeOf<Task<"preview-machine", { value: string }, string>>();
-
-    expect(indexedTask("preview-machine").machine).toEqual({ preset: "medium-1x", name: "box" });
+    expectTypeOf(root).toEqualTypeOf<Task<"root-machine", { value: string }, string>>();
+    expect(indexedTask("root-machine")).toMatchObject({
+      triggerSource: "sandbox",
+      machine: { preset: "medium-1x", name: "box" },
+    });
+    expect(task).toBe(stableTask);
   });
 });
