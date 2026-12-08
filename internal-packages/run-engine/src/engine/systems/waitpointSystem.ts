@@ -2841,7 +2841,19 @@ export class WaitpointSystem {
           batch: payload.batch,
         });
       } catch (error) {
-        if (!batchPositionOwner(error)) throw error;
+        if (batchPositionOwner(error)) return;
+        // The parent has finished and its store state is terminal, so no admission can ever
+        // succeed. Retrying would loop for ever; return so the caller settles the child instead.
+        if (error instanceof StoreWaitpointBlockRefusedError && error.outcome === "terminal") {
+          this.$.logger.warn("recoverRunWaitpoint: parent run has finished, nothing to block", {
+            runId: payload.runId,
+            parentRunId: payload.parentRunId,
+            waitpointId: payload.waitpointId,
+            batchId: payload.batch.id,
+          });
+          return;
+        }
+        throw error;
       }
       return;
     }
