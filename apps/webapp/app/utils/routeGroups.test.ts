@@ -105,6 +105,15 @@ describe("route groups", () => {
     expect(routeGroupFor("/")).toBe("dashboard");
   });
 
+  it("serves OIDC discovery apart from login, and integration setup with the dashboard", () => {
+    expect(routeGroupFor("/acme/.well-known/openid-configuration")).toBe("oidc");
+    expect(routeGroupFor("/acme/.well-known/jwks.json")).toBe("oidc");
+    expect(routeGroupFor("/.well-known/oauth-authorization-server")).toBe("auth");
+    expect(routeGroupFor("/vercel/install")).toBe("dashboard");
+    expect(routeGroupFor("/integrations/slack/callback")).toBe("dashboard");
+    expect(routeGroupFor("/webhooks/v1/ingest/abc")).toBe("webhooks");
+  });
+
   it("keeps browser assets out of the dashboard group", () => {
     const config = parseRouteGroups("admin-ui,auth,assets", undefined)!;
     expect(routeGroupsAllow(config, "/assets/entry.client-abc.js")).toBe(true);

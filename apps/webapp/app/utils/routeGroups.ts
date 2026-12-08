@@ -24,10 +24,9 @@ const ROUTE_GROUP_DEFINITIONS = [
     exact: ["/mcp", "/.well-known/oauth-protected-resource"],
     patterns: [/^\/projects\/v3\/[^/]+\/metrics$/, /^\/\.well-known\/oauth-protected-resource\//],
   },
-  {
-    name: "webhooks",
-    prefixes: ["/webhooks", "/internal/webhooks", "/integrations", "/vercel"],
-  },
+  { name: "webhooks", prefixes: ["/webhooks", "/internal/webhooks"] },
+  // Per-org OIDC discovery and signing keys, fetched by outside token verifiers.
+  { name: "oidc", patterns: [/^\/[^/]+\/\.well-known\/(openid-configuration|jwks\.json)$/] },
   {
     name: "auth",
     prefixes: [
@@ -44,7 +43,6 @@ const ROUTE_GROUP_DEFINITIONS = [
       "/invite-revoke",
       "/unsubscribe",
     ],
-    patterns: [/^\/[^/]+\/\.well-known\/(openid-configuration|jwks\.json)$/],
   },
   // Browser scripts, styles and static files, needed by any service that renders pages.
   { name: "assets", exact: ["/favicon.ico", "/build-version"], prefixes: ["/assets", "/emails"] },
@@ -60,6 +58,8 @@ const ROUTE_GROUP_DEFINITIONS = [
       "/runs",
       "/deployments",
       "/github",
+      "/vercel",
+      "/integrations",
       "/timezones",
       "/promo",
       "/ph",
