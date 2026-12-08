@@ -83,6 +83,50 @@ export type TemplateBuildRequestResult = {
 
 const BUILD_REQUEST_CONCURRENCY = 10;
 
+export const TEMPLATE_BUILD_RETRY_JOB = "templateBuildRetry" as const;
+/** The first retry: a build that outlived the deploy's timeout has usually finished on the
+ * builder by then, so this one finds it. */
+export const TEMPLATE_BUILD_RETRY_DELAY_MS = 60_000;
+/** Four more after the first, 2 to 4, 4 to 8, 8 to 16 and 16 minutes apart, so a builder restart
+ * or a run of full build slots is ridden out, and an image that never builds gives up within
+ * about an hour. The worker counts attempts from zero. */
+export const TEMPLATE_BUILD_RETRY = {
+  maxAttempts: 5,
+  factor: 2,
+  minTimeoutInMs: 120_000,
+  maxTimeoutInMs: 960_000,
+  randomize: true,
+};
+
+export const TemplateBuildRetryPayloadSchema = z.object({
+  deploymentId: z.string(),
+  organizationId: z.string().optional(),
+  /** Why the deploy was eligible, for the log. */
+  reason: z.string(),
+});
+export type TemplateBuildRetryPayload = z.infer<typeof TemplateBuildRetryPayloadSchema>;
+
+export type TemplateBuildRetryOutcome =
+  | TemplateBuildRequestResult["outcome"]
+  | "not_live"
+  | "gave_up";
+
+/** Outcomes that leave the deployment, or one of its machines, without a template key. */
+function lacksKey(outcome: TemplateBuildRequestResult["outcome"]): boolean {
+  return outcome === "failed" || outcome === "timeout" || outcome === "rate_limited";
+}
+
+async function enqueueTemplateBuildRetry(payload: TemplateBuildRetryPayload): Promise<void> {
+  // Lazy: the worker's catalog imports this module.
+  const { commonWorker } = await import("~/v3/commonWorker.server");
+  await commonWorker.enqueueOnce({
+    id: `${TEMPLATE_BUILD_RETRY_JOB}:${payload.deploymentId}`,
+    job: TEMPLATE_BUILD_RETRY_JOB,
+    payload,
+    availableAt: new Date(Date.now() + TEMPLATE_BUILD_RETRY_DELAY_MS),
+  });
+}
+
 export type TemplateBuilderConfig = {
   url?: string;
   token?: string;
@@ -121,6 +165,13 @@ type TemplateCreateResponse = {
 };
 
 export function templatePrebuildTelemetry(meter: Meter) {
+  const retries = meter.createCounter("deploy.template_prebuild.retries", {
+    description: "Background retries of a deploy's template build that left it without a key",
+  });
+  // A cumulative series first exports at its current value, so a process's first gave_up
+  // would show no increase. Starting the series at 0 makes it a step an alert can see.
+  retries.add(0, { outcome: "gave_up", attempt: TEMPLATE_BUILD_RETRY.maxAttempts });
+
   return {
     calls: meter.createCounter("deploy.template_prebuild.calls", {
       description: "Template builder calls made at deploy finalisation",
@@ -132,6 +183,7 @@ export function templatePrebuildTelemetry(meter: Meter) {
       description: "Template builder call duration",
       unit: "ms",
     }),
+    retries,
   };
 }
 
@@ -311,6 +363,17 @@ export class TemplatePrebuildService {
         this.buildMachineImages(mode, deployment, options.workerId, options.machineImages)
       );
       void machineBuilds.then(() => this.buildTaskPresets(image, deployment, options.workerId));
+      // Not awaited in either mode: queueing the retry must never hold the deploy.
+      void Promise.all([build, machineBuilds]).then(([result, machineOutcomes]) =>
+        this.queueRetryIfUnbuilt(
+          {
+            deploymentId: options.deploymentId,
+            organizationId: diagnostics.organizationId,
+            reason,
+          },
+          [result.outcome, ...machineOutcomes]
+        )
+      );
       if (mode === "shadow") {
         return { mode, reason };
       }
@@ -331,6 +394,83 @@ export class TemplatePrebuildService {
       this.telemetry.skips.add(1, { reason: "error" });
       return { mode: "skip" };
     }
+  }
+
+  /**
+   * Queues a background retry when the deployment's build or a named machine's ended without a
+   * key: a version that goes live without one runs on containers for its whole life. Never rejects.
+   */
+  private async queueRetryIfUnbuilt(
+    payload: TemplateBuildRetryPayload,
+    outcomes: TemplateBuildOutcome[]
+  ): Promise<void> {
+    // The rollout samples orgs without compute to load the builder; no run uses their templates.
+    if (payload.reason === "rollout" || !outcomes.some(lacksKey)) {
+      return;
+    }
+    try {
+      await enqueueTemplateBuildRetry(payload);
+      logger.info("Template prebuild retry queued", { ...payload, outcomes });
+    } catch (error) {
+      logger.error("Template prebuild could not queue a retry", {
+        ...payload,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /**
+   * One background retry of a deployment's template build, the TEMPLATE_BUILD_RETRY_JOB body.
+   * `attempt` is the worker's, from zero. Throws while the deployment still lacks a key so the
+   * worker tries again later; the last attempt logs and counts `gave_up` instead.
+   */
+  async retryBuild(
+    payload: TemplateBuildRetryPayload,
+    attempt: number
+  ): Promise<TemplateBuildRetryOutcome> {
+    const deployment = await this.prisma.workerDeployment.findFirst({
+      where: { id: payload.deploymentId },
+      select: { status: true },
+    });
+    // A superseded, canceled or failed deployment never runs again.
+    if (deployment?.status !== "DEPLOYED" && deployment?.status !== "DEPLOYING") {
+      return this.countRetry("not_live", payload, attempt, { status: deployment?.status });
+    }
+    // Skips a deployment whose keys are all stored, so a retry after a success does nothing.
+    const [result] = await this.requestBuilds({ deploymentIds: [payload.deploymentId] });
+    if (!lacksKey(result.outcome)) {
+      return this.countRetry(result.outcome, payload, attempt);
+    }
+    if (attempt + 1 < TEMPLATE_BUILD_RETRY.maxAttempts) {
+      this.countRetry(result.outcome, payload, attempt);
+      // Expected, so the worker logs it as info; anything else it throws still logs as an error.
+      throw Object.assign(new Error(`Template build retry ended in ${result.outcome}`), {
+        logLevel: "info" as const,
+      });
+    }
+    logger.error("Template prebuild retry gave up", {
+      ...payload,
+      attempt: attempt + 1,
+      lastOutcome: result.outcome,
+    });
+    return this.countRetry("gave_up", payload, attempt, { lastOutcome: result.outcome });
+  }
+
+  private countRetry(
+    outcome: TemplateBuildRetryOutcome,
+    payload: TemplateBuildRetryPayload,
+    attempt: number,
+    extra: Record<string, unknown> = {}
+  ): TemplateBuildRetryOutcome {
+    logger.info("Template prebuild retry finished", {
+      ...payload,
+      ...extra,
+      attempt: attempt + 1,
+      outcome,
+    });
+    // No reason here: gave_up keeps the one attribute set its series was started with.
+    this.telemetry.retries.add(1, { outcome, attempt: attempt + 1 });
+    return outcome;
   }
 
   async resolveMode(

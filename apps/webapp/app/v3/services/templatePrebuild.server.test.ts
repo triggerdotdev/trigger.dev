@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { postgresTest } from "@internal/testcontainers";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { $transaction } from "~/db.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import {
   deploymentPresets,
   pinnedImageReference,
+  TEMPLATE_BUILD_RETRY,
+  TEMPLATE_BUILD_RETRY_DELAY_MS,
+  TEMPLATE_BUILD_RETRY_JOB,
   type TemplateBuilderConfig,
   TemplatePrebuildService,
   templateCreateRequest,
@@ -18,6 +21,11 @@ import {
 import { createInMemoryMetrics } from "../../../test/utils/tracing";
 
 vi.setConfig({ testTimeout: 60_000 });
+
+const { enqueueOnce } = vi.hoisted(() => ({
+  enqueueOnce: vi.fn(async (_options: unknown) => {}),
+}));
+vi.mock("~/v3/commonWorker.server", () => ({ commonWorker: { enqueueOnce } }));
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const TEMPLATE_KEY = "0123456789abcdef".repeat(4);
@@ -101,7 +109,7 @@ async function createDeployment(
   prisma: any,
   project: { id: string; organizationId: string },
   options: {
-    status?: "DEPLOYING" | "DEPLOYED";
+    status?: "DEPLOYING" | "DEPLOYED" | "CANCELED" | "FAILED";
     imageReference?: string;
     templateKey?: string;
     deployedAt?: Date;
@@ -1368,6 +1376,330 @@ describe("requestBuilds", () => {
         ]);
       } finally {
         await server.close();
+      }
+    }
+  );
+});
+
+type QueuedRetry = {
+  id: string;
+  job: string;
+  payload: { deploymentId: string; organizationId?: string; reason: string };
+  availableAt: Date;
+};
+
+/** The retries queued for one deployment; an earlier test's late retry can land on the mock too. */
+function queuedRetries(deploymentId: string): QueuedRetry[] {
+  return enqueueOnce.mock.calls
+    .map(([options]) => options as QueuedRetry)
+    .filter((options) => options.payload.deploymentId === deploymentId);
+}
+
+/** Lets a prebuild's unawaited retry decision run. */
+function settle() {
+  return new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+describe("prebuild retries", () => {
+  beforeEach(() => enqueueOnce.mockClear());
+
+  const failures: { name: string; handler: Handler; overrides: Partial<TemplateBuilderConfig> }[] =
+    [
+      { name: "timeout", handler: () => {}, overrides: { timeoutMs: 200 } },
+      { name: "failed", handler: reply(500, { error: "pull failed" }), overrides: {} },
+      // A busy wait longer than the budget, so the first 429 is the answer.
+      {
+        name: "rate_limited",
+        handler: reply(429, { code: "busy" }),
+        overrides: { busyRetryMs: 60_000 },
+      },
+    ];
+
+  for (const { name, handler, overrides } of failures) {
+    // Catches: a wait-mode deploy that goes live with no key and is never built again, so its
+    // microVM-region runs land on containers for the version's whole life.
+    postgresTest(`queues a retry after a ${name} build in wait mode`, async ({ prisma }) => {
+      const server = await builder(handler);
+      try {
+        const project = await createProject(prisma, {
+          workloadType: "MICROVM",
+          orgFlags: { [FEATURE_FLAG.computeTemplatePrebuildWait]: true },
+        });
+        const row = await createDeployment(prisma, project);
+        const service = new TemplatePrebuildService(
+          prisma,
+          config({ url: server.url, ...overrides })
+        );
+        const before = Date.now();
+
+        const result = await service.prebuild({
+          projectId: project.id,
+          deploymentId: row.id,
+          deploymentFriendlyId: row.friendlyId,
+          imageReference: IMAGE,
+          imageDigest: DIGEST,
+        });
+
+        expect(result.outcome).toBe(name);
+        await vi.waitFor(() => expect(queuedRetries(row.id)).toHaveLength(1));
+        const [queued] = queuedRetries(row.id);
+        expect(queued).toMatchObject({
+          id: `${TEMPLATE_BUILD_RETRY_JOB}:${row.id}`,
+          job: TEMPLATE_BUILD_RETRY_JOB,
+          payload: {
+            deploymentId: row.id,
+            organizationId: project.organizationId,
+            reason: "microvm-native",
+          },
+        });
+        expect(queued.availableAt.getTime()).toBeGreaterThanOrEqual(
+          before + TEMPLATE_BUILD_RETRY_DELAY_MS
+        );
+      } finally {
+        await server.close();
+      }
+    });
+  }
+
+  postgresTest("queues a retry after a failed build in shadow mode", async ({ prisma }) => {
+    const server = await builder(reply(500, { error: "pull failed" }));
+    try {
+      const project = await createProject(prisma, { workloadType: "MICROVM" });
+      const row = await createDeployment(prisma, project);
+      const result = await new TemplatePrebuildService(
+        prisma,
+        config({ url: server.url })
+      ).prebuild({
+        projectId: project.id,
+        deploymentId: row.id,
+        deploymentFriendlyId: row.friendlyId,
+        imageReference: IMAGE,
+        imageDigest: DIGEST,
+      });
+
+      expect(result.mode).toBe("shadow");
+      await vi.waitFor(() => expect(queuedRetries(row.id)).toHaveLength(1));
+    } finally {
+      await server.close();
+    }
+  });
+
+  // Catches: a named machine left without a template, which cannot start on compute, while the
+  // deployment's own key was stored.
+  postgresTest("queues a retry when only a named machine's build fails", async ({ prisma }) => {
+    const machineImage = `${IMAGE}.coding-box@${DIGEST}`;
+    const server = await builder((req, body, res) =>
+      (JSON.parse(body).image === machineImage
+        ? reply(500, { error: "pull failed" })
+        : reply(201, { template_id: TEMPLATE_KEY }))(req, body, res)
+    );
+    try {
+      const project = await createProject(prisma, {
+        workloadType: "MICROVM",
+        orgFlags: { [FEATURE_FLAG.computeTemplatePrebuildWait]: true },
+      });
+      const row = await createDeployment(prisma, project);
+      const machineImages = [{ machineId: "coding-box", imageReference: machineImage }];
+      await prisma.workerDeploymentMachine.createMany({
+        data: machineImages.map((machine) => ({ ...machine, deploymentId: row.id })),
+      });
+      const workerId = await createWorker(prisma, row, [
+        { machineConfig: { preset: "medium-1x", name: "coding-box" }, retryConfig: null },
+      ]);
+
+      const result = await new TemplatePrebuildService(
+        prisma,
+        config({ url: server.url })
+      ).prebuild({
+        projectId: project.id,
+        deploymentId: row.id,
+        deploymentFriendlyId: row.friendlyId,
+        imageReference: IMAGE,
+        imageDigest: DIGEST,
+        workerId,
+        machineImages,
+      });
+
+      expect(result.outcome).toBe("built");
+      await vi.waitFor(() => expect(queuedRetries(row.id)).toHaveLength(1));
+    } finally {
+      await server.close();
+    }
+  });
+
+  postgresTest("queues nothing after a build that stored its key", async ({ prisma }) => {
+    const server = await builder(reply(201, { template_id: TEMPLATE_KEY }));
+    try {
+      const project = await createProject(prisma, {
+        workloadType: "MICROVM",
+        orgFlags: { [FEATURE_FLAG.computeTemplatePrebuildWait]: true },
+      });
+      const row = await createDeployment(prisma, project);
+
+      const result = await new TemplatePrebuildService(
+        prisma,
+        config({ url: server.url })
+      ).prebuild({
+        projectId: project.id,
+        deploymentId: row.id,
+        deploymentFriendlyId: row.friendlyId,
+        imageReference: IMAGE,
+        imageDigest: DIGEST,
+      });
+      await settle();
+
+      expect(result.outcome).toBe("built");
+      expect(queuedRetries(row.id)).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  postgresTest("queues nothing for an org sampled by the shadow rollout", async ({ prisma }) => {
+    const server = await builder(reply(500, { error: "pull failed" }));
+    try {
+      const project = await createProject(prisma);
+      const row = await createDeployment(prisma, project);
+
+      const result = await new TemplatePrebuildService(
+        prisma,
+        config({ url: server.url, shadowRolloutPct: 100 })
+      ).prebuild({
+        projectId: project.id,
+        deploymentId: row.id,
+        deploymentFriendlyId: row.friendlyId,
+        imageReference: IMAGE,
+        imageDigest: DIGEST,
+      });
+      await vi.waitFor(() => expect(server.requests).toHaveLength(1));
+      await settle();
+
+      expect(result).toEqual({ mode: "shadow", reason: "rollout" });
+      expect(queuedRetries(row.id)).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("retryBuild", () => {
+  const PINNED = `${IMAGE}@${DIGEST}`;
+  const payload = (row: { id: string }) => ({ deploymentId: row.id, reason: "compute-access" });
+
+  async function retryCounts(metrics: ReturnType<typeof createInMemoryMetrics>) {
+    const exported = await metrics.getMetrics();
+    const retries = exported
+      .at(-1)
+      ?.scopeMetrics.flatMap((scope) => scope.metrics)
+      .find((metric) => metric.descriptor.name === "deploy.template_prebuild.retries");
+    return retries?.dataPoints.map(({ attributes, value }) => ({ attributes, value }));
+  }
+
+  postgresTest(
+    "stores the key a build that outlived the deploy left behind",
+    async ({ prisma }) => {
+      const server = await builder(
+        reply(200, { template_id: TEMPLATE_KEY, template_source: "mirror" })
+      );
+      const metrics = createInMemoryMetrics();
+      try {
+        const project = await createProject(prisma);
+        const row = await createDeployment(prisma, project, {
+          status: "DEPLOYED",
+          imageReference: PINNED,
+        });
+        const service = new TemplatePrebuildService(
+          prisma,
+          config({ url: server.url }),
+          undefined,
+          templatePrebuildTelemetry(metrics.meter)
+        );
+
+        expect(await service.retryBuild(payload(row), 0)).toBe("already_there");
+        expect(await storedTemplateKey(prisma, row.id)).toBe(TEMPLATE_KEY);
+        expect(await retryCounts(metrics)).toEqual([
+          {
+            attributes: { outcome: "gave_up", attempt: TEMPLATE_BUILD_RETRY.maxAttempts },
+            value: 0,
+          },
+          { attributes: { outcome: "already_there", attempt: 1 }, value: 1 },
+        ]);
+      } finally {
+        await server.close();
+        await metrics.shutdown();
+      }
+    }
+  );
+
+  postgresTest("stops without calling the builder once the key is stored", async ({ prisma }) => {
+    const server = await builder(reply(201, { template_id: TEMPLATE_KEY }));
+    try {
+      const project = await createProject(prisma);
+      const row = await createDeployment(prisma, project, {
+        status: "DEPLOYED",
+        imageReference: PINNED,
+        templateKey: TEMPLATE_KEY,
+      });
+      const service = new TemplatePrebuildService(prisma, config({ url: server.url }));
+
+      expect(await service.retryBuild(payload(row), 1)).toBe("skipped");
+      expect(server.requests).toHaveLength(0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  for (const status of ["CANCELED", "FAILED"] as const) {
+    postgresTest(`does not build a ${status} deployment`, async ({ prisma }) => {
+      const server = await builder(reply(201, { template_id: TEMPLATE_KEY }));
+      try {
+        const project = await createProject(prisma);
+        const row = await createDeployment(prisma, project, { status, imageReference: PINNED });
+        const service = new TemplatePrebuildService(prisma, config({ url: server.url }));
+
+        expect(await service.retryBuild(payload(row), 0)).toBe("not_live");
+        expect(server.requests).toHaveLength(0);
+        expect(await storedTemplateKey(prisma, row.id)).toBeNull();
+      } finally {
+        await server.close();
+      }
+    });
+  }
+
+  // Catches: a deploy whose build never succeeds retried forever, or dropped with no count for
+  // the alert to fire on.
+  postgresTest(
+    "throws to retry while the build fails and gives up on the last attempt",
+    async ({ prisma }) => {
+      const server = await builder(reply(500, { error: "pull failed" }));
+      const metrics = createInMemoryMetrics();
+      try {
+        const project = await createProject(prisma);
+        const row = await createDeployment(prisma, project, {
+          status: "DEPLOYED",
+          imageReference: PINNED,
+        });
+        const service = new TemplatePrebuildService(
+          prisma,
+          config({ url: server.url }),
+          undefined,
+          templatePrebuildTelemetry(metrics.meter)
+        );
+        const last = TEMPLATE_BUILD_RETRY.maxAttempts - 1;
+
+        await expect(service.retryBuild(payload(row), 0)).rejects.toMatchObject({
+          logLevel: "info",
+        });
+        expect(await service.retryBuild(payload(row), last)).toBe("gave_up");
+        expect(server.requests).toHaveLength(2);
+        // gave_up lands on the series that started at 0, so the alert sees a step.
+        expect(await retryCounts(metrics)).toEqual([
+          { attributes: { outcome: "gave_up", attempt: last + 1 }, value: 1 },
+          { attributes: { outcome: "failed", attempt: 1 }, value: 1 },
+        ]);
+      } finally {
+        await server.close();
+        await metrics.shutdown();
       }
     }
   );

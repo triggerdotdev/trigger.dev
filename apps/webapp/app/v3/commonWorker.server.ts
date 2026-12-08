@@ -35,6 +35,12 @@ import {
   RunSnapshotTagPayloadSchema,
 } from "./services/runSnapshotTag.server";
 import { runSnapshotTagJob } from "./services/runSnapshotTagInstance.server";
+import {
+  TEMPLATE_BUILD_RETRY,
+  TEMPLATE_BUILD_RETRY_JOB,
+  TemplateBuildRetryPayloadSchema,
+  TemplatePrebuildService,
+} from "./services/templatePrebuild.server";
 import { DeliverAlertService } from "./services/alerts/deliverAlert.server";
 import { PerformDeploymentAlertsService } from "./services/alerts/performDeploymentAlerts.server";
 import { PerformTaskRunAlertsService } from "./services/alerts/performTaskRunAlerts.server";
@@ -339,6 +345,14 @@ function initializeWorker() {
         visibilityTimeoutMs: 60_000,
         retry: RUN_SNAPSHOT_TAG_RETRY,
       },
+      // A deploy's template build that ended without a key, built again. Safe to repeat: a
+      // deployment that has its keys is skipped.
+      [TEMPLATE_BUILD_RETRY_JOB]: {
+        schema: TemplateBuildRetryPayloadSchema,
+        // An attempt can wait on the builder for its whole timeout.
+        visibilityTimeoutMs: env.TEMPLATE_BUILDER_TIMEOUT_MS + 60_000,
+        retry: TEMPLATE_BUILD_RETRY,
+      },
       "org.convergeRunsEnabled": {
         schema: OrgProvisioningPayloadSchema,
         visibilityTimeoutMs: ORG_PROVISIONING_VISIBILITY_TIMEOUT_MS,
@@ -423,6 +437,9 @@ function initializeWorker() {
       },
       [RUN_SNAPSHOT_TAG_JOB]: async ({ payload, attempt }) => {
         await runSnapshotTagJob(payload, attempt);
+      },
+      [TEMPLATE_BUILD_RETRY_JOB]: async ({ payload, attempt }) => {
+        await new TemplatePrebuildService().retryBuild(payload, attempt);
       },
       "attio.syncMember": async ({ payload }) => {
         await runAttioMemberSync(payload);
