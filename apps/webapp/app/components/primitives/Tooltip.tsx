@@ -11,7 +11,28 @@ const variantClasses = {
 
 type Variant = keyof typeof variantClasses;
 
-const TooltipProvider = TooltipPrimitive.Provider;
+/** Open delay for tooltips whose trigger gives no hint that a tooltip exists (table cells, buttons,
+ * truncated text), so they don't pop up while the pointer is just passing through. Triggers that are
+ * an intentional indicator (an info "i" or "?" icon, a dotted underline) pass `delayDuration={0}`;
+ * `InfoIconTooltip` does this already. See `.claude/skills/webapp-tooltips`. */
+const TOOLTIP_DELAY_MS = 500;
+
+/** Defaults every tooltip to the 500ms open delay and to non-hoverable content, so the tooltip
+ * closes as soon as the pointer leaves the trigger and never blocks what's underneath. Pass
+ * `disableHoverableContent={false}` only when the content holds an action (link, button, copy). */
+function TooltipProvider({
+  delayDuration = TOOLTIP_DELAY_MS,
+  disableHoverableContent = true,
+  ...props
+}: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
+  return (
+    <TooltipPrimitive.Provider
+      delayDuration={delayDuration}
+      disableHoverableContent={disableHoverableContent}
+      {...props}
+    />
+  );
+}
 
 const TooltipArrow = React.forwardRef<
   React.ElementRef<typeof TooltipPrimitive.Arrow>,
@@ -19,13 +40,8 @@ const TooltipArrow = React.forwardRef<
 >(({ ...props }, ref) => <TooltipPrimitive.Arrow className="fill-popover z-50" {...props} />);
 TooltipArrow.displayName = TooltipPrimitive.Arrow.displayName;
 
-const Tooltip = React.forwardRef<
-  React.ElementRef<typeof TooltipPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Root>
->(({ delayDuration = 0, ...props }, ref) => (
-  <TooltipPrimitive.Root delayDuration={delayDuration} {...props} />
-));
-Tooltip.displayName = TooltipPrimitive.Root.displayName;
+/** Inherits the open delay and hoverable-content behaviour from the nearest `TooltipProvider`. */
+const Tooltip = TooltipPrimitive.Root;
 
 const TooltipTrigger = TooltipPrimitive.Trigger;
 
@@ -58,7 +74,7 @@ function SimpleTooltip({
   side,
   hidden,
   variant,
-  disableHoverableContent = false,
+  disableHoverableContent = true,
   className,
   buttonClassName,
   buttonStyle,
@@ -74,6 +90,7 @@ function SimpleTooltip({
   side?: React.ComponentProps<typeof TooltipContent>["side"];
   hidden?: boolean;
   variant?: Variant;
+  /** On by default. Set `false` only when `content` holds an action (link, button, copy). */
   disableHoverableContent?: boolean;
   className?: string;
   buttonClassName?: string;
@@ -85,6 +102,7 @@ function SimpleTooltip({
   sideOffset?: number;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Defaults to `TOOLTIP_DELAY_MS`. Pass `0` when `button` is an info/"?" icon or dotted underline. */
   delayDuration?: number;
 }) {
   return (
@@ -118,8 +136,8 @@ export function InfoIconTooltip({
   buttonClassName,
   contentClassName,
   variant = "basic",
-  disableHoverableContent = false,
-  delayDuration,
+  disableHoverableContent = true,
+  delayDuration = 0,
   enabled = true,
 }: {
   content: React.ReactNode;

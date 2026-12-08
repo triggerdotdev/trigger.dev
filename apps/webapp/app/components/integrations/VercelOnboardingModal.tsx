@@ -1026,7 +1026,7 @@ export function VercelOnboardingModal({
                         >
                           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                             {existingVars[envVar.key] ? (
-                              <TooltipProvider>
+                              <TooltipProvider delayDuration={0}>
                                 <Tooltip>
                                   <TooltipTrigger asChild>
                                     <div className="min-w-0 max-w-full cursor-default text-left truncate font-mono text-xs underline decoration-yellow-500 decoration-dotted underline-offset-2">

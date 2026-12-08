@@ -879,6 +879,7 @@ function RunBody({
                       <span className="flex items-center gap-1">
                         Idempotency
                         <InfoIconTooltip
+                          disableHoverableContent={false}
                           content={
                             <div className="flex max-w-xs flex-col gap-3 p-1 pb-2">
                               <div>
@@ -1247,7 +1248,10 @@ function RunBody({
                   <Property.Label>
                     <span className="flex items-center gap-1">
                       Machine
-                      <InfoIconTooltip content={<MachineTooltipInfo />} />
+                      <InfoIconTooltip
+                        content={<MachineTooltipInfo />}
+                        disableHoverableContent={false}
+                      />
                     </span>
                   </Property.Label>
                   <Property.Value className="-ml-0.5">

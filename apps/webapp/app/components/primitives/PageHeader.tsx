@@ -103,6 +103,7 @@ export function PageTitle({
         <span className="ml-px flex items-center">
           {typeof accessory === "string" ? (
             <SimpleTooltip
+              delayDuration={0}
               button={<QuestionMarkIcon className="size-4 text-text-dimmed" />}
               content={accessory}
               className="max-w-xs"

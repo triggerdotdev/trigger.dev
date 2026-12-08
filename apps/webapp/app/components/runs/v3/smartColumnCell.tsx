@@ -46,8 +46,6 @@ const TEXT_CELL_WIDTH = "w-[600px]";
  * choice never depends on layout (which is what made the loop possible). ~600px of 13px text.
  */
 const TEXT_CELL_CHAR_BUDGET = 100;
-/** Long values are common enough that an instant tooltip would fire while just scanning rows. */
-const TEXT_CELL_TOOLTIP_DELAY_MS = 500;
 /** A whole payload string can be arbitrarily long, so the tooltip is capped and scrolls. */
 const TEXT_CELL_TOOLTIP_CLASS =
   "block max-w-sm max-h-64 overflow-y-auto whitespace-pre-wrap scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control";
@@ -77,8 +75,8 @@ function renderSmartValue(
         <span className={cn("block", TEXT_CELL_WIDTH)}>
           <MiddleTruncate
             text={text}
-            tooltipDelay={TEXT_CELL_TOOLTIP_DELAY_MS}
             tooltipContentClassName={TEXT_CELL_TOOLTIP_CLASS}
+            disableTooltipHoverableContent={false}
             initialCharBudget={TEXT_CELL_CHAR_BUDGET}
           />
         </span>
@@ -109,6 +107,7 @@ export function SmartCellContent({
     return (
       <SimpleTooltip
         disableHoverableContent
+        delayDuration={0}
         button={
           <span className="border-b border-dotted border-amber-500/60 text-amber-500">
             Too large

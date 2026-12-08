@@ -14,7 +14,8 @@ export function DefinitionTip({
   disableHoverableContent?: boolean;
 }) {
   return (
-    <TooltipProvider>
+    // The dashed underline marks the term as having a definition, so it opens without a delay.
+    <TooltipProvider delayDuration={0}>
       <Tooltip disableHoverableContent={disableHoverableContent}>
         <TooltipTrigger className="text-left">
           <span className="cursor-default underline decoration-text-faint decoration-dashed underline-offset-4 transition hover:decoration-text-dimmed">

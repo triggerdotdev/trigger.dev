@@ -23,7 +23,6 @@ export function DashboardPanelHeader({
           variant="minimal/small"
           className="aspect-square h-6 p-1"
           aria-label="Close (Esc)"
-          tooltipDelay={500}
           tooltip={
             <span className="flex items-center">
               Close

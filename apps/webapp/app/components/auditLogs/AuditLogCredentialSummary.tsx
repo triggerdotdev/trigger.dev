@@ -148,6 +148,7 @@ function AuditLogCredentialSummary({
         <Separator />
         {summary.recentIps.length > 0 ? (
           <SimpleTooltip
+            delayDuration={0}
             button={
               <span className="whitespace-nowrap underline decoration-dotted underline-offset-2">
                 {ips}
@@ -163,6 +164,7 @@ function AuditLogCredentialSummary({
           <>
             <Separator />
             <SimpleTooltip
+              delayDuration={0}
               button={
                 <span className="whitespace-nowrap underline decoration-dotted underline-offset-2">
                   {about}
@@ -239,6 +241,7 @@ function KeyStatusOnly({
       ) : null}
       {noEvents ? (
         <SimpleTooltip
+          delayDuration={0}
           button={
             <span className="whitespace-nowrap underline decoration-dotted underline-offset-2">
               No audited events

@@ -210,6 +210,7 @@ export default function Page() {
                     {isAdmin && <TableHeaderCell>Admin</TableHeaderCell>}
                     <TableHeaderCell
                       alignment="right"
+                      disableTooltipHoverableContent={false}
                       tooltip={
                         <div className="max-w-48">
                           <Paragraph variant="small">

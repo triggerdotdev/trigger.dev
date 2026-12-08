@@ -92,6 +92,7 @@ function InfoTip({ label, content }: { label: string; content: ReactNode }) {
     <SimpleTooltip
       tabbable
       asChild
+      delayDuration={0}
       button={
         <button type="button" aria-label={label} className="h-fit">
           <InformationCircleIcon className="size-3.5 text-text-dimmed" />

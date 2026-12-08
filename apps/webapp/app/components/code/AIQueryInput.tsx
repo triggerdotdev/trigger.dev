@@ -389,7 +389,6 @@ export function AIQueryInput({
                         className={iconButtonClassName}
                         aria-label="Dismiss"
                         tooltip="Dismiss"
-                        tooltipDelay={500}
                         onClick={() => {
                           setShowThinking(false);
                           setThinking("");
@@ -424,7 +423,6 @@ export function AIReplyCopyButton({ text }: { text: string }) {
       className={iconButtonClassName}
       aria-label={copied ? "Copied" : "Copy"}
       tooltip={copied ? "Copied!" : "Copy"}
-      tooltipDelay={500}
       onClick={copy}
       LeadingIcon={
         copied ? (

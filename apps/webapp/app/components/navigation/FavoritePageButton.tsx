@@ -69,7 +69,6 @@ export function FavoritePageButton({
 
   return (
     <SimpleTooltip
-      delayDuration={500}
       disableHoverableContent
       asChild
       side="bottom"

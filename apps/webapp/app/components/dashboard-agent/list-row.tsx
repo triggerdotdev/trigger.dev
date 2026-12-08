@@ -86,7 +86,6 @@ export function AgentListRowAction({
       asChild
       tabbable
       disableHoverableContent
-      delayDuration={500}
       content={tooltip}
       button={
         <button

@@ -335,7 +335,11 @@ const STANDARD_RENDERERS: Record<string, StandardColumnRenderer> = {
   machine: {
     span: 1,
     header: (
-      <TableHeaderCell className="pl-4" tooltip={<MachineTooltipInfo />}>
+      <TableHeaderCell
+        className="pl-4"
+        tooltip={<MachineTooltipInfo />}
+        disableTooltipHoverableContent={false}
+      >
         Machine
       </TableHeaderCell>
     ),
@@ -418,6 +422,7 @@ const STANDARD_RENDERERS: Record<string, StandardColumnRenderer> = {
     span: 1,
     header: (
       <TableHeaderCell
+        disableTooltipHoverableContent={false}
         tooltip={
           <div className="max-w-xs p-1">
             <Paragraph variant="small" className="text-wrap! text-text-dimmed" spacing>
@@ -450,6 +455,7 @@ const STANDARD_RENDERERS: Record<string, StandardColumnRenderer> = {
     span: 1,
     header: (
       <TableHeaderCell
+        disableTooltipHoverableContent={false}
         tooltip={
           <div className="max-w-xs p-1">
             <Paragraph variant="small" className="text-wrap! text-text-dimmed" spacing>
@@ -480,6 +486,7 @@ const STANDARD_RENDERERS: Record<string, StandardColumnRenderer> = {
     span: 1,
     header: (
       <TableHeaderCell
+        disableTooltipHoverableContent={false}
         tooltip={
           <div className="max-w-xs p-1">
             <Paragraph variant="small" className="text-wrap! text-text-dimmed" spacing>

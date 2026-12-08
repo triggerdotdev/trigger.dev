@@ -5,10 +5,13 @@ import { SimpleTooltip } from "./Tooltip";
 type MiddleTruncateProps = {
   text: string;
   className?: string;
-  /** Hover delay before the full-text tooltip opens. Defaults to the tooltip default (0). */
+  /** Hover delay before the full-text tooltip opens. Defaults to the shared tooltip delay (500ms). */
   tooltipDelay?: number;
   /** Merged onto the tooltip body, for callers whose text needs a bigger or scrollable box. */
   tooltipContentClassName?: string;
+  /** On by default. Set `false` when the tooltip body scrolls (e.g. a `max-h-*` +
+   * `overflow-y-auto` `tooltipContentClassName`), so the pointer can reach it to scroll. */
+  disableTooltipHoverableContent?: boolean;
   /**
    * Roughly how many characters fit, used only for the very first render. Truncation needs
    * layout, so the server (and the pre-hydration client) can only render the full string --
@@ -36,6 +39,7 @@ export function MiddleTruncate({
   className,
   tooltipDelay,
   tooltipContentClassName,
+  disableTooltipHoverableContent = true,
   initialCharBudget,
 }: MiddleTruncateProps) {
   const seed = seedTruncation(text, initialCharBudget);
@@ -184,6 +188,7 @@ export function MiddleTruncate({
         side="top"
         asChild
         delayDuration={tooltipDelay}
+        disableHoverableContent={disableTooltipHoverableContent}
       />
     );
   }

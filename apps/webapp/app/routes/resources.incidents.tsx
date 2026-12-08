@@ -126,6 +126,7 @@ export function IncidentStatusPanel({
             content="Active incident"
             side="right"
             sideOffset={8}
+            delayDuration={0}
             disableHoverableContent
             asChild
           />

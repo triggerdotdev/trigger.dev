@@ -209,6 +209,7 @@ function SlackConnectDialog({
           content={TITLE}
           side="right"
           sideOffset={8}
+          delayDuration={0}
           asChild
           tabbable
           disableHoverableContent

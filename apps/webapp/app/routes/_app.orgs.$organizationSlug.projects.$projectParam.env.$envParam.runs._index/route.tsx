@@ -530,6 +530,7 @@ function RunsHelpTooltip() {
   const project = useProject();
   return (
     <SimpleTooltip
+      delayDuration={0}
       button={
         <QuestionMarkIcon className="size-4 text-text-dimmed transition hover:text-text-bright" />
       }

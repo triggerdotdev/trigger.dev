@@ -202,6 +202,7 @@ type TableHeaderCellProps = TableCellBasicProps & {
   tooltip?: ReactNode;
   /** Extra class merged onto the tooltip content. */
   tooltipContentClassName?: string;
+  /** On by default. Set `false` only when `tooltip` holds an action (link, button, copy). */
   disableTooltipHoverableContent?: boolean;
   /**
    * When set (together with `onSort`), the header renders a sort indicator and becomes clickable.
@@ -224,7 +225,7 @@ export const TableHeaderCell = forwardRef<HTMLTableCellElement, TableHeaderCellP
       hiddenLabel = false,
       tooltip,
       tooltipContentClassName,
-      disableTooltipHoverableContent = false,
+      disableTooltipHoverableContent = true,
       sortDirection,
       onSort,
     },

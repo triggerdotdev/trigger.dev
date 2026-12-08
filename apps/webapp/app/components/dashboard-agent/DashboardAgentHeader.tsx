@@ -114,7 +114,6 @@ export function ModeMenu({
         asChild
         tabbable
         disableHoverableContent
-        delayDuration={500}
         content="Change layout"
         button={
           // Styled as the minimal icon buttons beside it. `Button` can't be the trigger: it

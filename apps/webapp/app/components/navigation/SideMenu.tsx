@@ -1301,6 +1301,7 @@ function SideMenuMoreItem({
         side="right"
         sideOffset={8}
         hidden={!isCollapsed}
+        delayDuration={0}
         asChild
         tabbable
         disableHoverableContent
@@ -1423,6 +1424,7 @@ function V3DeprecationPanel({
             content="v3 is now deprecated"
             side="right"
             sideOffset={8}
+            delayDuration={0}
             disableHoverableContent
             asChild
           />
@@ -1532,6 +1534,7 @@ function OrgSelector({
         side="right"
         sideOffset={8}
         hidden={!isCollapsed}
+        delayDuration={0}
         buttonClassName="h-8!"
         asChild
         tabbable
@@ -1928,6 +1931,7 @@ function ProjectSelector({
         side="right"
         sideOffset={8}
         hidden={!isCollapsed}
+        delayDuration={0}
         buttonClassName="h-8!"
         asChild
         tabbable
@@ -2278,7 +2282,6 @@ function ResizeHandle({
   return (
     <TooltipProvider disableHoverableContent>
       <Tooltip
-        delayDuration={500}
         open={isTooltipOpen && !isDragging}
         onOpenChange={(open) => setTooltipOpen(open && !isDragging)}
       >

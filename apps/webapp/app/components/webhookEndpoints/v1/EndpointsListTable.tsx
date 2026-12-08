@@ -92,14 +92,28 @@ export function EndpointsListTable({
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHeaderCell tooltip={<EndpointInfo />}>Endpoint</TableHeaderCell>
-          <TableHeaderCell tooltip={<SourceInfo />}>Source</TableHeaderCell>
-          <TableHeaderCell tooltip={<StatusInfo />}>Status</TableHeaderCell>
+          <TableHeaderCell tooltip={<EndpointInfo />} disableTooltipHoverableContent={false}>
+            Endpoint
+          </TableHeaderCell>
+          <TableHeaderCell tooltip={<SourceInfo />} disableTooltipHoverableContent={false}>
+            Source
+          </TableHeaderCell>
+          <TableHeaderCell tooltip={<StatusInfo />} disableTooltipHoverableContent={false}>
+            Status
+          </TableHeaderCell>
           <TableHeaderCell tooltip={<UrlInfo />}>URL</TableHeaderCell>
-          <TableHeaderCell tooltip={<SigningSecretInfo />}>Signing secret</TableHeaderCell>
-          <TableHeaderCell tooltip={<ActivityInfo />}>Activity (24h)</TableHeaderCell>
+          <TableHeaderCell tooltip={<SigningSecretInfo />} disableTooltipHoverableContent={false}>
+            Signing secret
+          </TableHeaderCell>
+          <TableHeaderCell tooltip={<ActivityInfo />} disableTooltipHoverableContent={false}>
+            Activity (24h)
+          </TableHeaderCell>
           <TableHeaderCell tooltip={<LastDeliveryInfo />}>Last delivery</TableHeaderCell>
-          <TableHeaderCell alignment="right" tooltip={<SetupPromptInfo />}>
+          <TableHeaderCell
+            alignment="right"
+            tooltip={<SetupPromptInfo />}
+            disableTooltipHoverableContent={false}
+          >
             AI setup
           </TableHeaderCell>
         </TableRow>

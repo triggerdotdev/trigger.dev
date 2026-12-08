@@ -53,7 +53,6 @@ function ItemHint({ reason, children }: { reason?: string; children: React.React
     <SimpleTooltip
       asChild
       disableHoverableContent
-      delayDuration={500}
       className="max-w-[300px]"
       button={<span className="block">{children}</span>}
       content={reason}

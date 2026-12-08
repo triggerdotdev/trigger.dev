@@ -1657,6 +1657,7 @@ function RunsNotShownNote({
     <SimpleTooltip
       asChild
       tabbable
+      delayDuration={0}
       button={
         <button
           type="button"
@@ -2371,6 +2372,7 @@ function TraceUnavailableBadge({ run }: { run: SessionTraceRun }) {
           View run
         </TextLink>
       }
+      disableHoverableContent={false}
     />
   );
 }

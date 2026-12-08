@@ -11,7 +11,6 @@ import {
   TaskRunStatusCombo,
 } from "./TaskRunStatus";
 
-const TOOLTIP_OPEN_DELAY_MS = 400;
 const TOOLTIP_POLL_INTERVAL_MS = 3000;
 
 type ChildStatusEntry = { status: NextRunListItem["status"]; count: number };
@@ -232,7 +231,6 @@ export function RunStatusCellTooltip({
   return (
     <SimpleTooltip
       asChild
-      delayDuration={TOOLTIP_OPEN_DELAY_MS}
       onOpenChange={onOpenChange}
       content={
         hasChildStatuses ? (

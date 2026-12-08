@@ -1106,6 +1106,7 @@ function EnvironmentVariablesListPage({
           accessory={
             loaderData.canEnableVault || loaderData.vaultEnabled ? (
               <SimpleTooltip
+                delayDuration={0}
                 button={
                   <QuestionMarkIcon className="size-4 text-text-dimmed transition hover:text-text-bright" />
                 }
@@ -1333,6 +1334,7 @@ function EnvironmentVariablesListPage({
                           className={vercelIntegration?.enabled ? "w-[13%]" : "w-[15%]"}
                         >
                           <SimpleTooltip
+                            delayDuration={0}
                             button={
                               <span className="flex items-center gap-1">
                                 Environment
@@ -1346,6 +1348,7 @@ function EnvironmentVariablesListPage({
                         {vercelIntegration?.enabled && (
                           <TableHeaderCell className="w-[8%]">
                             <SimpleTooltip
+                              delayDuration={0}
                               button={
                                 <span className="flex items-center gap-1">
                                   Sync

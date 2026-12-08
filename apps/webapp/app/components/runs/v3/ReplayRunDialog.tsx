@@ -327,6 +327,7 @@ function ReplayForm({
                               </span>
                             )
                           }
+                          disableHoverableContent={false}
                         />
                       )}
                     </div>

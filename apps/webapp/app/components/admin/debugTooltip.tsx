@@ -22,8 +22,8 @@ export function AdminDebugTooltip({ children }: { children?: React.ReactNode }) 
   }
 
   return (
-    <TooltipProvider>
-      <Tooltip>
+    <TooltipProvider disableHoverableContent={false}>
+      <Tooltip delayDuration={0}>
         <TooltipTrigger>
           <ShieldCheckIcon className="size-5" />
         </TooltipTrigger>

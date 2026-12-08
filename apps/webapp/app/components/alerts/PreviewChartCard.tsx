@@ -95,7 +95,6 @@ export function PreviewChartCard({
               content={info}
               contentClassName="max-w-[300px]"
               disableHoverableContent
-              delayDuration={500}
             />
           )}
         </span>

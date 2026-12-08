@@ -205,6 +205,7 @@ export function SideMenuItem({
           sideOffset={8}
           buttonClassName="h-8! block w-full"
           hidden={!isCollapsed}
+          delayDuration={0}
           asChild
           tabbable
           disableHoverableContent
@@ -235,6 +236,7 @@ export function SideMenuItem({
       sideOffset={8}
       buttonClassName="h-8! block w-full"
       hidden={!isCollapsed}
+      delayDuration={0}
       asChild
       tabbable
       disableHoverableContent

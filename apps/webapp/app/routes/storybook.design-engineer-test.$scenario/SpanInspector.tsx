@@ -388,7 +388,10 @@ function RunDetailTab({ run }: { run: MockRunDetails }) {
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1">
                 Idempotency
-                <InfoIconTooltip content={<IdempotencyTooltipContent />} />
+                <InfoIconTooltip
+                  content={<IdempotencyTooltipContent />}
+                  disableHoverableContent={false}
+                />
               </span>
               {run.idempotencyKeyStatus === "active" ? (
                 <Button type="button" variant="minimal/small" LeadingIcon={ArrowPathIcon}>
@@ -525,7 +528,7 @@ function RunDetailTab({ run }: { run: MockRunDetails }) {
           <Property.Label>
             <span className="flex items-center gap-1">
               Machine
-              <InfoIconTooltip content={<MachineTooltipInfo />} />
+              <InfoIconTooltip content={<MachineTooltipInfo />} disableHoverableContent={false} />
             </span>
           </Property.Label>
           <Property.Value className="-ml-0.5">

@@ -81,6 +81,7 @@ export function TraceStatusIndicator({
     case "failed":
       return (
         <SimpleTooltip
+          disableHoverableContent={false}
           content={
             <div className="max-w-xs p-1">
               <Paragraph variant="small" className="text-wrap! text-text-dimmed">

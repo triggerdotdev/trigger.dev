@@ -248,7 +248,7 @@ export type ButtonContentPropsType = {
   variant: ButtonVariant;
   shortcutPosition?: "before-trailing-icon" | "after-trailing-icon";
   tooltip?: ReactNode;
-  /** Milliseconds before `tooltip` opens. Opens at once when unset. */
+  /** Milliseconds before `tooltip` opens. Defaults to the shared tooltip delay (500ms). */
   tooltipDelay?: number;
   iconSpacing?: string;
   hideShortcutKey?: boolean;
