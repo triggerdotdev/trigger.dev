@@ -109,12 +109,15 @@ Dynamic imports add unnecessary overhead in hot paths and make code harder to an
 
 ## Changesets and Server Changes
 
-Changesets and `.server-changes/` files are **user-facing release notes**. They ship verbatim into the changelog that customers read to decide what to upgrade for or pay attention to. They are not a catalog of every change: anyone who wants the exact history reads the commits. So the question is not "did I touch a public package or a server app?" but **"would a user or customer care about this change?"**
+Changesets and `.server-changes/` files are **release notes for people who run our published code**: changesets for users of the npm packages, `.server-changes/` files for people who self-host the server. They ship verbatim into the changelog those people read to decide what to upgrade for or pay attention to. They are not a catalog of every change: anyone who wants the exact history reads the commits. So the question is not "did I touch a public package or a server app?" but **"would someone using the packages or self-hosting the server care about this change?"**
+
+A change that only affects Trigger.dev Cloud gets neither, even when Cloud customers would notice it: plan limits and quotas, billing, Cloud-only features and Cloud infrastructure. Self-hosters never hit those, and package users don't upgrade anything for them.
 
 **Add one** when the change is something a user would notice, act on, or want to hear about: a new feature, a bug fix they could have hit, a behavior or performance change they would feel, a breaking change.
 
 **Skip it** (no changeset, no `.server-changes/` file) when the change is not worth communicating to users, even if it touches a public package or a server app. For example:
 
+- Cloud-only changes (plan limits and quotas, billing, Cloud-only features), even user-visible ones
 - internal-only or admin-only changes, refactors, test-only changes, chores
 - performance or query tuning with no user-visible behavior change
 - changes to a public package that is not consumed independently (e.g. `@trigger.dev/redis-worker`), where a version bump means nothing to a user
