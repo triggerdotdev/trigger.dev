@@ -1,6 +1,7 @@
 import { CheckIcon, CreditCardIcon, XMarkIcon } from "@heroicons/react/20/solid";
 import { ArrowDownCircleIcon, ArrowUpCircleIcon } from "@heroicons/react/24/outline";
-import { Form, useLocation, useNavigation } from "@remix-run/react";
+import { Form, useFetcher, useLocation, useNavigation } from "@remix-run/react";
+import { json } from "@remix-run/server-runtime";
 import { uiComponent } from "@team-plain/ui-components";
 import {
   type AddOnPricing,
@@ -20,6 +21,10 @@ import { useFeatureFlags } from "~/hooks/useFeatureFlags";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
 import { CheckboxWithLabel } from "~/components/primitives/Checkbox";
 import { DateTime } from "~/components/primitives/DateTime";
+import { FormError } from "~/components/primitives/FormError";
+import { Input } from "~/components/primitives/Input";
+import { InputGroup } from "~/components/primitives/InputGroup";
+import { Label } from "~/components/primitives/Label";
 import {
   Dialog,
   DialogContent,
@@ -33,13 +38,18 @@ import { Paragraph } from "~/components/primitives/Paragraph";
 import { Spinner } from "~/components/primitives/Spinner";
 import { TextArea } from "~/components/primitives/TextArea";
 import { TextLink, textLinkClassName } from "~/components/primitives/TextLink";
+import { useToast } from "~/components/primitives/Toast";
 import { prisma } from "~/db.server";
 import { redirectWithErrorMessage } from "~/models/message.server";
 import { resolveOrgIdFromSlug } from "~/models/organization.server";
+import { tryCatch } from "@trigger.dev/core/v3";
 import { logger } from "~/services/logger.server";
-import { applyPromoCode, bustPromoCreditsCache, setPlan } from "~/services/platform.v3.server";
+import { bustPromoCreditsCache, setPlan } from "~/services/platform.v3.server";
+import { couponRefusalMessage, couponsController } from "~/services/coupons.server";
+import { checkRedeemCodeRateLimit } from "~/services/couponRateLimit.server";
 import { routeFreePlanToCardStep } from "~/services/freeCardStep.server";
 import { clearPromoCodeCookie, getPromoCodeFromCookie } from "~/services/promoCode.server";
+import { isPromoCodeSignup } from "~/utils/promoCodeSignup";
 import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import { engine } from "~/v3/runEngine.server";
 import { freeCardStepPath } from "~/components/billing/freeCardStepPath";
@@ -47,16 +57,40 @@ import { planButton, type ScheduledPlan } from "~/components/billing/freePlanLab
 import { cn } from "~/utils/cn";
 import { sendToPlain } from "~/utils/plain.server";
 import { formatCurrency } from "~/utils/numberFormatter";
+import { useIsUsingCouponsPlugin } from "~/routes/_app.orgs.$organizationSlug/route";
 import { EnvironmentLabel } from "~/components/environments/EnvironmentLabel";
 
 function WhiteSpinnerIcon() {
   return <Spinner color="white" />;
 }
 
+/** Why the code given with an upgrade can't be used, or null when it can. */
+async function checkUpgradeCode(
+  code: string,
+  organizationId: string,
+  userId: string
+): Promise<string | null> {
+  const coupons = await couponsController();
+  if (!coupons) return "Promo codes aren't available.";
+  // Checking answers whether a code exists, so it shares the redeem page's limit on guesses.
+  if (!(await checkRedeemCodeRateLimit(userId)))
+    return "Too many promo code attempts. Try again in an hour.";
+  const [error, check] = await tryCatch(
+    coupons.check({ code, source: "upgrade", organizationId, userId })
+  );
+  if (error) {
+    logger.error("Promo code check failed", { organizationId, error });
+    return "We couldn't check that promo code. Try again, or upgrade without it.";
+  }
+  return check.valid ? null : couponRefusalMessage(check.reason);
+}
+
 /** A white spinner would vanish on the secondary button's light surface. */
 function InheritSpinnerIcon() {
   return <Spinner color="inherit" />;
 }
+
+export type PromoCheckResult = { promoError: string | null };
 
 const Params = z.object({
   organizationSlug: z.string(),
@@ -65,6 +99,7 @@ const Params = z.object({
 const schema = z.object({
   type: z.enum(["free", "paid"]),
   planCode: z.string().optional(),
+  promoCode: z.string().trim().max(100).optional(),
   callerPath: z.string(),
   reasons: z.union([z.string(), z.array(z.string())]).optional(),
   message: z.string().optional(),
@@ -97,6 +132,14 @@ export const action = dashboardAction(
 
     if (!organization) {
       throw await redirectWithErrorMessage(form.callerPath, request, "Organization not found");
+    }
+
+    // The upgrade dialog checks a code before it submits the upgrade.
+    if (formData.get("intent") === "checkPromo") {
+      const promoError = form.promoCode
+        ? await checkUpgradeCode(form.promoCode, organization.id, user.id)
+        : "Enter a promo code.";
+      return json<PromoCheckResult>({ promoError });
     }
 
     let payload: SetPlanBody;
@@ -162,11 +205,18 @@ export const action = dashboardAction(
         if (form.planCode === undefined) {
           throw await redirectWithErrorMessage(form.callerPath, request, "Not a valid plan");
         }
-        payload = {
+        // The dialog checked the code (rate limited) before submitting. It isn't checked again here:
+        // a check without the limit would answer guesses, and billing checks it again on redemption.
+        const promoCode = form.promoCode || undefined;
+        // shortcut: @trigger.dev/platform 1.6.0's SetPlanBody predates `promoCode`, which billing accepts;
+        // inline it once the webapp is on a release that has it.
+        const paid = {
           type: "paid" as const,
           planCode: form.planCode,
           userId: user.id,
+          ...(promoCode && { promoCode }),
         };
+        payload = paid;
         break;
       }
       default: {
@@ -185,8 +235,29 @@ export const action = dashboardAction(
         if (!promoCode) {
           return;
         }
-        const applied = await applyPromoCode(organization.id, user.id, promoCode);
-        if (applied?.applied) {
+        const account = await prisma.user.findUnique({
+          where: { id: user.id },
+          select: { createdAt: true },
+        });
+        if (!account || !isPromoCodeSignup(organization.createdAt, account.createdAt)) return;
+        const coupons = await couponsController();
+        if (!coupons) return;
+        const [error, applied] = await tryCatch(
+          coupons.redeem({
+            code: promoCode,
+            source: "signup",
+            organizationId: organization.id,
+            userId: user.id,
+          })
+        );
+        if (error) {
+          logger.error("Signup promo code not redeemed", {
+            organizationId: organization.id,
+            error,
+          });
+          return;
+        }
+        if (applied.applied) {
           bustPromoCreditsCache(organization.id);
           response.headers.append("Set-Cookie", await clearPromoCodeCookie());
         }
@@ -852,6 +923,9 @@ function UpgradeDialog({
   isLoading: boolean;
   triggerVariant: "primary/large" | "secondary/large";
 }) {
+  const isUsingCouponsPlugin = useIsUsingCouponsPlugin();
+  const promo = usePromoCheck(formId, open);
+  const isBusy = isLoading || promo.isChecking || promo.isAccepted;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
@@ -871,15 +945,42 @@ function UpgradeDialog({
             {`The ${plan.title} plan is $${plan.tierPrice}/month. You get its features straight away and pay for the rest of this month pro rata.`}
           </Paragraph>
         </div>
+        {isUsingCouponsPlugin && (
+          <InputGroup className="mb-2">
+            <Label htmlFor={`${formId}-promo-code`}>Promo code:</Label>
+            <Input
+              id={`${formId}-promo-code`}
+              name="promoCode"
+              form={formId}
+              placeholder="Optional"
+              autoComplete="off"
+              spellCheck={false}
+              value={promo.code}
+              onChange={(e) => promo.setCode(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && promo.check()) e.preventDefault();
+              }}
+              readOnly={promo.isAccepted}
+              containerClassName={cn(
+                promo.isAccepted && "border-success hover:border-success",
+                promo.error && "border-error"
+              )}
+            />
+            <FormError>{promo.error}</FormError>
+          </InputGroup>
+        )}
         <DialogFooter>
           <Button type="button" variant="secondary/medium" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
             variant="primary/medium"
-            disabled={isLoading}
-            LeadingIcon={isLoading ? WhiteSpinnerIcon : undefined}
+            disabled={isBusy}
+            LeadingIcon={isBusy ? WhiteSpinnerIcon : undefined}
             form={formId}
+            onClick={(e) => {
+              if (promo.check()) e.preventDefault();
+            }}
           >
             Confirm
           </Button>
@@ -887,6 +988,58 @@ function UpgradeDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+const PROMO_ACCEPTED_DELAY_MS = 1000;
+
+/**
+ * Checks a typed promo code before the upgrade is submitted. A valid code turns the field green and
+ * shows a toast, then the upgrade form is submitted a second later.
+ */
+function usePromoCheck(formId: string, open: boolean) {
+  const fetcher = useFetcher<PromoCheckResult>();
+  const toast = useToast();
+  const [code, setCode] = useState("");
+  const [checkedCode, setCheckedCode] = useState<string | null>(null);
+  const isChecking = fetcher.state !== "idle";
+  const result = !isChecking && checkedCode === code.trim() ? fetcher.data : undefined;
+  const isAccepted = result?.promoError === null;
+
+  // Closing the dialog drops the check, so nothing is submitted after Cancel.
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Resets the check when the dialog closes.
+    if (!open) setCheckedCode(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!isAccepted || !open) return;
+    toast.success("Promo code accepted. It will be applied once your upgrade completes.");
+    const timer = setTimeout(() => {
+      (document.getElementById(formId) as HTMLFormElement | null)?.requestSubmit();
+    }, PROMO_ACCEPTED_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isAccepted, open, formId, toast]);
+
+  return {
+    code,
+    setCode,
+    isChecking,
+    isAccepted,
+    error: result?.promoError ?? null,
+    /** Starts a check when there's an unchecked code; true when the submit should wait for it. */
+    check(): boolean {
+      const typed = code.trim();
+      if (!typed || isAccepted) return false;
+      const form = document.getElementById(formId) as HTMLFormElement | null;
+      if (!form) return false;
+      const data = new FormData(form);
+      data.set("promoCode", typed);
+      data.set("intent", "checkPromo");
+      setCheckedCode(typed);
+      fetcher.submit(data, { method: "post", action: form.getAttribute("action") ?? undefined });
+      return true;
+    },
+  };
 }
 
 export function TierEnterprise() {

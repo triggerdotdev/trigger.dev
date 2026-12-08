@@ -12,9 +12,11 @@ import { Header1 } from "~/components/primitives/Headers";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { TextLink } from "~/components/primitives/TextLink";
 import { isGithubAuthSupported, isGoogleAuthSupported } from "~/services/auth.server";
-import { validatePromoCode } from "~/services/platform.v3.server";
+import { checkPromoLinkRateLimit } from "~/services/couponRateLimit.server";
+import { couponsController } from "~/services/coupons.server";
 import { setPromoCodeCookie } from "~/services/promoCode.server";
 import { getUserId } from "~/services/session.server";
+import { extractClientIp } from "~/utils/extractClientIp.server";
 import { requestUrl } from "~/utils/requestUrl.server";
 
 export const meta: MetaFunction = () => [{ title: "Claim your Trigger.dev credits" }];
@@ -39,7 +41,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
     return typedjson({ view: "invalid" as const, ...authMethods });
   }
 
-  const validated = await validatePromoCode(code);
+  // Over the limit reads as a wrong code, so guessing codes here gets nowhere.
+  if (!(await checkPromoLinkRateLimit(extractClientIp(request.headers.get("x-forwarded-for"))))) {
+    return typedjson({ view: "invalid" as const, ...authMethods });
+  }
+
+  const coupons = await couponsController();
+  const validated = coupons
+    ? await coupons.check({ code, source: "signup" }).catch(() => null)
+    : null;
   if (!validated || !validated.valid) {
     return typedjson({ view: "invalid" as const, ...authMethods });
   }
@@ -50,7 +60,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
     {
       view: "valid" as const,
       amountInCents: validated.amountInCents ?? 0,
-      expiresAt: validated.expiresAt ?? null,
       ...authMethods,
     },
     { headers: { "Set-Cookie": await setPromoCodeCookie(code) } }
@@ -60,13 +69,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
 function formatDollars(cents: number) {
   const dollars = cents / 100;
   return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
-}
-
-function formatExpiry(iso: string | null) {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 }
 
 function SignInForm({
@@ -151,19 +153,12 @@ export default function PromoPage() {
           </>
         ) : (
           <>
-            <Header1 className="pb-4 leading-tight sm:text-2xl md:text-3xl md:leading-tight lg:text-4xl lg:leading-tight">
+            <Header1 className="pb-4 text-center leading-tight sm:text-2xl md:text-3xl md:leading-tight lg:text-4xl lg:leading-tight">
               {data.view === "valid"
                 ? `Claim ${formatDollars(data.amountInCents)} credits`
                 : "Create your account"}
             </Header1>
-            {data.view === "valid" ? (
-              <Paragraph variant="base" spacing>
-                These are only available for new accounts on the Free plan.
-                {formatExpiry(data.expiresAt)
-                  ? ` The credits expire on ${formatExpiry(data.expiresAt)}.`
-                  : ""}
-              </Paragraph>
-            ) : (
+            {data.view === "invalid" && (
               <Callout variant="warning" className="mb-6 w-full">
                 That promo code isn't valid. You can still sign up below but credits won't be added.
               </Callout>

@@ -2,6 +2,7 @@ import {
   ArrowTopRightOnSquareIcon,
   ClipboardDocumentIcon,
   ExclamationTriangleIcon,
+  GiftIcon,
 } from "@heroicons/react/24/outline";
 import { CheckIcon, EllipsisHorizontalIcon } from "@heroicons/react/20/solid";
 import {
@@ -69,6 +70,7 @@ import { useHasAdminAccess, useIsViewingAsUser } from "~/hooks/useUser";
 import { type UserWithDashboardPreferences } from "~/models/user.server";
 import {
   useCurrentPlan,
+  useIsUsingCouponsPlugin,
   useIsUsingRbacPlugin,
   useIsUsingSsoPlugin,
 } from "~/routes/_app.orgs.$organizationSlug/route";
@@ -90,6 +92,7 @@ import {
   organizationSsoPath,
   organizationTeamPath,
   organizationVercelIntegrationPath,
+  organizationRedeemCodePath,
   v3BillingLimitsPath,
   sideMenuPreferencesPath,
   v3BillingPath,
@@ -1484,6 +1487,7 @@ function OrgSelector({
   const featureFlags = useFeatureFlags();
   const showSelfServe = useShowSelfServe();
   const isUsingRbacPlugin = useIsUsingRbacPlugin();
+  const isUsingCouponsPlugin = useIsUsingCouponsPlugin();
   const isUsingSsoPlugin = useIsUsingSsoPlugin();
 
   const isPaying = currentPlan?.v3Subscription?.isPaying === true;
@@ -1577,6 +1581,15 @@ function OrgSelector({
               to={v3BillingLimitsPath(organization)}
               title="Billing alerts"
               icon={BellIcon}
+              leadingIconClassName={SIDE_MENU_POPOVER_ITEM_ICON}
+              className={SIDE_MENU_POPOVER_ITEM_LABEL}
+            />
+          )}
+          {isUsingCouponsPlugin && (
+            <PopoverMenuItem
+              to={organizationRedeemCodePath(organization)}
+              title="Redeem a code"
+              icon={GiftIcon}
               leadingIconClassName={SIDE_MENU_POPOVER_ITEM_ICON}
               className={SIDE_MENU_POPOVER_ITEM_LABEL}
             />

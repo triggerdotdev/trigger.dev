@@ -1,3 +1,4 @@
+import { GiftIcon } from "@heroicons/react/24/outline";
 import { ArrowLeftIcon } from "@heroicons/react/24/solid";
 import { BellIcon } from "~/assets/icons/BellIcon";
 import { ChainLinkIcon } from "~/assets/icons/ChainLinkIcon";
@@ -30,6 +31,7 @@ import {
   organizationAuditLogPath,
   organizationTeamPath,
   organizationVercelIntegrationPath,
+  organizationRedeemCodePath,
   v3BillingLimitsPath,
   v3BillingPath,
   v3PrivateConnectionsPath,
@@ -40,7 +42,10 @@ import { HelpAndFeedback } from "./HelpAndFeedbackPopover";
 import { SideMenuHeader } from "./SideMenuHeader";
 import { SideMenuItem } from "./SideMenuItem";
 import { useShowSelfServe } from "~/hooks/useShowSelfServe";
-import { useCurrentPlan } from "~/routes/_app.orgs.$organizationSlug/route";
+import {
+  useCurrentPlan,
+  useIsUsingCouponsPlugin,
+} from "~/routes/_app.orgs.$organizationSlug/route";
 import { Paragraph } from "../primitives/Paragraph";
 import { Badge } from "../primitives/Badge";
 import { NewBadge } from "../FeatureBadges";
@@ -69,6 +74,7 @@ export function OrganizationSettingsSideMenu({
   const featureFlags = useFeatureFlags();
   const currentPlan = useCurrentPlan();
   const showSelfServe = useShowSelfServe();
+  const isUsingCouponsPlugin = useIsUsingCouponsPlugin();
   const isAdmin = useHasAdminAccess();
   const showBuildInfo = isAdmin || !isManagedCloud;
 
@@ -136,6 +142,16 @@ export function OrganizationSettingsSideMenu({
                 />
               ) : null}
             </>
+          )}
+          {isUsingCouponsPlugin && (
+            <SideMenuItem
+              name="Redeem a code"
+              icon={GiftIcon}
+              activeIconColor="text-text-bright"
+              inactiveIconColor="text-text-dimmed"
+              to={organizationRedeemCodePath(organization)}
+              data-action="redeem-code"
+            />
           )}
           <SideMenuItem
             name="Projects"

@@ -12,6 +12,7 @@ import { getImpersonationId } from "~/services/impersonation.server";
 import { getCachedUsage, getBillingLimit, getCurrentPlan } from "~/services/platform.v3.server";
 import { rbac } from "~/services/rbac.server";
 import { ssoController } from "~/services/sso.server";
+import { isUsingCouponsPlugin } from "~/services/coupons.server";
 import { canManageBillingLimits } from "~/services/routeBuilders/permissions.server";
 import { requireUser } from "~/services/session.server";
 import { telemetry } from "~/services/telemetry.server";
@@ -46,6 +47,16 @@ export function useIsUsingRbacPlugin(matches?: UIMatch[]) {
   });
 
   return data?.isUsingRbacPlugin ?? false;
+}
+
+/** Whether the optional coupons plugin is installed (gates promo code fields, links and pages). */
+export function useIsUsingCouponsPlugin(matches?: UIMatch[]) {
+  const data = useTypedMatchesData<typeof loader>({
+    id: "routes/_app.orgs.$organizationSlug",
+    matches,
+  });
+
+  return data?.isUsingCouponsPlugin ?? false;
 }
 
 /** Whether the optional SSO plugin is installed (gates the SSO UI). */
@@ -132,6 +143,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     regions,
     isUsingRbacPlugin,
     isUsingSsoPlugin,
+    usingCouponsPlugin,
   ] = await Promise.all([
     rbac
       .authenticateSession(request, {
@@ -161,6 +173,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     // items. Both calls are cheap and cached.
     rbac.isUsingPlugin().catch(() => false),
     ssoController.isUsingPlugin().catch(() => false),
+    isUsingCouponsPlugin(),
   ]);
   const userCanManageBillingLimits = sessionAuth.ok
     ? canManageBillingLimits(sessionAuth.ability)
@@ -237,6 +250,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     canManageBilling: userCanManageBilling,
     isUsingRbacPlugin,
     isUsingSsoPlugin,
+    isUsingCouponsPlugin: usingCouponsPlugin,
   });
 };
 

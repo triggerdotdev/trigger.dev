@@ -1126,6 +1126,10 @@ export function v3BillingPath(organization: OrgForPath, message?: BillingMessage
   }`;
 }
 
+export function organizationRedeemCodePath(organization: OrgForPath) {
+  return `${organizationPath(organization)}/settings/redeem-code`;
+}
+
 export function v3BillingLimitsPath(organization: OrgForPath) {
   return `${organizationPath(organization)}/settings/billing-limits`;
 }

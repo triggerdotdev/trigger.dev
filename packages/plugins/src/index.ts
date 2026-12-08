@@ -193,6 +193,18 @@ export type {
 } from "./signupConversions.js";
 
 export type {
+  CouponCheck,
+  CouponCheckParams,
+  CouponRedeemParams,
+  CouponRedemption,
+  CouponRefusal,
+  CouponSource,
+  CouponsController,
+  CouponsPlugin,
+  RedeemedCoupon,
+} from "./coupons.js";
+
+export type {
   BillingPlugin,
   BillingPluginConfig,
   BillingController,
