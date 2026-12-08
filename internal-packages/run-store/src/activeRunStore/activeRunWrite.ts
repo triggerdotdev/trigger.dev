@@ -5,9 +5,11 @@
  * in one such script after its callback returns.
  */
 import type { TaskRun } from "@trigger.dev/database";
+import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import { readTarget, type ActiveRunStoreContext } from "./context.js";
 import { ActiveRunStoreUnsupportedError } from "./errors.js";
 import { activeRunRecordKey, activeRunWriteKeys } from "./keys.js";
+import { answerNotHeld } from "./notHeldAnswer.js";
 import { decodeActiveRunRecord, encodeActiveRunRecord } from "./record.js";
 import type { ActiveRunScriptRunner } from "./scriptRunner.js";
 import { SNAPSHOT_STATE_LOST_LUA, SNAPSHOT_TRANSITION_LUA, WRITE_FRAME_LUA } from "./scripts.js";
@@ -103,7 +105,10 @@ export type ActiveRunWrite = {
   runId: string;
   /** The store operation, for messages. */
   operation: string;
-  /** Absent: the script checks no organisation. */
+  /**
+   * Absent: the script checks no organisation. Empty: refused as a mismatch before anything is sent
+   * or staged, since the script reads `''` as no check and a held run always has an organisation.
+   */
   organizationId?: string;
   entries?: ActiveRunWriteEntry[];
   record?: Partial<TaskRun>;
@@ -291,9 +296,10 @@ async function stageActiveRunWrite(
     );
   }
   if (
-    write.organizationId !== undefined &&
-    unit.organizationId !== undefined &&
-    write.organizationId !== unit.organizationId
+    write.organizationId === "" ||
+    (write.organizationId !== undefined &&
+      unit.organizationId !== undefined &&
+      write.organizationId !== unit.organizationId)
   ) {
     return { outcome: "orgMismatch" };
   }
@@ -321,10 +327,40 @@ export async function writeActiveRun(
   write: ActiveRunWrite
 ): Promise<ActiveRunWriteResult> {
   if (context.unit) return stageActiveRunWrite(context, context.unit, write);
+  if (write.organizationId === "") return { outcome: "orgMismatch" };
   const step: StepFields = {};
   const changes = write.record ? encodedChanges(write.record) : undefined;
   if (changes) step.returning = write.returning ? [...write.returning] : "*";
   return commitActiveRunWrite(context, write, write.entries ?? [], changes, step);
+}
+
+/**
+ * The row a write with `record` answers. A run not held throws as the counterpart's update does
+ * (P2025); the tenant, lost-state and head refusals throw as the snapshot write does.
+ */
+export function writtenActiveRunRow(
+  context: ActiveRunStoreContext,
+  result: ActiveRunWriteResult,
+  runId: string,
+  operation: string
+): TaskRun {
+  switch (result.outcome) {
+    case "notHeld":
+      return answerNotHeld(context, {
+        runIds: [runId],
+        operation,
+        readFrom: "primary",
+        answer: null,
+        throwsWhenMissing: true,
+      }) as never;
+    case "orgMismatch":
+      throw new SnapshotWriteUnavailableError(runId, "snapshot organization mismatch");
+    case "stateLost":
+      throw new SnapshotWriteUnavailableError(runId, "snapshot state incomplete");
+    case "forked":
+      throw new Error("snapshot prepare rejected: forkGuard");
+  }
+  return result.row as TaskRun;
 }
 
 /**

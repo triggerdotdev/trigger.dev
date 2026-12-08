@@ -2,12 +2,14 @@ import { generateRunOpsIdV2 } from "@trigger.dev/core/v3/isomorphic";
 import type { TaskRun } from "@trigger.dev/database";
 import { MEMORYDB_SHARD_KEY } from "../runOpsStore.js";
 import type {
+  CompletionSnapshotInput,
   CreateExecutionSnapshotInput,
   CreateRunData,
   CreateRunInput,
   CreateRunSnapshotInput,
   LockRunData,
   LockSnapshotInput,
+  RunStore,
 } from "../types.js";
 
 const INT_MAX = 2_147_483_647;
@@ -360,6 +362,44 @@ export function buildActiveRunLockInput(
       organizationId: `org_${runId}`,
       completedWaitpointIds: [],
       completedWaitpointOrder: [],
+      workerId: `worker_${runId}`,
+      runnerId: `runner_${runId}`,
+      ...snapshot,
+    },
+  };
+}
+
+type ActiveRunCompletionData = Parameters<RunStore["completeAttemptSuccess"]>[1];
+
+/**
+ * A completion's input (the `data` of `completeAttemptSuccess`) for the run
+ * `buildActiveRunCreateInput` creates: the final snapshot in the run's organisation, with synthetic
+ * environment, project, worker and runner ids. The caller sets the snapshot's id and time, so
+ * neither is minted.
+ */
+export function buildActiveRunCompletionInput(
+  runId: string,
+  overrides: {
+    snapshot: { id: string; createdAt: Date } & Partial<CompletionSnapshotInput>;
+  } & Partial<Omit<ActiveRunCompletionData, "snapshot">>
+): ActiveRunCompletionData {
+  const { snapshot, ...completion } = overrides;
+  return {
+    completedAt: new Date("2026-03-01T10:00:05.001Z"),
+    output: '{"done":true}',
+    outputType: "application/json",
+    usageDurationMs: 1_234,
+    costInCents: 0.75,
+    ...completion,
+    snapshot: {
+      executionStatus: "FINISHED",
+      description: "Task completed successfully",
+      runStatus: "COMPLETED_SUCCESSFULLY",
+      attemptNumber: 1,
+      environmentId: `env_${runId}`,
+      environmentType: "PRODUCTION",
+      projectId: `proj_${runId}`,
+      organizationId: `org_${runId}`,
       workerId: `worker_${runId}`,
       runnerId: `runner_${runId}`,
       ...snapshot,

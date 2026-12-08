@@ -1,11 +1,14 @@
 import type { Prisma, TaskRun } from "@trigger.dev/database";
 import { entryFromLock } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
-import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import { lockedRunSelect, type LockedRun, type LockRunData } from "../types.js";
-import { defineActiveRunWrite, readActiveRunRecord, writeActiveRun } from "./activeRunWrite.js";
+import {
+  defineActiveRunWrite,
+  readActiveRunRecord,
+  writeActiveRun,
+  writtenActiveRunRow,
+} from "./activeRunWrite.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
-import { answerNotHeld } from "./notHeldAnswer.js";
 import {
   ACTIVE_RUN_COLUMNS,
   decodeActiveRunRecord,
@@ -13,8 +16,6 @@ import {
   rootRelationAnswers,
 } from "./record.js";
 import { buildActiveRunCycle, stageActiveRunEntry } from "./snapshotState.js";
-
-type WriteResult = Awaited<ReturnType<typeof writeActiveRun>>;
 
 const COLUMNS: ReadonlySet<string> = new Set(Object.keys(ACTIVE_RUN_COLUMNS));
 
@@ -36,28 +37,6 @@ export function queueAndDequeueOperations(
   context: ActiveRunStoreContext
 ): Pick<RunStoreOperations, "lockRunToWorker" | "requeueRun"> {
   defineActiveRunWrite(context.runner);
-
-  // The row a write answers. A run not held throws as the counterpart's update does (P2025); the
-  // tenant, lost-state and head refusals throw as the snapshot write does.
-  function writtenRow(result: WriteResult, runId: string, operation: string): TaskRun {
-    switch (result.outcome) {
-      case "notHeld":
-        return answerNotHeld(context, {
-          runIds: [runId],
-          operation,
-          readFrom: "primary",
-          answer: null,
-          throwsWhenMissing: true,
-        }) as never;
-      case "orgMismatch":
-        throw new SnapshotWriteUnavailableError(runId, "snapshot organization mismatch");
-      case "stateLost":
-        throw new SnapshotWriteUnavailableError(runId, "snapshot state incomplete");
-      case "forked":
-        throw new Error("snapshot prepare rejected: forkGuard");
-    }
-    return result.row as TaskRun;
-  }
 
   // `tx` is not read. The record change is the run-ops Postgres store's lock update and the entry
   // the snapshot decorator's lock entry, written together in one script. The organisation check is
@@ -107,7 +86,7 @@ export function queueAndDequeueOperations(
       returning: LOCKED_RUN_COLUMNS,
     });
     return projectActiveRun(
-      writtenRow(result, runId, "lockRunToWorker"),
+      writtenActiveRunRow(context, result, runId, "lockRunToWorker"),
       { select: lockedRunSelect },
       "lockRunToWorker"
     ) as LockedRun;
@@ -135,7 +114,7 @@ export function queueAndDequeueOperations(
       operation: "requeueRun",
       record: { status: "PENDING", ...(args.workerQueue ? { workerQueue: args.workerQueue } : {}) },
     });
-    return projectRequeued(writtenRow(result, runId, "requeueRun"), args.select);
+    return projectRequeued(writtenActiveRunRow(context, result, runId, "requeueRun"), args.select);
   }
 
   return {

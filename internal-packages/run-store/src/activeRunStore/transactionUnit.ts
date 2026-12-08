@@ -8,6 +8,7 @@ import { RUN_STORE_METHOD_NAMES } from "../runStoreMethodNames.js";
 import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import type { RunStore } from "../types.js";
 import { commitActiveRunUnit, type ActiveRunUnit } from "./activeRunWrite.js";
+import { attemptsOperations } from "./attempts.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import { ActiveRunStoreUnsupportedError, refuseOperations } from "./errors.js";
 import { ActiveRunNotHeldError } from "./notHeldAnswer.js";
@@ -21,6 +22,12 @@ import { snapshotOperations } from "./snapshots.js";
  * by adding its name here. A write with its own script (the state-held checkpoint, a block edge)
  * stays out, so it refuses inside a unit instead of committing outside it; a nested
  * `runInTransaction` is refused the same way.
+ *
+ * A staged write holds no lock: between a staged write and the commit, another caller's write of
+ * the run commits, and the unit's commit then overwrites the columns it staged; only a moved
+ * snapshot head is refused (`forked`). Every engine unit runs inside the engine's run lock
+ * (`runLock.lock(...)`), which keeps such writers out, and a write that joins units must be called
+ * only inside it.
  */
 const UNIT_OPERATIONS: ReadonlyArray<{
   operations: (context: ActiveRunStoreContext) => Partial<RunStoreOperations>;
@@ -42,6 +49,7 @@ const UNIT_OPERATIONS: ReadonlyArray<{
     ],
   },
   { operations: queueAndDequeueOperations, names: ["lockRunToWorker", "requeueRun"] },
+  { operations: attemptsOperations, names: ["startAttempt"] },
 ];
 
 // The store a unit's callback is given: every operation not in UNIT_OPERATIONS refused.

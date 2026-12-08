@@ -39,10 +39,11 @@ import {
   startLocalRedisCluster,
   type LocalRedisCluster,
 } from "@internal/testcontainers";
-import { Prisma } from "@trigger.dev/database";
+import { Prisma, type TaskRunStatus } from "@trigger.dev/database";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import { PostgresRunStore } from "../PostgresRunStore.js";
 import {
+  buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
   buildActiveRunLockInput,
   buildActiveRunSnapshotInput,
@@ -634,6 +635,191 @@ const lockInput = (runId: string, extra: Partial<Omit<LockRunData, "snapshot">> 
   });
 
 const MOVED = { select: { id: true, status: true }, workerQueue: "worker-queue-moved" };
+
+function attemptCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Attempts", run, ...options };
+}
+
+function statusCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Status changes", run, ...options };
+}
+
+function markerCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Waiting and resuming", run, ...options };
+}
+
+// The engine's projections of these writes, copied from each call.
+const START_ATTEMPT_SELECT = {
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  executedAt: true,
+  baseCostInCents: true,
+  projectId: true,
+  organizationId: true,
+  friendlyId: true,
+  lockedById: true,
+  lockedQueueId: true,
+  queue: true,
+  attemptNumber: true,
+  status: true,
+  ttl: true,
+  metadata: true,
+  metadataType: true,
+  machinePreset: true,
+  payload: true,
+  payloadType: true,
+  runTags: true,
+  isTest: true,
+  replayedFromTaskRunFriendlyId: true,
+  idempotencyKey: true,
+  idempotencyKeyOptions: true,
+  startedAt: true,
+  maxAttempts: true,
+  taskVersion: true,
+  maxDurationInSeconds: true,
+  usageDurationMs: true,
+  costInCents: true,
+  traceContext: true,
+  priorityMs: true,
+  batchId: true,
+  realtimeStreamsVersion: true,
+  runtimeEnvironmentId: true,
+  parentTaskRunId: true,
+  rootTaskRunId: true,
+  workerQueue: true,
+  region: true,
+  taskEventStore: true,
+} as const;
+
+const RETRY_SELECT = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  attemptNumber: true,
+  spanId: true,
+  queue: true,
+  workerQueue: true,
+  taskIdentifier: true,
+  traceContext: true,
+  baseCostInCents: true,
+  runTags: true,
+  batchId: true,
+  createdAt: true,
+  completedAt: true,
+  updatedAt: true,
+  taskEventStore: true,
+  runtimeEnvironmentId: true,
+} as const;
+
+const COMPLETE_SELECT = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  attemptNumber: true,
+  spanId: true,
+  updatedAt: true,
+  associatedWaitpoint: { select: { id: true } },
+  batchId: true,
+  createdAt: true,
+  completedAt: true,
+  taskEventStore: true,
+  parentTaskRunId: true,
+  usageDurationMs: true,
+  costInCents: true,
+  runtimeEnvironmentId: true,
+  projectId: true,
+} as const;
+
+const FAIL_SELECT = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  attemptNumber: true,
+  spanId: true,
+  batchId: true,
+  parentTaskRunId: true,
+  updatedAt: true,
+  usageDurationMs: true,
+  costInCents: true,
+  runtimeEnvironmentId: true,
+  associatedWaitpoint: { select: { id: true } },
+  taskEventStore: true,
+  createdAt: true,
+  completedAt: true,
+} as const;
+
+const RESUME_SELECT = {
+  id: true,
+  status: true,
+  attemptNumber: true,
+  organizationId: true,
+  runtimeEnvironmentId: true,
+  projectId: true,
+  updatedAt: true,
+  createdAt: true,
+  runTags: true,
+  batchId: true,
+} as const;
+
+// The engine's attempt-start data for a first attempt.
+const FIRST_ATTEMPT = {
+  attemptNumber: 1,
+  executedAt: snapshotAt(2),
+  isWarmStart: false,
+  annotations: { triggerSource: "sdk", workerCell: "cell-b" },
+};
+
+async function lockedAfterBirth(store: RunStore, runId: string) {
+  await createdWithBirth(store, runId);
+  await store.lockRunToWorker(runId, lockInput(runId));
+}
+
+const completionInput = (runId: string, extra: Record<string, unknown> = {}) =>
+  buildActiveRunCompletionInput(runId, {
+    snapshot: { id: `fin_${runId}`, createdAt: snapshotAt(3) },
+    ...extra,
+  });
+
+const failure = (status: TaskRunStatus) => ({
+  status,
+  completedAt: snapshotAt(4),
+  error: { type: "INTERNAL_ERROR" as const, code: "TASK_RUN_CRASHED" as const, message: "crashed" },
+  usageDurationMs: 2_000,
+  costInCents: 1.5,
+});
+
+// The statuses `runStatusFromError` returns.
+const PERMANENT_FAILURE_STATUSES = [
+  "COMPLETED_WITH_ERRORS",
+  "CANCELED",
+  "TIMED_OUT",
+  "CRASHED",
+  "SYSTEM_FAILURE",
+] as const;
+
+const MARKED_READ = { select: { annotations: true, updatedAt: true } };
+
+// The marker on a run created with these annotations, then the run.
+async function markedWith(store: RunStore, runId: string, annotations: unknown) {
+  await store.createRun(
+    buildActiveRunCreateInput(runId, { data: { annotations } as Partial<CreateRunData> })
+  );
+  const marked = await store.markRunWaitpointsOnStore(runId);
+  return { marked, run: await store.findRun({ id: runId }, MARKED_READ) };
+}
 
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
@@ -1545,6 +1731,178 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
     "a unit that requeues a run never created",
     (store, runId) =>
       store.runInTransaction(runId, (unit, tx) => unit.requeueRun(runId, MOVED, tx)),
+    { throws: true }
+  ),
+  attemptCase("startAttempt of a first attempt, then the run", async (store, runId) => {
+    await lockedAfterBirth(store, runId);
+    const started = await store.startAttempt(runId, FIRST_ATTEMPT, {
+      select: START_ATTEMPT_SELECT,
+    });
+    return { started, run: await store.findRun({ id: runId }) };
+  }),
+  attemptCase("startAttempt of a second attempt, then the run", async (store, runId) => {
+    await lockedAfterBirth(store, runId);
+    await store.startAttempt(runId, FIRST_ATTEMPT, { select: START_ATTEMPT_SELECT });
+    const started = await store.startAttempt(
+      runId,
+      { attemptNumber: 2, isWarmStart: true },
+      { select: START_ATTEMPT_SELECT }
+    );
+    return { started, run: await store.findRun({ id: runId }) };
+  }),
+  attemptCase("the attempt-start unit, then the run and the latest", async (store, runId) => {
+    await lockedAfterBirth(store, runId);
+    const value = await store.runInTransaction(runId, async (unit, tx) => {
+      const run = await unit.startAttempt(
+        runId,
+        FIRST_ATTEMPT,
+        { select: START_ATTEMPT_SELECT },
+        tx
+      );
+      const written = await unit.createExecutionSnapshot(
+        buildActiveRunSnapshotInput(runId, {
+          id: `exec_${runId}`,
+          createdAt: snapshotAt(2),
+          previousSnapshotId: `lock_${runId}`,
+        }),
+        tx
+      );
+      return { run, written: snapshotOutcome(written, { write: true }) };
+    });
+    return {
+      value,
+      run: await store.findRun({ id: runId }),
+      latest: snapshotOutcome(await store.findLatestExecutionSnapshot(runId)),
+    };
+  }),
+  ...[
+    ["with", "large-1x"],
+    ["without", undefined],
+  ].map(([label, machinePreset]) =>
+    attemptCase(
+      `recordRetryOutcome ${label} a machine preset, then the run`,
+      async (store, runId) => {
+        await lockedAfterBirth(store, runId);
+        const recorded = await store.recordRetryOutcome(
+          runId,
+          { machinePreset, usageDurationMs: 3_000, costInCents: 2.25 },
+          { select: RETRY_SELECT }
+        );
+        return { recorded, run: await store.findRun({ id: runId }) };
+      }
+    )
+  ),
+  ...[
+    ["with", {}],
+    ["without", { output: undefined }],
+  ].map(([label, extra]) =>
+    attemptCase(
+      `completeAttemptSuccess ${label} an output, then the run and the latest`,
+      async (store, runId) => {
+        await lockedAfterBirth(store, runId);
+        const completed = await store.completeAttemptSuccess(
+          runId,
+          completionInput(runId, extra as Record<string, unknown>),
+          { select: COMPLETE_SELECT }
+        );
+        return {
+          completed,
+          run: await store.findRun({ id: runId }),
+          runs: await store.findRuns({ where: { id: { in: [runId] } } }),
+          latest: snapshotOutcome(await store.findLatestExecutionSnapshot(runId)),
+        };
+      }
+    )
+  ),
+  attemptCase(
+    "startAttempt for a run never created",
+    (store, runId) => store.startAttempt(runId, FIRST_ATTEMPT, { select: START_ATTEMPT_SELECT }),
+    { throws: true }
+  ),
+  attemptCase(
+    "recordRetryOutcome for a run never created",
+    (store, runId) =>
+      store.recordRetryOutcome(
+        runId,
+        { usageDurationMs: 3_000, costInCents: 2.25 },
+        { select: RETRY_SELECT }
+      ),
+    { throws: true }
+  ),
+  attemptCase(
+    "completeAttemptSuccess for a run never created",
+    (store, runId) =>
+      store.completeAttemptSuccess(runId, completionInput(runId), { select: COMPLETE_SELECT }),
+    { throws: true }
+  ),
+  ...PERMANENT_FAILURE_STATUSES.map((status) =>
+    statusCase(`failRunPermanently with ${status}, then the run`, async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const failed = await store.failRunPermanently(runId, failure(status), {
+        select: FAIL_SELECT,
+      });
+      return { failed, run: await store.findRun({ id: runId }) };
+    })
+  ),
+  statusCase("suspendForCheckpoint, then the run", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const suspended = await store.suspendForCheckpoint(runId, { include: {} });
+    return { suspended, run: await store.findRun({ id: runId }) };
+  }),
+  statusCase("resumeFromCheckpoint, then the run", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const resumed = await store.resumeFromCheckpoint(runId, { select: RESUME_SELECT });
+    return { resumed, run: await store.findRun({ id: runId }) };
+  }),
+  statusCase(
+    "failRunPermanently for a run never created",
+    (store, runId) => store.failRunPermanently(runId, failure("CRASHED"), { select: FAIL_SELECT }),
+    { throws: true }
+  ),
+  statusCase(
+    "suspendForCheckpoint for a run never created",
+    (store, runId) => store.suspendForCheckpoint(runId, { include: {} }),
+    { throws: true }
+  ),
+  statusCase(
+    "resumeFromCheckpoint for a run never created",
+    (store, runId) => store.resumeFromCheckpoint(runId, { select: RESUME_SELECT }),
+    { throws: true }
+  ),
+  markerCase("markRunWaitpointsOnStore on the fixture's annotations", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const marked = await store.markRunWaitpointsOnStore(runId);
+    return { marked, run: await store.findRun({ id: runId }, MARKED_READ) };
+  }),
+  ...(
+    [
+      ["no annotations", undefined],
+      ["annotations that are an array", ["a"]],
+      ["a false marker and another key", { waitpointsOnStore: false, keep: 1 }],
+      ["a marker that is a string, not true", { waitpointsOnStore: "true", keep: 1 }],
+      ["an empty object", {}],
+      // Fifteen significant digits, which Lua's JSON encoder would round to fourteen. A number of
+      // seventeen digits is not used: the counterpart's own read of it already differs.
+      ["a fraction and a path", { ratio: 0.123456789012345, path: "a/b" }],
+    ] as const
+  ).map(([label, annotations]) =>
+    markerCase(`markRunWaitpointsOnStore on ${label}`, (store, runId) =>
+      markedWith(store, runId, annotations)
+    )
+  ),
+  markerCase("markRunWaitpointsOnStore twice", async (store, runId) => {
+    const first = await markedWith(store, runId, undefined);
+    const second = await store.markRunWaitpointsOnStore(runId);
+    const run = await store.findRun({ id: runId }, MARKED_READ);
+    return {
+      second,
+      run,
+      updatedAtUnchanged: run?.updatedAt.getTime() === first.run?.updatedAt.getTime(),
+    };
+  }),
+  markerCase(
+    "markRunWaitpointsOnStore for a run never created",
+    (store, runId) => store.markRunWaitpointsOnStore(runId),
     { throws: true }
   ),
   {

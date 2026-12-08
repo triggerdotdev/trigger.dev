@@ -14,7 +14,12 @@ import {
   generateRunOpsIdV2,
   mintWaitpointIdFor,
 } from "@trigger.dev/core/v3/isomorphic";
-import { Prisma, PrismaClient, type PrismaClientOrTransaction } from "@trigger.dev/database";
+import {
+  Prisma,
+  PrismaClient,
+  TaskRunStatus,
+  type PrismaClientOrTransaction,
+} from "@trigger.dev/database";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -22,6 +27,12 @@ import {
   pendingChangeIndexKeyForRun,
   pendingChangeKey,
 } from "../clickhouseFeed.js";
+import {
+  OUTFLOW_CONSUMER_GROUP,
+  OUTFLOW_MARK_LUA,
+  outflowMarkKey,
+  outflowStreamKeyForRun,
+} from "../outflowMark.js";
 import { PostgresRunStore } from "../PostgresRunStore.js";
 import { markReadReplicaClient } from "../readReplicaClient.js";
 import { RedisSnapshotStore, type CompletedWaitpointRecord } from "../redisSnapshotStore.js";
@@ -36,6 +47,7 @@ import {
   SnapshotWriteUnavailableError,
 } from "../taskRunExecutionSnapshotStore.js";
 import {
+  buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
   buildActiveRunLockInput,
   buildActiveRunSnapshotInput,
@@ -65,6 +77,7 @@ import {
   ACTIVE_RUN_WRITE_KEY_COUNT,
   CONNECTIONS_KEY_POSITION,
   EDGES_KEY_POSITION,
+  OUTFLOW_MARK_KEY_POSITION,
   activeRunChangeSequenceKey,
   activeRunConnectionsKey,
   activeRunEdgesKey,
@@ -80,6 +93,7 @@ import {
 import { removeWaitpointIndexEntries } from "./blockEdges.js";
 import { ActiveRunNotHeldError } from "./notHeldAnswer.js";
 import { decodeActiveRunRecord, encodeActiveRunRecord } from "./record.js";
+import { ACTIVE_RUN_FINAL_STATUSES } from "./scripts.js";
 import { ActiveRunScriptRunner } from "./scriptRunner.js";
 import {
   commitActiveRunUnit,
@@ -165,6 +179,13 @@ const READ_ARGUMENTS: ReadonlySet<string> = new Set([
   "runInTransaction",
   "lockRunToWorker",
   "requeueRun",
+  "startAttempt",
+  "recordRetryOutcome",
+  "completeAttemptSuccess",
+  "failRunPermanently",
+  "suspendForCheckpoint",
+  "resumeFromCheckpoint",
+  "markRunWaitpointsOnStore",
 ]);
 const REFUSED_OPERATIONS = RUN_STORE_METHOD_NAMES.filter((name) => !READ_ARGUMENTS.has(name));
 
@@ -646,6 +667,154 @@ async function commandsSince(monitor: CommandMonitor, from: number): Promise<Mon
 }
 
 const isScript = (command: MonitoredCommand) => ["eval", "evalsha"].includes(command.name);
+
+// The `select` of `startAttempt` in the engine's `RunAttemptSystem.startRunAttempt`, copied.
+const START_ATTEMPT_SELECT = {
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  executedAt: true,
+  baseCostInCents: true,
+  projectId: true,
+  organizationId: true,
+  friendlyId: true,
+  lockedById: true,
+  lockedQueueId: true,
+  queue: true,
+  attemptNumber: true,
+  status: true,
+  ttl: true,
+  metadata: true,
+  metadataType: true,
+  machinePreset: true,
+  payload: true,
+  payloadType: true,
+  runTags: true,
+  isTest: true,
+  replayedFromTaskRunFriendlyId: true,
+  idempotencyKey: true,
+  idempotencyKeyOptions: true,
+  startedAt: true,
+  maxAttempts: true,
+  taskVersion: true,
+  maxDurationInSeconds: true,
+  usageDurationMs: true,
+  costInCents: true,
+  traceContext: true,
+  priorityMs: true,
+  batchId: true,
+  realtimeStreamsVersion: true,
+  runtimeEnvironmentId: true,
+  parentTaskRunId: true,
+  rootTaskRunId: true,
+  workerQueue: true,
+  region: true,
+  taskEventStore: true,
+} as const;
+
+const FIRST_ATTEMPT = {
+  attemptNumber: 1,
+  executedAt: at(2),
+  isWarmStart: false,
+  annotations: { triggerSource: "sdk", workerCell: "cell-b" },
+};
+
+const STATUS_SELECT = { select: { id: true, status: true } };
+
+// Created, then locked on its birth entry (head `lock_<run id>`).
+async function createdAndLocked(store: RunStore, runId: string) {
+  await store.createRun(birthInput(runId));
+  await store.lockRunToWorker(
+    runId,
+    buildActiveRunLockInput(runId, {
+      snapshot: { id: `lock_${runId}`, createdAt: at(1), previousSnapshotId: `birth_${runId}` },
+    })
+  );
+}
+
+// The feed consumed the run's pending change, so the next one is the measured write's own.
+async function consumedPendingChange(client: Cluster, runId: string) {
+  await client.del(pendingChangeKey(runId));
+  await client.zrem(pendingChangeIndexKeyForRun(runId), runId);
+}
+
+// The engine's attempt-start unit: the attempt and its EXECUTING snapshot.
+function attemptStartUnit(
+  store: RunStore,
+  runId: string,
+  snapshot: { id?: string; previous?: string } = {}
+) {
+  return store.runInTransaction(runId, async (unit, tx) => {
+    const run = await unit.startAttempt(runId, FIRST_ATTEMPT, { select: START_ATTEMPT_SELECT }, tx);
+    await unit.createExecutionSnapshot(
+      buildActiveRunSnapshotInput(runId, {
+        id: snapshot.id ?? `exec_${runId}`,
+        createdAt: at(2),
+        previousSnapshotId: snapshot.previous ?? `lock_${runId}`,
+      }),
+      tx
+    );
+    return run;
+  });
+}
+
+const completionOf = (runId: string, snapshot: Record<string, unknown> = {}) =>
+  buildActiveRunCompletionInput(runId, {
+    snapshot: { id: `fin_${runId}`, createdAt: at(3), ...snapshot },
+  });
+
+const failureOf = (status: TaskRunStatus) => ({
+  status,
+  completedAt: at(4),
+  error: { type: "INTERNAL_ERROR" as const, code: "TASK_RUN_CRASHED" as const, message: "crashed" },
+  usageDurationMs: 2_000,
+  costInCents: 1.5,
+});
+
+function fieldOf(fields: string[], name: string): string | undefined {
+  for (let i = 0; i + 1 < fields.length; i += 2) if (fields[i] === name) return fields[i + 1];
+  return undefined;
+}
+
+// The entries of the run's partition's outflow stream whose `runId` is the run's.
+async function outflowEntries(client: Cluster, runId: string): Promise<Array<[string, string[]]>> {
+  const rows = (await client.xrange(outflowStreamKeyForRun(runId), "-", "+")) as Array<
+    [string, string[]]
+  >;
+  return rows.filter(([, fields]) => fieldOf(fields, "runId") === runId);
+}
+
+// Listed: the mark, exactly one entry whose fields are the run id and the record's organisation,
+// and the mark naming that entry. Answers the entry's id.
+async function expectListed(client: Cluster, runId: string, label: string): Promise<string> {
+  const entries = await outflowEntries(client, runId);
+  expect(entries.length, label).toBe(1);
+  const [[entryId, fields]] = entries;
+  expect(await client.hget(activeRunRecordKey(runId), "organizationId"), label).toBe(
+    `org_${runId}`
+  );
+  expect(fields, label).toEqual(["runId", runId, "organizationId", `org_${runId}`]);
+  expect(await client.get(outflowMarkKey(runId)), label).toBe(entryId);
+  return entryId;
+}
+
+async function expectUnlisted(client: Cluster, runId: string, label: string) {
+  expect(await client.exists(outflowMarkKey(runId)), label).toBe(0);
+  expect(await outflowEntries(client, runId), label).toEqual([]);
+}
+
+// The commands a script ran on the mark or the run's outflow stream that list the run.
+const listingCommands = (commands: MonitoredCommand[], runId: string) =>
+  commands.filter(
+    (c) =>
+      (c.name === "xadd" && c.args[0] === outflowStreamKeyForRun(runId)) ||
+      (c.name === "set" && c.args[0] === outflowMarkKey(runId))
+  );
+
+// Standing for the overlap: clears the mark and settles the entry it names.
+const CLEAR_MARK_LUA = `${OUTFLOW_MARK_LUA}
+outflowClearMark(KEYS[1], KEYS[2], ARGV[1])
+return 1`;
 
 describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", () => {
   let cluster: LocalRedisCluster;
@@ -1378,6 +1547,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
           ["delayUntil", new Date(), "delayAndRescheduling"],
           ["debounce", { key: "debounce" }, "debounce"],
           ["friendlyId", `run_other${runId}`, "friendlyId"],
+          ["organizationId", "", "organizationId"],
         ] as const
       ).map(([field, value, detail]) => ({
         name: field,
@@ -1763,12 +1933,12 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     // A read by id needs a snapshot id, and refuses without one before any command.
     const from = await monitor.mark();
     const noSnapshotId = await store.findExecutionSnapshot({ where: { runId } }).catch((e) => e);
-    expect(monitor.commands().slice(from, await monitor.mark())).toEqual([]);
+    expect(await commandsSince(monitor, from)).toEqual([]);
     expect(noSnapshotId).toBeInstanceOf(SnapshotReadUnavailableError);
     // A window read needs a cursor, and refuses without one before any command.
     const noCursorFrom = await monitor.mark();
     const noCursor = await store.findManyExecutionSnapshots({ where: { runId } }).catch((e) => e);
-    expect(monitor.commands().slice(noCursorFrom, await monitor.mark())).toEqual([]);
+    expect(await commandsSince(monitor, noCursorFrom)).toEqual([]);
     expect([noCursor.constructor, noCursor.reason]).toEqual([
       SnapshotReadUnavailableError,
       "redis-primary window read without a cursor",
@@ -1943,7 +2113,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       });
     const from = await monitor.mark();
     const unchained = await write(`birth_${runId}`).catch((e) => e);
-    expect(monitor.commands().slice(from, await monitor.mark())).toEqual([]);
+    expect(await commandsSince(monitor, from)).toEqual([]);
     expect([unchained.constructor, unchained.message]).toEqual([
       Error,
       "snapshot prepare rejected: forkGuard",
@@ -2480,7 +2650,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         first.commands.filter((c) => c.script),
         [
           ["exists", keys.record],
-          ...[...writeKeys.slice(0, 2), ...writeKeys.slice(4)].map(
+          ...[...writeKeys.slice(0, 2), ...writeKeys.slice(4, OUTFLOW_MARK_KEY_POSITION - 1)].map(
             (key) => ["persist", key] as [string, string]
           ),
           ["hset", edgesKey],
@@ -2505,7 +2675,10 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     expect(await client.hgetall(keys.record)).toEqual(record);
 
     // A block that adds a waitpoint removes every lifetime, the edges' and connections' included.
-    const lasting = [...writeKeys.slice(0, 2), ...writeKeys.slice(4)];
+    const lasting = [
+      ...writeKeys.slice(0, 2),
+      ...writeKeys.slice(4, OUTFLOW_MARK_KEY_POSITION - 1),
+    ];
     for (const key of lasting) {
       if (await client.exists(key)) await client.pexpire(key, 600_000);
     }
@@ -2573,11 +2746,10 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const unknown = generation3RunId();
     const waitpointId = `wp_${unknown}`;
     const indexKey = activeRunWaitpointIndexKey(waitpointId);
-    // The partition's pending change index exists whenever another test left a change of a run of
-    // the partition pending.
-    const unknownKeys = activeRunWriteKeys(unknown).filter(
-      (key) => key !== pendingChangeIndexKeyForRun(unknown)
-    );
+    // The partition's outflow stream exists whenever any run of the partition was listed, and its
+    // pending change index whenever another test left a change of a run of the partition pending.
+    const partitionKeys = [outflowStreamKeyForRun(unknown), pendingChangeIndexKeyForRun(unknown)];
+    const unknownKeys = activeRunWriteKeys(unknown).filter((key) => !partitionKeys.includes(key));
     const calls = (s: ActiveRunStore) =>
       [
         [
@@ -4467,6 +4639,637 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     expect(await client.hget(keys.record, "concurrencyKey")).toBe("concurrency-again");
     expect((await commitActiveRunUnit(context, unit)).outcome).toBe("committed");
     expect(await client.hexists(keys.record, "concurrencyKey")).toBe(0);
+  });
+
+  // Catches: a write that lists a run that is not final or leaves a final one unlisted, a listing
+  // before the pending change or without the record's organisation, a later write that lists a
+  // listed run again, a completed run left listed after a write makes it non-final, an unlisting
+  // that leaves the entry or touches another run's, a refused write that lists or writes (an
+  // empty organisation and a projection the store does not answer included), or a lifetime on a
+  // completed run, its mark or the stream.
+  it("the outflow's mark", async () => {
+    // A run is listed exactly when its status is final after the write.
+    const listedStatuses: string[] = [];
+    for (const status of Object.values(TaskRunStatus)) {
+      const runId = generation3RunId();
+      await store.createRun(birthInput(runId));
+      await store.failRunPermanently(runId, failureOf(status), STATUS_SELECT);
+      if ((FINAL_RUN_STATUSES as readonly string[]).includes(status)) {
+        await expectListed(client, runId, status);
+        listedStatuses.push(status);
+      } else {
+        await expectUnlisted(client, runId, status);
+      }
+    }
+    expect(listedStatuses.sort()).toEqual([...FINAL_RUN_STATUSES].sort());
+    // The frame lists exactly the statuses the store exports as final.
+    expect([...ACTIVE_RUN_FINAL_STATUSES].sort()).toEqual(listedStatuses);
+
+    // A final write: one script in the run's slot, the pending change before the mark.
+    const measuredFinal = async (label: string, runId: string, write: () => Promise<unknown>) => {
+      await consumedPendingChange(client, runId);
+      const before = await beforeMeasuredWrite(client, runId);
+      const from = await monitor.mark();
+      await write();
+      const commands = await commandsSince(monitor, from);
+      await expectOneCommit(client, runId, label, before, commands);
+      expect(
+        clientCalls(commands).map((c) => [isScript(c), keysOf(c)]),
+        label
+      ).toEqual([[true, activeRunWriteKeys(runId)]]);
+      expect(
+        subsequenceOf(
+          commands.filter((c) => c.script),
+          [
+            ["hset", pendingChangeKey(runId)],
+            ["hmget", activeRunRecordKey(runId)],
+            ["exists", outflowMarkKey(runId)],
+            ["xadd", outflowStreamKeyForRun(runId)],
+            ["set", outflowMarkKey(runId)],
+          ]
+        ),
+        label
+      ).toBe(true);
+      return expectListed(client, runId, label);
+    };
+    const completed = generation3RunId();
+    await createdAndLocked(store, completed);
+    const e1 = await measuredFinal("completeAttemptSuccess", completed, () =>
+      store.completeAttemptSuccess(completed, completionOf(completed), STATUS_SELECT)
+    );
+    const crashed = generation3RunId();
+    await createdAndLocked(store, crashed);
+    await measuredFinal("failRunPermanently", crashed, () =>
+      store.failRunPermanently(crashed, failureOf("CRASHED"), STATUS_SELECT)
+    );
+
+    // Every other write leaves a run that is not final unlisted, and reads the mark only.
+    const nonFinal = async (label: string, runId: string, write: () => Promise<unknown>) => {
+      const from = await monitor.mark();
+      await write();
+      const scripted = (await commandsSince(monitor, from)).filter((c) => c.script);
+      expect(listingCommands(scripted, runId), label).toEqual([]);
+      const onOutflow = (c: MonitoredCommand) =>
+        [outflowMarkKey(runId), outflowStreamKeyForRun(runId)].includes(c.args[0]);
+      expect(
+        scripted.filter(onOutflow).map((c) => c.name),
+        label
+      ).toEqual(["get"]);
+      expect(FINAL_RUN_STATUSES, label).not.toContain((await store.findRun({ id: runId }))?.status);
+      await expectUnlisted(client, runId, label);
+    };
+    const run = generation3RunId();
+    await nonFinal("createRun", run, () => store.createRun(birthInput(run)));
+    await nonFinal("lockRunToWorker", run, () =>
+      store.lockRunToWorker(
+        run,
+        buildActiveRunLockInput(run, {
+          snapshot: { id: `lock_${run}`, createdAt: at(1), previousSnapshotId: `birth_${run}` },
+        })
+      )
+    );
+    await nonFinal("the attempt-start unit", run, () => attemptStartUnit(store, run));
+    await nonFinal("startAttempt", run, () =>
+      store.startAttempt(run, { attemptNumber: 2, isWarmStart: false }, STATUS_SELECT)
+    );
+    await nonFinal("recordRetryOutcome", run, () =>
+      store.recordRetryOutcome(run, { usageDurationMs: 3_000, costInCents: 2 }, STATUS_SELECT)
+    );
+    await nonFinal("createExecutionSnapshot", run, () =>
+      store.createExecutionSnapshot(
+        buildActiveRunSnapshotInput(run, {
+          id: `t1_${run}`,
+          createdAt: at(5),
+          previousSnapshotId: `exec_${run}`,
+        })
+      )
+    );
+    await nonFinal("createStateHeldCheckpoint", run, () =>
+      store.createStateHeldCheckpoint(checkpointInput(run, `cp_${run}`), run, route(run))
+    );
+    await nonFinal("blockRunWithWaitpointEdges", run, () =>
+      store.blockRunWithWaitpointEdges({
+        runId: run,
+        waitpointIds: [`wp_${run}`],
+        projectId: `proj_${run}`,
+      })
+    );
+    const [edge] = await store.findManyTaskRunWaitpoints({ where: { taskRunId: run } });
+    await nonFinal("deleteManyTaskRunWaitpoints", run, async () =>
+      expect(
+        await store.deleteManyTaskRunWaitpoints({
+          where: { taskRunId: run, id: { in: [edge.id] } },
+        })
+      ).toEqual({ count: 1 })
+    );
+    await nonFinal("suspendForCheckpoint", run, () =>
+      store.suspendForCheckpoint(run, { include: {} })
+    );
+    await nonFinal("resumeFromCheckpoint", run, () =>
+      store.resumeFromCheckpoint(run, STATUS_SELECT)
+    );
+    await nonFinal("markRunWaitpointsOnStore", run, () => store.markRunWaitpointsOnStore(run));
+    await nonFinal("requeueRun", run, () => store.requeueRun(run, STATUS_SELECT));
+
+    // A run born with no organisation is refused before any command.
+    const noOrganization = generation3RunId();
+    const noOrganizationFrom = await monitor.mark();
+    const noOrganizationError = await store
+      .createRun(buildActiveRunCreateInput(noOrganization, { data: { organizationId: "" } }))
+      .catch((e) => e);
+    expect(await commandsSince(monitor, noOrganizationFrom)).toEqual([]);
+    expect([noOrganizationError.constructor, noOrganizationError.detail]).toEqual([
+      ActiveRunStoreUnsupportedError,
+      "organizationId",
+    ]);
+
+    // A completed run is readable, has no lifetime, and stays listed once.
+    const expectHeldWithoutLifetime = async (
+      runId: string,
+      label: string,
+      expected: Record<string, unknown>
+    ) => {
+      const reads = [
+        await store.findRun({ id: runId }),
+        await store.findRunOrThrow({ id: runId }),
+        await store.findRunOnPrimary({ id: runId }),
+        ...(await store.findRuns({ where: { id: { in: [runId] } } })),
+        (await store.findRunsByIds([runId])).get(runId),
+      ];
+      expect(reads, label).toHaveLength(5);
+      for (const read of reads) expect(read, label).toMatchObject({ id: runId, ...expected });
+      for (const key of [
+        ...Object.values(runKeys(runId)),
+        ...cycleKeys(runId, await cycleCount(client, runId)),
+        outflowMarkKey(runId),
+        outflowStreamKeyForRun(runId),
+      ]) {
+        expect([key, await client.pttl(key)], label).toEqual([key, -1]);
+      }
+    };
+    await expectHeldWithoutLifetime(completed, "completed", {
+      status: "COMPLETED_SUCCESSFULLY",
+      output: '{"done":true}',
+    });
+    const finished = await store.findLatestExecutionSnapshot(completed);
+    expect([finished?.id, finished?.executionStatus]).toEqual([`fin_${completed}`, "FINISHED"]);
+    expect(await client.hget(snapshotKeys(completed).seq, "t")).toBe("1");
+
+    const sequence = Number(await client.get(activeRunChangeSequenceKey(completed)));
+    const secondFrom = await monitor.mark();
+    await store.markRunWaitpointsOnStore(completed);
+    const second = (await commandsSince(monitor, secondFrom)).filter((c) => c.script);
+    expect(await client.get(activeRunChangeSequenceKey(completed))).toBe(String(sequence + 1));
+    expect(
+      second.filter((c) => c.name === "exists" && c.args[0] === outflowMarkKey(completed))
+    ).toHaveLength(1);
+    expect(listingCommands(second, completed)).toEqual([]);
+    expect(await expectListed(client, completed, "after a second write")).toBe(e1);
+
+    // Once the overlap's stand-in clears the mark, the next write lists the run again.
+    await client.eval(
+      CLEAR_MARK_LUA,
+      2,
+      outflowMarkKey(completed),
+      outflowStreamKeyForRun(completed),
+      e1
+    );
+    await expectUnlisted(client, completed, "cleared");
+    await store.recordRetryOutcome(
+      completed,
+      { usageDurationMs: 4_000, costInCents: 3 },
+      STATUS_SELECT
+    );
+    const listedAgain = await expectListed(client, completed, "listed again");
+    expect(listedAgain).not.toBe(e1);
+    expect(await client.xrange(outflowStreamKeyForRun(completed), e1, e1)).toEqual([]);
+
+    const failed = generation3RunId();
+    await store.createRun(birthInput(failed));
+    await store.failRunPermanently(failed, failureOf("COMPLETED_WITH_ERRORS"), STATUS_SELECT);
+    await expectListed(client, failed, "failed");
+    await expectHeldWithoutLifetime(failed, "failed", {
+      status: "COMPLETED_WITH_ERRORS",
+      error: failureOf("COMPLETED_WITH_ERRORS").error,
+    });
+
+    // A write that leaves a listed run non-final unlists it, and only it.
+    const neighbour = generation3RunId();
+    await createdAndLocked(store, neighbour);
+    await store.completeAttemptSuccess(neighbour, completionOf(neighbour), STATUS_SELECT);
+    const neighbourEntry = await expectListed(client, neighbour, "neighbour");
+    const stream = outflowStreamKeyForRun(neighbour);
+    const inNeighbourPartition = () => {
+      for (;;) {
+        const runId = generation3RunId();
+        if (runToPartition(runId) === runToPartition(neighbour)) return runId;
+      }
+    };
+    const pendingIds = async () =>
+      (
+        (await client.xpending(stream, OUTFLOW_CONSUMER_GROUP, "-", "+", 100_000)) as Array<
+          [string, ...unknown[]]
+        >
+      ).map(([id]) => id);
+    const unlisting: Array<[string, (runId: string) => Promise<unknown>, string]> = [
+      [
+        "resumeFromCheckpoint",
+        (runId) => store.resumeFromCheckpoint(runId, STATUS_SELECT),
+        "EXECUTING",
+      ],
+      [
+        "suspendForCheckpoint",
+        (runId) => store.suspendForCheckpoint(runId, { include: {} }),
+        "WAITING_TO_RESUME",
+      ],
+    ];
+    for (const [label, write, status] of unlisting) {
+      const runId = inNeighbourPartition();
+      await createdAndLocked(store, runId);
+      await store.completeAttemptSuccess(runId, completionOf(runId), STATUS_SELECT);
+      const entry = await expectListed(client, runId, label);
+      await client
+        .xgroup("CREATE", stream, OUTFLOW_CONSUMER_GROUP, "0", "MKSTREAM")
+        .catch((error: Error) => expect(error.message).toContain("BUSYGROUP"));
+      await client.xreadgroup(
+        "GROUP",
+        OUTFLOW_CONSUMER_GROUP,
+        "test",
+        "COUNT",
+        100_000,
+        "STREAMS",
+        stream,
+        ">"
+      );
+      expect(await pendingIds(), label).toContain(entry);
+      const from = await monitor.mark();
+      const written = (await write(runId)) as { status: string };
+      const scripted = (await commandsSince(monitor, from)).filter((c) => c.script);
+      expect([written.status, (await store.findRun({ id: runId }))?.status], label).toEqual([
+        status,
+        status,
+      ]);
+      await expectUnlisted(client, runId, label);
+      expect(await client.xrange(stream, entry, entry), label).toEqual([]);
+      expect(await pendingIds(), label).not.toContain(entry);
+      expect(
+        subsequenceOf(scripted, [
+          ["hset", pendingChangeKey(runId)],
+          ["hmget", activeRunRecordKey(runId)],
+          ["get", outflowMarkKey(runId)],
+          ["del", outflowMarkKey(runId)],
+          ["xack", stream],
+          ["xdel", stream],
+        ]),
+        label
+      ).toBe(true);
+      for (const name of ["xack", "xdel"]) {
+        expect(scripted.find((c) => c.name === name)?.args, `${label}: ${name}`).toContain(entry);
+      }
+      expect(await expectListed(client, neighbour, label)).toBe(neighbourEntry);
+      await store.failRunPermanently(runId, failureOf("CRASHED"), STATUS_SELECT);
+      expect(await expectListed(client, runId, `${label}, failed`)).not.toBe(entry);
+    }
+
+    // A refused write changes nothing and lists nothing; the lifetimes it found are kept.
+    const refusedWithLifetimes = async (
+      label: string,
+      runId: string,
+      call: () => Promise<unknown>,
+      check: (outcome: any, commands: MonitoredCommand[]) => void
+    ) => {
+      const keys = runKeys(runId);
+      for (const key of [keys.record, keys.e]) await client.pexpire(key, 600_000);
+      const state = await runState(client, runId);
+      const outflow = [
+        await client.get(outflowMarkKey(runId)),
+        await outflowEntries(client, runId),
+      ];
+      const from = await monitor.mark();
+      const outcome = await call().catch((e) => e);
+      check(outcome, await commandsSince(monitor, from));
+      expect(await runState(client, runId), label).toEqual(state);
+      expect(
+        [await client.get(outflowMarkKey(runId)), await outflowEntries(client, runId)],
+        label
+      ).toEqual(outflow);
+      for (const key of [keys.record, keys.e]) {
+        expect(await client.pttl(key), `${label}: ${key}`).toBeGreaterThan(0);
+      }
+    };
+    const locked = generation3RunId();
+    await createdAndLocked(store, locked);
+    await refusedWithLifetimes(
+      "another organisation",
+      locked,
+      () =>
+        store.completeAttemptSuccess(
+          locked,
+          completionOf(locked, { organizationId: `org_other_${locked}` }),
+          STATUS_SELECT
+        ),
+      (error) => {
+        expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+        expect(error.message).toContain("snapshot organization mismatch");
+      }
+    );
+    // An empty organisation is a mismatch, not the script's "check none".
+    await refusedWithLifetimes(
+      "an empty organisation",
+      locked,
+      () =>
+        store.completeAttemptSuccess(
+          locked,
+          completionOf(locked, { organizationId: "" }),
+          STATUS_SELECT
+        ),
+      (error, commands) => {
+        expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+        expect(error.message).toContain("snapshot organization mismatch");
+        expect(sentCommands(commands)).toEqual([]);
+      }
+    );
+    // A projection the store does not answer is refused before the write.
+    const unanswered = { select: { id: true, runtimeEnvironment: { select: { id: true } } } };
+    const unansweredCalls: Array<[string, () => Promise<unknown>]> = [
+      ["startAttempt", () => store.startAttempt(locked, FIRST_ATTEMPT, unanswered)],
+      [
+        "recordRetryOutcome",
+        () => store.recordRetryOutcome(locked, { usageDurationMs: 1, costInCents: 1 }, unanswered),
+      ],
+      [
+        "completeAttemptSuccess",
+        () => store.completeAttemptSuccess(locked, completionOf(locked), unanswered),
+      ],
+      [
+        "failRunPermanently",
+        () => store.failRunPermanently(locked, failureOf("CRASHED"), unanswered),
+      ],
+      [
+        "suspendForCheckpoint",
+        () => store.suspendForCheckpoint(locked, { include: { runtimeEnvironment: true } }),
+      ],
+      ["resumeFromCheckpoint", () => store.resumeFromCheckpoint(locked, unanswered)],
+    ];
+    for (const [operation, call] of unansweredCalls) {
+      await refusedWithLifetimes(
+        `${operation}, an unanswered projection`,
+        locked,
+        call,
+        (error, commands) => {
+          expect(error, operation).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+          expect([error.operation, error.detail], operation).toEqual([
+            operation,
+            operation === "suspendForCheckpoint"
+              ? "include.runtimeEnvironment"
+              : "select.runtimeEnvironment",
+          ]);
+          expect(sentCommands(commands), operation).toEqual([]);
+        }
+      );
+    }
+    const marked = generation3RunId();
+    await store.createRun(birthInput(marked));
+    await store.markRunWaitpointsOnStore(marked);
+    await refusedWithLifetimes(
+      "a marker already set",
+      marked,
+      () => store.markRunWaitpointsOnStore(marked),
+      (outcome, commands) => {
+        expect(outcome).toBeUndefined();
+        expect(commands.filter((c) => c.name === "hset")).toEqual([]);
+      }
+    );
+
+    const unknown = generation3RunId();
+    const notHeldCalls: Array<[string, () => Promise<unknown>]> = [
+      ["startAttempt", () => store.startAttempt(unknown, FIRST_ATTEMPT, STATUS_SELECT)],
+      [
+        "recordRetryOutcome",
+        () =>
+          store.recordRetryOutcome(unknown, { usageDurationMs: 1, costInCents: 1 }, STATUS_SELECT),
+      ],
+      [
+        "completeAttemptSuccess",
+        () => store.completeAttemptSuccess(unknown, completionOf(unknown), STATUS_SELECT),
+      ],
+      [
+        "failRunPermanently",
+        () => store.failRunPermanently(unknown, failureOf("CRASHED"), STATUS_SELECT),
+      ],
+      ["suspendForCheckpoint", () => store.suspendForCheckpoint(unknown, { include: {} })],
+      ["resumeFromCheckpoint", () => store.resumeFromCheckpoint(unknown, STATUS_SELECT)],
+      ["markRunWaitpointsOnStore", () => store.markRunWaitpointsOnStore(unknown)],
+    ];
+    for (const [operation, call] of notHeldCalls) {
+      const error: any = await call().catch((e) => e);
+      expect(error, operation).toBeInstanceOf(ActiveRunNotHeldError);
+      expect([error.code, error.operation], operation).toEqual(["P2025", operation]);
+    }
+    const { pendingIndex, ...unknownKeys } = runKeys(unknown);
+    for (const key of [
+      ...Object.values(unknownKeys),
+      activeRunEdgesKey(unknown),
+      activeRunConnectionsKey(unknown),
+      outflowMarkKey(unknown),
+    ]) {
+      expect(await client.exists(key), key).toBe(0);
+    }
+    expect(await client.zscore(pendingIndex, unknown)).toBeNull();
+    expect(await outflowEntries(client, unknown)).toEqual([]);
+  });
+
+  // Catches: an attempt start that does not commit with its EXECUTING snapshot in one script, a
+  // read inside the unit that misses the staged attempt, a unit that commits after its callback
+  // threw or on a moved head, or another write of this kind that runs inside a unit.
+  it("attempt start", async () => {
+    // Inside the unit, a read sees the attempt; the outer store does not until the commit.
+    const seen = generation3RunId();
+    await createdAndLocked(store, seen);
+    const inside = await store.runInTransaction(seen, async (unit, tx) => {
+      const started = await unit.startAttempt(
+        seen,
+        FIRST_ATTEMPT,
+        { select: START_ATTEMPT_SELECT },
+        tx
+      );
+      const read = await unit.findRun({ id: seen }, tx);
+      const outside = await store.findRun({ id: seen });
+      await unit.createExecutionSnapshot(
+        buildActiveRunSnapshotInput(seen, {
+          id: `exec_${seen}`,
+          createdAt: at(2),
+          previousSnapshotId: `lock_${seen}`,
+        }),
+        tx
+      );
+      return { started, read, outside };
+    });
+    expect(Object.keys(inside.started).sort()).toEqual(Object.keys(START_ATTEMPT_SELECT).sort());
+    expect([inside.read?.status, inside.read?.attemptNumber, inside.read?.annotations]).toEqual([
+      "EXECUTING",
+      1,
+      FIRST_ATTEMPT.annotations,
+    ]);
+    expect(inside.outside?.status).toBe("DEQUEUED");
+
+    // The engine's unit: one read of the record, then one script.
+    const runId = generation3RunId();
+    await createdAndLocked(store, runId);
+    await consumedPendingChange(client, runId);
+    const before = await beforeMeasuredWrite(client, runId);
+    const from = await monitor.mark();
+    await attemptStartUnit(store, runId);
+    const commands = await commandsSince(monitor, from);
+    expect(clientCalls(commands).map((c) => [isScript(c) ? "script" : c.name, keysOf(c)])).toEqual([
+      ["hgetall", [activeRunRecordKey(runId)]],
+      ["script", activeRunWriteKeys(runId)],
+    ]);
+    await expectOneCommit(client, runId, "attempt start", before, commands);
+    const run = await store.findRun({ id: runId });
+    expect([
+      run?.status,
+      run?.attemptNumber,
+      run?.executedAt,
+      run?.isWarmStart,
+      run?.annotations,
+    ]).toEqual(["EXECUTING", 1, at(2), false, FIRST_ATTEMPT.annotations]);
+    const latest = await store.findLatestExecutionSnapshot(runId);
+    expect([latest?.id, latest?.executionStatus, latest?.previousSnapshotId]).toEqual([
+      `exec_${runId}`,
+      "EXECUTING",
+      `lock_${runId}`,
+    ]);
+
+    // A callback that throws, a snapshot on a head that is not the run's, a snapshot with an empty
+    // organisation, and a callback that catches a projection refusal commit nothing.
+    const thrownRun = generation3RunId();
+    const forkedRun = generation3RunId();
+    const emptyOrganisationRun = generation3RunId();
+    const caughtRun = generation3RunId();
+    const boom = new Error("callback failed");
+    const refusals: Array<[string, () => Promise<unknown>, (outcome: any) => void]> = [
+      [
+        thrownRun,
+        () =>
+          store.runInTransaction(thrownRun, async (unit, tx) => {
+            await unit.startAttempt(thrownRun, FIRST_ATTEMPT, STATUS_SELECT, tx);
+            await unit.createExecutionSnapshot(
+              buildActiveRunSnapshotInput(thrownRun, {
+                id: `exec_${thrownRun}`,
+                createdAt: at(2),
+                previousSnapshotId: `lock_${thrownRun}`,
+              }),
+              tx
+            );
+            throw boom;
+          }),
+        (outcome) => expect(outcome).toBe(boom),
+      ],
+      [
+        forkedRun,
+        () => attemptStartUnit(store, forkedRun, { previous: `birth_${forkedRun}` }),
+        (outcome) =>
+          expect([outcome.constructor, outcome.message]).toEqual([
+            Error,
+            "snapshot prepare rejected: forkGuard",
+          ]),
+      ],
+      [
+        emptyOrganisationRun,
+        () =>
+          store.runInTransaction(emptyOrganisationRun, async (unit, tx) => {
+            await unit.startAttempt(emptyOrganisationRun, FIRST_ATTEMPT, STATUS_SELECT, tx);
+            await unit.createExecutionSnapshot(
+              buildActiveRunSnapshotInput(emptyOrganisationRun, {
+                id: `exec_${emptyOrganisationRun}`,
+                createdAt: at(2),
+                previousSnapshotId: `lock_${emptyOrganisationRun}`,
+                organizationId: "",
+              }),
+              tx
+            );
+          }),
+        (outcome) =>
+          expect([outcome.constructor, outcome.message]).toEqual([
+            SnapshotWriteUnavailableError,
+            expect.stringContaining("snapshot organization mismatch"),
+          ]),
+      ],
+      [
+        caughtRun,
+        () =>
+          store.runInTransaction(caughtRun, (unit, tx) =>
+            unit
+              .startAttempt(
+                caughtRun,
+                FIRST_ATTEMPT,
+                { select: { id: true, runtimeEnvironment: { select: { id: true } } } },
+                tx
+              )
+              .catch((error) => error)
+          ),
+        (outcome) =>
+          expect([outcome.constructor, outcome.detail]).toEqual([
+            ActiveRunStoreUnsupportedError,
+            "select.runtimeEnvironment",
+          ]),
+      ],
+    ];
+    for (const [refusedRun, call, check] of refusals) {
+      await createdAndLocked(store, refusedRun);
+      const state = await runState(client, refusedRun);
+      expect([state.record.status, state.cur]).toEqual(["DEQUEUED", `lock_${refusedRun}`]);
+      check(await call().catch((e) => e));
+      expect(await runState(client, refusedRun)).toEqual(state);
+    }
+
+    // Every other write of these groups refuses inside a unit and sends nothing.
+    const refusing = generation3RunId();
+    await createdAndLocked(store, refusing);
+    const insideFrom = await monitor.mark();
+    const outcomes = await store.runInTransaction(refusing, async (unit, tx) => {
+      const calls: Array<[string, () => Promise<unknown>]> = [
+        [
+          "recordRetryOutcome",
+          () =>
+            unit.recordRetryOutcome(
+              refusing,
+              { usageDurationMs: 1, costInCents: 1 },
+              STATUS_SELECT,
+              tx
+            ),
+        ],
+        [
+          "completeAttemptSuccess",
+          () => unit.completeAttemptSuccess(refusing, completionOf(refusing), STATUS_SELECT, tx),
+        ],
+        [
+          "failRunPermanently",
+          () => unit.failRunPermanently(refusing, failureOf("CRASHED"), STATUS_SELECT, tx),
+        ],
+        ["suspendForCheckpoint", () => unit.suspendForCheckpoint(refusing, { include: {} }, tx)],
+        ["resumeFromCheckpoint", () => unit.resumeFromCheckpoint(refusing, STATUS_SELECT, tx)],
+        ["markRunWaitpointsOnStore", () => unit.markRunWaitpointsOnStore(refusing)],
+      ];
+      const refused: unknown[] = [];
+      for (const [name, call] of calls) {
+        const error: any = await call().catch((e) => e);
+        refused.push([name, error.constructor, error.operation, error.detail]);
+      }
+      return refused;
+    });
+    expect(sentCommands(await commandsSince(monitor, insideFrom))).toEqual([]);
+    expect(outcomes).toEqual(
+      [
+        "recordRetryOutcome",
+        "completeAttemptSuccess",
+        "failRunPermanently",
+        "suspendForCheckpoint",
+        "resumeFromCheckpoint",
+        "markRunWaitpointsOnStore",
+      ].map((name) => [name, ActiveRunStoreUnsupportedError, name, "inside a transaction unit"])
+    );
   });
 
   // Catches: a unit whose commit writes the `updatedAt` it staged over a later or equal one that a

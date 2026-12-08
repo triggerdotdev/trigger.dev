@@ -19,6 +19,7 @@
  *   lifetime.
  */
 import { pendingChangeIndexKeyForRun, pendingChangeKey } from "../clickhouseFeed.js";
+import { outflowMarkKey, outflowStreamKeyForRun } from "../outflowMark.js";
 import { partitionTag, residencyKey, runToPartition, snapshotKeys } from "../snapshotKeys.js";
 
 const ACTIVE_RUN_NAMESPACE = "arun:v1";
@@ -69,16 +70,26 @@ export const EDGES_KEY_POSITION = RUN_SLOT_BASE_KEY_COUNT + 1;
 /** The position, from 1, of the connections key in `activeRunWriteKeys`. */
 export const CONNECTIONS_KEY_POSITION = RUN_SLOT_BASE_KEY_COUNT + 2;
 
+/** The position, from 1, of the outflow's mark in `activeRunWriteKeys`. */
+export const OUTFLOW_MARK_KEY_POSITION = CONNECTIONS_KEY_POSITION + 1;
+/** The position, from 1, of the run's partition's outflow stream in `activeRunWriteKeys`. */
+export const OUTFLOW_STREAM_KEY_POSITION = CONNECTIONS_KEY_POSITION + 2;
+
 /**
  * How many keys every write script of this store takes first, in the order of `activeRunWriteKeys`.
  */
-export const ACTIVE_RUN_WRITE_KEY_COUNT = CONNECTIONS_KEY_POSITION;
+export const ACTIVE_RUN_WRITE_KEY_COUNT = OUTFLOW_STREAM_KEY_POSITION;
 
 /**
  * The `KEYS` of every write script of this store, in this fixed order: the record, the change
  * sequence, the feed's pending change and its partition's index, the snapshot keys `e`, `idx`,
- * `cur` and `seq`, the residency marker, the edges and the connections. `WRITE_FRAME_LUA` binds
- * them by position.
+ * `cur` and `seq`, the residency marker, the edges, the connections, the outflow's mark
+ * (`outflowMarkKey`) and the outflow stream of the run's partition (`outflowStreamKeyForRun`).
+ * `WRITE_FRAME_LUA` binds them by position.
+ *
+ * The stream is the partition's, shared by its runs. It is one of a write's keys only so the cluster
+ * checks it and the frame can list the run: no write and no overlap gives it a lifetime or removes
+ * it. The mark is removed only by `outflowClearMark`.
  *
  * A later key that several writes need is appended at the end of this list and
  * `ACTIVE_RUN_WRITE_KEY_COUNT` raised. A key only one script needs goes after these keys in that
@@ -100,6 +111,8 @@ export function activeRunWriteKeys(runId: string): string[] {
     residencyKey(runId),
     activeRunEdgesKey(runId),
     activeRunConnectionsKey(runId),
+    outflowMarkKey(runId),
+    outflowStreamKeyForRun(runId),
   ];
 }
 

@@ -711,6 +711,36 @@ export function rootRelationAnswers(
 }
 
 /**
+ * Throws ActiveRunStoreUnsupportedError for a key that `projectActiveRun`, given
+ * `rootRelationAnswers`, refuses on any row: a key that is not a column, `associatedWaitpoint` or
+ * a root relation named with a truthy value. A write that answers so calls it before it writes or
+ * stages, so a refused projection leaves the run unchanged. `parentTaskRun`, `rootTaskRun` and
+ * `batch` pass: they are refused only on a row with their id set, and a create with any of those
+ * ids is refused. It sends no command.
+ */
+export function refuseUnansweredProjection(
+  args: { select?: object; include?: object },
+  operation: string
+): void {
+  const answered = (key: string, requested: unknown): boolean =>
+    key === ASSOCIATED_WAITPOINT ||
+    (Boolean(requested) && ROOT_RELATIONS.some(([relation]) => relation === key));
+  if (args.select) {
+    for (const [key, requested] of Object.entries(args.select)) {
+      if (!columnKind(key) && !answered(key, requested)) {
+        throw new ActiveRunStoreUnsupportedError(operation, `select.${key}`);
+      }
+    }
+    return;
+  }
+  for (const [key, requested] of Object.entries(args.include ?? {})) {
+    if (!answered(key, requested)) {
+      throw new ActiveRunStoreUnsupportedError(operation, `include.${key}`);
+    }
+  }
+}
+
+/**
  * The columns a read of several runs with a `select` reads for each row: `id`, the columns the
  * select names, the id column of each relation it names that `rootRelationAnswers` answers from,
  * and the columns `orderBy` names. Undefined with no `select`: the whole row is the answer.
