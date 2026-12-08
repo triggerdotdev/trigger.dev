@@ -1,6 +1,8 @@
 /**
- * A run's repairable entries: the span entry (the run id under its environment and span id) and the
- * parent span entry (a set of run ids under the parent span id).
+ * A run's repairable entries: the span entry (the run id under its environment and span id), the
+ * parent span entry (a set of run ids under the parent span id), the children entry of its parent
+ * (a set of run ids under the parent run id) and the members entry of its batch (a set of run ids
+ * under the environment and batch id).
  *
  * The entries live in other slots than the run's record, so they are written after the record
  * commits and not atomically with it. A read confirms every entry against the record before it
@@ -11,6 +13,8 @@
 import type { TaskRun } from "@trigger.dev/database";
 import type { ActiveRunStoreContext } from "./context.js";
 import {
+  activeRunBatchMembersEntryKey,
+  activeRunChildrenEntryKey,
   activeRunParentSpanEntryKey,
   activeRunSpanEntryKey,
   activeRunUnsettledStreamKey,
@@ -33,15 +37,19 @@ const SETTLE_LUA =
 type EntryClient = Pick<ActiveRunStoreContext, "client">;
 
 /**
- * Writes the run's entries, both at once, each in its own slot with no lifetime. Settles only once
- * both commands have, so no write is still in flight when it returns, and then rejects with the
- * first failure when either command failed. Safe to repeat. An empty span id (a run that failed
- * before it could start may have none) gets no span entry, and a `null` or empty parent span id no
- * parent span entry.
+ * Writes the run's entries, all at once, each in its own slot with no lifetime. Settles only once
+ * every command has, so no write is still in flight when it returns, and then rejects with the
+ * first failure when any command failed. Safe to repeat. An empty span id (a run that failed
+ * before it could start may have none) gets no span entry, a `null` or empty parent span id no
+ * parent span entry, a `null` or empty parent run id no children entry, and a `null` or empty
+ * batch id no members entry.
  */
 export async function writeRunEntries(
   context: EntryClient,
-  row: Pick<TaskRun, "id" | "runtimeEnvironmentId" | "spanId" | "parentSpanId">
+  row: Pick<
+    TaskRun,
+    "id" | "runtimeEnvironmentId" | "spanId" | "parentSpanId" | "parentTaskRunId" | "batchId"
+  >
 ): Promise<void> {
   const writes: Array<Promise<unknown>> = [];
   if (row.spanId !== "") {
@@ -52,6 +60,17 @@ export async function writeRunEntries(
   if (row.parentSpanId !== null && row.parentSpanId !== "") {
     writes.push(context.client.sadd(activeRunParentSpanEntryKey(row.parentSpanId), row.id));
   }
+  if (row.parentTaskRunId !== null && row.parentTaskRunId !== "") {
+    writes.push(context.client.sadd(activeRunChildrenEntryKey(row.parentTaskRunId), row.id));
+  }
+  if (row.batchId !== null && row.batchId !== "") {
+    writes.push(
+      context.client.sadd(
+        activeRunBatchMembersEntryKey(row.runtimeEnvironmentId, row.batchId),
+        row.id
+      )
+    );
+  }
   const results = await Promise.allSettled(writes);
   const failed = results.find(
     (result): result is PromiseRejectedResult => result.status === "rejected"
@@ -61,8 +80,9 @@ export async function writeRunEntries(
 
 /**
  * Removes the run from the entries named: the span entry when both its environment and span id are
- * given (only if it still names the run), the parent span entry when its id is given. A row
- * satisfies the type. Safe to repeat.
+ * given (only if it still names the run), the parent span entry when its id is given, the children
+ * entry when the parent run id is given, and the members entry when both the environment and the
+ * batch id are given. A row satisfies the type. Safe to repeat.
  */
 export async function deleteRunEntries(
   context: EntryClient,
@@ -71,6 +91,8 @@ export async function deleteRunEntries(
     runtimeEnvironmentId?: string;
     spanId?: string;
     parentSpanId?: string | null;
+    parentTaskRunId?: string | null;
+    batchId?: string | null;
   }
 ): Promise<void> {
   const removals: Array<Promise<unknown>> = [];
@@ -87,6 +109,23 @@ export async function deleteRunEntries(
   if (entries.parentSpanId !== undefined && entries.parentSpanId !== null) {
     removals.push(
       context.client.srem(activeRunParentSpanEntryKey(entries.parentSpanId), entries.id)
+    );
+  }
+  if (entries.parentTaskRunId !== undefined && entries.parentTaskRunId !== null) {
+    removals.push(
+      context.client.srem(activeRunChildrenEntryKey(entries.parentTaskRunId), entries.id)
+    );
+  }
+  if (
+    entries.runtimeEnvironmentId !== undefined &&
+    entries.batchId !== undefined &&
+    entries.batchId !== null
+  ) {
+    removals.push(
+      context.client.srem(
+        activeRunBatchMembersEntryKey(entries.runtimeEnvironmentId, entries.batchId),
+        entries.id
+      )
     );
   }
   await Promise.all(removals);

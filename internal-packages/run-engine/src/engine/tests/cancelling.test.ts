@@ -1,10 +1,35 @@
-import { containerTest, assertNonNullable } from "@internal/testcontainers";
+import { createRedisClusterClient, type Cluster } from "@internal/redis";
+import {
+  ActiveRunStore,
+  MEMORYDB_SHARD_KEY,
+  outflowMarkKey,
+  PostgresRunStore,
+  RedisSnapshotStore,
+  RoutingRunStore,
+} from "@internal/run-store";
+import {
+  containerTest,
+  assertNonNullable,
+  hasLocalRedisServer,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+} from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
-import { expect } from "vitest";
+import { generateRunOpsId } from "@trigger.dev/core/v3/isomorphic";
+import { afterAll, beforeAll, expect } from "vitest";
+import { activeRunRecordKey } from "../../../../run-store/src/activeRunStore/keys.js";
+import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
 import { RunEngine } from "../index.js";
 import { setTimeout } from "timers/promises";
 import type { EventBusEventArgs } from "../eventBus.js";
+import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
+import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
+import {
+  dequeueAndStart,
+  makeEngine,
+  triggerRun,
+} from "./utils/storeRunWaitpointLifecycleFixtures.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -658,3 +683,211 @@ async function triggerAndStart(
 
   return run;
 }
+
+async function startActiveRunCluster(): Promise<{ cluster: LocalRedisCluster; client: Cluster }> {
+  const cluster = await startLocalRedisCluster();
+  const client = createRedisClusterClient({ nodes: cluster.nodes });
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      await client.set("{probe}ready", "1");
+      return { cluster, client };
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 100));
+    }
+  }
+}
+
+describe.skipIf(!hasLocalRedisServer())("RunEngine cancelling a MemoryDB parent", () => {
+  let cluster: LocalRedisCluster;
+  let redis: Cluster;
+
+  // A cluster's start can outlast the default hook timeout on a loaded machine.
+  beforeAll(async () => {
+    ({ cluster, client: redis } = await startActiveRunCluster());
+  }, 60_000);
+
+  afterAll(async () => {
+    await redis?.quit();
+    await cluster?.stop();
+  });
+
+  // Catches: a MemoryDB parent whose cancel answers no children, so the engine's fan-out never
+  // cancels them, or any step of the cancel that differs from a Postgres parent's; or a store
+  // refusal on the engine's path.
+  containerTest(
+    "cancels its children as a Postgres parent's cancel does",
+    async ({ prisma, redisOptions }) => {
+      // Every refusal the engine meets, with the operation and its detail.
+      const refusals: string[] = [];
+      let routing: RoutingRunStore;
+      const memoryDb = new ActiveRunStore({
+        client: redis,
+        resolveCompletedWaitpointsWithContext: (args) =>
+          createCompletedWaitpointResolver(routing)(args),
+      });
+      const watched = new Proxy(memoryDb, {
+        get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            const record = (error: unknown) => {
+              if ((error as Error)?.name === "ActiveRunStoreUnsupportedError") {
+                refusals.push(`${String(key)} (${(error as { detail?: string }).detail ?? ""})`);
+              }
+              throw error;
+            };
+            try {
+              const result = value.apply(target, args);
+              return result instanceof Promise ? result.catch(record) : result;
+            } catch (error) {
+              return record(error);
+            }
+          };
+        },
+      });
+      routing = new RoutingRunStore({
+        new: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+        legacy: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+        shards: [{ key: MEMORYDB_SHARD_KEY, store: watched as unknown as ActiveRunStore }],
+        memoryDbGate: {
+          bornHere: () => false,
+          organizationOpens: async () => true,
+          archiveFlagsOn: async () => false,
+        },
+      });
+      const cancels = vi.spyOn(memoryDb, "cancelRun");
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const engine = makeEngine(prisma, redisOptions, {
+        store,
+        enabled: true,
+        snapshotStore,
+        runStore: routing,
+      });
+      try {
+        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        await setupBackgroundWorker(engine, env, ["parent-task", "child-task"]);
+        const cancellation = {
+          ok: false as const,
+          error: { type: "INTERNAL_ERROR" as const, code: "TASK_RUN_CANCELLED" as const },
+        };
+        const stateOf = async (runId: string) => {
+          const data = await engine.getRunExecutionData({ runId });
+          return [data?.run.status, data?.snapshot.executionStatus];
+        };
+
+        // One lifecycle: a parent, a child that completed, a child that resumes it and runs, and a
+        // child still queued; the parent is cancelled while it runs, then finishes cancelled.
+        const lifecycle = async (mint: () => string) => {
+          const steps: Array<[string, Record<string, unknown[]>]> = [];
+          const ids: Record<"P" | "A" | "D" | "Q", string> = { P: "", A: "", D: "", Q: "" };
+          const recorded = async (step: string) => {
+            const states: Record<string, unknown[]> = {};
+            for (const [name, id] of Object.entries(ids)) states[name] = await stateOf(id);
+            steps.push([step, states]);
+          };
+          const child = (resumeParentOnCompletion: boolean) =>
+            triggerRun(engine, env, prisma, {
+              friendlyId: `run_${mint()}`,
+              taskIdentifier: "child-task",
+              parentTaskRunId: ids.P,
+              resumeParentOnCompletion,
+            });
+
+          ids.P = (
+            await triggerRun(engine, env, prisma, {
+              friendlyId: `run_${mint()}`,
+              taskIdentifier: "parent-task",
+            })
+          ).id;
+          await dequeueAndStart(engine, `parent_${ids.P}`);
+          ids.D = (await child(false)).id;
+          const completed = await dequeueAndStart(engine, `done_${ids.D}`);
+          await engine.completeRunAttempt({
+            runId: ids.D,
+            snapshotId: completed.snapshot.id,
+            completion: { ok: true, id: ids.D, output: "{}", outputType: "application/json" },
+          });
+          ids.A = (await child(true)).id;
+          await dequeueAndStart(engine, `attempt_${ids.A}`);
+          ids.Q = (await child(false)).id;
+          await recorded("triggered");
+
+          const cancelled = await engine.cancelRun({
+            runId: ids.P,
+            completedAt: new Date(),
+            reason: "Cancelled by the user",
+          });
+          expect(cancelled.snapshot?.executionStatus).toBe("PENDING_CANCEL");
+          await recorded("cancel requested");
+          const parent = await engine.getRunExecutionData({ runId: ids.P });
+          await engine.completeRunAttempt({
+            runId: ids.P,
+            snapshotId: parent!.snapshot.id,
+            completion: { ...cancellation, id: ids.P },
+          });
+          // The parent's finishing cancel has enqueued one cancellation job per child, each gone
+          // once it has run. The states are recorded after all have, so both legs record the same
+          // point rather than wherever the worker had got to.
+          await vi.waitFor(
+            async () => {
+              for (const id of [ids.A, ids.D, ids.Q]) {
+                expect(await engine["worker"].getJob(`cancelRun:${id}`), id).toBeFalsy();
+              }
+            },
+            { timeout: 10_000, interval: 100 }
+          );
+          expect(await stateOf(ids.Q), "the queued child").toEqual(["CANCELED", "FINISHED"]);
+          expect(await stateOf(ids.A), "the running child").toEqual(["CANCELED", "PENDING_CANCEL"]);
+          expect(await stateOf(ids.D), "the completed child").toEqual([
+            "COMPLETED_SUCCESSFULLY",
+            "FINISHED",
+          ]);
+          await recorded("parent finished, children cancelled");
+
+          const running = await engine.getRunExecutionData({ runId: ids.A });
+          await engine.completeRunAttempt({
+            runId: ids.A,
+            snapshotId: running!.snapshot.id,
+            completion: { ...cancellation, id: ids.A },
+          });
+          expect(await stateOf(ids.A)).toEqual(["CANCELED", "FINISHED"]);
+          await recorded("running child finished");
+          return { steps, ids };
+        };
+
+        const memory = await lifecycle(generation3RunId);
+        expect(refusals, `the store refused: ${refusals.join(", ")}`).toEqual([]);
+        const finishing = cancels.mock.calls
+          .map((call, i) => ({ runId: call[0], result: cancels.mock.results[i] }))
+          .filter((call) => call.runId === memory.ids.P);
+        expect(finishing.length).toBeGreaterThan(0);
+        const finished = (await finishing[finishing.length - 1].result.value) as {
+          childRuns: Array<{ id: string }>;
+        };
+        expect(finished.childRuns.map((run) => run.id).sort()).toEqual(
+          [memory.ids.A, memory.ids.D, memory.ids.Q].sort()
+        );
+        for (const id of [memory.ids.A, memory.ids.D, memory.ids.Q]) {
+          expect(await prisma.taskRun.findUnique({ where: { id } }), id).toBeNull();
+        }
+        for (const id of [memory.ids.P, memory.ids.A, memory.ids.Q]) {
+          expect(await redis.get(outflowMarkKey(id)), id).not.toBeNull();
+          expect(await redis.pttl(activeRunRecordKey(id)), id).toBe(-1);
+        }
+
+        const postgres = await lifecycle(generateRunOpsId);
+        expect(memory.steps).toEqual(postgres.steps);
+        expect(refusals, `the store refused: ${refusals.join(", ")}`).toEqual([]);
+      } finally {
+        cancels.mockRestore();
+        await engine.quit();
+        await store.quit();
+        await snapshotStore.quit();
+      }
+    },
+    120_000
+  );
+});

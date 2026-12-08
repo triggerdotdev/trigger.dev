@@ -1216,6 +1216,77 @@ const KEY_READ = {
 
 const keyRead = (store: RunStore, runId: string) => store.findRun({ id: runId }, KEY_READ);
 
+function spawnedCase(name: string, run: DifferentialCase["run"]): DifferentialCase {
+  return { name, group: "Parent and child", run };
+}
+
+function batchCase(name: string, run: DifferentialCase["run"]): DifferentialCase {
+  return { name, group: "Batch membership", run };
+}
+
+const childData = (parent: string, root: string, depth: number) => ({
+  parentTaskRunId: parent,
+  rootTaskRunId: root,
+  depth,
+});
+
+// The row's run as a root: depth 0.
+const createdRoot = (store: RunStore, runId: string) =>
+  store.createRun(buildActiveRunCreateInput(runId, { data: { depth: 0 } }));
+
+// The family: the root (the row's run), its child and the child's child, created in that order; the
+// run-ops `TaskRun` has a foreign key on the parent and the root.
+async function familyOf(store: RunStore, runId: string) {
+  await createdRoot(store, runId);
+  const child = await relatedRun(store, runId, 1, childData(runId, runId, 1));
+  const grandchild = await relatedRun(store, runId, 2, childData(child, runId, 2));
+  return { child, grandchild };
+}
+
+// Postgres defines no order on `childRuns`: a row compares them sorted by id.
+function withSortedChildren(row: unknown): unknown {
+  const childRuns = (row as { childRuns?: unknown } | null)?.childRuns;
+  return Array.isArray(childRuns) ? { ...(row as object), childRuns: sortedById(childRuns) } : row;
+}
+
+// A born-final child or batch member in the row's tenant.
+const createdFailed = (store: RunStore, runId: string, id: string, data: object) =>
+  store.createFailedRun(
+    buildActiveRunFailedInput(id, {
+      data: {
+        runtimeEnvironmentId: `env_${runId}`,
+        projectId: `proj_${runId}`,
+        organizationId: `org_${runId}`,
+        ...data,
+      },
+    })
+  );
+
+// The batch record, which this store does not hold (the batches project's): the run-ops `TaskRun`
+// has a foreign key on `batchId`.
+async function createdBatch(store: RunStore, runId: string, batchId: string) {
+  try {
+    await store.createBatchTaskRun({
+      id: batchId,
+      friendlyId: batchId,
+      runtimeEnvironmentId: `env_${runId}`,
+      status: "PENDING",
+      runCount: 2,
+      expectedCount: 2,
+      batchVersion: "runengine:v2",
+      sealed: false,
+    });
+  } catch (error) {
+    if (!(error instanceof ActiveRunStoreUnsupportedError)) throw error;
+  }
+}
+
+// The read of the engine's `BatchSystem.#tryCompleteBatch`, copied.
+const batchCompletionRead = (runId: string, batchId: string) => ({
+  select: { id: true, status: true },
+  where: { batchId, runtimeEnvironmentId: `env_${runId}` },
+});
+
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
     name: "createRun with every supported field, read back by id",
@@ -2891,6 +2962,141 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
   keyCase("clearIdempotencyKey by public ids for a run never created", (store, runId) =>
     store.clearIdempotencyKey({ byFriendlyIds: [`run_${runId}`] })
   ),
+  spawnedCase("findRun of a grandchild with its parent and root included", async (store, runId) => {
+    const { grandchild } = await familyOf(store, runId);
+    return store.findRun(
+      { id: grandchild },
+      { include: { parentTaskRun: true, rootTaskRun: true } }
+    );
+  }),
+  ...(
+    [
+      ["the run retrieve API's", API_RETRIEVE_RUN_SELECT],
+      ["the span presenter's", SPAN_PRESENTER_SELECT],
+      ["the run presenter's", RUN_PRESENTER_SELECT],
+      ["the metadata update's", UPDATE_METADATA_SELECT],
+      ["the target stream route's", TARGET_STREAM_SELECT],
+      ["the append stream route's", APPEND_STREAM_SELECT],
+      ["the run inspector's", RUN_INSPECTOR_SELECT],
+    ] as const
+  ).map(([caller, select]) =>
+    spawnedCase(`findRun of a child with ${caller} select`, async (store, runId) => {
+      const { child } = await familyOf(store, runId);
+      return withSortedChildren(await store.findRun({ id: child }, { select }));
+    })
+  ),
+  spawnedCase(
+    "findRun of a root with two children, the run retrieve API's select",
+    async (store, runId) => {
+      await familyOf(store, runId);
+      await relatedRun(store, runId, 3, childData(runId, runId, 1));
+      return withSortedChildren(
+        await store.findRun({ id: runId }, { select: API_RETRIEVE_RUN_SELECT })
+      );
+    }
+  ),
+  spawnedCase(
+    "findRunsByIds of a child and a grandchild with their parents",
+    async (store, runId) => {
+      const { child, grandchild } = await familyOf(store, runId);
+      return entriesByKey(
+        await store.findRunsByIds([child, grandchild], {
+          select: { id: true, parentTaskRun: { select: { id: true, depth: true } } },
+        })
+      );
+    }
+  ),
+  spawnedCase("findRuns by parent run id, newest first, two of three", async (store, runId) => {
+    await createdRoot(store, runId);
+    for (const [n, time] of [
+      [1, "10:00:02.000"],
+      [2, "10:00:03.000"],
+      [3, "10:00:01.000"],
+    ] as const) {
+      await relatedRun(store, runId, n, { ...childData(runId, runId, 1), createdAt: at(time) });
+    }
+    return store.findRuns({
+      where: { parentTaskRunId: runId },
+      orderBy: { createdAt: "desc" },
+      take: 2,
+    });
+  }),
+  spawnedCase("findRuns by parent run id and status", async (store, runId) => {
+    await createdRoot(store, runId);
+    await relatedRun(store, runId, 1, { ...childData(runId, runId, 1), status: "PENDING" });
+    await relatedRun(store, runId, 2, childData(runId, runId, 1));
+    return store.findRuns({ where: { parentTaskRunId: runId, status: "PENDING" } });
+  }),
+  spawnedCase("findRun by parent run id", async (store, runId) => {
+    const { child } = await familyOf(store, runId);
+    return store.findRun({ parentTaskRunId: child });
+  }),
+  spawnedCase("findRuns by a parent run id with no child", async (store, runId) => {
+    const { grandchild } = await familyOf(store, runId);
+    return store.findRuns({ where: { parentTaskRunId: grandchild } });
+  }),
+  spawnedCase("cancelRun of a root with two children, then the children", async (store, runId) => {
+    await createdRoot(store, runId);
+    const first = await relatedRun(store, runId, 1, childData(runId, runId, 1));
+    const second = await relatedRun(store, runId, 2, childData(runId, runId, 1));
+    const cancelled = await store.cancelRun(runId, cancelInput(), { select: CANCEL_RUN_SELECT });
+    return {
+      cancelled: withSortedChildren(cancelled),
+      children: [await store.findRun({ id: first }), await store.findRun({ id: second })],
+    };
+  }),
+  spawnedCase(
+    "createFailedRun of a child, then its parent's children and its parent",
+    async (store, runId) => {
+      await createdRoot(store, runId);
+      const failed = relatedRunId(runId, 1);
+      await createdFailed(store, runId, failed, childData(runId, runId, 1));
+      const parent = await store.findRun(
+        { id: runId },
+        { select: { id: true, childRuns: { select: { id: true, status: true } } } }
+      );
+      const child = await store.findRun(
+        { id: failed },
+        { select: { parentTaskRun: { select: { friendlyId: true } } } }
+      );
+      return { parent: withSortedChildren(parent), child };
+    }
+  ),
+  batchCase(
+    "findRuns by batch id and environment, the batch completion's read",
+    async (store, runId) => {
+      const batchId = `batch_${runId}`;
+      const otherBatchId = `batch_other_${runId}`;
+      await createdBatch(store, runId, batchId);
+      await relatedRun(store, runId, 1, { batchId });
+      await relatedRun(store, runId, 2, { batchId });
+      await createdBatch(store, runId, otherBatchId);
+      await relatedRun(store, runId, 3, { batchId: otherBatchId });
+      return sortedById(await store.findRuns(batchCompletionRead(runId, batchId)));
+    }
+  ),
+  batchCase(
+    "findRuns by batch id and environment, a batch with no member",
+    async (store, runId) => {
+      await createdBatch(store, runId, `batch_${runId}`);
+      return store.findRuns(batchCompletionRead(runId, `batch_${runId}`));
+    }
+  ),
+  batchCase(
+    "createFailedRun of a batch member, then the batch completion's read",
+    async (store, runId) => {
+      const batchId = `batch_${runId}`;
+      await createdBatch(store, runId, batchId);
+      await createdFailed(store, runId, relatedRunId(runId, 1), { batchId });
+      return sortedById(await store.findRuns(batchCompletionRead(runId, batchId)));
+    }
+  ),
+  batchCase("findRun by batch id and environment", async (store, runId) => {
+    const batchId = `batch_${runId}`;
+    await createdBatch(store, runId, batchId);
+    await relatedRun(store, runId, 1, { batchId });
+    return store.findRun({ batchId, runtimeEnvironmentId: `env_${runId}` });
+  }),
 ];
 
 async function startActiveRunCluster(): Promise<{ cluster: LocalRedisCluster; client: Cluster }> {

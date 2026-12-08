@@ -3,10 +3,11 @@ import { readActiveRunRecord } from "./activeRunWrite.js";
 import { readTarget, type ActiveRunStoreContext, type RunStoreOperations } from "./context.js";
 import { ActiveRunStoreUnsupportedError } from "./errors.js";
 import { answerNotHeld } from "./notHeldAnswer.js";
+import { hydrateActiveRunRelations } from "./parentAndChild.js";
 import { findRunByEntry, findRunsByEntry } from "./readsByEntry.js";
 import {
   activeRunWhereMatcher,
-  columnsKeptForProjection,
+  activeRunReadColumns,
   compareActiveRunRows,
   decodeActiveRunRecord,
   matchesActiveRunWhere,
@@ -83,8 +84,9 @@ function runIdOf(where: Prisma.TaskRunWhereInput, operation: string): string | n
 
 // Throws, before any command, for a predicate or projection this store does not serve, by applying
 // both to a record with every column null, the projection with the relations the store answers
-// itself. A read the store refuses for a held run is then refused for a missing one too, as the
-// run-ops Postgres store rejects it either way.
+// for such a record: those of `rootRelationAnswers`, and `childRuns`, read from the run's children
+// entry, as none. A read the store refuses for a held run is then refused for a missing one too,
+// as the run-ops Postgres store rejects it either way.
 function assertServedRead(
   where: Prisma.TaskRunWhereInput,
   projection: Projection,
@@ -92,7 +94,9 @@ function assertServedRead(
 ): void {
   const emptyRow = decodeActiveRunRecord({});
   matchesActiveRunWhere(emptyRow, where, operation);
-  projected(emptyRow, projection, operation);
+  const answers = rootRelationAnswers(emptyRow, projection, operation);
+  if ((projection.select ?? projection.include)?.childRuns) answers.childRuns = [];
+  projectActiveRun(emptyRow, projection, operation, answers);
 }
 
 /** The plain P2025 Prisma throws when an update or a read-or-throw by id matches no row. */
@@ -127,15 +131,6 @@ function idSetOf(where: Prisma.TaskRunWhereInput): string[] | undefined {
     .map((id) => id.slice(FRIENDLY_ID_PREFIX.length));
 }
 
-function projected(row: TaskRun, projection: Projection, operation: string) {
-  return projectActiveRun(
-    row,
-    projection,
-    operation,
-    rootRelationAnswers(row, projection, operation)
-  );
-}
-
 export function readsByIdOperations(
   context: ActiveRunStoreContext
 ): Pick<
@@ -149,9 +144,32 @@ export function readsByIdOperations(
     }
   }
 
+  // The rows projected, with the relatives the projection names read on the side `client` names
+  // (see `hydrateActiveRunRelations`), and the relatives not held.
+  async function projected(
+    rows: TaskRun[],
+    projection: Projection,
+    operation: string,
+    client: unknown
+  ) {
+    const { hydrated, notHeld } = await hydrateActiveRunRelations(
+      context,
+      rows,
+      projection,
+      operation,
+      readTarget(context, client)
+    );
+    return {
+      rows: rows.map((row, i) => projectActiveRun(row, projection, operation, hydrated[i])),
+      notHeld,
+    };
+  }
+
   // One read of the record (see `readActiveRunRecord`): with a `select`, an HMGET of the columns
-  // it and `where` read (`columnsKeptForProjection`), else HGETALL. `null` for a predicate the
-  // record does not match; a missing record answers as `answerNotHeld` says.
+  // it and `where` read (`activeRunReadColumns`), else HGETALL. `null` for a predicate the
+  // record does not match; a missing record answers as `answerNotHeld` says. A held run whose
+  // relatives are not all held answers the row with those relatives `null`, or "not held" naming
+  // them.
   async function readRun(
     operation: string,
     where: Prisma.TaskRunWhereInput,
@@ -171,7 +189,7 @@ export function readsByIdOperations(
       runId,
       operation,
       client,
-      columnsKeptForProjection(projection, undefined, where)
+      activeRunReadColumns(projection, where)
     );
     if (Object.keys(hash).length === 0) {
       return answerNotHeld(context, {
@@ -184,7 +202,17 @@ export function readsByIdOperations(
     }
     const row: TaskRun = decodeActiveRunRecord(hash);
     if (!matchesActiveRunWhere(row, where, operation)) return null;
-    return projected(row, projection, operation);
+    const {
+      rows: [answer],
+      notHeld,
+    } = await projected([row], projection, operation, client);
+    return answerNotHeld(context, {
+      runIds: notHeld,
+      operation,
+      readFrom,
+      answer,
+      heldResult: answer,
+    });
   }
 
   const findRun = (where: Prisma.TaskRunWhereInput, argsOrClient?: unknown, client?: unknown) =>
@@ -212,7 +240,8 @@ export function readsByIdOperations(
   // One read per distinct id, sent in rounds of SET_READ_ROUND at once: with a `select`, an HMGET of
   // the columns the select, `where` and `orderBy` read; otherwise an HGETALL, as the whole row is
   // the answer. The held rows that match `where`, each cut to the columns its projection and order
-  // read as its round is filtered, then ordered, paged and projected; and the ids with no record.
+  // read as its round is filtered, then ordered, paged and projected with their relatives; and the
+  // ids with no record, then the relatives of the page not held, distinct.
   async function readRunSet(args: FindRunsArgs, ids: string[], client: unknown) {
     const order = args.orderBy === undefined ? undefined : compareActiveRunRows(args.orderBy);
     const distinct = [...new Set(ids)];
@@ -225,7 +254,7 @@ export function readsByIdOperations(
     // the set is held, as one run's read refuses it; and read once for all rows. Every key of a
     // `where` it accepts is a column.
     const matches = activeRunWhereMatcher(args.where, "findRuns");
-    const columns = columnsKeptForProjection(projection, args.orderBy, args.where);
+    const columns = activeRunReadColumns(projection, args.where, args.orderBy);
     for (let start = 0; start < distinct.length; start += SET_READ_ROUND) {
       const round = distinct.slice(start, start + SET_READ_ROUND);
       const records = await Promise.all(
@@ -244,9 +273,10 @@ export function readsByIdOperations(
     if (order) rows.sort(order);
     const skip = args.skip ?? 0;
     const page = rows.slice(skip, args.take === undefined ? undefined : skip + args.take);
+    const hydrated = await projected(page, projection, "findRuns", client);
     return {
-      rows: page.map((row) => projected(row, projection, "findRuns")),
-      notHeld,
+      rows: hydrated.rows,
+      notHeld: [...new Set([...notHeld, ...hydrated.notHeld])],
       readFrom: readFrom ?? readTarget(context, client).readFrom,
     };
   }

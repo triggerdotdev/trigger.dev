@@ -1,13 +1,13 @@
 import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import type { Prisma, TaskRunStatus } from "@trigger.dev/database";
-import { defineActiveRunWrite, writeActiveRun, writtenActiveRunRow } from "./activeRunWrite.js";
-import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import {
-  activeRunSelectColumns,
-  projectActiveRun,
-  refuseUnansweredProjection,
-  rootRelationAnswers,
-} from "./record.js";
+  defineActiveRunWrite,
+  refuseUnansweredWriteProjection,
+  writeActiveRun,
+  writtenActiveRunRow,
+} from "./activeRunWrite.js";
+import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
+import { activeRunSelectColumns, projectActiveRun, rootRelationAnswers } from "./record.js";
 
 type WriteResult = Awaited<ReturnType<typeof writeActiveRun>>;
 
@@ -23,7 +23,7 @@ export function statusChangesOperations(
   defineActiveRunWrite(context.runner);
 
   // The written row, projected as the counterpart answers `projection`. Each write refuses a
-  // projection this cannot answer before it writes (`refuseUnansweredProjection`).
+  // projection this cannot answer before it writes (`refuseUnansweredWriteProjection`).
   function projected(
     result: WriteResult,
     runId: string,
@@ -51,7 +51,7 @@ export function statusChangesOperations(
     },
     args: { select: Prisma.TaskRunSelect }
   ): Promise<unknown> {
-    refuseUnansweredProjection(args, "failRunPermanently");
+    await refuseUnansweredWriteProjection(context, runId, args, "failRunPermanently");
     const result = await writeActiveRun(context, {
       runId,
       operation: "failRunPermanently",
@@ -71,7 +71,7 @@ export function statusChangesOperations(
     runId: string,
     args: { include: Prisma.TaskRunInclude }
   ): Promise<unknown> {
-    refuseUnansweredProjection(args, "suspendForCheckpoint");
+    await refuseUnansweredWriteProjection(context, runId, args, "suspendForCheckpoint");
     const result = await writeActiveRun(context, {
       runId,
       operation: "suspendForCheckpoint",
@@ -84,7 +84,7 @@ export function statusChangesOperations(
     runId: string,
     args: { select: Prisma.TaskRunSelect }
   ): Promise<unknown> {
-    refuseUnansweredProjection(args, "resumeFromCheckpoint");
+    await refuseUnansweredWriteProjection(context, runId, args, "resumeFromCheckpoint");
     const result = await writeActiveRun(context, {
       runId,
       operation: "resumeFromCheckpoint",

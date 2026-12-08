@@ -3,14 +3,14 @@ import type { Prisma } from "@trigger.dev/database";
 import { entryFromCompletion } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
 import type { CompletionSnapshotInput } from "../types.js";
-import { defineActiveRunWrite, writeActiveRun, writtenActiveRunRow } from "./activeRunWrite.js";
-import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import {
-  activeRunSelectColumns,
-  projectActiveRun,
-  refuseUnansweredProjection,
-  rootRelationAnswers,
-} from "./record.js";
+  defineActiveRunWrite,
+  refuseUnansweredWriteProjection,
+  writeActiveRun,
+  writtenActiveRunRow,
+} from "./activeRunWrite.js";
+import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
+import { activeRunSelectColumns, projectActiveRun, rootRelationAnswers } from "./record.js";
 import { stageActiveRunEntry } from "./snapshotState.js";
 
 type WriteResult = Awaited<ReturnType<typeof writeActiveRun>>;
@@ -21,7 +21,7 @@ export function attemptsOperations(
   defineActiveRunWrite(context.runner);
 
   // The written row, projected as the counterpart answers its `select`. Each write refuses a
-  // projection this cannot answer before it writes or stages (`refuseUnansweredProjection`).
+  // projection this cannot answer before it writes or stages (`refuseUnansweredWriteProjection`).
   function selected(
     result: WriteResult,
     runId: string,
@@ -59,7 +59,7 @@ export function attemptsOperations(
     },
     args: { select: Prisma.TaskRunSelect }
   ): Promise<unknown> {
-    refuseUnansweredProjection(args, "startAttempt");
+    await refuseUnansweredWriteProjection(context, runId, args, "startAttempt");
     const result = await writeActiveRun(context, {
       runId,
       operation: "startAttempt",
@@ -81,7 +81,7 @@ export function attemptsOperations(
     data: { machinePreset?: string; usageDurationMs: number; costInCents: number },
     args: { select: Prisma.TaskRunSelect }
   ): Promise<unknown> {
-    refuseUnansweredProjection(args, "recordRetryOutcome");
+    await refuseUnansweredWriteProjection(context, runId, args, "recordRetryOutcome");
     const result = await writeActiveRun(context, {
       runId,
       operation: "recordRetryOutcome",
@@ -111,7 +111,7 @@ export function attemptsOperations(
     },
     args: { select: Prisma.TaskRunSelect }
   ): Promise<unknown> {
-    refuseUnansweredProjection(args, "completeAttemptSuccess");
+    await refuseUnansweredWriteProjection(context, runId, args, "completeAttemptSuccess");
     const id = data.snapshot.id ?? generateInternalId();
     const createdAt = data.snapshot.createdAt ?? new Date();
     const snapshotMetadata = metadataWithSnapshotResidency(

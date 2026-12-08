@@ -696,7 +696,6 @@ const ROOT_RELATIONS: ReadonlyArray<[string, keyof TaskRun | undefined]> = [
   ["parentTaskRun", "parentTaskRunId"],
   ["rootTaskRun", "rootTaskRunId"],
   ["batch", "batchId"],
-  ["childRuns", undefined],
   ["attempts", undefined],
 ];
 
@@ -717,13 +716,13 @@ export function activeRunSelectColumns(select: object): Array<keyof TaskRun> {
 
 /**
  * The relations of a run this store answers itself, as the `hydrated` map of `projectActiveRun`:
- * an entry for each of `parentTaskRun`, `rootTaskRun`, `batch`, `childRuns` and `attempts` that the
- * projection names with a truthy value. `parentTaskRun`, `rootTaskRun` and `batch` are `null` when
- * their id column is `null`; with the id set the key is left out, so `projectActiveRun` refuses it.
- * `childRuns` is `[]` because no run of this store can have a child until spawned runs are
- * supported, which replaces this answer. `attempts` is `[]` for every run: the run-ops store holds
- * no attempt row for a run of this store. A sub-projection does not change the answer. It sends no
- * command.
+ * an entry for each of `parentTaskRun`, `rootTaskRun`, `batch` and `attempts` that the projection
+ * names with a truthy value. `parentTaskRun`, `rootTaskRun` and `batch` are `null` when their id
+ * column is `null`; with the id set the key is left out, so `projectActiveRun` refuses it (the
+ * reads and the cancel answer a parent and a root through `hydrateActiveRunRelations`). `attempts`
+ * is `[]` for every run: the run-ops store holds no attempt row for a run of this store.
+ * `childRuns` is answered by `hydrateActiveRunRelations` only, so any other write whose projection
+ * names it is refused. A sub-projection does not change the answer. It sends no command.
  */
 export function rootRelationAnswers(
   row: TaskRun,
@@ -772,21 +771,22 @@ export function refuseUnansweredProjection(
 }
 
 /**
- * The columns a read with a `select` reads from each record: `activeRunSelectColumns` (`id`, the
- * requested columns and the id column of each requested root relation), then the columns `orderBy`
- * and `where` name. Undefined with no `select`: the whole row is the answer.
+ * The columns a read reads from each record: with a `select`, those `projectActiveRun`,
+ * `rootRelationAnswers` and the relations' reads use (`activeRunSelectColumns`), the columns
+ * `where` names and the columns `orderBy` names; with no `select`, `undefined`, the whole record,
+ * which is the answer.
  */
-export function columnsKeptForProjection(
-  args: { select?: object; include?: object },
-  orderBy: ActiveRunOrderBy | undefined,
-  where: object = {}
+export function activeRunReadColumns(
+  projection: { select?: object; include?: object },
+  where: object,
+  orderBy?: ActiveRunOrderBy
 ): Array<keyof TaskRun> | undefined {
-  if (!args.select) return undefined;
+  if (!projection.select) return undefined;
   const clauses = orderBy === undefined ? [] : Array.isArray(orderBy) ? orderBy : [orderBy];
   return [
     ...new Set([
-      ...activeRunSelectColumns(args.select),
-      ...[...clauses.flatMap((clause) => Object.keys(clause)), ...Object.keys(where)].filter(
+      ...activeRunSelectColumns(projection.select),
+      ...[...Object.keys(where), ...clauses.flatMap((clause) => Object.keys(clause))].filter(
         (key): key is keyof TaskRun => COLUMN_SET.has(key)
       ),
     ]),
@@ -795,14 +795,14 @@ export function columnsKeptForProjection(
 
 /**
  * The part of a row a read of several runs keeps until it projects: with a `select`, the columns
- * `columnsKeptForProjection` names for it and `orderBy`, so the projection and the order are those
- * of the whole row; with no `select`, the whole row, which is the answer.
+ * `activeRunReadColumns` names for it and `orderBy`, so the projection and the order are those of
+ * the whole row; with no `select`, the whole row, which is the answer.
  */
 export function rowKeptForProjection(
   args: { select?: object; include?: object },
   orderBy: ActiveRunOrderBy | undefined
 ): (row: TaskRun) => TaskRun {
-  const columns = columnsKeptForProjection(args, orderBy);
+  const columns = activeRunReadColumns(args, {}, orderBy);
   if (!columns) return (row) => row;
   return (row) => {
     const kept: Partial<Record<keyof TaskRun, unknown>> = {};

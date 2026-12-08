@@ -4,14 +4,21 @@
  * Inside a transaction unit it stages the write instead, and the unit commits everything it staged
  * in one such script after its callback returns.
  */
-import type { TaskRun } from "@trigger.dev/database";
+import type { Prisma, TaskRun } from "@trigger.dev/database";
 import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import { readTarget, type ActiveRunStoreContext } from "./context.js";
 import { ActiveRunRecordValueError, ActiveRunStoreUnsupportedError } from "./errors.js";
 import { activeRunRecordKey, activeRunWriteKeys } from "./keys.js";
 import { answerNotHeld } from "./notHeldAnswer.js";
 import { notFoundError } from "./readsById.js";
-import { ACTIVE_RUN_COLUMNS, decodeActiveRunRecord, encodeActiveRunRecord } from "./record.js";
+import {
+  ACTIVE_RUN_COLUMNS,
+  decodeActiveRunRecord,
+  encodeActiveRunRecord,
+  projectActiveRun,
+  refuseUnansweredProjection,
+  rootRelationAnswers,
+} from "./record.js";
 import type { ActiveRunScriptRunner } from "./scriptRunner.js";
 import { SNAPSHOT_STATE_LOST_LUA, SNAPSHOT_TRANSITION_LUA, WRITE_FRAME_LUA } from "./scripts.js";
 import type { StagedActiveRunEntry } from "./snapshotState.js";
@@ -408,6 +415,32 @@ export async function readActiveRunRecord(
     );
   }
   return { hash, readFrom };
+}
+
+// The relations `rootRelationAnswers` answers only for a run whose id column is `null`.
+const ROW_DEPENDENT_RELATIONS = ["parentTaskRun", "rootTaskRun", "batch"];
+
+/**
+ * Refuses, before a write that projects its row with `rootRelationAnswers`, a projection the write
+ * cannot answer for the run, so a refused write changes nothing: `refuseUnansweredProjection`, with
+ * no command, then, only when the projection names `parentTaskRun`, `rootTaskRun` or `batch`, the
+ * run's record (`readActiveRunRecord` on the primary) projected as the write projects its row. The
+ * writes that call it set none of those ids, so the record before answers as the row after. A run
+ * not held is left to the write's answer.
+ */
+export async function refuseUnansweredWriteProjection(
+  context: ActiveRunStoreContext,
+  runId: string,
+  args: { select?: Prisma.TaskRunSelect; include?: Prisma.TaskRunInclude },
+  operation: string
+): Promise<void> {
+  refuseUnansweredProjection(args, operation);
+  const projection = (args.select ?? args.include) as Record<string, unknown> | undefined;
+  if (!projection || !ROW_DEPENDENT_RELATIONS.some((relation) => projection[relation])) return;
+  const { hash } = await readActiveRunRecord(context, runId, operation, context.primaryReadClient);
+  if (Object.keys(hash).length === 0) return;
+  const row = decodeActiveRunRecord(hash);
+  projectActiveRun(row, args, operation, rootRelationAnswers(row, args, operation));
 }
 
 // Inside a unit. Each refusal stages nothing and sends no command. A condition is checked against

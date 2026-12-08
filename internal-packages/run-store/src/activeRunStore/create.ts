@@ -67,8 +67,6 @@ function unsupportedDetail(params: CreateRunInput): string | undefined {
   const { data } = params;
   // A Postgres run waitpoint, which this store does not hold.
   if (isSet(params.associatedWaitpoint)) return "associatedWaitpoint";
-  if (isSet(data.parentTaskRunId) || isSet(data.rootTaskRunId)) return "parentAndChild";
-  if (isSet(data.batchId)) return "batchMembership";
   // The reads find a run by its public id with the prefix removed.
   if (data.friendlyId !== `run_${data.id}`) return "friendlyId";
   // No write changes the organisation, and the write frame lists a final run with the record's.
@@ -76,12 +74,11 @@ function unsupportedDetail(params: CreateRunInput): string | undefined {
   return undefined;
 }
 
-// A run born final may be a child (its parent columns are written), and joins no batch until batch
-// membership is served.
+// A run born final may be a child and may join a batch: its parent and batch columns are written,
+// and its entries list it in its parent's children and its batch's members.
 function unsupportedFailedDetail(params: CreateFailedRunInput): string | undefined {
   const { data } = params;
   if (isSet(params.associatedWaitpoint)) return "associatedWaitpoint";
-  if (isSet(data.batchId)) return "batchMembership";
   if (data.friendlyId !== `run_${data.id}`) return "friendlyId";
   if (!data.organizationId) return "organizationId";
   return undefined;

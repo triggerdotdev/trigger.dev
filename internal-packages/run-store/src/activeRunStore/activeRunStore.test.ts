@@ -89,7 +89,9 @@ import {
   CONNECTIONS_KEY_POSITION,
   EDGES_KEY_POSITION,
   OUTFLOW_MARK_KEY_POSITION,
+  activeRunBatchMembersEntryKey,
   activeRunChangeSequenceKey,
+  activeRunChildrenEntryKey,
   activeRunConnectionsKey,
   activeRunEdgesKey,
   activeRunParentSpanEntryKey,
@@ -254,6 +256,30 @@ describe("active run store keys", () => {
         slotOf(activeRunRecordKey(runId))
       );
     }
+  });
+
+  // Catches: a children entry outside its parent's slot, a members entry whose slot comes from the
+  // environment, or either in another shape.
+  it("keys of children and batch members", () => {
+    for (const runId of RUN_IDS) {
+      const tag = partitionTag(runToPartition(runId));
+      expect(activeRunChildrenEntryKey(runId)).toBe(`arun:v1:children:{${tag}}:${runId}`);
+      expect(slotOf(activeRunChildrenEntryKey(runId))).toBe(slotOf(activeRunRecordKey(runId)));
+    }
+    const batchId = "batch_keys";
+    const tag = partitionTag(runToPartition(batchId));
+    const environments = Array.from({ length: 50 }, (_, i) => `env_${i}`);
+    for (const environmentId of environments) {
+      expect(activeRunBatchMembersEntryKey(environmentId, batchId)).toBe(
+        `arun:v1:batch:{${tag}}:${environmentId}:${batchId}`
+      );
+    }
+    const slots = new Set(
+      environments.map((environmentId) =>
+        slotOf(activeRunBatchMembersEntryKey(environmentId, batchId))
+      )
+    );
+    expect([...slots]).toEqual([slotOf(`{${tag}}`)]);
   });
 
   // Catches: a refused operation that reads its arguments or sends a command before it refuses.
@@ -1496,8 +1522,8 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         expect(primary).toEqual([recordRead]);
         expect(replica).toEqual([]);
 
-        // A relation whose id column is set is refused, not answered null. No create sets one yet,
-        // so the record is written through the encoding.
+        // A `batch` relation whose id column is set is refused, not answered null: no store holds
+        // the batch record yet. The record is written through the encoding.
         const childId = generation3RunId();
         const child = {
           ...decodeActiveRunRecord(await client.hgetall(activeRunRecordKey(runId))),
@@ -1509,7 +1535,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         };
         await client.hset(activeRunRecordKey(childId), ...encodeActiveRunRecord(child).set);
         try {
-          for (const relation of ["parentTaskRun", "rootTaskRun", "batch"]) {
+          for (const relation of ["batch"]) {
             const refusal = await single
               .findRun(
                 { id: childId },
@@ -1593,9 +1619,6 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       },
       ...(
         [
-          ["parentTaskRunId", "run_parent", "parentAndChild"],
-          ["rootTaskRunId", "run_root", "parentAndChild"],
-          ["batchId", "batch_x", "batchMembership"],
           ["friendlyId", `run_other${runId}`, "friendlyId"],
           ["organizationId", "", "organizationId"],
         ] as const
@@ -1621,14 +1644,6 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       ...(
         [
           ["createCancelledRun", () => store.createCancelledRun({} as never)],
-          [
-            "createFailedRun",
-            () =>
-              store.createFailedRun(
-                buildActiveRunFailedInput(runId, { data: { batchId: `batch_${runId}` } })
-              ),
-            "batchMembership",
-          ],
           ["findRuns", () => store.findRuns({ where: { runtimeEnvironmentId: "env" } }), "where"],
           ["findRun", () => store.findRun({ runtimeEnvironmentId: "env" })],
           [
@@ -1748,6 +1763,32 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
           [
             "findRuns",
             () => store.findRuns({ where: { parentSpanId: unlisted }, orderBy: { status: "asc" } }),
+            "orderBy.status",
+          ],
+          // A batch without its environment, and a list of parents or batches: no entry indexes them.
+          ["findRuns", () => store.findRuns({ where: { batchId: unlisted } }), "where"],
+          ["findRun", () => store.findRun({ batchId: unlisted }), "where"],
+          [
+            "findRuns",
+            () =>
+              store.findRuns({
+                where: {
+                  batchId: { in: [unlisted, `${unlisted}2`] },
+                  runtimeEnvironmentId: unlisted,
+                },
+              }),
+            "where",
+          ],
+          [
+            "findRuns",
+            () =>
+              store.findRuns({ where: { parentTaskRunId: { in: [unlisted, `${unlisted}2`] } } }),
+            "where",
+          ],
+          [
+            "findRuns",
+            () =>
+              store.findRuns({ where: { parentTaskRunId: unlisted }, orderBy: { status: "asc" } }),
             "orderBy.status",
           ],
           // A key or condition the store cannot judge, refused though the entry is absent.
@@ -3632,7 +3673,13 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       const to = await monitor.mark();
       const names = clientCalls(monitor.commands().slice(from, to)).map((c) => c.name);
       const count = (name: string) => names.filter((n) => n === name).length;
-      return { rows, names, sscan: count("sscan"), hgetall: count("hgetall") };
+      return {
+        rows,
+        names,
+        sscan: count("sscan"),
+        hgetall: count("hgetall"),
+        hmget: count("hmget"),
+      };
     };
 
     const all = await window(() => store.findRuns({ where: { parentSpanId: parent } }));
@@ -3662,7 +3709,8 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         select: { id: true },
       })
     );
-    expect(latest.hgetall).toBe(250);
+    // With a `select`, each record read is the selected, filtered and ordered columns only.
+    expect([latest.hgetall, latest.hmget]).toEqual([0, 250]);
     expect(latest.rows.map((row) => row.id)).toEqual(
       created
         .slice(-50)
@@ -3677,8 +3725,8 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     expect(three.names).toEqual(["sscan", "hgetall", "hgetall", "hgetall"]);
   });
 
-  // Catches: a read of a group the store holds none of that refuses, sends a command or answers
-  // "not held", so a keyed trigger or a batch completion fails once the gate opens.
+  // Catches: a keyed read that refuses, sends a command or answers "not held", so a keyed trigger
+  // fails once the gate opens.
   it("reads of groups the store does not hold", async () => {
     const errorStore = new ActiveRunStore({ client, notHeldAnswer: "error" });
     const runId = generation3RunId();
@@ -3698,15 +3746,10 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       expect(thrown).toMatchObject({ code: "P2025" });
       expect(thrown).not.toBeInstanceOf(ActiveRunNotHeldError);
       for (const where of [
-        { batchId: `batch_${runId}`, runtimeEnvironmentId: environmentId },
-        { batchId: `batch_${runId}` },
-        { batchId: { in: [`batch_${runId}`, `batch_other_${runId}`] } },
-        { parentTaskRunId: runId },
         { idempotencyKey: `key_${runId}`, runtimeEnvironmentId: environmentId },
       ]) {
         expect(await s.findRuns({ where }), JSON.stringify(where)).toEqual([]);
       }
-      expect(await s.findRun({ parentTaskRunId: runId })).toBeNull();
     }
     const to = await monitor.mark();
     expect(monitor.commands().slice(from, to)).toEqual([]);
@@ -5775,7 +5818,6 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         "associatedWaitpoint",
         buildActiveRunFailedInput(runId, { associatedWaitpoint: {} as never }),
       ],
-      ["batchMembership", buildActiveRunFailedInput(runId, { data: { batchId: "batch_1" } })],
       ["friendlyId", buildActiveRunFailedInput(runId, { data: { friendlyId: "run_other" } })],
       ["organizationId", buildActiveRunFailedInput(runId, { data: { organizationId: "" } })],
       // Two refusals at once: the earlier one in the order answers.
@@ -5787,7 +5829,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         }),
       ],
       [
-        "batchMembership",
+        "friendlyId",
         buildActiveRunFailedInput(runId, { data: { batchId: "batch_1", friendlyId: "run_other" } }),
       ],
       [
@@ -7527,6 +7569,1024 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         ]);
       }
     });
+  });
+
+  // Catches: a create that does not list its run in its parent's children or its batch's members
+  // entry, writes either in the record's script or with a lifetime, fails when either write fails,
+  // or is not repaired; a set read that reads every run stored, stops before its page is complete,
+  // keeps a member it does not confirm, removes a live or mismatching member, or reads a side other
+  // than the one its client names.
+  it("children and batch entries", async () => {
+    const isScript = (c: MonitoredCommand) => c.name === "evalsha" || c.name === "eval";
+    const label = (c: MonitoredCommand) =>
+      isScript(c) ? `script ${keysOf(c).join(" ")}` : [c.name, ...c.args].join(" ");
+    const windowed = async <T>(call: () => Promise<T>) => {
+      const from = await monitor.mark();
+      const outcome = await call();
+      const to = await monitor.mark();
+      return { outcome, calls: clientCalls(monitor.commands().slice(from, to)) };
+    };
+    const count = (calls: MonitoredCommand[], name: string) =>
+      calls.filter((c) => c.name === name).length;
+    const childOf = (
+      parent: string,
+      data: { batchId?: string; runtimeEnvironmentId?: string; createdAt?: Date } = {}
+    ) => ({
+      parentTaskRunId: parent,
+      rootTaskRunId: parent,
+      depth: 1,
+      ...data,
+    });
+
+    // A child of a root with a batch: the create script, its span entry, its parent's children
+    // entry, its batch's members entry, then the settle.
+    const parent = generation3RunId();
+    await store.createRun(spannedInput(parent, undefined));
+    const child = generation3RunId();
+    const batch = `batch_${child}`;
+    const childrenKey = activeRunChildrenEntryKey(parent);
+    const membersKey = activeRunBatchMembersEntryKey(`env_${child}`, batch);
+    const streamKey = activeRunUnsettledStreamKeyForRun(child);
+    const created = await windowed(() =>
+      store.createRun(spannedInput(child, undefined, childOf(parent, { batchId: batch })))
+    );
+    expect(created.outcome.id).toBe(child);
+    expect(created.calls.map(label).sort()).toEqual(
+      [
+        `script ${[...activeRunWriteKeys(child), streamKey].join(" ")}`,
+        `set ${activeRunSpanEntryKey(`env_${child}`, `span_${child}`)} ${child}`,
+        `sadd ${childrenKey} ${child}`,
+        `sadd ${membersKey} ${child}`,
+        `script ${streamKey}`,
+      ].sort()
+    );
+    for (const command of created.calls) {
+      expect(["scan", "keys"]).not.toContain(command.name);
+      expect(setsLifetime(command)).toBe(false);
+    }
+    expect(await client.pttl(childrenKey)).toBe(-1);
+    expect(await client.pttl(membersKey)).toBe(-1);
+    expect(await unsettledEntries(client, child)).toEqual([]);
+
+    // The same calls after twenty more children of other parents with other batches.
+    for (let i = 0; i < 20; i++) {
+      const other = generation3RunId();
+      await store.createRun(
+        spannedInput(other, undefined, childOf(`parent_${other}`, { batchId: `batch_${other}` }))
+      );
+    }
+    const later = generation3RunId();
+    const laterCalls = (
+      await windowed(() =>
+        store.createRun(spannedInput(later, undefined, childOf(parent, { batchId: batch })))
+      )
+    ).calls;
+    expect(laterCalls.map((c) => (isScript(c) ? "script" : c.name)).sort()).toEqual(
+      ["script", "set", "sadd", "sadd", "script"].sort()
+    );
+
+    // A child born final writes the same two entries.
+    const failed = generation3RunId();
+    const failedCalls = (
+      await windowed(() =>
+        store.createFailedRun(
+          buildActiveRunFailedInput(failed, { data: childOf(parent, { batchId: batch }) })
+        )
+      )
+    ).calls;
+    expect(
+      failedCalls
+        .filter((c) => c.name === "sadd")
+        .map(label)
+        .sort()
+    ).toEqual(
+      [
+        `sadd ${childrenKey} ${failed}`,
+        `sadd ${activeRunBatchMembersEntryKey(`env_${failed}`, batch)} ${failed}`,
+      ].sort()
+    );
+
+    // A held run id writes no entry.
+    const held = await store
+      .createRun(
+        spannedInput(
+          child,
+          undefined,
+          childOf(`parent_again_${child}`, { batchId: `again_${child}` })
+        )
+      )
+      .catch((error) => error);
+    expect(held).toMatchObject({ code: "P2002" });
+    expect(await client.exists(activeRunChildrenEntryKey(`parent_again_${child}`))).toBe(0);
+    expect(
+      await client.exists(activeRunBatchMembersEntryKey(`env_${child}`, `again_${child}`))
+    ).toBe(0);
+
+    // A failed entry write leaves the run listed for the repair reader, which writes it in a tick.
+    for (const planted of ["children", "members"] as const) {
+      const plantedParent = generation3RunId();
+      const plantedChild = generation3RunId();
+      const plantedBatch = `batch_${plantedChild}`;
+      const key =
+        planted === "children"
+          ? activeRunChildrenEntryKey(plantedParent)
+          : activeRunBatchMembersEntryKey(`env_${plantedChild}`, plantedBatch);
+      // SADD on a string answers WRONGTYPE.
+      await client.set(key, "planted");
+      const row = await store.createRun(
+        spannedInput(plantedChild, undefined, childOf(plantedParent, { batchId: plantedBatch }))
+      );
+      expect(row.id, planted).toBe(plantedChild);
+      expect((await store.findRun({ id: plantedChild }))?.id, planted).toBe(plantedChild);
+      expect(await unsettledEntries(client, plantedChild), planted).toHaveLength(1);
+      await client.del(key);
+      const sweeper = new ActiveRunRepairSweeper({
+        client,
+        owner: `children_repair_${plantedChild}`,
+        leaseTtlMs: 30_000,
+      });
+      try {
+        const tick = await sweeper.tick();
+        expect(
+          tick.outcomes.filter((o) => o.runId === plantedChild),
+          planted
+        ).toEqual([{ kind: "repaired", runId: plantedChild }]);
+      } finally {
+        await sweeper.stop();
+      }
+      expect(await client.smembers(key), planted).toEqual([plantedChild]);
+      expect(await unsettledEntries(client, plantedChild), planted).toEqual([]);
+    }
+
+    // A parent with 250 children, each a member of one batch in one environment.
+    const big = generation3RunId();
+    const bigBatch = `batch_${big}`;
+    const bigEnvironment = `env_${big}`;
+    await store.createRun(spannedInput(big, undefined));
+    const bigChildren: string[] = [];
+    for (let i = 0; i < 250; i++) {
+      const id = generation3RunId();
+      await store.createRun(
+        spannedInput(
+          id,
+          undefined,
+          childOf(big, {
+            batchId: bigBatch,
+            runtimeEnvironmentId: bigEnvironment,
+            createdAt: new Date(Date.UTC(2026, 2, 1, 9, 0, 0, i)),
+          })
+        )
+      );
+      bigChildren.push(id);
+    }
+    const memberReads = (calls: MonitoredCommand[]) =>
+      calls.filter(
+        (c) =>
+          (c.name === "hgetall" || c.name === "hmget") &&
+          bigChildren.includes(c.args[0].split(":").pop()!)
+      ).length;
+    const byParent = { parentTaskRunId: big };
+    const byBatch = { batchId: bigBatch, runtimeEnvironmentId: bigEnvironment };
+    for (const [name, call] of [
+      [
+        "childRuns",
+        async () =>
+          (
+            (await store.findRun(
+              { id: big },
+              { select: { id: true, childRuns: { select: { id: true } } } }
+            )) as { childRuns: Array<{ id: string }> }
+          ).childRuns,
+      ],
+      ["by parent", () => store.findRuns({ where: byParent, select: { id: true } })],
+      ["by batch", () => store.findRuns({ where: byBatch, select: { id: true } })],
+    ] as const) {
+      const { outcome, calls } = await windowed(call);
+      expect(outcome.map((row) => row.id).sort(), name).toEqual([...bigChildren].sort());
+      expect(count(calls, "sscan"), name).toBeGreaterThanOrEqual(3);
+      for (const scan of calls.filter((c) => c.name === "sscan")) {
+        expect(scan.args.slice(2), name).toEqual(["COUNT", "100"]);
+      }
+      expect(memberReads(calls), name).toBe(250);
+    }
+    // One run by its parent stops after the page that keeps it.
+    const one = await windowed(() => store.findRun({ parentTaskRunId: big }));
+    expect(bigChildren).toContain(one.outcome?.id);
+    expect(memberReads(one.calls)).toBeLessThan(250);
+    const firstPage = await windowed(() => store.findRuns({ where: byParent, take: 50 }));
+    expect(firstPage.outcome).toHaveLength(50);
+    expect(memberReads(firstPage.calls)).toBeLessThan(250);
+    const latest = await store.findRuns({
+      where: byParent,
+      take: 50,
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    expect(latest.map((row) => row.id)).toEqual(bigChildren.slice(-50).reverse());
+
+    // A parent with no child, a batch with no member: one SSCAN each.
+    const childless = generation3RunId();
+    for (const [name, call, answer] of [
+      ["findRuns by parent", () => store.findRuns({ where: { parentTaskRunId: childless } }), []],
+      ["findRun by parent", () => store.findRun({ parentTaskRunId: childless }), null],
+      [
+        "findRuns by batch",
+        () =>
+          store.findRuns({
+            where: { batchId: `batch_${childless}`, runtimeEnvironmentId: `env_${childless}` },
+          }),
+        [],
+      ],
+    ] as const) {
+      const { outcome, calls } = await windowed<unknown>(call);
+      expect(outcome, name).toEqual(answer);
+      expect(
+        calls.map((c) => c.name),
+        name
+      ).toEqual(["sscan"]);
+    }
+
+    // Planted members, under both forms: an unknown id and a run of another parent or batch.
+    const errorStore = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    const p4 = generation3RunId();
+    const b4 = `batch_${p4}`;
+    const env4 = `env_${p4}`;
+    const real = generation3RunId();
+    const elsewhere = generation3RunId();
+    const otherBatch = generation3RunId();
+    await store.createRun(spannedInput(p4, undefined));
+    await store.createRun(
+      spannedInput(real, undefined, childOf(p4, { batchId: b4, runtimeEnvironmentId: env4 }))
+    );
+    await store.createRun(spannedInput(elsewhere, undefined, childOf(`parent_${elsewhere}`)));
+    await store.createRun(
+      spannedInput(otherBatch, undefined, {
+        batchId: `batch_${otherBatch}`,
+        runtimeEnvironmentId: env4,
+      })
+    );
+    const p4Children = activeRunChildrenEntryKey(p4);
+    const b4Members = activeRunBatchMembersEntryKey(env4, b4);
+    await client.sadd(p4Children, elsewhere);
+    await client.sadd(b4Members, otherBatch);
+    const plantedReads = async (s: ActiveRunStore) => {
+      const unknownChild = generation3RunId();
+      const unknownMember = generation3RunId();
+      await client.sadd(p4Children, unknownChild);
+      await client.sadd(b4Members, unknownMember);
+      const reads = {
+        childRuns: await s.findRun(
+          { id: p4 },
+          { select: { id: true, childRuns: { select: { id: true } } } }
+        ),
+        byParent: (await s.findRuns({ where: { parentTaskRunId: p4 } })).map((run) => run.id),
+        oneByParent: (await s.findRun({ parentTaskRunId: p4 }))?.id,
+        byBatch: (await s.findRuns({ where: { batchId: b4, runtimeEnvironmentId: env4 } })).map(
+          (run) => run.id
+        ),
+      };
+      return {
+        reads,
+        unknownGone: [
+          await client.sismember(p4Children, unknownChild),
+          await client.sismember(b4Members, unknownMember),
+        ],
+        mismatchKept: [
+          await client.sismember(p4Children, elsewhere),
+          await client.sismember(b4Members, otherBatch),
+        ],
+      };
+    };
+    const expectedPlanted = {
+      reads: {
+        childRuns: { id: p4, childRuns: [{ id: real }] },
+        byParent: [real],
+        oneByParent: real,
+        byBatch: [real],
+      },
+      unknownGone: [0, 0],
+      mismatchKept: [1, 1],
+    };
+    expect(await plantedReads(store)).toEqual(expectedPlanted);
+    expect(await plantedReads(errorStore)).toEqual(expectedPlanted);
+
+    // The side each read goes to, with a second cluster as the replica client.
+    const { cluster: replicaCluster, client: replicaClient } = await startActiveRunCluster();
+    const replicaMonitor = await monitorCommands(replicaCluster.nodes);
+    try {
+      const lagging = new ActiveRunStore({ client, replicaClient });
+      const p5 = generation3RunId();
+      const c5 = generation3RunId();
+      await lagging.createRun(spannedInput(p5, undefined));
+      await lagging.createRun(spannedInput(c5, undefined, childOf(p5)));
+      // The replica holds the parent, its child and its children entry.
+      for (const id of [p5, c5]) {
+        const record = await client.hgetall(activeRunRecordKey(id));
+        await replicaClient.hset(activeRunRecordKey(id), record);
+      }
+      await replicaClient.sadd(activeRunChildrenEntryKey(p5), c5);
+      const sides = async (call: () => Promise<unknown>) => {
+        const [fromPrimary, fromReplica] = await Promise.all([
+          monitor.mark(),
+          replicaMonitor.mark(),
+        ]);
+        const outcome = await call();
+        const [toPrimary, toReplica] = await Promise.all([monitor.mark(), replicaMonitor.mark()]);
+        // Sorted: MONITOR merges the nodes' logs out of order.
+        const sent = (commands: MonitoredCommand[]) =>
+          clientCalls(commands)
+            .map((c) => [c.name, ...c.args].join(" "))
+            .sort();
+        return {
+          outcome,
+          primary: sent(monitor.commands().slice(fromPrimary, toPrimary)),
+          replica: sent(replicaMonitor.commands().slice(fromReplica, toReplica)),
+        };
+      };
+      const childrenSelect = { select: { id: true, childRuns: { select: { id: true } } } };
+      // A read by id with a select reads only its columns (`id`) from the parent's record.
+      const reads = [
+        `hmget ${activeRunRecordKey(p5)} id`,
+        `sscan ${activeRunChildrenEntryKey(p5)} 0 COUNT 100`,
+        `hmget ${activeRunRecordKey(c5)} id parentTaskRunId`,
+      ].sort();
+      const branded = markReadReplicaClient({}) as unknown as ReadClient;
+      for (const [name, replica] of [
+        ["no client", undefined],
+        ["a branded replica", branded],
+      ] as const) {
+        const read = await sides(() => lagging.findRun({ id: p5 }, childrenSelect, replica));
+        expect(read, name).toEqual({
+          outcome: { id: p5, childRuns: [{ id: c5 }] },
+          primary: [],
+          replica: reads,
+        });
+      }
+      const writer = {} as ReadClient;
+      for (const [name, call] of [
+        [
+          "the primary read client",
+          () => lagging.findRun({ id: p5 }, childrenSelect, lagging.primaryReadClient),
+        ],
+        ["a writer", () => lagging.findRun({ id: p5 }, childrenSelect, writer)],
+        ["findRunOnPrimary", () => lagging.findRunOnPrimary({ id: p5 }, childrenSelect)],
+      ] as const) {
+        const read = await sides(call);
+        expect(read, name).toEqual({
+          outcome: { id: p5, childRuns: [{ id: c5 }] },
+          primary: reads,
+          replica: [],
+        });
+      }
+
+      // A child's parent is read on the side its client names, by id and from an entry.
+      const parentSelect = { select: { id: true, parentTaskRun: { select: { id: true } } } };
+      const childRead = await sides(() => lagging.findRun({ id: c5 }, parentSelect));
+      expect(childRead).toEqual({
+        outcome: { id: c5, parentTaskRun: { id: p5 } },
+        primary: [],
+        replica: [
+          `hmget ${activeRunRecordKey(c5)} id parentTaskRunId`,
+          `hmget ${activeRunRecordKey(p5)} id`,
+        ].sort(),
+      });
+      const entryRead = await sides(() =>
+        lagging.findRuns(
+          { where: { parentTaskRunId: p5 }, ...parentSelect },
+          lagging.primaryReadClient
+        )
+      );
+      expect(entryRead).toEqual({
+        outcome: [{ id: c5, parentTaskRun: { id: p5 } }],
+        primary: [
+          `hmget ${activeRunRecordKey(p5)} id`,
+          `sscan ${activeRunChildrenEntryKey(p5)} 0 COUNT 100`,
+          `hmget ${activeRunRecordKey(c5)} id parentTaskRunId`,
+        ].sort(),
+        replica: [],
+      });
+
+      // A child listed on the replica before its record arrives there: lag, so it is kept, with
+      // one EXISTS on the primary.
+      const c6 = generation3RunId();
+      await lagging.createRun(spannedInput(c6, undefined, childOf(p5)));
+      await replicaClient.sadd(activeRunChildrenEntryKey(p5), c6);
+      const lagRead = await sides(() => lagging.findRun({ id: p5 }, childrenSelect));
+      expect(lagRead.outcome).toEqual({ id: p5, childRuns: [{ id: c5 }] });
+      expect(lagRead.primary).toEqual([`exists ${activeRunRecordKey(c6)}`]);
+      for (const side of [client, replicaClient]) {
+        expect(await side.sismember(activeRunChildrenEntryKey(p5), c6)).toBe(1);
+      }
+
+      // The cancel reads the columns of its own record it answers, and the children, on the primary.
+      const cancelled = await sides(() =>
+        lagging.cancelRun(
+          p5,
+          { error: { type: "STRING_ERROR", raw: "Canceled by user" } },
+          { select: { id: true, childRuns: { select: { id: true } } } }
+        )
+      );
+      expect(
+        (cancelled.outcome as { childRuns: Array<{ id: string }> }).childRuns
+          .map((row) => row.id)
+          .sort()
+      ).toEqual([c5, c6].sort());
+      expect(cancelled.replica).toEqual([]);
+      expect(
+        cancelled.primary.filter((c) => !c.startsWith("evalsha") && !c.startsWith("eval")).sort()
+      ).toEqual(
+        [
+          `hmget ${activeRunRecordKey(p5)} id`,
+          `sscan ${activeRunChildrenEntryKey(p5)} 0 COUNT 100`,
+          `hmget ${activeRunRecordKey(c5)} id parentTaskRunId`,
+          `hmget ${activeRunRecordKey(c6)} id parentTaskRunId`,
+        ].sort()
+      );
+    } finally {
+      await replicaMonitor.stop();
+      await replicaClient.quit();
+      await replicaCluster.stop();
+    }
+  });
+
+  // Catches: a relative read more than once, answered unprojected or with an `id` its sub-select
+  // does not name, a relative not held answered "not held" under the default form or not named
+  // under the error form, a refusal after a command, or a children read inside a unit.
+  it("relations of spawned runs", async () => {
+    const errorStore = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    const windowed = async (call: () => Promise<unknown>) => {
+      const from = await monitor.mark();
+      const outcome = await call().catch((error: unknown) => error);
+      const to = await monitor.mark();
+      return {
+        outcome,
+        calls: clientCalls(monitor.commands().slice(from, to)).map((c) =>
+          [c.name, ...c.args].join(" ")
+        ),
+      };
+    };
+    const r = generation3RunId();
+    const c = generation3RunId();
+    const g = generation3RunId();
+    await store.createRun(spannedInput(r, undefined, { depth: 0 }));
+    await store.createRun(
+      spannedInput(c, undefined, { parentTaskRunId: r, rootTaskRunId: r, depth: 1 })
+    );
+    await store.createRun(
+      spannedInput(g, undefined, { parentTaskRunId: c, rootTaskRunId: r, depth: 2 })
+    );
+    const fieldsRead = (id: string, ...columns: string[]) =>
+      `hmget ${activeRunRecordKey(id)} ${columns.join(" ")}`;
+    const childrenScan = (id: string) => `sscan ${activeRunChildrenEntryKey(id)} 0 COUNT 100`;
+
+    const included = (await store.findRun(
+      { id: g },
+      { include: { parentTaskRun: true, rootTaskRun: true } }
+    )) as Record<string, unknown>;
+    expect(included.parentTaskRun).toEqual(await store.findRun({ id: c }));
+    expect(included.rootTaskRun).toEqual(await store.findRun({ id: r }));
+    expect(included.id).toBe(g);
+
+    const narrowed = await windowed(() =>
+      store.findRun(
+        { id: c },
+        {
+          select: {
+            id: true,
+            parentTaskRun: { select: { friendlyId: true } },
+            rootTaskRun: { select: { friendlyId: true } },
+            childRuns: { select: { id: true } },
+          },
+        }
+      )
+    );
+    expect(narrowed.outcome).toEqual({
+      id: c,
+      parentTaskRun: { friendlyId: `run_${r}` },
+      rootTaskRun: { friendlyId: `run_${r}` },
+      childRuns: [{ id: g }],
+    });
+    expect(narrowed.calls[0]).toBe(fieldsRead(c, "id", "parentTaskRunId", "rootTaskRunId"));
+    expect(narrowed.calls.slice(1).sort()).toEqual(
+      [
+        fieldsRead(r, "id", "friendlyId"),
+        childrenScan(c),
+        fieldsRead(g, "id", "parentTaskRunId"),
+      ].sort()
+    );
+    const plain = await windowed(() =>
+      store.findRun({ id: c }, { select: { id: true, parentTaskRunId: true } })
+    );
+    expect(plain.calls).toEqual([fieldsRead(c, "id", "parentTaskRunId")]);
+    const rootParent = await windowed(() =>
+      store.findRun({ id: r }, { select: { parentTaskRun: { select: { id: true } } } })
+    );
+    expect(rootParent).toEqual({
+      outcome: { id: r, parentTaskRun: null },
+      calls: [fieldsRead(r, "id", "parentTaskRunId")],
+    });
+    const rootChildren = await windowed(() =>
+      store.findRun({ id: r }, { select: { childRuns: { select: { id: true } } } })
+    );
+    expect(rootChildren.outcome).toEqual({ id: r, childRuns: [{ id: c }] });
+    expect(rootChildren.calls.filter((call) => call.startsWith("sscan"))).toEqual([
+      childrenScan(r),
+    ]);
+
+    // Each distinct relative once: the root of both, the parent of one, and the parent of the other.
+    const set = await windowed(() =>
+      store.findRunsByIds([c, g], {
+        select: {
+          id: true,
+          parentTaskRun: { select: { id: true, depth: true } },
+          rootTaskRun: { select: { id: true } },
+        },
+      })
+    );
+    expect([...(set.outcome as Map<string, unknown>).entries()].sort()).toEqual(
+      [
+        [c, { id: c, parentTaskRun: { id: r, depth: 0 }, rootTaskRun: { id: r } }],
+        [g, { id: g, parentTaskRun: { id: c, depth: 1 }, rootTaskRun: { id: r } }],
+      ].sort()
+    );
+    expect(set.calls.sort()).toEqual(
+      [
+        fieldsRead(c, "id", "parentTaskRunId", "rootTaskRunId"),
+        fieldsRead(g, "id", "parentTaskRunId", "rootTaskRunId"),
+        fieldsRead(r, "id", "depth"),
+        fieldsRead(c, "id", "depth"),
+      ].sort()
+    );
+
+    // Refused, with no command after the run's record read; a key the store answers for no run is
+    // refused before that read.
+    const batched = generation3RunId();
+    await store.createRun(spannedInput(batched, undefined, { batchId: `batch_${batched}` }));
+    for (const [detail, id, select] of [
+      ["select.childRuns.take", r, { childRuns: { select: { id: true }, take: 1 } }],
+      ["select.childRuns.orderBy", r, { childRuns: { orderBy: { createdAt: "desc" } } }],
+      ["select.childRuns.where", r, { childRuns: { where: { status: "PENDING" } } }],
+      ["select.descendantRuns", r, { descendantRuns: true }],
+      ["select.batch", batched, { batch: { select: { id: true } } }],
+    ] as const) {
+      const refused = await windowed(() => store.findRun({ id }, { select: select as never }));
+      expect(refused.outcome, detail).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+      expect(refused.outcome, detail).toMatchObject({ operation: "findRun", detail });
+      expect(refused.calls, detail).toEqual(
+        detail === "select.descendantRuns"
+          ? []
+          : [detail === "select.batch" ? fieldsRead(id, "id", "batchId") : fieldsRead(id, "id")]
+      );
+    }
+    const nested = await windowed(() =>
+      store.findRun(
+        { id: c },
+        { select: { parentTaskRun: { select: { childRuns: { select: { id: true } } } } } }
+      )
+    );
+    expect(nested.outcome).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+    expect(nested.outcome).toMatchObject({ detail: "select.childRuns" });
+
+    // Inside a unit, a children read is refused before its SSCAN.
+    await store.runInTransaction(c, async (unit) => {
+      const inUnit = await windowed(() =>
+        unit.findRun({ id: c }, { select: { childRuns: { select: { id: true } } } })
+      );
+      expect(inUnit.outcome).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+      expect(inUnit.outcome).toMatchObject({ detail: "inside a transaction unit" });
+      expect(inUnit.calls.filter((call) => call.startsWith("sscan"))).toEqual([]);
+      const parentInUnit = await windowed(() =>
+        unit.findRun({ id: c }, { select: { parentTaskRun: { select: { id: true } } } })
+      );
+      expect(parentInUnit.outcome).toMatchObject({ detail: "inside a transaction unit" });
+      expect(parentInUnit.calls.filter((call) => call.includes(activeRunRecordKey(r)))).toEqual([]);
+    });
+
+    // A read by parent judges the whole predicate: no child of the root has this status.
+    expect(
+      await store.findRun({ parentTaskRunId: r, status: "COMPLETED_SUCCESSFULLY" })
+    ).toBeNull();
+    expect((await store.findRun({ parentTaskRunId: r, status: "PENDING_VERSION" }))?.id).toBe(c);
+
+    // A page of a set: only the page's rows have their relatives read.
+    const [first] = [c, g].sort();
+    const paged = await windowed(() =>
+      store.findRuns({
+        where: { id: { in: [c, g] } },
+        orderBy: { id: "asc" },
+        take: 1,
+        select: { id: true, parentTaskRun: { select: { id: true } } },
+      })
+    );
+    expect(paged.outcome).toEqual([{ id: first, parentTaskRun: { id: first === c ? r : c } }]);
+    expect(paged.calls.sort()).toEqual(
+      [
+        fieldsRead(c, "id", "parentTaskRunId"),
+        fieldsRead(g, "id", "parentTaskRunId"),
+        fieldsRead(first === c ? r : c, "id"),
+      ].sort()
+    );
+
+    // The parent moved out: null under the default form, "not held" naming it under the error form.
+    await client.del(activeRunRecordKey(c));
+    const parentSelect = { select: { id: true, parentTaskRun: { select: { id: true } } } };
+    const withoutParent = { id: g, parentTaskRun: null };
+    expect(await store.findRun({ id: g }, parentSelect)).toEqual(withoutParent);
+    expect(await store.findRunOrThrow({ id: g }, parentSelect)).toEqual(withoutParent);
+    for (const call of [
+      () => errorStore.findRun({ id: g }, parentSelect),
+      () => errorStore.findRunOrThrow({ id: g }, parentSelect),
+    ]) {
+      const thrown = await call().catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(ActiveRunNotHeldError);
+      expect(thrown).toMatchObject({ runIds: [c], heldResult: withoutParent });
+    }
+    const unknown = generation3RunId();
+    const setThrown = await errorStore
+      .findRuns({ where: { id: { in: [g, unknown] } }, ...parentSelect })
+      .catch((error: unknown) => error);
+    expect(setThrown).toBeInstanceOf(ActiveRunNotHeldError);
+    expect(setThrown).toMatchObject({ runIds: [unknown, c] });
+    for (const s of [store, errorStore]) {
+      expect(await s.findRuns({ where: { parentTaskRunId: c }, ...parentSelect })).toEqual([
+        withoutParent,
+      ]);
+    }
+    // A run not held that is also a relative not held is named once.
+    const both = await errorStore
+      .findRuns({ where: { id: { in: [g, c] } }, ...parentSelect })
+      .catch((error: unknown) => error);
+    expect(both).toMatchObject({ runIds: [c] });
+    // A committed cancel never rejects for a relative not held, under the error form too.
+    expect(
+      await errorStore.cancelRun(
+        g,
+        { error: { type: "STRING_ERROR", raw: "Canceled by user" } },
+        { select: { id: true, status: true, parentTaskRun: { select: { id: true } } } }
+      )
+    ).toEqual({ id: g, status: "CANCELED", parentTaskRun: null });
+  });
+
+  // Catches: a parent, root, child or batch member read whole (HGETALL, payload and output
+  // included) though the read's `select` needs only a few of its columns.
+  it("relatives and set entries read only the columns their projection needs", async () => {
+    const recordReads = async (call: () => Promise<unknown>, ids: string[]) => {
+      const keys = new Map(ids.map((id) => [activeRunRecordKey(id), id]));
+      const from = await monitor.mark();
+      const outcome = await call();
+      const calls = clientCalls(await commandsSince(monitor, from))
+        .filter((c) => keys.has(c.args[0]))
+        .map((c) => [c.name, keys.get(c.args[0]), ...c.args.slice(1)].join(" "))
+        .sort();
+      return { outcome, calls };
+    };
+    const payload = JSON.stringify({ large: "x".repeat(64 * 1024) });
+    const parent = generation3RunId();
+    const first = generation3RunId();
+    const second = generation3RunId();
+    const environmentId = `env_${parent}`;
+    const batchId = `batch_${parent}`;
+    await store.createRun(spannedInput(parent, undefined, { depth: 0, payload }));
+    for (const [child, seconds] of [
+      [first, 2],
+      [second, 1],
+    ] as const) {
+      await store.createRun(
+        spannedInput(child, `span_${parent}`, {
+          parentTaskRunId: parent,
+          rootTaskRunId: parent,
+          depth: 1,
+          payload,
+          batchId,
+          runtimeEnvironmentId: environmentId,
+          createdAt: at(seconds),
+        })
+      );
+    }
+    const whole = new Map<string, Record<string, unknown>>();
+    for (const id of [parent, first, second]) {
+      whole.set(id, (await store.findRun({ id })) as Record<string, unknown>);
+    }
+    const pick = (id: string, columns: string[]) =>
+      Object.fromEntries(columns.map((column) => [column, whole.get(id)?.[column]]));
+    const children = [first, second];
+
+    // A parent that is also the root: read once, for the columns of both sub-projections.
+    const relatives = await recordReads(
+      () =>
+        store.findRun(
+          { id: first },
+          {
+            select: {
+              id: true,
+              parentTaskRun: { select: { friendlyId: true } },
+              rootTaskRun: { select: { status: true } },
+            },
+          }
+        ),
+      [parent]
+    );
+    expect(relatives).toEqual({
+      outcome: {
+        id: first,
+        parentTaskRun: pick(parent, ["friendlyId"]),
+        rootTaskRun: pick(parent, ["status"]),
+      },
+      calls: [`hmget ${parent} id friendlyId status`],
+    });
+
+    // The children of the engine's cancel select, and a read by parent with an order.
+    const childRuns = await recordReads(
+      () => store.findRun({ id: parent }, { select: { childRuns: { select: { id: true } } } }),
+      children
+    );
+    expect((childRuns.outcome as { childRuns: unknown[] }).childRuns).toEqual(
+      expect.arrayContaining([{ id: first }, { id: second }])
+    );
+    expect(childRuns.calls).toEqual(children.map((id) => `hmget ${id} id parentTaskRunId`).sort());
+    const byParent = await recordReads(
+      () =>
+        store.findRuns({
+          where: { parentTaskRunId: parent },
+          select: { id: true, status: true },
+          orderBy: { createdAt: "asc" },
+        }),
+      children
+    );
+    expect(byParent).toEqual({
+      outcome: [second, first].map((id) => pick(id, ["id", "status"])),
+      calls: children.map((id) => `hmget ${id} id status parentTaskRunId createdAt`).sort(),
+    });
+    const oneByParent = await recordReads(
+      () => store.findRun({ parentTaskRunId: parent }, { select: { id: true } }),
+      children
+    );
+    expect(children.map((id) => ({ id }))).toContainEqual(oneByParent.outcome);
+    expect(oneByParent.calls).toEqual(
+      children.map((id) => `hmget ${id} id parentTaskRunId`).sort()
+    );
+
+    // The batch members, as the batch results read them, and the parent span entry.
+    const members = await recordReads(
+      () =>
+        store.findRuns({
+          where: { batchId, runtimeEnvironmentId: environmentId },
+          select: { id: true, friendlyId: true },
+        }),
+      children
+    );
+    expect(members.outcome).toEqual(
+      expect.arrayContaining(children.map((id) => pick(id, ["id", "friendlyId"])))
+    );
+    expect(members.calls).toEqual(
+      children.map((id) => `hmget ${id} id friendlyId batchId runtimeEnvironmentId`).sort()
+    );
+    const bySpan = await recordReads(
+      () => store.findRuns({ where: { parentSpanId: `span_${parent}` }, select: { id: true } }),
+      children
+    );
+    expect(bySpan.outcome).toEqual(expect.arrayContaining(children.map((id) => ({ id }))));
+    expect(bySpan.calls).toEqual(children.map((id) => `hmget ${id} id parentSpanId`).sort());
+
+    // With no `select`, or a relation named `true` or by `include`, the whole record, as before.
+    const included = await recordReads(
+      () => store.findRun({ id: first }, { include: { parentTaskRun: true } }),
+      [parent]
+    );
+    expect((included.outcome as { parentTaskRun: unknown }).parentTaskRun).toEqual(
+      whole.get(parent)
+    );
+    expect(included.calls).toEqual([`hgetall ${parent}`]);
+    const wholeChildren = await recordReads(
+      () => store.findRuns({ where: { parentTaskRunId: parent } }),
+      children
+    );
+    expect(wholeChildren.outcome).toEqual(
+      expect.arrayContaining(children.map((id) => whole.get(id)))
+    );
+    expect(wholeChildren.calls).toEqual(children.map((id) => `hgetall ${id}`).sort());
+  });
+
+  // Catches: an attempt or status write whose projection names a parent, a root or a batch its run
+  // has, which the write does not answer, refused only after it committed.
+  it("a write naming a relation its run has commits nothing", async () => {
+    const parent = generation3RunId();
+    await store.createRun(birthInput(parent));
+    const child = generation3RunId();
+    await createdAndLocked(store, child, {
+      parentTaskRunId: parent,
+      rootTaskRunId: parent,
+      depth: 1,
+      batchId: `batch_${child}`,
+    });
+    const writes: Array<[string, (select: Prisma.TaskRunSelect) => Promise<unknown>]> = [
+      ["startAttempt", (select) => store.startAttempt(child, FIRST_ATTEMPT, { select })],
+      [
+        "recordRetryOutcome",
+        (select) =>
+          store.recordRetryOutcome(child, { usageDurationMs: 1, costInCents: 1 }, { select }),
+      ],
+      [
+        "completeAttemptSuccess",
+        (select) => store.completeAttemptSuccess(child, completionOf(child), { select }),
+      ],
+      [
+        "failRunPermanently",
+        (select) => store.failRunPermanently(child, failureOf("CRASHED"), { select }),
+      ],
+      [
+        "suspendForCheckpoint",
+        (select) =>
+          store.suspendForCheckpoint(child, {
+            include: Object.fromEntries(
+              Object.keys(select)
+                .filter((key) => key !== "id")
+                .map((key) => [key, true])
+            ),
+          }),
+      ],
+      ["resumeFromCheckpoint", (select) => store.resumeFromCheckpoint(child, { select })],
+    ];
+    for (const relation of ["parentTaskRun", "rootTaskRun", "batch"]) {
+      for (const [operation, write] of writes) {
+        const label = `${operation} naming ${relation}`;
+        const before = await runState(client, child);
+        const outcome = await write({ id: true, [relation]: { select: { id: true } } }).catch(
+          (error: unknown) => error
+        );
+        expect(outcome, label).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+        const kind = operation === "suspendForCheckpoint" ? "include" : "select";
+        expect(outcome, label).toMatchObject({ operation, detail: `${kind}.${relation}` });
+        expect(await runState(client, child), label).toEqual(before);
+      }
+    }
+  });
+
+  // Catches: a cancel that commits before its relations are read or its projection is checked, so
+  // a children read that fails, or a refused projection, rejects a cancel that took effect, and the
+  // engine's retry adds the attempt's usage again.
+  it("a cancel that cannot answer commits nothing", async () => {
+    const parent = generation3RunId();
+    const child = generation3RunId();
+    await store.createRun(spannedInput(parent, undefined, { depth: 0 }));
+    await store.createRun(
+      spannedInput(child, undefined, { parentTaskRunId: parent, rootTaskRunId: parent, depth: 1 })
+    );
+    const cancelData = {
+      error: { type: "STRING_ERROR" as const, raw: "Canceled by user" },
+      usageDurationMs: 1_500,
+      costInCents: 3,
+    };
+    // A projection this store refuses, by the children read and by the projection.
+    for (const [detail, select] of [
+      ["select.childRuns.take", { id: true, childRuns: { select: { id: true }, take: 1 } }],
+      ["select.descendantRuns", { id: true, descendantRuns: true }],
+    ] as const) {
+      const before = await runState(client, parent);
+      const refused = await store
+        .cancelRun(parent, cancelData, { select: select as never })
+        .catch((error: unknown) => error);
+      expect(refused, detail).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+      expect(refused, detail).toMatchObject({ operation: "cancelRun", detail });
+      expect(await runState(client, parent), detail).toEqual(before);
+    }
+
+    // A user denied SSCAN on every node: the children read fails as a refused command does.
+    const username = `cancel_no_sscan_${parent}`;
+    const masters = client.nodes("master");
+    const grant = (rule: string) =>
+      Promise.all(masters.map((node) => node.call("ACL", "SETUSER", username, rule)));
+    await Promise.all(
+      masters.map((node) =>
+        node.call("ACL", "SETUSER", username, "on", ">secret", "~*", "&*", "+@all", "-sscan")
+      )
+    );
+    const denied = createRedisClusterClient({
+      nodes: cluster.nodes,
+      redisOptions: { username, password: "secret" },
+    });
+    try {
+      const deniedStore = new ActiveRunStore({ client: denied });
+      const cancel = () =>
+        deniedStore.cancelRun(parent, cancelData, {
+          select: { id: true, status: true, childRuns: { select: { id: true } } },
+        });
+      const state = await runState(client, parent);
+      const refused = await cancel().catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(SnapshotReadUnavailableError);
+      expect(refused).toMatchObject({ cause: { message: expect.stringMatching(/^NOPERM/) } });
+      expect(await runState(client, parent)).toEqual(state);
+
+      // The retry, once the read works, commits the usage once.
+      await grant("+sscan");
+      expect(await cancel()).toEqual({
+        id: parent,
+        status: "CANCELED",
+        childRuns: [{ id: child }],
+      });
+      expect(await store.findRun({ id: parent })).toMatchObject({
+        status: "CANCELED",
+        usageDurationMs: 1_500,
+        costInCents: 3,
+      });
+    } finally {
+      denied.disconnect();
+      await Promise.all(masters.map((node) => node.call("ACL", "DELUSER", username)));
+    }
+  });
+
+  // Catches: a cancel whose read before its write fetches the whole record, payload included,
+  // though its answer needs only the selected columns and the id columns of the named relations.
+  it("a cancel reads only the columns its answer needs before its write", async () => {
+    const parent = generation3RunId();
+    const child = generation3RunId();
+    const payload = JSON.stringify({ large: "x".repeat(64 * 1024) });
+    await store.createRun(spannedInput(parent, undefined, { depth: 0, payload }));
+    await store.createRun(
+      spannedInput(child, undefined, {
+        parentTaskRunId: parent,
+        rootTaskRunId: parent,
+        depth: 1,
+        payload,
+      })
+    );
+    const cancelData = { error: { type: "STRING_ERROR" as const, raw: "Canceled by user" } };
+    // The engine's `RunAttemptSystem.cancelRun` select, copied, and one naming a parent only.
+    const engineSelect = {
+      id: true,
+      friendlyId: true,
+      status: true,
+      attemptNumber: true,
+      spanId: true,
+      batchId: true,
+      createdAt: true,
+      completedAt: true,
+      taskEventStore: true,
+      parentTaskRunId: true,
+      delayUntil: true,
+      updatedAt: true,
+      runtimeEnvironmentId: true,
+      associatedWaitpoint: { select: { id: true } },
+      childRuns: { select: { id: true } },
+    };
+    const parentSelect = { id: true, status: true, parentTaskRun: { select: { id: true } } };
+    for (const [runId, select, columns] of [
+      [
+        parent,
+        engineSelect,
+        [
+          "id",
+          "friendlyId",
+          "status",
+          "attemptNumber",
+          "spanId",
+          "batchId",
+          "createdAt",
+          "completedAt",
+          "taskEventStore",
+          "parentTaskRunId",
+          "delayUntil",
+          "updatedAt",
+          "runtimeEnvironmentId",
+        ],
+      ],
+      [child, parentSelect, ["id", "status", "parentTaskRunId"]],
+    ] as const) {
+      const recordKey = activeRunRecordKey(runId);
+      const from = await monitor.mark();
+      const cancelled = await store.cancelRun(runId, cancelData, { select: select as never });
+      const commands = await commandsSince(monitor, from);
+      // The reads of the run's record the store sends itself, outside the commit script.
+      const recordReads = clientCalls(commands)
+        .filter((c) => c.args[0] === recordKey)
+        .map((c) => [c.name, ...c.args.slice(1)].join(" "));
+      expect(recordReads, runId).toEqual([`hmget ${columns.join(" ")}`]);
+      // The record reads the commit script makes for its reply, without the frame's status and
+      // organisation: the same columns, and no HGETALL.
+      const scriptReads = commands
+        .filter(
+          (c) => c.script && c.args[0] === recordKey && (c.name === "hgetall" || c.name === "hmget")
+        )
+        .map((c) => [c.name, ...c.args.slice(1)].join(" "))
+        .filter((read) => read !== "hmget status organizationId");
+      expect(scriptReads, runId).toEqual([`hmget ${columns.join(" ")}`]);
+      // The answer is the one a read after the cancel gives.
+      expect(cancelled, runId).toEqual(await store.findRun({ id: runId }, { select } as never));
+    }
+    expect(
+      await store.findRun({ id: parent }, { select: { status: true, childRuns: true } })
+    ).toMatchObject({ status: "CANCELED", childRuns: [{ id: child }] });
+
+    // A run not held is answered as the write answers it, under both forms, and nothing is written.
+    const strict = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    for (const target of [store, strict]) {
+      const absent = generation3RunId();
+      const outcome = await target
+        .cancelRun(absent, cancelData, { select: engineSelect as never })
+        .catch((error: unknown) => error);
+      expect(outcome).toBeInstanceOf(ActiveRunNotHeldError);
+      expect(await client.exists(activeRunRecordKey(absent))).toBe(0);
+    }
   });
 
   // Catches: a key clear, by run id or by public ids, whose reply carries the run's record (its

@@ -13,6 +13,10 @@
  * - `activeRunSpanEntryKey(environmentId, spanId)`: a string holding the run id, tagged by the
  *   environment id with the span id;
  * - `activeRunParentSpanEntryKey(parentSpanId)`: a set of run ids, tagged by the parent span id;
+ * - `activeRunChildrenEntryKey(parentRunId)`: a set of child run ids, in the parent's slot (the tag
+ *   of the parent's record);
+ * - `activeRunBatchMembersEntryKey(environmentId, batchId)`: a set of run ids, tagged by the batch
+ *   id, the tag of every other key of a batch;
  * - `activeRunUnsettledStreamKey(partition)`: the partition's stream of runs whose entries may not
  *   all be written yet, shared by every run of the partition and never given a lifetime;
  * - `activeRunRepairLeaseKey()`: the repair reader's fleet lease, the only one of them with a
@@ -125,6 +129,17 @@ export function activeRunSpanEntryKey(environmentId: string, spanId: string): st
 /** The ids of the runs with this parent span id: a set. */
 export function activeRunParentSpanEntryKey(parentSpanId: string): string {
   return `${ACTIVE_RUN_NAMESPACE}:pspan:{${partitionTag(runToPartition(parentSpanId))}}:${parentSpanId}`;
+}
+
+/** The ids of the runs whose parent is this run: a set, in the parent's slot. */
+export function activeRunChildrenEntryKey(parentRunId: string): string {
+  return `${ACTIVE_RUN_NAMESPACE}:children:{${runTag(parentRunId)}}:${parentRunId}`;
+}
+
+/** The ids of the runs of this batch in this environment: a set, under the batch id's tag. */
+export function activeRunBatchMembersEntryKey(environmentId: string, batchId: string): string {
+  const tag = partitionTag(runToPartition(batchId));
+  return `${ACTIVE_RUN_NAMESPACE}:batch:{${tag}}:${environmentId}:${batchId}`;
 }
 
 /** The partition's stream of runs listed for repair, one entry per create with field `runId`. */

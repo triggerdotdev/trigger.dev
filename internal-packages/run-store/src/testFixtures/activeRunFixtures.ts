@@ -215,8 +215,9 @@ export function generation3RunId(): string {
 /**
  * A create input in the shape the run-ops store tests build, with the public id `run_<runId>`,
  * synthetic organisation, project and environment ids, and every field the active run store's
- * create serves set to a value other than its create default. It leaves out the fields of the
- * groups that store refuses at create: parent and child, and batch membership.
+ * create serves set to a value other than its create default. It leaves out the idempotency keys,
+ * delay and debounce, and the parent, root and batch: the store accepts each at create, and a test
+ * that needs one sets it.
  */
 export function buildActiveRunCreateInput(
   runId: string,
