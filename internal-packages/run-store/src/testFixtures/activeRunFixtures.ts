@@ -6,6 +6,8 @@ import type {
   CreateRunData,
   CreateRunInput,
   CreateRunSnapshotInput,
+  LockRunData,
+  LockSnapshotInput,
 } from "../types.js";
 
 const INT_MAX = 2_147_483_647;
@@ -317,5 +319,50 @@ export function buildActiveRunSnapshotInput(
     workerId: `worker_${runId}`,
     runnerId: `runner_${runId}`,
     ...overrides,
+  };
+}
+
+/**
+ * A lock's input for the run `buildActiveRunCreateInput` creates: every lock column a value other
+ * than the create's, and the snapshot in the run's organisation, with no completed waitpoints. The
+ * caller sets the snapshot's id, time and previous snapshot.
+ */
+export function buildActiveRunLockInput(
+  runId: string,
+  overrides: {
+    snapshot: {
+      id: string;
+      createdAt: Date;
+      previousSnapshotId: string;
+    } & Partial<LockSnapshotInput>;
+  } & Partial<Omit<LockRunData, "snapshot">>
+): LockRunData {
+  const { snapshot, ...lock } = overrides;
+  return {
+    lockedAt: new Date("2026-03-01T10:00:01.001Z"),
+    lockedById: `task_${runId}`,
+    lockedToVersionId: "worker_version_lock",
+    lockedQueueId: `queue_lock_${runId}`,
+    lockedRetryConfig: { maxAttempts: 4 },
+    startedAt: new Date("2026-03-01T10:00:01.002Z"),
+    baseCostInCents: 0.5,
+    machinePreset: "medium-1x",
+    taskVersion: "20260301.2",
+    sdkVersion: "4.6.0",
+    cliVersion: "4.6.1",
+    maxDurationInSeconds: 1_800,
+    maxAttempts: 4,
+    ...lock,
+    snapshot: {
+      environmentId: `env_${runId}`,
+      environmentType: "PRODUCTION",
+      projectId: `proj_${runId}`,
+      organizationId: `org_${runId}`,
+      completedWaitpointIds: [],
+      completedWaitpointOrder: [],
+      workerId: `worker_${runId}`,
+      runnerId: `runner_${runId}`,
+      ...snapshot,
+    },
   };
 }

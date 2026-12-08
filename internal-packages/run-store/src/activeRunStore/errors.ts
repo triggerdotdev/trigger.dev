@@ -30,18 +30,20 @@ const SYNCHRONOUS_OPERATIONS: ReadonlySet<string> = new Set([
 
 /**
  * Operations this store does not serve yet. Each one rejects with ActiveRunStoreUnsupportedError
- * naming it (a synchronous operation throws it), sends no command and reads none of its arguments.
+ * naming it and carrying `detail` (a synchronous operation throws it), sends no command and reads
+ * none of its arguments.
  */
 export function refuseOperations<K extends keyof RunStoreOperations>(
-  names: readonly K[]
+  names: readonly K[],
+  detail?: string
 ): Pick<RunStoreOperations, K> {
   const operations: Record<string, () => unknown> = {};
   for (const name of names) {
     operations[name] = SYNCHRONOUS_OPERATIONS.has(name)
       ? () => {
-          throw new ActiveRunStoreUnsupportedError(name);
+          throw new ActiveRunStoreUnsupportedError(name, detail);
         }
-      : () => Promise.reject(new ActiveRunStoreUnsupportedError(name));
+      : () => Promise.reject(new ActiveRunStoreUnsupportedError(name, detail));
   }
   return operations as unknown as Pick<RunStoreOperations, K>;
 }

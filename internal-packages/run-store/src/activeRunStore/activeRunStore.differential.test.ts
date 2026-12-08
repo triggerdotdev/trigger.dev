@@ -44,11 +44,12 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 import { PostgresRunStore } from "../PostgresRunStore.js";
 import {
   buildActiveRunCreateInput,
+  buildActiveRunLockInput,
   buildActiveRunSnapshotInput,
   generation3RunId,
   minimalCreateRunData,
 } from "../testFixtures/activeRunFixtures.js";
-import type { CreateRunData, RunStore } from "../types.js";
+import type { CreateRunData, LockRunData, RunStore } from "../types.js";
 import { ActiveRunStore } from "./activeRunStore.js";
 import { ActiveRunStoreUnsupportedError } from "./errors.js";
 
@@ -604,6 +605,35 @@ async function threeBlocked(store: RunStore, runId: string) {
 }
 
 const UNMATCHED_EDGE_ID = "00000000-0000-4000-8000-000000000000";
+
+function queueCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Queue and dequeue", run, ...options };
+}
+
+function unitCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Transaction unit", run, ...options };
+}
+
+// The lock after the birth.
+const lockInput = (runId: string, extra: Partial<Omit<LockRunData, "snapshot">> = {}) =>
+  buildActiveRunLockInput(runId, {
+    snapshot: {
+      id: `lock_${runId}`,
+      createdAt: snapshotAt(1),
+      previousSnapshotId: `birth_${runId}`,
+    },
+    ...extra,
+  });
+
+const MOVED = { select: { id: true, status: true }, workerQueue: "worker-queue-moved" };
 
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
@@ -1419,6 +1449,104 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
     await entryRun(store, runId, 0);
     return store.findRuns({ where: { parentTaskRunId: runId } });
   }),
+  queueCase(
+    "lockRunToWorker after the birth, then the run and the latest",
+    async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const locked = await store.lockRunToWorker(runId, lockInput(runId));
+      return {
+        locked,
+        run: await store.findRun({ id: runId }),
+        latest: snapshotOutcome(await store.findLatestExecutionSnapshot(runId)),
+      };
+    }
+  ),
+  queueCase("lockRunToWorker with null versions and limits, then the run", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const locked = await store.lockRunToWorker(
+      runId,
+      lockInput(runId, {
+        sdkVersion: null,
+        cliVersion: null,
+        maxDurationInSeconds: null,
+        maxAttempts: undefined,
+        lockedRetryConfig: undefined,
+      })
+    );
+    // The lock answers `lockedRunSelect` only; the versions it leaves are read from the run.
+    return { locked, run: await store.findRun({ id: runId }) };
+  }),
+  queueCase(
+    "lockRunToWorker for a run never created",
+    (store, runId) => store.lockRunToWorker(runId, lockInput(runId)),
+    { throws: true }
+  ),
+  queueCase("requeueRun to another worker queue, then the run", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const requeued = await store.requeueRun(runId, {
+      select: { id: true, status: true, attemptNumber: true },
+      workerQueue: "worker-queue-moved",
+    });
+    return { requeued, run: await store.findRun({ id: runId }) };
+  }),
+  queueCase(
+    "requeueRun with an id select and no worker queue, then the run",
+    async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const requeued = await store.requeueRun(runId, { select: { id: true } });
+      return { requeued, run: await store.findRun({ id: runId }) };
+    }
+  ),
+  queueCase(
+    "requeueRun for a run never created",
+    (store, runId) => store.requeueRun(runId, { select: { id: true } }),
+    { throws: true }
+  ),
+  unitCase("a unit that requeues and reads the run back", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const value = await store.runInTransaction(runId, async (unit, tx) => {
+      await unit.requeueRun(runId, MOVED, tx);
+      return unit.findRunOrThrow({ id: runId }, tx);
+    });
+    return { value, run: await store.findRun({ id: runId }) };
+  }),
+  unitCase("a unit that requeues and then throws", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    let calls = 0;
+    const error = await outcomeOf(() =>
+      store.runInTransaction(runId, async (unit, tx) => {
+        calls++;
+        await unit.requeueRun(runId, MOVED, tx);
+        throw new Error("callback failed");
+      })
+    );
+    return { error, calls, run: await store.findRun({ id: runId }) };
+  }),
+  unitCase("a unit of a requeue and a snapshot", async (store, runId) => {
+    await createdWithBirth(store, runId);
+    const value = await store.runInTransaction(runId, async (unit, tx) => {
+      const requeued = await unit.requeueRun(runId, MOVED, tx);
+      const written = await unit.createExecutionSnapshot(
+        transitionInput(runId, 1, {
+          run: { id: runId, status: "PENDING" },
+          snapshot: { executionStatus: "QUEUED", description: "Run was QUEUED" },
+        }),
+        tx
+      );
+      return { requeued, written: snapshotOutcome(written, { write: true }) };
+    });
+    return {
+      value,
+      run: await store.findRun({ id: runId }),
+      latest: snapshotOutcome(await store.findLatestExecutionSnapshot(runId)),
+    };
+  }),
+  unitCase(
+    "a unit that requeues a run never created",
+    (store, runId) =>
+      store.runInTransaction(runId, (unit, tx) => unit.requeueRun(runId, MOVED, tx)),
+    { throws: true }
+  ),
   {
     name: "findRun for an unknown id with a select naming runtimeEnvironment",
     group: "Reads by id",

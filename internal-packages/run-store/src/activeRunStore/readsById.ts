@@ -1,7 +1,7 @@
 import { boundedIn, Prisma, type TaskRun } from "@trigger.dev/database";
+import { readActiveRunRecord } from "./activeRunWrite.js";
 import { readTarget, type ActiveRunStoreContext, type RunStoreOperations } from "./context.js";
 import { ActiveRunStoreUnsupportedError } from "./errors.js";
-import { activeRunRecordKey } from "./keys.js";
 import { answerNotHeld } from "./notHeldAnswer.js";
 import { findRunByEntry, findRunsByEntry } from "./readsByEntry.js";
 import {
@@ -102,13 +102,13 @@ function assertServedRead(
 // The columns a read needs: with a `select`, the columns `columnsKeptForProjection` names for the
 // keys it requests (`id`, the selected columns and the id column of each relation answered from the
 // record) and the columns `where` names, so the payload and output are not read unless selected;
-// without one, `null`, as the answer is every column. `id` is always a field of a held record, so
+// without one, `undefined`, as the answer is every column. `id` is always a field of a held record, so
 // an all-nil reply is a run not held.
 function columnsRead(
   where: Prisma.TaskRunWhereInput,
   projection: Projection
-): Array<keyof TaskRun> | null {
-  if (!projection.select) return null;
+): Array<keyof TaskRun> | undefined {
+  if (!projection.select) return undefined;
   const requested = Object.fromEntries(
     Object.entries(projection.select).filter(([, value]) => value)
   );
@@ -165,37 +165,42 @@ export function readsByIdOperations(
   RunStoreOperations,
   "findRun" | "findRunOrThrow" | "findRunOnPrimary" | "findRuns" | "findRunsByIds"
 > {
-  // One read of the record on the target's connection: HMGET of `columnsRead` with a `select`,
+  // Inside a transaction unit, a read by entry is refused before any command.
+  function refuseInUnit(operation: string): void {
+    if (context.unit) {
+      throw new ActiveRunStoreUnsupportedError(operation, "inside a transaction unit");
+    }
+  }
+
+  // One read of the record (see `readActiveRunRecord`): HMGET of `columnsRead` with a `select`,
   // else HGETALL. `null` for a predicate the record does not match; a missing record answers as
   // `answerNotHeld` says.
   async function readRun(
     operation: string,
     where: Prisma.TaskRunWhereInput,
     projection: Projection,
-    target: ReturnType<typeof readTarget>,
+    client: unknown,
     throwsWhenMissing = false
   ): Promise<Record<string, unknown> | null> {
     const runId = runIdOf(where, operation);
-    if (runId === undefined) return findRunByEntry(context, operation, where, projection, target);
+    if (runId === undefined) {
+      refuseInUnit(operation);
+      return findRunByEntry(context, operation, where, projection, readTarget(context, client));
+    }
     assertServedRead(where, projection, operation);
     if (runId === null) return null;
-    const key = activeRunRecordKey(runId);
-    const columns = columnsRead(where, projection);
-    const hash = await context.runner.read(runId, operation, async () => {
-      if (!columns) return target.redis.hgetall(key);
-      const values = await target.redis.hmget(key, ...columns);
-      const fields: Record<string, string> = {};
-      columns.forEach((column, i) => {
-        const value = values[i];
-        if (value !== null && value !== undefined) fields[column] = value;
-      });
-      return fields;
-    });
+    const { hash, readFrom } = await readActiveRunRecord(
+      context,
+      runId,
+      operation,
+      client,
+      columnsRead(where, projection)
+    );
     if (Object.keys(hash).length === 0) {
       return answerNotHeld(context, {
         runIds: [runId],
         operation,
-        readFrom: target.readFrom,
+        readFrom,
         answer: null,
         throwsWhenMissing,
       });
@@ -206,12 +211,7 @@ export function readsByIdOperations(
   }
 
   const findRun = (where: Prisma.TaskRunWhereInput, argsOrClient?: unknown, client?: unknown) =>
-    readRun(
-      "findRun",
-      where,
-      projectionOf(argsOrClient),
-      readTarget(context, clientOf(argsOrClient, client))
-    );
+    readRun("findRun", where, projectionOf(argsOrClient), clientOf(argsOrClient, client));
 
   const findRunOrThrow = async (
     where: Prisma.TaskRunWhereInput,
@@ -222,7 +222,7 @@ export function readsByIdOperations(
       "findRunOrThrow",
       where,
       projectionOf(argsOrClient),
-      readTarget(context, clientOf(argsOrClient, client)),
+      clientOf(argsOrClient, client),
       true
     );
     if (!run) throw notFoundError();
@@ -230,7 +230,7 @@ export function readsByIdOperations(
   };
 
   const findRunOnPrimary = (where: Prisma.TaskRunWhereInput, args?: Projection) =>
-    readRun("findRunOnPrimary", where, args ?? {}, { redis: context.client, readFrom: "primary" });
+    readRun("findRunOnPrimary", where, args ?? {}, context.primaryReadClient);
 
   // One read per distinct id, sent in rounds of SET_READ_ROUND at once: with a `select`, an HMGET of
   // the columns the select, `where` and `orderBy` read; otherwise an HGETALL, as the whole row is
@@ -239,47 +239,31 @@ export function readsByIdOperations(
   async function readRunSet(args: FindRunsArgs, ids: string[], client: unknown) {
     const order = args.orderBy === undefined ? undefined : compareActiveRunRows(args.orderBy);
     const distinct = [...new Set(ids)];
-    const target = readTarget(context, client);
     const projection = { select: args.select, include: args.include };
     const kept = rowKeptForProjection(projection, args.orderBy);
     const notHeld: string[] = [];
     const rows: TaskRun[] = [];
+    let readFrom: "primary" | "replica" | undefined;
     // Built before any command, so a `where` this store refuses is refused whether or not a run of
     // the set is held, as one run's read refuses it; and read once for all rows. Every key of a
     // `where` it accepts is a column.
     const matches = activeRunWhereMatcher(args.where, "findRuns");
     const keptColumns = columnsKeptForProjection(projection, args.orderBy);
     const columns =
-      keptColumns && ([...new Set([...keptColumns, ...Object.keys(args.where)])] as string[]);
-    // The record's fields, or undefined when it is not held: an HGETALL with no field, or an HMGET
-    // with every field absent (`id` is among them and every record has it).
-    const readRecord = async (id: string): Promise<Record<string, string> | undefined> => {
-      const key = activeRunRecordKey(id);
-      if (!columns) {
-        const hash = await context.runner.read(id, "findRuns", () => target.redis.hgetall(key));
-        return Object.keys(hash).length === 0 ? undefined : hash;
-      }
-      const values = await context.runner.read(id, "findRuns", () =>
-        target.redis.hmget(key, ...columns)
-      );
-      if (values.every((value) => value === null)) return undefined;
-      const hash: Record<string, string> = {};
-      columns.forEach((column, i) => {
-        const value = values[i];
-        if (value !== null) hash[column] = value;
-      });
-      return hash;
-    };
+      keptColumns &&
+      ([...new Set([...keptColumns, ...Object.keys(args.where)])] as Array<keyof TaskRun>);
     for (let start = 0; start < distinct.length; start += SET_READ_ROUND) {
       const round = distinct.slice(start, start + SET_READ_ROUND);
-      const hashes = await Promise.all(round.map(readRecord));
+      const records = await Promise.all(
+        round.map((id) => readActiveRunRecord(context, id, "findRuns", client, columns))
+      );
+      readFrom ??= records[0]?.readFrom;
       round.forEach((id, i) => {
-        const hash = hashes[i];
-        if (hash === undefined) {
+        if (Object.keys(records[i].hash).length === 0) {
           notHeld.push(id);
           return;
         }
-        const row = decodeActiveRunRecord(hash);
+        const row = decodeActiveRunRecord(records[i].hash);
         if (matches(row)) rows.push(kept(row));
       });
     }
@@ -289,7 +273,7 @@ export function readsByIdOperations(
     return {
       rows: page.map((row) => projected(row, projection, "findRuns")),
       notHeld,
-      readFrom: target.readFrom,
+      readFrom: readFrom ?? readTarget(context, client).readFrom,
     };
   }
 
@@ -301,7 +285,10 @@ export function readsByIdOperations(
       throw new ActiveRunStoreUnsupportedError("findRuns", "take");
     }
     const ids = idSetOf(args.where);
-    if (ids === undefined) return findRunsByEntry(context, args, client);
+    if (ids === undefined) {
+      refuseInUnit("findRuns");
+      return findRunsByEntry(context, args, client);
+    }
     const { rows, notHeld, readFrom } = await readRunSet(args, ids, client);
     return answerNotHeld(context, {
       runIds: notHeld,

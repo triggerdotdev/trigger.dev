@@ -15,6 +15,7 @@ type CommandSender = (...args: Array<string | number>) => Promise<unknown>;
 export class ActiveRunScriptRunner {
   readonly #client: RedisClient;
   readonly #logger: Logger;
+  readonly #defined = new Set<string>();
 
   constructor(client: RedisClient, logger: Logger) {
     this.#client = client;
@@ -24,10 +25,13 @@ export class ActiveRunScriptRunner {
   /**
    * Registers a script with no fixed key count, so each call passes its own. Every command name of
    * this store starts with `activeRun`, so it cannot collide with the snapshot store's commands on
-   * the same client.
+   * the same client. A name this runner has already defined returns at once and does not call
+   * `defineCommand` again, so a module factory called once per transaction unit costs nothing.
    */
   define(name: string, lua: string): void {
+    if (this.#defined.has(name)) return;
     this.#client.defineCommand(name, { lua });
+    this.#defined.add(name);
   }
 
   /**

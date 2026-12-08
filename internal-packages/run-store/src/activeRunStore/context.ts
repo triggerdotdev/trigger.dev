@@ -4,6 +4,7 @@ import { isReadReplicaClient } from "../readReplicaClient.js";
 import type { RedisSnapshotStore } from "../redisSnapshotStore.js";
 import type { TaskRunExecutionSnapshotStoreOptions } from "../taskRunExecutionSnapshotStore.js";
 import type { ReadClient, RunStore } from "../types.js";
+import type { ActiveRunUnit } from "./activeRunWrite.js";
 import type { ActiveRunScriptRunner } from "./scriptRunner.js";
 
 /** Every operation of the interface; `primaryReadClient` is the class's own getter. */
@@ -32,6 +33,8 @@ export type ActiveRunStoreContext = {
   logger: Logger;
   snapshotReader: ActiveRunSnapshotReader;
   resolveCompletedWaitpointsWithContext: TaskRunExecutionSnapshotStoreOptions["resolveCompletedWaitpointsWithContext"];
+  /** Set only in the context of a transaction unit's store (see `transactionUnit.ts`). */
+  unit?: ActiveRunUnit;
 };
 
 /**

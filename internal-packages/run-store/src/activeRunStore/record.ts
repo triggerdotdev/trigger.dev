@@ -304,10 +304,16 @@ export function encodeActiveRunRecord(values: Partial<TaskRun>): {
   return { set, unset };
 }
 
-/** Every column of a record hash: an absent field as `null`, dates as `Date`, JSON parsed. */
-export function decodeActiveRunRecord(hash: Record<string, string>): TaskRun {
+/**
+ * Every column of a record hash, or only `columns`: an absent field as `null`, dates as `Date`, JSON
+ * parsed.
+ */
+export function decodeActiveRunRecord(
+  hash: Record<string, string>,
+  columns: ReadonlyArray<keyof TaskRun> = COLUMN_NAMES
+): TaskRun {
   const row: Record<string, unknown> = {};
-  for (const column of COLUMN_NAMES) {
+  for (const column of columns) {
     const field = hash[column];
     row[column] = field === undefined ? null : decodeValue(ACTIVE_RUN_COLUMNS[column], field);
   }
