@@ -63,7 +63,7 @@ import {
 import { resolveScheduleWindow } from "@internal/schedule-engine";
 import { scheduleEngine } from "../scheduleEngine.server";
 import { normalizeScheduleWindow } from "../scheduleWindow.server";
-import { resolveNewScheduleDefaultWindowSeconds } from "../scheduleDefaultWindow.server";
+import { newScheduleDefaultWindowSeconds } from "../scheduleDefaultWindow.server";
 import {
   assertCronMeetsFreeMinimum,
   resolvePlanState,
@@ -1516,9 +1516,7 @@ async function prepareDeclarativeSchedules(
     return existing && existing.minimumWindowDurationSeconds !== null;
   });
 
-  const defaultWindowDurationSeconds = hasNewSchedules
-    ? await resolveNewScheduleDefaultWindowSeconds(prisma, environment.organizationId)
-    : null;
+  const defaultWindowDurationSeconds = hasNewSchedules ? newScheduleDefaultWindowSeconds() : null;
   const planState = hasRestrictedSchedules
     ? await resolvePlanState(environment.organizationId)
     : "unknown";

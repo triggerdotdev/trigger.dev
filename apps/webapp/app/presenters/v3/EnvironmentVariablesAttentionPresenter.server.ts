@@ -111,7 +111,7 @@ export class EnvironmentVariablesAttentionPresenter {
     canWrite?: (type: RuntimeEnvironmentType) => boolean;
     /** The most values Empty decrypts in one request. */
     maxKeys?: number;
-    isOidcEnabled?: (orgFeatureFlags: unknown) => Promise<boolean>;
+    isOidcEnabled?: () => Promise<boolean>;
   }) {
     const project = await this.#replicaClient.project.findFirst({
       select: { id: true, organization: { select: { featureFlags: true } } },
@@ -164,8 +164,7 @@ export class EnvironmentVariablesAttentionPresenter {
     }
 
     // OIDC tokens aren't available in Development.
-    const hasOidc =
-      target.type !== "DEVELOPMENT" && (await isOidcEnabled(project.organization.featureFlags));
+    const hasOidc = target.type !== "DEVELOPMENT" && (await isOidcEnabled());
     const sources = missingAttentionSources(target, environments);
 
     // This page is opened on purpose, so Empty is read on load.

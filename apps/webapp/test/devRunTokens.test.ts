@@ -8,7 +8,6 @@ import { RunId } from "@trigger.dev/core/v3/isomorphic";
 import { DEV_RUN_TOKENS_HEADER } from "@trigger.dev/core/v3/schemas";
 import { decodeJwt } from "jose";
 import { expect, onTestFinished, vi } from "vitest";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 
 const hoisted = vi.hoisted(() => ({ engine: undefined as unknown }));
 vi.mock("~/v3/runEngine.server", () => ({
@@ -155,18 +154,6 @@ containerTest(
       });
     }
 
-    const setFlag = (enabled: boolean) =>
-      prisma.organization.update({
-        where: { id: environment.organizationId },
-        data: { featureFlags: { [FEATURE_FLAG.runTokenInjection]: enabled } },
-      });
-
-    await setFlag(false);
-    const flagOff = await start(await dequeue("flag-off", 1), NEW_CLI);
-    expect(flagOff.status).toBe(200);
-    expect(flagOff.body.envVars).not.toHaveProperty("TRIGGER_RUN_TOKEN");
-
-    await setFlag(true);
     const flagOn = await start(await dequeue("flag-on", 2), { supportsRunTokenRefresh: true });
     expect(flagOn.status).toBe(200);
     expect(decodeJwt(flagOn.body.envVars.TRIGGER_RUN_TOKEN)).toMatchObject({
@@ -187,7 +174,6 @@ containerTest(
     const selfRenewal = await heartbeat(flagOn.body, flagOn.body.envVars.TRIGGER_RUN_TOKEN);
     expect(await selfRenewal.json()).toEqual({ ok: true });
 
-    await setFlag(false);
     await prisma.runtimeEnvironment.update({
       where: { id: environment.id },
       data: { rootKeyInjectionDisabledAt: new Date() },
@@ -196,7 +182,6 @@ containerTest(
     // An older CLI would pass its key to task code while indexing, so it's refused at startup.
     expect((await config({})).status).toBe(409);
 
-    // A required token is issued whatever the best-effort flag says.
     const required = await start(await dequeue("required", 3), NEW_CLI);
     expect(required.status).toBe(200);
     expect(required.body.requiresRunToken).toBe(true);

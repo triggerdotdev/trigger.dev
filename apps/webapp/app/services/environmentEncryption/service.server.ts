@@ -9,8 +9,6 @@ import {
 } from "@trigger.dev/database";
 import { LRUCache } from "lru-cache";
 import { environmentEncryptionTelemetry } from "./telemetry.server";
-import { FEATURE_FLAG, isPlainFlagObject } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
 import {
   decryptValue,
   encryptValue,
@@ -257,21 +255,6 @@ export class EnvironmentEncryptionService {
     return policy;
   }
 
-  async #enrollmentEnabled(scope: Scope): Promise<boolean> {
-    if (!this.options.writesEnabled) return false;
-    const project = await this.options.db.project.findFirstOrThrow({
-      where: { id: scope.projectId },
-      select: { organization: { select: { featureFlags: true } } },
-    });
-    return makeFlag(this.options.db)({
-      key: FEATURE_FLAG.environmentEncryptionEnabled,
-      defaultValue: false,
-      overrides: isPlainFlagObject(project.organization.featureFlags)
-        ? project.organization.featureFlags
-        : undefined,
-    });
-  }
-
   // knownPolicy must come from a project-scoped environment read.
   async prepareWrite(
     scope: Scope,
@@ -281,7 +264,7 @@ export class EnvironmentEncryptionService {
       knownPolicy === undefined
         ? (await this.policies([scope], true)).get(scope.environmentId)!.policy
         : knownPolicy;
-    if (!policy?.activeKeyId && !(await this.#enrollmentEnabled(scope)))
+    if (!policy?.activeKeyId && !this.options.writesEnabled)
       return { ...scope, revision: policy?.revision ?? 0, keyId: null };
     if (policy?.activeKeyId) {
       const keys = await this.#loadKeys([{ ...scope, keyId: policy.activeKeyId }]);

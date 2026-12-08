@@ -36,7 +36,6 @@ import {
 } from "~/services/secretProxy/projectVault.server";
 import { resolveEncryptionKeyring } from "~/utils/encryptionKeyring.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 import { z } from "zod";
 import {
   createRuntimeEnvironment,
@@ -67,15 +66,6 @@ const placeholderKeys = parsePlaceholderKeyring(
 async function seed(db: PrismaClient) {
   const data = await createTestOrgProjectWithMember(db);
   await db.project.update({ where: { id: data.project.id }, data: { secretProxyEnabled: true } });
-  await db.organization.update({
-    where: { id: data.organization.id },
-    data: {
-      featureFlags: {
-        [FEATURE_FLAG.runTokenInjection]: true,
-        [FEATURE_FLAG.environmentEncryptionEnabled]: true,
-      },
-    },
-  });
   const environment = await createRuntimeEnvironment(db, {
     projectId: data.project.id,
     organizationId: data.organization.id,

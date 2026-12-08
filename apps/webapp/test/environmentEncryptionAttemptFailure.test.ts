@@ -6,7 +6,6 @@ import { trace } from "@opentelemetry/api";
 import type { PrismaReplicaClient } from "@trigger.dev/database";
 import { expect, onTestFinished, vi } from "vitest";
 import { resolveEncryptionKeyring } from "~/utils/encryptionKeyring.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -41,6 +40,7 @@ containerTest(
     process.env.SECRET_PROXY_SERVICE_TOKEN = "test-service-token-" + "x".repeat(32);
     process.env.RUN_TOKEN_ISSUER_URL = "https://internal-runs.example.com";
     const { $transaction } = await import("~/db.server");
+    const { env } = await import("~/env.server");
     const { EnvironmentEncryptionService } =
       await import("~/services/environmentEncryption/service.server");
     const { EnvironmentVariablesRepository } =
@@ -65,15 +65,6 @@ containerTest(
     const engine = new RunEngine(engineOptions);
     onTestFinished(() => engine.quit());
     const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
-    await prisma.organization.update({
-      where: { id: environment.organizationId },
-      data: {
-        featureFlags: {
-          [FEATURE_FLAG.environmentEncryptionEnabled]: true,
-          [FEATURE_FLAG.runTokenInjection]: true,
-        },
-      },
-    });
     await setupBackgroundWorker(engine, environment, "key-test");
 
     const encryption = new EnvironmentEncryptionService({
@@ -299,14 +290,8 @@ containerTest(
       ).rejects.toThrow("Worker does not support secret proxy");
       await expectStartable();
 
-      await prisma.organization.update({
-        where: { id: environment.organizationId },
-        data: {
-          featureFlags: {
-            [FEATURE_FLAG.runTokenInjection]: false,
-          },
-        },
-      });
+      const runTokenIssuer = env.RUN_TOKEN_ISSUER_URL;
+      env.RUN_TOKEN_ISSUER_URL = undefined;
       await expect(
         workerFor(engine).startRunAttempt({
           runFriendlyId: run.friendlyId,
@@ -317,15 +302,7 @@ containerTest(
         })
       ).rejects.toThrow("supported run token");
       await expectStartable();
-      await prisma.organization.update({
-        where: { id: environment.organizationId },
-        data: {
-          featureFlags: {
-            [FEATURE_FLAG.runTokenInjection]: true,
-            [FEATURE_FLAG.environmentEncryptionEnabled]: true,
-          },
-        },
-      });
+      env.RUN_TOKEN_ISSUER_URL = runTokenIssuer;
       await prisma.environmentVariableValue.updateMany({
         where: { variableId: variable.id, environmentId: environment.id },
         data: { isProxyOnly: false, version: { increment: 1 } },

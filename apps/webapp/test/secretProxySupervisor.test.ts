@@ -442,7 +442,6 @@ engineTest(
     const { EnvironmentVariablesRepository } =
       await import("~/v3/environmentVariables/environmentVariablesRepository.server");
     const { resolveEncryptionKeyring } = await import("~/utils/encryptionKeyring.server");
-    const { FEATURE_FLAG } = await import("~/v3/featureFlags");
     const { AuthenticatedWorkerInstance } =
       await import("~/v3/services/worker/workerGroupTokenService.server");
     const f = await setupProxyRun(prisma, engine, {
@@ -455,10 +454,6 @@ engineTest(
         executionPolicy: sandboxExecutionPolicy({ envVars: ["GRANTED"], network: "unrestricted" }),
       },
       singleUse: true,
-    });
-    await prisma.organization.update({
-      where: { id: f.environment.organizationId },
-      data: { featureFlags: { [FEATURE_FLAG.environmentEncryptionEnabled]: true } },
     });
     const keyring = resolveEncryptionKeyring(undefined, encryptionKey);
     const encryption = new EnvironmentEncryptionService({

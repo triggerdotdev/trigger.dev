@@ -6,7 +6,6 @@ import { describe, expect } from "vitest";
 import { deploymentBuildEnvVarsResponse } from "~/services/deploymentBuildEnvVars.server";
 import { EnvironmentEncryptionService } from "~/services/environmentEncryption/service.server";
 import { encryptValue, resolveEncryptionKeyring } from "~/utils/encryptionKeyring.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -30,10 +29,6 @@ function encryptionService(db: PrismaClient, keys = keyring) {
 
 async function setup(db: PrismaClient) {
   const { project, organization } = await createTestOrgProjectWithMember(db);
-  await db.organization.update({
-    where: { id: organization.id },
-    data: { featureFlags: { [FEATURE_FLAG.environmentEncryptionEnabled]: true } },
-  });
   const environment = await createRuntimeEnvironment(db, {
     projectId: project.id,
     organizationId: organization.id,

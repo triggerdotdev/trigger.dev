@@ -91,8 +91,7 @@ const { action } = createActionApiRoute(
       });
 
       const runToken =
-        runTokenSupported &&
-        (requiresRunToken || runTokenInjectionEnabled(environment.organization.featureFlags))
+        runTokenSupported && (requiresRunToken || runTokenInjectionEnabled())
           ? await mintAttemptRunToken(environment, engineResult.execution, pinned, requiresRunToken)
           : undefined;
       if (requiresRunToken && !runToken) {

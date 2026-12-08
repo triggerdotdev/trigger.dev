@@ -4,7 +4,7 @@ import { prisma } from "~/db.server";
 import { getSupportAccessOrgSlugs } from "~/services/impersonation.server";
 import { logger } from "~/services/logger.server";
 import { isExternalOidcEnabled } from "~/services/oidc/externalOidc.server";
-import { isTrustedDeploysEnabled } from "~/services/trustedDeploys/featureFlag.server";
+import { isTrustedDeploysEnabled } from "~/services/trustedDeploys/enabled.server";
 import { type UserFromSession } from "~/services/session.server";
 import { newOrganizationPath, newProjectPath } from "~/utils/pathBuilder";
 import { SelectBestEnvironmentPresenter } from "./SelectBestEnvironmentPresenter.server";
@@ -181,8 +181,8 @@ export class OrganizationsPresenter {
           avatar: parseAvatar(org.avatar, defaultAvatar),
           featureFlags: {
             ...combinedFlags,
-            oidcEnabled: await isExternalOidcEnabled(org.featureFlags),
-            trustedDeploysEnabled: await isTrustedDeploysEnabled(org.featureFlags),
+            oidcEnabled: await isExternalOidcEnabled(),
+            trustedDeploysEnabled: isTrustedDeploysEnabled(),
             bufferedTasksEnabled: bufferedTasksEnabled(org.featureFlags),
             hasRemoteMcp: hasRemoteMcp(org.featureFlags, globalFlags.hasRemoteMcp),
           },

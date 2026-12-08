@@ -15,7 +15,6 @@ export type ExternalOidcEnvironment = {
   organizationSlug: string;
   projectId: string;
   projectRef: string;
-  orgFeatureFlags: unknown;
 };
 
 export type ExternalOidcSetup = { issuer: string; audience: string; subject: string };
@@ -24,17 +23,12 @@ export type ExternalOidcMintResult =
   | { ok: true; token: string }
   | {
       ok: false;
-      code:
-        | "INVALID_RUN_TOKEN"
-        | "OIDC_PRIVATE_BETA"
-        | "DEVELOPMENT_NOT_SUPPORTED"
-        | "RUN_NOT_EXECUTING";
+      code: "INVALID_RUN_TOKEN" | "DEVELOPMENT_NOT_SUPPORTED" | "RUN_NOT_EXECUTING";
       message: string;
       status: 401 | 403;
     };
 
 export interface ExternalOidcController {
-  isEnabled(orgFeatureFlags: unknown): boolean;
   getSetup(environment: ExternalOidcEnvironment): ExternalOidcSetup;
   mint(params: {
     run: ExternalOidcRunIdentity;

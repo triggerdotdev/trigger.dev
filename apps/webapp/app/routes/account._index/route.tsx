@@ -76,7 +76,7 @@ import {
 } from "~/services/emailChange.server";
 import { logger } from "~/services/logger.server";
 import { isExternalOidcEnabled } from "~/services/oidc/externalOidc.server";
-import { isTrustedDeploysEnabled } from "~/services/trustedDeploys/featureFlag.server";
+import { isTrustedDeploysEnabled } from "~/services/trustedDeploys/enabled.server";
 import { type EmailOwnership } from "~/services/ssoManagedIdentity.server";
 import {
   updateContrastPreference,
@@ -256,6 +256,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     // section list than the side menu - and saving it drops the rest.
     featureFlags: Awaited<ReturnType<typeof resolveOrganizationFeatureFlags>> & {
       oidcEnabled: boolean;
+      trustedDeploysEnabled: boolean;
     };
   } | null = null;
   try {
@@ -268,8 +269,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       environment: { slug: environment.slug },
       featureFlags: {
         ...(await resolveOrganizationFeatureFlags(organization.featureFlags)),
-        oidcEnabled: await isExternalOidcEnabled(organization.featureFlags),
-        trustedDeploysEnabled: await isTrustedDeploysEnabled(organization.featureFlags),
+        oidcEnabled: await isExternalOidcEnabled(),
+        trustedDeploysEnabled: isTrustedDeploysEnabled(),
       },
     };
   } catch (error) {

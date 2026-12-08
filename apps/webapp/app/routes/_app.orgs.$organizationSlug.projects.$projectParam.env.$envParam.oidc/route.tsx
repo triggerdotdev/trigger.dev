@@ -33,8 +33,7 @@ export const loader = dashboardLoader(
     if (!environment) throw new Response("Environment not found", { status: 404 });
 
     const controller = await getExternalOidcController();
-    const orgFeatureFlags = environment.organization.featureFlags;
-    if (!controller || !(await isExternalOidcEnabled(orgFeatureFlags))) {
+    if (!controller || !(await isExternalOidcEnabled())) {
       throw new Response("Not found", { status: 404 });
     }
 
@@ -59,7 +58,6 @@ export const loader = dashboardLoader(
           organizationSlug: environment.organization.slug,
           projectId: project.id,
           projectRef: project.externalRef,
-          orgFeatureFlags,
         }),
       },
     });

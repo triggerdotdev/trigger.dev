@@ -78,7 +78,7 @@ export class EnvironmentVariablesPresenter {
      */
     canRead?: (type: RuntimeEnvironmentType) => boolean;
     /** Whether the organization has OIDC, for the count's "Replace with OIDC" keys. */
-    isOidcEnabled?: (orgFeatureFlags: unknown) => Promise<boolean>;
+    isOidcEnabled?: () => Promise<boolean>;
   }) {
     const project = await this.#replicaClient.project.findFirst({
       select: {
@@ -155,8 +155,7 @@ export class EnvironmentVariablesPresenter {
               ),
               recentSince: new Date(Date.now() - RECENT_ATTENTION_WINDOW_MS),
               oidcKeys:
-                attentionTarget.type !== "DEVELOPMENT" &&
-                (await isOidcEnabled(project.organization.featureFlags))
+                attentionTarget.type !== "DEVELOPMENT" && (await isOidcEnabled())
                   ? OIDC_REPLACEABLE_KEYS
                   : undefined,
             })

@@ -9,9 +9,7 @@ import { env } from "~/env.server";
 import { isCloud } from "~/services/platform.v3.server";
 import { createRedisRateLimitClient } from "~/services/rateLimiterCore.server";
 import { singleton } from "~/utils/singleton";
-import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { runStore } from "~/v3/runStore.server";
-import { resolveExternalOidcFlags } from "./externalOidcFeatureFlags";
 import { loadExternalOidcPlugin } from "./externalOidcPlugin.server";
 import { ExternalOidcRateLimits } from "./externalOidcRateLimit.server";
 import { externalOidcSigningService } from "./instance.server";
@@ -35,14 +33,9 @@ export function getExternalOidcController(): Promise<ExternalOidcController | nu
 }
 
 /** Whether to show OIDC setup. Minting also needs run tokens, so both must be on. */
-export async function isExternalOidcEnabled(orgFeatureFlags: unknown): Promise<boolean> {
-  if (!runTokenInjectionEnabled(orgFeatureFlags)) return false;
-  const controller = await getExternalOidcController();
-  return (
-    controller?.isEnabled(
-      resolveExternalOidcFlags(globalFlagsRegistry.current() ?? {}, orgFeatureFlags)
-    ) ?? false
-  );
+export async function isExternalOidcEnabled(): Promise<boolean> {
+  if (!runTokenInjectionEnabled()) return false;
+  return (await getExternalOidcController()) !== null;
 }
 
 async function findEnvironment(
@@ -64,7 +57,7 @@ async function findEnvironment(
       organizationId: true,
       projectId: true,
       project: { select: { externalRef: true } },
-      organization: { select: { slug: true, featureFlags: true } },
+      organization: { select: { slug: true } },
     },
   });
   if (!environment) return null;
@@ -76,10 +69,6 @@ async function findEnvironment(
     organizationSlug: environment.organization.slug,
     projectId: environment.projectId,
     projectRef: environment.project.externalRef,
-    orgFeatureFlags: resolveExternalOidcFlags(
-      globalFlagsRegistry.current() ?? {},
-      environment.organization.featureFlags
-    ),
   };
 }
 

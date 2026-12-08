@@ -5,7 +5,8 @@ import {
   type BackgroundWorkerMetadata,
 } from "@trigger.dev/core/v3";
 import type { PrismaClient } from "@trigger.dev/database";
-import { describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
+import { env } from "~/env.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import { ServiceValidationError } from "~/v3/services/common.server";
@@ -1023,8 +1024,12 @@ describe("syncDeclarativeSchedules deletion path", () => {
 });
 
 describe("syncDeclarativeSchedules default window enrollment", () => {
+  afterEach(() => {
+    env.SCHEDULE_DEFAULT_WINDOW_ENABLED = false;
+  });
+
   containerTest(
-    "leaves a new declarative schedule NULL when the org flag is off",
+    "leaves a new declarative schedule NULL when the default window is off",
     async ({ prisma, redisOptions }) => {
       const { project, prodEnv } = await seedProjectWithEnvs(prisma);
       await seedScheduledTask(prisma, project.id, prodEnv.id);
@@ -1050,13 +1055,10 @@ describe("syncDeclarativeSchedules default window enrollment", () => {
   );
 
   containerTest(
-    "captures the 60m default on a new declarative schedule when the org flag is on",
+    "captures the 60m default on a new declarative schedule when the default window is on",
     async ({ prisma, redisOptions }) => {
-      const { organization, project, prodEnv } = await seedProjectWithEnvs(prisma);
-      await prisma.organization.update({
-        where: { id: organization.id },
-        data: { featureFlags: { scheduleDefaultWindowEnabled: true } },
-      });
+      env.SCHEDULE_DEFAULT_WINDOW_ENABLED = true;
+      const { project, prodEnv } = await seedProjectWithEnvs(prisma);
       await seedScheduledTask(prisma, project.id, prodEnv.id);
       const engine = createTestScheduleEngine(prisma, redisOptions);
 
@@ -1088,11 +1090,8 @@ describe("syncDeclarativeSchedules default window enrollment", () => {
   containerTest(
     "does not warn when a new declarative schedule already sets an explicit window",
     async ({ prisma, redisOptions }) => {
-      const { organization, project, prodEnv } = await seedProjectWithEnvs(prisma);
-      await prisma.organization.update({
-        where: { id: organization.id },
-        data: { featureFlags: { scheduleDefaultWindowEnabled: true } },
-      });
+      env.SCHEDULE_DEFAULT_WINDOW_ENABLED = true;
+      const { project, prodEnv } = await seedProjectWithEnvs(prisma);
       await seedScheduledTask(prisma, project.id, prodEnv.id);
       const engine = createTestScheduleEngine(prisma, redisOptions);
 
@@ -1120,11 +1119,8 @@ describe("syncDeclarativeSchedules default window enrollment", () => {
   containerTest(
     "does not backfill or replace the job on a no-op redeploy of an enrolled schedule",
     async ({ prisma, redisOptions }) => {
-      const { organization, project, prodEnv } = await seedProjectWithEnvs(prisma);
-      await prisma.organization.update({
-        where: { id: organization.id },
-        data: { featureFlags: { scheduleDefaultWindowEnabled: true } },
-      });
+      env.SCHEDULE_DEFAULT_WINDOW_ENABLED = true;
+      const { project, prodEnv } = await seedProjectWithEnvs(prisma);
       await seedScheduledTask(prisma, project.id, prodEnv.id);
       const engine = createTestScheduleEngine(prisma, redisOptions);
 

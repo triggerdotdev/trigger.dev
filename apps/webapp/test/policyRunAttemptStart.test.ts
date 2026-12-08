@@ -4,7 +4,6 @@ import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "@internal/
 import { trace } from "@opentelemetry/api";
 import { sandboxExecutionPolicy } from "@trigger.dev/core/v3";
 import { expect, onTestFinished, vi } from "vitest";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -48,10 +47,6 @@ containerTest(
     });
     onTestFinished(() => engine.quit());
     const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
-    await prisma.organization.update({
-      where: { id: environment.organizationId },
-      data: { featureFlags: { [FEATURE_FLAG.runTokenInjection]: true } },
-    });
     await setupBackgroundWorker(engine, environment, "policy-test");
 
     const run = await engine.trigger(

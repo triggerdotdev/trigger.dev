@@ -17,7 +17,6 @@ import type * as EnvironmentEncryption from "~/services/environmentEncryption/se
 import type * as HttpAsyncStorage from "~/services/httpAsyncStorage.server";
 import { generateAdditionalApiKey } from "~/utils/apiKeys";
 import { encryptValue, resolveEncryptionKeyring } from "~/utils/encryptionKeyring.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -77,10 +76,6 @@ const variables = { DATABASE_URL: "postgres://build-secret-host", API_TOKEN: "ve
 
 async function setup(db: PrismaClient) {
   const { project, organization, user } = await createTestOrgProjectWithMember(db);
-  await db.organization.update({
-    where: { id: organization.id },
-    data: { featureFlags: { [FEATURE_FLAG.environmentEncryptionEnabled]: true } },
-  });
   const environment = await createRuntimeEnvironment(db, {
     projectId: project.id,
     organizationId: organization.id,

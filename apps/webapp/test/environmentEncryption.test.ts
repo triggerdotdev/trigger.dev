@@ -22,7 +22,6 @@ import {
   resolveEncryptionKeyring,
   type EncryptionKeyring,
 } from "~/utils/encryptionKeyring.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 import { EnvironmentKeyUnavailableError } from "~/services/environmentEncryption/wrapping.server";
 import { buildEnvVarsEnvelope } from "~/v3/services/initializeDeployment/buildEnvVarsEnvelope.server";
 import {
@@ -48,15 +47,8 @@ function service(
     onUnwrap: options.onUnwrap,
   });
 }
-async function seed(
-  db: PrismaClient,
-  orgFlags: Record<string, boolean> = { [FEATURE_FLAG.environmentEncryptionEnabled]: true }
-) {
+async function seed(db: PrismaClient) {
   const data = await createTestOrgProjectWithMember(db);
-  await db.organization.update({
-    where: { id: data.organization.id },
-    data: { featureFlags: orgFlags },
-  });
   const environment = await createRuntimeEnvironment(db, {
     projectId: data.project.id,
     organizationId: data.organization.id,
@@ -264,53 +256,11 @@ describe("environment encryption", () => {
     }
   );
 
-  // Catches: tenant/global enrollment flags bypassing the deployment gate, or an org's explicit false losing to global true.
+  // Catches: disabling the rollout gate downgrading existing writes to legacy encryption or making existing ciphertext unreadable.
   postgresTest(
-    "enrolls using org then global then false, behind the deployment gate",
+    "keeps enrolled environments encrypted after the rollout gate is disabled",
     async ({ prisma }) => {
-      const flag = FEATURE_FLAG.environmentEncryptionEnabled;
-      const cases = [
-        { master: false, global: true, org: true, enrolled: false },
-        { master: true, global: undefined, org: undefined, enrolled: false },
-        { master: true, global: true, org: undefined, enrolled: true },
-        { master: true, global: true, org: false, enrolled: false },
-        { master: true, global: false, org: true, enrolled: true },
-      ];
-      for (const testCase of cases) {
-        if (testCase.global === undefined) {
-          await prisma.featureFlag.deleteMany({ where: { key: flag } });
-        } else {
-          await prisma.featureFlag.upsert({
-            where: { key: flag },
-            create: { key: flag, value: testCase.global },
-            update: { value: testCase.global },
-          });
-        }
-        const { scope } = await seed(
-          prisma,
-          testCase.org === undefined ? {} : { [flag]: testCase.org }
-        );
-        const encryption = service(prisma, { writesEnabled: testCase.master });
-        const prepared = await encryption.prepareWrite(scope);
-        const context = {
-          environmentId: scope.environmentId,
-          purpose: "build-env-vars" as const,
-          objectId: "deployment",
-        };
-        const value = encryption.encrypt(prepared, context, "secret");
-        expect(!!value.scheme, JSON.stringify(testCase)).toBe(testCase.enrolled);
-        expect(
-          await encryption.decryptMany([{ projectId: scope.projectId, context, value }])
-        ).toEqual(["secret"]);
-      }
-    }
-  );
-
-  // Catches: disabling rollout flags downgrading existing writes to legacy encryption or making existing ciphertext unreadable.
-  postgresTest(
-    "keeps enrolled environments encrypted after all rollout gates are disabled",
-    async ({ prisma }) => {
-      const { scope, organization } = await seed(prisma);
+      const { scope } = await seed(prisma);
       const encryption = service(prisma);
       const first = await encryption.prepareWrite(scope);
       expect(first.keyId).not.toBeNull();
@@ -320,15 +270,6 @@ describe("environment encryption", () => {
         objectId: "secret",
       };
       const oldValue = encryption.encrypt(first, context, "old");
-      await prisma.organization.update({
-        where: { id: organization.id },
-        data: { featureFlags: { [FEATURE_FLAG.environmentEncryptionEnabled]: false } },
-      });
-      await prisma.featureFlag.upsert({
-        where: { key: FEATURE_FLAG.environmentEncryptionEnabled },
-        create: { key: FEATURE_FLAG.environmentEncryptionEnabled, value: false },
-        update: { value: false },
-      });
       for (const writesEnabled of [true, false]) {
         const writer = service(prisma, { writesEnabled });
         const next = await writer.prepareWrite(scope);

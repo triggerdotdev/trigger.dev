@@ -20,7 +20,6 @@ export const FEATURE_FLAG = {
   snapshotStoreMode: "snapshotStoreMode",
   allowEmptyEnvironmentVariableValues: "allowEmptyEnvironmentVariableValues",
   agentVault: "agentVault",
-  environmentEncryptionEnabled: "environmentEncryptionEnabled",
   defaultWorkerInstanceGroupId: "defaultWorkerInstanceGroupId",
   taskEventRepository: "taskEventRepository",
   hasQueryAccess: "hasQueryAccess",
@@ -88,14 +87,10 @@ export const FEATURE_FLAG = {
   deployBuildPathStaging: "deployBuildPathStaging",
   deployBuildPathProduction: "deployBuildPathProduction",
   deployCliVersionEnforcedFrom: "deployCliVersionEnforcedFrom",
-  scheduleDefaultWindowEnabled: "scheduleDefaultWindowEnabled",
   deployNowEnabled: "deployNowEnabled",
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
   supportAccessSettingsEnabled: "supportAccessSettingsEnabled",
-  runTokenInjection: "runTokenInjection",
   rootKeyInjectionSettings: "rootKeyInjectionSettings",
-  externalOidc: "externalOidc",
-  trustedDeploysEnabled: "trustedDeploysEnabled",
   sandboxTasks: "sandboxTasks",
   namedMachines: "namedMachines",
   bufferedTasks: "bufferedTasks",
@@ -158,7 +153,6 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.snapshotStoreMode]: z.enum(["off", "dual-write", "redis-read", "redis-only"]),
   [FEATURE_FLAG.allowEmptyEnvironmentVariableValues]: z.boolean(),
   [FEATURE_FLAG.agentVault]: z.boolean(),
-  [FEATURE_FLAG.environmentEncryptionEnabled]: z.boolean(),
   [FEATURE_FLAG.defaultWorkerInstanceGroupId]: z.string(),
   [FEATURE_FLAG.taskEventRepository]: z.enum(["clickhouse", "clickhouse_v2", "postgres"]),
   [FEATURE_FLAG.hasQueryAccess]: z.coerce.boolean(),
@@ -313,19 +307,13 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.deployBuildPathProduction]: DeployBuildPath,
   // Moves DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM later for one org; an earlier date is ignored.
   [FEATURE_FLAG.deployCliVersionEnforcedFrom]: z.string().datetime({ offset: true }),
-  [FEATURE_FLAG.scheduleDefaultWindowEnabled]: z.boolean(),
   // Strict z.boolean() (not z.coerce.boolean()): coercion reads the string
   // "false" as true, which would enable an off-by-default gate.
   [FEATURE_FLAG.deployNowEnabled]: z.boolean(),
   // Shows the org Support Access settings page. Off until every webapp enforces the setting;
   // the org override wins over the global value.
   [FEATURE_FLAG.supportAccessSettingsEnabled]: z.boolean(),
-  // Injects a signed per-attempt TRIGGER_RUN_TOKEN into deployed runs. Org override wins over
-  // the global value. Requires RUN_TOKEN_ISSUER_URL and an active internal run signing key.
-  [FEATURE_FLAG.runTokenInjection]: z.boolean(),
   [FEATURE_FLAG.rootKeyInjectionSettings]: z.boolean(),
-  // Org override wins over the global value; off by default.
-  [FEATURE_FLAG.externalOidc]: z.boolean(),
   // Lets tasks be sandboxes. Org override wins over the global value; off by default.
   [FEATURE_FLAG.sandboxTasks]: z.boolean(),
   // Lets tasks run on named machines. Org override wins over the global value; off by default.
@@ -333,7 +321,6 @@ export const FeatureFlagCatalog = {
   // Accepts items on the buffer endpoint. Org override wins over the global value, which wins
   // over BUFFERED_TASKS_ENABLED. Off: new items get a 403; items already accepted still run.
   [FEATURE_FLAG.bufferedTasks]: z.boolean(),
-  [FEATURE_FLAG.trustedDeploysEnabled]: z.boolean(),
   // Records the org's audit events, behind the AUDIT_LOGS_RECORDING_ENABLED master switch. Org
   // override wins over the global value; off by default. Strict z.boolean(): coercion reads the
   // string "false" as true, which would record for an org meant to be off.

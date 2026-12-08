@@ -11,7 +11,7 @@ import {
   formatResolvedScheduleWindow,
   normalizeScheduleWindow,
 } from "../scheduleWindow.server";
-import { resolveNewScheduleDefaultWindowSeconds } from "../scheduleDefaultWindow.server";
+import { newScheduleDefaultWindowSeconds } from "../scheduleDefaultWindow.server";
 import { lockScheduleForRunTokenMutation, scheduleWhereClause } from "~/models/schedules.server";
 import { $transaction } from "~/db.server";
 import { env } from "~/env.server";
@@ -95,10 +95,6 @@ export class UpsertTaskScheduleService extends BaseService {
     const context = { organizationId: project.organizationId };
     if (!options) return this.#call(projectId, schedule, context);
 
-    const defaultWindowDurationSeconds = await resolveNewScheduleDefaultWindowSeconds(
-      this._prisma,
-      project.organizationId
-    );
     const instanceIds: string[] = [];
     const result = await $transaction(
       this._prisma,
@@ -106,7 +102,7 @@ export class UpsertTaskScheduleService extends BaseService {
         new UpsertTaskScheduleService(tx).#call(
           projectId,
           schedule,
-          { ...context, defaultWindowDurationSeconds },
+          context,
           options.runTokenEnvironmentId,
           async (instanceId) => {
             instanceIds.push(instanceId);
@@ -128,10 +124,7 @@ export class UpsertTaskScheduleService extends BaseService {
   async #call(
     projectId: string,
     schedule: UpsertTaskScheduleServiceOptions,
-    context: {
-      organizationId: string;
-      defaultWindowDurationSeconds?: number | null;
-    },
+    context: { organizationId: string },
     runTokenEnvironmentId?: string,
     registerInstance: (instanceId: string) => Promise<unknown> = (instanceId) =>
       scheduleEngine.registerNextTaskScheduleInstance({ instanceId }),
@@ -199,15 +192,11 @@ export class UpsertTaskScheduleService extends BaseService {
         registerInstance
       );
     } else {
-      const defaultWindowDurationSeconds =
-        context.defaultWindowDurationSeconds !== undefined
-          ? context.defaultWindowDurationSeconds
-          : await resolveNewScheduleDefaultWindowSeconds(this._prisma, context.organizationId);
       const create = this.#createNewSchedule(
         schedule,
         projectId,
         deduplicationKey,
-        defaultWindowDurationSeconds,
+        newScheduleDefaultWindowSeconds(),
         registerInstance
       );
       // A concurrent create with the same key commits first: the unique key makes this insert fail.

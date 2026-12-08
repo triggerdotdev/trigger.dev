@@ -854,10 +854,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     }
     // Policy runs have no root key to fall back to, so they always get a run token.
     const runTokenAvailable =
-      runTokenSupported &&
-      (requiresRunToken ||
-        pinned !== undefined ||
-        runTokenInjectionEnabled(environment.organization?.featureFlags));
+      runTokenSupported && (requiresRunToken || pinned !== undefined || runTokenInjectionEnabled());
     const proxy = prepared.proxyValues.length
       ? secretProxy(
           env.CONTROL_PLANE_DEQUEUE_READS_FROM_REPLICA === "1" ? this._replica : this._prisma

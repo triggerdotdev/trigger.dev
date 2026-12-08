@@ -1,7 +1,5 @@
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import { env } from "~/env.server";
-import { FEATURE_FLAG, FeatureFlagCatalog } from "~/v3/featureFlags";
-import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { internalRunSigningService } from "./instance.server";
 import {
   RUN_TOKEN_AUDIENCE,
@@ -47,18 +45,6 @@ export function mintRunToken(identity: RunTokenIdentity): Promise<string> {
   );
 }
 
-/** Org override wins in both directions; otherwise the global flag; otherwise off. */
-export function runTokenInjectionEnabled(orgFeatureFlags: unknown): boolean {
-  if (!env.RUN_TOKEN_ISSUER_URL) return false;
-
-  const flag = FeatureFlagCatalog[FEATURE_FLAG.runTokenInjection];
-
-  if (orgFeatureFlags && typeof orgFeatureFlags === "object" && !Array.isArray(orgFeatureFlags)) {
-    const override = flag.safeParse(
-      (orgFeatureFlags as Record<string, unknown>)[FEATURE_FLAG.runTokenInjection]
-    );
-    if (override.success) return override.data;
-  }
-
-  return globalFlagsRegistry.current()?.[FEATURE_FLAG.runTokenInjection] ?? false;
+export function runTokenInjectionEnabled(): boolean {
+  return !!env.RUN_TOKEN_ISSUER_URL;
 }

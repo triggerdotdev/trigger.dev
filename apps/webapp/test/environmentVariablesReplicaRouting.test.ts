@@ -6,7 +6,6 @@ import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/enviro
 import { EnvironmentEncryptionService } from "~/services/environmentEncryption/service.server";
 import { resolveEncryptionKeyring } from "~/utils/encryptionKeyring.server";
 import { $transaction } from "~/db.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 
 type OpLog = Array<{ label: string; model?: string; operation: string }>;
 
@@ -30,10 +29,6 @@ describe("EnvironmentVariablesRepository control-plane read routing", () => {
     "reads cold policy and key metadata from the selected replica",
     async ({ prisma }) => {
       const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
-      await prisma.organization.update({
-        where: { id: environment.organizationId },
-        data: { featureFlags: { [FEATURE_FLAG.environmentEncryptionEnabled]: true } },
-      });
       const log: OpLog = [];
       const writer = instrument(prisma, "writer", log) as unknown as PrismaClient;
       const replica = instrument(prisma, "replica", log) as unknown as PrismaReplicaClient;

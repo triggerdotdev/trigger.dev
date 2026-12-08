@@ -17,7 +17,6 @@ import { prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { authIncludeBase, toAuthenticated } from "~/models/runtimeEnvironment.server";
 import { createRedisClient } from "~/redis.server";
-import { isBillingConfigured } from "~/services/platform.v3.server";
 import { createRedisRateLimitClient, RateLimiter } from "~/services/rateLimiterCore.server";
 import { UpsertBranchService } from "~/services/upsertBranch.server";
 import { extractClientIp } from "~/utils/extractClientIp.server";
@@ -31,7 +30,7 @@ import { deployCliVersionPolicy } from "~/v3/cliVersionPolicyInstance.server";
 import { logger } from "../logger.server";
 import { verifyGithubDeployToken } from "./github.server";
 import { findTrustedPreviewBranch } from "./findPreviewBranch.server";
-import { isTrustedDeploysEnabled } from "./featureFlag.server";
+import { isTrustedDeploysEnabled } from "./enabled.server";
 import { matchesTrustedDeploy, type GithubDeployClaims } from "./policy";
 
 const MAX_TOKEN_LENGTH = 16_384;
@@ -93,12 +92,11 @@ type TrustedContext<T> = {
 function trustedDeployRoute<T extends TrustedTarget>(
   operation: "prepare" | "submit" | "promote" | "archive",
   schema: z.ZodType<T>,
-  handler: (context: TrustedContext<T>) => Promise<Response>,
-  { requiresBuildServer = false }: { requiresBuildServer?: boolean } = {}
+  handler: (context: TrustedContext<T>) => Promise<Response>
 ) {
   const action = async ({ request }: ActionFunctionArgs) => {
     if (request.method !== "POST") return failure("Method not allowed", 405);
-    if (requiresBuildServer && !isBillingConfigured())
+    if (!isTrustedDeploysEnabled())
       return failure("Trusted deploys require the build server.", 503);
 
     try {
@@ -143,12 +141,6 @@ function trustedDeployRoute<T extends TrustedTarget>(
           runtimeEnvironment: { include: authIncludeBase },
         },
       });
-      if (
-        grant &&
-        !(await isTrustedDeploysEnabled(grant.runtimeEnvironment.organization.featureFlags))
-      ) {
-        return failure("Trusted deploys are not enabled for this organization.", 403);
-      }
       if (
         !grant ||
         !matchesTrustedDeploy(
@@ -245,8 +237,7 @@ export const prepareAction = trustedDeployRoute(
       } satisfies PrepareTrustedDeployResponse,
       { headers: responseHeaders }
     );
-  },
-  { requiresBuildServer: true }
+  }
 );
 
 export const submitAction = trustedDeployRoute(
@@ -332,8 +323,7 @@ export const submitAction = trustedDeployRoute(
     } satisfies SubmitTrustedDeployResponse;
     logger.info("Trusted deployment submitted", { deploymentId: deployment.id, ...identity });
     return json(response, { headers: responseHeaders });
-  },
-  { requiresBuildServer: true }
+  }
 );
 
 export const archiveAction = trustedDeployRoute(

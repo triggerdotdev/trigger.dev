@@ -19,7 +19,7 @@ import { prisma } from "~/db.server";
 import { redirectWithSuccessMessage } from "~/models/message.server";
 import { findProjectWithOrgFlagsBySlug } from "~/models/project.server";
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
-import { isTrustedDeploysEnabled } from "~/services/trustedDeploys/featureFlag.server";
+import { isTrustedDeploysEnabled } from "~/services/trustedDeploys/enabled.server";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import {
@@ -50,7 +50,7 @@ export const loader = dashboardLoader(
       user.id
     );
     if (!project) throw new Response("Project not found", { status: 404 });
-    if (!(await isTrustedDeploysEnabled(project.organization.featureFlags))) {
+    if (!isTrustedDeploysEnabled()) {
       throw new Response("Not found", { status: 404 });
     }
     const environment = await findEnvironmentBySlug(project.id, params.envParam, user.id);
@@ -84,7 +84,7 @@ export const action = dashboardAction(
       prisma
     );
     if (!project) throw new Response("Project not found", { status: 404 });
-    if (!(await isTrustedDeploysEnabled(project.organization.featureFlags))) {
+    if (!isTrustedDeploysEnabled()) {
       throw new Response("Not found", { status: 404 });
     }
     const environment = await findEnvironmentBySlug(project.id, params.envParam, user.id, prisma);

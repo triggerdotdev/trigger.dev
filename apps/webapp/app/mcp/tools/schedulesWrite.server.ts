@@ -10,7 +10,7 @@ import {
   resolveMinimumWindowOnUpdate,
   resolvePlanState,
 } from "~/v3/freeSchedulePolicy.server";
-import { resolveNewScheduleDefaultWindowSeconds } from "~/v3/scheduleDefaultWindow.server";
+import { newScheduleDefaultWindowSeconds } from "~/v3/scheduleDefaultWindow.server";
 import {
   calculateNextScheduleRunTimes,
   formatScheduleWindow,
@@ -253,13 +253,9 @@ async function createPlan(
   }
 
   const timezone = args.timezone ?? "UTC";
-  const defaultWindow = await read(() =>
-    resolveNewScheduleDefaultWindowSeconds(prisma, environment.organizationId)
-  );
-  if (!defaultWindow.ok) return stoppedRefusal(defaultWindow);
   const window = {
     ...normalizeScheduleWindow(args.window),
-    defaultWindowDurationSeconds: defaultWindow.value,
+    defaultWindowDurationSeconds: newScheduleDefaultWindowSeconds(),
     minimumWindowDurationSeconds: null,
   };
   const times = fireTimes(

@@ -13,12 +13,9 @@ import {
   type RunTokenRefreshTrigger,
 } from "@trigger.dev/core/v3/workers";
 import type { PrismaClientOrTransaction } from "~/db.server";
-import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
 import { mintRunToken, runTokenInjectionEnabled } from "~/services/oidc/runToken.server";
-import { rootKeyInjectionDisabled } from "./rootKeyInjectionPolicy.server";
 import { singleton } from "~/utils/singleton";
-import { isPlainFlagObject } from "~/v3/featureFlags";
 import { pinnedRunPolicy, runTokenScopes, type PinnedRunPolicy } from "./runExecutionPolicy.server";
 
 // Statuses in which the heartbeating runner still owns a live attempt, including the restore
@@ -181,7 +178,7 @@ async function issue(
   }: RunTokenRefreshRequest,
   trigger: RunTokenRefreshTrigger
 ): Promise<IssueOutcome> {
-  if (!env.RUN_TOKEN_ISSUER_URL) return { result: "skipped", reason: "injection_disabled" };
+  if (!runTokenInjectionEnabled()) return { result: "skipped", reason: "injection_disabled" };
   // Legacy workload calls carry no verified tenant scope, even in enforcement mode.
   if (!environmentId) return { result: "skipped", reason: "identity_mismatch" };
 
@@ -210,21 +207,11 @@ async function issue(
     return { result: "skipped", reason: "identity_mismatch" };
   }
 
-  const { environment, taskIdentifier, deploymentFriendlyId, pinned, requiresRunToken } = identity;
+  const { environment, taskIdentifier, deploymentFriendlyId, pinned } = identity;
   // A policy run's token is only refreshed for the sandbox runner created for that run.
   if (pinned && sandboxRunId !== run.friendlyId) {
     return { result: "skipped", reason: "identity_mismatch" };
   }
-  // An attempt started without a root key must keep renewing even if the setting changes.
-  if (
-    !pinned &&
-    !requiresRunToken &&
-    !rootKeyInjectionDisabled(environment) &&
-    !runTokenInjectionEnabled(environment.organization.featureFlags)
-  ) {
-    return { result: "skipped", reason: "injection_disabled" };
-  }
-
   try {
     const token = await mintRunToken({
       organizationId: environment.organizationId,
@@ -265,10 +252,6 @@ async function loadIdentity(
         type: true,
         organizationId: true,
         projectId: true,
-        project: { select: { rootKeyInjectionDisabledAt: true } },
-        rootKeyInjectionDisabledAt: true,
-        parentEnvironment: { select: { rootKeyInjectionDisabledAt: true } },
-        organization: { select: { featureFlags: true } },
       },
     }),
     run.lockedById
@@ -285,7 +268,5 @@ async function loadIdentity(
     taskIdentifier: run.taskIdentifier,
     deploymentFriendlyId: lockedTask?.worker.deployment?.friendlyId,
     pinned: pinnedRunPolicy(run.annotations),
-    requiresRunToken:
-      isPlainFlagObject(run.annotations) && run.annotations.requiresRunToken === true,
   };
 }

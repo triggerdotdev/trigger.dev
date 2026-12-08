@@ -4,7 +4,6 @@ import { RunId } from "@trigger.dev/core/v3/isomorphic";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "@internal/run-engine/tests";
 import { trace } from "@opentelemetry/api";
 import { expect, vi } from "vitest";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -34,12 +33,6 @@ containerTestWithIsolatedRedis(
     });
     await using _cleanup = { [Symbol.asyncDispose]: () => engine.quit() };
     const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
-    await prisma.organization.update({
-      where: { id: environment.organizationId },
-      data: {
-        featureFlags: { [FEATURE_FLAG.runTokenInjection]: false },
-      },
-    });
     await setupBackgroundWorker(engine, environment, ["legacy", "signing-failure", "strict"]);
     const worker = new AuthenticatedWorkerInstance({
       prisma,

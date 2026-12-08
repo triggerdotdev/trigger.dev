@@ -7,7 +7,7 @@ import { getTimezones } from "~/utils/timezones.server";
 import { findCurrentWorkerFromEnvironment } from "~/v3/models/workerDeployment.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 import { formatScheduleWindow } from "~/v3/scheduleWindow.server";
-import { resolveNewScheduleDefaultWindowSeconds } from "~/v3/scheduleDefaultWindow.server";
+import { newScheduleDefaultWindowSeconds } from "~/v3/scheduleDefaultWindow.server";
 import { resolvePlanState, resolveMinimumWindowOnUpdate } from "~/v3/freeSchedulePolicy.server";
 
 type EditScheduleOptions = {
@@ -114,7 +114,10 @@ export class EditSchedulePresenter {
 
     const newSchedulePolicy = friendlyId
       ? undefined
-      : await this.#getNewSchedulePolicy(project.organizationId);
+      : {
+          defaultWindowDurationSeconds: newScheduleDefaultWindowSeconds(),
+          minimumWindowDurationSeconds: null,
+        };
 
     return {
       possibleTasks: possibleTasks.map((task) => task.slug).sort(),
@@ -127,16 +130,6 @@ export class EditSchedulePresenter {
         project.organizationId
       ),
       newSchedulePolicy,
-    };
-  }
-
-  async #getNewSchedulePolicy(organizationId: string) {
-    return {
-      defaultWindowDurationSeconds: await resolveNewScheduleDefaultWindowSeconds(
-        this.#prismaClient,
-        organizationId
-      ),
-      minimumWindowDurationSeconds: null,
     };
   }
 
