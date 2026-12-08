@@ -55,6 +55,11 @@ export class WorkerQueueResolver {
     }
   }
 
+  /** The validated overrides as JSON, or "" when there are none. The dequeue scripts resolve with these. */
+  public overridesJson(): string {
+    return this.overrides ? JSON.stringify(this.overrides) : "";
+  }
+
   public getWorkerQueueFromMessage(message: OutputPayload): string {
     if (message.version === "2") {
       // Versioned destinations pin runtime and channel; legacy overrides must not redirect them.

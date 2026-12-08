@@ -1193,7 +1193,8 @@ describe("gate park", () => {
         expect(await dequeueUntilServed(queue, 3_000)).toEqual(["a0"]);
         expect(parkCalls).toEqual([]);
         expect(dequeueArgCounts.length).toBeGreaterThan(0);
-        expect(new Set(dequeueArgCounts)).toEqual(new Set([13 + 15]));
+        // 13 keys; 17 args: 14 base, 2 worker queue push, metricsEnabled.
+        expect(new Set(dequeueArgCounts)).toEqual(new Set([13 + 17]));
 
         on = true;
         await ack(queue, "a0");
