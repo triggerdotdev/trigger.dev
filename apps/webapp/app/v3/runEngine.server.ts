@@ -144,7 +144,12 @@ function createRunEngine() {
       processWorkerQueueDebounceMs: env.RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS,
       scriptMetricsEnabled: env.RUN_ENGINE_RUN_QUEUE_SCRIPT_METRICS_ENABLED === "1",
       dequeueBlockingTimeoutSeconds: env.RUN_ENGINE_DEQUEUE_BLOCKING_TIMEOUT_SECONDS,
-      masterQueueConsumersIntervalMs: env.RUN_ENGINE_MASTER_QUEUE_CONSUMERS_INTERVAL_MS,
+      // Read before every sweep, from the in-memory flag snapshot, so the global flag changes the
+      // interval without a restart and adds no query. Unset returns undefined: the env interval is
+      // then used as given, not clamped to the flag's bounds.
+      masterQueueConsumersIntervalMs: () =>
+        globalFlagsRegistry.current()?.[FEATURE_FLAG.masterQueueConsumersIntervalMs],
+      masterQueueConsumersIntervalFallbackMs: env.RUN_ENGINE_MASTER_QUEUE_CONSUMERS_INTERVAL_MS,
       masterQueueConsumersDisabled: env.RUN_ENGINE_WORKER_ENABLED === "0",
       masterQueueCooloffPeriodMs: env.RUN_ENGINE_MASTER_QUEUE_COOLOFF_PERIOD_MS,
       masterQueueCooloffCountThreshold: env.RUN_ENGINE_MASTER_QUEUE_COOLOFF_COUNT_THRESHOLD,

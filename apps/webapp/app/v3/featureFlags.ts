@@ -83,6 +83,7 @@ export const FEATURE_FLAG = {
   gateParkMaxMs: "gateParkMaxMs",
   // Global only, read per trigger request from the in-memory flag snapshot; "log" when unset.
   triggerContextDepthCheck: "triggerContextDepthCheck",
+  masterQueueConsumersIntervalMs: "masterQueueConsumersIntervalMs",
   deployBuildPathPreview: "deployBuildPathPreview",
   deployBuildPathStaging: "deployBuildPathStaging",
   deployBuildPathProduction: "deployBuildPathProduction",
@@ -303,6 +304,10 @@ export const FeatureFlagCatalog = {
   // A trigger `context` nested deeper than the database accepts: "log" records it and lets the
   // request through, "enforce" answers 400 before anything is created.
   [FEATURE_FLAG.triggerContextDepthCheck]: z.enum(["off", "log", "enforce"]),
+  // Global only. Milliseconds between master queue sweeps, read before each sweep so it changes
+  // without a restart. Unset: RUN_ENGINE_MASTER_QUEUE_CONSUMERS_INTERVAL_MS. The run queue clamps
+  // it to the same bounds.
+  [FEATURE_FLAG.masterQueueConsumersIntervalMs]: z.coerce.number().int().min(500).max(60_000),
   [FEATURE_FLAG.deployBuildPathPreview]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathStaging]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathProduction]: DeployBuildPath,
@@ -407,6 +412,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.strandedRunReclaimEnabled,
   // Read per trigger request from the global flag snapshot only.
   FEATURE_FLAG.triggerContextDepthCheck,
+  // Read per master queue sweep from the global flag snapshot only.
+  FEATURE_FLAG.masterQueueConsumersIntervalMs,
   // Read per deploy access check from the global flag snapshot only.
   FEATURE_FLAG.computeOnlyDeploys,
   FEATURE_FLAG.hasRemoteMcpEndpoints,
@@ -432,6 +439,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.strandedRunReclaimEnabled]: "ignored",
   [FEATURE_FLAG.gateParkMaxMs]: "ignored",
   [FEATURE_FLAG.triggerContextDepthCheck]: "ignored",
+  [FEATURE_FLAG.masterQueueConsumersIntervalMs]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",
   [FEATURE_FLAG.runOpsMintKindPrev]: "derived",

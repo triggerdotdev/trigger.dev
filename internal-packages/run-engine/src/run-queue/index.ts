@@ -110,6 +110,69 @@ export const MASTER_QUEUE_DEFAULTS = {
   consumerDequeueCount: 10,
 } as const;
 
+export const MASTER_QUEUE_CONSUMERS_INTERVAL = {
+  /** Used when no interval is configured. */
+  defaultMs: 500,
+  /** Bounds for a runtime override, so a bad value can't stall or hammer the sweep. */
+  minOverrideMs: 500,
+  maxOverrideMs: 60_000,
+} as const;
+
+/** A runtime interval read: a number overrides the configured interval, undefined means no override. */
+export type MasterQueueConsumersIntervalRead = () => number | undefined;
+
+export type MasterQueueConsumersIntervalState = {
+  /** The interval the last good read produced. Updated by each good read. */
+  lastGoodMs?: number;
+  /** The configured interval: used as given when there is no override, and before any good read. */
+  fallbackMs?: number;
+  onError?: (error: unknown) => void;
+};
+
+function clampOverrideIntervalMs(intervalMs: number): number {
+  return Math.min(
+    MASTER_QUEUE_CONSUMERS_INTERVAL.maxOverrideMs,
+    Math.max(MASTER_QUEUE_CONSUMERS_INTERVAL.minOverrideMs, intervalMs)
+  );
+}
+
+/**
+ * The wait before the next master queue sweep. A static value is used as given. A function's number is
+ * an override, clamped to the override bounds; undefined means no override, so the configured fallback
+ * is used as given. A throw or a non-finite result keeps the last good interval, so a bad read can't
+ * speed sweeps up; before any good read it uses the fallback, else the default.
+ */
+export function resolveMasterQueueConsumersIntervalMs(
+  configured: number | MasterQueueConsumersIntervalRead | undefined,
+  state: MasterQueueConsumersIntervalState = {}
+): number {
+  if (typeof configured !== "function") {
+    return configured ?? MASTER_QUEUE_CONSUMERS_INTERVAL.defaultMs;
+  }
+
+  const configuredMs = state.fallbackMs ?? MASTER_QUEUE_CONSUMERS_INTERVAL.defaultMs;
+
+  let intervalMs: number | undefined;
+  try {
+    intervalMs = configured();
+  } catch (error) {
+    state.onError?.(error);
+    intervalMs = Number.NaN;
+  }
+
+  if (intervalMs === undefined) {
+    state.lastGoodMs = configuredMs;
+    return configuredMs;
+  }
+
+  if (!Number.isFinite(intervalMs)) {
+    return state.lastGoodMs ?? configuredMs;
+  }
+
+  state.lastGoodMs = clampOverrideIntervalMs(intervalMs);
+  return state.lastGoodMs;
+}
+
 /** Counters a dequeue script tallies for its reconcile work; positional on the reply's third slot. */
 type ReconcileCounters = {
   passesGroup: number;
@@ -1488,7 +1551,18 @@ export type RunQueueOptions = {
   retryOptions?: RetryOptions;
   shardCount?: number;
   masterQueueConsumersDisabled?: boolean;
-  masterQueueConsumersIntervalMs?: number;
+  /**
+   * Wait between master queue sweeps. A function is read before every wait, so the interval can
+   * change without a restart: a number overrides it, clamped to 500ms-60s; undefined uses
+   * masterQueueConsumersIntervalFallbackMs as given. A throw or non-finite result keeps the last good
+   * interval, or uses the fallback before any good read.
+   */
+  masterQueueConsumersIntervalMs?: number | MasterQueueConsumersIntervalRead;
+  /**
+   * The configured interval for a function: used as given when it returns undefined (no override)
+   * and when a read fails before any read has succeeded. Defaults to 500ms.
+   */
+  masterQueueConsumersIntervalFallbackMs?: number;
   masterQueueCooloffPeriodMs?: number;
   masterQueueCooloffCountThreshold?: number;
   masterQueueConsumerDequeueCount?: number;
@@ -3367,6 +3441,25 @@ export class RunQueue {
     this.logger.debug(`Started ${this.shardCount} master queue consumers`);
   }
 
+  // Shared by every shard's consumer, so one good read covers them all.
+  #masterQueueConsumersIntervalState?: MasterQueueConsumersIntervalState;
+
+  #masterQueueConsumersIntervalMs(): number {
+    this.#masterQueueConsumersIntervalState ??= {
+      fallbackMs: this.options.masterQueueConsumersIntervalFallbackMs,
+      onError: (error) =>
+        this.logger.error("Failed to read the master queue consumers interval", {
+          error,
+          service: this.name,
+        }),
+    };
+
+    return resolveMasterQueueConsumersIntervalMs(
+      this.options.masterQueueConsumersIntervalMs,
+      this.#masterQueueConsumersIntervalState
+    );
+  }
+
   async #startMasterQueueConsumer(shard: number) {
     let lastProcessedAt = Date.now();
     let processedCount = 0;
@@ -3374,9 +3467,13 @@ export class RunQueue {
     const consumerId = nanoid();
 
     try {
-      for await (const _ of setInterval(this.options.masterQueueConsumersIntervalMs ?? 500, null, {
-        signal: this.abortController.signal,
-      })) {
+      // Wait after each sweep rather than on a fixed setInterval: the setInterval iterator queues
+      // ticks missed during a slow sweep and replays them back to back.
+      while (true) {
+        await setTimeout(this.#masterQueueConsumersIntervalMs(), null, {
+          signal: this.abortController.signal,
+        });
+
         this.logger.verbose(`Processing master queue shard ${shard}`, {
           processedCount,
           lastProcessedAt,

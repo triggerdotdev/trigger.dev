@@ -128,7 +128,13 @@ export type RunEngineOptions = {
     processWorkerQueueDebounceMs?: number;
     /** Per-script run queue metrics, tagged by caller path. Off by default. */
     scriptMetricsEnabled?: boolean;
-    masterQueueConsumersIntervalMs?: number;
+    /**
+     * A function is read before every sweep, so the interval can change at runtime: a number
+     * overrides it, undefined uses masterQueueConsumersIntervalFallbackMs.
+     */
+    masterQueueConsumersIntervalMs?: number | (() => number | undefined);
+    /** The configured interval: used when the function returns undefined or fails before a good read. */
+    masterQueueConsumersIntervalFallbackMs?: number;
     masterQueueCooloffPeriodMs?: number;
     masterQueueCooloffCountThreshold?: number;
     masterQueueConsumerDequeueCount?: number;
