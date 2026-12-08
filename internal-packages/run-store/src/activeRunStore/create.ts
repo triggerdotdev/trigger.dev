@@ -2,12 +2,15 @@ import { generateInternalId } from "@trigger.dev/core/v3/isomorphic";
 import { Prisma, type TaskRun } from "@trigger.dev/database";
 import { entryFromCreateRun } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
-import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import type { CreateFailedRunInput, CreateRunInput, TaskRunWithWaitpoint } from "../types.js";
 import { runToPartition } from "../snapshotKeys.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import { settleUnsettledRun, writeRunEntries } from "./entries.js";
-import { ActiveRunStoreUnsupportedError, refuseOperations } from "./errors.js";
+import {
+  ActiveRunStoreUnavailableError,
+  ActiveRunStoreUnsupportedError,
+  refuseOperations,
+} from "./errors.js";
 import {
   activeRunUnsettledRunsKeyForRun,
   activeRunUnsettledStreamKeyForRun,
@@ -198,11 +201,12 @@ export function createOperations(
       ]
     )) as string[];
     if (reply[0] === "expired") {
-      throw new SnapshotWriteUnavailableError(
+      context.metrics?.recordWriteRefused("deadline");
+      throw new ActiveRunStoreUnavailableError(
         runId,
         `${CREATE_RUN_SCRIPT} ran after its deadline`,
         {
-          phase: "transaction",
+          refusal: "deadline",
         }
       );
     }

@@ -1,6 +1,7 @@
 import { json } from "@remix-run/server-runtime";
 import { LockAcquisitionTimeoutError } from "@internal/run-engine";
 import { isPrismaRetriableError } from "@trigger.dev/database";
+import { activeRunStoreUnavailableResponse } from "~/services/routeBuilders/activeRunStoreUnavailable.server";
 import { clientSafeErrorMessage, isInfrastructureError } from "./prismaErrors";
 
 /**
@@ -15,11 +16,17 @@ import { clientSafeErrorMessage, isInfrastructureError } from "./prismaErrors";
  * before.
  *
  * With it off, the responses are unchanged: infrastructure errors 500, everything else 422.
+ *
+ * Either way, a write the in-memory run store refused before it applied gets 503 with
+ * `x-should-retry: true` (see `activeRunStoreUnavailableResponse`), which the supervisor retries.
  */
 export function continueRunErrorResponse(
   error: unknown,
   { retryableErrors }: { retryableErrors: boolean }
 ): Response | undefined {
+  const refused = activeRunStoreUnavailableResponse(error, {});
+  if (refused) return refused;
+
   if (retryableErrors) {
     // This sends pool exhaustion (P2024) and a Rust-engine panic to 503, although
     // `isRetryableInfrastructureError` in the database package never retries either. That gate

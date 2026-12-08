@@ -19,6 +19,7 @@ import {
   storedPayloadPointerPolicy,
 } from "~/services/packetApi.server";
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
+import { activeRunStoreUnavailableResponse } from "~/services/routeBuilders/activeRunStoreUnavailable.server";
 import { resolveIdempotencyKeyTTL } from "~/utils/idempotencyKeys.server";
 import {
   handleRequestIdempotency,
@@ -205,6 +206,11 @@ const { action, loader } = createActionApiRoute(
       } else if (error instanceof OutOfEntitlementError) {
         return json({ error: error.message }, { status: 422 });
       }
+
+      const refused = activeRunStoreUnavailableResponse(error, {
+        environmentId: authentication.environment.id,
+      });
+      if (refused) return refused;
 
       logger.error("Trigger task failed", {
         error,

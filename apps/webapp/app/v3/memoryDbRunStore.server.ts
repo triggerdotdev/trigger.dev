@@ -1,8 +1,17 @@
-import { ActiveRunStore, type ActiveRunStoreOptions } from "@internal/run-store";
+import {
+  ActiveRunStore,
+  ActiveRunWriteCheckRefusedError,
+  type ActiveRunStoreOptions,
+} from "@internal/run-store";
 import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
 import { singleton } from "~/utils/singleton";
-import { createSnapshotConnection } from "./utils/snapshotStoreConnection.server";
+import { metricsRegister } from "~/metrics.server";
+import {
+  createSnapshotConnection,
+  isWriteCheckRefusal,
+} from "./utils/snapshotStoreConnection.server";
+import { createActiveRunStoreMetrics } from "./utils/snapshotStoreMetrics.server";
 
 type CompletedWaitpointsResolver = NonNullable<
   ActiveRunStoreOptions["resolveCompletedWaitpointsWithContext"]
@@ -14,6 +23,39 @@ type MemoryDbRunStoreConnection = {
 };
 
 type MemoryDbRunStorePlace = { store: ActiveRunStore; connection: MemoryDbRunStoreConnection };
+
+type MemoryDbHookConnection = Pick<
+  ReturnType<typeof createSnapshotConnection>,
+  "ready" | "beforeCommand"
+>;
+
+/**
+ * The store's `beforeCommand`, as `buildPlace` gives it: each command waits only for the client it
+ * is sent on, so a replica client that cannot connect stops only the reads sent to it, and a write
+ * first passes the snapshot store's write check on the primary.
+ */
+export function memoryDbBeforeCommand(
+  primary: MemoryDbHookConnection,
+  replica: MemoryDbHookConnection
+): NonNullable<ActiveRunStoreOptions["beforeCommand"]> {
+  return async (kind) => {
+    if (kind === "replicaRead") {
+      await replica.ready();
+      return;
+    }
+    await primary.ready();
+    if (kind === "write") {
+      // The snapshot store's write check: noeviction on every primary that answers, and the
+      // protocol marker. An answer that refuses writes is told apart from no answer.
+      try {
+        await primary.beforeCommand("prepare");
+      } catch (error) {
+        if (isWriteCheckRefusal(error)) throw new ActiveRunWriteCheckRefusedError(error);
+        throw error;
+      }
+    }
+  };
+}
 
 type ActiveRunStoreMethod = {
   [K in keyof ActiveRunStore]: ActiveRunStore[K] extends (...args: never[]) => unknown ? K : never;
@@ -193,23 +235,14 @@ function buildPlace(): MemoryDbRunStorePlace | undefined {
     return new ActiveRunStore({
       client: primary.getClient(),
       replicaClient: replica.getClient(),
-      // Each command waits only for the client it is sent on, so a replica client that cannot
-      // connect stops only the reads sent to it.
-      beforeCommand: async (kind) => {
-        if (kind === "replicaRead") {
-          await replica.ready();
-          return;
-        }
-        await primary.ready();
-        if (kind === "write") {
-          // The snapshot store's write check: noeviction on every primary that answers, and the
-          // protocol marker.
-          await primary.beforeCommand("prepare");
-        }
-      },
+      beforeCommand: memoryDbBeforeCommand(primary, replica),
       logger,
       resolveCompletedWaitpointsWithContext,
       overlapTtlMs: env.RUN_ENGINE_ACTIVE_RUN_STORE_OVERLAP_TTL_MS,
+      // Its own singleton: a place built again in the same process must not register it twice.
+      metrics: singleton("ActiveRunStoreMetrics", () =>
+        createActiveRunStoreMetrics(metricsRegister)
+      ),
     });
   });
   return {

@@ -12,6 +12,44 @@ const SLOTS_REFRESH_INTERVAL_MS = 5_000;
 const SLOT_REFRESH_SETTLE_MS = 2_000;
 const POLICY_CHECK_INTERVAL_MS = 30_000;
 
+/** What the write check throws when a primary answered with another eviction policy. */
+export const WRITE_CHECK_EVICTION_POLICY_MESSAGE =
+  "Snapshot writes require noeviction on every primary";
+/** What the write check throws when the protocol marker answered incompatible. */
+export const WRITE_CHECK_PROTOCOL_MESSAGE = "Snapshot cluster protocol is incompatible";
+
+// Reply errors of a node that is loading, busy, failing over or moving slots: no answer yet.
+const NO_ANSWER_REPLY_PREFIXES = [
+  "LOADING",
+  "BUSY",
+  "READONLY",
+  "TRYAGAIN",
+  "CLUSTERDOWN",
+  "MASTERDOWN",
+  "MOVED",
+  "ASK",
+];
+
+/**
+ * Whether the write check's rejection is an answer that refuses writes (another eviction policy,
+ * an incompatible protocol marker, or a node's reply error such as NOPERM), which lasts until the
+ * cluster is fixed. False for no answer: a timeout, a closed or refused connection, no primary, or
+ * a reply error of a node that is loading, busy, failing over or moving slots.
+ */
+export function isWriteCheckRefusal(error: unknown): error is Error {
+  if (!(error instanceof Error)) return false;
+  if (
+    error.message === WRITE_CHECK_EVICTION_POLICY_MESSAGE ||
+    error.message === WRITE_CHECK_PROTOCOL_MESSAGE
+  ) {
+    return true;
+  }
+  return (
+    error.name === "ReplyError" &&
+    !NO_ANSWER_REPLY_PREFIXES.some((prefix) => error.message.startsWith(prefix))
+  );
+}
+
 /**
  * ioredis arms the next periodic slot refresh from the callback of the current one, so a refresh in
  * flight when the client closes leaves a timer running afterwards. refreshSlotsCache queues a
@@ -180,12 +218,12 @@ export function createSnapshotConnection(
       }
       if (memory.length === 0) throw unreachable;
       if (memory.some((info) => !/^maxmemory_policy:noeviction\r?$/m.test(info))) {
-        throw new Error("Snapshot writes require noeviction on every primary");
+        throw new Error(WRITE_CHECK_EVICTION_POLICY_MESSAGE);
       }
       try {
         const protocol = await store!.readOrBootstrapProtocolMarker("1");
         protocolCompatible = protocol.compatible;
-        if (!protocol.compatible) throw new Error("Snapshot cluster protocol is incompatible");
+        if (!protocol.compatible) throw new Error(WRITE_CHECK_PROTOCOL_MESSAGE);
       } catch (error) {
         // The marker is one key on one shard. Once this process has seen it compatible, failing to
         // reach that shard keeps the earlier result instead of failing writes to every shard.

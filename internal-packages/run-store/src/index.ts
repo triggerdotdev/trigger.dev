@@ -26,6 +26,8 @@ export * from "./outflowWorker.js";
 export * from "./activeRunStore/activeRunStore.js";
 export {
   ActiveRunStoreUnsupportedError,
+  ActiveRunStoreUnavailableError,
+  ActiveRunWriteCheckRefusedError,
   ActiveRunRecordValueError,
 } from "./activeRunStore/errors.js";
 export { ActiveRunNotHeldError } from "./activeRunStore/notHeldAnswer.js";

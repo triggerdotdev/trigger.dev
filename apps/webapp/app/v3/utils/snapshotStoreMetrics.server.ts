@@ -1,5 +1,9 @@
 import { Counter, Histogram, type Registry, type RegistryContentType } from "prom-client";
-import type { SnapshotDecoratorMetrics, SnapshotStoreMetrics } from "@internal/run-store";
+import type {
+  ActiveRunStoreMetrics,
+  SnapshotDecoratorMetrics,
+  SnapshotStoreMetrics,
+} from "@internal/run-store";
 
 /** Aggregate instruments only. No tenant/run IDs or per-org series. */
 export function createSnapshotStoreMetrics(register: Registry<RegistryContentType>) {
@@ -62,4 +66,17 @@ export function createSnapshotStoreMetrics(register: Registry<RegistryContentTyp
     recordLatency: (operation, ms) => latency.observe({ operation }, ms / 1000),
   };
   return { decorator, store };
+}
+
+/** The in-memory run store's refused writes, by refusal. No tenant or run ids. */
+export function createActiveRunStoreMetrics(
+  register: Registry<RegistryContentType>
+): ActiveRunStoreMetrics {
+  const refused = new Counter({
+    name: "active_run_store_write_refused_total",
+    help: "In-memory run store writes refused before they applied.",
+    labelNames: ["refusal"],
+    registers: [register],
+  });
+  return { recordWriteRefused: (refusal) => refused.inc({ refusal }) };
 }

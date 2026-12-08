@@ -43,6 +43,7 @@ import { publicTokenSecret, publicTokenSubject } from "~/services/publicTokenSub
 import { sourceApiKeyClaimFor } from "~/services/publicAccessTokenResponse.server";
 import { unroutableIdResponse } from "./unroutableId.server";
 import { keyedWaitpointBudgetResponse } from "./keyedWaitpointBudget.server";
+import { activeRunStoreUnavailableResponse } from "./activeRunStoreUnavailable.server";
 import { tenantContext, tenantContextFromAuthEnvironment } from "~/services/tenantContext.server";
 import { organizationContext, type OrganizationContext } from "@internal/run-store";
 import { withRequestFeature, type RequestFeatureName } from "~/services/requestFeature.server";
@@ -1712,6 +1713,11 @@ export function createActionApiRoute<
         const busy = keyedWaitpointBudgetResponse(error, { url: sanitizeHttpUrl(request.url) });
         if (busy) return await wrapResponse(request, busy, corsStrategy !== "none");
 
+        const refused = activeRunStoreUnavailableResponse(error, {
+          url: sanitizeHttpUrl(request.url),
+        });
+        if (refused) return await wrapResponse(request, refused, corsStrategy !== "none");
+
         logBoundaryError("Error in action", error, request.url);
 
         return await wrapResponse(
@@ -2389,6 +2395,11 @@ export function createActionWorkerApiRoute<
         logBoundaryError("Unroutable id", error, request.url);
         return unroutable;
       }
+
+      const refused = activeRunStoreUnavailableResponse(error, {
+        url: sanitizeHttpUrl(request.url),
+      });
+      if (refused) return refused;
 
       logBoundaryError("Error in action", error, request.url);
 

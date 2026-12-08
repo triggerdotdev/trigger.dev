@@ -74,6 +74,7 @@ import {
   lockedRunSelect,
   type CreateExecutionSnapshotInput,
   type CreateRunData,
+  type CreateRunInput,
   type LockRunData,
   type LockSnapshotInput,
   type ReadClient,
@@ -83,7 +84,12 @@ import {
 import { ActiveRunStore } from "./activeRunStore.js";
 import { ACTIVE_RUN_REPAIR_GROUP } from "./entries.js";
 import { ActiveRunRepairSweeper } from "./entryRepair.js";
-import { ActiveRunRecordValueError, ActiveRunStoreUnsupportedError } from "./errors.js";
+import {
+  ActiveRunRecordValueError,
+  ActiveRunStoreUnavailableError,
+  ActiveRunStoreUnsupportedError,
+  ActiveRunWriteCheckRefusedError,
+} from "./errors.js";
 import {
   ACTIVE_RUN_WRITE_KEY_COUNT,
   CONNECTIONS_KEY_POSITION,
@@ -930,13 +936,21 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       redisOptions: { commandTimeout: 300 },
     });
     try {
-      const timedStore = new ActiveRunStore({ client: timedClient });
+      const refusals: string[] = [];
+      const timedStore = new ActiveRunStore({
+        client: timedClient,
+        metrics: { recordWriteRefused: (refusal) => refusals.push(refusal) },
+      });
       const runId = generation3RunId();
       const recordKey = activeRunRecordKey(runId);
       await timedClient.exists(recordKey);
       for (const node of client.nodes("master")) await node.call("CLIENT", "PAUSE", "1500", "ALL");
       const error = await timedStore.createRun(buildActiveRunCreateInput(runId)).catch((e) => e);
+      // Catches: an outcome-unknown create (sent, no reply) answered as a refusal, which a caller
+      // may redo, so the run could be created twice.
       expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+      expect(error).not.toBeInstanceOf(ActiveRunStoreUnavailableError);
+      expect(error.phase).toBe("finalize");
       // The same connection answers in order, so once it answers, the queued script has run.
       let held: number | undefined;
       const deadline = Date.now() + 10_000;
@@ -945,6 +959,69 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       }
       expect(held).toBe(0);
       expect(await client.exists(activeRunChangeSequenceKey(runId))).toBe(0);
+      expect(refusals).toEqual([]);
+    } finally {
+      timedClient.disconnect();
+    }
+  });
+
+  // Catches: a create refused after its deadline thrown as an outcome-unknown error, so the route
+  // answers it as a server fault, or not counted, for any create input the store takes.
+  it("a create refused after its deadline is not applied and is counted", async () => {
+    // A deadline 1,000 ms after sending; the script runs about 1,500 ms after sending and its reply
+    // comes before the 2,000 ms timeout.
+    const timedClient = createRedisClusterClient({
+      nodes: cluster.nodes,
+      redisOptions: { commandTimeout: 2_000 },
+    });
+    try {
+      const refusals: string[] = [];
+      const timedStore = new ActiveRunStore({
+        client: timedClient,
+        metrics: { recordWriteRefused: (refusal) => refusals.push(refusal) },
+      });
+      const inputs: Array<[string, (runId: string) => CreateRunInput]> = [
+        ["plain", (runId) => buildActiveRunCreateInput(runId)],
+        ["delayed", (runId) => buildActiveRunDelayedInput(runId, at(30))],
+        [
+          "debounced",
+          (runId) => {
+            const input = buildActiveRunDelayedInput(runId, at(30));
+            return {
+              ...input,
+              data: { ...input.data, debounce: { key: "debounce", delay: "5s" } },
+            };
+          },
+        ],
+        [
+          "keyed",
+          (runId) =>
+            birthInput(runId, {
+              idempotencyKey: `key_${runId}`,
+              idempotencyKeyExpiresAt: new Date("2026-03-02T12:00:00.000Z"),
+              idempotencyKeyOptions: { key: "user-key", scope: "global" },
+            }),
+        ],
+      ];
+      for (const [label, input] of inputs) {
+        const runId = generation3RunId();
+        await timedClient.exists(activeRunRecordKey(runId));
+        refusals.length = 0;
+        for (const node of client.nodes("master")) {
+          await node.call("CLIENT", "PAUSE", "1500", "ALL");
+        }
+        const error: any = await timedStore.createRun(input(runId)).catch((e) => e);
+        expect(error, label).toBeInstanceOf(ActiveRunStoreUnavailableError);
+        expect(error, label).toBeInstanceOf(SnapshotWriteUnavailableError);
+        expect([error.phase, error.refusal, error.cause], label).toEqual([
+          "transaction",
+          "deadline",
+          undefined,
+        ]);
+        expect(refusals, label).toEqual(["deadline"]);
+        expect(await client.exists(activeRunRecordKey(runId)), label).toBe(0);
+        expect(await client.exists(activeRunChangeSequenceKey(runId)), label).toBe(0);
+      }
     } finally {
       timedClient.disconnect();
     }
@@ -7080,8 +7157,9 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
   });
 
   // Catches: a command sent before the store's connections are ready, a read that waits for a client
-  // it is not sent on, a readiness failure that reads as an outcome-unknown write or is retried, or
-  // a hook that changes what a ready store sends.
+  // it is not sent on, a readiness failure that reads as an outcome-unknown write or is retried, a
+  // refused write given the wrong refusal or not counted, or a hook that changes what a ready store
+  // sends.
   it("readiness", async () => {
     // The hook records how many commands the monitor held when it ran, so "before the first
     // command" is checked against the log, not assumed.
@@ -7129,42 +7207,69 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       await replicaSide.quit();
     }
 
-    // A rejecting hook: every call fails retryably and sends nothing.
-    const notReady = new Error("connection not ready");
-    const failing = new ActiveRunStore({
-      client,
-      beforeCommand: async () => {
-        throw notReady;
-      },
-    });
+    // A rejecting hook: every call fails retryably and sends nothing. A write is refused and
+    // counted, by what the hook rejected with: no answer, or an answer that refuses writes.
     const held = generation3RunId();
     await store.createRun(buildActiveRunCreateInput(held));
-    const from = await monitor.mark();
-    const createError: any = await failing
-      .createRun(buildActiveRunCreateInput(generation3RunId()))
-      .catch((e) => e);
-    expect(createError).toBeInstanceOf(SnapshotWriteUnavailableError);
-    expect([createError.phase, createError.cause]).toEqual(["transaction", notReady]);
-    const blockError: any = await failing
-      .blockRunWithWaitpointEdges({
-        runId: held,
-        waitpointIds: [`waitpoint_${held}`],
-        projectId: `proj_${held}`,
-      })
-      .catch((e) => e);
-    expect(blockError).toBeInstanceOf(SnapshotWriteUnavailableError);
-    expect(blockError.phase).toBe("transaction");
-    for (const [operation, call] of [
-      ["findRun", () => failing.findRun({ id: held })],
-      ["findRunOnPrimary", () => failing.findRunOnPrimary({ id: held })],
-      ["findLatestExecutionSnapshot", () => failing.findLatestExecutionSnapshot(held)],
-      ["readRunForFeed", () => failing.readRunForFeed(held)],
+    const notReady = new Error("connection not ready");
+    const refusedCheck = new Error("Snapshot writes require noeviction on every primary");
+    for (const [rejection, refusal, cause] of [
+      [notReady, "unavailable", notReady],
+      [new ActiveRunWriteCheckRefusedError(refusedCheck), "misconfigured", refusedCheck],
     ] as const) {
-      const error: any = await call().catch((e) => e);
-      expect(error, operation).toBeInstanceOf(SnapshotReadUnavailableError);
-      expect(error.cause, operation).toBe(notReady);
+      const refusals: string[] = [];
+      const failing = new ActiveRunStore({
+        client,
+        beforeCommand: async () => {
+          throw rejection;
+        },
+        metrics: { recordWriteRefused: (refused) => refusals.push(refused) },
+      });
+      const from = await monitor.mark();
+      for (const [operation, call] of [
+        ["createRun", () => failing.createRun(buildActiveRunCreateInput(generation3RunId()))],
+        [
+          "createFailedRun",
+          () => failing.createFailedRun(buildActiveRunFailedInput(generation3RunId())),
+        ],
+        [
+          "pushTags",
+          () => failing.pushTags(held, ["refused"], { runtimeEnvironmentId: `env_${held}` }),
+        ],
+        [
+          "blockRunWithWaitpointEdges",
+          () =>
+            failing.blockRunWithWaitpointEdges({
+              runId: held,
+              waitpointIds: [`waitpoint_${held}`],
+              projectId: `proj_${held}`,
+            }),
+        ],
+      ] as const) {
+        refusals.length = 0;
+        const error: any = await (call() as Promise<unknown>).catch((e) => e);
+        expect(error, `${operation} ${refusal}`).toBeInstanceOf(ActiveRunStoreUnavailableError);
+        expect([error.phase, error.refusal, error.cause], `${operation} ${refusal}`).toEqual([
+          "transaction",
+          refusal,
+          cause,
+        ]);
+        expect(refusals, `${operation} ${refusal}`).toEqual([refusal]);
+      }
+      refusals.length = 0;
+      for (const [operation, call] of [
+        ["findRun", () => failing.findRun({ id: held })],
+        ["findRunOnPrimary", () => failing.findRunOnPrimary({ id: held })],
+        ["findLatestExecutionSnapshot", () => failing.findLatestExecutionSnapshot(held)],
+        ["readRunForFeed", () => failing.readRunForFeed(held)],
+      ] as const) {
+        const error: any = await call().catch((e) => e);
+        expect(error, operation).toBeInstanceOf(SnapshotReadUnavailableError);
+        expect(error.cause, operation).toBe(rejection);
+      }
+      expect(refusals).toEqual([]);
+      expect(await commandsSince(monitor, from)).toEqual([]);
     }
-    expect(await commandsSince(monitor, from)).toEqual([]);
 
     // A hook that resolves at once changes nothing a ready store sends: two runs in one partition
     // (so one node, with the scripts loaded by a first run), a create and a read by id each.

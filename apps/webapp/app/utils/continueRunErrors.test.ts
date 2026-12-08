@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Prisma } from "@trigger.dev/database";
 import { LockAcquisitionTimeoutError } from "@internal/run-engine";
+import { ActiveRunStoreUnavailableError, SnapshotWriteUnavailableError } from "@internal/run-store";
+import { logger } from "~/services/logger.server";
 import { continueRunErrorResponse } from "./continueRunErrors.server";
 
 function prismaError(code: string) {
@@ -73,5 +75,89 @@ describe("continueRunErrorResponse", () => {
         body: { error: mismatch.message },
       });
     });
+  });
+});
+
+describe("continueRunErrorResponse for a write the in-memory run store refused", () => {
+  const plainCause = new Error("store refused");
+  const connectionCause = new Error("connect ECONNREFUSED 127.0.0.1:1");
+
+  async function respondWithLines(error: unknown, retryableErrors: boolean) {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      const response = continueRunErrorResponse(error, { retryableErrors });
+      return {
+        answer: response
+          ? {
+              status: response.status,
+              retry: response.headers.get("x-should-retry"),
+              body: await response.json(),
+            }
+          : undefined,
+        warn: warn.mock.calls.map(([message]) => message),
+        error: logged.mock.calls.map(([message]) => message),
+      };
+    } finally {
+      warn.mockRestore();
+      logged.mockRestore();
+    }
+  }
+
+  // Catches: a refused write answered 422 (on which the supervisor aborts the run), 503 without
+  // x-should-retry, or the generic 500, or logged at the wrong level for its refusal.
+  it("answers a retryable 503 for every refusal, with either setting", async () => {
+    for (const retryableErrors of [true, false]) {
+      for (const refusal of ["deadline", "unavailable", "misconfigured"] as const) {
+        for (const cause of [plainCause, connectionCause]) {
+          const label = `${refusal} ${cause.message} retryableErrors=${retryableErrors}`;
+          const seen = await respondWithLines(
+            new ActiveRunStoreUnavailableError(
+              "run_1",
+              "activeRunCommitWriteIndexedStateEveryEntryReturning not sent",
+              {
+                refusal,
+                cause,
+              }
+            ),
+            retryableErrors
+          );
+          expect(seen.answer, label).toEqual({
+            status: 503,
+            retry: "true",
+            body: { error: "Temporarily unavailable, please retry" },
+          });
+          expect(seen, label).toMatchObject(
+            refusal === "misconfigured"
+              ? { warn: [], error: ["In-memory run store refuses writes"] }
+              : { warn: ["In-memory run store write not applied"], error: [] }
+          );
+        }
+      }
+    }
+  });
+
+  // Catches: the shared snapshot store's error remapped, which would change the answer of an
+  // organisation with no run in MemoryDB. Each value is what the function on base returns.
+  it("answers the shared snapshot store's error of either phase as today", async () => {
+    for (const phase of ["transaction", "finalize"] as const) {
+      const plain = new SnapshotWriteUnavailableError("run_1", "prepare failed", {
+        cause: plainCause,
+        phase,
+      });
+      const connection = new SnapshotWriteUnavailableError("run_1", "prepare failed", {
+        cause: connectionCause,
+        phase,
+      });
+      const failed = { status: 422, retry: null, body: { error: plain.message } };
+      for (const retryableErrors of [true, false]) {
+        expect((await respondWithLines(plain, retryableErrors)).answer, phase).toEqual(failed);
+      }
+      expect((await respondWithLines(connection, true)).answer, phase).toEqual({
+        ...temporary,
+        retry: null,
+      });
+      expect((await respondWithLines(connection, false)).answer, phase).toBeUndefined();
+    }
   });
 });

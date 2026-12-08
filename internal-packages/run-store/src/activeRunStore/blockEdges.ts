@@ -29,6 +29,7 @@ import {
 } from "./keys.js";
 import { answerNotHeld } from "./notHeldAnswer.js";
 import { WRITE_FRAME_LUA } from "./scripts.js";
+import { writeNotSentError } from "./scriptRunner.js";
 
 const BLOCK_EDGES_SCRIPT = "activeRunBlockEdges";
 const DELETE_EDGES_SCRIPT = "activeRunDeleteEdges";
@@ -446,11 +447,10 @@ export function waitsOperations(
     if (context.beforeCommand) {
       try {
         await context.beforeCommand("write");
-      } catch (cause) {
-        throw new SnapshotWriteUnavailableError(runId, "activeRunWaitpointIndex not sent", {
-          cause,
-          phase: "transaction",
-        });
+      } catch (rejection) {
+        const error = writeNotSentError(runId, "activeRunWaitpointIndex not sent", rejection);
+        context.metrics?.recordWriteRefused(error.refusal);
+        throw error;
       }
     }
 

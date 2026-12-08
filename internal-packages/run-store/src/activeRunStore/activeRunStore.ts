@@ -23,7 +23,13 @@ import { transactionUnitOperations } from "./transactionUnit.js";
 import { ttlExpiryOperations } from "./ttlExpiry.js";
 import { waitingAndResumingOperations } from "./waitingAndResuming.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
-import { type ActiveRunBeforeCommand, ActiveRunScriptRunner } from "./scriptRunner.js";
+import {
+  type ActiveRunBeforeCommand,
+  ActiveRunScriptRunner,
+  type ActiveRunStoreMetrics,
+} from "./scriptRunner.js";
+
+export type { ActiveRunStoreMetrics };
 
 export type ActiveRunStoreOptions = {
   client: RedisClient;
@@ -40,6 +46,8 @@ export type ActiveRunStoreOptions = {
   beforeCommand?: ActiveRunBeforeCommand;
   /** The overlap lifetime in milliseconds; absent, `startOverlap` is refused. */
   overlapTtlMs?: number;
+  /** Counts each write refused before it applied, by refusal. Absent, nothing is recorded. */
+  metrics?: ActiveRunStoreMetrics;
 };
 
 /**
@@ -132,7 +140,12 @@ export class ActiveRunStore implements RunStore, ActiveRunFeedReader, ActiveRunO
     this.#context = {
       client: options.client,
       replicaClient: options.replicaClient ?? options.client,
-      runner: new ActiveRunScriptRunner(options.client, logger, options.beforeCommand),
+      runner: new ActiveRunScriptRunner(
+        options.client,
+        logger,
+        options.beforeCommand,
+        options.metrics
+      ),
       // A marker, never used as a Prisma client: a read given this client goes to the primary.
       primaryReadClient: Object.freeze({}) as unknown as ReadClient,
       notHeldAnswer: options.notHeldAnswer ?? "notFound",
@@ -148,6 +161,7 @@ export class ActiveRunStore implements RunStore, ActiveRunFeedReader, ActiveRunO
       }),
       resolveCompletedWaitpointsWithContext: options.resolveCompletedWaitpointsWithContext,
       beforeCommand: options.beforeCommand,
+      metrics: options.metrics,
     };
     const operations: RunStoreOperations = {
       ...createOperations(this.#context),

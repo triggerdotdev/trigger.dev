@@ -312,6 +312,20 @@ describe("buildRunStore MemoryDB slot", () => {
 
       expect(decorate).toHaveBeenCalled();
       expect(decorate.mock.calls.filter(([leaf]) => leaf === store)).toEqual([]);
+
+      // Catches: a place built again in the same process (as here, after its singleton is reset)
+      // registering the refused-write counter a second time on the process's metrics register. The
+      // place builds its store on first use, so each store is touched to build it.
+      expect(store!.primaryReadClient).toBeDefined();
+      await freshSingleton(runOpsUrl, {
+        RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: "1",
+        RUN_OPS_SPLIT_ENABLED: "1",
+        RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: snapshotUrl,
+      });
+      const rebuilt = (await import("~/v3/memoryDbRunStore.server")).memoryDbRunStore();
+      expect(rebuilt?.constructor.name).toBe("ActiveRunStore");
+      expect(rebuilt).not.toBe(store);
+      expect(rebuilt!.primaryReadClient).toBeDefined();
     } finally {
       delete singletons.SnapshotStoreRuntime;
       delete singletons.MemoryDbRunStore;

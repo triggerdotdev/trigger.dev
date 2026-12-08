@@ -2,9 +2,11 @@
 // and names a shard — including one a caller invents. The routing store throws for a key it has no
 // store for, which is correct and deliberately loud, but a read route that lets it reach the
 // boundary answered 500 for caller-supplied input. These tests pin the boundary status.
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { json } from "@remix-run/server-runtime";
 import {
+  ActiveRunStore,
+  ActiveRunStoreUnavailableError,
   MEMORYDB_SHARD_KEY,
   organizationContext,
   PostgresRunStore,
@@ -48,9 +50,13 @@ describe("unroutableIdResponse", () => {
   });
 });
 
-// The mint master switch off for this suite, whatever the runner sets; env.server reads it at import.
-vi.hoisted(() => {
+// The mint master switch off for this suite, whatever the runner sets, and the managed worker
+// secret the worker route checks; env.server reads both at import.
+const MANAGED_WORKER_SECRET = vi.hoisted(() => {
+  const secret = "unroutable-id-status-managed-worker-secret";
   process.env.RUN_OPS_MINT_ENABLED = "0";
+  process.env.MANAGED_WORKER_SECRET = secret;
+  return secret;
 });
 
 // ---- The routes, driven end to end: real route actions over a real routing store on two
@@ -80,6 +86,8 @@ const holder = vi.hoisted(() => ({
   memoryDbRegistered: false,
   ruleCalls: 0,
   waitpointStore: undefined as any,
+  // The real in-memory run store under `m`, when the test has one.
+  memoryDb: undefined as MemoryDbUnderTest | undefined,
 }));
 
 vi.mock("~/db.server", async () => {
@@ -254,7 +262,15 @@ import {
   WaitpointStoreCoordinator,
 } from "@internal/run-engine";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "@internal/run-engine/tests";
-import { heteroRunOpsWithRedisTest } from "@internal/testcontainers";
+import {
+  hasLocalRedisServer,
+  heteroRunOpsWithRedisTest,
+  slotOf,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+} from "@internal/testcontainers";
+import { createRedisClusterClient } from "@internal/redis";
+import { WORKER_HEADERS } from "@trigger.dev/core/v3/workers";
 import { trace } from "@opentelemetry/api";
 import { Prisma } from "@trigger.dev/database";
 import {
@@ -282,6 +298,17 @@ import { action as v1TaskBatchAction } from "~/routes/api.v1.tasks.$taskId.batch
 import { action as v2BatchAction } from "~/routes/api.v2.tasks.batch";
 import { action as v3CreateBatchAction } from "~/routes/api.v3.batches";
 import { action as v3ItemsAction } from "~/routes/api.v3.batches.$batchId.items";
+import {
+  createActionApiRoute,
+  createActionWorkerApiRoute,
+} from "~/services/routeBuilders/apiBuilder.server";
+import { WorkerGroupTokenService } from "~/v3/services/worker/workerGroupTokenService.server";
+import {
+  createSnapshotConnection,
+  WRITE_CHECK_EVICTION_POLICY_MESSAGE,
+} from "~/v3/utils/snapshotStoreConnection.server";
+import { memoryDbBeforeCommand } from "~/v3/memoryDbRunStore.server";
+import { activeRunRecordKey } from "../../../internal-packages/run-store/src/activeRunStore/keys.js";
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
@@ -296,6 +323,8 @@ type HarnessOptions = {
   waitpointStore?: boolean;
   // The organisation's `featureFlags`.
   flags?: Record<string, unknown>;
+  // A real in-memory run store under `m`, built for the test and closed after it.
+  memoryDb?: () => MemoryDbUnderTest;
 };
 
 // A run store under `m` that records each method it is asked, and forwards it bound to its target.
@@ -325,6 +354,7 @@ function standInStore(prisma17: any) {
 async function harness({ prisma14, prisma17, redisOptions }: any, options: HarnessOptions = {}) {
   holder.prisma14 = prisma14;
   holder.prisma17 = prisma17;
+  holder.memoryDb = options.memoryDb?.();
   const runOpsStore = new PostgresRunStore({
     prisma: prisma17 as never,
     readOnlyPrisma: prisma17 as never,
@@ -342,6 +372,7 @@ async function harness({ prisma14, prisma17, redisOptions }: any, options: Harne
       ...(options.standIn
         ? [{ key: MEMORYDB_SHARD_KEY, store: standInStore(prisma17), aliasOf: "new" as const }]
         : []),
+      ...(holder.memoryDb ? [{ key: MEMORYDB_SHARD_KEY, store: holder.memoryDb.store }] : []),
     ],
   });
   holder.standInCalls = [];
@@ -356,7 +387,7 @@ async function harness({ prisma14, prisma17, redisOptions }: any, options: Harne
   holder.split = true;
   holder.globalFlags = undefined;
   holder.unsupportedGroups = [];
-  holder.memoryDbRegistered = options.standIn === true;
+  holder.memoryDbRegistered = options.standIn === true || holder.memoryDb !== undefined;
   holder.ruleCalls = 0;
   holder.waitpointStore = options.waitpointStore
     ? new WaitpointStoreCoordinator({ redisOptions })
@@ -418,6 +449,8 @@ async function teardown() {
   holder.engine = undefined;
   await holder.waitpointStore?.quit();
   holder.waitpointStore = undefined;
+  await holder.memoryDb?.close();
+  holder.memoryDb = undefined;
 }
 
 async function counts(): Promise<Counts> {
@@ -1599,3 +1632,352 @@ describe("the parent rule for an enrolled organisation, across the switch", () =
     { standIn: true, flags: ENROLLED }
   );
 });
+
+// ---- A write the in-memory run store refused before it applied: a retryable 503 at the route
+// builders' action catches and the trigger route, logged by its refusal; a write whose outcome is
+// unknown answers as on base. The store under `m` is a real in-memory run store on a local Redis
+// cluster, behind the MemoryDB place's own hook and the snapshot connection's real write check,
+// and each failure is the cluster's own. A pause starts from the store's hook at the create's
+// write, so route work before it cannot use up its window:
+// - unavailable: every primary paused, before the check is sent, past the connect and command
+//   timeouts, so the check gets no answer;
+// - misconfigured: a primary whose eviction policy refuses writes, so the check refuses them;
+// - deadline: the run's primary paused for writes once the check has passed, just before the
+//   create is sent, so it runs after its deadline (1,000 ms after sending) and answers before the
+//   store's command timeout (2,000 ms);
+// - unknown: the same, paused past that timeout, so the create was sent and its reply did not come
+//   (it runs after its deadline, so it writes nothing).
+// A check that passes is trusted for 30 s and one that fails is not: the first two run before any
+// write passes it, the last two after one has.
+type MemoryDbUnderTest = {
+  store: ActiveRunStore;
+  ready: () => Promise<void>;
+  close: () => Promise<void>;
+};
+type Failure = "unavailable" | "misconfigured" | "deadline" | "unknown";
+const BEFORE_THE_CHECK_PASSES = ["unavailable", "misconfigured"] as const;
+const AFTER_THE_CHECK_PASSES = ["deadline", "unknown"] as const;
+const REFUSED_ANSWER = {
+  status: 503,
+  retry: "true",
+  body: { error: "Temporarily unavailable, please retry" },
+};
+const WARN_LINE = "In-memory run store write not applied";
+const ERROR_LINE = "In-memory run store refuses writes";
+
+let cluster: LocalRedisCluster | undefined;
+// The failure `whileFailing` started for the next create, which the store's hook brings about.
+let armed: Failure | undefined;
+
+function refusingMemoryDb(): MemoryDbUnderTest {
+  const nodes = cluster!.nodes;
+  const connection = createSnapshotConnection(`redis://${nodes[0]!.host}:${nodes[0]!.port}`);
+  // The write check reads the protocol marker through this store, as the place's check does.
+  connection.getStore();
+  const client = createRedisClusterClient({ nodes, redisOptions: { commandTimeout: 2_000 } });
+  // The port of the primary that serves a key's slot.
+  const portOf = async (key: string) => {
+    const slot = slotOf(key);
+    const slots = (await client.cluster("SLOTS")) as unknown as Array<
+      [number, number, [string, number]]
+    >;
+    const range = slots.find(([start, end]) => slot >= start && slot <= end);
+    if (!range) throw new Error(`no node serves slot ${slot}`);
+    return Number(range[2][1]);
+  };
+  // The place's own hook. This store has no replica client, so one connection serves as both.
+  const placeHook = memoryDbBeforeCommand(connection, connection);
+  // The run of the create on its way to the store, until its write reaches the hook.
+  let creating: string | undefined;
+  const store = new ActiveRunStore({
+    client,
+    // An observer that calls through to the place's hook.
+    beforeCommand: async (kind) => {
+      const runId = kind === "write" ? creating : undefined;
+      creating = undefined;
+      const failure = runId ? armed : undefined;
+      if (failure) armed = undefined;
+      if (failure === "unavailable") {
+        for (const node of nodes) cluster!.cli(node.port, "CLIENT", "PAUSE", "3000", "ALL");
+      }
+      await placeHook(kind);
+      if (failure === "deadline" || failure === "unknown") {
+        // One CLI call, on the primary that owns the run's slot, so the window does not depend
+        // on the number of nodes or on how long a CLI call takes.
+        const pauseMs = failure === "deadline" ? "1500" : "3000";
+        cluster!.cli(await portOf(activeRunRecordKey(runId!)), "CLIENT", "PAUSE", pauseMs, "WRITE");
+      }
+    },
+  });
+  // An observer of each create's run id, calling through to the store's own.
+  const createRun = store.createRun.bind(store);
+  Object.assign(store, {
+    createRun: (params: Parameters<typeof createRun>[0]) => {
+      creating = params.data.id;
+      return createRun(params);
+    },
+  });
+  return {
+    store,
+    ready: connection.ready,
+    close: async () => {
+      client.disconnect();
+      await connection.close();
+    },
+  };
+}
+
+// Runs `act` while the cluster fails as `failure` says, and returns once the cluster is whole.
+async function whileFailing<T>(failure: Failure, act: () => Promise<T>): Promise<T> {
+  const ports = cluster!.nodes.map((node) => node.port);
+  const cli = (port: number, ...command: string[]) => cluster!.cli(port, ...command);
+  switch (failure) {
+    case "unavailable": {
+      armed = failure;
+      let result: T;
+      try {
+        result = await act();
+      } finally {
+        armed = undefined;
+      }
+      // A paused node answers nothing until its pause ends; then the connection settles.
+      for (const port of ports) cli(port, "PING");
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        try {
+          await holder.memoryDb!.ready();
+          return result;
+        } catch (error) {
+          if (Date.now() > deadline) throw error;
+        }
+      }
+    }
+    case "misconfigured":
+      cli(ports[0]!, "CONFIG", "SET", "maxmemory-policy", "allkeys-lru");
+      try {
+        return await act();
+      } finally {
+        cli(ports[0]!, "CONFIG", "SET", "maxmemory-policy", "noeviction");
+      }
+    case "deadline":
+      armed = failure;
+      try {
+        return await act();
+      } finally {
+        armed = undefined;
+      }
+    case "unknown":
+      armed = failure;
+      try {
+        return await act();
+      } finally {
+        armed = undefined;
+        for (const port of ports) cli(port, "CLIENT", "UNPAUSE");
+      }
+  }
+}
+
+// The answer, and the messages logged at warn and at error while it was made. The spies observe
+// the real logger and call through to it.
+async function answerAndLines(respond: () => Promise<Response>) {
+  const warn = vi.spyOn(logger, "warn");
+  const error = vi.spyOn(logger, "error");
+  try {
+    const response = await respond();
+    const res = await answer(response);
+    return {
+      res,
+      allowOrigin: response.headers.get("access-control-allow-origin"),
+      exposed: (response.headers.get("access-control-expose-headers") ?? "")
+        .split(",")
+        .map((name) => name.trim()),
+      warn: warn.mock.calls.map(([message]) => message),
+      error: error.mock.calls.map(([message]) => message),
+      // The fields of each of the helper's lines, warn or error.
+      helperFields: [...warn.mock.calls, ...error.mock.calls]
+        .filter(([message]) => message === WARN_LINE || message === ERROR_LINE)
+        .map(([, fields]) => fields as Record<string, unknown>),
+    };
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+  }
+}
+
+type Seen = Awaited<ReturnType<typeof answerAndLines>>;
+
+// A refused write: the retryable 503, and one line from the helper at the refusal's level, which
+// for a refusal that lasts carries the error, with the refused check's error as its cause.
+function expectRefused(label: string, failure: Failure, seen: Seen, context: object) {
+  expect({ label, ...seen.res }).toEqual({ label, ...REFUSED_ANSWER });
+  expect(seen.helperFields, label).toEqual([
+    expect.objectContaining({ ...context, refusal: failure }),
+  ]);
+  if (failure === "misconfigured") {
+    expect(seen.error, label).toEqual([ERROR_LINE]);
+    expect(seen.warn, label).not.toContain(WARN_LINE);
+    const error = seen.helperFields[0]!.error as ActiveRunStoreUnavailableError;
+    expect(error, label).toBeInstanceOf(ActiveRunStoreUnavailableError);
+    expect((error.cause as Error).message, label).toBe(WRITE_CHECK_EVICTION_POLICY_MESSAGE);
+  } else {
+    expect(
+      seen.warn.filter((message) => message === WARN_LINE),
+      label
+    ).toHaveLength(1);
+    expect(seen.error, label).toEqual([]);
+  }
+}
+
+describe.skipIf(!hasLocalRedisServer())(
+  "a write the in-memory run store refused before it applied",
+  () => {
+    // A cluster's start can outlast the default hook timeout on a loaded machine.
+    beforeAll(async () => {
+      cluster = await startLocalRedisCluster();
+      const probe = createRedisClusterClient({ nodes: cluster.nodes });
+      try {
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          try {
+            await probe.set("{probe}ready", "1");
+            break;
+          } catch (error) {
+            if (Date.now() > deadline) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        }
+      } finally {
+        probe.disconnect();
+      }
+    }, 60_000);
+
+    afterAll(async () => {
+      await cluster?.stop();
+      cluster = undefined;
+    });
+
+    // Catches: a route builder answering a refused write as a 500 or without x-should-retry,
+    // logging it at the wrong level, answering a write whose outcome is unknown as a refusal, or a
+    // CORS route's 503 without its CORS headers or with its retry signal hidden from a browser.
+    routeTest(
+      "the route builders' action catches",
+      async () => {
+        // Each route triggers a run of the enrolled organisation, which the store under m creates.
+        const handler = async () => {
+          const result = await new TriggerTaskService().call(TASK, holder.environment, {
+            payload: {},
+          });
+          return json({ id: result!.run.friendlyId });
+        };
+        const apiRoute = createActionApiRoute({}, handler);
+        const corsRoute = createActionApiRoute({ corsStrategy: "all" }, handler);
+        const workerRoute = createActionWorkerApiRoute({}, handler);
+        // A worker group token, authenticated as a supervisor's is.
+        const token = await new WorkerGroupTokenService().createToken();
+        await holder.prisma14.workerInstanceGroup.create({
+          data: {
+            type: "MANAGED",
+            name: `group-${token.id}`,
+            masterQueue: `master-${token.id}`,
+            tokenId: token.id,
+          },
+        });
+        const url = "http://localhost/api/v1/refused";
+        const routes: Array<[string, () => Promise<Response>]> = [
+          ["createActionApiRoute", () => apiRoute.action(args(post(url, {})))],
+          [
+            "createActionApiRoute with CORS",
+            () => {
+              const request = post(url, {});
+              request.headers.set("origin", "https://app.example.com");
+              return corsRoute.action(args(request));
+            },
+          ],
+          [
+            "createActionWorkerApiRoute",
+            () => {
+              const request = post(url, {});
+              request.headers.set("authorization", `Bearer ${token.plaintext}`);
+              request.headers.set(WORKER_HEADERS.INSTANCE_NAME, "refused-writes");
+              request.headers.set(WORKER_HEADERS.MANAGED_SECRET, MANAGED_WORKER_SECRET);
+              return workerRoute(args(request));
+            },
+          ],
+        ];
+        const expectCors = (name: string, label: string, seen: Seen) => {
+          if (name !== "createActionApiRoute with CORS") return;
+          expect(seen.allowOrigin, label).toBe("https://app.example.com");
+          expect(seen.exposed, label).toContain("x-should-retry");
+        };
+
+        for (const failure of BEFORE_THE_CHECK_PASSES) {
+          for (const [name, call] of routes) {
+            const label = `${name} ${failure}`;
+            const seen = await whileFailing(failure, () => answerAndLines(call));
+            expectRefused(label, failure, seen, { url });
+            expectCors(name, label, seen);
+          }
+        }
+        for (const [name, call] of routes) {
+          const seen = await answerAndLines(call);
+          expect(seen.res.status, name).toBe(200);
+          expect(seen.res.body, name).toEqual({ id: expect.stringMatching(GEN3) });
+        }
+        for (const failure of AFTER_THE_CHECK_PASSES) {
+          for (const [name, call] of routes) {
+            const label = `${name} ${failure}`;
+            const seen = await whileFailing(failure, () => answerAndLines(call));
+            if (failure === "deadline") {
+              expectRefused(label, failure, seen, { url });
+              expectCors(name, label, seen);
+            } else {
+              expect({ label, ...seen.res }).toEqual({
+                label,
+                status: 500,
+                retry: null,
+                body: { error: "Internal Server Error" },
+              });
+              expect(seen.error, label).toEqual(["Error in action"]);
+              expect(seen.helperFields, label).toEqual([]);
+            }
+          }
+        }
+      },
+      { flags: ENROLLED, memoryDb: refusingMemoryDb }
+    );
+
+    // Catches: the trigger route answering a refused create of an enrolled organisation's run as
+    // a 500 or without x-should-retry, logging "Trigger task failed" for it, logging it without the
+    // environment, or answering a create whose outcome is unknown as a refusal.
+    routeTest(
+      "the trigger route, for an enrolled organisation's run under m",
+      async () => {
+        const trigger = () => ENTRIES[TRIGGER]!(undefined as never, false);
+        const context = { environmentId: holder.environment.id };
+        for (const failure of BEFORE_THE_CHECK_PASSES) {
+          const seen = await whileFailing(failure, () => answerAndLines(trigger));
+          expectRefused(failure, failure, seen, context);
+        }
+        const created = await answerAndLines(trigger);
+        expect(created.res.status).toBe(200);
+        expect(created.res.body).toMatchObject({ id: expect.stringMatching(GEN3) });
+        for (const failure of AFTER_THE_CHECK_PASSES) {
+          const seen = await whileFailing(failure, () => answerAndLines(trigger));
+          if (failure === "deadline") {
+            expectRefused(failure, failure, seen, context);
+          } else {
+            expect({ failure, ...seen.res }).toEqual({
+              failure,
+              status: 500,
+              retry: null,
+              body: { error: "Something went wrong" },
+            });
+            expect(seen.error, failure).toEqual(["Trigger task failed"]);
+            expect(seen.helperFields, failure).toEqual([]);
+          }
+        }
+      },
+      { flags: ENROLLED, memoryDb: refusingMemoryDb }
+    );
+  }
+);

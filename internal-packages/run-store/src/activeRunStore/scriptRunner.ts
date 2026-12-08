@@ -5,6 +5,7 @@ import {
   SnapshotReadUnavailableError,
   SnapshotWriteUnavailableError,
 } from "../taskRunExecutionSnapshotStore.js";
+import { ActiveRunStoreUnavailableError, ActiveRunWriteCheckRefusedError } from "./errors.js";
 
 /** Read retry backoff, as the snapshot store's. The total stays shorter than one command timeout. */
 const READ_RETRY_DELAYS_MS = [50, 150] as const;
@@ -17,17 +18,51 @@ type CommandSender = (...args: Array<string | number>) => Promise<unknown>;
  */
 export type ActiveRunBeforeCommand = (kind: "write" | "read" | "replicaRead") => Promise<void>;
 
+/** The store's metrics. Every label is a fixed value, never an id. */
+export type ActiveRunStoreMetrics = {
+  recordWriteRefused(refusal: "deadline" | "unavailable" | "misconfigured"): void;
+};
+
+/**
+ * The error for a write whose readiness hook rejected, so nothing was sent: `"misconfigured"` when
+ * the hook got an answer that refuses writes (an ActiveRunWriteCheckRefusedError, whose cause is
+ * the refused check's error), `"unavailable"` for any other rejection (no answer).
+ */
+export function writeNotSentError(
+  runId: string,
+  reason: string,
+  rejection: unknown
+): ActiveRunStoreUnavailableError {
+  if (rejection instanceof ActiveRunWriteCheckRefusedError) {
+    return new ActiveRunStoreUnavailableError(runId, reason, {
+      refusal: "misconfigured",
+      cause: rejection.cause,
+    });
+  }
+  return new ActiveRunStoreUnavailableError(runId, reason, {
+    refusal: "unavailable",
+    cause: rejection,
+  });
+}
+
 /** Runs the active run store's scripts and turns every client error into a retryable error. */
 export class ActiveRunScriptRunner {
   readonly #client: RedisClient;
   readonly #logger: Logger;
   readonly #defined = new Set<string>();
   readonly #beforeCommand: ActiveRunBeforeCommand | undefined;
+  readonly #metrics: ActiveRunStoreMetrics | undefined;
 
-  constructor(client: RedisClient, logger: Logger, beforeCommand?: ActiveRunBeforeCommand) {
+  constructor(
+    client: RedisClient,
+    logger: Logger,
+    beforeCommand?: ActiveRunBeforeCommand,
+    metrics?: ActiveRunStoreMetrics
+  ) {
     this.#client = client;
     this.#logger = logger;
     this.#beforeCommand = beforeCommand;
+    this.#metrics = metrics;
   }
 
   /**
@@ -53,10 +88,11 @@ export class ActiveRunScriptRunner {
    * tolerate a write that already applied, as callers of the snapshot store do. A script of this
    * store answers a refusal as a reply value, never as an error.
    *
-   * With a `beforeCommand` hook, the write first awaits it; a rejection there sends nothing and is
-   * thrown as SnapshotWriteUnavailableError with phase "transaction": the write certainly did not
-   * apply, so a caller may redo it. `args` given as a function is called after the hook, just
-   * before the command is sent, so a value it computes (a deadline) does not count the hook's wait.
+   * With a `beforeCommand` hook, the write first awaits it; a rejection there sends nothing, is
+   * counted, and is thrown as ActiveRunStoreUnavailableError (see `writeNotSentError`), a
+   * SnapshotWriteUnavailableError with phase "transaction": the write certainly did not apply, so a
+   * caller may redo it. `args` given as a function is called after the hook, just before the
+   * command is sent, so a value it computes (a deadline) does not count the hook's wait.
    */
   async write(
     runId: string,
@@ -67,11 +103,10 @@ export class ActiveRunScriptRunner {
     if (this.#beforeCommand) {
       try {
         await this.#beforeCommand("write");
-      } catch (cause) {
-        throw new SnapshotWriteUnavailableError(runId, `${name} not sent`, {
-          cause,
-          phase: "transaction",
-        });
+      } catch (rejection) {
+        const error = writeNotSentError(runId, `${name} not sent`, rejection);
+        this.#metrics?.recordWriteRefused(error.refusal);
+        throw error;
       }
     }
     const commands = this.#client as unknown as Record<string, CommandSender>;

@@ -1,3 +1,4 @@
+import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import type { RunStoreOperations } from "./context.js";
 
 /** An operation the active run store does not serve. Typed, so a caller can tell a refusal from a failure. */
@@ -9,6 +10,36 @@ export class ActiveRunStoreUnsupportedError extends Error {
     this.name = "ActiveRunStoreUnsupportedError";
     this.operation = operation;
     this.detail = detail;
+  }
+}
+
+/**
+ * A write the store refused before it applied: nothing was written, so a caller may redo it.
+ * `"deadline"`: the create ran after its deadline. `"unavailable"`: the readiness hook got no
+ * answer (a timeout or a connection error). `"misconfigured"`: the hook got an answer that refuses
+ * writes, which lasts until the cluster is fixed. It extends SnapshotWriteUnavailableError with
+ * phase "transaction", so every existing check of that class still matches.
+ */
+export class ActiveRunStoreUnavailableError extends SnapshotWriteUnavailableError {
+  readonly refusal: "deadline" | "unavailable" | "misconfigured";
+  constructor(
+    runId: string,
+    reason: string,
+    options: { refusal: "deadline" | "unavailable" | "misconfigured"; cause?: unknown }
+  ) {
+    super(runId, reason, { cause: options.cause, phase: "transaction" });
+    this.name = "ActiveRunStoreUnavailableError";
+    this.refusal = options.refusal;
+  }
+}
+
+/** What a readiness hook rejects with when the store answered and refuses writes. */
+export class ActiveRunWriteCheckRefusedError extends Error {
+  readonly cause: Error;
+  constructor(cause: Error) {
+    super(cause.message);
+    this.name = "ActiveRunWriteCheckRefusedError";
+    this.cause = cause;
   }
 }
 
