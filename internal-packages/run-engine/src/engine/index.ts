@@ -4875,6 +4875,29 @@ export class RunEngine {
         }
       );
 
+      const failRun = () =>
+        this.runAttemptSystem.systemFailure({
+          runId,
+          organizationId: orgId,
+          error: {
+            type: "INTERNAL_ERROR",
+            code: "TASK_RUN_DEQUEUED_MAX_RETRIES",
+            message: `We tried to dequeue the run the maximum number of times but it wouldn't start executing`,
+          },
+        });
+
+      const message = await this.runQueue.readMessage(orgId, runId);
+      if (message && this.runQueue.isLastDequeueAttempt(message)) {
+        // Fail the run before its slot is released, not after a nack dead-letters it. If this
+        // process dies in between, the run is already final and the sweep releases a final run's
+        // slot; a dead-lettered run that is still PENDING is on no queue and no sweep finds it.
+        await failRun();
+        this.runQueue.recordDequeueAttemptsExhausted(message);
+        await this.runQueue.clearStrandedSuspect(runId, recheck.snapshotId);
+        this.strandedRunsReclaimedCounter.add(1, { result: "failed" });
+        return;
+      }
+
       const requeued = await this.runQueue.nackMessage({ orgId, messageId: runId });
       await this.runQueue.clearStrandedSuspect(runId, recheck.snapshotId);
       if (requeued === undefined) {
@@ -4884,18 +4907,11 @@ export class RunEngine {
       }
       if (requeued) {
         this.strandedRunsReclaimedCounter.add(1, { result: "requeued" });
-      } else {
-        await this.runAttemptSystem.systemFailure({
-          runId,
-          organizationId: orgId,
-          error: {
-            type: "INTERNAL_ERROR",
-            code: "TASK_RUN_DEQUEUED_MAX_RETRIES",
-            message: `We tried to dequeue the run the maximum number of times but it wouldn't start executing`,
-          },
-        });
-        this.strandedRunsReclaimedCounter.add(1, { result: "failed" });
+        return;
       }
+      // Only if the attempts changed since the read above: the nack dead-lettered the run.
+      await failRun();
+      this.strandedRunsReclaimedCounter.add(1, { result: "failed" });
     });
   }
 

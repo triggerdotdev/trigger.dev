@@ -2625,6 +2625,20 @@ export class RunQueue {
     return this.redis.exists(this.keys.messageKey(orgId, messageId));
   }
 
+  /** Whether a nack of this message would use up its dequeue attempts and dead-letter it. */
+  public isLastDequeueAttempt(message: OutputPayload): boolean {
+    const maxAttempts = this.retryOptions.maxAttempts ?? defaultRetrySettings.maxAttempts;
+    return message.attempt + 1 >= maxAttempts;
+  }
+
+  /**
+   * Counts a run failed for using up its dequeue attempts as dead-lettered in the queue metrics,
+   * for a caller that fails the run without moving it to the dead letter queue.
+   */
+  public recordDequeueAttemptsExhausted(message: OutputPayload): void {
+    this.#emitQueueMetric(message.queue, { op: "dlq", q: message.queue });
+  }
+
   public async readMessage(orgId: string, messageId: string) {
     return this.readMessageFromKey(this.keys.messageKey(orgId, messageId));
   }
@@ -2988,8 +3002,9 @@ export class RunQueue {
         if (resetAttemptCount) {
           message.attempt = 0;
         } else if (incrementAttemptCount) {
+          const lastAttempt = this.isLastDequeueAttempt(message);
           message.attempt = message.attempt + 1;
-          if (message.attempt >= maxAttempts) {
+          if (lastAttempt) {
             await this.#callMoveToDeadLetterQueue({ message });
             this.#emitQueueMetric(message.queue, { op: "dlq", q: message.queue });
             return false;

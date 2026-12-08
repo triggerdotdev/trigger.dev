@@ -18,6 +18,7 @@ export function createSweepingEngine(
   overrides: {
     concurrencySweeper?: NonNullable<RunEngineOptions["queue"]>["concurrencySweeper"];
     meter?: Meter;
+    queueMetrics?: NonNullable<RunEngineOptions["queue"]>["queueMetrics"];
   } = {}
 ) {
   return new RunEngine({
@@ -38,6 +39,7 @@ export function createSweepingEngine(
         strandedRunConfirmMs,
         ...overrides.concurrencySweeper,
       },
+      queueMetrics: overrides.queueMetrics,
     },
     runLock: { redis: redisOptions },
     machines: {

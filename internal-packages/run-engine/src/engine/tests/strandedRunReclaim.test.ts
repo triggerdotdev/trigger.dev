@@ -243,4 +243,82 @@ describe("concurrency sweeper reclaims stranded runs", () => {
       }
     }
   );
+
+  containerTestWithIsolatedRedis(
+    "a run on its last dequeue attempt is failed before its slot is released, so a failed write is retried",
+    async ({ prisma, redisOptions }) => {
+      const queueMetricOps: string[] = [];
+      // Confirmation 0: one sighting of a stranded run reclaims it.
+      const engine = createSweepingEngine(prisma, redisOptions, 0, {
+        queueMetrics: {
+          enabledSync: () => true,
+          sampledSync: () => false,
+          emit: (_shardKey, fields) => queueMetricOps.push(String(fields.op)),
+          emitGauge: () => {},
+        },
+      });
+      const admin = createQueueAdmin(redisOptions);
+      try {
+        const environment = await setupQueue(prisma, engine);
+        const run = await triggerRun(engine, prisma, environment, 1);
+        const state = () => queueState(engine, admin, environment, run.id);
+        expect(
+          await waitUntil(async () => (await state()).inWorkerQueue),
+          "run never reached the worker queue"
+        ).toBe(true);
+
+        // The first write that marks the run failed errors. A sequence counts the attempt, since it
+        // is not rolled back with the failed transaction.
+        await prisma.$executeRawUnsafe(`CREATE SEQUENCE fail_run_once_seq;`);
+        await prisma.$executeRawUnsafe(`
+          CREATE FUNCTION fail_run_once() RETURNS trigger AS $$
+          BEGIN
+            IF NEW.status::text = 'SYSTEM_FAILURE' AND OLD.status::text <> 'SYSTEM_FAILURE'
+              AND nextval('fail_run_once_seq') = 1 THEN
+              RAISE EXCEPTION 'injected failure';
+            END IF;
+            RETURN NEW;
+          END $$ LANGUAGE plpgsql;`);
+        await prisma.$executeRawUnsafe(
+          `CREATE TRIGGER fail_run_once BEFORE UPDATE ON "TaskRun" FOR EACH ROW EXECUTE FUNCTION fail_run_once();`
+        );
+
+        // The run's last dequeue attempt (the harness allows 10), then strand it off its worker queue.
+        const messageKey = engine.runQueue.keys.messageKey(environment.organization.id, run.id);
+        const message = JSON.parse((await admin.get(messageKey))!);
+        await admin.set(messageKey, JSON.stringify({ ...message, attempt: 9 }));
+        await admin.lrem(engine.runQueue.keys.workerQueueKey("main"), 0, messageKey);
+        expect(isStranded(await state())).toBe(true);
+
+        expect(
+          await waitUntil(async () => {
+            const [{ is_called }] = await prisma.$queryRawUnsafe<{ is_called: boolean }[]>(
+              `SELECT is_called FROM fail_run_once_seq;`
+            );
+            return is_called;
+          }, 15_000),
+          "the sweep never tried to fail the run"
+        ).toBe(true);
+
+        // The failed write left the run holding its slot, so a later sweep finds it and fails it.
+        expect(
+          await waitUntil(async () => {
+            const { status } = await prisma.taskRun.findUniqueOrThrow({ where: { id: run.id } });
+            return status === "SYSTEM_FAILURE" && !(await state()).holdsSlot;
+          }, 15_000),
+          "run was never failed, or still holds its slot"
+        ).toBe(true);
+        // Queue metrics count it as dead-lettered, as they would a run the nack dead-lettered. The
+        // sweeper emits after systemFailure returns, which can be after the slot is released.
+        expect(
+          await waitUntil(async () => queueMetricOps.includes("dlq"), 15_000),
+          "the sweep never counted the run as dead-lettered"
+        ).toBe(true);
+        expect(queueMetricOps.filter((op) => op === "dlq")).toHaveLength(1);
+      } finally {
+        await engine.quit();
+        await admin.quit();
+      }
+    }
+  );
 });
