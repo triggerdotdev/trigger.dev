@@ -26,6 +26,9 @@ import type { InferUITools, ToolSet, UIDataTypes, UIMessage } from "ai";
 import { triggerConcurrencyBody } from "./concurrency-shared.js";
 import type { SessionTriggerConfigInput } from "./sessions.js";
 
+/** The host a chat client reaches when none is configured. */
+export const DEFAULT_BASE_URL = "https://api.trigger.dev";
+
 /**
  * Message-part `type` value for the pending-message data part the agent
  * injects when a follow-up message arrives mid-turn.

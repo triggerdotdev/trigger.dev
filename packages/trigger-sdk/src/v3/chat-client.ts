@@ -35,17 +35,23 @@ import {
   appendedInSeq,
   boundaryInCursor,
   chatSessionTriggerConfig,
+  DEFAULT_BASE_URL,
   MAX_EOF_RESUBSCRIBES,
   slimSubmitMessageForWire,
   waitBeforeEofResubscribe,
 } from "./ai-shared.js";
 import {
+  boundaryProofAt,
   drainOutRecordsPage,
+  hasUnreadSend,
+  holdsWithoutSearch,
   OutRecordsUnsupportedWarning,
+  provesTurnStart,
   readTurnBack,
   searchTurnStart,
   sessionOutUrl,
   TurnOwnership,
+  type BoundaryProof,
 } from "./chat-turn-reader.js";
 import { sessions, type SessionTriggerConfigInput } from "./sessions.js";
 
@@ -348,7 +354,7 @@ type SessionState = {
    * The last turn boundary this instance read, with the `.in` cursor it carried:
    * proof of where the agent stood when it ended, for the send that follows.
    */
-  boundaryProof?: { eventId: string; inCursor: number };
+  boundaryProof?: BoundaryProof;
 };
 
 // ─── AgentChat ─────────────────────────────────────────────────────
@@ -419,7 +425,7 @@ export class AgentChat<TAgent = unknown> {
     this.baseURLResolver =
       typeof baseURLOption === "function"
         ? baseURLOption
-        : () => baseURLOption ?? apiClientManager.baseURL ?? "https://api.trigger.dev";
+        : () => baseURLOption ?? apiClientManager.baseURL ?? DEFAULT_BASE_URL;
     this.fetchOverride = options.fetch;
 
     // Hydration: a non-empty `session` means the caller knows the
@@ -519,10 +525,7 @@ export class AgentChat<TAgent = unknown> {
     } as ChatTaskWirePayload;
 
     const inSeq = await this.appendInputChunk(serializeInputChunk({ kind: "message", payload }));
-    // An earlier send of this instance whose boundary has not been read (still
-    // streaming, or cancelled mid-turn): the cursor may sit inside its turn, so
-    // unmarked chunks ahead of this send's own turn can belong to it.
-    const earlierSendUnread = this.state.activeInputSeq !== undefined;
+    const earlierSendUnread = hasUnreadSend(this.state);
     this.state.activeInputSeq = inSeq;
     const holdUntilBoundary =
       (await this.locateTurnStart(inSeq, options?.abortSignal)) || earlierSendUnread;
@@ -657,10 +660,7 @@ export class AgentChat<TAgent = unknown> {
     } catch {
       throw new Error("Failed to send action. The session may have ended.");
     }
-    // An earlier send of this instance whose boundary has not been read (still
-    // streaming, or cancelled mid-turn): the cursor may sit inside its turn, so
-    // unmarked chunks ahead of this send's own turn can belong to it.
-    const earlierSendUnread = this.state.activeInputSeq !== undefined;
+    const earlierSendUnread = hasUnreadSend(this.state);
     this.state.activeInputSeq = inSeq;
     const holdUntilBoundary =
       (await this.locateTurnStart(inSeq, options?.abortSignal)) || earlierSendUnread;
@@ -767,8 +767,7 @@ export class AgentChat<TAgent = unknown> {
       // own last boundary is the cursor and the agent had answered everything
       // before this send's message by then. Without it the stream holds unmarked
       // records until a boundary says whose they are.
-      const proof = state.boundaryProof;
-      return !(proof && proof.eventId === state.lastEventId && proof.inCursor === inSeq - 1);
+      return !provesTurnStart(state.boundaryProof, state.lastEventId, inSeq);
     }
     // A stop is outstanding: the stream below skips records up to the stopped
     // turn's boundary, which is only right when it reads from before that
@@ -776,7 +775,7 @@ export class AgentChat<TAgent = unknown> {
     if (state.skipToTurnComplete) return true;
     // The drain does its own `fetch`; a caller routing `.out` through its own
     // fetch gets the fallback rather than a request that skips it.
-    if (this.fetchOverride) return true;
+    if (holdsWithoutSearch(this.fetchOverride)) return true;
 
     const found = await searchTurnStart(inSeq, abortSignal, this.readOutRecordsPage);
     // A stop can land while the drain is in flight, after the check above; the
@@ -1209,11 +1208,10 @@ export class AgentChat<TAgent = unknown> {
                 }
                 // Only my own turn's state: a send made since is still pending.
                 if (state.activeInputSeq === sinceInSeq) state.activeInputSeq = undefined;
-                const settledCursor = boundaryInCursor(value.headers);
-                state.boundaryProof =
-                  settledCursor !== undefined && value.id
-                    ? { eventId: value.id, inCursor: settledCursor }
-                    : undefined;
+                state.boundaryProof = boundaryProofAt(
+                  value.id || undefined,
+                  boundaryInCursor(value.headers)
+                );
                 // Customer's callback may be async (e.g. persisting
                 // lastEventId to a DB). Wrap so a rejected Promise
                 // doesn't surface as an unhandled rejection — that

@@ -5,36 +5,55 @@ import {
   SDK_CREDENTIAL_REASON_HEADER,
   type ApiClientConfiguration,
 } from "@trigger.dev/core/v3";
-import { chatSessionTriggerConfig } from "./ai-shared.js";
+import { chatSessionTriggerConfig, DEFAULT_BASE_URL } from "./ai-shared.js";
 import {
   applySessionClosed,
   ChatSessionClient,
+  DEFAULT_STREAM_TIMEOUT_SECONDS,
+  isTurnProducingSource,
+  locateTurnStart,
+  mergeClientMetadata,
   sendWithEvents,
+  stopIsCurrentFor,
+  turnAttributionOf,
   type ChatSessionState,
-  type ClientCommandHost,
+  type SendTurnRequest,
+  type SessionCommandHost,
+  type StartableHost,
+  type TranscriptCursor,
+  type TurnStartRule,
 } from "./chat-session.js";
 import {
   appendToSession,
   isSessionClosedError,
+  serializeInputChunk,
   sessionClosedError,
   sessionClosedReasonOf,
   type AppendRoute,
   type SessionPorts,
+  type StartedSession,
 } from "./chat-session-ports.js";
-import { ActiveStreams } from "./chat-session-stream.js";
-import { drainOutRecordsPage, sessionOutUrl } from "./chat-turn-reader.js";
+import { ActiveStreams, inEventSeq, linkSignals } from "./chat-session-stream.js";
+import {
+  AGENTCHAT_CURSORLESS_TAIL,
+  boundaryProofAt,
+  drainOutRecordsPage,
+  OutRecordsUnsupportedWarning,
+  provesTurnStart,
+  sessionOutUrl,
+  type BoundaryProof,
+} from "./chat-turn-reader.js";
 import { withResolvedExternalDeploymentId } from "./externalDeploymentId.js";
 import type { SessionTriggerConfigInput } from "./sessions.js";
+import type { UIMessageChunk } from "ai";
 import type {
   ChatBaseURLResolver,
   ChatFetchOverride,
   ChatSessionPersistedState,
+  ChatTaskWirePayload,
   ChatTransportEndpointContext,
   ChatTransportEvent,
-  StartSessionResult,
 } from "./chat.js";
-
-const DEFAULT_BASE_URL = "https://api.trigger.dev";
 
 /**
  * A server-side session client: credentials captured when it is built, either a
@@ -50,6 +69,14 @@ export type ChatSessionClientOptions = {
    * A secret key, or a token the caller forwards. Never renewed; nothing falls back to the process-wide key.
    * A secret key can address every session in its environment, so check that your user owns
    * `chatId` before you build a client for it, as with `AgentChat`.
+   *
+   * `send` and `start` create the session (once per client, as `AgentChat`'s first send does,
+   * even for a saved one, unless it is closed), so they need a credential allowed to trigger
+   * `task`: a secret key, or a token with trigger access to the task. A session-scoped token
+   * (read and write on this chat's session only) is refused at the create, and the send appends
+   * nothing. It is enough for `steer` and `stop` on a session that already exists, and for
+   * `close` on a client built from, or hydrated with, that session: a fresh client's `close()`
+   * returns false without a request.
    */
   accessToken: NonNullable<ApiClientConfiguration["accessToken"]>;
   /** Default: `TRIGGER_API_URL`, else "https://api.trigger.dev", as `AgentChat` resolves it. */
@@ -71,28 +98,51 @@ export type ChatSessionClientOptions = {
   onEvent?: (event: ChatTransportEvent) => void;
 };
 
+/** What a server client's commands, start, sends and `.out` reads ask of its host. */
+type ServerCommandHost = SessionCommandHost & StartableHost;
+
+/** The proof a `turn-completed` event gives, its `.in` cursor read strictly (`inEventSeq`). */
+function boundaryProofOf(
+  event: Extract<ChatTransportEvent, { type: "turn-completed" }>
+): BoundaryProof | undefined {
+  const inCursor = inEventSeq(event.sessionInEventId);
+  return boundaryProofAt(event.lastEventId, Number.isSafeInteger(inCursor) ? inCursor : undefined);
+}
+
 /**
  * A client for server code that drives a chat's session with a credential of its
  * own, independent of the process-wide SDK configuration. Its credential and branch
  * come only from the options, and so does its base URL when one is given; without one
  * the base URL is what `AgentChat` resolves (`apiClientManager.baseURL`: `TRIGGER_API_URL` or
  * `configure()`, else the cloud host), read once when the client is built so the key and the
- * host always agree. It holds no state another client reads, and it renews nothing: a 401 is an error
- * for the caller. The session create goes through `ApiClient`, whose `getHeaders`
- * reads `TRIGGER_V2_REALTIME_STREAMS` and, inside a run, adds the worker's headers,
- * and it uses the global `fetch` (not `options.fetch`), as `AgentChat` does.
+ * host always agree. It holds no state another client reads, and it renews nothing: a 401
+ * or 403 is an error for the caller, from the request that was refused. A send ends the
+ * stream of the one before it, as the transport's does, and ends it with no error: the
+ * earlier caller cannot tell that from a finished reply. Parallel streams come in their
+ * own change. The session create goes through `ApiClient`, whose `getHeaders` reads
+ * `TRIGGER_V2_REALTIME_STREAMS` and, inside a run, adds the worker's headers, and it
+ * uses the global `fetch` (not `options.fetch`), as `AgentChat` does.
  *
  * It does no ownership check. A secret key can read, append to, start and close any session
  * in its environment, so the caller, which knows its user, checks that the user owns the chat
  * before calling, as with `AgentChat`.
  * @internal
  */
-export function createChatSessionClient(options: ChatSessionClientOptions): ChatSessionClient {
+export function createChatSessionClient(
+  options: ChatSessionClientOptions
+): ServerChatSessionClient {
   const { chatId, onEvent } = options;
   const clientData = options.clientData;
   // Fixed with the key, so every request of this client goes to the host it was built for,
   // whatever scope a later call runs in.
   const baseURLOption = options.baseURL ?? apiClientManager.baseURL ?? DEFAULT_BASE_URL;
+  // The last turn boundary this client read, with the `.in` cursor it carried: proof of where
+  // the agent stood, for the send that follows (`AgentChat`'s `boundaryProof`). Kept per client,
+  // not per state: every state is the one server session (fixed chat id and credential).
+  let boundaryProof: BoundaryProof | undefined;
+  const recordBoundary = (event: ChatTransportEvent) => {
+    if (event.type === "turn-completed") boundaryProof = boundaryProofOf(event);
+  };
   const emitEvent = (event: ChatTransportEvent) => {
     try {
       onEvent?.(event);
@@ -100,54 +150,271 @@ export function createChatSessionClient(options: ChatSessionClientOptions): Chat
       // observability must never break the chat
     }
   };
+  // The path of every event the client emits: its boundary is recorded before `onEvent` runs.
+  const handleEvent = (event: ChatTransportEvent) => {
+    recordBoundary(event);
+    emitEvent(event);
+  };
+  // Without its trailing slash, as `AgentChat` resolves it: every path the ports and the host
+  // build starts with one, and the realtime routes answer `//realtime/…` with a 404. One
+  // resolver for both, so no request of this client builds its URL from the untrimmed host.
+  const resolveBaseURL: ServerCommandHost["resolveBaseURL"] = (ctx) =>
+    (typeof baseURLOption === "function" ? baseURLOption(ctx) : baseURLOption).replace(/\/$/, "");
   const ports = serverSessionPorts({
     taskId: options.task,
     accessToken: options.accessToken,
     previewBranch: options.previewBranch,
-    resolveBaseURL: (ctx) =>
-      typeof baseURLOption === "function" ? baseURLOption(ctx) : baseURLOption,
+    resolveBaseURL,
     fetchOverride: options.fetch,
     clientData: () => clientData,
     triggerConfig: options.triggerConfig,
-    emitEvent,
+    emitEvent: handleEvent,
   });
-
-  const closeSession = (state: ChatSessionState, reason: string | undefined) => {
-    if (!applySessionClosed(state, reason)) return;
-    // A state the caller has replaced (`hydrate`) is the same server session, since the chat id
-    // and credential are fixed, so its close is true of the live state too. It is still neither
-    // published nor announced here: that costs one more request, whose own 409 closes the live state.
-    if (state !== client.state) return;
-    // Before the commit below, so the subscribers hear of the close and the dropped steers once.
-    client.sessionClosed(state);
-    emitEvent({
-      type: "session-closed",
-      chatId,
-      timestamp: Date.now(),
-      ...(reason ? { reason } : {}),
-      source: "append",
-    });
-    client.commit(state);
+  // `AgentChat`'s reading of a window's unexplained last boundary: an earlier turn's. The
+  // lookup itself runs through the app's `fetch` when one is given, as the transport's does:
+  // read from the oldest retained record instead, a send can take a trimmed earlier turn's
+  // boundary, which carries no cursor, as its own.
+  const turnStartRule: TurnStartRule = { cursorlessTail: AGENTCHAT_CURSORLESS_TAIL };
+  const outRecordsUnsupported = new OutRecordsUnsupportedWarning(
+    "ChatSessionClient",
+    "a send without a saved `lastEventId`",
+    "Pass the session's `lastEventId` as `session`"
+  );
+  let lastTurnSend: { messageId?: string; at: number } | undefined;
+  // A close the server reports, from a refused append or from a stream. A state the caller has
+  // replaced (`hydrate`) is the same server session, since the chat id and credential are fixed,
+  // so its close is true of the live state too. It is still neither published nor announced, not
+  // when it lands and not by a later commit of that state: that costs one more request, whose own
+  // 409 (or the live stream's close) closes the live state.
+  const isReplaced = (state: ChatSessionState) => state !== client.state;
+  const sessionClosed = (
+    state: ChatSessionState,
+    reason: string | undefined,
+    source: "stream" | "append"
+  ) => {
+    if (isReplaced(state)) applySessionClosed(state, reason);
+    else client.markClosed(reason, source, state);
+  };
+  const sessionChanged = (state: ChatSessionState) => {
+    if (!(state.closed && isReplaced(state))) client.commit(state);
   };
 
-  const host: ClientCommandHost = {
+  const host: ServerCommandHost = {
     ports,
     streams: new ActiveStreams(ports.tabs),
+    extraHeaders: {},
+    streamTimeoutSeconds: DEFAULT_STREAM_TIMEOUT_SECONDS,
+    watchMode: false,
+    resolveBaseURL,
+    fetchClient: (ctx) => ports.fetchClient(ctx),
+    sessionState: () => client.state,
+    emitEvent: handleEvent,
+    turnAttribution: () => turnAttributionOf(lastTurnSend),
+    lastSentMessageId: () => lastTurnSend?.messageId,
+    notifySessionChange: (_chatId, state) => sessionChanged(state),
+    markSessionClosed: (_chatId, state, reason, source) => sessionClosed(state, reason, source),
+    steersInjected: (_chatId, state, messageIds) => client.steersInjected(state, messageIds),
+    steersTaken: (_chatId, state, inSeqs) => client.steersTaken(state, inSeqs),
     clientData: () => clientData,
-    sendWithEvents: (id, source, extras, op) => sendWithEvents(emitEvent, id, source, extras, op),
-    // No renewal and no recreate: the first refusal is the caller's.
-    async callWithAuthRetry(id, state, op) {
+    sendWithEvents: (id, source, extras, op, overtaking) =>
+      sendWithEvents(
+        handleEvent,
+        id,
+        source,
+        extras,
+        op,
+        isTurnProducingSource(source)
+          ? () => {
+              if (overtaking?.isOvertaken()) return;
+              const previous = lastTurnSend;
+              const sent = { messageId: extras.messageId, at: Date.now() };
+              lastTurnSend = sent;
+              // A send since names its own message; that one stays.
+              overtaking?.attributed(() => {
+                if (lastTurnSend === sent) lastTurnSend = previous;
+              });
+            }
+          : undefined
+      ),
+    // No renewal and no recreate: the first refusal is the caller's. A stop written for
+    // an aborted send closes the session only while it is still the stop for it.
+    async callWithAuthRetry(id, state, op, abortStop) {
       if (state.closed) throw sessionClosedError(id, state.closedReason);
       try {
         return await op(state.publicAccessToken);
       } catch (err) {
-        if (isSessionClosedError(err)) closeSession(state, sessionClosedReasonOf(err));
+        // The server's refusal, not the caller's close: a turn that is running still
+        // finishes, so its stream stays open.
+        if (isSessionClosedError(err) && (abortStop?.isCurrent() ?? true)) {
+          sessionClosed(state, sessionClosedReasonOf(err), "append");
+        }
         throw err;
       }
     },
+    stopIsCurrent: (id, state) => stopIsCurrentFor(host.sessionState, id, state),
+    // Nothing renews a fixed credential: a refused `.out` connection fails with the
+    // refusal it got, so its status reaches the caller as it was sent.
+    renewSessionToken: (_id, _state, _isCurrent, cause) => Promise.reject(cause),
+    // The turn-start lookup and the read-back of a turn a stream dropped, built as the
+    // transport's host builds them. The server reader sends the captured credential: it
+    // ignores `token` and `renewToken`, so nothing here renews.
+    outRecordsPages: (id, state, renewToken) => {
+      const readPage = ports.endpoint.outRecordsReader(id);
+      return (afterEventId, signal) =>
+        readPage({ afterEventId, token: state.publicAccessToken, signal, renewToken });
+    },
+    // Three rules on top of the transport's lookup, all `AgentChat`'s. A saved cursor says where
+    // a reader stopped, not whose turn comes next (a replacement run can answer other messages
+    // after it), so unmarked records are held until a boundary says whose they are, unless this
+    // client read its own last boundary there, closing the message before this one. A send made
+    // while an earlier one of this client is unread is held the same way, whatever the lookup
+    // found: that send's reply can still be ahead of this one. And any abort that came before
+    // the stream listens is acted on, one during the append included: the record is on `.in`
+    // either way, so the stream writes its stop.
+    async locateTurnStart(id, state, inSeq, abortSignal, earlierSendUnread) {
+      // Read before the lookup, which can place a cursor on a state that had none.
+      const unproven =
+        inSeq !== undefined &&
+        state.lastEventId !== undefined &&
+        !provesTurnStart(boundaryProof, state.lastEventId, inSeq);
+      const located = await locateTurnStart(
+        host,
+        turnStartRule,
+        outRecordsUnsupported,
+        id,
+        state,
+        inSeq,
+        abortSignal
+      );
+      return {
+        ...located,
+        holdUntilBoundary: located.holdUntilBoundary || unproven || earlierSendUnread,
+        abortedWhileLocating: abortSignal?.aborted === true,
+      };
+    },
+    stopsEarlyAbort: true,
+    deliversHeldAtBudget: true,
   };
-  const client = new ChatSessionClient(chatId, host, options.session ?? { publicAccessToken: "" });
+  const client = new ServerChatSessionClient(chatId, host, options.session);
   return client;
+}
+
+/**
+ * The client `createChatSessionClient` builds. Its first send starts the session unless it is
+ * closed (a send on a closed session is refused locally), and its
+ * `close` asks the agent to leave its loop, as `AgentChat`'s `sendMessage` and `close` do. So a
+ * send needs a credential allowed to trigger the task, where `steer`, `stop` and `close` need
+ * only the session's (`ChatSessionClientOptions.accessToken`).
+ * @internal
+ */
+export class ServerChatSessionClient extends ChatSessionClient<ServerCommandHost> {
+  /**
+   * Whether this client has a session to close: built from a saved one, or started since it
+   * was built or last closed. `AgentChat.close` reads its `started` the same way.
+   */
+  private started: boolean;
+  /** This client's start since it was built or last closed, shared by every caller until it fails. */
+  private starting: Promise<ChatSessionState> | undefined;
+
+  constructor(chatId: string, host: ServerCommandHost, session?: ChatSessionPersistedState) {
+    super(chatId, host, session ?? { publicAccessToken: "" });
+    this.started = session !== undefined;
+  }
+
+  /**
+   * Starts the session once per client, even one built from a saved session: the create
+   * refreshes the stored deployment pin (`sessions.start` is idempotent on the chat id), as
+   * `AgentChat`'s first send does. Concurrent callers share it; a failed one is dropped, so
+   * the next call tries again. Callable before a send, to preload. Any start that succeeds
+   * leaves the client closable, even one that lands after a close: its send still appends,
+   * and a new run answers it. On a session the server has closed, it fails with the server's
+   * 409, as `AgentChat`'s start does.
+   */
+  override start(): Promise<ChatSessionState> {
+    if (this.starting) return this.starting;
+    const starting: Promise<ChatSessionState> = super.start().then(
+      (state) => {
+        this.started = true;
+        return state;
+      },
+      (error: unknown) => {
+        if (this.starting === starting) this.starting = undefined;
+        throw error;
+      }
+    );
+    this.starting = starting;
+    return starting;
+  }
+
+  /** Every state is the one server session (fixed chat id and credential), whatever token it holds. */
+  protected override readsCurrentSession(_state: ChatSessionState): boolean {
+    return true;
+  }
+
+  /**
+   * Starts the session first, once per client (`start`), unless it is closed, which the send
+   * is refused for without a request. Then sends the turn with the
+   * configured `clientData` under its metadata, which the turn's own overrides, as `AgentChat`
+   * and the transport send it. The caller's signal reaches the send through a link of its own,
+   * undone when the send is over (`onSendEnd`: its stream ended, failed or was cancelled, or
+   * the send failed), so a signal reused across sends keeps no listener per send. The
+   * listener is kept only while the turn hasn't ended: a stream dropped mid-turn keeps it
+   * until the turn ends or the signal aborts.
+   */
+  override async send(request: SendTurnRequest): Promise<ReadableStream<UIMessageChunk>> {
+    // A closed session (a saved one, or a close the server reported) is refused at the
+    // append, locally (`callWithAuthRetry`), as every command is: a start would ask the server
+    // to create it, and get the create's own 409.
+    if (!this.state.closed) await this.start();
+    const callerSignal = request.abortSignal;
+    const link = callerSignal && linkSignals(callerSignal, new AbortController().signal);
+    return super.send({
+      ...request,
+      content: () => contentWithClientData(request.content(), this.host.clientData()),
+      abortSignal: link?.signal,
+      onSendEnd: link?.dispose,
+    });
+  }
+
+  /**
+   * Asks the agent to leave its loop: appends a `close` record to `.in`, as `AgentChat.close`
+   * does, then ends this client's streams (`endForCallerClose`). The session stays open on the
+   * server, and the next send starts it again, answered by a new run. Resolves to false,
+   * changing nothing, before the client has a session or when the append fails; closing the
+   * session itself is `sessions.close`.
+   */
+  async close(): Promise<boolean> {
+    if (!this.started) return false;
+    const state = this.state;
+    const chatId = this.chatId;
+    const body = serializeInputChunk({
+      kind: "message",
+      payload: { chatId, trigger: "close" } satisfies ChatTaskWirePayload,
+    });
+    // One part id for the append, so the server's dedupe sees one close whatever retries it.
+    const partId = crypto.randomUUID();
+    try {
+      await this.host.callWithAuthRetry(chatId, state, (token) =>
+        this.host.ports.endpoint.appendInput({ chatId, token, body, partId })
+      );
+    } catch {
+      return false;
+    }
+    this.started = false;
+    this.starting = undefined;
+    this.endForCallerClose(state);
+    return true;
+  }
+
+  /**
+   * Restores a saved session, as the constructor does: it leaves the client closable, since
+   * the saved session's run may still be in its loop.
+   */
+  override hydrate(record: ChatSessionPersistedState, cursor?: TranscriptCursor): ChatSessionState {
+    // Before the commit `hydrate` makes, so a subscriber that closes on it finds the session.
+    this.started = true;
+    return super.hydrate(record, cursor);
+  }
 }
 
 /**
@@ -168,6 +435,7 @@ export type ServerSessionHost = {
   accessToken: string;
   /** Sent as `x-trigger-branch` on every request, for a branchable environment. */
   previewBranch: string | undefined;
+  /** The host without its trailing slash: every path the ports build starts with one. */
   resolveBaseURL(ctx: ChatTransportEndpointContext): string;
   fetchOverride: ChatFetchOverride | undefined;
   clientData(): Record<string, unknown> | undefined;
@@ -178,11 +446,12 @@ export type ServerSessionHost = {
 
 /**
  * The server ports, and the `fetch` a `.out` read goes through. They hold only what a
- * server client's commands and a start reach: no `auth` (nothing renews a fixed
- * credential), no `wake` and no tab broadcast (nothing subscribes to `.out` yet).
+ * server client's commands, a start and a send's `.out` read reach: no `auth` (nothing
+ * renews a fixed credential), and a `wake` and `tabs` with nothing to hear or tell (a
+ * server has no page to hide, network event to wake on or other tab).
  */
-export type ServerSessionPorts = Pick<SessionPorts, "endpoint" | "starter"> & {
-  tabs: Pick<SessionPorts["tabs"], "release">;
+export type ServerSessionPorts = Pick<SessionPorts, "endpoint" | "starter" | "wake"> & {
+  tabs: SessionPorts["tabs"];
   /** A `fetch` for `.out`: each connection takes the captured credential, never a label or a token a stream carried in. */
   fetchClient(ctx: ChatTransportEndpointContext): typeof fetch;
 };
@@ -198,10 +467,7 @@ export type ServerSessionPorts = Pick<SessionPorts, "endpoint" | "starter"> & {
  */
 export function serverSessionPorts(host: ServerSessionHost): ServerSessionPorts {
   const { taskId, accessToken, previewBranch, fetchOverride } = host;
-  // Without its trailing slash, as `AgentChat` resolves it: every path below starts with
-  // one, and the realtime routes answer `//realtime/…` with a 404.
-  const resolveBaseURL = (ctx: ChatTransportEndpointContext) =>
-    host.resolveBaseURL(ctx).replace(/\/$/, "");
+  const resolveBaseURL = (ctx: ChatTransportEndpointContext) => host.resolveBaseURL(ctx);
   const credentialHeaders = (): Record<string, string> => ({
     Authorization: `Bearer ${accessToken}`,
     // Without a branch, a caller's own `x-trigger-branch` passes through on `.out`, as it does in `AgentChat`.
@@ -243,13 +509,9 @@ export function serverSessionPorts(host: ServerSessionHost): ServerSessionPorts 
     }),
   };
 
-  // One session create per client: it is the request that refreshes the stored
-  // deployment pin, so it goes out on the first start and never per send. A failed
-  // start is not kept, so the next one tries again.
-  const starts = new Map<string, Promise<StartSessionResult>>();
-  const startSession = (chatId: string): Promise<StartSessionResult> => {
-    const existing = starts.get(chatId);
-    if (existing) return existing;
+  // One session create per call: the client decides how often it starts
+  // (`ServerChatSessionClient.start`).
+  const startSession = (chatId: string): Promise<StartedSession> => {
     // The same body `AgentChat` sends through `sessions.start`, pin included: the webapp
     // replaces an existing session's stored config with this one, so leaving a field out
     // would clear it.
@@ -265,22 +527,18 @@ export function serverSessionPorts(host: ServerSessionHost): ServerSessionPorts 
     });
     // Not `apiClientManager.clientOrThrow(config)`: it falls back to the process-wide
     // branch, request options and token refresher for whatever the config leaves out.
-    const started = new ApiClient(
-      resolveBaseURL({ endpoint: "in", chatId }),
-      accessToken,
-      previewBranch
-    )
-      .createSession(body)
-      // The session token stays behind: every request goes as the captured credential, and a
-      // start installs this result in the state whose `persisted` snapshot an app may save,
-      // where a live read+write token for the chat that nothing sends has no place.
-      .then(({ pendingVersion }) => ({ publicAccessToken: "", pendingVersion }))
-      .catch((error: unknown) => {
-        starts.delete(chatId);
-        throw error;
-      });
-    starts.set(chatId, started);
-    return started;
+    return (
+      new ApiClient(resolveBaseURL({ endpoint: "in", chatId }), accessToken, previewBranch)
+        .createSession(body)
+        // The session token stays behind: every request goes as the captured credential, and a
+        // start installs this result in the state whose `persisted` snapshot an app may save,
+        // where a live read+write token for the chat that nothing sends has no place.
+        .then(({ pendingVersion, isCached }) => ({
+          publicAccessToken: "",
+          pendingVersion,
+          isCached,
+        }))
+    );
   };
 
   return {
@@ -302,7 +560,20 @@ export function serverSessionPorts(host: ServerSessionHost): ServerSessionPorts 
       },
     },
     starter: { start: startSession },
-    tabs: { release: () => {} },
+    wake: { listen: () => () => {} },
+    tabs: { release: () => {}, broadcastSession: () => {} },
     fetchClient,
   };
+}
+
+/** The turn's content with its metadata merged over `clientData` (`mergeClientMetadata`). */
+function contentWithClientData(
+  content: ReturnType<SendTurnRequest["content"]>,
+  clientData: Record<string, unknown> | undefined
+): ReturnType<SendTurnRequest["content"]> {
+  const metadata = mergeClientMetadata(
+    clientData,
+    content.wirePayload.metadata as Record<string, unknown> | undefined
+  );
+  return metadata ? { ...content, wirePayload: { ...content.wirePayload, metadata } } : content;
 }

@@ -15,6 +15,12 @@ const wireRecord = (record: TestOutRecord) =>
         headers: [],
       };
 
+/** What the loopback needs of the agent behind it: one harness, or several runs chained as one (`chainRuns`). */
+export type LoopbackHarness = Pick<
+  MockChatAgentHarness,
+  "deliverInput" | "outRecords" | "onOutRecord"
+>;
+
 /** Every request the loopback saw, served or refused, with its headers by lowercase name. */
 type LoopbackRequest = { method: string; url: string; headers: Record<string, string> };
 
@@ -41,9 +47,16 @@ export type LoopbackOptions = {
   authorize?: (authorization: string | null) => boolean;
   /**
    * Answers a `POST /api/v1/sessions` in place of the default session. `attempt` counts the
-   * creates from 1, `body` is the parsed create payload; returning `undefined` keeps the default.
+   * creates from 1, `body` is the parsed create payload, `authorization` the request's
+   * `Authorization` header; returning `undefined` keeps the default.
    */
-  sessionCreate?: (attempt: number, body: unknown) => Response | undefined;
+  sessionCreate?: (
+    attempt: number,
+    body: unknown,
+    authorization: string | null
+  ) => Response | undefined;
+  /** Holds a `POST /api/v1/sessions` response until the promise settles; `attempt` counts the creates from 1. */
+  holdSessionCreate?: (attempt: number) => Promise<void> | undefined;
   /**
    * Holds an append's response (the record is already delivered) until the promise settles;
    * `attempt` counts this message id's appends from 1.
@@ -62,6 +75,12 @@ export type LoopbackOptions = {
    * Reads still serve the harness's session.
    */
   replacementSession?: { token: string; firstSeq: number };
+  /**
+   * The oldest `.out` seq still retained, as the agent's `trimTo` leaves the stream (the
+   * harness's own `trimTo` keeps every record): a records read and a subscription serve
+   * nothing below it. Read on each request, so a test can set it once the turns are written.
+   */
+  retainedFrom?: () => number;
 };
 
 /**
@@ -71,12 +90,15 @@ export type LoopbackOptions = {
  * written, with their seqs and headers. Replaces `global.fetch` until
  * `restore()`.
  */
-export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions = {}) {
+export function loopback(harness: LoopbackHarness, options: LoopbackOptions = {}) {
   let nextSeq = options.firstSeq ?? 1;
   let nextReplacementSeq = options.replacementSession?.firstSeq ?? 1;
   let creates = 0;
+  let created = false;
   const state = {
     recordReads: 0,
+    /** `.out` subscriptions held open: one more per connection, one fewer once it is aborted or cancelled. */
+    openOuts: 0,
     appends: [] as LoopbackAppend[],
     requests: [] as LoopbackRequest[],
   };
@@ -95,9 +117,13 @@ export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions
     }
     if (urlStr.endsWith("/api/v1/sessions") && init?.method === "POST") {
       const body = JSON.parse(String(init.body));
-      const scripted = options.sessionCreate?.(++creates, body);
+      const attempt = ++creates;
+      const scripted = options.sessionCreate?.(attempt, body, headers.get("Authorization"));
       if (scripted) return scripted;
+      await options.holdSessionCreate?.(attempt);
       const now = new Date(1700000000000).toISOString();
+      const sessionCreated = created;
+      created = true;
       return Response.json({
         id: "session_loopback",
         externalId: body.externalId ?? null,
@@ -112,7 +138,8 @@ export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions
         updatedAt: now,
         runId: "run_loopback",
         publicAccessToken: "pat_loopback",
-        isCached: false,
+        // The server upserts on the chat id: only the first create makes the session.
+        isCached: sessionCreated,
       });
     }
     if (urlStr.endsWith("/in/append")) {
@@ -141,9 +168,10 @@ export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions
         return new Response("Not found", { status: options.recordsStatus });
       }
       const after = Number(new URL(urlStr).searchParams.get("afterEventId") ?? 0);
+      const retainedFrom = options.retainedFrom?.() ?? 0;
       return Response.json({
         records: harness.outRecords
-          .filter((r) => r.seqNum > after)
+          .filter((r) => r.seqNum > after && r.seqNum >= retainedFrom)
           .map((r) => ({
             data: r.headers.length > 0 ? "" : r.chunk,
             id: String(r.seqNum),
@@ -157,11 +185,21 @@ export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions
       const after = Number(new Headers(init?.headers).get("Last-Event-ID") ?? 0);
       let sent = after;
       let off: (() => void) | undefined;
+      let open = true;
+      const release = () => {
+        off?.();
+        if (open) state.openOuts--;
+        open = false;
+      };
       const encoder = new TextEncoder();
+      state.openOuts++;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           const flush = () => {
-            const fresh = harness.outRecords.filter((r) => r.seqNum > sent);
+            const retainedFrom = options.retainedFrom?.() ?? 0;
+            const fresh = harness.outRecords.filter(
+              (r) => r.seqNum > sent && r.seqNum >= retainedFrom
+            );
             if (fresh.length === 0) return;
             sent = fresh.at(-1)!.seqNum;
             controller.enqueue(
@@ -175,7 +213,7 @@ export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions
           init?.signal?.addEventListener(
             "abort",
             () => {
-              off?.();
+              release();
               const err = new Error("aborted");
               err.name = "AbortError";
               try {
@@ -187,7 +225,7 @@ export function loopback(harness: MockChatAgentHarness, options: LoopbackOptions
             { once: true }
           );
         },
-        cancel: () => off?.(),
+        cancel: release,
       });
       return new Response(body, {
         status: 200,

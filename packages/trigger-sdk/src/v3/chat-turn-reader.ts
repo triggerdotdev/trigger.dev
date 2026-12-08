@@ -216,7 +216,30 @@ export async function drainOutRecordsPage(args: {
  *   boundary, so a reply already on `.out` is delivered, and an idle agent's
  *   previous reply is delivered instead of the send's.
  */
-type CursorlessTailBoundary = "earlier" | "own";
+export type CursorlessTailBoundary = "earlier" | "own";
+
+/** `AgentChat`'s reading of a window's unexplained last boundary, which the server client follows. */
+export const AGENTCHAT_CURSORLESS_TAIL: CursorlessTailBoundary = "earlier";
+
+/**
+ * Whether an earlier send of this client has a boundary it has not read (still streaming,
+ * or cancelled or failed mid-turn): the cursor may sit inside that turn, so unmarked chunks
+ * ahead of the next send's own turn can belong to it. Read before the next send records
+ * its own `.in` seq.
+ */
+export function hasUnreadSend(state: { activeInputSeq?: number }): boolean {
+  return state.activeInputSeq !== undefined;
+}
+
+/**
+ * Whether a cursorless send skips the turn-start search and holds unmarked records until
+ * a boundary says whose they are: `AgentChat`'s rule when the app reads `.out` through its
+ * own `fetch`, documented for it ("a custom `fetch` override takes this held path too").
+ * The browser transport and the server client search through the override instead.
+ */
+export function holdsWithoutSearch(fetchOverride: unknown): boolean {
+  return Boolean(fetchOverride);
+}
 
 /**
  * Drain the retained records for the last boundary of a turn before `inSeq`.
@@ -234,7 +257,7 @@ export async function searchTurnStart(
   inSeq: number,
   abortSignal: AbortSignal | undefined,
   readPage: ReadOutRecordsPage,
-  cursorlessTail: CursorlessTailBoundary = "earlier"
+  cursorlessTail: CursorlessTailBoundary = AGENTCHAT_CURSORLESS_TAIL
 ): Promise<TurnStartSearch> {
   const deadline = new AbortController();
   const deadlineTimer = setTimeout(() => deadline.abort(), TURN_START_DEADLINE_MS);
@@ -503,4 +526,31 @@ export class TurnOwnership<T> {
     this.held = [];
     return held;
   }
+}
+
+/**
+ * A turn boundary a client read: its `.out` event id, and the `.in` cursor the agent had
+ * committed when the turn ended. Proof of where the agent stood, for the send that follows.
+ */
+export type BoundaryProof = { eventId: string; inCursor: number };
+
+/** The proof a boundary gives, `undefined` without its event id or a readable `.in` cursor. */
+export function boundaryProofAt(
+  eventId: string | undefined,
+  inCursor: number | undefined
+): BoundaryProof | undefined {
+  return eventId !== undefined && inCursor !== undefined ? { eventId, inCursor } : undefined;
+}
+
+/**
+ * Whether the records after `cursor` start the reply to the message at `inSeq`: the boundary
+ * at the cursor is one this client read, and the agent had answered every message before
+ * this one by then.
+ */
+export function provesTurnStart(
+  proof: BoundaryProof | undefined,
+  cursor: string,
+  inSeq: number
+): boolean {
+  return proof !== undefined && proof.eventId === cursor && proof.inCursor === inSeq - 1;
 }

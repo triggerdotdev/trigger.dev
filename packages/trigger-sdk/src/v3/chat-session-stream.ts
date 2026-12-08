@@ -40,6 +40,9 @@ import type {
  */
 export class ActiveStreams {
   private readonly controllers = new Map<string, AbortController>();
+  /** The number `startSend` gave the send a controller was registered for (`supersede`). */
+  private readonly sendNumbers = new WeakMap<AbortController, number>();
+  private sendsStarted = 0;
   private readonly tabs: Pick<SessionPorts["tabs"], "release">;
 
   constructor(tabs: Pick<SessionPorts["tabs"], "release">) {
@@ -60,14 +63,30 @@ export class ActiveStreams {
     this.controllers.set(chatId, controller);
   }
 
+  /** Numbers a turn send as it starts, before its append: a later send gets a higher number. */
+  startSend(): number {
+    return ++this.sendsStarted;
+  }
+
+  /**
+   * Whether the chat's active stream is the one a send numbered after `sendNumber`
+   * registered. A reconnect's stream, or an empty slot, is not.
+   */
+  heldByLaterSend(chatId: string, sendNumber: number): boolean {
+    const active = this.controllers.get(chatId);
+    return active !== undefined && (this.sendNumbers.get(active) ?? 0) > sendNumber;
+  }
+
   /**
    * Abort the chat's in-flight stream, if any, and register a fresh controller as
-   * the active one. The caller hands it to `subscribeToSessionStream`, which then
-   * owns it; until then it stands for a stream still being set up.
+   * the active one, for the send `startSend` numbered `sendNumber`. The caller hands
+   * it to `subscribeToSessionStream`, which then owns it; until then it stands for a
+   * stream still being set up.
    */
-  supersede(chatId: string): AbortController {
+  supersede(chatId: string, sendNumber: number): AbortController {
     const previous = this.controllers.get(chatId);
     const controller = new AbortController();
+    this.sendNumbers.set(controller, sendNumber);
     // Take the entry before aborting the old stream: its abort listener frees the
     // entry (and the tab claim) it still owns, and must find ours here instead.
     this.controllers.set(chatId, controller);
@@ -149,10 +168,16 @@ export type SessionStreamHost = {
     abortStop?: { isCurrent: () => boolean }
   ): Promise<T>;
   stopIsCurrent(chatId: string, state: ChatSessionState): () => boolean;
+  /**
+   * A fresh session token, or undefined when the caller is no longer current. `cause`
+   * is the auth refusal that asks for it, when there is one: a host that renews nothing
+   * rejects with it, so the caller sees the status it got.
+   */
   renewSessionToken(
     chatId: string,
     state: ChatSessionState,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    cause?: unknown
   ): Promise<string | undefined>;
   outRecordsPages(
     chatId: string,
@@ -162,6 +187,12 @@ export type SessionStreamHost = {
     afterEventId: string | undefined,
     signal: AbortSignal
   ) => ReturnType<typeof drainOutRecordsPage>;
+  /**
+   * Whether a stream that runs out of reconnects mid-turn while holding chunks delivers them,
+   * then the error, once its consumer has read them (`AgentChat`'s documented rule). Unset,
+   * the stream errors at once and what it held is dropped.
+   */
+  deliversHeldAtBudget?: boolean;
 };
 
 /** Where a send's turn starts on `.out`, as found by the lookup that precedes its subscription. */
@@ -197,6 +228,29 @@ export function linkSignals(
       callerSignal.removeEventListener("abort", onCaller);
       own.removeEventListener("abort", onOwn);
     },
+  };
+}
+
+/**
+ * A boundary's `.in` event id (`session-in-event-id`) as the seq it names, or `NaN` unless
+ * it is all digits: an empty, signed or partly numeric id ("12abc") names no seq.
+ */
+export function inEventSeq(sessionInEventId: string | undefined): number {
+  return sessionInEventId !== undefined &&
+    sessionInEventId.length > 0 &&
+    !/\D/.test(sessionInEventId)
+    ? Number(sessionInEventId)
+    : NaN;
+}
+
+/** `fn` made to run at most once, even when it throws; none when there is no `fn`. */
+export function once(fn: (() => void) | undefined): (() => void) | undefined {
+  if (!fn) return undefined;
+  let pending: (() => void) | undefined = fn;
+  return () => {
+    const run = pending;
+    pending = undefined;
+    run?.();
   };
 }
 
@@ -250,20 +304,28 @@ export function subscribeToSessionStream(
      * before this listener existed; the turn is already on `.in`, so act on it.
      */
     abortedWhileLocating?: boolean;
+    /** Called once when this stream ends, fails or is cancelled (`SendTurnRequest.onSendEnd`). */
+    onEnd?: () => void;
   }
 ): ReadableStream<UIMessageChunk> {
   const internalAbort = options.streamAbort;
   // Never register, replace or release what isn't ours: a stop or a newer send
   // took the entry (and the tab claim) while this stream was being set up.
-  if (!host.streams.owns(chatId, internalAbort)) return closedStream();
+  if (!host.streams.owns(chatId, internalAbort)) {
+    options.onEnd?.();
+    return closedStream();
+  }
+  const ended = once(options.onEnd);
   let didSettle = false;
   let stoppedTurn = false;
   const combinedSignal = abortSignal
     ? AbortSignal.any([abortSignal, internalAbort.signal])
     : internalAbort.signal;
 
+  // Kept to be removed when the turn is over but its held part is still unread (`pull`).
+  let onAbort: (() => void) | undefined;
   if (abortSignal) {
-    const onAbort = () => {
+    onAbort = () => {
       // A late abort (unmount, or the consumer dropping a drained stream)
       // has no turn to stop: don't gate the next one, don't write a stop.
       const outstanding =
@@ -315,6 +377,8 @@ export function subscribeToSessionStream(
   }
 
   const streamUrl = sessionOutUrl(host.resolveBaseURL({ endpoint: "out", chatId }), chatId);
+  // The error a stream that delivered its held chunks at the budget raises once they are read.
+  let errorOnceDrained: { error: unknown } | undefined;
 
   return new ReadableStream<UIMessageChunk>({
     start: async (controller) => {
@@ -391,11 +455,12 @@ export function subscribeToSessionStream(
       // chat's slot and session, by the time it resolves: that late result must
       // not overwrite the newer state or be published. Returns the fresh token,
       // or undefined when this stream is no longer current, which also ends it.
-      const renewSessionToken = async (): Promise<string | undefined> => {
+      const renewSessionToken = async (cause?: unknown): Promise<string | undefined> => {
         const fresh = await host.renewSessionToken(
           chatId,
           state,
-          () => !combinedSignal.aborted && ownsSession()
+          () => !combinedSignal.aborted && ownsSession(),
+          cause
         );
         if (fresh === undefined && !combinedSignal.aborted) {
           // Replaced without being aborted (the app set a new session): end this
@@ -463,7 +528,7 @@ export function subscribeToSessionStream(
           return await connectSseOnce(state.publicAccessToken);
         } catch (e) {
           if (!isAuthError(e)) throw e;
-          const fresh = await renewSessionToken();
+          const fresh = await renewSessionToken(e);
           // Cancelled or taken over while the renewal was pending: there is
           // nothing to reconnect.
           if (fresh === undefined) return null;
@@ -472,6 +537,7 @@ export function subscribeToSessionStream(
       };
 
       let eofResubscribes = 0;
+      let deliveredHeldAtBudget = false;
 
       const resumeAfterEof = async () => {
         // Watch mode is a standing subscription: it outlives turn-complete
@@ -494,6 +560,12 @@ export function subscribeToSessionStream(
         // off — surface an error so the UI doesn't read a truncated reply as
         // complete. The caller's catch emits stream-error and errors the stream.
         if (state.isStreaming && !currentSubscription?.sessionSettled && !combinedSignal.aborted) {
+          // What was held is the turn's partial reply: a host that opts in delivers it
+          // ahead of the error, as it would have streamed live.
+          if (host.deliversHeldAtBudget && ownership.holding) {
+            settleHeld(true);
+            deliveredHeldAtBudget = true;
+          }
           throw new Error(
             "Chat stream ended before the turn completed (reconnect budget exhausted)."
           );
@@ -838,12 +910,7 @@ export function subscribeToSessionStream(
 
             // Use this subscription's original append, never mutable session state.
             const inputSeq = options?.sinceInSeq;
-            const settledSeq =
-              sessionInEventId !== undefined &&
-              sessionInEventId.length > 0 &&
-              !/\D/.test(sessionInEventId)
-                ? Number(sessionInEventId)
-                : NaN;
+            const settledSeq = inEventSeq(sessionInEventId);
             if (
               !didSettle &&
               !combinedSignal.aborted &&
@@ -914,6 +981,11 @@ export function subscribeToSessionStream(
           error: error instanceof Error ? error : new Error(String(error)),
           status: typeof errorStatus === "number" ? errorStatus : undefined,
         });
+        // An error discards what is still queued: the held part is read first (`pull`).
+        if (deliveredHeldAtBudget && (controller.desiredSize ?? 1) < 1) {
+          errorOnceDrained = { error };
+          return;
+        }
         controller.error(error);
       } finally {
         teardownWakeListeners();
@@ -921,12 +993,32 @@ export function subscribeToSessionStream(
         // ours — a superseding send registers its controller before this
         // teardown runs, and owns the claim from then on.
         host.streams.releaseIfOwner(chatId, internalAbort);
+        // A stream with its held part unread ends once it is read (`pull`): until then the
+        // caller's abort still reaches it, with no turn left to stop.
+        if (errorOnceDrained) {
+          if (onAbort) abortSignal?.removeEventListener("abort", onAbort);
+        } else {
+          ended?.();
+        }
       }
     },
+    // Called once `start` has returned, each time the consumer has read the queue down.
+    pull: host.deliversHeldAtBudget
+      ? (controller) => {
+          if (!errorOnceDrained) return;
+          const { error } = errorOnceDrained;
+          errorOnceDrained = undefined;
+          // The caller went away while the chunks were unread: nothing is waiting for an error.
+          if (combinedSignal.aborted) controller.close();
+          else controller.error(error);
+          ended?.();
+        }
+      : undefined,
     // A consumer that stops reading without aborting (drops the reader)
     // would otherwise leave the resubscribe loop running forever.
     cancel() {
       internalAbort.abort();
+      ended?.();
     },
   });
 }

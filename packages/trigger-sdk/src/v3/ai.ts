@@ -149,6 +149,7 @@ import {
   type InferChatUIMessage,
   type InferChatUIMessageFromTools,
   BACKGROUND_INJECTION_TYPE,
+  DEFAULT_BASE_URL,
   PENDING_MESSAGE_INJECTED_TYPE,
   upsertIncomingMessage,
   chatRunTags,
@@ -18318,7 +18319,7 @@ function resolveChatStartBaseURL(
   chatId: string,
   option: string | ChatStartSessionBaseURLResolver | undefined
 ): string {
-  const fallback = apiClientManager.baseURL ?? "https://api.trigger.dev";
+  const fallback = apiClientManager.baseURL ?? DEFAULT_BASE_URL;
   const raw = typeof option === "function" ? option({ endpoint, chatId }) : (option ?? fallback);
   return raw.replace(/\/$/, "");
 }

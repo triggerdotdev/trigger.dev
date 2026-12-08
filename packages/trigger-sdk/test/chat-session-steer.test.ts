@@ -5,13 +5,14 @@ import {
 } from "../src/v3/test/index.js";
 
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
-import { simulateReadableStream, stepCountIs, streamText, tool, type UIMessageChunk } from "ai";
+import { streamText, type UIMessageChunk } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
-import { z } from "zod";
 import { chat } from "../src/v3/ai.js";
 import { TriggerChatTransport, type ChatSessionPersistedState } from "../src/v3/chat.js";
+import { lastUserText, USAGE } from "./helpers/mock-model.js";
 import { loopback, type LoopbackOptions } from "./helpers/session-loopback.js";
+import { toolGatedAgent } from "./helpers/tool-gated-agent.js";
 
 /**
  * A chat's steering messages (`sendPendingMessage`), through a real
@@ -25,26 +26,6 @@ type SessionClientView = {
   getSnapshot(): { pendingSteerIds: readonly string[]; persisted: ChatSessionPersistedState };
   subscribe(cb: () => void): () => void;
 };
-
-const USAGE = {
-  inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
-  outputTokens: { total: 1, text: 1, reasoning: undefined },
-};
-
-type PromptMessage = { role: string; content: unknown };
-
-function lastUserText(prompt: unknown): string {
-  const msgs = (Array.isArray(prompt) ? prompt : []) as PromptMessage[];
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i]!;
-    if (m.role !== "user") continue;
-    if (typeof m.content === "string") return m.content;
-    if (Array.isArray(m.content)) {
-      return (m.content as Array<{ text?: string }>).map((p) => p?.text ?? "").join("");
-    }
-  }
-  return "";
-}
 
 const userMessage = (text: string, id: string) => ({
   id,
@@ -177,64 +158,9 @@ describe("a chat session's steering messages", () => {
       shouldInject: () => true,
     }
   ) {
-    const toolEntered = deferred();
-    const toolGate = deferred();
-    release.push(toolGate.resolve);
-    let step = 0;
-    const model = new MockLanguageModelV3({
-      doStream: async ({ prompt }) => {
-        const isToolStep = step++ % 2 === 0;
-        const chunks: LanguageModelV3StreamPart[] = isToolStep
-          ? [
-              { type: "tool-input-start", id: "tc", toolName: "gate" },
-              { type: "tool-input-delta", id: "tc", delta: JSON.stringify({ q: "x" }) },
-              { type: "tool-input-end", id: "tc" },
-              {
-                type: "tool-call",
-                toolCallId: "tc",
-                toolName: "gate",
-                input: JSON.stringify({ q: "x" }),
-              },
-              {
-                type: "finish",
-                finishReason: { unified: "tool-calls", raw: "tool_calls" },
-                usage: USAGE,
-              },
-            ]
-          : [
-              { type: "text-start", id: "t1" },
-              { type: "text-delta", id: "t1", delta: `ANSWER(${lastUserText(prompt)})` },
-              { type: "text-end", id: "t1" },
-              { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: USAGE },
-            ];
-        return {
-          stream: simulateReadableStream({ chunks, initialDelayInMs: null, chunkDelayInMs: null }),
-        };
-      },
-    });
-    const gateTool = tool({
-      description: "blocks until the test opens it",
-      inputSchema: z.object({ q: z.string() }),
-      execute: async () => {
-        toolEntered.resolve();
-        await toolGate.promise;
-        return "ok";
-      },
-    });
-    const agent = chat.agent({
-      id: `chat-session-steer.two-step.${agentSeq++}`,
-      pendingMessages,
-      run: async ({ messages, signal }) =>
-        streamText({
-          model,
-          messages,
-          abortSignal: signal,
-          ...chat.toStreamTextOptions(),
-          tools: { gate: gateTool },
-          stopWhen: stepCountIs(5),
-        }),
-    });
-    return { agent, toolEntered: toolEntered.promise, openTool: toolGate.resolve };
+    const gated = toolGatedAgent("chat-session-steer.two-step", { pendingMessages });
+    release.push(gated.releaseAll);
+    return { agent: gated.agent, toolEntered: gated.toolEntered, openTool: gated.releaseAll };
   }
 
   /**

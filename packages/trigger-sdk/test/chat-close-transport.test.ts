@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { UIMessage } from "ai";
 import {
   TriggerChatTransport,
+  type ChatSessionPersistedState,
   type ChatTransportEvent,
   type TriggerChatTransportOptions,
 } from "../src/v3/chat.js";
@@ -156,10 +157,15 @@ describe("transport closed-session handling", () => {
   });
 
   // Catches: two appends refused as closed at the same time each closing the session:
-  // one close is one event, however many requests saw it.
-  it("closes once when two appends are refused as closed at the same time", async () => {
+  // one close is one event and one session change, however many requests saw it, and the
+  // reason the first refusal gave is kept over the second's.
+  it("closes once, with the first refusal's reason, when two appends are refused as closed at the same time", async () => {
+    const changes: Array<ChatSessionPersistedState | null> = [];
+    const reasons = ["Monthly budget reached", "Session expired"];
+    let refusals = 0;
     const { transport, events } = makeTransport({
-      fetch: async () => closedAppendResponse("Monthly budget reached"),
+      fetch: async () => closedAppendResponse(reasons[refusals++]!),
+      onSessionChange: (_id, session) => changes.push(session),
     });
 
     const sent = await Promise.all([
@@ -169,6 +175,7 @@ describe("transport closed-session handling", () => {
 
     expect(sent).toEqual([false, false]);
     expect(events.filter((e) => e.type === "session-closed")).toHaveLength(1);
+    expect(changes).toMatchObject([{ closed: true, closedReason: "Monthly budget reached" }]);
     expect(transport.sessionClosedReason("c1")).toBe("Monthly budget reached");
   });
 

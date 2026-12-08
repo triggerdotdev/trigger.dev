@@ -32,14 +32,20 @@ import type {
 } from "ai";
 
 import {
-  applySessionClosed,
   ChatSessionClient,
-  countTurnSend,
+  DEFAULT_STREAM_TIMEOUT_SECONDS,
+  isTurnProducingSource,
+  locateTurnStart,
+  mergeClientMetadata,
+  PendingStarts,
   persistedStateOf,
-  replacesUnfinishedTurn,
   runAction,
-  sendTurnStart,
+  sendTurn,
   sendWithEvents,
+  startSession,
+  stopIsCurrentFor,
+  TRANSPORT_TURN_START,
+  turnAttributionOf,
   type ChatSessionState,
   type SessionCommandHost,
   type TranscriptCursor,
@@ -49,23 +55,37 @@ import {
   byteLength,
   isAuthError,
   isSessionClosedError,
-  serializeInputChunk,
   sessionClosedError,
   sessionClosedReasonOf,
   type SessionPorts,
 } from "./chat-session-ports.js";
 import {
   ActiveStreams,
-  closedStream,
-  linkSignals,
   subscribeToSessionStream,
   type LocatedTurnStart,
 } from "./chat-session-stream.js";
 import { ChatTabCoordinator } from "./chat-tab-coordinator.js";
-import { OutRecordsUnsupportedWarning, searchTurnStart } from "./chat-turn-reader.js";
-import { slimSubmitMessageForWire } from "./ai-shared.js";
+import { OutRecordsUnsupportedWarning } from "./chat-turn-reader.js";
+import { DEFAULT_BASE_URL, slimSubmitMessageForWire } from "./ai-shared.js";
 
-const DEFAULT_BASE_URL = "https://api.trigger.dev";
+/** What `TriggerChatTransport.sendMessages` takes: the AI SDK's `ChatTransport` options. */
+type SendMessagesOptions = {
+  trigger: "submit-message" | "regenerate-message";
+  chatId: string;
+  messageId: string | undefined;
+  messages: UIMessage[];
+  abortSignal: AbortSignal | undefined;
+} & ChatRequestOptions;
+
+/**
+ * Resolves with `promise` the way an `async` function that returns it does, three
+ * microtask turns after it. `sendMessages` was `async` and returned the action's and the
+ * head start's promises that way: keeping the turns keeps the order of whatever else is
+ * waiting on them.
+ */
+function asAsyncReturn<T>(promise: Promise<T>): Promise<T> {
+  return (async () => promise)();
+}
 
 /**
  * The wire payload shape sent by `TriggerChatTransport`.
@@ -206,7 +226,6 @@ export type ChatInputChunk<TMessage extends UIMessage = UIMessage, TMetadata = u
        */
       kind: "handover-skip";
     };
-const DEFAULT_STREAM_TIMEOUT_SECONDS = 120;
 
 /**
  * Discriminator passed to per-endpoint `baseURL` and `fetch` callbacks.
@@ -773,12 +792,12 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
 
   /** The ports every session goes through: the `.in` append and `.out/records` reads, the start, and token renewal and recreate. */
   private readonly ports: SessionPorts;
-  private sessions: Map<string, ChatSessionClient> = new Map();
+  private sessions: Map<string, ChatSessionClient<SessionCommandHost>> = new Map();
   private pendingResumeCursors: Map<string, TranscriptCursor> = new Map();
   /** What the session clients' commands and the `.out` read loop read from this transport. */
   private readonly host: SessionCommandHost;
   private readonly streams: ActiveStreams;
-  private pendingStarts: Map<string, Promise<ChatSessionState>> = new Map();
+  private readonly starts = new PendingStarts();
   // Last turn-producing send per chat — attribution source for the
   // response-side events' `messageId` / `sinceSendMs`.
   private lastTurnSends: Map<string, { messageId?: string; at: number }> = new Map();
@@ -890,14 +909,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       return persistedStateOf(existing);
     }
 
-    const inflight = this.pendingStarts.get(chatId);
-    if (inflight) return inflight.then(persistedStateOf);
-
-    const promise = this.doStart(chatId).finally(() => {
-      this.pendingStarts.delete(chatId);
-    });
-    this.pendingStarts.set(chatId, promise);
-    return promise.then(persistedStateOf);
+    return this.starts.run(chatId, () => this.doStart(chatId)).then(persistedStateOf);
   }
 
   /**
@@ -915,15 +927,19 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * the same session before the append lands. The returned
    * `ReadableStream` carries the agent's response chunks via `.out` SSE.
    */
-  sendMessages = async (
-    options: {
-      trigger: "submit-message" | "regenerate-message";
-      chatId: string;
-      messageId: string | undefined;
-      messages: UIMessage[];
-      abortSignal: AbortSignal | undefined;
-    } & ChatRequestOptions
-  ): Promise<ReadableStream<UIMessageChunk>> => {
+  sendMessages = (options: SendMessagesOptions): Promise<ReadableStream<UIMessageChunk>> => {
+    // Not `async`: `sendTurn` holds the send's awaits, and its promise is returned as it
+    // is, so the send settles on the same microtask turns as when this method ran them
+    // itself. A refusal before it (a closed session, a read-only tab, a bad call) still
+    // rejects.
+    try {
+      return this.startMessageSend(options);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+
+  private startMessageSend(options: SendMessagesOptions): Promise<ReadableStream<UIMessageChunk>> {
     const { trigger, chatId, messageId, messages, abortSignal, body, metadata } = options;
 
     const closedState = this.sessionState(chatId);
@@ -938,10 +954,10 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       this.coordinator.claim(chatId);
     }
 
-    const mergedMetadata =
-      this.defaultMetadata || metadata
-        ? { ...(this.defaultMetadata ?? {}), ...((metadata as Record<string, unknown>) ?? {}) }
-        : undefined;
+    const mergedMetadata = mergeClientMetadata(
+      this.defaultMetadata,
+      metadata as Record<string, unknown> | undefined
+    );
 
     // An action sent through `useChat`. `useChatActions` (or any caller) puts
     // it in `body.action`; sending it here rather than through
@@ -949,7 +965,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     // action that becomes a turn renders the way a message turn does.
     const actionInBody = (body as { action?: unknown } | undefined)?.action;
     if (actionInBody !== undefined) {
-      return this.sendAction(chatId, actionInBody, { abortSignal, metadata: mergedMetadata });
+      return asAsyncReturn(
+        this.sendAction(chatId, actionInBody, { abortSignal, metadata: mergedMetadata })
+      );
     }
 
     // First-turn handover routing — when `headStart` is set AND no
@@ -961,15 +979,17 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     // hydrate session state from the response headers so subsequent
     // turns bypass the handler and use direct `session.in` writes.
     if (this.headStart && !this.sessions.has(chatId)) {
-      return this.sendMessagesViaHandover({
-        trigger,
-        chatId,
-        messageId,
-        messages,
-        abortSignal,
-        body,
-        metadata: mergedMetadata,
-      });
+      return asAsyncReturn(
+        this.sendMessagesViaHandover({
+          trigger,
+          chatId,
+          messageId,
+          messages,
+          abortSignal,
+          body,
+          metadata: mergedMetadata,
+        })
+      );
     }
 
     // Slim wire — at most ONE message per record. The agent rebuilds prior
@@ -1001,61 +1021,15 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       metadata: mergedMetadata,
     };
 
-    const state = await this.ensureSessionState(chatId);
-    countTurnSend(state);
-
-    // Generated outside the closure so auth-retries reuse the same part id
-    // and the server-side dedupe sees one logical append.
-    const partId = crypto.randomUUID();
-    const serializedBody = serializeInputChunk({ kind: "message", payload: wirePayload });
-    const sendChatMessage = (token: string) =>
-      this.ports.endpoint.appendInput({ chatId, token, body: serializedBody, partId });
-
-    const inSeq = await this.sendWithEvents(
-      chatId,
-      trigger,
-      {
-        messageId: messageId ?? messages.at(-1)?.id,
-        partId,
-        bodyBytes: byteLength(serializedBody),
-      },
-      () => this.callWithAuthRetry(chatId, state, sendChatMessage)
-    );
-
-    // The new turn supersedes any in-flight stream, and registers its own
-    // controller now: the lookup below can take seconds, and a stop or a reconnect
-    // in that window must find this turn, not an empty slot.
-    const turnAbort = this.streams.supersede(chatId);
-
-    // Read before `activeInputSeq` is overwritten below.
-    const replacesUnfinished = replacesUnfinishedTurn(state, inSeq);
-    state.activeInputSeq = inSeq;
-    state.isStreaming = true;
-    state.turnStart = sendTurnStart(state, replacesUnfinished);
-    state.outstandingTurnAbandoned = false;
-    this.notifySessionChange(chatId, state);
-
-    const lookup = linkSignals(abortSignal, turnAbort.signal);
-    let located: Awaited<ReturnType<typeof this.locateTurnStart>>;
-    try {
-      located = await this.locateTurnStart(chatId, state, inSeq, lookup.signal);
-    } finally {
-      lookup.dispose();
-    }
-    // A stop, or a newer send, ended this turn's stream during the lookup. The
-    // stream was unregistered then, and the new owner holds the entry and the tab
-    // claim: subscribing would take them back.
-    if (turnAbort.signal.aborted) return closedStream();
-
-    // Owning turn: aborting this live send stops the turn the user drives.
-    return subscribeToSessionStream(this.host, state, abortSignal, chatId, {
-      streamAbort: turnAbort,
-      sinceInSeq: inSeq,
-      sendStopOnAbort: true,
-      ...located,
-      holdUntilBoundary: located.holdUntilBoundary || replacesUnfinished,
+    return sendTurn(this.host, chatId, this.ensureSessionState(chatId), {
+      source: trigger,
+      content: () => ({
+        wirePayload,
+        eventExtras: { messageId: messageId ?? messages.at(-1)?.id },
+      }),
+      abortSignal,
     });
-  };
+  }
 
   /**
    * First-turn-only path used when `headStart` is configured. POSTs the
@@ -1488,7 +1462,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
    * was (a steering message sent or settled) is not a session change: each commit builds
    * a new `persisted`, so the callback runs on those and no others.
    */
-  private registerClient(client: ChatSessionClient): ChatSessionClient {
+  private registerClient(
+    client: ChatSessionClient<SessionCommandHost>
+  ): ChatSessionClient<SessionCommandHost> {
     this.sessions.set(client.chatId, client);
     let reported = client.getSnapshot().persisted;
     client.subscribe(() => {
@@ -1540,16 +1516,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     }
   }
 
-  /**
-   * For a stop written now, which waits on a token renewal that nobody waits for
-   * and so must not fire into a later turn. Returns `isCurrent`: whether the
-   * session is still the one it was written for and no send has begun since,
-   * whatever that send's outcome. A stop that gives up when it should not is the
-   * safe side; one that goes out after a send that landed cancels that turn's reply.
-   */
+  /** For a stop written now: whether it is still its to send (`stopIsCurrentFor`). */
   private stopIsCurrent(chatId: string, state: ChatSessionState): () => boolean {
-    const recorded = state.turnSends ?? 0;
-    return () => this.sessionState(chatId) === state && (state.turnSends ?? 0) === recorded;
+    return stopIsCurrentFor((id) => this.sessionState(id), chatId, state);
   }
 
   /** Run a send op, emitting the terminal message-sent / message-send-failed event. */
@@ -1559,15 +1528,13 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     extras: { messageId?: string; partId?: string; bodyBytes?: number },
     op: () => Promise<T>
   ): Promise<T> {
-    const turnProducing =
-      source === "submit-message" || source === "regenerate-message" || source === "head-start";
     return sendWithEvents(
       (event) => this.emitEvent(event),
       chatId,
       source,
       extras,
       op,
-      turnProducing
+      isTurnProducingSource(source)
         ? () => this.lastTurnSends.set(chatId, { messageId: extras.messageId, at: Date.now() })
         : undefined
     );
@@ -1575,9 +1542,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
 
   /** Attribution fields for response-side events. */
   private turnAttribution(chatId: string): { messageId?: string; sinceSendMs?: number } {
-    const lastSend = this.lastTurnSends.get(chatId);
-    if (!lastSend) return {};
-    return { messageId: lastSend.messageId, sinceSendMs: Date.now() - lastSend.at };
+    return turnAttributionOf(this.lastTurnSends.get(chatId));
   }
 
   /**
@@ -1655,8 +1620,8 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   // -------------------------------------------------------------------------
 
   /**
-   * Flip a session to closed and tell listeners once. Terminal: sends and
-   * reconnects stop from here on, and there is no reopening.
+   * Closes `state` on the chat's session client: terminal, sends and reconnects stop
+   * from here on, and there is no reopening.
    */
   private markSessionClosed(
     chatId: string,
@@ -1664,19 +1629,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     reason: string | undefined,
     source: "stream" | "append"
   ): void {
-    if (!applySessionClosed(state, reason)) return;
-    // Before the commit below, so the subscribers hear of the close and the dropped steers once.
-    this.sessions.get(chatId)?.sessionClosed(state);
-
-    this.emitEvent({
-      type: "session-closed",
-      chatId,
-      timestamp: Date.now(),
-      ...(reason ? { reason } : {}),
-      source,
-    });
-    this.notifySessionChange(chatId, state);
-    this.coordinator?.release(chatId);
+    this.sessions.get(chatId)?.markClosed(reason, source, state);
   }
 
   /**
@@ -1712,13 +1665,7 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
       // Lazily start: customer's server action creates the session and
       // returns a PAT. Idempotent on `(env, externalId)` so concurrent
       // tabs / repeat calls converge to the same session.
-      const inflight = this.pendingStarts.get(chatId);
-      if (inflight) return inflight;
-      const promise = this.doStart(chatId).finally(() => {
-        this.pendingStarts.delete(chatId);
-      });
-      this.pendingStarts.set(chatId, promise);
-      return promise;
+      return this.starts.run(chatId, () => this.doStart(chatId));
     }
 
     // No `startSession` configured. Customer fully manages session
@@ -1733,22 +1680,9 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     );
   }
 
-  private async doStart(chatId: string): Promise<ChatSessionState> {
-    const { publicAccessToken, pendingVersion } = await this.ports.starter.start(chatId);
-
-    if (pendingVersion) {
-      this.emitEvent({
-        type: "run-pending-version",
-        chatId,
-        timestamp: Date.now(),
-        source: "start",
-      });
-    }
-
-    return this.installSession(
-      chatId,
-      { publicAccessToken, isStreaming: false },
-      this.takePendingResumeCursor(chatId)
+  private doStart(chatId: string): Promise<ChatSessionState> {
+    return startSession({ ports: this.ports, emitEvent: this.host.emitEvent }, chatId, (record) =>
+      this.installSession(chatId, record, this.takePendingResumeCursor(chatId))
     );
   }
 
@@ -1801,28 +1735,25 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
   }
 
   /**
-   * A send, action or reconnect with no `.out` cursor reads from the oldest
-   * retained record, so the previous turn's chunks would reach the UI ahead of
-   * the turn it asked for. Find where that turn starts (`searchTurnStart` in
-   * `chat-turn-reader.ts`, shared with `AgentChat`): a cursor it finds becomes
-   * the session's and the turn's resume point, and `holdUntilBoundary` means the
-   * stream must hold chunks no turn marker claims until a boundary says whose
-   * they are.
-   *
-   * The lookup is one bounded `GET .../out/records` per cursorless send, with the
-   * session's own token and `fetch` override, and never per chunk.
+   * Where a cursorless send, action or reconnect's turn starts on `.out`, with the
+   * session's own token and `fetch` override (`locateTurnStart` in `chat-session.ts`,
+   * which the server client runs too). Not `async`: the lookup's own promise is returned.
    */
-  private async locateTurnStart(
+  private locateTurnStart(
     chatId: string,
     state: ChatSessionState,
     inSeq: number | undefined,
     abortSignal: AbortSignal | undefined
   ): Promise<LocatedTurnStart> {
-    // A function, so the check after the lookup isn't narrowed by the one before it.
-    const isAborted = () => abortSignal?.aborted === true;
-    const abortedBefore = isAborted();
-    const found = await this.findTurnStart(chatId, state, inSeq, abortSignal);
-    return { ...found, abortedWhileLocating: !abortedBefore && isAborted() };
+    return locateTurnStart(
+      this.host,
+      TRANSPORT_TURN_START,
+      this.outRecordsUnsupported,
+      chatId,
+      state,
+      inSeq,
+      abortSignal
+    );
   }
 
   /**
@@ -1861,64 +1792,6 @@ export class TriggerChatTransport implements ChatTransport<UIMessage> {
     state.publicAccessToken = fresh;
     this.notifySessionChange(chatId, state);
     return fresh;
-  }
-
-  /**
-   * `startCursor` is where a stream that holds starts reading. It is not the
-   * session's cursor: that is persisted, and a reload restoring a cursor skips
-   * the lookup and so the hold, delivering an earlier message's unmarked answer.
-   * The state catches up once the held chunks are placed.
-   */
-  private async findTurnStart(
-    chatId: string,
-    state: ChatSessionState,
-    inSeq: number | undefined,
-    abortSignal: AbortSignal | undefined
-  ): Promise<{ holdUntilBoundary: boolean; startCursor: string | undefined }> {
-    const noCursor = (holdUntilBoundary: boolean) => ({
-      holdUntilBoundary,
-      startCursor: undefined,
-    });
-    if (inSeq === undefined || state.lastEventId !== undefined) return noCursor(false);
-    // A stop is outstanding: the stream skips records up to the stopped turn's
-    // boundary, which is only right when it reads from before that boundary. A
-    // cursor past it would have the gate swallow this turn instead.
-    if (state.skipToTurnComplete) return noCursor(true);
-
-    // A window ending on a boundary no cursor or marker places is taken as the
-    // turn's own: a reconnect resumes a turn sent before the page closed, which
-    // may have ended since, and a send's reply may already be on `.out`.
-    const found = await searchTurnStart(
-      inSeq,
-      abortSignal,
-      this.outRecordsPages(chatId, state, () =>
-        this.renewSessionToken(
-          chatId,
-          state,
-          () => abortSignal?.aborted !== true && this.sessionState(chatId) === state
-        )
-      ),
-      "own"
-    );
-    // A stop can land while the lookup is in flight; a caller abort is the same,
-    // the stream posts the stop for it.
-    if (state.skipToTurnComplete || abortSignal?.aborted) return noCursor(true);
-    if (found.kind === "unsupported") {
-      this.outRecordsUnsupported.warnOnce();
-      return noCursor(true);
-    }
-    if (found.kind === "failed") return noCursor(true);
-    if (found.hold) {
-      return { holdUntilBoundary: true, startCursor: found.cursor?.toString() };
-    }
-    if (found.cursor !== undefined) {
-      state.lastEventId = String(found.cursor);
-      // The turn's resume point moves with it: a reload mid-turn starts here, not
-      // from the window start.
-      if (state.turnStart) state.turnStart = { lastEventId: state.lastEventId };
-      this.notifySessionChange(chatId, state);
-    }
-    return noCursor(false);
   }
 
   private async callWithAuthRetry<T>(

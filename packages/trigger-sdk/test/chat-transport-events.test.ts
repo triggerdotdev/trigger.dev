@@ -432,3 +432,37 @@ describe("transport stream events", () => {
     expect(events.some((e) => e.type === "stream-connected")).toBe(false);
   });
 });
+
+describe("transport turn end", () => {
+  // This pins behaviour the transport already has (it passes on the base): the stream
+  // fixes its session state before it calls the app's handlers, so a handler that disposes
+  // the transport cannot change what is saved. It guards against reading ownership after
+  // the app callbacks.
+  // Catches: a `turn-completed` handler that disposes the transport (a page leaving as the
+  // turn ends) keeping the turn's end from being saved. The end is written by the stream
+  // that read the boundary, whatever the handler does to the transport afterwards: the
+  // last session the app is told of says the turn is over, or a reload resumes a finished turn.
+  it("saves the session as not streaming when the turn-completed handler disposes the transport", async () => {
+    const saved: Array<{ isStreaming?: boolean; activeInputSeq?: number }> = [];
+    let transport!: TriggerChatTransport;
+    ({ transport } = makeTransport({
+      onSessionChange: (_chatId, session) => {
+        saved.push({ isStreaming: session?.isStreaming, activeInputSeq: session?.activeInputSeq });
+      },
+      onEvent: (event) => {
+        if (event.type === "turn-completed") transport.dispose();
+      },
+    }));
+
+    const stream = await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "c1",
+      messageId: undefined,
+      messages: [user("hi", "u-1")],
+      abortSignal: undefined,
+    });
+    await readAll(stream).catch(() => {});
+
+    expect(saved.at(-1)).toEqual({ isStreaming: false, activeInputSeq: undefined });
+  });
+});

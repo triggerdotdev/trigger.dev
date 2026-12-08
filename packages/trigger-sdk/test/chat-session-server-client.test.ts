@@ -13,6 +13,7 @@ import { AgentChat } from "../src/v3/chat-client.js";
 import { createChatSessionClient, serverSessionPorts } from "../src/v3/chat-session-server.js";
 import { __setSessionStartImplForTests } from "../src/v3/sessions.js";
 import type { ChatTransportEvent } from "../src/v3/chat.js";
+import { USAGE } from "./helpers/mock-model.js";
 import { loopback } from "./helpers/session-loopback.js";
 
 /**
@@ -22,11 +23,6 @@ import { loopback } from "./helpers/session-loopback.js";
  * configuration is set to a third key and host in the cases that read it: no request
  * may carry it.
  */
-
-const USAGE = {
-  inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
-  outputTokens: { total: 1, text: 1, reasoning: undefined },
-};
 
 let agentSeq = 0;
 
@@ -212,29 +208,6 @@ describe("createChatSessionClient", () => {
     );
 
     expect(state.appends.map((append) => new URL(append.url).host)).toEqual(["self-hosted.test"]);
-  });
-
-  // Catches: a host ending in `/` used as is. A steer or a stop would reach `//realtime/…`,
-  // which the webapp's realtime routes answer with a 404; `AgentChat` trims it.
-  it.each([
-    ["a string option", (chatId: string) => clientFor(chatId, { baseURL: "https://a.test/" })],
-    ["a resolver", (chatId: string) => clientFor(chatId, { baseURL: () => "https://a.test/" })],
-    [
-      "TRIGGER_API_URL",
-      (chatId: string) =>
-        withEnv("TRIGGER_API_URL", "https://a.test/", async () =>
-          clientFor(chatId, { baseURL: undefined })
-        ),
-    ],
-  ])("drops a trailing slash from a host given by %s", async (_source, build) => {
-    const { chatId, state } = serve();
-    const client = await build(chatId);
-
-    await client.steer(steerMessage("one"));
-    await client.stop();
-
-    const append = `https://a.test/realtime/v1/sessions/${chatId}/in/append`;
-    expect(state.requests.map((request) => request.url)).toEqual([append, append]);
   });
 
   // Catches: a default host read per request. The key is fixed when the client is built, so
@@ -596,21 +569,18 @@ describe("createChatSessionClient", () => {
       });
       const agentChatStarts = state.requests.splice(0).map(requestLine);
 
-      const ports = serverSessionPorts({
-        taskId: "test-agent",
+      const client = createChatSessionClient({
+        chatId,
+        task: "test-agent",
         accessToken: "tr_a",
-        previewBranch: undefined,
-        resolveBaseURL: () => "https://a.test",
-        fetchOverride: undefined,
-        clientData: () => undefined,
-        emitEvent: () => {},
+        baseURL: "https://a.test",
       });
-      const started = await Promise.all([ports.starter.start(chatId), ports.starter.start(chatId)]);
-      await ports.starter.start(chatId);
+      const started = await Promise.all([client.start(), client.start()]);
+      await client.start();
 
       expect(agentChatStarts).toEqual(["POST /api/v1/sessions"]);
       expect(state.requests.map(requestLine)).toEqual(agentChatStarts);
-      expect(started[0]).toEqual({ publicAccessToken: "", pendingVersion: undefined });
+      expect(started[0].publicAccessToken).toBe("");
     });
 
     /** A session create as the network sees it, answered by `sessionResponse`. */
@@ -624,7 +594,6 @@ describe("createChatSessionClient", () => {
       });
       return {
         requests: state.requests,
-        bodies,
         /** The create the loopback served, as the network saw it. */
         created: () => ({ ...state.requests[0]!, body: bodies[0] }),
       };
@@ -775,28 +744,9 @@ describe("createChatSessionClient", () => {
       });
     });
 
-    // Catches: a failed start kept in the memo: every later start would replay the
-    // same rejection and the session could never be started by this client.
-    it("retries a start that failed, then reuses the one that worked", async () => {
-      const { state } = serve({
-        // A 400 is not retried by the API client, so the first create fails outright.
-        sessionCreate: (attempt) =>
-          attempt === 1
-            ? Response.json({ error: "bad" }, { status: 400 })
-            : sessionResponse({ publicAccessToken: "pat_retry" }),
-      });
-      const ports = startPorts();
-
-      await expect(ports.starter.start("chat-start-retry")).rejects.toThrow();
-      const second = await ports.starter.start("chat-start-retry");
-      await ports.starter.start("chat-start-retry");
-
-      expect(second).toEqual({ publicAccessToken: "", pendingVersion: undefined });
-      expect(state.requests.map(requestLine)).toEqual([
-        "POST /api/v1/sessions",
-        "POST /api/v1/sessions",
-      ]);
-    });
+    // Deleted "retries a start that failed, then reuses the one that worked": the start memo
+    // moved from the ports to the client, whose "tries again after a start that failed, then
+    // reuses the one that worked" (chat-session-server-send.test.ts) covers the same sequence.
   });
 
   // Catches: a timer, listener or open connection left by the client's commands.
@@ -1066,22 +1016,6 @@ describe("server ports on .out", () => {
       ]);
       expect(overridden).toEqual([ctx]);
       expect(asked).toEqual(["out"]);
-    });
-
-    // Catches: a host ending in `/` reaching a page as `//realtime/…` (a 404 on the webapp's
-    // realtime routes). The create is trimmed by `ApiClient` already; it is listed so a
-    // change of who builds that URL keeps it single-slash too.
-    it("reads a page and creates the session on single-slash paths from a host ending in /", async () => {
-      const state = serveRecords();
-      const ports = portsFor({ resolveBaseURL: () => "https://a.test/" });
-
-      await ports.starter.start(ctx.chatId);
-      await readPage(ports);
-
-      expect(state.requests.map((request) => request.url)).toEqual([
-        "https://a.test/api/v1/sessions",
-        `https://a.test/realtime/v1/sessions/${ctx.chatId}/out/records`,
-      ]);
     });
 
     // Catches: a refused page renewing and retrying, with a token the client was

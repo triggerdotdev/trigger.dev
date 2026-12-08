@@ -42,6 +42,13 @@ type SessionEndpointPort = {
   }) => ReturnType<typeof drainOutRecordsPage>;
 };
 
+/**
+ * What a start gives back: the host's `StartSessionResult`, and with it whether the create
+ * found a session that already existed. Only the server ports say (`isCached`): a browser
+ * host's `startSession` is the app's own and tells nothing of it.
+ */
+export type StartedSession = StartSessionResult & { isCached?: boolean };
+
 /** Where a new session comes from: the host's `startSession`. */
 type SessionStarterPort = {
   /**
@@ -49,7 +56,7 @@ type SessionStarterPort = {
    * synchronously when the host has none, so the caller's `await` sees the failure
    * on the same turn of the microtask queue as before the ports existed.
    */
-  start(chatId: string): Promise<StartSessionResult>;
+  start(chatId: string): Promise<StartedSession>;
 };
 
 /** Where a session's credentials come from: the host's `accessToken` and `startSession`. */
