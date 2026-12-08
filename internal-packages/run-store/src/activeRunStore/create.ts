@@ -2,6 +2,7 @@ import { generateInternalId } from "@trigger.dev/core/v3/isomorphic";
 import { Prisma, type TaskRun } from "@trigger.dev/database";
 import { entryFromCreateRun } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
+import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import type { CreateFailedRunInput, CreateRunInput, TaskRunWithWaitpoint } from "../types.js";
 import { runToPartition } from "../snapshotKeys.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
@@ -15,19 +16,25 @@ import {
 } from "./record.js";
 import { SNAPSHOT_BIRTH_LUA, UNSETTLED_ENTRY_LUA, WRITE_FRAME_LUA } from "./scripts.js";
 
-const CREATE_RUN_SCRIPT = "activeRunCreateRun";
+const CREATE_RUN_SCRIPT = "activeRunCreateRunBeforeDeadline";
 
 // KEYS: `activeRunWriteKeys(runId)`, then the run's unsettled stream. ARGV: run id, entry id,
-// entry JSON, then the record's field-value list. A held run id writes nothing and answers `held`;
-// a created run answers its change sequence and the id of its unsettled stream entry.
+// entry JSON, the deadline (epoch milliseconds), then the record's field-value list. A script that
+// runs after its deadline by the server's clock writes nothing and answers `expired`: its caller
+// may already have had an error. A held run id writes nothing and answers `held`; a created run
+// answers its change sequence and the id of its unsettled stream entry.
 const CREATE_RUN_LUA = `
 ${WRITE_FRAME_LUA}
 ${SNAPSHOT_BIRTH_LUA}
 ${UNSETTLED_ENTRY_LUA}
 local runId, entryId, entryRaw = ARGV[1], ARGV[2], ARGV[3]
+local now = redis.call('TIME')
+if tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) > tonumber(ARGV[4]) then
+  return { 'expired' }
+end
 if redis.call('EXISTS', recordKey) == 1 then return { 'held' } end
 removeRunLifetimes()
-redis.call('HSET', recordKey, unpack(ARGV, 4))
+redis.call('HSET', recordKey, unpack(ARGV, 5))
 writeBirthSnapshotEntry(entryId, entryRaw)
 local unsettledId = listUnsettledRun(runId)
 return { 'created', commitRunChange(runId, true), unsettledId }
@@ -87,6 +94,23 @@ function unsupportedFailedDetail(params: CreateFailedRunInput): string | undefin
   if (data.friendlyId !== `run_${data.id}`) return "friendlyId";
   if (!data.organizationId) return "organizationId";
   return undefined;
+}
+
+// The client gives up on a reply after its command timeout, and its caller gets an error, while the
+// script may still be queued on a stalled node and run later. A create therefore carries a deadline,
+// half the command timeout after it is sent (by this process's clock), past which the script writes
+// nothing: the other half is the margin for skew between this process's clock and the server's.
+// With skew under the margin, a script that runs after its caller's error always finds the deadline
+// passed. A slow reply before the timeout may be refused too; the caller then gets a retryable error
+// and no run, as for a timeout.
+const DEFAULT_COMMAND_TIMEOUT_MS = 1_000;
+function createDeadlineMs(client: unknown): number {
+  const options = (
+    client as { options?: { commandTimeout?: number; redisOptions?: { commandTimeout?: number } } }
+  ).options;
+  const timeout =
+    options?.redisOptions?.commandTimeout ?? options?.commandTimeout ?? DEFAULT_COMMAND_TIMEOUT_MS;
+  return Date.now() + Math.floor(timeout / 2);
 }
 
 // The error the run-ops Postgres store gives a create whose run id is taken. The engine maps it to
@@ -161,8 +185,25 @@ export function createOperations(
       runId,
       CREATE_RUN_SCRIPT,
       [...activeRunWriteKeys(runId), activeRunUnsettledStreamKeyForRun(runId)],
-      [runId, entry.id, JSON.stringify(entry), ...fields]
+      // The deadline is taken once the write preflight has passed, so a slow preflight does not
+      // use up the margin.
+      () => [
+        runId,
+        entry.id,
+        JSON.stringify(entry),
+        String(createDeadlineMs(context.client)),
+        ...fields,
+      ]
     )) as string[];
+    if (reply[0] === "expired") {
+      throw new SnapshotWriteUnavailableError(
+        runId,
+        `${CREATE_RUN_SCRIPT} ran after its deadline`,
+        {
+          phase: "transaction",
+        }
+      );
+    }
     if (reply[0] === "held") throw heldRunError(runId);
 
     params.onBirthResidency?.({

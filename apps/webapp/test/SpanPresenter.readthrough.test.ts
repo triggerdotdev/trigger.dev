@@ -12,9 +12,29 @@ import { describe, expect, vi } from "vitest";
 //    override: the test injects a routing-shaped store (a RoutingRunStore over the two-DB hetero
 //    fixture) in its place. This is a wiring override, not a DB mock — every run-ops read still
 //    executes against a real container.
+// The control-plane client the module-level `prisma`/`$replica` forward to: unset (an empty object's
+// answers) except in the test that drives `presenter.call` down the span path, where the real session
+// lookup reads the signed-in user and the real event repository reads the span's TaskEvent row
+// through them.
+const dbRef = vi.hoisted(() => {
+  const ref = { current: undefined as any };
+  const forward = () =>
+    new Proxy(
+      {},
+      {
+        get(_target, prop) {
+          const client = ref.current;
+          if (!client) return undefined;
+          const value = client[prop];
+          return typeof value === "function" ? value.bind(client) : value;
+        },
+      }
+    );
+  return { ref, forward };
+});
 vi.mock("~/db.server", () => ({
-  prisma: {},
-  $replica: {},
+  prisma: dbRef.forward(),
+  $replica: dbRef.forward(),
 }));
 
 const routingStoreRef = vi.hoisted(() => ({ current: undefined as unknown }));
@@ -24,11 +44,13 @@ vi.mock("~/v3/runStore.server", () => ({
   },
 }));
 
-import { PostgresRunStore, RoutingRunStore } from "@internal/run-store";
+import { organizationContext, PostgresRunStore, RoutingRunStore } from "@internal/run-store";
 import type { RunStore } from "@internal/run-store";
 import { heteroPostgresTest } from "@internal/testcontainers";
 import type { Prisma, PrismaClient } from "@trigger.dev/database";
 import { SpanPresenter } from "~/presenters/v3/SpanPresenter.server";
+import { commitSession, getSession } from "~/services/sessionStorage.server";
+import { loader as spanLoader } from "~/routes/resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.runs.$runParam.spans.$spanParam/route";
 
 vi.setConfig({ testTimeout: 90_000 });
 
@@ -544,6 +566,145 @@ describe("SpanPresenter run-ops/control-plane partition (legacy + new)", () => {
       );
       expect(child?.id).toBe(childId);
       expect(child?.parentSpanId).toBe("span_e2e_parent");
+    }
+  );
+
+  // Catches: a span panel loader that does not put the organisation's flags in the context (so the
+  // gate looks the environment up on every load), id-less reads without the parent run's
+  // environment, or a presenter that replaces a context that already names an environment.
+  heteroPostgresTest(
+    "the reads by span id and by parent span id carry the context in force plus the parent run's environment",
+    async ({ prisma14, prisma17 }) => {
+      const cp = prisma14;
+      const ctx = await seedParents(prisma17, "spanctx");
+      await mirrorParents(prisma14, ctx, "spanctx");
+      const user = await cp.user.create({
+        data: { email: "span-ctx@example.com", authenticationMethod: "MAGIC_LINK" },
+      });
+      await cp.orgMember.create({
+        data: { organizationId: ctx.organizationId, userId: user.id, role: "MEMBER" },
+      });
+      const parentFriendlyId = `run_q${NEW_ID_26.slice(1)}`;
+      await createRun(prisma17, ctx, {
+        id: `run_${NEW_ID_26}`,
+        friendlyId: parentFriendlyId,
+        spanId: "span_ctx_parent",
+      });
+
+      // No run has this span, so the presenter takes the span path: the read by span id, then the
+      // real event repository's read of the span's TaskEvent row, then the read by parent span id
+      // for the span's triggered runs.
+      const spanId = "span_ctx_event";
+      await cp.taskEvent.create({
+        data: {
+          message: "a span",
+          traceId: `trace_${parentFriendlyId}`,
+          spanId,
+          serviceName: "test",
+          serviceNamespace: "test",
+          startTime: BigInt(Date.now()) * 1_000_000n,
+          environmentId: ctx.environmentId,
+          environmentType: "PRODUCTION",
+          organizationId: ctx.organizationId,
+          projectId: ctx.projectId,
+          projectRef: "proj-spanctx",
+          runId: parentFriendlyId,
+          taskSlug: "my-task",
+          properties: {},
+        },
+      });
+      dbRef.ref.current = cp;
+      const seen: Array<{ read: string; context: unknown }> = [];
+      const routing = new RoutingRunStore({
+        new: ownDbStore(prisma17),
+        legacy: ownDbStore(prisma14),
+      });
+      routingStoreRef.current = new Proxy(routing, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== "function") return value;
+          return (...args: any[]) => {
+            if (prop === "findRun" && args[0]?.spanId !== undefined) {
+              seen.push({ read: "spanId", context: { ...organizationContext.get() } });
+            }
+            if (prop === "findRuns" && args[0]?.where?.parentSpanId !== undefined) {
+              seen.push({ read: "parentSpanId", context: { ...organizationContext.get() } });
+            }
+            return value.apply(target, args);
+          };
+        },
+      });
+      // The span panel's loader, inside the empty scope the tenant middleware opens per request.
+      const FLAGS = { activeRunStoreEnabled: true, runResidencyEnabled: true };
+      await cp.organization.update({
+        where: { id: ctx.organizationId },
+        data: { featureFlags: FLAGS },
+      });
+      // The member's session cookie, as a login sets it: the loader's real session lookup reads it.
+      const session = await getSession();
+      session.set("user", { userId: user.id });
+      const cookie = (await commitSession(session)).split(";")[0];
+      const loadPanel = async (headers: Record<string, string> = { Cookie: cookie }) => {
+        seen.length = 0;
+        const params = {
+          organizationSlug: "org-spanctx",
+          projectParam: "proj-spanctx",
+          envParam: "env-spanctx",
+          runParam: parentFriendlyId,
+          spanParam: spanId,
+        };
+        const url = `http://localhost/resources/orgs/org-spanctx/projects/proj-spanctx/env/env-spanctx/runs/${parentFriendlyId}/spans/${spanId}`;
+        // What follows the two reads is not under test here.
+        const outcome: unknown = await organizationContext
+          .run({}, () =>
+            spanLoader({ request: new Request(url, { headers }), params, context: {} } as any)
+          )
+          .catch((thrown: unknown) => thrown);
+        return { reads: seen.map((entry) => ({ ...entry })), outcome };
+      };
+      const load = async () => {
+        seen.length = 0;
+        // What follows the two reads is not under test here.
+        await new SpanPresenter(cp, cp)
+          .call({
+            userId: user.id,
+            projectSlug: "proj-spanctx",
+            envSlug: "env-spanctx",
+            spanId,
+            runFriendlyId: parentFriendlyId,
+          })
+          .catch(() => undefined);
+        return seen.map((entry) => ({ ...entry }));
+      };
+
+      try {
+        // Without the session cookie the real session lookup sends the request to log in, before
+        // any read.
+        const anonymous = await loadPanel({});
+        expect(anonymous.outcome).toBeInstanceOf(Response);
+        expect((anonymous.outcome as Response).status).toBe(302);
+        expect((anonymous.outcome as Response).headers.get("Location")).toMatch(/^\/login\?/);
+        expect(anonymous.reads).toEqual([]);
+
+        const withFlags = { organizationId: ctx.organizationId, featureFlags: FLAGS };
+        expect((await loadPanel()).reads).toEqual([
+          { read: "spanId", context: { ...withFlags, environmentId: ctx.environmentId } },
+          { read: "parentSpanId", context: { ...withFlags, environmentId: ctx.environmentId } },
+        ]);
+
+        expect(await load()).toEqual([
+          { read: "spanId", context: { environmentId: ctx.environmentId } },
+          { read: "parentSpanId", context: { environmentId: ctx.environmentId } },
+        ]);
+
+        const named = { environmentId: "env_in_force", featureFlags: null };
+        expect(await organizationContext.run(named, load)).toEqual([
+          { read: "spanId", context: named },
+          { read: "parentSpanId", context: named },
+        ]);
+      } finally {
+        dbRef.ref.current = undefined;
+      }
     }
   );
 });

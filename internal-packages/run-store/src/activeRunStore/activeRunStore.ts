@@ -1,5 +1,6 @@
 import type { RedisClient } from "@internal/redis";
 import { Logger } from "@trigger.dev/core/logger";
+import type { ActiveRunFeedReader } from "../clickhouseFeed.js";
 import { RedisSnapshotStore } from "../redisSnapshotStore.js";
 import type { TaskRunExecutionSnapshotStoreOptions } from "../taskRunExecutionSnapshotStore.js";
 import type { ReadClient, RunStore } from "../types.js";
@@ -8,6 +9,7 @@ import { cancellationOperations } from "./cancellation.js";
 import { createOperations } from "./create.js";
 import { debounceOperations } from "./debounce.js";
 import { delayAndReschedulingOperations } from "./delayAndRescheduling.js";
+import { feedReaderOperations } from "./feedReader.js";
 import { idempotencyKeyFieldsOperations } from "./idempotencyKeyFields.js";
 import { metadataTagsStreamsOperations } from "./metadataTagsStreams.js";
 import { notHeldOperations } from "./notHeld.js";
@@ -19,7 +21,7 @@ import { transactionUnitOperations } from "./transactionUnit.js";
 import { ttlExpiryOperations } from "./ttlExpiry.js";
 import { waitingAndResumingOperations } from "./waitingAndResuming.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
-import { ActiveRunScriptRunner } from "./scriptRunner.js";
+import { type ActiveRunBeforeCommand, ActiveRunScriptRunner } from "./scriptRunner.js";
 
 export type ActiveRunStoreOptions = {
   client: RedisClient;
@@ -29,6 +31,11 @@ export type ActiveRunStoreOptions = {
   notHeldAnswer?: "notFound" | "error";
   logger?: Logger;
   resolveCompletedWaitpointsWithContext?: TaskRunExecutionSnapshotStoreOptions["resolveCompletedWaitpointsWithContext"];
+  /**
+   * Awaited before each command: `"write"` before a write is sent, `"read"` once before a read's
+   * first attempt. A rejection sends nothing and fails the call retryably. Absent, nothing waits.
+   */
+  beforeCommand?: ActiveRunBeforeCommand;
 };
 
 /**
@@ -36,7 +43,7 @@ export type ActiveRunStoreOptions = {
  * behaviour group; the object literal's type makes the compiler refuse a build in which any
  * operation has no module. The class holds no other logic.
  */
-export class ActiveRunStore implements RunStore {
+export class ActiveRunStore implements RunStore, ActiveRunFeedReader {
   declare readonly getWaitpointKeyScope: RunStore["getWaitpointKeyScope"];
   declare readonly getWaitpointKeyScopes: RunStore["getWaitpointKeyScopes"];
   declare readonly runInWaitpointKeyTransaction: RunStore["runInWaitpointKeyTransaction"];
@@ -110,6 +117,7 @@ export class ActiveRunStore implements RunStore {
   declare readonly countBatchTaskRunItems: RunStore["countBatchTaskRunItems"];
   declare readonly upsertWaitpointTag: RunStore["upsertWaitpointTag"];
   declare readonly findManyWaitpointTags: RunStore["findManyWaitpointTags"];
+  declare readonly readRunForFeed: ActiveRunFeedReader["readRunForFeed"];
   readonly #context: ActiveRunStoreContext;
 
   constructor(options: ActiveRunStoreOptions) {
@@ -117,7 +125,7 @@ export class ActiveRunStore implements RunStore {
     this.#context = {
       client: options.client,
       replicaClient: options.replicaClient ?? options.client,
-      runner: new ActiveRunScriptRunner(options.client, logger),
+      runner: new ActiveRunScriptRunner(options.client, logger, options.beforeCommand),
       // A marker, never used as a Prisma client: a read given this client goes to the primary.
       primaryReadClient: Object.freeze({}) as unknown as ReadClient,
       notHeldAnswer: options.notHeldAnswer ?? "notFound",
@@ -125,8 +133,14 @@ export class ActiveRunStore implements RunStore {
       // Only the snapshot store's reads are reachable through the context, so `completedTtlMs`,
       // which only its writes read, is never read. Registers its commands on the client and sends
       // none.
-      snapshotReader: new RedisSnapshotStore({ client: options.client, completedTtlMs: 0, logger }),
+      snapshotReader: new RedisSnapshotStore({
+        client: options.client,
+        completedTtlMs: 0,
+        logger,
+        beforeCommand: options.beforeCommand ? () => options.beforeCommand!("read") : undefined,
+      }),
       resolveCompletedWaitpointsWithContext: options.resolveCompletedWaitpointsWithContext,
+      beforeCommand: options.beforeCommand,
     };
     const operations: RunStoreOperations = {
       ...createOperations(this.#context),
@@ -146,6 +160,7 @@ export class ActiveRunStore implements RunStore {
       ...notHeldOperations(this.#context),
     };
     Object.assign(this, operations);
+    Object.assign(this, feedReaderOperations(this.#context));
   }
 
   get primaryReadClient(): ReadClient {

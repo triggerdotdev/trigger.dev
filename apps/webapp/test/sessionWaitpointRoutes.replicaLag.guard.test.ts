@@ -14,6 +14,7 @@ import { heteroPostgresTest, laggingReplica } from "@internal/testcontainers";
 import type { PrismaClient } from "@trigger.dev/database";
 import { WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { describe, expect, vi } from "vitest";
+import type * as RunStoreModule from "~/v3/runStore.server";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -57,7 +58,9 @@ vi.mock("~/db.server", () => {
 
 // The REAL split router / PostgresRunStore is injected per-test into H.store; the mocked singleton is
 // a stable Proxy forwarding every method to it. This is what the routes read/write through.
-vi.mock("~/v3/runStore.server", () => ({
+vi.mock("~/v3/runStore.server", async (importOriginal) => ({
+  // The module's own registration, from this Postgres-only setup.
+  memoryDbStoreRegistered: (await importOriginal<typeof RunStoreModule>()).memoryDbStoreRegistered,
   runStore: new Proxy(
     {},
     {

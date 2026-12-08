@@ -1,6 +1,11 @@
 import { describe, expect, test, vi } from "vitest";
 import { createRedisClusterClient, type Cluster } from "@internal/redis";
-import { protocolMarkerKey, snapshotKeys, type SnapshotEntryInput } from "@internal/run-store";
+import {
+  ActiveRunStore,
+  protocolMarkerKey,
+  snapshotKeys,
+  type SnapshotEntryInput,
+} from "@internal/run-store";
 import { hasLocalRedisServer, slotOf, startLocalRedisCluster } from "@internal/testcontainers";
 import {
   createSnapshotConnection,
@@ -10,6 +15,10 @@ import {
   createWaitpointStoreConnection,
   waitpointClusterOptions,
 } from "~/v3/utils/waitpointStoreConnection.server";
+import {
+  buildActiveRunCreateInput,
+  generation3RunId,
+} from "../../../internal-packages/run-store/src/testFixtures/activeRunFixtures.js";
 
 vi.unmock("ioredis");
 
@@ -262,6 +271,50 @@ describe("MemoryDB store policy check with one primary down", () => {
         harness.resume();
         await confirmed.close().catch(() => {});
         await unconfirmed.close().catch(() => {});
+        await harness.stop();
+      }
+    },
+    60_000
+  );
+
+  // Catches: a run create taking its deadline before the write check, so a check that waits on a
+  // frozen primary uses up the margin and a create on a healthy shard is refused.
+  test.skipIf(!hasLocalRedisServer())(
+    "in-memory run creates on healthy shards succeed while another primary is frozen",
+    async () => {
+      const harness = await startClusterWithFreezablePrimary();
+      const markerPort = harness.ownerOf(protocolMarkerKey());
+      const frozenPort = harness.primaries.find((port) => port !== markerPort)!;
+      const seedPort = harness.primaries.find((port) => port !== frozenPort)!;
+      const connection = createSnapshotConnection(
+        `redis://127.0.0.1:${seedPort}`,
+        CHECK_EVERY_COMMAND
+      );
+      // The run store's write check, as the in-memory run store's place composes it.
+      connection.getStore();
+      const store = new ActiveRunStore({
+        client: connection.getClient(),
+        beforeCommand: (kind) =>
+          kind === "write" ? connection.beforeCommand("prepare") : connection.ready(),
+      });
+      const runIdAwayFromFrozen = () => {
+        for (;;) {
+          const runId = generation3RunId();
+          if (harness.ownerOf(snapshotKeys(runId).cur) !== frozenPort) return runId;
+        }
+      };
+      try {
+        await store.createRun(buildActiveRunCreateInput(runIdAwayFromFrozen()));
+
+        harness.freeze(frozenPort);
+        const runId = runIdAwayFromFrozen();
+        await expect(store.createRun(buildActiveRunCreateInput(runId))).resolves.toMatchObject({
+          id: runId,
+        });
+        expect(await store.findRun({ id: runId })).toMatchObject({ id: runId });
+      } finally {
+        harness.resume();
+        await connection.close().catch(() => {});
         await harness.stop();
       }
     },

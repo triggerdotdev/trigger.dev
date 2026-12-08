@@ -9,6 +9,7 @@ import {
 import { ApiWaitpointPresenter } from "~/presenters/v3/ApiWaitpointPresenter.server";
 import { WaitpointListPresenter } from "~/presenters/v3/WaitpointListPresenter.server";
 import { logger } from "~/services/logger.server";
+import { organizationContext } from "~/services/organizationContext.server";
 import { runStore } from "~/v3/runStore.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { canonicalJson } from "../confirm/confirmation.server";
@@ -73,6 +74,7 @@ async function connectedRuns(
   waitpointId: string,
   storeDateTime: boolean,
   scope: WaitpointScope,
+  featureFlags: unknown,
   withRuns: boolean
 ): Promise<{ runs: ConnectedRun[]; foreign: boolean }> {
   // Without read:runs only what the environment check needs is read.
@@ -81,7 +83,16 @@ async function connectedRuns(
     : { friendlyId: true, runtimeEnvironmentId: true };
   const ids = storeDateTime
     ? await resolveDashboardWaitpointRelatedRuns({ waitpointId, ...scope }, engine, runStore)
-    : await runStore.findWaitpointConnectedRunIds(waitpointId);
+    : // This read names no run, so the gate needs the organisation in context; the MCP router runs
+      // before the tenant middleware, so no context is in force here.
+      await organizationContext.run(
+        {
+          organizationId: scope.organizationId,
+          environmentId: scope.environmentId,
+          featureFlags,
+        },
+        () => runStore.findWaitpointConnectedRunIds(waitpointId)
+      );
   const found: Array<ConnectedRun & { runtimeEnvironmentId: string }> =
     ids.length === 0
       ? []
@@ -253,7 +264,14 @@ export function createWaitpointsTools({
             );
             return {
               token,
-              ...(await connectedRuns(waitpointEngine, id, storeDateTime, scope, withRuns)),
+              ...(await connectedRuns(
+                waitpointEngine,
+                id,
+                storeDateTime,
+                scope,
+                environment.organization.featureFlags,
+                withRuns
+              )),
             };
           });
         } catch (error) {

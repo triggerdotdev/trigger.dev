@@ -21,6 +21,7 @@ import {
   releaseSessionStreamPart,
 } from "~/services/sessionStreamWaitpointCache.server";
 import { engine } from "~/v3/runEngine.server";
+import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 
 type SessionChannelIO = "out" | "in";
@@ -84,6 +85,7 @@ export async function completeSessionStreamWaitpoints(
               type: "application/json",
               isError: false,
             },
+            ...completionGuard(environment.organization.featureFlags),
           })
         );
         if (completeError) {
@@ -133,7 +135,10 @@ export async function completeSessionStreamWaitpoints(
         runEngine.completeWaitpoint({
           id: waitpointId,
           organizationId: environment.organizationId,
-          ...(isNativeToken ? { onlyIfPending: true } : {}),
+          // A Postgres token arms the guard; a store token re-arms its registration on failure.
+          ...(isNativeToken
+            ? { onlyIfPending: true }
+            : completionGuard(environment.organization.featureFlags)),
           output: {
             value: isNativeToken ? packet!.data! : part,
             type: isNativeToken ? packet!.dataType : "application/json",

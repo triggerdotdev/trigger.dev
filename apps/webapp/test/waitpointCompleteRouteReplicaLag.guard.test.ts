@@ -15,12 +15,16 @@ const projectHolder = vi.hoisted(() => ({ id: undefined as string | undefined })
 const engineHolder = vi.hoisted(() => ({ calls: [] as any[] }));
 
 vi.mock("~/v3/runStore.server", () => ({
+  // No in-memory run store is registered here: the token completion route arms no guard.
+  memoryDbStoreRegistered: () => false,
   get runStore() {
     return runStoreHolder.store;
   },
 }));
 
 vi.mock("~/db.server", () => ({
+  // Read only as the feature-flag module's default client when the completion guard is imported.
+  prisma: {},
   $replica: {
     project: {
       findUnique: async () => (projectHolder.id ? { id: projectHolder.id } : null),

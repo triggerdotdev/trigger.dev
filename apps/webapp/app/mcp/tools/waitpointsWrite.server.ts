@@ -9,7 +9,9 @@ import {
 } from "~/services/dashboardDateTimeWaitpoint.server";
 import { prisma } from "~/db.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
+import { organizationContext } from "~/services/organizationContext.server";
 import { runStore } from "~/v3/runStore.server";
+import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
 import { canonicalJson, PREVIEW_LIMIT } from "../confirm/confirmation.server";
 import type { McpToolDefinition } from "../registry.server";
 import { resolveToolEnvironment, textResult } from "./define.server";
@@ -228,7 +230,8 @@ function buildPreview(
 async function buildPlan(
   engine: WaitpointEngine,
   args: CompleteArgs,
-  scope: WaitpointScope
+  scope: WaitpointScope,
+  featureFlags?: unknown
 ): Promise<Plan> {
   const parsed = parseOutput(args);
   if ("refuse" in parsed) return unchanged(parsed.refuse);
@@ -252,7 +255,13 @@ async function buildPlan(
     );
   }
 
-  const waiting = await waitingRuns(engine, id, storeDateTime, scope, args.waitpointId);
+  // The waiter read names no run, so the gate needs the organisation in context to ask the
+  // in-memory run store; the MCP router runs before the tenant middleware. Without flags in hand
+  // (the preview) the gate looks them up, so the preview and the write list the same runs.
+  const waiting = await organizationContext.run(
+    { organizationId: scope.organizationId, environmentId: scope.environmentId, featureFlags },
+    () => waitingRuns(engine, id, storeDateTime, scope, args.waitpointId)
+  );
   if ("refuse" in waiting) return unchanged(waiting.refuse);
   if (waiting.foreign) return missing(args);
 
@@ -304,7 +313,13 @@ async function write(
       : undefined;
   }
 
-  const result = await engine.completeWaitpoint({ id, ...onlyIfPending, output, organizationId });
+  const result = await engine.completeWaitpoint({
+    id,
+    ...onlyIfPending,
+    output,
+    organizationId,
+    ...completionGuard(environment.organization.featureFlags),
+  });
   return {
     won:
       (result.output ?? undefined) === output?.value &&
@@ -364,11 +379,16 @@ export function createWaitpointsWriteTools({
         let read;
         try {
           read = await budget.read(() =>
-            buildPlan(waitpointEngine, input, {
-              organizationId: environment.organizationId,
-              projectId: environment.projectId,
-              environmentId: environment.id,
-            })
+            buildPlan(
+              waitpointEngine,
+              input,
+              {
+                organizationId: environment.organizationId,
+                projectId: environment.projectId,
+                environmentId: environment.id,
+              },
+              environment.organization.featureFlags
+            )
           );
         } catch (error) {
           logWaitpointToolError("complete_waitpoint_token", error);

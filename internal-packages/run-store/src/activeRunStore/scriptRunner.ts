@@ -11,15 +11,23 @@ const READ_RETRY_DELAYS_MS = [50, 150] as const;
 
 type CommandSender = (...args: Array<string | number>) => Promise<unknown>;
 
+/**
+ * Waits until the connection a command of this kind is sent on can take it; rejects when it cannot.
+ * `"write"` and `"read"` are sent on the primary client, `"replicaRead"` on the replica client.
+ */
+export type ActiveRunBeforeCommand = (kind: "write" | "read" | "replicaRead") => Promise<void>;
+
 /** Runs the active run store's scripts and turns every client error into a retryable error. */
 export class ActiveRunScriptRunner {
   readonly #client: RedisClient;
   readonly #logger: Logger;
   readonly #defined = new Set<string>();
+  readonly #beforeCommand: ActiveRunBeforeCommand | undefined;
 
-  constructor(client: RedisClient, logger: Logger) {
+  constructor(client: RedisClient, logger: Logger, beforeCommand?: ActiveRunBeforeCommand) {
     this.#client = client;
     this.#logger = logger;
+    this.#beforeCommand = beforeCommand;
   }
 
   /**
@@ -44,11 +52,35 @@ export class ActiveRunScriptRunner {
    * A write that rejects with the retryable error may have applied, so a caller that retries must
    * tolerate a write that already applied, as callers of the snapshot store do. A script of this
    * store answers a refusal as a reply value, never as an error.
+   *
+   * With a `beforeCommand` hook, the write first awaits it; a rejection there sends nothing and is
+   * thrown as SnapshotWriteUnavailableError with phase "transaction": the write certainly did not
+   * apply, so a caller may redo it. `args` given as a function is called after the hook, just
+   * before the command is sent, so a value it computes (a deadline) does not count the hook's wait.
    */
-  async write(runId: string, name: string, keys: string[], args: string[]): Promise<unknown> {
+  async write(
+    runId: string,
+    name: string,
+    keys: string[],
+    args: string[] | (() => string[])
+  ): Promise<unknown> {
+    if (this.#beforeCommand) {
+      try {
+        await this.#beforeCommand("write");
+      } catch (cause) {
+        throw new SnapshotWriteUnavailableError(runId, `${name} not sent`, {
+          cause,
+          phase: "transaction",
+        });
+      }
+    }
     const commands = this.#client as unknown as Record<string, CommandSender>;
     // A name never defined throws the client's TypeError here, before anything is sent.
-    const reply = commands[name](keys.length, ...keys, ...args);
+    const reply = commands[name](
+      keys.length,
+      ...keys,
+      ...(typeof args === "function" ? args() : args)
+    );
     try {
       return await reply;
     } catch (cause) {
@@ -61,9 +93,23 @@ export class ActiveRunScriptRunner {
 
   /**
    * Retries a read on a transient client error, then throws whatever is left as the snapshot
-   * store's retryable read error.
+   * store's retryable read error. With a `beforeCommand` hook, it is awaited once before the first
+   * attempt, for the client the read is sent on (`from`, the primary when absent); a rejection there
+   * sends nothing, is not retried, and is thrown as that read error.
    */
-  async read<T>(runId: string, operation: string, read: () => Promise<T>): Promise<T> {
+  async read<T>(
+    runId: string,
+    operation: string,
+    read: () => Promise<T>,
+    from: RedisClient = this.#client
+  ): Promise<T> {
+    if (this.#beforeCommand) {
+      try {
+        await this.#beforeCommand(from === this.#client ? "read" : "replicaRead");
+      } catch (cause) {
+        throw new SnapshotReadUnavailableError(runId, `${operation} failed`, { cause });
+      }
+    }
     for (let attempt = 0; ; attempt++) {
       try {
         return await read();

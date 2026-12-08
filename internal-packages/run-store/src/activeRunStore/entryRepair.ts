@@ -68,9 +68,10 @@ export class ActiveRunRepairSweeper {
   readonly #minIdleMs: number;
   // One in-memory XAUTOCLAIM cursor per partition, so a long pending list is swept in windows.
   readonly #cursors = new Map<number, string>();
+  // The partitions whose consumer group this sweeper has made (or found made).
+  readonly #groupsEnsured = new Set<number>();
   // The tick in flight, which stop() waits for before it releases the lease.
   #current: Promise<{ skipped: boolean; outcomes: ActiveRunRepairOutcome[] }> | undefined;
-  #groupsEnsured = false;
   #stopped = false;
 
   constructor(options: ActiveRunRepairSweeperOptions) {
@@ -123,22 +124,33 @@ export class ActiveRunRepairSweeper {
       if (!(await holdLease(partition === 0))) {
         return { skipped: partition === 0, outcomes };
       }
-      if (!this.#groupsEnsured) {
-        await this.#ensureAllGroups();
-        this.#groupsEnsured = true;
-        // Making the groups can outlast the lease: check it again before reading.
+      if (!this.#groupsEnsured.has(partition)) {
+        // Inside the partition's own handler: a shard that refuses the group creation stops only
+        // its own partitions, and the next tick tries them again.
+        try {
+          await this.#ensureGroup(partition);
+          this.#groupsEnsured.add(partition);
+        } catch (error) {
+          this.#partitionNotRead(partition, error);
+          continue;
+        }
+        // Making the group can outlast the lease: check it again before reading.
         if (!(await holdLease(false))) return { skipped: partition === 0, outcomes };
       }
       try {
         outcomes.push(...(await this.#processPartition(partition)));
       } catch (error) {
-        this.#logger.warn("ActiveRunRepairSweeper could not read a partition", {
-          partition,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        this.#partitionNotRead(partition, error);
       }
     }
     return { skipped: false, outcomes };
+  }
+
+  #partitionNotRead(partition: number, error: unknown): void {
+    this.#logger.warn("ActiveRunRepairSweeper could not read a partition", {
+      partition,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 
   async #processPartition(partition: number): Promise<ActiveRunRepairOutcome[]> {
@@ -176,19 +188,17 @@ export class ActiveRunRepairSweeper {
   }
 
   // The group starts at `0`, so a reader that starts after runs were listed reads them all.
-  async #ensureAllGroups(): Promise<void> {
-    for (let partition = 0; partition < PENDING_PARTITION_COUNT; partition++) {
-      try {
-        await this.#client.eval(
-          CREATE_REPAIR_GROUP_LUA,
-          1,
-          activeRunUnsettledStreamKey(partition),
-          ACTIVE_RUN_REPAIR_GROUP
-        );
-      } catch (error) {
-        if (error instanceof Error && error.message.includes("BUSYGROUP")) continue;
-        throw error;
-      }
+  async #ensureGroup(partition: number): Promise<void> {
+    try {
+      await this.#client.eval(
+        CREATE_REPAIR_GROUP_LUA,
+        1,
+        activeRunUnsettledStreamKey(partition),
+        ACTIVE_RUN_REPAIR_GROUP
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("BUSYGROUP")) return;
+      throw error;
     }
   }
 

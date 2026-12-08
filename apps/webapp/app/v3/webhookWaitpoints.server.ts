@@ -20,6 +20,10 @@ import { resolveMintShard } from "~/v3/runOpsMigration/runOpsMintShard.server";
 import { runStore } from "~/v3/runStore.server";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { waitpointStoreStandaloneTokensEnabled } from "~/v3/utils/waitpointStoreEnabled.server";
+import {
+  completionGuard,
+  completionGuardForEnvironment,
+} from "~/v3/waitpointCompletionGuard.server";
 
 const completionLimit = pLimit(env.WEBHOOK_WAITER_COMPLETION_CONCURRENCY);
 
@@ -165,6 +169,7 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
             output: packet.data
               ? { type: packet.dataType, value: packet.data, isError: false }
               : undefined,
+            ...completionGuard(environment.organization.featureFlags),
           };
           if (
             parsed &&
@@ -220,6 +225,7 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
       id,
       ...(storeEnabled ? { organizationId } : {}),
       output: { value: JSON.stringify(error), isError: true },
+      ...(await completionGuardForEnvironment(environmentId)),
     });
   },
 };

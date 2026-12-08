@@ -11,6 +11,7 @@ export const FEATURE_FLAG = {
   waitpointStoreEnabledPrev: "waitpointStoreEnabledPrev",
   waitpointStoreEnabledFlippedAt: "waitpointStoreEnabledFlippedAt",
   clickhouseFeedEnabled: "clickhouseFeedEnabled",
+  activeRunStoreEnabled: "activeRunStoreEnabled",
   checkpointStoreEnabled: "checkpointStoreEnabled",
   // Grace stamp carried alongside checkpointStoreEnabled on change. See mintFlipGrace.ts.
   checkpointStoreEnabledPrev: "checkpointStoreEnabledPrev",
@@ -128,6 +129,10 @@ export const FeatureFlagCatalog = {
   // Org override wins over the global value; off by default. Strict z.boolean(): coercion reads the
   // string "false" as true, which would turn the feed on for an org meant to be off.
   [FEATURE_FLAG.clickhouseFeedEnabled]: z.boolean(),
+  // Whether new roots of this org are born in MemoryDB once the residency switch is on too. Org
+  // override wins over the global value; off by default. Strict z.boolean(): coercion reads the
+  // string "false" as true.
+  [FEATURE_FLAG.activeRunStoreEnabled]: z.boolean(),
   // Organization override, then global default, then off. Strict: coercion reads "false" as true.
   [FEATURE_FLAG.checkpointStoreEnabled]: z.boolean(),
   [FEATURE_FLAG.checkpointStoreEnabledPrev]: z.boolean(),

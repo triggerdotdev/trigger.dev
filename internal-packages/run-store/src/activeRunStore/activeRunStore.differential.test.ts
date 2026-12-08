@@ -1004,6 +1004,160 @@ async function markedWith(store: RunStore, runId: string, annotations: unknown) 
   return { marked, run: await store.findRun({ id: runId }, MARKED_READ) };
 }
 
+// One root run taken through every root write in the order a run meets them, each answer
+// collected, then the runs that end by failure, expiry, a failed create, a promotion, a parked expiry
+// and a cancel, each read back.
+async function rootSequence(store: RunStore, runId: string) {
+  const relocked = buildActiveRunLockInput(runId, {
+    snapshot: {
+      id: `relock_${runId}`,
+      createdAt: snapshotAt(2),
+      previousSnapshotId: `lock_${runId}`,
+    },
+  });
+  const born = await createdWithBirth(store, runId);
+  const locked = await store.lockRunToWorker(runId, lockInput(runId));
+  const requeued = await store.requeueRun(runId, MOVED);
+  const relockedRun = await store.lockRunToWorker(runId, relocked);
+  const attemptStarted = await store.runInTransaction(runId, async (unit, tx) => {
+    const run = await unit.startAttempt(runId, FIRST_ATTEMPT, { select: START_ATTEMPT_SELECT }, tx);
+    const written = await unit.createExecutionSnapshot(
+      buildActiveRunSnapshotInput(runId, {
+        id: `exec_${runId}`,
+        createdAt: snapshotAt(3),
+        previousSnapshotId: `relock_${runId}`,
+      }),
+      tx
+    );
+    return { run, written: snapshotOutcome(written, { write: true }) };
+  });
+  const retried = await store.recordRetryOutcome(
+    runId,
+    { machinePreset: "large-1x", usageDurationMs: 3_000, costInCents: 2.25 },
+    { select: RETRY_SELECT }
+  );
+  const secondAttempt = await store.startAttempt(
+    runId,
+    { attemptNumber: 2, isWarmStart: true },
+    { select: START_ATTEMPT_SELECT }
+  );
+  const metadata = await store.updateMetadata(runId, metadataSet(), {});
+  const metadataWithVersion = await store.updateMetadata(runId, metadataSet('{"b":2}'), {
+    expectedMetadataVersion: await versionOf(store, runId),
+  });
+  const tagged = await store.pushTags(runId, ["t1", "t2"], {
+    runtimeEnvironmentId: `env_${runId}`,
+  });
+  const streamed = await store.pushRealtimeStream(runId, "stream-1");
+  const blockedOn = await blocked(store, runId, [waitpointOf(runId, 1), waitpointOf(runId, 2)]);
+  const edges = await store.findManyTaskRunWaitpoints({ where: { taskRunId: runId } });
+  const first = edges.find((edge) => edge.waitpointId === waitpointOf(runId, 1))!;
+  const unblocked = await store.deleteManyTaskRunWaitpoints({
+    where: { taskRunId: runId, id: { in: [first.id] } },
+  });
+  const marked = await store.markRunWaitpointsOnStore(runId);
+  const suspended = await store.suspendForCheckpoint(runId, { include: {} });
+  const resumed = await store.resumeFromCheckpoint(runId, { select: RESUME_SELECT });
+  const completed = await store.completeAttemptSuccess(
+    runId,
+    buildActiveRunCompletionInput(runId, {
+      snapshot: { id: `fin_${runId}`, createdAt: snapshotAt(4), attemptNumber: 2 },
+    }),
+    { select: COMPLETE_SELECT }
+  );
+  const memberAfter = await store.recordBulkActionMembership(runId, "bulk_1");
+  const taggedAfter = await store.pushTags(runId, ["t3"], {
+    runtimeEnvironmentId: `env_${runId}`,
+  });
+  const run = await store.findRun({ id: runId });
+
+  const failedId = relatedRunId(runId, 1);
+  await createdWithBirth(store, failedId);
+  await store.lockRunToWorker(failedId, lockInput(failedId));
+  const failed = await store.failRunPermanently(failedId, failure("CRASHED"), {
+    select: FAIL_SELECT,
+  });
+  const failedRun = await store.findRun({ id: failedId });
+
+  const expiredId = relatedRunId(runId, 2);
+  await notParkedWithBirth(store, expiredId);
+  const expired = await store.expireRun(expiredId, expireInput(expiredId), {
+    select: EXPIRE_RUN_SELECT,
+  });
+  const expiredRun = await store.findRun({ id: expiredId });
+
+  const bornFailedId = relatedRunId(runId, 3);
+  const bornFailed = await store.createFailedRun(buildActiveRunFailedInput(bornFailedId));
+  const bornFailedRun = await store.findRun({ id: bornFailedId });
+
+  const promotedId = relatedRunId(runId, 4);
+  await notParkedWithBirth(store, promotedId);
+  const parkedToPromote = await store.parkPendingVersion(
+    promotedId,
+    { statusReason: "NO_DEPLOYMENT" },
+    { select: PARK_SELECT }
+  );
+  const promoted = await store.promotePendingVersionRuns(promotedId, { status: "PENDING" });
+  const promotedRun = await store.findRun({ id: promotedId });
+
+  const parkedExpiredId = relatedRunId(runId, 5);
+  await notParkedWithBirth(store, parkedExpiredId);
+  const parkedToExpire = await store.parkPendingVersion(
+    parkedExpiredId,
+    { statusReason: "NO_DEPLOYMENT" },
+    { select: PARK_SELECT }
+  );
+  const parkedExpired = await store.expireParkedRun(
+    parkedExpiredId,
+    parkedExpireInput(parkedExpiredId)
+  );
+  const parkedExpiredRun = await store.findRun({ id: parkedExpiredId });
+
+  const cancelledId = relatedRunId(runId, 6);
+  await created(store, cancelledId);
+  const cancelled = await store.cancelRun(cancelledId, cancelInput(), {
+    select: CANCEL_RUN_SELECT,
+  });
+  const cancelledRun = await store.findRun({ id: cancelledId });
+
+  return {
+    born,
+    locked,
+    requeued,
+    relocked: relockedRun,
+    attemptStarted,
+    retried,
+    secondAttempt,
+    metadata,
+    metadataWithVersion,
+    tagged,
+    streamed,
+    blockedOn,
+    unblocked,
+    marked,
+    suspended,
+    resumed,
+    completed,
+    memberAfter,
+    taggedAfter,
+    run,
+    failed,
+    failedRun,
+    expired,
+    expiredRun,
+    bornFailed,
+    bornFailedRun,
+    parkedToPromote,
+    promoted,
+    promotedRun,
+    parkedToExpire,
+    parkedExpired,
+    parkedExpiredRun,
+    cancelled,
+    cancelledRun,
+  };
+}
+
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
     name: "createRun with every supported field, read back by id",
@@ -2491,6 +2645,11 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
       readRefusalOutcome(store, runId, () =>
         store.findRun({ friendlyId: runId }, { select: { id: true, runtimeEnvironment: true } })
       ),
+  },
+  {
+    name: "one run through every root write, then the runs that end otherwise",
+    group: "Root sequence",
+    run: rootSequence,
   },
 ];
 

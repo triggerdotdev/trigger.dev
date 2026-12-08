@@ -25,6 +25,7 @@ import { WaitpointDetailTable } from "~/components/runs/v3/WaitpointDetails";
 import { TaskRunsTable } from "~/components/runs/v3/TaskRunsTable";
 import { InfoIconTooltip } from "~/components/primitives/Tooltip";
 import { logger } from "~/services/logger.server";
+import { organizationContext } from "~/services/organizationContext.server";
 import { waitpointsAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
 import type { Handle } from "~/utils/handle";
 import { pageMeta } from "~/utils/pageTitle";
@@ -57,6 +58,14 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       statusText: "Environment not found",
     });
   }
+
+  // The presenter's read of the runs blocked on the waitpoint names no run, so the gate needs the
+  // environment and the organisation's flags in context; both are already loaded.
+  organizationContext.enrich({
+    organizationId: project.organizationId,
+    environmentId: environment.id,
+    featureFlags: environment.organization.featureFlags,
+  });
 
   try {
     const presenter = new WaitpointPresenter(undefined, undefined, {

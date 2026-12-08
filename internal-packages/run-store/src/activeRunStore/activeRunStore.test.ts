@@ -23,6 +23,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  ClickhouseFeedStore,
   parsePendingChange,
   pendingChangeIndexKeyForRun,
   pendingChangeKey,
@@ -40,7 +41,13 @@ import { entryFromCreateExecutionSnapshot, entryFromCreateRun } from "../snapsho
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
 import { RUN_STORE_METHOD_NAMES } from "../runStoreMethodNames.js";
 import { MEMORYDB_SHARD_KEY, RoutingRunStore } from "../runOpsStore.js";
-import { partitionTag, residencyKey, runToPartition, snapshotKeys } from "../snapshotKeys.js";
+import {
+  PENDING_PARTITION_COUNT,
+  partitionTag,
+  residencyKey,
+  runToPartition,
+  snapshotKeys,
+} from "../snapshotKeys.js";
 import {
   SnapshotReadUnavailableError,
   SnapshotStateExpiredError,
@@ -876,6 +883,34 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     for (const runId of [first, second]) {
       const run = await store.findRun({ id: runId });
       expect(run?.oneTimeUseToken).toBe(token);
+    }
+  });
+
+  // Catches: a create whose caller had an error (the node stalled past the command timeout) still
+  // writing the run once the node runs the queued script, leaving a run that never progresses.
+  it("a create that runs after its caller's error writes nothing", async () => {
+    const timedClient = createRedisClusterClient({
+      nodes: cluster.nodes,
+      redisOptions: { commandTimeout: 300 },
+    });
+    try {
+      const timedStore = new ActiveRunStore({ client: timedClient });
+      const runId = generation3RunId();
+      const recordKey = activeRunRecordKey(runId);
+      await timedClient.exists(recordKey);
+      for (const node of client.nodes("master")) await node.call("CLIENT", "PAUSE", "1500", "ALL");
+      const error = await timedStore.createRun(buildActiveRunCreateInput(runId)).catch((e) => e);
+      expect(error).toBeInstanceOf(SnapshotWriteUnavailableError);
+      // The same connection answers in order, so once it answers, the queued script has run.
+      let held: number | undefined;
+      const deadline = Date.now() + 10_000;
+      while (held === undefined && Date.now() < deadline) {
+        held = await timedClient.exists(recordKey).catch(() => undefined);
+      }
+      expect(held).toBe(0);
+      expect(await client.exists(activeRunChangeSequenceKey(runId))).toBe(0);
+    } finally {
+      timedClient.disconnect();
     }
   });
 
@@ -3988,6 +4023,85 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     }
   });
 
+  // Catches: a shard that refuses the consumer group creation stopping repair on every other shard,
+  // or a refused partition that is not tried again once the shard accepts.
+  it("repair with a shard refusing", async () => {
+    const slots = (await client.cluster("SLOTS")) as unknown as Array<
+      [number, number, [string, number]]
+    >;
+    const portOf = (key: string) => {
+      const slot = slotOf(key);
+      const range = slots.find(([start, end]) => slot >= start && slot <= end);
+      if (!range) throw new Error(`no node serves slot ${slot}`);
+      return Number(range[2][1]);
+    };
+    // A run whose unsettled stream lives on the given node, or on any other node.
+    const runOn = (port: number, same: boolean) => {
+      for (;;) {
+        const runId = generation3RunId();
+        if ((portOf(activeRunUnsettledStreamKeyForRun(runId)) === port) === same) return runId;
+      }
+    };
+    // A run created with its span entry lost and its stream entry left unsettled.
+    const unsettled = async (runId: string) => {
+      await store.createRun(spannedInput(runId, undefined));
+      await client.del(activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`));
+      await client.xadd(activeRunUnsettledStreamKeyForRun(runId), "*", "runId", runId);
+    };
+    const refusing = Number(client.nodes("master")[0].options.port);
+    const healthyRun = runOn(refusing, false);
+    const refusedRun = runOn(refusing, true);
+    await unsettled(healthyRun);
+    await unsettled(refusedRun);
+
+    // The sweeper's user may run every command, except XGROUP on one primary.
+    const user = `repairer_${healthyRun}`;
+    const password = `secret_${healthyRun}`;
+    for (const { port } of cluster.nodes) {
+      cluster.cli(port, "ACL", "SETUSER", user, "on", `>${password}`, "~*", "&*", "+@all");
+    }
+    cluster.cli(refusing, "ACL", "SETUSER", user, "-xgroup");
+    const refusedClient = createRedisClusterClient({
+      nodes: cluster.nodes,
+      redisOptions: { username: user, password },
+    });
+    const sweeper = new ActiveRunRepairSweeper({
+      client: refusedClient,
+      owner: user,
+      leaseTtlMs: 30_000,
+      // A fresh sweeper's group reads only new entries of a group made before; reclaim the rest.
+      minIdleMs: 0,
+    });
+    // XGROUP names no key ioredis can route by, so each creation goes to a random node first: a
+    // healthy partition's creation is refused when it lands on the refusing node, and made on a
+    // later tick.
+    const repairedBy = async (runId: string, ticks: number) => {
+      for (let i = 0; i < ticks; i++) {
+        const { skipped, outcomes } = await sweeper.tick();
+        expect(skipped).toBe(false);
+        if (outcomes.some((o) => o.runId === runId && o.kind === "repaired")) return true;
+      }
+      return false;
+    };
+    try {
+      expect(await repairedBy(healthyRun, 10)).toBe(true);
+      expect(
+        await client.get(activeRunSpanEntryKey(`env_${healthyRun}`, `span_${healthyRun}`))
+      ).toBe(healthyRun);
+      expect(await unsettledEntries(client, healthyRun)).toEqual([]);
+      // The refusing node's own partitions stay unread while it refuses.
+      expect(await unsettledEntries(client, refusedRun)).toHaveLength(1);
+
+      cluster.cli(refusing, "ACL", "SETUSER", user, "+xgroup");
+      expect(await repairedBy(refusedRun, 1)).toBe(true);
+      expect(await unsettledEntries(client, refusedRun)).toEqual([]);
+    } finally {
+      await sweeper.stop();
+      await refusedClient.quit();
+      for (const { port } of cluster.nodes) cluster.cli(port, "ACL", "DELUSER", user);
+    }
+  });
+
   // Catches: a unit whose reads miss its own staged writes, whose writes reach MemoryDB before the
   // callback returns or in more than one script, that commits after a throw or a refusal, calls its
   // callback twice, stays open after it returns, or lets another run or a write with its own script
@@ -6463,6 +6577,150 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     });
   });
 
+  // Catches: a feed read that answers from the wrong key or the replica side, sends more than one
+  // script, reports a pending change when there is none, or a run when the record is gone.
+  it("the feed's read", async () => {
+    const { cluster: replicaCluster, client: replicaClient } = await startActiveRunCluster();
+    const replicaMonitor = await monitorCommands(replicaCluster.nodes);
+    try {
+      // The replica side is another cluster: a read sent there is seen by its monitor alone.
+      const reader = new ActiveRunStore({ client, replicaClient });
+      const runId = generation3RunId();
+      const keys = runKeys(runId);
+      const primaries = new Set(client.nodes("master").map((node) => Number(node.options.port)));
+      const read = async () => {
+        const [from, replicaFrom] = await Promise.all([monitor.mark(), replicaMonitor.mark()]);
+        const answer = await reader.readRunForFeed(runId);
+        const [to, replicaTo] = await Promise.all([monitor.mark(), replicaMonitor.mark()]);
+        const sent = monitor
+          .commands()
+          .slice(from, to)
+          .filter((c) => !c.script);
+        expect(sent).toHaveLength(1);
+        expect(["evalsha", "eval"]).toContain(sent[0].name);
+        expect(keysOf(sent[0])).toEqual([keys.record, keys.pending]);
+        expect(primaries.has(sent[0].port)).toBe(true);
+        expect(replicaMonitor.commands().slice(replicaFrom, replicaTo)).toEqual([]);
+        return answer;
+      };
+
+      // Loads the script on the run's node, so each later read is one evalsha.
+      await reader.readRunForFeed(runId);
+      expect(await read()).toEqual({ kind: "noPendingChange" });
+
+      await store.createRun(buildActiveRunCreateInput(runId));
+      const created = await read();
+      const onPrimary = await store.findRunOnPrimary({ id: runId });
+      expect(created.kind).toBe("pending");
+      if (created.kind !== "pending") throw new Error("unreachable");
+      expect(created.run).toEqual(onPrimary);
+      expect(created.run.createdAt).toBeInstanceOf(Date);
+      expect(created.run.organizationId).toBe(`org_${runId}`);
+      expect(created.run.environmentType).toBe("PRODUCTION");
+      expect(created.pending).toEqual({
+        changeSequence: 1n,
+        includesCreation: true,
+        committedAtMs: expect.any(Number),
+      });
+
+      await store.pushTags(runId, ["feed"], { runtimeEnvironmentId: `env_${runId}` });
+      const tagged = await read();
+      expect(tagged.kind === "pending" && tagged.pending).toEqual({
+        changeSequence: 2n,
+        includesCreation: true,
+        committedAtMs: expect.any(Number),
+      });
+      expect(tagged.kind === "pending" && tagged.run.runTags).toContain("feed");
+
+      const pendingFields = await client.hgetall(keys.pending);
+      await client.del(keys.pending);
+      expect(await read()).toEqual({ kind: "noPendingChange" });
+
+      await client.del(keys.record);
+      await client.hset(keys.pending, pendingFields);
+      expect(await read()).toEqual({
+        kind: "noRun",
+        pending: {
+          changeSequence: 2n,
+          includesCreation: true,
+          committedAtMs: Number(pendingFields.at),
+        },
+      });
+    } finally {
+      await replicaMonitor.stop();
+      await replicaClient.quit();
+      await replicaCluster.stop();
+    }
+  });
+
+  // Catches: a feed read that reads the record when no change is pending, or reads the payload
+  // for a change that is not a create (an update row never carries it).
+  it("the feed's read reads the record only for a pending change, and its payload only for a create", async () => {
+    const runId = generation3RunId();
+    const keys = runKeys(runId);
+    const payload = JSON.stringify({ big: "x".repeat(4096) });
+    // The commands the read's script ran: name, key, and the rest of the arguments.
+    const readScripted = async () => {
+      const from = await monitor.mark();
+      const answer = await store.readRunForFeed(runId);
+      const ran = (await commandsSince(monitor, from))
+        .filter((c) => c.script)
+        .map((c) => ({ name: c.name, key: c.args[0], rest: c.args.slice(1) }));
+      return { answer, ran };
+    };
+
+    await store.createRun(buildActiveRunCreateInput(runId, { data: { payload } }));
+    const onCreate = await store.findRunOnPrimary({ id: runId });
+    expect(onCreate?.payload).toBe(payload);
+
+    // A create: the whole record, payload included.
+    const created = await readScripted();
+    expect(created.answer).toEqual({
+      kind: "pending",
+      run: onCreate,
+      pending: { changeSequence: 1n, includesCreation: true, committedAtMs: expect.any(Number) },
+    });
+    expect(created.ran.map((c) => [c.name, c.key])).toEqual([
+      ["hgetall", keys.pending],
+      ["hgetall", keys.record],
+    ]);
+
+    // The creation lands; a later write leaves a change that is not a create.
+    const feedStore = new ClickhouseFeedStore(client);
+    expect(
+      await feedStore.clearPendingChange(runId, {
+        changeSequence: 1n,
+        rowLanded: true,
+        creationLanded: true,
+      })
+    ).toBe("cleared");
+    await store.pushTags(runId, ["feed"], { runtimeEnvironmentId: `env_${runId}` });
+    const onUpdate = await store.findRunOnPrimary({ id: runId });
+
+    // An update: every field but the payload, which no command of the script reads.
+    const updated = await readScripted();
+    expect(updated.answer).toEqual({
+      kind: "pending",
+      run: { ...onUpdate, payload: null },
+      pending: { changeSequence: 2n, includesCreation: false, committedAtMs: expect.any(Number) },
+    });
+    expect(updated.ran.map((c) => [c.name, c.key])).toEqual([
+      ["hgetall", keys.pending],
+      ["hkeys", keys.record],
+      ["hmget", keys.record],
+    ]);
+    const fieldsRead = updated.ran[2]?.rest ?? [];
+    expect(fieldsRead).not.toContain("payload");
+    expect(fieldsRead).toContain("payloadType");
+    expect(fieldsRead).toContain("runTags");
+
+    // No pending change: the record is not read at all.
+    await client.del(keys.pending);
+    const none = await readScripted();
+    expect(none.answer).toEqual({ kind: "noPendingChange" });
+    expect(none.ran.map((c) => [c.name, c.key])).toEqual([["hgetall", keys.pending]]);
+  });
+
   // Catches: a unit whose commit writes the `updatedAt` it staged over a later or equal one that a
   // writer without the run lock (metadata, tags, a stream) committed while the unit was open, so
   // `updatedAt` does not move forward and realtime, which emits a run only when its `updatedAt`
@@ -6655,19 +6913,30 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     }
   });
 
-  // Catches: a reader that reads partitions after making its groups took longer than its lease,
+  // Catches: a reader that reads a partition after making its group took longer than its lease,
   // while a successor holds the lease.
   it("repair lease after slow group creation", async () => {
     const leaseKey = activeRunRepairLeaseKey();
     const owner = `slow_groups_${generation3RunId()}`;
-    // A new sweeper makes its 256 groups at its first partition.
-    const paused = primaryWithoutLease();
+    // A new sweeper makes each partition's group at that partition. The first partition whose
+    // stream is on the paused primary makes its group there, after the earlier ones were read.
     const sweeper = new ActiveRunRepairSweeper({ client, owner, leaseTtlMs: 300 });
+    const paused = primaryWithoutLease();
+    const onPaused = (partition: number) =>
+      (client.slots[slotOf(activeRunUnsettledStreamKey(partition))]?.[0] ?? "").endsWith(
+        `:${paused}`
+      );
+    const slowPartition = Array.from({ length: PENDING_PARTITION_COUNT }, (_, p) => p).find(
+      onPaused
+    );
+    expect(slowPartition).toBeDefined();
     try {
       const from = await monitor.mark();
+      // Writes wait on the paused primary until it is unpaused; CLIENT LIST and UNPAUSE still run.
       cluster.cli(paused, "CLIENT", "PAUSE", "60000", "WRITE");
       const ticking = sweeper.tick();
-      // The groups wait on the paused primary, the lease lapses, and a successor takes it.
+      // The slow partition's group waits on the paused primary, the lease lapses, and a successor
+      // takes it.
       await untilBlocked(paused, "eval");
       const deadline = Date.now() + waitBoundMs;
       while ((await client.set(leaseKey, "successor", "PX", 30_000, "NX")) !== "OK") {
@@ -6677,13 +6946,22 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       cluster.cli(paused, "CLIENT", "UNPAUSE");
       const result = await ticking;
       const to = await monitor.mark();
-      expect(result).toEqual({ skipped: true, outcomes: [] });
-      const names = monitor
-        .commands()
-        .slice(from, to)
-        .map((c) => c.name);
-      expect(names).toContain("xgroup");
-      for (const name of ["xautoclaim", "xreadgroup"]) expect(names).not.toContain(name);
+      expect(result.skipped).toBe(false);
+      const commands = monitor.commands().slice(from, to);
+      const slowStream = activeRunUnsettledStreamKey(slowPartition!);
+      expect(
+        commands.some((c) => c.name === "xgroup" && c.args.includes(slowStream)),
+        "the slow partition's group"
+      ).toBe(true);
+      // Only the partitions before the slow one were read.
+      const readStreams = new Set(
+        commands
+          .filter((c) => c.name === "xautoclaim" || c.name === "xreadgroup")
+          .flatMap((c) => c.args.filter((arg) => arg.includes(":unsettled:")))
+      );
+      expect([...readStreams].sort()).toEqual(
+        Array.from({ length: slowPartition! }, (_, p) => activeRunUnsettledStreamKey(p)).sort()
+      );
       expect(await client.get(leaseKey)).toBe("successor");
     } finally {
       cluster.cli(paused, "CLIENT", "UNPAUSE");
@@ -6749,6 +7027,126 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       await replicaClient.quit();
       await replicaCluster.stop();
     }
+  });
+
+  // Catches: a command sent before the store's connections are ready, a read that waits for a client
+  // it is not sent on, a readiness failure that reads as an outcome-unknown write or is retried, or
+  // a hook that changes what a ready store sends.
+  it("readiness", async () => {
+    // The hook records how many commands the monitor held when it ran, so "before the first
+    // command" is checked against the log, not assumed.
+    const calls: Array<{ kind: string; commandsBefore: number }> = [];
+    const hooked = new ActiveRunStore({
+      client,
+      beforeCommand: async (kind) => {
+        calls.push({ kind, commandsBefore: await monitor.mark() });
+      },
+    });
+    const hookedRun = generation3RunId();
+    for (const [operation, call, kind] of [
+      ["createRun", () => hooked.createRun(buildActiveRunCreateInput(hookedRun)), "write"],
+      ["findRun", () => hooked.findRun({ id: hookedRun }), "read"],
+      ["findLatestExecutionSnapshot", () => hooked.findLatestExecutionSnapshot(hookedRun), "read"],
+    ] as const) {
+      calls.length = 0;
+      const from = await monitor.mark();
+      await call();
+      expect(calls.length, operation).toBeGreaterThan(0);
+      expect(calls[0], operation).toEqual({ kind, commandsBefore: from });
+    }
+
+    // With a replica client of its own, a read waits only for the client it is sent on.
+    const replicaSide = createRedisClusterClient({ nodes: cluster.nodes });
+    try {
+      const split = new ActiveRunStore({
+        client,
+        replicaClient: replicaSide,
+        beforeCommand: async (kind) => {
+          calls.push({ kind, commandsBefore: 0 });
+        },
+      });
+      for (const [operation, call, kind] of [
+        ["findRun", () => split.findRun({ id: hookedRun }), "replicaRead"],
+        ["findRunOnPrimary", () => split.findRunOnPrimary({ id: hookedRun }), "read"],
+        ["readRunForFeed", () => split.readRunForFeed(hookedRun), "read"],
+        ["findLatestExecutionSnapshot", () => split.findLatestExecutionSnapshot(hookedRun), "read"],
+      ] as const) {
+        calls.length = 0;
+        await call();
+        expect([...new Set(calls.map((c) => c.kind))], operation).toEqual([kind]);
+      }
+    } finally {
+      await replicaSide.quit();
+    }
+
+    // A rejecting hook: every call fails retryably and sends nothing.
+    const notReady = new Error("connection not ready");
+    const failing = new ActiveRunStore({
+      client,
+      beforeCommand: async () => {
+        throw notReady;
+      },
+    });
+    const held = generation3RunId();
+    await store.createRun(buildActiveRunCreateInput(held));
+    const from = await monitor.mark();
+    const createError: any = await failing
+      .createRun(buildActiveRunCreateInput(generation3RunId()))
+      .catch((e) => e);
+    expect(createError).toBeInstanceOf(SnapshotWriteUnavailableError);
+    expect([createError.phase, createError.cause]).toEqual(["transaction", notReady]);
+    const blockError: any = await failing
+      .blockRunWithWaitpointEdges({
+        runId: held,
+        waitpointIds: [`waitpoint_${held}`],
+        projectId: `proj_${held}`,
+      })
+      .catch((e) => e);
+    expect(blockError).toBeInstanceOf(SnapshotWriteUnavailableError);
+    expect(blockError.phase).toBe("transaction");
+    for (const [operation, call] of [
+      ["findRun", () => failing.findRun({ id: held })],
+      ["findRunOnPrimary", () => failing.findRunOnPrimary({ id: held })],
+      ["findLatestExecutionSnapshot", () => failing.findLatestExecutionSnapshot(held)],
+      ["readRunForFeed", () => failing.readRunForFeed(held)],
+    ] as const) {
+      const error: any = await call().catch((e) => e);
+      expect(error, operation).toBeInstanceOf(SnapshotReadUnavailableError);
+      expect(error.cause, operation).toBe(notReady);
+    }
+    expect(await commandsSince(monitor, from)).toEqual([]);
+
+    // A hook that resolves at once changes nothing a ready store sends: two runs in one partition
+    // (so one node, with the scripts loaded by a first run), a create and a read by id each.
+    const resolving = new ActiveRunStore({ client, beforeCommand: async () => {} });
+    const first = generation3RunId();
+    const inFirstPartition = () => {
+      for (;;) {
+        const runId = generation3RunId();
+        if (runToPartition(runId) === runToPartition(first)) return runId;
+      }
+    };
+    const [second, third] = [inFirstPartition(), inFirstPartition()];
+    await store.createRun(buildActiveRunCreateInput(first));
+    const shape = async (target: ActiveRunStore, runId: string) => {
+      const start = await monitor.mark();
+      await target.createRun(buildActiveRunCreateInput(runId));
+      await target.findRun({ id: runId });
+      const end = await monitor.mark();
+      return monitor
+        .commands()
+        .slice(start, end)
+        .filter((c) => !CONNECTION_COMMANDS.has(c.name))
+        .map((c) =>
+          `${c.name} ${keysOf(c).join(" ")}`
+            .split(runId)
+            .join("<run>")
+            .replace(/\{[^{}]*\}/g, "{<tag>}")
+        );
+    };
+    // Each node's MONITOR streams on its own, so commands sent to two nodes at once (the span
+    // entries) arrive in either order: compare them as a set with counts.
+    expect((await shape(resolving, third)).sort()).toEqual((await shape(store, second)).sort());
   });
 
   // Catches: a read by id with a `select` that reads the whole record (HGETALL, so the payload,

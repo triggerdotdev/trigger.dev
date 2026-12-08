@@ -10,6 +10,7 @@ import { renderToPipeableStream } from "react-dom/server";
 import { PassThrough } from "stream";
 import { initMollifierDrainerWorker } from "~/v3/mollifierDrainerWorker.server";
 import { initSnapshotRecoveryWorker } from "~/v3/snapshotRecoveryWorker.server";
+import { initActiveRunRepairWorker } from "~/v3/activeRunRepairWorker.server";
 import { initMollifierStaleSweepWorker } from "~/v3/mollifierStaleSweepWorker.server";
 import { initBillingLimitWorker } from "~/v3/billingLimitWorker.server";
 import { initAlertEngineWorker } from "~/v3/alertEngineWorker.server";
@@ -333,6 +334,7 @@ export const handleError = wrapHandleErrorWithSentry((error, { request }) => {
 
 initMollifierDrainerWorker();
 initSnapshotRecoveryWorker();
+initActiveRunRepairWorker();
 initMollifierStaleSweepWorker();
 initBillingLimitWorker();
 initAlertEngineWorker();

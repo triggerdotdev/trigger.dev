@@ -14,6 +14,7 @@ import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server
 import { unroutableIdResponse } from "~/services/routeBuilders/unroutableId.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
+import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
 
 const { action, loader } = createActionApiRoute(
   {
@@ -114,6 +115,12 @@ const { action, loader } = createActionApiRoute(
         (parsed.type === "DATETIME" || parsed.type === "MANUAL")
       )
         completionInput.onlyIfPending = true;
+      // Arms the durable completion guard for an organisation whose waiter read asks the in-memory
+      // run store. The answer to this request is unchanged.
+      Object.assign(
+        completionInput,
+        completionGuard(authentication.environment.organization.featureFlags)
+      );
       const _result = await engine.completeWaitpoint(completionInput);
 
       return json<CompleteWaitpointTokenResponseBody>(

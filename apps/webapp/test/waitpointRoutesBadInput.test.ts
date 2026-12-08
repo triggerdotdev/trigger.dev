@@ -56,6 +56,9 @@ vi.mock("~/v3/runEngine.server", () => ({
 }));
 
 vi.mock("~/v3/runStore.server", () => ({
+  // The token routes ask whether the in-memory run store is registered before arming the
+  // completion guard; this test runs without it.
+  memoryDbStoreRegistered: () => false,
   runStore: {
     findRun: async () => ({
       id: "run_internal",

@@ -16,6 +16,7 @@ import { RunTagListPresenter } from "~/presenters/v3/RunTagListPresenter.server"
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
+import { organizationContext } from "~/services/organizationContext.server";
 import { RunsListQueryError } from "~/services/runsRepository/runsRepository.server";
 import { getEventRepositoryForStore } from "~/v3/eventRepository/index.server";
 import { getTraceAncestorInsertedAtStart } from "~/v3/eventRepository/traceAncestorBound.server";
@@ -209,13 +210,23 @@ async function loadSpan(
       ? extractAISpanData(span.properties as Record<string, unknown>, durationMs)
       : undefined;
 
-  const triggeredRuns = await runStore.findRuns(
+  // A read by parent span id names no run, so the gate needs the organisation in context; the MCP
+  // router runs before the tenant middleware, so no context is in force here.
+  const triggeredRuns = await organizationContext.run(
     {
-      take: 50,
-      select: { friendlyId: true, taskIdentifier: true, status: true },
-      where: { runtimeEnvironmentId: environment.id, parentSpanId: spanId },
+      organizationId: environment.organizationId,
+      environmentId: environment.id,
+      featureFlags: environment.organization.featureFlags,
     },
-    $replica
+    () =>
+      runStore.findRuns(
+        {
+          take: 50,
+          select: { friendlyId: true, taskIdentifier: true, status: true },
+          where: { runtimeEnvironmentId: environment.id, parentSpanId: spanId },
+        },
+        $replica
+      )
   );
 
   const properties =

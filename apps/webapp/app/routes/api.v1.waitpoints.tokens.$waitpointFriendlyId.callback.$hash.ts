@@ -14,6 +14,7 @@ import { unroutableIdResponse } from "~/services/routeBuilders/unroutableId.serv
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
+import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
 
 const paramsSchema = z.object({
   waitpointFriendlyId: z.string(),
@@ -123,6 +124,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         ? { type: finalData.dataType, value: finalData.data, isError: false }
         : undefined,
       organizationId: environment.organization.id,
+      ...completionGuard(environment.organization.featureFlags),
     };
     if (storeDateTime) completionInput.onlyIfPending = true;
     const _result = await engine.completeWaitpoint(completionInput);

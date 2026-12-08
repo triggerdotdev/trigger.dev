@@ -26,6 +26,8 @@ function matchesWaitpoint(where: Record<string, string>) {
 }
 
 vi.mock("~/v3/runStore.server", () => ({
+  // No in-memory run store is registered here: the token completion route arms no guard.
+  memoryDbStoreRegistered: () => false,
   runStore: {
     findWaitpoint: async ({ where }: { where: Record<string, string> }) => {
       waitpointHolder.replicaCalls.push({ where });
@@ -39,6 +41,8 @@ vi.mock("~/v3/runStore.server", () => ({
 }));
 
 vi.mock("~/db.server", () => ({
+  // Read only as the feature-flag module's default client when the completion guard is imported.
+  prisma: {},
   $replica: {
     project: {
       findUnique: async () => ({ id: auth.projectId }),

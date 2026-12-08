@@ -1072,6 +1072,52 @@ describe("assertReplicationCoversMemoryDb (boot interlock)", () => {
     leaseHeld = false;
     expect(await entry.isLeader()).toBe(false);
   });
+
+  // Catches: a boot that reads the feed from anything but the MemoryDB place's store, or that claims
+  // a store (or carries a reader key) where the place builds none.
+  it("reads the MemoryDB place's store as the feed's reader where the place builds one", async () => {
+    const actual = await vi.importActual<{
+      runsReplicationBootInputs: () => RunsReplicationBootInputs;
+    }>("~/services/runsReplicationBootInputs.server");
+    const place = await import("~/v3/memoryDbRunStore.server");
+    const configured = {
+      RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: "1",
+      RUN_OPS_SPLIT_ENABLED: true,
+      // Nothing listens here; building the store opens no connection.
+      RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: "redis://127.0.0.1:1",
+      RUN_OPS_DATABASE_URL: "postgresql://runops.invalid/new",
+      RUN_OPS_LEGACY_DATABASE_URL: "postgresql://runops.invalid/legacy",
+    };
+    try {
+      overrides.env = configured;
+      const inputs = actual.runsReplicationBootInputs();
+      const store = place.memoryDbRunStore();
+      expect(store).toBeDefined();
+      expect(inputs.hasMemoryDbRunStore).toBe(true);
+      expect(inputs.memoryDbReader).toBe(store);
+      delete (globalThis as any).__trigger_singletons?.MemoryDbRunStore;
+
+      // The first two are the deployed replication tasks' settings without the opt-in: their boot
+      // must see no store, so the interlock does not stop PostgreSQL CDC.
+      for (const missing of [
+        { RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: "0" },
+        { RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: undefined },
+        { RUN_OPS_SPLIT_ENABLED: false },
+        { RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: undefined },
+        { RUN_OPS_DATABASE_URL: undefined },
+        { RUN_OPS_LEGACY_DATABASE_URL: undefined },
+      ]) {
+        overrides.env = { ...configured, ...missing };
+        const without = actual.runsReplicationBootInputs();
+        expect(without, JSON.stringify(missing)).toEqual({ hasMemoryDbRunStore: false });
+        expect("memoryDbReader" in without, JSON.stringify(missing)).toBe(false);
+        delete (globalThis as any).__trigger_singletons?.MemoryDbRunStore;
+      }
+    } finally {
+      overrides.env = {};
+      delete (globalThis as any).__trigger_singletons?.MemoryDbRunStore;
+    }
+  });
 });
 
 const LEADER_LOCK_PREFIX =

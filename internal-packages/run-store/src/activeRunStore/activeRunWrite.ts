@@ -385,16 +385,21 @@ export async function readActiveRunRecord(
     ? { redis: context.client, readFrom: "primary" as const }
     : readTarget(context, client);
   const key = activeRunRecordKey(runId);
-  const hash = await context.runner.read(runId, operation, async () => {
-    if (!columns) return redis.hgetall(key);
-    const values = await redis.hmget(key, ...columns);
-    const fields: Record<string, string> = {};
-    columns.forEach((column, i) => {
-      const value = values[i];
-      if (value !== null && value !== undefined) fields[column] = value;
-    });
-    return fields;
-  });
+  const hash = await context.runner.read(
+    runId,
+    operation,
+    async () => {
+      if (!columns) return redis.hgetall(key);
+      const values = await redis.hmget(key, ...columns);
+      const fields: Record<string, string> = {};
+      columns.forEach((column, i) => {
+        const value = values[i];
+        if (value !== null && value !== undefined) fields[column] = value;
+      });
+      return fields;
+    },
+    redis
+  );
   if (unit && !unit.closed && runId === unit.runId && Object.keys(hash).length > 0) {
     const read: ReadonlySet<string> | undefined = columns && new Set(columns);
     applyChanges(

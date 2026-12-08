@@ -6,7 +6,11 @@ import {
 } from "../../../internal-packages/run-engine/src/engine/waitpointCoordinator/storeCoordinator.js";
 import { StoreWaitpointCoordinator } from "../../../internal-packages/run-engine/src/engine/waitpointCoordinator/storeWaitpointCoordinator.js";
 import type { RedisOptions } from "@internal/redis";
-import { containerTest, containerTestWithIsolatedRedis } from "@internal/testcontainers";
+import {
+  containerTest,
+  containerTestWithIsolatedRedis,
+  hasLocalRedisServer,
+} from "@internal/testcontainers";
 import { trace } from "@opentelemetry/api";
 import { generateWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
@@ -42,6 +46,9 @@ const mocks = vi.hoisted(() => {
     rbac: undefined as unknown as Record<string, (...args: any[]) => any>,
     engine: undefined as unknown as Record<string | symbol, unknown>,
     runStore: undefined as unknown as Record<string | symbol, unknown>,
+    // Whether an in-memory run store is registered. No test here registers one, so a completion
+    // arms no guard.
+    memoryDbRegistered: false,
     proxy: (get: () => Record<string | symbol, unknown>) =>
       new Proxy(
         {},
@@ -70,7 +77,10 @@ vi.mock("~/db.server", () => ({
   runOpsShardHandles: [],
 }));
 vi.mock("~/v3/runEngine.server", () => ({ engine: mocks.proxy(() => mocks.engine) }));
-vi.mock("~/v3/runStore.server", () => ({ runStore: mocks.proxy(() => mocks.runStore) }));
+vi.mock("~/v3/runStore.server", () => ({
+  runStore: mocks.proxy(() => mocks.runStore),
+  memoryDbStoreRegistered: () => mocks.memoryDbRegistered,
+}));
 vi.mock("~/services/rbac.server", () => ({
   rbac: new Proxy(
     {},
@@ -91,6 +101,8 @@ import { createWaitpointsTools } from "~/mcp/tools/waitpoints.server";
 import { createWaitpointsWriteTools } from "~/mcp/tools/waitpointsWrite.server";
 import { mcpResource } from "~/services/oauth/metadata.server";
 import { approveAll, pending, resetConfirmations } from "./helpers/mcpConfirm";
+import { startMemoryDbLeg } from "./helpers/memoryDbLeg";
+import { statementLog } from "./helpers/statementLog";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
 type Env = { id: string; projectId: string; organizationId: string };
@@ -351,6 +363,21 @@ async function seed(
     createBatch,
   };
 }
+
+/** The statements get_waitpoint_token issues on the commit before the organisation context. */
+const WAITPOINT_TOOL_STATEMENTS = [
+  // The MCP access check: one raw query.
+  "SELECT FeatureFlag,McpClientBlock,OAuthClient,Organization,McpOrganizationPolicy,PersonalAccessToken",
+  "SELECT Organization",
+  "SELECT PersonalAccessToken",
+  "SELECT Project",
+  "SELECT Project,Organization,OrgMember",
+  "SELECT RuntimeEnvironment",
+  "SELECT RuntimeEnvironment",
+  "SELECT TaskRun",
+  "SELECT Waitpoint",
+  "SELECT _WaitpointRunConnections,TaskRun",
+];
 
 /** Holds an exclusive lock on a table until `release` is called, so any read of it waits. */
 function lockTable(prisma: PrismaClient, table: string) {
@@ -872,6 +899,121 @@ describe("list_waitpoint_tokens and get_waitpoint_token", () => {
           `- ${run.friendlyId} | status executing | task ${fence("waitpoint-run-task", HOSTILE_FENCED)}`,
         ].join("\n")
       );
+    }
+  );
+
+  // Catches: the MCP waitpoint tool reading the runs blocked on a waitpoint with no organisation
+  // context, so the gate never asks MemoryDB and a run held there is missing from the answer; or the
+  // gate asking MemoryDB with the run record flag off, or looking the organisation's flags up
+  containerTest.skipIf(!hasLocalRedisServer())(
+    "lists a run held in MemoryDB and blocked on a token for an enrolled organisation only",
+    async ({ prisma, redisOptions }) => {
+      const { own, call, createRun, createWaitpoint, waitOn } = await seed(prisma, redisOptions);
+      const leg = await startMemoryDbLeg(prisma);
+      stopAfterTest.push(leg.stop);
+      mocks.runStore = leg.store as unknown as Record<string | symbol, unknown>;
+      const id = await createWaitpoint(own);
+      const postgresRun = await createRun(own);
+      await waitOn(postgresRun, id, own);
+      const memoryDbRun = await leg.createMemoryDbRun(own);
+      await leg.store.blockRunWithWaitpointEdges({
+        runId: memoryDbRun.id,
+        waitpointIds: [WaitpointId.toId(id)],
+        projectId: own.projectId,
+      });
+      const flags = {
+        enrolled: {
+          ...TEST_ORG_FEATURE_FLAGS,
+          runResidencyEnabled: true,
+          activeRunStoreEnabled: true,
+        },
+        "run record flag off": {
+          ...TEST_ORG_FEATURE_FLAGS,
+          runResidencyEnabled: true,
+          activeRunStoreEnabled: false,
+        },
+        plain: { ...TEST_ORG_FEATURE_FLAGS },
+      };
+
+      const outcomes: Record<string, unknown> = {};
+      for (const [name, featureFlags] of Object.entries(flags)) {
+        await prisma.organization.update({
+          where: { id: own.organizationId },
+          data: { featureFlags },
+        });
+        const text = textOf(await call("get_waitpoint_token", { waitpointId: id }));
+        outcomes[name] = {
+          listsPostgresRun: text.includes(postgresRun.friendlyId),
+          listsMemoryDbRun: text.includes(memoryDbRun.friendlyId),
+        };
+      }
+
+      expect(outcomes).toEqual({
+        enrolled: { listsPostgresRun: true, listsMemoryDbRun: true },
+        "run record flag off": { listsPostgresRun: true, listsMemoryDbRun: false },
+        plain: { listsPostgresRun: true, listsMemoryDbRun: false },
+      });
+      expect(leg.lookups).toEqual([]);
+    }
+  );
+
+  // Catches: get_waitpoint_token issuing a statement or a flag look-up it did not issue before the
+  // organisation context, for a plain organisation or with the run record flag off
+  containerTest(
+    "issues the same statements and flag look-ups for a plain and a flag-off organisation",
+    async ({ prisma, postgresContainer, redisOptions }) => {
+      const { own, call, createRun, createWaitpoint, engine } = await seed(prisma, redisOptions);
+      const run = await createRun(own);
+      const id = await createWaitpoint(own, { runIds: [run.id] });
+      const log = statementLog(postgresContainer.getConnectionUri());
+      mocks.db = log.client as unknown as Record<string | symbol, unknown>;
+      mocks.runStore = new PostgresRunStore({
+        prisma: log.client,
+        readOnlyPrisma: log.client,
+        schemaVariant: "legacy",
+      }) as unknown as Record<string | symbol, unknown>;
+      mocks.rbac = plugin.create(
+        { primary: log.client, replica: log.client },
+        { forceFallback: true, userActorSecret: SECRET }
+      ) as any;
+      const flagLookups = vi.spyOn(engine.waitpointSystem, "isWaitpointStoreEnabled");
+      const flags = {
+        plain: { ...TEST_ORG_FEATURE_FLAGS },
+        "run record flag off": {
+          ...TEST_ORG_FEATURE_FLAGS,
+          runResidencyEnabled: true,
+          activeRunStoreEnabled: false,
+        },
+      };
+
+      try {
+        await call("get_waitpoint_token", { waitpointId: id });
+        await log.take();
+        const outcomes: Record<string, unknown> = {};
+        for (const [name, featureFlags] of Object.entries(flags)) {
+          await prisma.organization.update({
+            where: { id: own.organizationId },
+            data: { featureFlags },
+          });
+          flagLookups.mockClear();
+          const text = textOf(await call("get_waitpoint_token", { waitpointId: id }));
+          outcomes[name] = {
+            listsRun: text.includes(run.friendlyId),
+            statements: await log.take(),
+            waitpointStoreFlagLookups: flagLookups.mock.calls.length,
+          };
+        }
+
+        const base = {
+          listsRun: true,
+          statements: WAITPOINT_TOOL_STATEMENTS,
+          waitpointStoreFlagLookups: 2,
+        };
+        expect(outcomes).toEqual({ plain: base, "run record flag off": base });
+      } finally {
+        flagLookups.mockRestore();
+        await log.client.$disconnect();
+      }
     }
   );
 

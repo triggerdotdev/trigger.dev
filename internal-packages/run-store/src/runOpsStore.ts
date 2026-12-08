@@ -844,7 +844,26 @@ export class RoutingRunStore implements RunStore {
     }
 
     const idList = idListFromWhere(args.where);
-    return idList ? this.#findRunsByIdSet(args, idList, client) : this.#findRunsOpen(args, client);
+    if (idList) return this.#findRunsByIdSet(args, idList, client);
+    // A friendly id set that names only generation 3 runs: those live only under m (and, once
+    // removed from it, in the archive), so the set is routed by id there and no other store is asked.
+    const memoryDbIds = this.#hasMemoryDb
+      ? this.#memoryDbIdsOfFriendlyIdSet(args.where)
+      : undefined;
+    return memoryDbIds
+      ? this.#findMemoryDbRunsByIdSet(args, memoryDbIds, client)
+      : this.#findRunsOpen(args, client);
+  }
+
+  // The ids of a friendly id set of generation 3 runs. A predicate with its own `id` constraint
+  // (a bound such as `{ gt }`) is not narrowed: narrowing would replace that constraint.
+  #memoryDbIdsOfFriendlyIdSet(where: Prisma.TaskRunWhereInput): string[] | undefined {
+    if (where.id !== undefined) return undefined;
+    const friendlyIds = friendlyIdListFromWhere(where);
+    if (!friendlyIds?.length) return undefined;
+    if (!friendlyIds.every((id) => this.#shardKeyOfSafe(id) === MEMORYDB_SHARD_KEY))
+      return undefined;
+    return friendlyIds.map((id) => id.slice(id.indexOf("_") + 1));
   }
 
   // Bounded id-set (the list hydrate + engine sweeps). Residency is a total function of the id
@@ -864,6 +883,29 @@ export class RoutingRunStore implements RunStore {
       this.#findManyOn(store, client)(narrowToIds(fan, shardIds))
     );
     return finalizeRows(legs.flat(), args, addedFields);
+  }
+
+  // The store under m by id, and the registered archive too when its read flags are on, as the
+  // open read asks it; m's row wins a merge.
+  async #findMemoryDbRunsByIdSet(
+    args: FindRunsArgs,
+    ids: string[],
+    client?: ReadClient
+  ): Promise<unknown[]> {
+    const withArchive =
+      this.#storesWithArchive !== undefined &&
+      (await this.#memoryDbGate?.archiveFlagsOn()) === true;
+    if (!withArchive) return this.#findRunsByIdSet(args, ids, client);
+    const { args: selArgs, addedFields } = ensureProjected(args);
+    const fan = narrowToIds({ ...selArgs, take: undefined, skip: undefined }, ids);
+    const stores = this.#storesWithArchive!.filter(
+      (s) => s.key === MEMORYDB_SHARD_KEY || s.key === ARCHIVE_SHARD
+    );
+    const legs = await this.#fanOut(stores, this.#precedence, async (store, key) => ({
+      key,
+      rows: (await this.#findManyOn(store, client)(fan)) as Record<string, unknown>[],
+    }));
+    return finalizeRows(this.#mergeById(legs), args, addedFields);
   }
 
   // Open predicate (e.g. `{ batchId }`, `{ status, runtimeEnvironmentId }`): no id set to
@@ -2488,6 +2530,21 @@ function idListFromWhere(where: Prisma.TaskRunWhereInput): string[] | undefined 
       return strings.length === id.in.length ? strings : undefined;
     }
     if ("equals" in id && typeof id.equals === "string") return [id.equals];
+  }
+  return undefined;
+}
+
+function friendlyIdListFromWhere(where: Prisma.TaskRunWhereInput): string[] | undefined {
+  const friendlyId = where.friendlyId;
+  if (typeof friendlyId === "string") return [friendlyId];
+  if (
+    friendlyId &&
+    typeof friendlyId === "object" &&
+    "in" in friendlyId &&
+    Array.isArray(friendlyId.in)
+  ) {
+    const strings = friendlyId.in.filter((x): x is string => typeof x === "string");
+    return strings.length === friendlyId.in.length ? strings : undefined;
   }
   return undefined;
 }

@@ -9,6 +9,7 @@ import {
 import { memoryDbStoreRegistered } from "~/v3/runStore.server";
 import { logger } from "~/services/logger.server";
 import type { FeatureFlagCatalog } from "~/v3/featureFlags";
+import { heteroPostgresTest } from "@internal/testcontainers";
 
 // Importing the decision module must not build the run store singleton.
 vi.mock("~/v3/runStore.server", () => ({ memoryDbStoreRegistered: vi.fn(() => false) }));
@@ -16,7 +17,6 @@ const globals = vi.hoisted(() => ({ value: undefined as Record<string, unknown> 
 vi.mock("~/v3/globalFlagsRegistry.server", () => ({
   globalFlagsRegistry: { current: () => globals.value },
 }));
-
 const environment = { organizationId: "org_1", id: "env_1", orgFeatureFlags: {} };
 const GEN2_PARENT = `run_${"a".repeat(24)}a2`;
 const LEGACY_PARENT = `run_${"b".repeat(25)}`;
@@ -362,6 +362,55 @@ describe("createRootResidencyDecision", () => {
     expect(registered).toHaveBeenCalledTimes(2);
     expect(warn).not.toHaveBeenCalled();
   });
+
+  // Catches: the production decision not running the enrolment rule against the process's own
+  // configuration, or admitting a group the MemoryDB store's published list names (it names every
+  // group, so only simple roots).
+  heteroPostgresTest(
+    "the production instance admits only an enrolled organisation's simple roots",
+    { timeout: 120_000 },
+    async ({ uri14, uri17 }) => {
+      // Split mode for real: two distinct run-ops databases. The store URLs are only checked as set.
+      vi.resetModules();
+      vi.stubEnv("RUN_OPS_SPLIT_ENABLED", "1");
+      vi.stubEnv("RUN_OPS_LEGACY_DATABASE_URL", uri14);
+      vi.stubEnv("RUN_OPS_DATABASE_URL", uri17);
+      vi.stubEnv("RUN_OPS_SHARDS", undefined);
+      vi.stubEnv("RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL", "redis://127.0.0.1:1");
+      vi.stubEnv("RUN_ENGINE_WAITPOINT_STORE_REDIS_URL", "redis://127.0.0.1:1");
+      vi.stubEnv("REALTIME_BACKEND_NATIVE_ENABLED", "1");
+      vi.stubEnv("REALTIME_BACKEND_DEFAULT", "native");
+      vi.stubEnv("TRIGGER_MOLLIFIER_ENABLED", "0");
+      try {
+        const { rootResidency: production } = await import("./resolveRootResidency.server");
+        const store = await import("~/v3/runStore.server");
+        vi.mocked(store.memoryDbStoreRegistered).mockImplementation(() => true);
+        const enrolled = {
+          runResidencyEnabled: true,
+          waitpointStoreEnabled: true,
+          activeRunStoreEnabled: true,
+          checkpointStoreEnabled: true,
+          clickhouseFeedEnabled: true,
+          idempotencyStoreEnabled: true,
+          batchStoreEnabled: true,
+        };
+        expect(await production.allowsRootRun(enrolled, SIMPLE)).toBe(true);
+        expect(await production.allowsRootRun(enrolled, KEYED)).toBe(false);
+        expect(await production.allowsRootRun(enrolled, DELAYED)).toBe(false);
+        expect(await production.allowsRootRun(enrolled, DEBOUNCED)).toBe(false);
+        expect(await production.allowsRootBatch(enrolled, { endpoint: "streaming" })).toBe(false);
+        // The rule decides: without the residency switch, or the run record flag, nothing is admitted.
+        for (const off of ["runResidencyEnabled", "activeRunStoreEnabled"]) {
+          expect(await production.allowsRootRun({ ...enrolled, [off]: false }, SIMPLE), off).toBe(
+            false
+          );
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        vi.resetModules();
+      }
+    }
+  );
 
   // Catches: the production flag functions reading the wrong key or order, or accepting a string.
   it("the production flag functions read the override, then the global value, then false", () => {

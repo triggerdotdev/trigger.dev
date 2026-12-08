@@ -18,6 +18,28 @@ type RunResidencyGateDeps = {
   resolveAuthenticatedEnv: (environmentId: string) => Promise<ResolvedEnvironment>;
 };
 
+/**
+ * The gate's organisation rule (its `organizationOpens`) on flags already in hand: whether the
+ * organisation's id-less reads ask the in-memory run store. In-memory reads only; a throw is false.
+ */
+export function memoryDbOpensFor(
+  organizationFlags: unknown,
+  readGlobalFlags: () => Partial<FeatureFlagCatalog> | undefined
+): boolean {
+  try {
+    const globalFlags = readGlobalFlags();
+    return (
+      readFlagByName(
+        OTHER_PROJECT_FLAGS.activeRunStoreEnabled,
+        organizationFlags,
+        () => globalFlags
+      ) && createRunResidencyHasBeenOnResolver(() => globalFlags)(organizationFlags)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Decides from the caller's organisation context; no I/O until a member is asked. */
 export function createRunResidencyGate(deps: RunResidencyGateDeps): MemoryDbGate {
   // One look-up per scope, kept with the context object, not across scopes.

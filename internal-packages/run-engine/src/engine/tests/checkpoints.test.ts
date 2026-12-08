@@ -1,8 +1,17 @@
-import { containerTest, assertNonNullable } from "@internal/testcontainers";
-import { createRedisClient } from "@internal/redis";
 import {
+  containerTest,
+  assertNonNullable,
+  hasLocalRedisServer,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+} from "@internal/testcontainers";
+import { createRedisClient, createRedisClusterClient, type Cluster } from "@internal/redis";
+import {
+  ActiveRunStore,
+  MEMORYDB_SHARD_KEY,
   PostgresRunStore,
   RedisSnapshotStore,
+  RoutingRunStore,
   SnapshotReadUnavailableError,
   SnapshotResidencyResolver,
   SnapshotStateExpiredError,
@@ -31,6 +40,7 @@ import { cycleAnchorSnapshotId } from "../systems/waitpointSystem.js";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
 import { encodeCheckpointMetadata } from "../checkpointMetadata.js";
 import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
+import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -3786,6 +3796,162 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
           }
         );
       });
+
+      describe.skipIf(!hasLocalRedisServer())(
+        "for a generation 3 run in the active run store",
+        () => {
+          let cluster: LocalRedisCluster;
+          let redis: Cluster;
+
+          beforeAll(async () => {
+            cluster = await startLocalRedisCluster();
+            redis = createRedisClusterClient({ nodes: cluster.nodes });
+            const deadline = Date.now() + 30_000;
+            for (;;) {
+              try {
+                await redis.set("{probe}ready", "1");
+                return;
+              } catch (error) {
+                if (Date.now() > deadline) throw error;
+                await setTimeout(100);
+              }
+            }
+          });
+
+          afterAll(async () => {
+            await redis?.quit();
+            await cluster?.stop();
+          });
+
+          // Catches: a generation 3 run's flagged checkpoint written to the checkpoint table (or
+          // refused by the store) instead of its state, or a restore that does not carry it.
+          containerTest(
+            "holds the checkpoint in the run's state and the next dequeue carries it",
+            async ({ prisma, postgresContainer, redisOptions }) => {
+              const counter = checkpointTableCounter(postgresContainer.getConnectionUri());
+              const flag = checkpointFlag(true);
+              // Every call the engine makes on the active run store, and every refusal.
+              const calls: string[] = [];
+              const refusals: string[] = [];
+              let routing: RoutingRunStore;
+              const memoryDb = new ActiveRunStore({
+                client: redis,
+                resolveCompletedWaitpointsWithContext: (args) =>
+                  createCompletedWaitpointResolver(routing)(args),
+              });
+              const watched = new Proxy(memoryDb, {
+                get(target, key) {
+                  const value = Reflect.get(target, key, target);
+                  if (typeof value !== "function") return value;
+                  return (...args: unknown[]) => {
+                    calls.push(String(key));
+                    const record = (error: unknown) => {
+                      if ((error as Error)?.name === "ActiveRunStoreUnsupportedError") {
+                        refusals.push(String(key));
+                      }
+                      throw error;
+                    };
+                    try {
+                      const result = value.apply(target, args);
+                      return result instanceof Promise ? result.catch(record) : result;
+                    } catch (error) {
+                      return record(error);
+                    }
+                  };
+                },
+              });
+              routing = new RoutingRunStore({
+                new: new PostgresRunStore({
+                  prisma: counter.client,
+                  readOnlyPrisma: counter.client,
+                }),
+                legacy: new PostgresRunStore({
+                  prisma: counter.client,
+                  readOnlyPrisma: counter.client,
+                }),
+                shards: [{ key: MEMORYDB_SHARD_KEY, store: watched as unknown as ActiveRunStore }],
+                memoryDbGate: {
+                  bornHere: () => false,
+                  organizationOpens: async () => true,
+                  archiveFlagsOn: async () => false,
+                },
+              });
+              const store = new WaitpointStoreCoordinator({ redisOptions });
+              const snapshotStore = new RedisSnapshotStore({
+                redisOptions,
+                completedTtlMs: 60_000,
+              });
+              const engine = makeEngine(counter.client, redisOptions, {
+                store,
+                enabled: true,
+                snapshotStore,
+                runStore: routing,
+                isCheckpointStoreEnabled: flag.resolve,
+              });
+              try {
+                const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+                await setupBackgroundWorker(engine, env, "test-task");
+                await counter.settle();
+                const before = counter.count();
+                const runId = generation3RunId();
+                await triggerRun(engine, env, prisma, {
+                  friendlyId: `run_${runId}`,
+                  taskIdentifier: "test-task",
+                });
+                expect((await dequeueAndStart(engine, `consumer_${runId}`)).run.id).toBe(runId);
+                const { tokenId, wait } = await block(engine, env, runId);
+
+                const result = accepted(
+                  await engine.createCheckpoint({
+                    runId,
+                    snapshotId: wait.id,
+                    checkpoint: FLAGGED,
+                  })
+                );
+                expect(result.snapshot.executionStatus).toBe("SUSPENDED");
+                const latest = await getLatestExecutionSnapshot(prisma, runId, engine.runStore);
+                expect([
+                  latest.executionStatus,
+                  latest.checkpointStore,
+                  latest.checkpointId,
+                ]).toEqual(["SUSPENDED", "state", result.row.id]);
+                const stateFields = (await redis.hkeys(snapshotKeys(runId).e)).filter((field) =>
+                  field.endsWith("#cp")
+                );
+                expect(stateFields).toEqual([`${result.row.id}#cp`]);
+                expect(calls).toContain("createStateHeldCheckpoint");
+                expect(calls).not.toContain("createTaskRunCheckpoint");
+                expect(refusals).toEqual([]);
+                expect(flag.calls).toEqual([env.organizationId]);
+                await counter.settle();
+                expect(counter.count() - before).toBe(0);
+                expect(await prisma.taskRun.findUnique({ where: { id: runId } })).toBeNull();
+
+                await engine.completeWaitpoint({ id: tokenId });
+                const restore = await dequeueFrom(engine, env, "main");
+                expect(restore.run.id).toBe(runId);
+                expect(restore.checkpoint).toMatchObject({
+                  id: result.row.id,
+                  friendlyId: result.row.friendlyId,
+                  type: FLAGGED.type,
+                  location: FLAGGED.location,
+                  imageRef: FLAGGED.imageRef,
+                  reason: FLAGGED.reason,
+                  digest: FLAGGED.digest,
+                });
+                expect(refusals).toEqual([]);
+                await counter.settle();
+                expect(counter.count() - before).toBe(0);
+              } finally {
+                await engine.quit();
+                await store.quit();
+                await snapshotStore.quit();
+                await counter.client.$disconnect();
+              }
+            }
+          );
+        }
+      );
     });
   });
 });

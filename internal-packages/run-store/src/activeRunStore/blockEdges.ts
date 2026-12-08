@@ -275,24 +275,28 @@ export function waitsOperations(
     const indexKey = activeRunWaitpointIndexKey(waitpointId);
     let last: string | undefined;
     for (;;) {
-      const page = await context.runner.read(waitpointId, operation, () =>
-        descending
-          ? redis.zrevrangebylex(
-              indexKey,
-              last === undefined ? "+" : `(${last}`,
-              "-",
-              "LIMIT",
-              0,
-              WAITPOINT_INDEX_PAGE_SIZE
-            )
-          : redis.zrangebylex(
-              indexKey,
-              last === undefined ? "-" : `(${last}`,
-              "+",
-              "LIMIT",
-              0,
-              WAITPOINT_INDEX_PAGE_SIZE
-            )
+      const page = await context.runner.read(
+        waitpointId,
+        operation,
+        () =>
+          descending
+            ? redis.zrevrangebylex(
+                indexKey,
+                last === undefined ? "+" : `(${last}`,
+                "-",
+                "LIMIT",
+                0,
+                WAITPOINT_INDEX_PAGE_SIZE
+              )
+            : redis.zrangebylex(
+                indexKey,
+                last === undefined ? "-" : `(${last}`,
+                "+",
+                "LIMIT",
+                0,
+                WAITPOINT_INDEX_PAGE_SIZE
+              ),
+        redis
       );
       if (page.length === 0 || (await visit(page))) return;
       if (page.length < WAITPOINT_INDEX_PAGE_SIZE) return;
@@ -309,7 +313,12 @@ export function waitsOperations(
     target: ReturnType<typeof readTarget>
   ): Promise<void> {
     const recordKey = activeRunRecordKey(runId);
-    const held = await context.runner.read(runId, operation, () => target.redis.exists(recordKey));
+    const held = await context.runner.read(
+      runId,
+      operation,
+      () => target.redis.exists(recordKey),
+      target.redis
+    );
     if (held) return;
     if (target.readFrom === "replica" && target.redis !== context.client) {
       const onPrimary = await context.runner.read(runId, operation, () =>
@@ -333,13 +342,19 @@ export function waitsOperations(
     const operation = "findManyTaskRunWaitpoints";
     const target = readTarget(context, client);
     const runId = read.id;
-    const hash = await context.runner.read(runId, operation, () =>
-      target.redis.hgetall(activeRunEdgesKey(runId))
+    const hash = await context.runner.read(
+      runId,
+      operation,
+      () => target.redis.hgetall(activeRunEdgesKey(runId)),
+      target.redis
     );
     const raws = Object.values(hash);
     if (raws.length === 0) {
-      const held = await context.runner.read(runId, operation, () =>
-        target.redis.exists(activeRunRecordKey(runId))
+      const held = await context.runner.read(
+        runId,
+        operation,
+        () => target.redis.exists(activeRunRecordKey(runId)),
+        target.redis
       );
       if (!held) {
         return answerNotHeld(context, {
@@ -362,8 +377,11 @@ export function waitsOperations(
     await walkIndex(waitpointId, operation, target.redis, read.descending, async (page) => {
       const hashes = await Promise.all(
         page.map((runId) =>
-          context.runner.read(runId, operation, () =>
-            target.redis.hgetall(activeRunEdgesKey(runId))
+          context.runner.read(
+            runId,
+            operation,
+            () => target.redis.hgetall(activeRunEdgesKey(runId)),
+            target.redis
           )
         )
       );
@@ -394,8 +412,11 @@ export function waitsOperations(
     await walkIndex(waitpointId, operation, target.redis, false, async (page) => {
       const connected = await Promise.all(
         page.map((runId) =>
-          context.runner.read(runId, operation, () =>
-            target.redis.sismember(activeRunConnectionsKey(runId), waitpointId)
+          context.runner.read(
+            runId,
+            operation,
+            () => target.redis.sismember(activeRunConnectionsKey(runId), waitpointId),
+            target.redis
           )
         )
       );
@@ -419,6 +440,19 @@ export function waitsOperations(
     const { runId, projectId } = params;
     if (params.waitpointIds.length === 0) return;
     const waitpointIds = [...new Set(params.waitpointIds)];
+
+    // The index writes can be a process's first command: wait for the connection first. Nothing
+    // is sent when it is not ready, so the block certainly did not apply.
+    if (context.beforeCommand) {
+      try {
+        await context.beforeCommand("write");
+      } catch (cause) {
+        throw new SnapshotWriteUnavailableError(runId, "activeRunWaitpointIndex not sent", {
+          cause,
+          phase: "transaction",
+        });
+      }
+    }
 
     // The index first, each in its own slot: a completion that finds the edge then finds the run.
     const indexed = await Promise.allSettled(

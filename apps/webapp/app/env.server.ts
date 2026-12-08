@@ -1760,6 +1760,11 @@ const EnvironmentSchema = z
 
     // Infrastructure endpoint only. Modes and organization overrides are polled feature flags.
     RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: z.string().optional(),
+    // "1" registers the MemoryDB run store on a process with split mode, the snapshot store URL and
+    // both run-ops URLs; anything else leaves it unregistered. Set it on every service at once, with
+    // RUN_REPLICATION_MEMORYDB_ENABLED=1 on the replication processes in the same task revision.
+    // Unsetting it while MemoryDB runs exist leaves them unreachable until it is set again.
+    RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: z.string().default("0"),
     // Infrastructure only; the global/org waitpointStoreEnabled flag owns activation.
     RUN_ENGINE_WAITPOINT_STORE_REDIS_URL: z.string().optional(),
     // How long completed waitpoints (and finished runs' waitpoint state) stay in the waitpoint

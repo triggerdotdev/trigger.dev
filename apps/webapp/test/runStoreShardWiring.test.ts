@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MEMORYDB_SHARD_KEY,
   type MemoryDbGate,
@@ -6,8 +6,16 @@ import {
   UnknownShardKey,
   type RunStore,
 } from "@internal/run-store";
+import { createRedisClusterClient } from "@internal/redis";
+import { hasLocalRedisServer, startLocalRedisCluster } from "@internal/testcontainers";
 import { generateRunOpsIdV2 } from "@trigger.dev/core/v3/isomorphic";
+import net from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import { buildRunStore } from "~/v3/runStore.server";
+import {
+  buildActiveRunCreateInput,
+  generation3RunId,
+} from "../../../internal-packages/run-store/src/testFixtures/activeRunFixtures.js";
 
 // Construction-only: buildRunStore wraps clients but never connects, so stub handles suffice. This
 // asserts the wiring shape (compat router vs N-way router), not query behaviour.
@@ -188,16 +196,22 @@ describe("buildRunStore MemoryDB slot", () => {
   });
 
   // A fresh runStore singleton built under the given run-ops URLs, over stub database handles.
-  async function freshSingleton(runOpsUrl: string | undefined) {
+  async function freshSingleton(
+    runOpsUrl: string | undefined,
+    settings: Record<string, string | undefined> = {}
+  ) {
     vi.resetModules();
     const singletons = (globalThis as any).__trigger_singletons ?? {};
     delete singletons.RunStore;
     delete singletons.RunStoreMemoryDbRegistration;
+    delete singletons.MemoryDbRunStore;
     vi.stubEnv("RUN_OPS_DATABASE_URL", runOpsUrl);
     vi.stubEnv("RUN_OPS_LEGACY_DATABASE_URL", runOpsUrl);
     vi.stubEnv("RUN_OPS_SHARDS", undefined);
     vi.stubEnv("RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL", undefined);
     vi.stubEnv("RUN_ENGINE_WAITPOINT_STORE_REDIS_URL", undefined);
+    vi.stubEnv("RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED", undefined);
+    for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
     vi.doMock("~/db.server", () => ({
       prisma: stub(),
       $replica: stub(),
@@ -209,6 +223,17 @@ describe("buildRunStore MemoryDB slot", () => {
     }));
     return import("~/v3/runStore.server");
   }
+
+  // This file's top-level import built the snapshot and waitpoint singletons from the shell's
+  // environment, and freshSingleton's stubbed URLs cannot replace a singleton already built. A
+  // waitpoint URL in the shell would wrap every runStore singleton in the waitpoint result store, so
+  // each case starts without them; a case that needs the snapshot runtime seeds it.
+  beforeEach(async () => {
+    const singletons = (globalThis as any).__trigger_singletons ?? {};
+    delete singletons.SnapshotStoreRuntime;
+    await singletons.WaitpointStoreConnection?.close();
+    delete singletons.WaitpointStoreConnection;
+  });
 
   afterEach(() => {
     vi.doUnmock("~/db.server");
@@ -243,4 +268,153 @@ describe("buildRunStore MemoryDB slot", () => {
     expect(deps.memoryDbStore).toBe(marker);
     expect(deps.memoryDbGate).toBeDefined();
   });
+
+  // Catches: a place that builds a store per call, registers one without its opt-in switch, split
+  // mode, the snapshot URL or a run-ops URL, opens a socket when built, or reaches the routing as a
+  // decorated copy.
+  it("the singleton registers the MemoryDB place's store: one per process, unconnected, undecorated", async () => {
+    let connections = 0;
+    const server = net.createServer((socket) => {
+      connections++;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const snapshotUrl = `redis://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    const runOpsUrl = "postgresql://runops.invalid/db";
+    (globalThis as any).__trigger_singletons ??= {};
+    const singletons = (globalThis as any).__trigger_singletons;
+    // The snapshot store runtime the singleton reads, seeded so its decorate is a spy.
+    const decorate = vi.fn((leaf: RunStore) => leaf);
+    singletons.SnapshotStoreRuntime = { decorate };
+    try {
+      const module = await freshSingleton(runOpsUrl, {
+        RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: "1",
+        RUN_OPS_SPLIT_ENABLED: "1",
+        RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: snapshotUrl,
+      });
+      const place = await import("~/v3/memoryDbRunStore.server");
+      const store = place.memoryDbRunStore();
+      expect(store?.constructor.name).toBe("ActiveRunStore");
+      expect(place.memoryDbRunStore()).toBe(store);
+      expect(place.memoryDbRunStoreConnection()).toBeDefined();
+      expect(module.runStore.constructor.name).toBe("RoutingRunStore");
+      expect(module.memoryDbStoreRegistered()).toBe(true);
+      const deps = module.splitRunStoreDeps({
+        newWriter: stub(),
+        newReplica: stub(),
+        legacyWriter: stub(),
+        legacyReplica: stub(),
+        shardHandles: [],
+      });
+      expect(deps.memoryDbStore).toBe(store);
+      await sleep(500);
+      expect(connections).toBe(0);
+
+      expect(decorate).toHaveBeenCalled();
+      expect(decorate.mock.calls.filter(([leaf]) => leaf === store)).toEqual([]);
+    } finally {
+      delete singletons.SnapshotStoreRuntime;
+      delete singletons.MemoryDbRunStore;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // The deployed services already have split mode and the three URLs: without the switch, nothing
+    // registers.
+    const on = { RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: "1" };
+    for (const [missing, settings, url] of [
+      [
+        "the opt-in switch",
+        { RUN_OPS_SPLIT_ENABLED: "1", RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: snapshotUrl },
+        runOpsUrl,
+      ],
+      [
+        "the opt-in switch set to 0",
+        {
+          RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: "0",
+          RUN_OPS_SPLIT_ENABLED: "1",
+          RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: snapshotUrl,
+        },
+        runOpsUrl,
+      ],
+      [
+        "split mode",
+        { ...on, RUN_OPS_SPLIT_ENABLED: "0", RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: snapshotUrl },
+        runOpsUrl,
+      ],
+      ["the snapshot URL", { ...on, RUN_OPS_SPLIT_ENABLED: "1" }, runOpsUrl],
+      [
+        "the legacy run-ops URL",
+        {
+          ...on,
+          RUN_OPS_SPLIT_ENABLED: "1",
+          RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: snapshotUrl,
+          RUN_OPS_LEGACY_DATABASE_URL: undefined,
+        },
+        runOpsUrl,
+      ],
+      [
+        "the new run-ops URL",
+        {
+          ...on,
+          RUN_OPS_SPLIT_ENABLED: "1",
+          RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: snapshotUrl,
+          RUN_OPS_DATABASE_URL: undefined,
+        },
+        runOpsUrl,
+      ],
+    ] as const) {
+      singletons.SnapshotStoreRuntime = { decorate: (leaf: RunStore) => leaf };
+      const module = await freshSingleton(url, settings);
+      const place = await import("~/v3/memoryDbRunStore.server");
+      expect(place.memoryDbRunStore(), missing).toBeUndefined();
+      expect(place.memoryDbRunStoreConnection(), missing).toBeUndefined();
+      expect(module.memoryDbStoreRegistered(), missing).toBe(false);
+      delete singletons.MemoryDbRunStore;
+      delete singletons.SnapshotStoreRuntime;
+    }
+  });
+  // Catches: a routing that sends a generation 3 id anywhere but the place's store, so a run that
+  // store wrote is not read back from MemoryDB through the singleton.
+  it.skipIf(!hasLocalRedisServer())(
+    "the singleton reads a run the MemoryDB place's store wrote, from MemoryDB",
+    { timeout: 60_000 },
+    async () => {
+      const cluster = await startLocalRedisCluster();
+      const probe = createRedisClusterClient({ nodes: cluster.nodes });
+      (globalThis as any).__trigger_singletons ??= {};
+      const singletons = (globalThis as any).__trigger_singletons;
+      singletons.SnapshotStoreRuntime = { decorate: (leaf: RunStore) => leaf };
+      try {
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          try {
+            await probe.set("{probe}ready", "1");
+            break;
+          } catch (error) {
+            if (Date.now() > deadline) throw error;
+            await sleep(100);
+          }
+        }
+        const module = await freshSingleton("postgresql://runops.invalid/db", {
+          RUN_ENGINE_MEMORYDB_RUN_STORE_ENABLED: "1",
+          RUN_OPS_SPLIT_ENABLED: "1",
+          RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: `redis://127.0.0.1:${cluster.nodes[0].port}`,
+        });
+        const place = await import("~/v3/memoryDbRunStore.server");
+        const store = place.memoryDbRunStore()!;
+        const runId = generation3RunId();
+        await store.createRun(buildActiveRunCreateInput(runId));
+
+        const read = await module.runStore.findRun({ id: runId });
+        expect(read?.id).toBe(runId);
+        expect(read?.friendlyId).toBe(`run_${runId}`);
+        expect(await module.runStore.findRun({ id: generation3RunId() })).toBeNull();
+      } finally {
+        delete singletons.SnapshotStoreRuntime;
+        delete singletons.MemoryDbRunStore;
+        await probe.quit();
+        await cluster.stop();
+      }
+    }
+  );
 });

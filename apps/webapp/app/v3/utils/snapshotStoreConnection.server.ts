@@ -92,9 +92,31 @@ export function createSnapshotConnection(
     completedTtlMs?: number;
     /** How long a passed memory-policy check is trusted. Defaults to 30s. */
     policyCheckIntervalMs?: number;
+    /** Where reads with no node of their own go. Defaults to "master". */
+    scaleReads?: "master" | "slave";
+    /**
+     * false: a command whose connection closes before its reply is rejected, never sent again, so
+     * a write that may have applied is not applied twice. Defaults to true (ioredis's behaviour).
+     * The cluster client resends such a command itself (`retryDelayOnFailover`); the per-node
+     * `autoResendUnfulfilledCommands` covers a node connection that reconnects.
+     */
+    resendUnansweredCommands?: boolean;
   } = {}
 ) {
-  const clientOptions = snapshotClusterOptions(endpoint);
+  const baseOptions = snapshotClusterOptions(endpoint);
+  const noResend = options.resendUnansweredCommands === false;
+  const clientOptions = {
+    ...baseOptions,
+    clusterOptions: {
+      ...baseOptions.clusterOptions,
+      scaleReads: options.scaleReads ?? "master",
+      ...(noResend && { retryDelayOnFailover: 0 }),
+    },
+    redisOptions: {
+      ...baseOptions.redisOptions,
+      ...(noResend && { autoResendUnfulfilledCommands: false }),
+    },
+  };
   let client: Cluster | undefined;
   let store: RedisSnapshotStore | undefined;
   let connecting: Promise<void> | undefined;
@@ -186,6 +208,7 @@ export function createSnapshotConnection(
       })),
     getClient,
     ready,
+    beforeCommand,
     /** Caller must first drain all users. No app signal path invokes this. */
     close: async () => {
       if (closed) return;

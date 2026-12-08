@@ -153,10 +153,18 @@ export async function findRunByEntry(
   if (noneHeld || spanId === undefined || environmentId === undefined) return null;
 
   const entryKey = activeRunSpanEntryKey(environmentId, spanId);
-  const runId = await context.runner.read(entryKey, operation, () => target.redis.get(entryKey));
+  const runId = await context.runner.read(
+    entryKey,
+    operation,
+    () => target.redis.get(entryKey),
+    target.redis
+  );
   if (runId === null) return null;
-  const hash = await context.runner.read(runId, operation, () =>
-    target.redis.hgetall(activeRunRecordKey(runId))
+  const hash = await context.runner.read(
+    runId,
+    operation,
+    () => target.redis.hgetall(activeRunRecordKey(runId)),
+    target.redis
   );
   if (Object.keys(hash).length === 0) {
     await removeLateEntries(context, operation, target, [runId], (id) =>
@@ -202,8 +210,11 @@ export async function findRunsByEntry(
   const rows: TaskRun[] = [];
   let cursor = "0";
   do {
-    const [next, members] = await context.runner.read(entryKey, operation, () =>
-      target.redis.sscan(entryKey, cursor, "COUNT", ENTRY_PAGE_SIZE)
+    const [next, members] = await context.runner.read(
+      entryKey,
+      operation,
+      () => target.redis.sscan(entryKey, cursor, "COUNT", ENTRY_PAGE_SIZE),
+      target.redis
     );
     cursor = next;
     // SSCAN may return a member twice.
@@ -215,7 +226,12 @@ export async function findRunsByEntry(
     }
     const hashes = await Promise.all(
       fresh.map((runId) =>
-        context.runner.read(runId, operation, () => target.redis.hgetall(activeRunRecordKey(runId)))
+        context.runner.read(
+          runId,
+          operation,
+          () => target.redis.hgetall(activeRunRecordKey(runId)),
+          target.redis
+        )
       )
     );
     const absent: string[] = [];

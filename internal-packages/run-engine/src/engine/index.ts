@@ -3193,7 +3193,7 @@ export class RunEngine {
     };
     /**
      * Arms the durable write-ahead completion guard. Defaults to false. The webapp's
-     * completeWaitpointWithGuard sets it only when runStoreInfraRetryEnabled is on.
+     * completionGuard sets it only for an organisation whose waiter reads ask the in-memory run store.
      */
     armGuard?: boolean;
     /**

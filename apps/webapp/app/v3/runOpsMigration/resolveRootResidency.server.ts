@@ -1,3 +1,4 @@
+import { MEMORYDB_UNSUPPORTED_GROUPS } from "@internal/run-store";
 import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
 import type { FeatureFlagCatalog } from "~/v3/featureFlags";
@@ -99,8 +100,8 @@ export const rootResidency = createRootResidencyDecision({
       storeFlagsGraceMs: env.RUN_ENGINE_STORE_FLAGS_GRACE_MS,
     })(organizationFlags),
   readGlobalFlags: () => globalFlagsRegistry.current(),
-  // Nothing is published yet, so only simple roots are admitted.
-  readUnsupportedGroups: () => undefined,
+  // The MemoryDB run store's published list: while it names every group, only simple roots are admitted.
+  readUnsupportedGroups: () => MEMORYDB_UNSUPPORTED_GROUPS,
   memoryDbStoreRegistered: () => memoryDbStoreRegistered(),
 });
 

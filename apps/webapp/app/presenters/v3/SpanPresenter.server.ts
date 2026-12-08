@@ -212,9 +212,19 @@ export class SpanPresenter extends BasePresenter {
       return { type: "run" as const, run: synth };
     }
 
-    // The span panel is its own resource request with an empty organisation context; the reads
-    // below by spanId and parentSpanId carry no run id, so they need the environment to reach MemoryDB.
-    return organizationContext.withEnvironment(parentRun.runtimeEnvironmentId, async () => {
+    // The reads below by spanId and parentSpanId carry no run id, so they need the environment to
+    // reach MemoryDB. The scope keeps the context in force (the loader puts the organisation's flags
+    // in it) and adds the environment, so the gate decides from the flags in hand, with no look-up.
+    // The parent run was read with this project's id, so its environment is this organisation's.
+    const current = organizationContext.get();
+    const inEnvironment = <T>(fn: () => T): T =>
+      current?.environmentId !== undefined
+        ? fn()
+        : organizationContext.run(
+            { ...current, environmentId: parentRun.runtimeEnvironmentId },
+            fn
+          );
+    return inEnvironment(async () => {
       const { traceId } = parentRun;
 
       const repository = await getEventRepositoryForStore(

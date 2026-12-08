@@ -1,12 +1,17 @@
 import { markReadReplicaClient } from "@internal/run-store";
 import { ClickHouse } from "@internal/clickhouse";
-import { containerTestWithClickhouse, postgresTest } from "@internal/testcontainers";
+import {
+  containerTestWithClickhouse,
+  hasLocalRedisServer,
+  postgresTest,
+} from "@internal/testcontainers";
 import plugin from "@trigger.dev/rbac";
 import type { PrismaClient } from "@trigger.dev/database";
 import { BatchId, BulkActionId } from "@trigger.dev/core/v3/isomorphic";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
+  TEST_ORG_FEATURE_FLAGS,
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
   createTestUser,
@@ -32,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   primary: undefined as Record<string | symbol, unknown> | undefined,
   rbac: undefined as unknown as Record<string, (...args: any[]) => any>,
   clickhouse: undefined as unknown,
+  runStore: undefined as unknown,
 }));
 
 vi.mock("~/db.server", async () => {
@@ -51,6 +57,21 @@ vi.mock("~/db.server", async () => {
 vi.mock("~/services/clickhouse/clickhouseFactoryInstance.server", () => ({
   clickhouseFactory: { getClickhouseForOrganization: async () => mocks.clickhouse },
 }));
+// The run store the tools read: the module's own, unless a test points it at another.
+vi.mock("~/v3/runStore.server", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const runStore = new Proxy(
+    {},
+    {
+      get: (_, prop) => {
+        const target = (mocks.runStore ?? actual.runStore) as Record<string | symbol, unknown>;
+        const value = target[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }
+  );
+  return { ...actual, runStore };
+});
 vi.mock("~/services/rbac.server", () => ({
   rbac: new Proxy(
     {},
@@ -82,6 +103,45 @@ import { tasksTools } from "~/mcp/tools/tasks.server";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import { ApiRetrieveRunPresenter } from "~/presenters/v3/ApiRetrieveRunPresenter.server";
 import { insertTaskRunV2Rows } from "./helpers/apiRunListPresenterTestHelpers";
+import { statementLog } from "./helpers/statementLog";
+import { startMemoryDbLeg } from "./helpers/memoryDbLeg";
+
+/** A plain organisation's flags, and an organisation with the run record flag off. */
+const PLAIN_AND_FLAG_OFF = [
+  ["plain", { ...TEST_ORG_FEATURE_FLAGS }],
+  [
+    "run record flag off",
+    { ...TEST_ORG_FEATURE_FLAGS, runResidencyEnabled: true, activeRunStoreEnabled: false },
+  ],
+] as const;
+
+/** The statements get_span_details issues on the commit before the organisation context. */
+const SPAN_TOOL_STATEMENTS = [
+  // The MCP access check: one raw query.
+  "SELECT FeatureFlag,McpClientBlock,OAuthClient,Organization,McpOrganizationPolicy,PersonalAccessToken",
+  "SELECT Organization",
+  "SELECT PersonalAccessToken",
+  "SELECT Project",
+  "SELECT Project,Organization,OrgMember",
+  "SELECT RuntimeEnvironment",
+  "SELECT RuntimeEnvironment",
+  "SELECT TaskEvent",
+  "SELECT TaskRun",
+  "SELECT TaskRun",
+];
+
+/** An enrolled organisation's flags, the same with the run record flag off, and a plain organisation's. */
+const RESIDENCY_FLAGS = [
+  [
+    "enrolled",
+    { ...TEST_ORG_FEATURE_FLAGS, runResidencyEnabled: true, activeRunStoreEnabled: true },
+  ],
+  [
+    "run record flag off",
+    { ...TEST_ORG_FEATURE_FLAGS, runResidencyEnabled: true, activeRunStoreEnabled: false },
+  ],
+  ["plain", { ...TEST_ORG_FEATURE_FLAGS }],
+] as const;
 
 const PAYLOAD_SCHEMA = { type: "object", properties: { email: { type: "string" } } };
 
@@ -440,6 +500,106 @@ describe("mcp read tools", () => {
       expect(result.isError).toBe(true);
     }
   });
+
+  // Catches: the MCP span tool reading triggered runs with no organisation context, so the gate
+  // never asks MemoryDB and a run held there is missing from the answer; or the gate asking MemoryDB
+  // with the run record flag off, or looking the organisation's flags up
+  postgresTest.skipIf(!hasLocalRedisServer())(
+    "get_span_details lists a run held in MemoryDB that a span triggered for an enrolled organisation only",
+    async ({ prisma }) => {
+      const { a, ids, run, identity, request, scope } = await seed(prisma);
+      await seedTrace(prisma, run, ids, a.project.externalRef, 1);
+      const child = await prisma.taskEvent.findFirstOrThrow({
+        where: { traceId: run.traceId, message: "child-1" },
+      });
+      const leg = await startMemoryDbLeg(prisma);
+      mocks.runStore = leg.store;
+
+      try {
+        const postgresRun = await createRun(prisma, ids, { parentSpanId: child.spanId });
+        const memoryDbRun = await leg.createMemoryDbRun(
+          { id: ids.environmentId, projectId: ids.projectId, organizationId: ids.organizationId },
+          { parentSpanId: child.spanId }
+        );
+        const outcomes: Record<string, unknown> = {};
+        for (const [name, featureFlags] of RESIDENCY_FLAGS) {
+          await prisma.organization.update({
+            where: { id: ids.organizationId },
+            data: { featureFlags },
+          });
+          const text = textOf(
+            await tool(createRunsTools(), "get_span_details")(
+              { ...scope, runId: run.friendlyId, spanId: child.spanId },
+              identity,
+              request
+            )
+          );
+          outcomes[name] = {
+            listsPostgresRun: text.includes(postgresRun.friendlyId),
+            listsMemoryDbRun: text.includes(memoryDbRun.friendlyId),
+          };
+        }
+
+        expect(outcomes).toEqual({
+          enrolled: { listsPostgresRun: true, listsMemoryDbRun: true },
+          "run record flag off": { listsPostgresRun: true, listsMemoryDbRun: false },
+          plain: { listsPostgresRun: true, listsMemoryDbRun: false },
+        });
+        expect(leg.lookups).toEqual([]);
+      } finally {
+        mocks.runStore = undefined;
+        await leg.stop();
+      }
+    }
+  );
+
+  // Catches: get_span_details issuing a statement or a flag look-up it did not issue before the
+  // organisation context, for a plain organisation or with the run record flag off
+  postgresTest(
+    "get_span_details issues the same statements for a plain and a flag-off organisation",
+    async ({ prisma, postgresContainer }) => {
+      const { a, ids, run, identity, request, scope } = await seed(prisma);
+      await seedTrace(prisma, run, ids, a.project.externalRef, 1);
+      const child = await prisma.taskEvent.findFirstOrThrow({
+        where: { traceId: run.traceId, message: "child-1" },
+      });
+      await createRun(prisma, ids, { parentSpanId: child.spanId });
+      const log = statementLog(postgresContainer.getConnectionUri());
+      mocks.db = log.client as unknown as Record<string | symbol, unknown>;
+      mocks.rbac = plugin.create(
+        { primary: log.client, replica: log.client },
+        { forceFallback: true }
+      ) as any;
+      const call = () =>
+        tool(createRunsTools(), "get_span_details")(
+          { ...scope, runId: run.friendlyId, spanId: child.spanId },
+          identity,
+          request
+        );
+
+      try {
+        await call();
+        await log.take();
+        const statements: Record<string, string[]> = {};
+        for (const [name, featureFlags] of PLAIN_AND_FLAG_OFF) {
+          await prisma.organization.update({
+            where: { id: ids.organizationId },
+            data: { featureFlags },
+          });
+          const result = await call();
+          expect(result.isError).toBeFalsy();
+          statements[name] = await log.take();
+        }
+
+        expect(statements).toEqual({
+          plain: SPAN_TOOL_STATEMENTS,
+          "run record flag off": SPAN_TOOL_STATEMENTS,
+        });
+      } finally {
+        await log.client.$disconnect();
+      }
+    }
+  );
 
   postgresTest(
     "a missing environment lists only environments the tool accepts",

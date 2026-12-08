@@ -1,10 +1,12 @@
 import { deriveRunWaitpointId } from "../waitpointCoordinator/runWaitpointId.js";
 import { keyedWaitpointTest as containerTest } from "./utils/keyedWaitpointTest.js";
 import {
+  ActiveRunStore,
   hasStoreWaitpoints,
   MEMORYDB_SHARD_KEY,
   PostgresRunStore,
   RedisSnapshotStore,
+  RoutingRunStore,
   SnapshotResidencyResolver,
   TaskRunExecutionSnapshotStore,
   type SnapshotStoreDial,
@@ -20,10 +22,26 @@ import {
   parseWaitpointId,
   WaitpointId,
 } from "@trigger.dev/core/v3/isomorphic";
-import { createRedisClient, type RedisOptions } from "@internal/redis";
-import type { PrismaClient } from "@trigger.dev/database";
-import { describe, expect, vi } from "vitest";
-import { createStoreRunCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
+import {
+  createRedisClient,
+  createRedisClusterClient,
+  type Cluster,
+  type RedisOptions,
+} from "@internal/redis";
+import {
+  hasLocalRedisServer,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+} from "@internal/testcontainers";
+import { Logger } from "@trigger.dev/core/logger";
+import { PrismaClient } from "@trigger.dev/database";
+import { afterAll, beforeAll, describe, expect, vi } from "vitest";
+import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
+import {
+  createCompletedWaitpointResolver,
+  createStoreRunCompletedWaitpointResolver,
+} from "../systems/completedWaitpointResolver.js";
+import { LegacyPostgresWaitpointCoordinator } from "../waitpointCoordinator/legacyPostgresCoordinator.js";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
 import { runResultKey, waitpointKeys } from "../waitpointCoordinator/keys.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
@@ -1871,3 +1889,248 @@ const memoryDbCycleReads = {
     after: [0, 0],
   },
 };
+
+async function startActiveRunCluster(): Promise<{ cluster: LocalRedisCluster; client: Cluster }> {
+  const cluster = await startLocalRedisCluster();
+  const client = createRedisClusterClient({ nodes: cluster.nodes });
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      await client.set("{probe}ready", "1");
+      return { cluster, client };
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
+describe.skipIf(!hasLocalRedisServer())(
+  "a MemoryDB root run waiting on Postgres-held waitpoints (real RunEngine)",
+  () => {
+    let cluster: LocalRedisCluster;
+    let redis: Cluster;
+
+    beforeAll(async () => {
+      ({ cluster, client: redis } = await startActiveRunCluster());
+    });
+
+    afterAll(async () => {
+      await redis?.quit();
+      await cluster?.stop();
+    });
+
+    const EDGE_WRITE =
+      /(INSERT INTO|DELETE FROM)\s+("public"\.)?"(TaskRunWaitpoint|_WaitpointRunConnections)"/;
+
+    // The engine on a routing store with the active run store under the MemoryDB key and an open
+    // gate. Its Postgres stores and the engine use a client whose statements are logged; every
+    // refusal of the active run store is recorded.
+    function memoryDbEngine(
+      prisma: PrismaClient,
+      url: string,
+      redisOptions: RedisOptions,
+      isCapabilityReady?: () => boolean
+    ) {
+      const logged = new PrismaClient({
+        datasources: { db: { url } },
+        log: [{ emit: "event", level: "query" }],
+      });
+      const queries: Array<{ query: string; params: string }> = [];
+      logged.$on("query", ({ query, params }) => queries.push({ query, params }));
+      const refusals: string[] = [];
+      let routing: RoutingRunStore;
+      const memoryDb = new ActiveRunStore({
+        client: redis,
+        resolveCompletedWaitpointsWithContext: (args) =>
+          createCompletedWaitpointResolver(routing)(args),
+      });
+      const watched = new Proxy(memoryDb, {
+        get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            const record = (error: unknown) => {
+              if ((error as Error)?.name === "ActiveRunStoreUnsupportedError") {
+                refusals.push(`${String(key)} (${(error as { detail?: string }).detail ?? ""})`);
+              }
+              throw error;
+            };
+            try {
+              const result = value.apply(target, args);
+              return result instanceof Promise ? result.catch(record) : result;
+            } catch (error) {
+              return record(error);
+            }
+          };
+        },
+      });
+      routing = new RoutingRunStore({
+        new: new PostgresRunStore({ prisma: logged, readOnlyPrisma: logged }),
+        legacy: new PostgresRunStore({ prisma: logged, readOnlyPrisma: logged }),
+        shards: [{ key: MEMORYDB_SHARD_KEY, store: watched as unknown as ActiveRunStore }],
+        memoryDbGate: {
+          bornHere: () => false,
+          organizationOpens: async () => true,
+          archiveFlagsOn: async () => false,
+        },
+      });
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+      const engine = makeEngine(logged, redisOptions, {
+        store,
+        enabled: true,
+        snapshotStore,
+        runStore: routing,
+        isCapabilityReady,
+      });
+      const quit = async () => {
+        await engine.quit();
+        await store.quit();
+        await snapshotStore.quit();
+        await logged.$disconnect();
+      };
+      return { engine, routing, logged, queries, refusals, quit, prisma };
+    }
+
+    type Harness = ReturnType<typeof memoryDbEngine>;
+
+    // Blocks a started generation 3 root on the waitpoint, completes it with an output, and checks
+    // the run resumes with it while no edge of the run reaches Postgres.
+    async function blockCompleteAndResume(
+      h: Harness,
+      env: Awaited<ReturnType<typeof setupAuthenticatedEnvironment>>,
+      waitpointId: string,
+      complete: (output: string) => Promise<unknown>
+    ) {
+      const runId = generation3RunId();
+      const run = await triggerRun(h.engine, env, h.prisma, {
+        friendlyId: `run_${runId}`,
+        taskIdentifier: "root-task",
+      });
+      expect(run.id).toBe(runId);
+      const started = await dequeueAndStart(h.engine, `consumer_${runId}`);
+      expect(started.run.id).toBe(runId);
+      const blocked = await h.engine.blockRunWithWaitpoint({
+        runId,
+        waitpoints: waitpointId,
+        projectId: env.projectId,
+        organizationId: env.organizationId,
+      });
+      expect(blocked.executionStatus).toBe("EXECUTING_WITH_WAITPOINTS");
+      const value = JSON.stringify({ resumedWith: waitpointId });
+      await complete(value);
+
+      await vi.waitFor(
+        async () => {
+          const resumed = await h.engine.getRunExecutionData({ runId });
+          expect(resumed?.snapshot.executionStatus, "the run never resumed").toBe("EXECUTING");
+          const resumedWith = resumed?.completedWaitpoints.find((w) => w.id === waitpointId);
+          expect([resumedWith?.output, resumedWith?.outputIsError]).toEqual([value, false]);
+        },
+        { timeout: 15_000, interval: 100 }
+      );
+      expect(h.refusals, `the store refused: ${h.refusals.join(", ")}`).toEqual([]);
+      // The log is live: the waitpoint's own row is read and written through the logged client.
+      expect(h.queries.some(({ query }) => query.includes('"Waitpoint"'))).toBe(true);
+      // No edge write names the run (the Postgres run's own edges are its own).
+      expect(
+        h.queries.filter(({ query, params }) => EDGE_WRITE.test(query) && params.includes(runId))
+      ).toEqual([]);
+      expect(await h.prisma.taskRunWaitpoint.count({ where: { taskRunId: runId } })).toBe(0);
+      expect(await h.prisma.taskRun.findUnique({ where: { id: runId } })).toBeNull();
+    }
+
+    // Catches: a MemoryDB run blocked on a token made in Postgres before enrolment that never
+    // resumes with the token's output, an edge of it written to Postgres, or a store refusal.
+    containerTest(
+      "resumes with the output of a Postgres token made before enrolment",
+      async ({ prisma, postgresContainer, redisOptions }) => {
+        let ready = false;
+        const h = memoryDbEngine(
+          prisma,
+          postgresContainer.getConnectionUri(),
+          redisOptions,
+          () => ready
+        );
+        try {
+          const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+          await setupBackgroundWorker(h.engine, env, ["root-task"]);
+          const token = (
+            await h.engine.createManualWaitpoint({
+              environmentId: env.id,
+              projectId: env.projectId,
+            })
+          ).waitpoint;
+          expect(await prisma.waitpoint.count({ where: { id: token.id } })).toBe(1);
+          ready = true;
+
+          await blockCompleteAndResume(h, env, token.id, (value) =>
+            h.engine.completeWaitpoint({ id: token.id, output: { value, isError: false } })
+          );
+        } finally {
+          await h.quit();
+        }
+      }
+    );
+
+    // Catches: a MemoryDB run blocked on a Postgres run's run waitpoint that never resumes with
+    // that run's output, an edge of it written to Postgres, or a store refusal.
+    containerTest(
+      "resumes with the output of a Postgres run's run waitpoint",
+      async ({ prisma, postgresContainer, redisOptions }) => {
+        const h = memoryDbEngine(prisma, postgresContainer.getConnectionUri(), redisOptions);
+        try {
+          const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+          await setupBackgroundWorker(h.engine, env, ["root-task"]);
+          const postgresRun = await triggerRun(h.engine, env, prisma, {
+            friendlyId: `run_${generateRunOpsId()}`,
+            taskIdentifier: "root-task",
+          });
+          const postgresAttempt = await dequeueAndStart(h.engine, "postgres_run");
+          expect(postgresAttempt.run.id).toBe(postgresRun.id);
+          const legacy = new LegacyPostgresWaitpointCoordinator({
+            runStore: () => h.routing,
+            prisma: h.logged,
+            logger: new Logger("storeWaitpointLifecycleRouting.test", "error"),
+          });
+          const runWaitpoint = await legacy.createAssociatedWaitpoint({
+            runId: postgresRun.id,
+            data: legacy.mintAssociatedWaitpointData({
+              projectId: env.projectId,
+              environmentId: env.id,
+              anchorRunId: postgresRun.id,
+            }),
+          });
+          expect(await prisma.waitpoint.count({ where: { id: runWaitpoint.id } })).toBe(1);
+
+          // A run waitpoint completes when its run does, with the run's output: a waiting run
+          // born in MemoryDB reads that output from the run, as any run with snapshots there does.
+          await blockCompleteAndResume(h, env, runWaitpoint.id, (output) =>
+            h.engine.completeRunAttempt({
+              runId: postgresRun.id,
+              snapshotId: postgresAttempt.snapshot.id,
+              completion: {
+                id: postgresRun.id,
+                ok: true,
+                output,
+                outputType: "application/json",
+              },
+            })
+          );
+          expect(
+            (await prisma.waitpoint.findUnique({ where: { id: runWaitpoint.id } }))?.status
+          ).toBe("COMPLETED");
+          // The edge filter sees bound ids: the Postgres run's own edge clean-up names it.
+          expect(
+            h.queries.some(
+              ({ query, params }) => EDGE_WRITE.test(query) && params.includes(postgresRun.id)
+            )
+          ).toBe(true);
+        } finally {
+          await h.quit();
+        }
+      }
+    );
+  }
+);

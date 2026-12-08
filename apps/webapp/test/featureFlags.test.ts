@@ -30,6 +30,7 @@ import {
   createRunResidencyAllowedResolver,
   createRunResidencyEnabledResolver,
   createRunResidencyHasBeenOnResolver,
+  readFlagByName,
 } from "~/v3/utils/runResidency.server";
 import { createRunResidencyGate } from "~/v3/utils/runResidencyGate.server";
 import { splitRunStoreDeps } from "~/v3/runStore.server";
@@ -257,6 +258,62 @@ describe("clickhouseFeedEnabled flag", () => {
     });
   });
 });
+
+describe("activeRunStoreEnabled flag", () => {
+  // Catches: the key missing from the catalogue, a coercing schema that reads "false" as on, or a
+  // lock that keeps operators from setting it.
+  it("is in the catalogue as a strict boolean, editable as a boolean", () => {
+    expect(FEATURE_FLAG.activeRunStoreEnabled).toBe("activeRunStoreEnabled");
+    const schema = FeatureFlagCatalog[FEATURE_FLAG.activeRunStoreEnabled];
+    expect(schema.safeParse(true)).toEqual({ success: true, data: true });
+    expect(schema.safeParse(false)).toEqual({ success: true, data: false });
+    for (const value of ["true", "false", 1, 0, null]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+    const partial = validatePartialFeatureFlags({ activeRunStoreEnabled: true });
+    expect(partial.success).toBe(true);
+    expect(partial.data).toEqual({ activeRunStoreEnabled: true });
+    expect(getAllFlagControlTypes().activeRunStoreEnabled).toEqual({ type: "boolean" });
+    expect(GLOBAL_LOCKED_FLAGS).not.toContain(FEATURE_FLAG.activeRunStoreEnabled);
+    expect(ORG_LOCKED_FLAGS).not.toContain(FEATURE_FLAG.activeRunStoreEnabled);
+  });
+
+  // Catches: an org override stored as an unknown key, or a string "true" accepted as on.
+  it("keeps an org override only as a real boolean", () => {
+    expect(parseStoredOrgFlags({ activeRunStoreEnabled: false })).toEqual({
+      valid: { activeRunStoreEnabled: false },
+      invalid: {},
+      unknownKeys: {},
+    });
+    expect(parseStoredOrgFlags({ activeRunStoreEnabled: "true" })).toEqual({
+      valid: {},
+      invalid: { activeRunStoreEnabled: "true" },
+      unknownKeys: {},
+    });
+    expect(mergeReplacedOrgFlags({ activeRunStoreEnabled: true }, {})).toEqual({
+      success: true,
+      flags: { activeRunStoreEnabled: true },
+    });
+    expect(mergeReplacedOrgFlags({ activeRunStoreEnabled: "true" }, {})).toEqual({
+      success: false,
+      rejectedKeys: ["activeRunStoreEnabled"],
+    });
+  });
+
+  // Catches: a read that skips the override, the global value or the off default, or that takes a
+  // string override as on.
+  it("reads the override, then the global value, then off", () => {
+    const read = (flags: unknown, globals?: Record<string, unknown>) =>
+      readFlagByName(FEATURE_FLAG.activeRunStoreEnabled, flags, () => globals);
+    expect(read({})).toBe(false);
+    expect(read({ activeRunStoreEnabled: true })).toBe(true);
+    expect(read({}, { activeRunStoreEnabled: true })).toBe(true);
+    expect(read({ activeRunStoreEnabled: false }, { activeRunStoreEnabled: true })).toBe(false);
+    expect(read({ activeRunStoreEnabled: "true" })).toBe(false);
+    expect(read({ activeRunStoreEnabled: "false" }, { activeRunStoreEnabled: true })).toBe(true);
+  });
+});
+
 describe("runResidencyEnabled flag", () => {
   // Catches: a coercing schema, which reads the string "false" as on and enrols the wrong orgs.
   it("is registered as a strict boolean flag", () => {
