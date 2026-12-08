@@ -2252,6 +2252,8 @@ describe("classifyRestoreFailure", () => {
   it.each([
     ["SnapshotNodeGone", { outcome: "fail" }],
     ["SnapshotNodeUnschedulable", { outcome: "fail" }],
+    // The node may take the resume once its memory pressure clears, so the checkpoint is kept.
+    ["SnapshotNodeMemoryPressureTimeout", { outcome: "requeue", deleteRunner: true }],
     ["RestoreNotSupported", { outcome: "fail" }],
     ["SnapshotNotFound", { outcome: "fail" }],
     // The node runtime will not restore this snapshot for this Runner on any attempt.

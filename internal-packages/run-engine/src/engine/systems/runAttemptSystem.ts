@@ -3460,6 +3460,7 @@ const METRIC_REASONS = new Set([
   "RestoreNotSupported",
   "RunnerGone",
   "SnapshotNodeGone",
+  "SnapshotNodeMemoryPressureTimeout",
   "SnapshotNodeUnschedulable",
   "SnapshotNotFound",
   "SnapshotRefused",
