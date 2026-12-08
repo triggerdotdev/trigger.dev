@@ -340,7 +340,7 @@ describe("the package's tests are wired into the gate", () => {
   });
 
   it("is in the all-checks needs list, or it gates nothing", () => {
-    const needs = read(PR_CHECKS).split("    needs:").pop()!.split("    if: always()")[0]!;
+    const needs = read(PR_CHECKS).split("\n  all-checks:")[1]!.split("    if: always()")[0]!;
     expect(needs).toContain("- obsmap");
   });
 
