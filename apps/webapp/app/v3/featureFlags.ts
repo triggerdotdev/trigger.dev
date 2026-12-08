@@ -1,10 +1,6 @@
 import stableStringify from "json-stable-stringify";
 import { z } from "zod";
 
-export function hasAgentVault(flags: unknown) {
-  return !!flags && typeof flags === "object" && "agentVault" in flags && flags.agentVault === true;
-}
-
 export const FEATURE_FLAG = {
   waitpointStoreEnabled: "waitpointStoreEnabled",
   // Grace stamp carried alongside waitpointStoreEnabled on change. See mintFlipGrace.ts.

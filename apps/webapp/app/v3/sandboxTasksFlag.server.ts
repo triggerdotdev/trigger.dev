@@ -9,10 +9,17 @@ export function namedMachinesEnabled(orgFeatureFlags: unknown): boolean {
   return flagEnabled(orgFeatureFlags, FEATURE_FLAG.namedMachines);
 }
 
+export function agentVaultEnabled(orgFeatureFlags: unknown): boolean {
+  return flagEnabled(orgFeatureFlags, FEATURE_FLAG.agentVault);
+}
+
 /** Org override wins in both directions; otherwise the global flag; otherwise off. */
 function flagEnabled(
   orgFeatureFlags: unknown,
-  flag: typeof FEATURE_FLAG.sandboxTasks | typeof FEATURE_FLAG.namedMachines
+  flag:
+    | typeof FEATURE_FLAG.sandboxTasks
+    | typeof FEATURE_FLAG.namedMachines
+    | typeof FEATURE_FLAG.agentVault
 ): boolean {
   const override = FeatureFlagCatalog[flag].safeParse(
     isPlainFlagObject(orgFeatureFlags) ? orgFeatureFlags[flag] : undefined

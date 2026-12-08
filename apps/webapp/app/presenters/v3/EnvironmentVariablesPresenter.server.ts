@@ -26,7 +26,7 @@ import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 
 import { boundedIn, Prisma } from "@trigger.dev/database";
 type Result = Awaited<ReturnType<EnvironmentVariablesPresenter["call"]>>;
-import { hasAgentVault } from "~/v3/featureFlags";
+import { agentVaultEnabled } from "~/v3/sandboxTasksFlag.server";
 import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
 import { configuredVaultPolicy } from "~/services/secretProxy/placeholder.server";
 
@@ -319,7 +319,7 @@ export class EnvironmentVariablesPresenter {
 
     return {
       vaultEnabled: project.secretProxyEnabled,
-      vaultAvailable: hasAgentVault(project.organization.featureFlags),
+      vaultAvailable: agentVaultEnabled(project.organization.featureFlags),
       allowEmptyEnvironmentVariableValues: await emptyEnvironmentVariableValuesEnabled(
         project.organization.featureFlags,
         this.#prismaClient

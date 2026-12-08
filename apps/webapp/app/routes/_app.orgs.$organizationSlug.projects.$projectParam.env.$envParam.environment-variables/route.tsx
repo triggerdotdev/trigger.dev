@@ -5,7 +5,7 @@ import {
   VaultDomains,
   VaultValueDialog,
 } from "./SecretProxy";
-import { hasAgentVault } from "~/v3/featureFlags";
+import { agentVaultEnabled } from "~/v3/sandboxTasksFlag.server";
 import {
   canDisableProjectVault,
   projectHasVaultValues,
@@ -378,7 +378,7 @@ export const action = dashboardAction(
     const formData = await request.formData();
     if (formData.get("action") === "enable-vault") {
       if (
-        !hasAgentVault(project.organization.featureFlags) ||
+        !agentVaultEnabled(project.organization.featureFlags) ||
         !ability.can("manage", { type: "project" })
       ) {
         throw new Response("Forbidden", { status: 403 });
