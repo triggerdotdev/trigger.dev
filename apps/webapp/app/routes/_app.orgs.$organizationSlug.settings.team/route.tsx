@@ -39,7 +39,7 @@ import { Select, SelectItem, SelectLinkItem } from "~/components/primitives/Sele
 import { SpinnerWhite } from "~/components/primitives/Spinner";
 import { SimpleTooltip } from "~/components/primitives/Tooltip";
 import { $replica, prisma } from "~/db.server";
-import { useShowSelfServe } from "~/hooks/useShowSelfServe";
+import { useCanManageAddOns, useShowSelfServe } from "~/hooks/useShowSelfServe";
 import { useOrganization } from "~/hooks/useOrganizations";
 import { useUser } from "~/hooks/useUser";
 import { setOrgMemberRole } from "~/models/orgMember.server";
@@ -1112,7 +1112,7 @@ export function PurchaseSeatsModal({
   triggerButton?: React.ReactElement;
   canManageBilling?: boolean;
 }) {
-  const showSelfServe = useShowSelfServe();
+  const canManageAddOns = useCanManageAddOns();
   const fetcher = useFetcher();
   const organization = useOrganization();
   const lastSubmission =
@@ -1164,7 +1164,7 @@ export function PurchaseSeatsModal({
   const pricePerSeat = seatPricing.centsPerStep / seatPricing.stepSize / 100;
   const title = extraSeats === 0 ? "Purchase extra seats…" : "Add/remove extra seats…";
 
-  if (!showSelfServe) {
+  if (!canManageAddOns) {
     return (
       <Feedback
         defaultValue="enterprise"

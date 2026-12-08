@@ -16,7 +16,7 @@ import { InputNumberStepper } from "~/components/primitives/InputNumberStepper";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { SpinnerWhite } from "~/components/primitives/Spinner";
-import { useShowSelfServe } from "~/hooks/useShowSelfServe";
+import { useCanManageAddOns } from "~/hooks/useShowSelfServe";
 import { PurchaseSchema } from "~/routes/resources.orgs.$organizationSlug.schedules-addon";
 import { cn } from "~/utils/cn";
 import { formatCurrency, formatNumber } from "~/utils/numberFormatter";
@@ -48,7 +48,7 @@ export function PurchaseSchedulesModal({
   canManageBilling,
   triggerButton,
 }: Props) {
-  const showSelfServe = useShowSelfServe();
+  const canManageAddOns = useCanManageAddOns();
   const fetcher = useFetcher();
   const lastSubmission =
     fetcher.data && typeof fetcher.data === "object" && "status" in fetcher.data
@@ -110,7 +110,7 @@ export function PurchaseSchedulesModal({
   const stepUnit = formatNumber(stepSize);
   const title = extraSchedules === 0 ? "Purchase extra schedules…" : "Add/remove extra schedules…";
 
-  if (!showSelfServe) {
+  if (!canManageAddOns) {
     return (
       <Feedback
         defaultValue="enterprise"

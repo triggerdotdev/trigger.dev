@@ -48,7 +48,7 @@ import {
 import { InfoIconTooltip } from "~/components/primitives/Tooltip";
 import { useFeatures } from "~/hooks/useFeatures";
 import { useOrganization } from "~/hooks/useOrganizations";
-import { useShowSelfServe } from "~/hooks/useShowSelfServe";
+import { useCanManageAddOns, useShowSelfServe } from "~/hooks/useShowSelfServe";
 import { redirectWithErrorMessage, redirectWithSuccessMessage } from "~/models/message.server";
 import { findProjectBySlug } from "~/models/project.server";
 import {
@@ -687,7 +687,7 @@ function PurchaseConcurrencyModal({
   canManageBilling: boolean;
   disabled: boolean;
 }) {
-  const showSelfServe = useShowSelfServe();
+  const canManageAddOns = useCanManageAddOns();
   const lastSubmission = useActionData();
   const [form, fields] = useForm({
     id: "purchase-concurrency",
@@ -731,7 +731,7 @@ function PurchaseConcurrencyModal({
 
   const title = extraConcurrency === 0 ? "Purchase extra concurrency" : "Add/remove concurrency";
 
-  if (!showSelfServe) {
+  if (!canManageAddOns) {
     return (
       <Feedback
         defaultValue="enterprise"

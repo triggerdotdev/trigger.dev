@@ -1,7 +1,7 @@
 import { ArrowUpCircleIcon } from "@heroicons/react/20/solid";
 import { Feedback } from "~/components/Feedback";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
-import { useShowSelfServe } from "~/hooks/useShowSelfServe";
+import { useCanChangePlan, useCanManageAddOns } from "~/hooks/useShowSelfServe";
 import { type MatchedOrganization } from "~/hooks/useOrganizations";
 import { v3BillingPath } from "~/utils/pathBuilder";
 import { PurchaseSchedulesModal, type SchedulePricing } from "./PurchaseSchedulesModal";
@@ -33,18 +33,10 @@ export function ScheduleLimitActions({
   organization,
   variant = "banner",
 }: Props) {
-  const showSelfServe = useShowSelfServe();
+  const canManageAddOns = useCanManageAddOns();
+  const canChangePlan = useCanChangePlan();
 
-  if (!showSelfServe) {
-    return (
-      <Feedback
-        button={<Button variant="secondary/small">Request more</Button>}
-        defaultValue="enterprise"
-      />
-    );
-  }
-
-  if (canPurchaseSchedules && schedulePricing) {
+  if (canManageAddOns && canPurchaseSchedules && schedulePricing) {
     return (
       <PurchaseSchedulesModal
         actionPath={actionPath}
@@ -61,7 +53,7 @@ export function ScheduleLimitActions({
     );
   }
 
-  if (canUpgrade) {
+  if (canChangePlan && canUpgrade) {
     return variant === "dialog" ? (
       <LinkButton variant="primary/small" to={v3BillingPath(organization)}>
         Upgrade
@@ -75,6 +67,15 @@ export function ScheduleLimitActions({
       >
         Upgrade
       </LinkButton>
+    );
+  }
+
+  if (!canManageAddOns || !canChangePlan) {
+    return (
+      <Feedback
+        button={<Button variant="secondary/small">Request more</Button>}
+        defaultValue="enterprise"
+      />
     );
   }
 

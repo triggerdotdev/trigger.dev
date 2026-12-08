@@ -395,7 +395,10 @@ export function getSelfServePurchaseBlockReason(
     return "plan_unavailable";
   }
 
-  if (currentPlan.v3Subscription?.showSelfServe === false) {
+  if (
+    currentPlan.v3Subscription?.showSelfServe === false ||
+    currentPlan.v3Subscription?.canManageAddOns === false
+  ) {
     return "managed_billing";
   }
 

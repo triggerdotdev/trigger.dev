@@ -718,8 +718,8 @@ importers:
         specifier: workspace:*
         version: link:../../internal-packages/otlp-importer
       '@trigger.dev/platform':
-        specifier: 1.6.0
-        version: 1.6.0(zod@4.6.7)
+        specifier: 1.7.0
+        version: 1.7.0(zod@4.6.7)
       '@trigger.dev/plugins':
         specifier: workspace:*
         version: link:../../packages/plugins
@@ -9046,8 +9046,8 @@ packages:
       react: 18.3.1
       react-dom: 18.3.1
 
-  '@trigger.dev/platform@1.6.0':
-    resolution: {integrity: sha512-Wd6FeDAxNuJ3/YBYhgw/1g+BWMRlHtR0aaMwBW9uPnCvAVvfyLhdy/nC4OJpARueRVE0jfln71T9j4BLkGrHOw==}
+  '@trigger.dev/platform@1.7.0':
+    resolution: {integrity: sha512-mHKwt6gOB77KZS/P4wPwPaQ+DW6XUKoBf1ZhnWTTRI0SxT4NWm4Lme8cCuXj4jg2nwjWRv/4KtdV0nc8NUH4ag==}
     peerDependencies:
       zod: 4.6.7
 
@@ -24006,7 +24006,7 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  '@trigger.dev/platform@1.6.0(zod@4.6.7)':
+  '@trigger.dev/platform@1.7.0(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 

@@ -172,6 +172,14 @@ export default function ChoosePlanPage() {
     downgradesAt,
   } = loaderData;
 
+  const currentPlanLabel = planLabel(
+    v3Subscription?.plan,
+    v3Subscription?.canceledAt !== undefined,
+    billingMovesAt && billingMovesToPlan
+      ? { ...billingMovesToPlan, startsAt: billingMovesAt }
+      : scheduledPlan
+  );
+
   return (
     <PageContainer>
       <NavBar>
@@ -213,13 +221,7 @@ export default function ChoosePlanPage() {
             <div className="flex flex-col gap-y-3 divide-grid-bright rounded-sm border border-grid-bright bg-background-bright py-2 pr-1 text-text-bright lg:w-fit lg:flex-row lg:items-center lg:divide-x">
               <div className="flex gap-2 px-3 lg:items-center">
                 <StarIcon className="size-5 min-w-5 lg:-mt-0.5" />
-                {planLabel(
-                  v3Subscription?.plan,
-                  v3Subscription?.canceledAt !== undefined,
-                  billingMovesAt && billingMovesToPlan
-                    ? { ...billingMovesToPlan, startsAt: billingMovesAt }
-                    : scheduledPlan
-                )}
+                {currentPlanLabel}
               </div>
               {v3Subscription?.isPaying ? (
                 <div className="flex gap-2 px-3 lg:items-center">
@@ -234,24 +236,38 @@ export default function ChoosePlanPage() {
                 </div>
               ) : null}
             </div>
-            <div>
-              <PricingPlans
-                plans={loaderData.plans}
-                concurrencyAddOnPricing={loaderData.addOnPricing.concurrency}
-                subscription={v3Subscription}
-                organizationSlug={organizationSlug}
-                hasPromotedPlan={false}
-                periodEnd={periodEnd}
-                awaitsCardVerification={deploysAwaitCardVerification}
-                scheduledPlan={pendingPlanOf(
-                  scheduledPlan,
-                  billingMovesAt,
-                  billingMovesToPlan,
-                  v3Subscription?.plan?.code
-                )}
-                downgradesAt={downgradesAt ?? billingMovesAt}
-              />
-            </div>
+            {v3Subscription?.canChangePlan === false ? (
+              <Callout
+                variant="info"
+                cta={
+                  <Feedback
+                    defaultValue="enterprise"
+                    button={<Button variant="secondary/small">Contact us</Button>}
+                  />
+                }
+              >
+                Your plan is managed by our team. Contact us to change it.
+              </Callout>
+            ) : (
+              <div>
+                <PricingPlans
+                  plans={loaderData.plans}
+                  concurrencyAddOnPricing={loaderData.addOnPricing.concurrency}
+                  subscription={v3Subscription}
+                  organizationSlug={organizationSlug}
+                  hasPromotedPlan={false}
+                  periodEnd={periodEnd}
+                  awaitsCardVerification={deploysAwaitCardVerification}
+                  scheduledPlan={pendingPlanOf(
+                    scheduledPlan,
+                    billingMovesAt,
+                    billingMovesToPlan,
+                    v3Subscription?.plan?.code
+                  )}
+                  downgradesAt={downgradesAt ?? billingMovesAt}
+                />
+              </div>
+            )}
           </div>
         ) : (
           <MainCenteredContainer className="max-w-md">
@@ -267,6 +283,9 @@ export default function ChoosePlanPage() {
                 />
               }
             >
+              <Paragraph spacing variant="small">
+                {currentPlanLabel}
+              </Paragraph>
               <Paragraph spacing variant="small">
                 Your billing is managed by our team.
               </Paragraph>
@@ -354,7 +373,14 @@ function planLabel(
   }
 
   if (plan.type === "enterprise") {
-    return "You're on the Enterprise plan";
+    const text = plan.badge ? `You're on the ${plan.title} plan` : "You're on the Enterprise plan";
+    if (!next || next.code === plan.code) return text;
+    return (
+      <>
+        {text}. From <DateTime includeTime={false} date={next.startsAt} timeZone="UTC" /> you're on
+        the {next.title} plan.
+      </>
+    );
   }
 
   const text = `You're on the $${plan.tierPrice}/mo ${plan.title} plan`;

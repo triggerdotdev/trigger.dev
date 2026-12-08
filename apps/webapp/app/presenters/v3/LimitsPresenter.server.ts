@@ -195,7 +195,10 @@ export class LimitsPresenter extends BasePresenter {
     // Get current plan from billing service
     const currentPlan = await getCurrentPlan(organizationId);
     const limits = currentPlan?.v3Subscription?.plan?.limits;
-    const isOnTopPlan = currentPlan?.v3Subscription?.plan?.code === "v3_pro_1";
+    // A custom plan that can't change plan has nothing to upgrade to.
+    const isOnTopPlan =
+      currentPlan?.v3Subscription?.plan?.code === "v3_pro_1" ||
+      currentPlan?.v3Subscription?.canChangePlan === false;
     // Same gate as the scheduled task page's purchase button (ScheduleListPresenter).
     // Cached because this page polls. Started now and awaited at the end so it overlaps
     // with the queries below.

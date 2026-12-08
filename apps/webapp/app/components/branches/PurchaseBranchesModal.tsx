@@ -15,7 +15,7 @@ import { InputNumberStepper } from "~/components/primitives/InputNumberStepper";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { SpinnerWhite } from "~/components/primitives/Spinner";
-import { useShowSelfServe } from "~/hooks/useShowSelfServe";
+import { useCanManageAddOns } from "~/hooks/useShowSelfServe";
 import { PurchaseSchema } from "~/routes/resources.orgs.$organizationSlug.branches-addon";
 import { cn } from "~/utils/cn";
 import { parseWithZod } from "~/utils/conform";
@@ -46,7 +46,7 @@ export function PurchaseBranchesModal({
   canManageBilling: boolean;
   triggerButton?: ReactNode;
 }) {
-  const showSelfServe = useShowSelfServe();
+  const canManageAddOns = useCanManageAddOns();
   const fetcher = useFetcher();
   const lastSubmission =
     fetcher.data && typeof fetcher.data === "object" && "status" in fetcher.data
@@ -96,7 +96,7 @@ export function PurchaseBranchesModal({
   const pricePerBranch = branchPricing.centsPerStep / branchPricing.stepSize / 100;
   const title = extraBranches === 0 ? "Purchase extra branches…" : "Add/remove extra branches…";
 
-  if (!showSelfServe) {
+  if (!canManageAddOns) {
     return (
       <Feedback
         defaultValue="enterprise"
