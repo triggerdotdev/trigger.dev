@@ -3297,6 +3297,8 @@ export class WaitpointSystem {
         const mintLegacy =
           !eagerParentRunId &&
           blockingViaBatch &&
+          // A MemoryDB run can hold no Postgres waitpoint.
+          resolveShard(runId) !== MEMORYDB_SHARD_KEY &&
           !(
             blockingBatchId &&
             org &&

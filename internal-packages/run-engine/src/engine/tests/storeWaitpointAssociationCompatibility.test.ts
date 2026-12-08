@@ -1,14 +1,29 @@
 import { deriveRunWaitpointId } from "../waitpointCoordinator/runWaitpointId.js";
-import { containerTestWithIsolatedRedis as containerTest } from "@internal/testcontainers";
-import { hasStoreWaitpoints, RedisSnapshotStore } from "@internal/run-store";
+import {
+  containerTestWithIsolatedRedis as containerTest,
+  hasLocalRedisServer,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+} from "@internal/testcontainers";
+import {
+  ActiveRunStore,
+  hasStoreWaitpoints,
+  MEMORYDB_SHARD_KEY,
+  PostgresRunStore,
+  RedisSnapshotStore,
+  RoutingRunStore,
+} from "@internal/run-store";
 import {
   deriveWaitpointIdFromAnchor,
+  generateFriendlyId,
   generateRunOpsId,
   parseWaitpointId,
   RunId,
 } from "@trigger.dev/core/v3/isomorphic";
-import { createRedisClient } from "@internal/redis";
-import { describe, expect, vi } from "vitest";
+import { createRedisClient, createRedisClusterClient, type Cluster } from "@internal/redis";
+import { afterAll, beforeAll, describe, expect, vi } from "vitest";
+import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
+import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
 import {
@@ -301,6 +316,251 @@ describe("storeWaitpointAssociationCompatibility", () => {
           await engine.quit();
           await store.quit();
 
+          await snapshotStore.quit();
+        }
+      }
+    );
+  });
+
+  describe.skipIf(!hasLocalRedisServer())(
+    "Lazy RUN association through an older batch for a MemoryDB run",
+    () => {
+      let cluster: LocalRedisCluster;
+      let redis: Cluster;
+
+      beforeAll(async () => {
+        cluster = await startLocalRedisCluster();
+        redis = createRedisClusterClient({ nodes: cluster.nodes });
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          try {
+            await redis.set("{probe}ready", "1");
+            break;
+          } catch (error) {
+            if (Date.now() > deadline) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        }
+      });
+
+      afterAll(async () => {
+        await redis?.quit();
+        await cluster?.stop();
+      });
+
+      // Catches: a late wait through a batch with no native store owner that mints a Postgres
+      // waitpoint for a MemoryDB run (refused), or a store waitpoint the parent never resumes on.
+      containerTest(
+        "getOrCreateRunWaitpoint through an older batch mints a store waitpoint and the parent resumes",
+        async ({ prisma, redisOptions }) => {
+          const refusals: string[] = [];
+          let routing: RoutingRunStore;
+          const memoryDb = new ActiveRunStore({
+            client: redis,
+            resolveCompletedWaitpointsWithContext: (args) =>
+              createCompletedWaitpointResolver(routing)(args),
+          });
+          const watched = new Proxy(memoryDb, {
+            get(target, key) {
+              const value = Reflect.get(target, key, target);
+              if (typeof value !== "function") return value;
+              return (...args: unknown[]) => {
+                const record = (error: unknown) => {
+                  if ((error as Error)?.name === "ActiveRunStoreUnsupportedError") {
+                    refusals.push(
+                      `${String(key)} (${(error as { detail?: string }).detail ?? ""})`
+                    );
+                  }
+                  throw error;
+                };
+                try {
+                  const result = value.apply(target, args);
+                  return result instanceof Promise ? result.catch(record) : result;
+                } catch (error) {
+                  return record(error);
+                }
+              };
+            },
+          });
+          routing = new RoutingRunStore({
+            new: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+            legacy: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+            shards: [{ key: MEMORYDB_SHARD_KEY, store: watched as unknown as ActiveRunStore }],
+            memoryDbGate: {
+              bornHere: () => false,
+              organizationOpens: async () => true,
+              archiveFlagsOn: async () => false,
+            },
+          });
+          const store = new WaitpointStoreCoordinator({ redisOptions });
+          const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+          const engine = makeEngine(prisma, redisOptions, {
+            store,
+            enabled: true,
+            snapshotStore,
+            runStore: routing,
+          });
+          try {
+            // A migration drops this foreign key; the test schema still has it, and the Postgres
+            // parent's resume links the store waitpoint, which has no Postgres row.
+            await prisma.$executeRawUnsafe(
+              'ALTER TABLE "_completedWaitpoints" DROP CONSTRAINT IF EXISTS "_completedWaitpoints_B_fkey"'
+            );
+            const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+            const orgId = env.organization.id;
+            await setupBackgroundWorker(engine, env, ["parent-task", "child-task"]);
+
+            const parent = await triggerRun(engine, env, prisma, {
+              friendlyId: `run_${generateRunOpsId()}`,
+              taskIdentifier: "parent-task",
+            });
+            await dequeueAndStart(engine, "c_parent_memorydb_batch");
+
+            // An existing MemoryDB run with no association, and an older batch with no native owner.
+            const child = await triggerRun(engine, env, prisma, {
+              friendlyId: `run_${generation3RunId()}`,
+              taskIdentifier: "child-task",
+            });
+            const batch = await prisma.batchTaskRun.create({
+              data: {
+                id: generateRunOpsId(),
+                friendlyId: `batch_${generateRunOpsId()}`,
+                runtimeEnvironmentId: env.id,
+              },
+            });
+
+            const waitpoint = await engine.getOrCreateRunWaitpoint({
+              runId: child.id,
+              projectId: env.project.id,
+              environmentId: env.id,
+              blockingParentRunId: parent.id,
+              organizationId: orgId,
+              blockingViaBatch: true,
+              blockingBatchId: batch.id,
+            });
+            expect(waitpoint.id).toBe(deriveWaitpointIdFromAnchor(child.id, "RUN"));
+            expect(parseWaitpointId(waitpoint.id).format).not.toBe("legacy");
+            expect(await store.probeWaitpointPresence(waitpoint.id)).toBe("present");
+            expect(
+              await prisma.waitpoint.count({ where: { completedByTaskRunId: child.id } })
+            ).toBe(0);
+
+            const blockOperation = await engine.waitpointSystem.buildStoreBlockOperation({
+              runId: parent.id,
+              waitpointId: waitpoint.id,
+              organizationId: orgId,
+            });
+            await engine.blockRunWithWaitpoint({
+              runId: parent.id,
+              waitpoints: waitpoint.id,
+              projectId: env.project.id,
+              organizationId: orgId,
+              blockOperation,
+              batch: { id: batch.id, index: 0 },
+            });
+            const attempt = await dequeueAndStart(engine, "c_child_memorydb_batch");
+            expect(attempt.run.id).toBe(child.id);
+            await engine.completeRunAttempt({
+              runId: child.id,
+              snapshotId: attempt.snapshot.id,
+              completion: {
+                id: child.id,
+                ok: true,
+                output: "true",
+                outputType: "application/json",
+              },
+            });
+            await vi.waitFor(
+              async () => {
+                const resumed = await engine.getRunExecutionData({ runId: parent.id });
+                expect(
+                  resumed?.snapshot.executionStatus,
+                  "the parent never resumed: executionStatus"
+                ).toBe("EXECUTING");
+                expect(resumed?.completedWaitpoints).toContainEqual(
+                  expect.objectContaining({
+                    id: waitpoint.id,
+                    output: "true",
+                    outputIsError: false,
+                  })
+                );
+              },
+              { timeout: 10_000, interval: 100 }
+            );
+            expect(refusals, `the store refused: ${refusals.join(", ")}`).toEqual([]);
+          } finally {
+            await engine.quit();
+            await store.quit();
+            await snapshotStore.quit();
+          }
+        }
+      );
+    }
+  );
+
+  describe("Lazy RUN association through an older batch for other ids", () => {
+    // Catches: a MemoryDB id check on the late-wait mint that changes the choice or the store-routing
+    // reads for a run-ops or legacy id waiting through an older batch.
+    containerTest(
+      "getOrCreateRunWaitpoint through an older batch reads the batch's routing and mints LEGACY for run-ops and legacy ids",
+      async ({ prisma, redisOptions }) => {
+        const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+        const store = new WaitpointStoreCoordinator({ redisOptions });
+        const engine = makeEngine(prisma, redisOptions, { store, snapshotStore });
+        const routingReads = vi.spyOn(engine.waitpointSystem, "isStoreRoutingEnabled");
+        const batchReads = vi.spyOn(engine.waitpointSystem, "nativeBatchWaitpointId");
+        try {
+          const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+          const orgId = env.organization.id;
+          await setupBackgroundWorker(engine, env, ["parent-task", "child-task"]);
+
+          const parent = await triggerRun(engine, env, prisma, {
+            friendlyId: `run_${generateRunOpsId()}`,
+            taskIdentifier: "parent-task",
+          });
+          await dequeueAndStart(engine, "c_parent_other_ids");
+          const batch = await prisma.batchTaskRun.create({
+            data: {
+              id: generateRunOpsId(),
+              friendlyId: `batch_${generateRunOpsId()}`,
+              runtimeEnvironmentId: env.id,
+            },
+          });
+
+          for (const friendlyId of [`run_${generateRunOpsId()}`, generateFriendlyId("run")]) {
+            const child = await triggerRun(engine, env, prisma, {
+              friendlyId,
+              taskIdentifier: "child-task",
+            });
+            routingReads.mockClear();
+            batchReads.mockClear();
+            const waitpoint = await engine.getOrCreateRunWaitpoint({
+              runId: child.id,
+              projectId: env.project.id,
+              environmentId: env.id,
+              blockingParentRunId: parent.id,
+              organizationId: orgId,
+              blockingViaBatch: true,
+              blockingBatchId: batch.id,
+            });
+
+            expect(
+              [routingReads.mock.calls.length, batchReads.mock.calls.length],
+              friendlyId
+            ).toEqual([1, 1]);
+            expect(parseWaitpointId(waitpoint.id).format, friendlyId).toBe("legacy");
+            expect(
+              await prisma.waitpoint.count({ where: { completedByTaskRunId: child.id } }),
+              friendlyId
+            ).toBe(1);
+            expect(
+              await store.probeWaitpointPresence(deriveWaitpointIdFromAnchor(child.id, "RUN")!),
+              friendlyId
+            ).toBe("absent");
+          }
+        } finally {
+          await engine.quit();
+          await store.quit();
           await snapshotStore.quit();
         }
       }

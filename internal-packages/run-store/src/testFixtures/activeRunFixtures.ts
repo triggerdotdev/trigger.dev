@@ -12,6 +12,7 @@ import type {
   ExpireSnapshotInput,
   LockRunData,
   LockSnapshotInput,
+  RescheduleSnapshotInput,
   RunStore,
 } from "../types.js";
 
@@ -215,8 +216,7 @@ export function generation3RunId(): string {
  * A create input in the shape the run-ops store tests build, with the public id `run_<runId>`,
  * synthetic organisation, project and environment ids, and every field the active run store's
  * create serves set to a value other than its create default. It leaves out the fields of the
- * groups that store refuses at create: parent and child, batch membership, idempotency keys, delay
- * and debounce.
+ * groups that store refuses at create: parent and child, and batch membership.
  */
 export function buildActiveRunCreateInput(
   runId: string,
@@ -298,6 +298,35 @@ export function buildActiveRunCreateInput(
       organizationId: snapshotOrganizationId,
       ...overrides.snapshot,
     },
+  };
+}
+
+/**
+ * A delayed run's create input, as `RunEngine.trigger` builds it: status `DELAYED`, the delay and the
+ * queue timestamp at `delayUntil`, and the `DELAYED` birth entry.
+ */
+export function buildActiveRunDelayedInput(runId: string, delayUntil: Date): CreateRunInput {
+  return buildActiveRunCreateInput(runId, {
+    data: { status: "DELAYED", delayUntil, queueTimestamp: delayUntil },
+    snapshot: { executionStatus: "DELAYED", description: "Run is delayed", runStatus: "DELAYED" },
+  });
+}
+
+/**
+ * The snapshot `DelayedRunSystem.rescheduleDelayedRun` passes to `rescheduleRun`, in the tenant of
+ * the run `buildActiveRunCreateInput` creates (the record's organisation, not the create
+ * snapshot's), with `extra` spread over it.
+ */
+export function buildActiveRunRescheduleSnapshot(
+  runId: string,
+  extra: Partial<RescheduleSnapshotInput> = {}
+): RescheduleSnapshotInput {
+  return {
+    environmentId: `env_${runId}`,
+    environmentType: "PRODUCTION",
+    projectId: `proj_${runId}`,
+    organizationId: `org_${runId}`,
+    ...extra,
   };
 }
 

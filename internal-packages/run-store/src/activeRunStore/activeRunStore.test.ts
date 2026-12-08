@@ -56,9 +56,11 @@ import {
 import {
   buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
+  buildActiveRunDelayedInput,
   buildActiveRunExpireInput,
   buildActiveRunFailedInput,
   buildActiveRunLockInput,
+  buildActiveRunRescheduleSnapshot,
   buildActiveRunSnapshotInput,
   generation3RunId,
 } from "../testFixtures/activeRunFixtures.js";
@@ -205,6 +207,9 @@ const READ_ARGUMENTS: ReadonlySet<string> = new Set([
   "parkPendingVersion",
   "promotePendingVersionRuns",
   "expireParkedRun",
+  "rescheduleRun",
+  "enqueueDelayedRun",
+  "rewriteDebouncedRun",
 ]);
 const REFUSED_OPERATIONS = RUN_STORE_METHOD_NAMES.filter((name) => !READ_ARGUMENTS.has(name));
 
@@ -505,8 +510,11 @@ const FINAL_RUN_STATUSES = [
 // Snapshot times far from the test's clock.
 const at = (seconds: number) => new Date(Date.UTC(2026, 2, 1, 11, 0, seconds));
 
-function birthInput(runId: string) {
-  return buildActiveRunCreateInput(runId, { snapshot: { id: `birth_${runId}`, createdAt: at(0) } });
+function birthInput(runId: string, data: Partial<CreateRunData> = {}) {
+  return buildActiveRunCreateInput(runId, {
+    data,
+    snapshot: { id: `birth_${runId}`, createdAt: at(0) },
+  });
 }
 
 function checkpointInput(runId: string, id: string): StateHeldCheckpointInput {
@@ -741,8 +749,8 @@ const FIRST_ATTEMPT = {
 const STATUS_SELECT = { select: { id: true, status: true } };
 
 // Created, then locked on its birth entry (head `lock_<run id>`).
-async function createdAndLocked(store: RunStore, runId: string) {
-  await store.createRun(birthInput(runId));
+async function createdAndLocked(store: RunStore, runId: string, data: Partial<CreateRunData> = {}) {
+  await store.createRun(birthInput(runId, data));
   await store.lockRunToWorker(
     runId,
     buildActiveRunLockInput(runId, {
@@ -1588,11 +1596,6 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
           ["parentTaskRunId", "run_parent", "parentAndChild"],
           ["rootTaskRunId", "run_root", "parentAndChild"],
           ["batchId", "batch_x", "batchMembership"],
-          ["idempotencyKey", "key", "idempotencyKeyFields"],
-          ["idempotencyKeyExpiresAt", new Date(), "idempotencyKeyFields"],
-          ["idempotencyKeyOptions", { key: "key" }, "idempotencyKeyFields"],
-          ["delayUntil", new Date(), "delayAndRescheduling"],
-          ["debounce", { key: "debounce" }, "debounce"],
           ["friendlyId", `run_other${runId}`, "friendlyId"],
           ["organizationId", "", "organizationId"],
         ] as const
@@ -3102,7 +3105,6 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         idempotencyKeys: ["key"],
       }),
       await store.countBatchTaskRunItems({ batchTaskRunId: `batch_${runId}` }),
-      await store.clearIdempotencyKey({ byId: { runId, idempotencyKey: "key" } }),
       await store.clearIdempotencyKey({
         byPredicate: {
           idempotencyKey: "key",
@@ -3110,18 +3112,8 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
           runtimeEnvironmentId: `env_${runId}`,
         },
       }),
-      await store.clearIdempotencyKey({ byFriendlyIds: [`run_${runId}`] }),
     ];
-    expect(answers).toEqual([
-      ...Array(7).fill(null),
-      [],
-      [],
-      [],
-      0,
-      { count: 0 },
-      { count: 0 },
-      { count: 0 },
-    ]);
+    expect(answers).toEqual([...Array(7).fill(null), [], [], [], 0, { count: 0 }]);
 
     const legacyCalls: string[] = [];
     const newCalls: string[] = [];
@@ -7147,6 +7139,429 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     // Each node's MONITOR streams on its own, so commands sent to two nodes at once (the span
     // entries) arrive in either order: compare them as a set with counts.
     expect((await shape(resolving, third)).sort()).toEqual((await shape(store, second)).sort());
+  });
+
+  // Catches: a reschedule, delayed enqueue, rewrite or key clear that is not one script in the run's
+  // slot, raises the change sequence other than once, keeps a lifetime, writes its entry with a head
+  // guard or for another tenant, writes when its condition fails or for a run not held, does not
+  // list a completed run again once cleared, sends a script for an id this store cannot hold or one
+  // per repeated id or one at a time, answers a run not held other than as the counterpart's call
+  // does, or is served inside a unit.
+  it("delay, debounce and key fields", async () => {
+    const strict = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    const delayed = async (runId: string, delayUntil = at(30)) => {
+      const input = buildActiveRunDelayedInput(runId, delayUntil);
+      await store.createRun({
+        ...input,
+        snapshot: { ...input.snapshot, id: `birth_${runId}`, createdAt: at(0) },
+      });
+      return runId;
+    };
+    const keyedData = (runId: string): Partial<CreateRunData> => ({
+      idempotencyKey: `key_${runId}`,
+      idempotencyKeyExpiresAt: new Date("2026-03-02T12:00:00.000Z"),
+      idempotencyKeyOptions: { key: "user-key", scope: "global" },
+    });
+    const keyed = async (runId: string) => {
+      await store.createRun(birthInput(runId, keyedData(runId)));
+      return runId;
+    };
+    const snapshotOf = (runId: string, extra: Record<string, unknown> = {}) =>
+      buildActiveRunRescheduleSnapshot(runId, {
+        id: `resched_${runId}`,
+        createdAt: at(5),
+        ...extra,
+      });
+    const lifetimes = async (runId: string) => {
+      const ttls: Array<[string, number]> = [];
+      for (const key of Object.values(runKeys(runId))) {
+        if ((await client.exists(key)) === 1) ttls.push([key, await client.pttl(key)]);
+      }
+      return ttls;
+    };
+    const noLifetime = async (runId: string, label: string) => {
+      const ttls = await lifetimes(runId);
+      expect(ttls.length, label).toBeGreaterThan(0);
+      for (const [key, ttl] of ttls) expect(ttl, `${label}: ${key}`).toBe(-1);
+    };
+    const latestOf = async (runId: string) => {
+      const latest = await store.findLatestExecutionSnapshot(runId);
+      return [
+        latest?.id,
+        latest?.executionStatus,
+        (latest?.metadata as any)?.snapshotStore?.residency,
+      ];
+    };
+
+    // Each write on a run in its accepted state: one script, one commit, no lifetime.
+    const writes: Array<
+      [string, (runId: string) => Promise<string>, (runId: string) => Promise<unknown>]
+    > = [
+      [
+        "rescheduleRun with a snapshot",
+        (r) => delayed(r),
+        (r) =>
+          store.rescheduleRun(r, {
+            delayUntil: at(40),
+            queueTimestamp: at(40),
+            snapshot: snapshotOf(r),
+          }),
+      ],
+      ["rescheduleRun", (r) => delayed(r), (r) => store.rescheduleRun(r, { delayUntil: at(40) })],
+      [
+        "enqueueDelayedRun",
+        (r) => delayed(r),
+        (r) => store.enqueueDelayedRun(r, { queuedAt: at(31) }),
+      ],
+      [
+        "rewriteDebouncedRun",
+        (r) => delayed(r),
+        (r) =>
+          store.rewriteDebouncedRun(r, {
+            payload: '{"second":true}',
+            payloadType: "application/json",
+            runTags: ["new-tag"],
+          }),
+      ],
+      [
+        "clearIdempotencyKey by id",
+        keyed,
+        (r) => store.clearIdempotencyKey({ byId: { runId: r, idempotencyKey: `key_${r}` } }),
+      ],
+      [
+        "clearIdempotencyKey by public ids",
+        keyed,
+        (r) => store.clearIdempotencyKey({ byFriendlyIds: [`run_${r}`] }),
+      ],
+    ];
+    for (const [label, setUp, write] of writes) {
+      const runId = await setUp(generation3RunId());
+      await consumedPendingChange(client, runId);
+      const before = await beforeMeasuredWrite(client, runId);
+      const from = await monitor.mark();
+      await write(runId);
+      const commands = await commandsSince(monitor, from);
+      await expectOneCommit(client, runId, label, before, commands);
+      expect(
+        clientCalls(commands).map((c) => [isScript(c), keysOf(c)]),
+        label
+      ).toEqual([[true, activeRunWriteKeys(runId)]]);
+      await noLifetime(runId, label);
+      await expectUnlisted(client, runId, label);
+      expect(await latestOf(runId), label).toEqual(
+        label === "rescheduleRun with a snapshot"
+          ? [`resched_${runId}`, "DELAYED", "redis-primary"]
+          : [
+              `birth_${runId}`,
+              label.startsWith("clear") ? "RUN_CREATED" : "DELAYED",
+              "redis-primary",
+            ]
+      );
+    }
+
+    // A run delayed by a year, then rescheduled to two years ahead, keeps every key with no lifetime.
+    const yearAhead = generation3RunId();
+    await delayed(yearAhead, new Date(Date.now() + 365 * 24 * 3600_000));
+    await noLifetime(yearAhead, "delayed a year ahead");
+    await store.rescheduleRun(yearAhead, {
+      delayUntil: new Date(Date.now() + 2 * 365 * 24 * 3600_000),
+      snapshot: snapshotOf(yearAhead),
+    });
+    await noLifetime(yearAhead, "rescheduled two years ahead");
+
+    // A write the run's key, tenant or absence refuses changes no key.
+    const unchanged = async (
+      label: string,
+      runId: string,
+      write: () => Promise<unknown>,
+      expected: (outcome: unknown) => void
+    ) => {
+      const state = await runState(client, runId);
+      const entries = await outflowEntries(client, runId);
+      const mark = await client.get(outflowMarkKey(runId));
+      expected(await write().catch((error) => error));
+      expect(await runState(client, runId), label).toEqual(state);
+      expect(await outflowEntries(client, runId), label).toEqual(entries);
+      expect(await client.get(outflowMarkKey(runId)), label).toBe(mark);
+    };
+    const countOf = (count: number) => (outcome: unknown) => expect(outcome).toEqual({ count });
+    const throws = (error: unknown) => (outcome: unknown) => expect(outcome).toBeInstanceOf(error);
+    const otherKey = await keyed(generation3RunId());
+    await consumedPendingChange(client, otherKey);
+    await unchanged(
+      "clear by id with another key",
+      otherKey,
+      () => store.clearIdempotencyKey({ byId: { runId: otherKey, idempotencyKey: "key_other" } }),
+      countOf(0)
+    );
+    const tenant = await delayed(generation3RunId());
+    await unchanged(
+      "rescheduleRun in another organisation",
+      tenant,
+      () =>
+        store.rescheduleRun(tenant, {
+          delayUntil: at(40),
+          snapshot: snapshotOf(tenant, { organizationId: "org_other" }),
+        }),
+      throws(SnapshotWriteUnavailableError)
+    );
+    for (const [form, target] of [
+      ["notFound", store],
+      ["error", strict],
+    ] as const) {
+      const absent = generation3RunId();
+      const notHeld = throws(ActiveRunNotHeldError);
+      const absentWrites: Array<[string, () => Promise<unknown>, (outcome: unknown) => void]> = [
+        [
+          "rescheduleRun",
+          () => target.rescheduleRun(absent, { delayUntil: at(40), snapshot: snapshotOf(absent) }),
+          notHeld,
+        ],
+        [
+          "rescheduleRun without a snapshot",
+          () => target.rescheduleRun(absent, { delayUntil: at(40) }),
+          notHeld,
+        ],
+        [
+          "enqueueDelayedRun",
+          () => target.enqueueDelayedRun(absent, { queuedAt: at(31) }),
+          notHeld,
+        ],
+        [
+          "rewriteDebouncedRun",
+          () =>
+            target.rewriteDebouncedRun(absent, { payload: "{}", payloadType: "application/json" }),
+          notHeld,
+        ],
+        [
+          "clearIdempotencyKey by id",
+          () =>
+            target.clearIdempotencyKey({
+              byId: { runId: absent, idempotencyKey: `key_${absent}` },
+            }),
+          form === "error" ? notHeld : countOf(0),
+        ],
+      ];
+      for (const [label, write, expected] of absentWrites) {
+        await unchanged(`${label} (${form})`, absent, write, expected);
+      }
+      // A held run and a run not held: the held one is cleared and counted either way.
+      const held = await keyed(generation3RunId());
+      const missing = generation3RunId();
+      const outcome: any = await target
+        .clearIdempotencyKey({ byFriendlyIds: [`run_${held}`, `run_${missing}`] })
+        .catch((error) => error);
+      if (form === "notFound") {
+        expect(outcome, form).toEqual({ count: 1 });
+      } else {
+        expect(outcome, form).toBeInstanceOf(ActiveRunNotHeldError);
+        expect([outcome.runIds, outcome.heldResult], form).toEqual([[missing], { count: 1 }]);
+      }
+      expect(await client.hexists(activeRunRecordKey(held), "idempotencyKey"), form).toBe(0);
+      expect(await client.exists(activeRunRecordKey(missing)), form).toBe(0);
+    }
+
+    // On a completed keyed run, once the mark is cleared, each write lists the run again.
+    const completed = generation3RunId();
+    await createdAndLocked(store, completed, keyedData(completed));
+    await store.completeAttemptSuccess(completed, completionOf(completed), STATUS_SELECT);
+    let entry = await expectListed(client, completed, "completed");
+    const again: Array<[string, () => Promise<unknown>]> = [
+      [
+        "clearIdempotencyKey by id",
+        () =>
+          store.clearIdempotencyKey({
+            byId: { runId: completed, idempotencyKey: `key_${completed}` },
+          }),
+      ],
+      [
+        "clearIdempotencyKey by public ids",
+        () => store.clearIdempotencyKey({ byFriendlyIds: [`run_${completed}`] }),
+      ],
+      [
+        "rewriteDebouncedRun",
+        () =>
+          store.rewriteDebouncedRun(completed, {
+            payload: '{"second":true}',
+            payloadType: "application/json",
+          }),
+      ],
+    ];
+    for (const [label, write] of again) {
+      await client.eval(
+        CLEAR_MARK_LUA,
+        2,
+        outflowMarkKey(completed),
+        outflowStreamKeyForRun(completed),
+        entry
+      );
+      await expectUnlisted(client, completed, `${label}: cleared`);
+      expect(await write(), label).toEqual(
+        label.startsWith("clear") ? { count: 1 } : expect.anything()
+      );
+      const next = await expectListed(client, completed, `${label}: again`);
+      expect(next, label).not.toBe(entry);
+      entry = next;
+    }
+
+    // A clear by public ids sends one script per distinct id of the MemoryDB shape, and nothing else.
+    const [first, second] = [await keyed(generation3RunId()), await keyed(generation3RunId())];
+    const never = generation3RunId();
+    const fanFrom = await monitor.mark();
+    expect(
+      await store.clearIdempotencyKey({
+        byFriendlyIds: [
+          `run_${first}`,
+          `run_${second}`,
+          `run_${never}`,
+          `run_${first}`,
+          first,
+          `run_${generateRunOpsId()}`,
+        ],
+      })
+    ).toEqual({ count: 2 });
+    const fanCalls = clientCalls(await commandsSince(monitor, fanFrom));
+    expect(fanCalls.every(isScript)).toBe(true);
+    expect(fanCalls.map((c) => keysOf(c).join(" ")).sort()).toEqual(
+      [first, second, never].map((id) => activeRunWriteKeys(id).join(" ")).sort()
+    );
+    // Its writes are sent all at once: with a script per distinct id, every one is in flight together.
+    // A write is picked out by the record key it is sent with (its first key), not by a script name.
+    const together: string[] = [];
+    for (let i = 0; i < 5; i++) together.push(await keyed(generation3RunId()));
+    const records = new Set(together.map((id) => activeRunRecordKey(id)));
+    let inFlight = 0;
+    let mostInFlight = 0;
+    const track = async (send: () => unknown) => {
+      inFlight++;
+      mostInFlight = Math.max(mostInFlight, inFlight);
+      try {
+        return await send();
+      } finally {
+        inFlight--;
+      }
+    };
+    const counting = new Proxy(client, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) =>
+          typeof args[1] === "string" && records.has(args[1])
+            ? track(() => value.apply(target, args))
+            : value.apply(target, args);
+      },
+    });
+    expect(
+      await new ActiveRunStore({ client: counting }).clearIdempotencyKey({
+        byFriendlyIds: together.map((id) => `run_${id}`),
+      })
+    ).toEqual({ count: 5 });
+    expect(mostInFlight).toBe(5);
+
+    const noneFrom = await monitor.mark();
+    expect(
+      await store.clearIdempotencyKey({
+        byFriendlyIds: [
+          `run_${generateRunOpsId()}`,
+          `run_${generateRunOpsIdV2("a")}`,
+          `run_${RUN_IDS[0]}`,
+        ],
+      })
+    ).toEqual({ count: 0 });
+    expect(await commandsSince(monitor, noneFrom)).toEqual([]);
+
+    // No look-up by key: a held key is not found, and a clear by key clears nothing.
+    const byKey = await keyed(generation3RunId());
+    const keyFrom = await monitor.mark();
+    expect([
+      await store.findRun({
+        idempotencyKey: `key_${byKey}`,
+        runtimeEnvironmentId: `env_${byKey}`,
+        taskIdentifier: "create-task",
+      }),
+      await store.findRunsByIdempotencyKeys({
+        runtimeEnvironmentId: `env_${byKey}`,
+        taskIdentifier: "create-task",
+        idempotencyKeys: [`key_${byKey}`],
+      }),
+      await store.clearIdempotencyKey({
+        byPredicate: {
+          idempotencyKey: `key_${byKey}`,
+          taskIdentifier: "create-task",
+          runtimeEnvironmentId: `env_${byKey}`,
+        },
+      }),
+    ]).toEqual([null, [], { count: 0 }]);
+    expect(await commandsSince(monitor, keyFrom)).toEqual([]);
+    expect(await client.hget(activeRunRecordKey(byKey), "idempotencyKey")).toBe(`key_${byKey}`);
+
+    // Inside a unit each of these writes refuses and sends no command.
+    const inUnit = await keyed(generation3RunId());
+    await store.runInTransaction(inUnit, async (unit) => {
+      const calls: Array<[string, () => Promise<unknown>]> = [
+        ["rescheduleRun", () => unit.rescheduleRun(inUnit, { delayUntil: at(40) })],
+        ["enqueueDelayedRun", () => unit.enqueueDelayedRun(inUnit, { queuedAt: at(31) })],
+        [
+          "rewriteDebouncedRun",
+          () =>
+            unit.rewriteDebouncedRun(inUnit, { payload: "{}", payloadType: "application/json" }),
+        ],
+        [
+          "clearIdempotencyKey",
+          () =>
+            unit.clearIdempotencyKey({ byId: { runId: inUnit, idempotencyKey: `key_${inUnit}` } }),
+        ],
+        [
+          "clearIdempotencyKey",
+          () => unit.clearIdempotencyKey({ byFriendlyIds: [`run_${inUnit}`] }),
+        ],
+      ];
+      for (const [name, call] of calls) {
+        const callFrom = await monitor.mark();
+        const error: any = await call().catch((e) => e);
+        expect(await commandsSince(monitor, callFrom), name).toEqual([]);
+        expect([error?.constructor, error?.operation, error?.detail], name).toEqual([
+          ActiveRunStoreUnsupportedError,
+          name,
+          "inside a transaction unit",
+        ]);
+      }
+    });
+  });
+
+  // Catches: a key clear, by run id or by public ids, whose reply carries the run's record (its
+  // payload and output included) though its caller answers only a count.
+  it("a key clear reads back none of the record", async () => {
+    const keyed = async () => {
+      const runId = generation3RunId();
+      await store.createRun(
+        birthInput(runId, {
+          idempotencyKey: `key_${runId}`,
+          idempotencyKeyExpiresAt: new Date("2026-03-02T12:00:00.000Z"),
+        })
+      );
+      return runId;
+    };
+    const runIds = [await keyed(), await keyed(), await keyed()];
+    const [byId, first, second] = runIds;
+    const records = new Set(runIds.map(activeRunRecordKey));
+    const from = await monitor.mark();
+    expect([
+      await store.clearIdempotencyKey({ byId: { runId: byId, idempotencyKey: `key_${byId}` } }),
+      await store.clearIdempotencyKey({ byFriendlyIds: [`run_${first}`, `run_${second}`] }),
+    ]).toEqual([{ count: 1 }, { count: 2 }]);
+    // The record reads the scripts make for their replies, without the frame's status and
+    // organisation.
+    const reads = (await commandsSince(monitor, from))
+      .filter(
+        (c) => c.script && records.has(c.args[0]) && (c.name === "hgetall" || c.name === "hmget")
+      )
+      .map((c) => [c.name, ...c.args.slice(1)].join(" "))
+      .filter((read) => read !== "hmget status organizationId");
+    expect(reads).toEqual([]);
+    for (const runId of runIds) {
+      expect(await client.hexists(activeRunRecordKey(runId), "idempotencyKey"), runId).toBe(0);
+    }
   });
 
   // Catches: a read by id with a `select` that reads the whole record (HGETALL, so the payload,

@@ -11,8 +11,7 @@ type WriteResult = Awaited<ReturnType<typeof writeActiveRun>>;
 
 /**
  * A run waiting for a deployed version: parked, promoted, or expired while parked. Each is one
- * `activeRunCommitWriteIndexedStateEveryEntryReturning`, the run-ops Postgres store's update by id.
- * `tx` is not read.
+ * commit script, the run-ops Postgres store's update by id. `tx` is not read.
  */
 export function pendingVersionOperations(
   context: ActiveRunStoreContext

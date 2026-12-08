@@ -69,15 +69,6 @@ function unsupportedDetail(params: CreateRunInput): string | undefined {
   if (isSet(params.associatedWaitpoint)) return "associatedWaitpoint";
   if (isSet(data.parentTaskRunId) || isSet(data.rootTaskRunId)) return "parentAndChild";
   if (isSet(data.batchId)) return "batchMembership";
-  if (
-    isSet(data.idempotencyKey) ||
-    isSet(data.idempotencyKeyExpiresAt) ||
-    isSet(data.idempotencyKeyOptions)
-  ) {
-    return "idempotencyKeyFields";
-  }
-  if (isSet(data.delayUntil)) return "delayAndRescheduling";
-  if (isSet(data.debounce)) return "debounce";
   // The reads find a run by its public id with the prefix removed.
   if (data.friendlyId !== `run_${data.id}`) return "friendlyId";
   // No write changes the organisation, and the write frame lists a final run with the record's.

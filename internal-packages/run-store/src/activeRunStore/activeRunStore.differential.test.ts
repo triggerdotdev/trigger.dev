@@ -45,9 +45,11 @@ import { PostgresRunStore } from "../PostgresRunStore.js";
 import {
   buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
+  buildActiveRunDelayedInput,
   buildActiveRunExpireInput,
   buildActiveRunFailedInput,
   buildActiveRunLockInput,
+  buildActiveRunRescheduleSnapshot,
   buildActiveRunSnapshotInput,
   generation3RunId,
   minimalCreateRunData,
@@ -492,9 +494,10 @@ function snapshotOutcome(snapshot: unknown, { write = false } = {}): unknown {
 // Snapshot times far from the test's clock.
 const snapshotAt = (seconds: number) => new Date(Date.UTC(2026, 2, 1, 12, 0, seconds));
 
-const createdWithBirth = (store: RunStore, runId: string) =>
+const createdWithBirth = (store: RunStore, runId: string, data: Partial<CreateRunData> = {}) =>
   store.createRun(
     buildActiveRunCreateInput(runId, {
+      data,
       snapshot: { id: `birth_${runId}`, createdAt: snapshotAt(0) },
     })
   );
@@ -696,8 +699,8 @@ const versionOf = async (store: RunStore, runId: string) =>
   (await store.findRun({ id: runId }, { select: { metadataVersion: true } }))!.metadataVersion;
 
 // Created, locked and completed.
-async function completedRun(store: RunStore, runId: string) {
-  await lockedAfterBirth(store, runId);
+async function completedRun(store: RunStore, runId: string, data: Partial<CreateRunData> = {}) {
+  await lockedAfterBirth(store, runId, data);
   await store.completeAttemptSuccess(runId, completionInput(runId), { select: { id: true } });
 }
 
@@ -861,8 +864,8 @@ const FIRST_ATTEMPT = {
   annotations: { triggerSource: "sdk", workerCell: "cell-b" },
 };
 
-async function lockedAfterBirth(store: RunStore, runId: string) {
-  await createdWithBirth(store, runId);
+async function lockedAfterBirth(store: RunStore, runId: string, data: Partial<CreateRunData> = {}) {
+  await createdWithBirth(store, runId, data);
   await store.lockRunToWorker(runId, lockInput(runId));
 }
 
@@ -1157,6 +1160,61 @@ async function rootSequence(store: RunStore, runId: string) {
     cancelledRun,
   };
 }
+
+function delayCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Delay and rescheduling", run, ...options };
+}
+
+function debounceCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Debounce", run, ...options };
+}
+
+function keyCase(name: string, run: DifferentialCase["run"]): DifferentialCase {
+  return { name, group: "Idempotency-key fields", run };
+}
+
+// A run delayed until `snapshotAt(30)`, with its `DELAYED` birth entry, and `data` over the create.
+function delayedWithBirth(store: RunStore, runId: string, data: Partial<CreateRunData> = {}) {
+  const input = buildActiveRunDelayedInput(runId, snapshotAt(30));
+  return store.createRun({
+    data: { ...input.data, ...data },
+    snapshot: { ...input.snapshot, id: `birth_${runId}`, createdAt: snapshotAt(0) },
+  });
+}
+
+// `DelayedRunSystem.rescheduleDelayedRun`'s snapshot, with a fixed id and time.
+const rescheduleSnapshot = (runId: string, extra: Record<string, unknown> = {}) =>
+  buildActiveRunRescheduleSnapshot(runId, {
+    id: `resched_${runId}`,
+    createdAt: snapshotAt(5),
+    ...extra,
+  });
+
+const DEBOUNCE_DATA = {
+  debounce: { key: "debounce_key", delay: "5s", createdAt: new Date("2026-03-01T11:59:00.000Z") },
+};
+
+// The idempotency-key fields of a keyed run, its key of its own: the counterpart's unique index on
+// (environment, task, key) refuses a shared one.
+const keyedData = (runId: string): Partial<CreateRunData> => ({
+  idempotencyKey: `key_${runId}`,
+  idempotencyKeyExpiresAt: new Date("2026-03-02T12:00:00.000Z"),
+  idempotencyKeyOptions: { key: "user-key", scope: "global" },
+});
+
+const KEY_READ = {
+  select: { idempotencyKey: true, idempotencyKeyExpiresAt: true, idempotencyKeyOptions: true },
+};
+
+const keyRead = (store: RunStore, runId: string) => store.findRun({ id: runId }, KEY_READ);
 
 const DIFFERENTIAL_CASES: DifferentialCase[] = [
   {
@@ -2651,6 +2709,188 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
     group: "Root sequence",
     run: rootSequence,
   },
+  delayCase("createRun delayed, then the run and the latest", async (store, runId) => {
+    await delayedWithBirth(store, runId);
+    return { run: await store.findRun({ id: runId }), latest: await latestOf(store, runId) };
+  }),
+  delayCase("rescheduleRun with the delay only, then the run", async (store, runId) => {
+    await delayedWithBirth(store, runId);
+    const rescheduled = await store.rescheduleRun(runId, { delayUntil: snapshotAt(40) });
+    return { rescheduled, run: await store.findRun({ id: runId }) };
+  }),
+  delayCase("rescheduleRun with the queue timestamp, then the run", async (store, runId) => {
+    await delayedWithBirth(store, runId);
+    const rescheduled = await store.rescheduleRun(runId, {
+      delayUntil: snapshotAt(40),
+      queueTimestamp: snapshotAt(41),
+    });
+    return { rescheduled, run: await store.findRun({ id: runId }) };
+  }),
+  delayCase("rescheduleRun with a snapshot, then the run and the latest", async (store, runId) => {
+    await delayedWithBirth(store, runId);
+    const rescheduled = await store.rescheduleRun(runId, {
+      delayUntil: snapshotAt(40),
+      queueTimestamp: snapshotAt(40),
+      snapshot: rescheduleSnapshot(runId),
+    });
+    return {
+      rescheduled,
+      run: await store.findRun({ id: runId }),
+      latest: await latestOf(store, runId),
+    };
+  }),
+  delayCase(
+    "rescheduleRun of a parked run with a snapshot, then the latest",
+    async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const rescheduled = await store.rescheduleRun(runId, {
+        delayUntil: snapshotAt(40),
+        snapshot: rescheduleSnapshot(runId, {
+          executionStatus: "RUN_CREATED",
+          runStatus: "PENDING_VERSION",
+          description: "Parked run was rescheduled to a future date",
+        }),
+      });
+      return { rescheduled, latest: await latestOf(store, runId) };
+    }
+  ),
+  delayCase("enqueueDelayedRun of a delayed run, then the run", async (store, runId) => {
+    await delayedWithBirth(store, runId);
+    const enqueued = await store.enqueueDelayedRun(runId, { queuedAt: snapshotAt(31) });
+    return { enqueued, run: await store.findRun({ id: runId }) };
+  }),
+  delayCase(
+    "rescheduleRun for a run never created",
+    (store, runId) =>
+      store.rescheduleRun(runId, {
+        delayUntil: snapshotAt(40),
+        snapshot: rescheduleSnapshot(runId),
+      }),
+    { throws: true }
+  ),
+  delayCase(
+    "enqueueDelayedRun for a run never created",
+    (store, runId) => store.enqueueDelayedRun(runId, { queuedAt: snapshotAt(31) }),
+    { throws: true }
+  ),
+  debounceCase("createRun debounced and delayed, then the run", async (store, runId) => {
+    await delayedWithBirth(store, runId, DEBOUNCE_DATA as Partial<CreateRunData>);
+    return store.findRun({ id: runId });
+  }),
+  ...(
+    [
+      ["the payload only", { payload: '{"second":true}', payloadType: "application/json" }],
+      [
+        "every field",
+        {
+          payload: '{"second":true}',
+          payloadType: "application/json",
+          metadata: '{"meta":2}',
+          metadataType: "application/json",
+          maxAttempts: 7,
+          maxDurationInSeconds: 120,
+          machinePreset: "large-1x",
+          runTags: ["tag-c", "tag-d"],
+        },
+      ],
+      [
+        "new tags",
+        { payload: '{"create":true}', payloadType: "application/super+json", runTags: ["new-tag"] },
+      ],
+    ] as const
+  ).map(([label, data]) =>
+    debounceCase(`rewriteDebouncedRun with ${label}, then the run`, async (store, runId) => {
+      await delayedWithBirth(store, runId, DEBOUNCE_DATA as Partial<CreateRunData>);
+      const rewritten = await store.rewriteDebouncedRun(runId, { ...data } as never);
+      return { rewritten, run: await store.findRun({ id: runId }) };
+    })
+  ),
+  debounceCase("rewriteDebouncedRun of a completed run, then the run", async (store, runId) => {
+    await completedRun(store, runId);
+    const rewritten = await store.rewriteDebouncedRun(runId, {
+      payload: '{"second":true}',
+      payloadType: "application/json",
+    });
+    return { rewritten, run: await store.findRun({ id: runId }) };
+  }),
+  debounceCase(
+    "rewriteDebouncedRun for a run never created",
+    (store, runId) =>
+      store.rewriteDebouncedRun(runId, { payload: "{}", payloadType: "application/json" }),
+    { throws: true }
+  ),
+  keyCase("createRun keyed, then the run", async (store, runId) => {
+    await createdWithBirth(store, runId, keyedData(runId));
+    return store.findRun({ id: runId });
+  }),
+  keyCase("clearIdempotencyKey by id with the run's key, then the key", async (store, runId) => {
+    await createdWithBirth(store, runId, keyedData(runId));
+    const cleared = await store.clearIdempotencyKey({
+      byId: { runId, idempotencyKey: `key_${runId}` },
+    });
+    return { cleared, key: await keyRead(store, runId) };
+  }),
+  keyCase("clearIdempotencyKey by id with another key, then the run", async (store, runId) => {
+    await createdWithBirth(store, runId, keyedData(runId));
+    const cleared = await store.clearIdempotencyKey({
+      byId: { runId, idempotencyKey: "key_other" },
+    });
+    return { cleared, run: await store.findRun({ id: runId }) };
+  }),
+  keyCase(
+    "clearIdempotencyKey by public ids of two keyed runs, one never created and one without the prefix, then the keys",
+    async (store, runId) => {
+      const first = relatedRunId(runId, 1);
+      const second = relatedRunId(runId, 2);
+      await relatedRun(store, runId, 1, keyedData(first));
+      await relatedRun(store, runId, 2, keyedData(second));
+      const cleared = await store.clearIdempotencyKey({
+        byFriendlyIds: [
+          `run_${first}`,
+          `run_${second}`,
+          `run_${relatedRunId(runId, 3)}`,
+          relatedRunId(runId, 1),
+        ],
+      });
+      return {
+        cleared,
+        first: await keyRead(store, first),
+        second: await keyRead(store, second),
+      };
+    }
+  ),
+  keyCase(
+    "clearIdempotencyKey by public ids of a run whose key is already removed, then the run",
+    async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const cleared = await store.clearIdempotencyKey({ byFriendlyIds: [`run_${runId}`] });
+      return { cleared, run: await store.findRun({ id: runId }) };
+    }
+  ),
+  keyCase(
+    "clearIdempotencyKey by id of a completed keyed run, then the key",
+    async (store, runId) => {
+      await completedRun(store, runId, keyedData(runId));
+      const cleared = await store.clearIdempotencyKey({
+        byId: { runId, idempotencyKey: `key_${runId}` },
+      });
+      return { cleared, key: await keyRead(store, runId) };
+    }
+  ),
+  keyCase(
+    "clearIdempotencyKey by public ids of a completed keyed run, then the key",
+    async (store, runId) => {
+      await completedRun(store, runId, keyedData(runId));
+      const cleared = await store.clearIdempotencyKey({ byFriendlyIds: [`run_${runId}`] });
+      return { cleared, key: await keyRead(store, runId) };
+    }
+  ),
+  keyCase("clearIdempotencyKey by id for a run never created", (store, runId) =>
+    store.clearIdempotencyKey({ byId: { runId, idempotencyKey: `key_${runId}` } })
+  ),
+  keyCase("clearIdempotencyKey by public ids for a run never created", (store, runId) =>
+    store.clearIdempotencyKey({ byFriendlyIds: [`run_${runId}`] })
+  ),
 ];
 
 async function startActiveRunCluster(): Promise<{ cluster: LocalRedisCluster; client: Cluster }> {
