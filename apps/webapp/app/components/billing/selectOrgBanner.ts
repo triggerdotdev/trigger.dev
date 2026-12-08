@@ -1,6 +1,7 @@
 import type { BillingLimitResult } from "~/services/billingLimit.schemas";
 
 export enum OrgBannerKind {
+  UnpaidInvoice = "unpaid-invoice",
   LimitRejected = "limit-rejected",
   LimitGrace = "limit-grace",
   NoLimitConfigured = "no-limit",
@@ -12,6 +13,7 @@ export enum OrgBannerKind {
 
 export function selectOrgBanner(input: {
   billingLimit?: BillingLimitResult;
+  hasUnpaidInvoice?: boolean;
   hasExceededFreeTier?: boolean;
   showEnvironmentWarning?: boolean;
   deploysAwaitCardVerification?: boolean;
@@ -22,12 +24,18 @@ export function selectOrgBanner(input: {
 }): OrgBannerKind {
   const {
     billingLimit,
+    hasUnpaidInvoice,
     hasExceededFreeTier,
     showEnvironmentWarning,
     deploysAwaitCardVerification,
     showSelfServe = true,
     isFreePlan = false,
   } = input;
+
+  // A failed payment leads to a downgrade, so it outranks every other banner.
+  if (hasUnpaidInvoice) {
+    return OrgBannerKind.UnpaidInvoice;
+  }
 
   if (billingLimit?.isConfigured) {
     const status = billingLimit.limitState.status;

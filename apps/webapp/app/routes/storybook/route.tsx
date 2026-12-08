@@ -96,6 +96,7 @@ const sections: StorySection[] = [
       { name: "Spinners", slug: "spinner" },
       { name: "Loading bar divider", slug: "loading-bar-divider" },
       { name: "Free plan usage", slug: "free-plan-usage" },
+      { name: "Unpaid invoice banner", slug: "unpaid-invoice-banner" },
       { name: "Indicators", slug: "indicators" },
     ],
   },

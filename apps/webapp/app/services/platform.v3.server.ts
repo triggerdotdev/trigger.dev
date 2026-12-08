@@ -55,6 +55,7 @@ import {
   readAuditLogVisibility,
 } from "./auditLogs/auditLogVisibility.server";
 import { $replica } from "~/db.server";
+import { UnpaidInvoicesResultSchema, type UnpaidInvoice } from "~/utils/unpaidInvoices";
 import {
   enqueueGithubBuildWithClient,
   type EnqueueGithubBuildOptions,
@@ -141,6 +142,11 @@ function initializePlatformCache() {
       stores: [memory, redisCacheStore],
       fresh: 60_000,
       stale: 120_000,
+    }),
+    unpaidInvoices: new Namespace<UnpaidInvoice[]>(ctx, {
+      stores: [memory, redisCacheStore],
+      fresh: 30_000,
+      stale: 60_000,
     }),
     ssoEntitlement: new Namespace<boolean>(ctx, {
       stores: [memory, redisCacheStore],
@@ -623,6 +629,32 @@ export async function getCardVerification(
     verified: response.verified,
     verifiedAt: response.verifiedAt,
   };
+}
+
+/** Invoices whose payment failed and that are still open. Empty on any error: no banner is shown. */
+export async function getUnpaidInvoices(organizationId: string): Promise<UnpaidInvoice[]> {
+  if (!client) return [];
+
+  const result = await platformCache.unpaidInvoices.swr(organizationId, async () => {
+    const [error, response] = await tryCatch(
+      client.fetch(
+        `/api/v1/orgs/${organizationId}/unpaid-invoices`,
+        asPlatformSchema(UnpaidInvoicesResultSchema)
+      )
+    );
+    if (error) {
+      recordPlatformFailure("getUnpaidInvoices", "caught");
+      logger.error("getUnpaidInvoices threw", { organizationId, error });
+      return undefined;
+    }
+    if (!response.success) {
+      recordPlatformFailure("getUnpaidInvoices", "no_success");
+      return undefined;
+    }
+    return response.invoices;
+  });
+
+  return result.val ?? [];
 }
 
 /** Opens the Stripe page where a Free org saves a card; Stripe checks it with the bank. */

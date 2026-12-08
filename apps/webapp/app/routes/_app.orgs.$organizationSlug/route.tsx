@@ -9,7 +9,12 @@ import { useTypedMatchesData } from "~/hooks/useTypedMatchData";
 import { OrganizationsPresenter } from "~/presenters/OrganizationsPresenter.server";
 import { RegionsPresenter, type Region } from "~/presenters/v3/RegionsPresenter.server";
 import { getImpersonationId } from "~/services/impersonation.server";
-import { getCachedUsage, getBillingLimit, getCurrentPlan } from "~/services/platform.v3.server";
+import {
+  getCachedUsage,
+  getBillingLimit,
+  getCurrentPlan,
+  getUnpaidInvoices,
+} from "~/services/platform.v3.server";
 import { rbac } from "~/services/rbac.server";
 import { ssoController } from "~/services/sso.server";
 import { isUsingCouponsPlugin } from "~/services/coupons.server";
@@ -144,6 +149,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     isUsingRbacPlugin,
     isUsingSsoPlugin,
     usingCouponsPlugin,
+    unpaidInvoices,
   ] = await Promise.all([
     rbac
       .authenticateSession(request, {
@@ -174,6 +180,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     rbac.isUsingPlugin().catch(() => false),
     ssoController.isUsingPlugin().catch(() => false),
     isUsingCouponsPlugin(),
+    getUnpaidInvoices(organization.id),
   ]);
   const userCanManageBillingLimits = sessionAuth.ok
     ? canManageBillingLimits(sessionAuth.ability)
@@ -240,6 +247,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     currentPlan: { ...plan, v3Usage: { ...usage, hasExceededFreeTier, usagePercentage } },
     billingLimit,
     deploysAwaitCardVerification,
+    unpaidInvoices,
     customDashboards: customDashboardsWithWidgetCount,
     dashboardLimits: {
       used: customDashboards.length,

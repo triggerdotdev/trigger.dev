@@ -96,6 +96,14 @@ export function useDeploysAwaitCardVerification(matches?: UIMatch[]) {
   return data?.deploysAwaitCardVerification === true;
 }
 
+export function useUnpaidInvoices(matches?: UIMatch[]) {
+  const data = useTypedMatchesData<typeof orgLoader>({
+    id: "routes/_app.orgs.$organizationSlug",
+    matches,
+  });
+  return data?.unpaidInvoices ?? [];
+}
+
 export function useCanManageBilling(matches?: UIMatch[]) {
   const data = useTypedMatchesData<typeof orgLoader>({
     id: "routes/_app.orgs.$organizationSlug",

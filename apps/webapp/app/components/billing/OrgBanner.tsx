@@ -17,6 +17,7 @@ import {
   useCanManageBilling,
   useCanManageBillingLimits,
   useDeploysAwaitCardVerification,
+  useUnpaidInvoices,
 } from "~/hooks/useOrganizations";
 import { useOptionalProject, useProject } from "~/hooks/useProject";
 import { useShowSelfServe } from "~/hooks/useShowSelfServe";
@@ -24,6 +25,11 @@ import { useCurrentPlan } from "~/routes/_app.orgs.$organizationSlug/route";
 import { freeCardStepPath } from "~/components/billing/freeCardStepPath";
 import { concurrencyPath, v3BillingLimitsPath, v3BillingPath } from "~/utils/pathBuilder";
 import { ENVIRONMENT_PAUSE_SOURCE_BILLING_LIMIT } from "~/utils/environmentPauseSource";
+import {
+  type UnpaidInvoice,
+  unpaidInvoiceConsequence,
+  unpaidInvoiceHeadline,
+} from "~/utils/unpaidInvoices";
 
 /** Wire values for the billing-limits route action's "remove the limit" submission. */
 const BILLING_LIMIT_INTENT = "billing-limit";
@@ -45,6 +51,7 @@ export function OrgBanner() {
   const currentPlan = useCurrentPlan();
   const showSelfServe = useShowSelfServe();
   const deploysAwaitCardVerification = useDeploysAwaitCardVerification();
+  const unpaidInvoices = useUnpaidInvoices();
   const location = useLocation();
 
   // Billing-limit pauses are surfaced by the dedicated limit banners (grace/rejected).
@@ -62,6 +69,7 @@ export function OrgBanner() {
 
   const bannerKind = selectOrgBanner({
     billingLimit,
+    hasUnpaidInvoice: unpaidInvoices.length > 0,
     hasExceededFreeTier: currentPlan?.v3Usage.hasExceededFreeTier === true,
     showEnvironmentWarning: isPaused || isArchived,
     deploysAwaitCardVerification,
@@ -73,6 +81,8 @@ export function OrgBanner() {
   const hideBillingLimitBanner = location.pathname.endsWith("/settings/billing-limits");
 
   switch (bannerKind) {
+    case OrgBannerKind.UnpaidInvoice:
+      return organization ? <UnpaidInvoiceBanner invoices={unpaidInvoices} /> : null;
     case OrgBannerKind.LimitRejected:
       return hideBillingLimitBanner ? null : <LimitRejectedBanner />;
     case OrgBannerKind.LimitGrace:
@@ -92,6 +102,54 @@ export function OrgBanner() {
     default:
       return null;
   }
+}
+
+function UnpaidInvoiceBanner({ invoices }: { invoices: UnpaidInvoice[] }) {
+  const organization = useOrganization();
+  const canManageBilling = useCanManageBilling();
+
+  return (
+    <UnpaidInvoiceBannerBar
+      invoices={invoices}
+      organizationTitle={organization.title}
+      billingPath={v3BillingPath(organization)}
+      canManageBilling={canManageBilling}
+    />
+  );
+}
+
+export function UnpaidInvoiceBannerBar({
+  invoices,
+  organizationTitle,
+  billingPath,
+  canManageBilling,
+}: {
+  invoices: UnpaidInvoice[];
+  organizationTitle: string;
+  billingPath: string;
+  canManageBilling: boolean;
+}) {
+  return (
+    <AnimatedOrgBannerBar
+      show={invoices.length > 0}
+      variant="error"
+      action={
+        canManageBilling ? (
+          <LinkButton variant="danger/small" leadingIconClassName="px-0" to={billingPath}>
+            Update payment method
+          </LinkButton>
+        ) : undefined
+      }
+    >
+      {invoices.length > 0 ? (
+        <>
+          <span className="font-medium">{unpaidInvoiceHeadline(invoices)}</span>{" "}
+          {unpaidInvoiceConsequence(invoices, organizationTitle)}
+          {!canManageBilling ? " Ask an organization admin to update it." : null}
+        </>
+      ) : null}
+    </AnimatedOrgBannerBar>
+  );
 }
 
 function CardVerificationBanner() {
