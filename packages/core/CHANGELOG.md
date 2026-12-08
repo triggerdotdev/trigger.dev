@@ -1,5 +1,13 @@
 # internal-platform
 
+## 4.9.4
+
+### Patch Changes
+
+- Add helpers for checksummed API keys: the key keeps its `tr_` prefix and ends in a 6 character checksum, so a typo or a lookalike can be spotted without a server call. ([`24b3ba2e438f9b06f1e929f3c221880c8b2e496b`](https://github.com/triggerdotdev/trigger.dev/commit/24b3ba2e438f9b06f1e929f3c221880c8b2e496b))
+- `trigger dev` now gives each run attempt a short-lived run token and refreshes it while the run is active, as deployed runs do. When an environment has root key injection disabled, dev tasks get only the run token and never receive the CLI's own key. ([`92398385062db2469fa6ead1f49459c387df0635`](https://github.com/triggerdotdev/trigger.dev/commit/92398385062db2469fa6ead1f49459c387df0635))
+- The deployed run worker's warmup mode (`--trigger-warmup`) no longer exports spans, logs or metrics and runs none of the project's span processors, so its telemetry opens no network connections while it primes a snapshot. ([`7e40289a7cfde2a391b487c0b22fedb3e5e46197`](https://github.com/triggerdotdev/trigger.dev/commit/7e40289a7cfde2a391b487c0b22fedb3e5e46197))
+
 ## 4.9.3
 
 ### Patch Changes

@@ -1,5 +1,18 @@
 # trigger.dev
 
+## 4.9.4
+
+### Patch Changes
+
+- Deploy bun-1.4 tasks on Bun 1.4.5, a security release. ([`a0314243108a2f8ce8a1c5e9d164cc5d6cc5a346`](https://github.com/triggerdotdev/trigger.dev/commit/a0314243108a2f8ce8a1c5e9d164cc5d6cc5a346))
+- `trigger env` now uses your login or access token directly. Secret values are no longer returned by `trigger env`, including with an environment API key: `env get` refuses to print a secret, and `env pull` skips secrets. If the environment has secrets, `env pull` won't overwrite an existing file, so pull into a new one with `--output`. ([`6d1e6d380e28baebcd068142a6e5e99e3341792b`](https://github.com/triggerdotdev/trigger.dev/commit/6d1e6d380e28baebcd068142a6e5e99e3341792b))
+- `trigger dev` now gives each run attempt a short-lived run token and refreshes it while the run is active, as deployed runs do. When an environment has root key injection disabled, dev tasks get only the run token and never receive the CLI's own key. ([`92398385062db2469fa6ead1f49459c387df0635`](https://github.com/triggerdotdev/trigger.dev/commit/92398385062db2469fa6ead1f49459c387df0635))
+- The deployed run worker's warmup mode (`--trigger-warmup`) no longer exports spans, logs or metrics and runs none of the project's span processors, so its telemetry opens no network connections while it primes a snapshot. ([`7e40289a7cfde2a391b487c0b22fedb3e5e46197`](https://github.com/triggerdotdev/trigger.dev/commit/7e40289a7cfde2a391b487c0b22fedb3e5e46197))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.4`
+  - `@trigger.dev/build@4.9.4`
+  - `@trigger.dev/schema-to-json@4.9.4`
+
 ## 4.9.3
 
 ### Patch Changes
