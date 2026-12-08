@@ -312,6 +312,7 @@ export class RunEngine {
       masterQueueConsumersIntervalFallbackMs: options.queue?.masterQueueConsumersIntervalFallbackMs,
       masterQueueCooloffPeriodMs: options.queue?.masterQueueCooloffPeriodMs,
       masterQueueCooloffCountThreshold: options.queue?.masterQueueCooloffCountThreshold,
+      masterQueueCooloffOverrides: options.queue?.masterQueueCooloffOverrides,
       masterQueueConsumerDequeueCount: options.queue?.masterQueueConsumerDequeueCount,
       processWorkerQueueDebounceMs: options.queue?.processWorkerQueueDebounceMs,
       scriptMetricsEnabled: options.queue?.scriptMetricsEnabled,

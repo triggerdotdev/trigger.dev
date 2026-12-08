@@ -28,7 +28,7 @@ import type { ControlPlaneResolver } from "./controlPlaneResolver.js";
 import type { WaitpointStoreCoordinator } from "./waitpointCoordinator/storeCoordinator.js";
 import type { WaitpointSystemOptions } from "./systems/waitpointSystem.js";
 import type { FairQueueSelectionStrategyOptions } from "../run-queue/fairQueueSelectionStrategy.js";
-import type { RunQueueMetricsEmitter } from "../run-queue/index.js";
+import type { MasterQueueCooloffRead, RunQueueMetricsEmitter } from "../run-queue/index.js";
 import type { MinimalAuthenticatedEnvironment } from "../shared/index.js";
 import type { LockRetryConfig } from "./locking.js";
 import type { workerCatalog } from "./workerCatalog.js";
@@ -137,6 +137,11 @@ export type RunEngineOptions = {
     masterQueueConsumersIntervalFallbackMs?: number;
     masterQueueCooloffPeriodMs?: number;
     masterQueueCooloffCountThreshold?: number;
+    /**
+     * Read once per sweep, so the cooloff can change at runtime: a number overrides the threshold
+     * or period above, undefined uses the configured value.
+     */
+    masterQueueCooloffOverrides?: MasterQueueCooloffRead;
     masterQueueConsumerDequeueCount?: number;
     workerOptions?: WorkerConcurrencyOptions;
     retryOptions?: RetryOptions;

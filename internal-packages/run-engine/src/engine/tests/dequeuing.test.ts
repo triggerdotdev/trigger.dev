@@ -220,6 +220,7 @@ describe("RunEngine dequeuing", () => {
     async ({ prisma, redisOptions }) => {
       const parkActive = () => true;
       const parkMaxMs = () => 30_000;
+      const cooloffOverrides = () => ({ countThreshold: 1 });
       const engine = new RunEngine({
         prisma,
         worker: { redis: redisOptions, workers: 1, tasksPerWorker: 10, pollIntervalMs: 100 },
@@ -228,6 +229,7 @@ describe("RunEngine dequeuing", () => {
           masterQueueConsumersDisabled: true,
           masterQueueCooloffPeriodMs: 12_345,
           masterQueueCooloffCountThreshold: 3,
+          masterQueueCooloffOverrides: cooloffOverrides,
           masterQueueConsumerDequeueCount: 7,
           gateSkipAhead: {
             enabled: true,
@@ -257,6 +259,8 @@ describe("RunEngine dequeuing", () => {
             park: { active: parkActive, rechecksPerSecond: 20, maxMs: parkMaxMs },
           },
         });
+        // The webapp's runtime cooloff flags reach the sweep only through this option.
+        expect(engine.runQueue.options.masterQueueCooloffOverrides).toBe(cooloffOverrides);
       } finally {
         await engine.quit();
       }
@@ -285,6 +289,7 @@ describe("RunEngine dequeuing", () => {
         // Unset options must reach the run queue as undefined, so it falls back to its defaults.
         expect(engine.runQueue.options.masterQueueCooloffPeriodMs).toBeUndefined();
         expect(engine.runQueue.options.masterQueueCooloffCountThreshold).toBeUndefined();
+        expect(engine.runQueue.options.masterQueueCooloffOverrides).toBeUndefined();
         expect(engine.runQueue.options.masterQueueConsumerDequeueCount).toBeUndefined();
         expect(engine.runQueue.options.gateSkipAhead).toBeUndefined();
         // The defaults the webapp env schema also uses. Changing them changes every deployment

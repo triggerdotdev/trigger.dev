@@ -83,6 +83,8 @@ export const FEATURE_FLAG = {
   // Global only, read per trigger request from the in-memory flag snapshot; "log" when unset.
   triggerContextDepthCheck: "triggerContextDepthCheck",
   masterQueueConsumersIntervalMs: "masterQueueConsumersIntervalMs",
+  masterQueueCooloffCountThreshold: "masterQueueCooloffCountThreshold",
+  masterQueueCooloffPeriodMs: "masterQueueCooloffPeriodMs",
   deployBuildPathPreview: "deployBuildPathPreview",
   deployBuildPathStaging: "deployBuildPathStaging",
   deployBuildPathProduction: "deployBuildPathProduction",
@@ -302,6 +304,12 @@ export const FeatureFlagCatalog = {
   // without a restart. Unset: RUN_ENGINE_MASTER_QUEUE_CONSUMERS_INTERVAL_MS. The run queue clamps
   // it to the same bounds.
   [FEATURE_FLAG.masterQueueConsumersIntervalMs]: z.coerce.number().int().min(500).max(60_000),
+  // Global only. Empty sweep results before the master queue sweep skips a queue, and how long it
+  // skips it; read once per sweep so they change without a restart. Unset:
+  // RUN_ENGINE_MASTER_QUEUE_COOLOFF_COUNT_THRESHOLD / _PERIOD_MS. The run queue clamps them to the
+  // same bounds.
+  [FEATURE_FLAG.masterQueueCooloffCountThreshold]: z.coerce.number().int().min(1).max(100),
+  [FEATURE_FLAG.masterQueueCooloffPeriodMs]: z.coerce.number().int().min(1_000).max(300_000),
   [FEATURE_FLAG.deployBuildPathPreview]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathStaging]: DeployBuildPath,
   [FEATURE_FLAG.deployBuildPathProduction]: DeployBuildPath,
@@ -401,6 +409,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.triggerContextDepthCheck,
   // Read per master queue sweep from the global flag snapshot only.
   FEATURE_FLAG.masterQueueConsumersIntervalMs,
+  FEATURE_FLAG.masterQueueCooloffCountThreshold,
+  FEATURE_FLAG.masterQueueCooloffPeriodMs,
   // Read per deploy access check from the global flag snapshot only.
   FEATURE_FLAG.computeOnlyDeploys,
   FEATURE_FLAG.hasRemoteMcpEndpoints,
@@ -427,6 +437,8 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.gateParkMaxMs]: "ignored",
   [FEATURE_FLAG.triggerContextDepthCheck]: "ignored",
   [FEATURE_FLAG.masterQueueConsumersIntervalMs]: "ignored",
+  [FEATURE_FLAG.masterQueueCooloffCountThreshold]: "ignored",
+  [FEATURE_FLAG.masterQueueCooloffPeriodMs]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",
   [FEATURE_FLAG.runOpsMintKindPrev]: "derived",

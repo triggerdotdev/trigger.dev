@@ -153,6 +153,15 @@ function createRunEngine() {
       masterQueueConsumersDisabled: env.RUN_ENGINE_WORKER_ENABLED === "0",
       masterQueueCooloffPeriodMs: env.RUN_ENGINE_MASTER_QUEUE_COOLOFF_PERIOD_MS,
       masterQueueCooloffCountThreshold: env.RUN_ENGINE_MASTER_QUEUE_COOLOFF_COUNT_THRESHOLD,
+      // Read once per sweep from the in-memory flag snapshot, so the global flags change the
+      // cooloff without a restart. Unset returns undefined and the env values are used.
+      masterQueueCooloffOverrides: () => {
+        const globalFlags = globalFlagsRegistry.current();
+        return {
+          countThreshold: globalFlags?.[FEATURE_FLAG.masterQueueCooloffCountThreshold],
+          periodMs: globalFlags?.[FEATURE_FLAG.masterQueueCooloffPeriodMs],
+        };
+      },
       masterQueueConsumerDequeueCount: env.RUN_ENGINE_MASTER_QUEUE_CONSUMER_DEQUEUE_COUNT,
       concurrencySweeper: {
         scanSchedule: env.RUN_ENGINE_CONCURRENCY_SWEEPER_SCAN_SCHEDULE,

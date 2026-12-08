@@ -173,6 +173,99 @@ export function resolveMasterQueueConsumersIntervalMs(
   return state.lastGoodMs;
 }
 
+/** Bounds for a runtime cooloff override, so a bad value can't stop or hammer the sweep. */
+export const MASTER_QUEUE_COOLOFF_OVERRIDE_BOUNDS = {
+  minCountThreshold: 1,
+  maxCountThreshold: 100,
+  minPeriodMs: 1_000,
+  maxPeriodMs: 300_000,
+} as const;
+
+export type MasterQueueCooloffSettings = {
+  countThreshold: number;
+  periodMs: number;
+};
+
+/** A runtime cooloff read: a number overrides that setting, undefined means no override. */
+export type MasterQueueCooloffRead = () =>
+  | { countThreshold?: number; periodMs?: number }
+  | undefined;
+
+export type MasterQueueCooloffState = {
+  /** Each setting's value from the last good read. */
+  lastGoodCountThreshold?: number;
+  lastGoodPeriodMs?: number;
+  onError?: (error: unknown) => void;
+};
+
+function resolveCooloffSetting(
+  override: number | undefined,
+  configured: number,
+  lastGood: number | undefined,
+  min: number,
+  max: number
+): number {
+  if (override === undefined) return configured;
+  if (!Number.isFinite(override)) return lastGood ?? configured;
+  return Math.min(max, Math.max(min, Math.floor(override)));
+}
+
+/**
+ * The cooloff settings for one sweep. Without a read function, or when it returns undefined for a
+ * setting, the configured value is used as given. An override is clamped to the override bounds. A
+ * throw keeps the last good settings and a non-finite value keeps that setting's last good value, so
+ * a bad read can't change the cooloff; before any good read the configured value is used.
+ */
+export function resolveMasterQueueCooloffSettings(
+  configured: MasterQueueCooloffSettings,
+  read: MasterQueueCooloffRead | undefined,
+  state: MasterQueueCooloffState = {}
+): MasterQueueCooloffSettings {
+  if (!read) {
+    return configured;
+  }
+
+  let overrides: ReturnType<MasterQueueCooloffRead>;
+  try {
+    overrides = read();
+  } catch (error) {
+    state.onError?.(error);
+    return {
+      countThreshold: state.lastGoodCountThreshold ?? configured.countThreshold,
+      periodMs: state.lastGoodPeriodMs ?? configured.periodMs,
+    };
+  }
+
+  const bounds = MASTER_QUEUE_COOLOFF_OVERRIDE_BOUNDS;
+  state.lastGoodCountThreshold = resolveCooloffSetting(
+    overrides?.countThreshold,
+    configured.countThreshold,
+    state.lastGoodCountThreshold,
+    bounds.minCountThreshold,
+    bounds.maxCountThreshold
+  );
+  state.lastGoodPeriodMs = resolveCooloffSetting(
+    overrides?.periodMs,
+    configured.periodMs,
+    state.lastGoodPeriodMs,
+    bounds.minPeriodMs,
+    bounds.maxPeriodMs
+  );
+
+  return { countThreshold: state.lastGoodCountThreshold, periodMs: state.lastGoodPeriodMs };
+}
+
+/** What one master queue sweep of a shard did; also written to its span. */
+type MasterQueueShardSweepResult = {
+  /** Queues the sweep called a dequeue script for. */
+  attemptedQueues: number;
+  /** Queues skipped because they were in cooloff. */
+  cooloffSkippedQueues: number;
+  /** Queues this sweep put into cooloff. */
+  cooloffParkedQueues: number;
+  messagesDequeued: number;
+};
+
 /** Counters a dequeue script tallies for its reconcile work; positional on the reply's third slot. */
 type ReconcileCounters = {
   passesGroup: number;
@@ -1569,6 +1662,13 @@ export type RunQueueOptions = {
   masterQueueConsumersIntervalFallbackMs?: number;
   masterQueueCooloffPeriodMs?: number;
   masterQueueCooloffCountThreshold?: number;
+  /**
+   * Read once at the start of every sweep, so the cooloff can change without a restart: a number
+   * overrides masterQueueCooloffCountThreshold or masterQueueCooloffPeriodMs, clamped to
+   * MASTER_QUEUE_COOLOFF_OVERRIDE_BOUNDS; undefined uses the configured value. A throw or a
+   * non-finite value keeps the last good setting.
+   */
+  masterQueueCooloffOverrides?: MasterQueueCooloffRead;
   masterQueueConsumerDequeueCount?: number;
   processWorkerQueueDebounceMs?: number;
   /**
@@ -3486,6 +3586,33 @@ export class RunQueue {
     );
   }
 
+  // Shared by every shard's consumer, so one good read covers them all.
+  #masterQueueCooloffState?: MasterQueueCooloffState;
+
+  #masterQueueCooloffSettings(): MasterQueueCooloffSettings {
+    this.#masterQueueCooloffState ??= {
+      onError: (error) =>
+        this.logger.error("Failed to read the master queue cooloff overrides", {
+          error,
+          service: this.name,
+        }),
+    };
+
+    return resolveMasterQueueCooloffSettings(
+      {
+        // Don't let the cooloff count be less than 1.
+        countThreshold: Math.max(
+          1,
+          this.options.masterQueueCooloffCountThreshold ??
+            MASTER_QUEUE_DEFAULTS.cooloffCountThreshold
+        ),
+        periodMs: this.options.masterQueueCooloffPeriodMs ?? MASTER_QUEUE_DEFAULTS.cooloffPeriodMs,
+      },
+      this.options.masterQueueCooloffOverrides,
+      this.#masterQueueCooloffState
+    );
+  }
+
   async #startMasterQueueConsumer(shard: number) {
     let lastProcessedAt = Date.now();
     let processedCount = 0;
@@ -3834,18 +3961,28 @@ export class RunQueue {
           consumerId
         );
 
+        // Read once per sweep, so every queue in it uses the same settings.
+        const { countThreshold: cooloffCountThreshold, periodMs: cooloffPeriodMs } =
+          this.#masterQueueCooloffSettings();
+
         span.setAttribute("master_queue_key", masterQueueKey);
         span.setAttribute("environment_count", envQueues.length);
         span.setAttribute("max_count", maxCount);
+        span.setAttribute("cooloff_count_threshold", cooloffCountThreshold);
+        span.setAttribute("cooloff_period_ms", cooloffPeriodMs);
+
+        const result: MasterQueueShardSweepResult = {
+          attemptedQueues: 0,
+          cooloffSkippedQueues: 0,
+          cooloffParkedQueues: 0,
+          messagesDequeued: 0,
+        };
 
         if (envQueues.length === 0) {
-          return [];
+          return result;
         }
 
         let attemptedEnvs = 0;
-        let attemptedQueues = 0;
-        let messagesDequeued = 0;
-        let cooloffPeriodCount = 0;
 
         for (const env of envQueues) {
           attemptedEnvs++;
@@ -3858,7 +3995,7 @@ export class RunQueue {
 
             if (cooloffState._tag === "cooloff") {
               if (cooloffState.cooloffExpiresAt > Date.now()) {
-                cooloffPeriodCount++;
+                result.cooloffSkippedQueues++;
                 continue;
               } else {
                 this._queueCooloffStates.delete(queue);
@@ -3867,7 +4004,7 @@ export class RunQueue {
               }
             }
 
-            attemptedQueues++;
+            result.attemptedQueues++;
 
             // Attempt to dequeue from this queue
             // Dispatch CK wildcard queues to the CK-aware dequeue path
@@ -3904,12 +4041,6 @@ export class RunQueue {
 
             if (messages.length === 0) {
               if (cooloffState._tag === "normal") {
-                const cooloffCountThreshold = Math.max(
-                  1,
-                  this.options.masterQueueCooloffCountThreshold ??
-                    MASTER_QUEUE_DEFAULTS.cooloffCountThreshold
-                ); // Don't let the cooloff count be less than 1
-
                 // Count this empty result first, so a threshold of N parks after N empty results.
                 const consecutiveFailures = cooloffState.consecutiveFailures + 1;
 
@@ -3926,20 +4057,14 @@ export class RunQueue {
                     cooloffState,
                     cooloffCountThreshold,
                     consecutiveFailures,
-                    cooloffExpiresAt: new Date(
-                      Date.now() +
-                        (this.options.masterQueueCooloffPeriodMs ??
-                          MASTER_QUEUE_DEFAULTS.cooloffPeriodMs)
-                    ),
+                    cooloffExpiresAt: new Date(Date.now() + cooloffPeriodMs),
                   });
 
                   this._queueCooloffStates.set(queue, {
                     _tag: "cooloff",
-                    cooloffExpiresAt:
-                      Date.now() +
-                      (this.options.masterQueueCooloffPeriodMs ??
-                        MASTER_QUEUE_DEFAULTS.cooloffPeriodMs),
+                    cooloffExpiresAt: Date.now() + cooloffPeriodMs,
                   });
+                  result.cooloffParkedQueues++;
                 } else {
                   this._queueCooloffStates.set(queue, {
                     _tag: "normal",
@@ -3951,15 +4076,19 @@ export class RunQueue {
               continue;
             }
 
-            messagesDequeued += messages.length;
+            result.messagesDequeued += messages.length;
 
             this.#logWorkerQueuePushes(messages);
           }
         }
 
         span.setAttribute("attempted_envs", attemptedEnvs);
-        span.setAttribute("attempted_queues", attemptedQueues);
-        span.setAttribute("messages_dequeued", messagesDequeued);
+        span.setAttribute("attempted_queues", result.attemptedQueues);
+        span.setAttribute("messages_dequeued", result.messagesDequeued);
+        span.setAttribute("cooloff_skipped_queues", result.cooloffSkippedQueues);
+        span.setAttribute("cooloff_parked_queues", result.cooloffParkedQueues);
+
+        return result;
       },
       {
         kind: SpanKind.CONSUMER,
