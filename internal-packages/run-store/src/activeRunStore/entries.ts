@@ -35,16 +35,21 @@ type EntryClient = Pick<ActiveRunStoreContext, "client">;
 /**
  * Writes the run's entries, both at once, each in its own slot with no lifetime. Settles only once
  * both commands have, so no write is still in flight when it returns, and then rejects with the
- * first failure when either command failed. Safe to repeat.
+ * first failure when either command failed. Safe to repeat. An empty span id (a run that failed
+ * before it could start may have none) gets no span entry, and a `null` or empty parent span id no
+ * parent span entry.
  */
 export async function writeRunEntries(
   context: EntryClient,
   row: Pick<TaskRun, "id" | "runtimeEnvironmentId" | "spanId" | "parentSpanId">
 ): Promise<void> {
-  const writes: Array<Promise<unknown>> = [
-    context.client.set(activeRunSpanEntryKey(row.runtimeEnvironmentId, row.spanId), row.id),
-  ];
-  if (row.parentSpanId !== null) {
+  const writes: Array<Promise<unknown>> = [];
+  if (row.spanId !== "") {
+    writes.push(
+      context.client.set(activeRunSpanEntryKey(row.runtimeEnvironmentId, row.spanId), row.id)
+    );
+  }
+  if (row.parentSpanId !== null && row.parentSpanId !== "") {
     writes.push(context.client.sadd(activeRunParentSpanEntryKey(row.parentSpanId), row.id));
   }
   const results = await Promise.allSettled(writes);

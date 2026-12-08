@@ -2,7 +2,12 @@ import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import type { Prisma, TaskRunStatus } from "@trigger.dev/database";
 import { defineActiveRunWrite, writeActiveRun, writtenActiveRunRow } from "./activeRunWrite.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
-import { projectActiveRun, refuseUnansweredProjection, rootRelationAnswers } from "./record.js";
+import {
+  activeRunSelectColumns,
+  projectActiveRun,
+  refuseUnansweredProjection,
+  rootRelationAnswers,
+} from "./record.js";
 
 type WriteResult = Awaited<ReturnType<typeof writeActiveRun>>;
 
@@ -57,6 +62,7 @@ export function statusChangesOperations(
         usageDurationMs: data.usageDurationMs,
         costInCents: data.costInCents,
       },
+      returning: activeRunSelectColumns(args.select),
     });
     return projected(result, runId, "failRunPermanently", { select: args.select });
   }
@@ -83,6 +89,7 @@ export function statusChangesOperations(
       runId,
       operation: "resumeFromCheckpoint",
       record: { status: "EXECUTING" },
+      returning: activeRunSelectColumns(args.select),
     });
     return projected(result, runId, "resumeFromCheckpoint", { select: args.select });
   }

@@ -1,8 +1,8 @@
 import { generateInternalId } from "@trigger.dev/core/v3/isomorphic";
-import { Prisma } from "@trigger.dev/database";
+import { Prisma, type TaskRun } from "@trigger.dev/database";
 import { entryFromCreateRun } from "../snapshotEntry.js";
 import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
-import type { CreateRunInput, TaskRunWithWaitpoint } from "../types.js";
+import type { CreateFailedRunInput, CreateRunInput, TaskRunWithWaitpoint } from "../types.js";
 import { runToPartition } from "../snapshotKeys.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import { settleUnsettledRun, writeRunEntries } from "./entries.js";
@@ -29,6 +29,23 @@ if redis.call('EXISTS', recordKey) == 1 then return { 'held' } end
 removeRunLifetimes()
 redis.call('HSET', recordKey, unpack(ARGV, 4))
 writeBirthSnapshotEntry(entryId, entryRaw)
+local unsettledId = listUnsettledRun(runId)
+return { 'created', commitRunChange(runId, true), unsettledId }
+`;
+
+const CREATE_FAILED_RUN_SCRIPT = "activeRunCreateFailedRun";
+
+// A run born final: `CREATE_RUN_LUA` without the birth entry, since a run that is never dequeued has
+// no snapshot (nor residency marker). KEYS as `CREATE_RUN_LUA`'s; ARGV: run id, then the record's
+// field-value list. `commitRunChange` records the pending change with the creation and lists the
+// run for the outflow, its status being final.
+const CREATE_FAILED_RUN_LUA = `
+${WRITE_FRAME_LUA}
+${UNSETTLED_ENTRY_LUA}
+local runId = ARGV[1]
+if redis.call('EXISTS', recordKey) == 1 then return { 'held' } end
+removeRunLifetimes()
+redis.call('HSET', recordKey, unpack(ARGV, 2))
 local unsettledId = listUnsettledRun(runId)
 return { 'created', commitRunChange(runId, true), unsettledId }
 `;
@@ -61,6 +78,17 @@ function unsupportedDetail(params: CreateRunInput): string | undefined {
   return undefined;
 }
 
+// A run born final may be a child (its parent columns are written), and joins no batch until batch
+// membership is served.
+function unsupportedFailedDetail(params: CreateFailedRunInput): string | undefined {
+  const { data } = params;
+  if (isSet(params.associatedWaitpoint)) return "associatedWaitpoint";
+  if (isSet(data.batchId)) return "batchMembership";
+  if (data.friendlyId !== `run_${data.id}`) return "friendlyId";
+  if (!data.organizationId) return "organizationId";
+  return undefined;
+}
+
 // The error the run-ops Postgres store gives a create whose run id is taken. The engine maps it to
 // a duplicate-key answer, on which the trigger path retries with the same run id. This store holds
 // no one-time-use token record, so the target is always the id.
@@ -79,6 +107,28 @@ export function createOperations(
   context: ActiveRunStoreContext
 ): Pick<RunStoreOperations, "createRun" | "createCancelledRun" | "createFailedRun"> {
   context.runner.define(CREATE_RUN_SCRIPT, CREATE_RUN_LUA);
+  context.runner.define(CREATE_FAILED_RUN_SCRIPT, CREATE_FAILED_RUN_LUA);
+
+  // The row a create wrote, decoded from the fields it sent.
+  function writtenRow(fields: string[]) {
+    const written: Record<string, string> = {};
+    for (let i = 0; i + 1 < fields.length; i += 2) written[fields[i]] = fields[i + 1];
+    return decodeActiveRunRecord(written);
+  }
+
+  // The entries are written after the record, in other slots. A failed write leaves the stream
+  // entry for the repair reader and does not fail the create.
+  async function settleRunEntries(row: TaskRun, unsettledId: string) {
+    try {
+      await writeRunEntries(context, row);
+      await settleUnsettledRun(context, runToPartition(row.id), unsettledId);
+    } catch (error) {
+      context.logger.warn("ActiveRunStore left a run's entries to the repair reader", {
+        runId: row.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   // `tx` and `organizationFlags` are not used: the routing store forwards no transaction to a
   // create, and the run is always born with its snapshots in this store only.
@@ -121,27 +171,38 @@ export function createOperations(
       residency: "redis-primary",
     });
 
-    const written: Record<string, string> = {};
-    for (let i = 0; i + 1 < fields.length; i += 2) written[fields[i]] = fields[i + 1];
-    const row = decodeActiveRunRecord(written);
+    const row = writtenRow(fields);
+    await settleRunEntries(row, reply[2]);
+    return { ...row, associatedWaitpoint: null };
+  }
 
-    // The entries are written after the record, in other slots. A failed write leaves the stream
-    // entry for the repair reader and does not fail the create.
-    try {
-      await writeRunEntries(context, row);
-      await settleUnsettledRun(context, runToPartition(runId), reply[2]);
-    } catch (error) {
-      context.logger.warn("ActiveRunStore left a run's entries to the repair reader", {
-        runId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+  // `tx` is not read. The counterpart's create of a run that failed before it could start, with no
+  // associated waitpoint: one script writes the final record, its pending change and the outflow's
+  // mark; no snapshot, as today's writes no snapshot row for a run that is never dequeued.
+  async function createFailedRun(params: CreateFailedRunInput): Promise<TaskRunWithWaitpoint> {
+    const detail = unsupportedFailedDetail(params);
+    if (detail) throw new ActiveRunStoreUnsupportedError("createFailedRun", detail);
 
+    const runId = params.data.id;
+    const { set: fields } = encodeActiveRunRecord(
+      activeRunRecordFromCreate(params.data, new Date())
+    );
+    const reply = (await context.runner.write(
+      runId,
+      CREATE_FAILED_RUN_SCRIPT,
+      [...activeRunWriteKeys(runId), activeRunUnsettledStreamKeyForRun(runId)],
+      [runId, ...fields]
+    )) as string[];
+    if (reply[0] === "held") throw heldRunError(runId);
+
+    const row = writtenRow(fields);
+    await settleRunEntries(row, reply[2]);
     return { ...row, associatedWaitpoint: null };
   }
 
   return {
     createRun,
-    ...refuseOperations(["createCancelledRun", "createFailedRun"]),
+    createFailedRun,
+    ...refuseOperations(["createCancelledRun"]),
   };
 }

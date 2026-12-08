@@ -5,7 +5,12 @@ import { metadataWithSnapshotResidency } from "../snapshotResidency.js";
 import type { CompletionSnapshotInput } from "../types.js";
 import { defineActiveRunWrite, writeActiveRun, writtenActiveRunRow } from "./activeRunWrite.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
-import { projectActiveRun, refuseUnansweredProjection, rootRelationAnswers } from "./record.js";
+import {
+  activeRunSelectColumns,
+  projectActiveRun,
+  refuseUnansweredProjection,
+  rootRelationAnswers,
+} from "./record.js";
 import { stageActiveRunEntry } from "./snapshotState.js";
 
 type WriteResult = Awaited<ReturnType<typeof writeActiveRun>>;
@@ -65,6 +70,7 @@ export function attemptsOperations(
         isWarmStart: data.isWarmStart,
         annotations: data.annotations as Prisma.JsonValue | undefined,
       },
+      returning: activeRunSelectColumns(args.select),
     });
     return selected(result, runId, "startAttempt", args.select);
   }
@@ -84,6 +90,7 @@ export function attemptsOperations(
         usageDurationMs: data.usageDurationMs,
         costInCents: data.costInCents,
       },
+      returning: activeRunSelectColumns(args.select),
     });
     return selected(result, runId, "recordRetryOutcome", args.select);
   }
@@ -128,6 +135,7 @@ export function attemptsOperations(
         costInCents: data.costInCents,
       },
       entries: [stageActiveRunEntry(entry, undefined)],
+      returning: activeRunSelectColumns(args.select),
     });
     return selected(result, runId, "completeAttemptSuccess", args.select);
   }

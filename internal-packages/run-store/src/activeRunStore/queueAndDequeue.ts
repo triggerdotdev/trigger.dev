@@ -11,6 +11,7 @@ import {
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import {
   ACTIVE_RUN_COLUMNS,
+  activeRunSelectColumns,
   decodeActiveRunRecord,
   projectActiveRun,
   rootRelationAnswers,
@@ -113,6 +114,7 @@ export function queueAndDequeueOperations(
       runId,
       operation: "requeueRun",
       record: { status: "PENDING", ...(args.workerQueue ? { workerQueue: args.workerQueue } : {}) },
+      returning: activeRunSelectColumns(args.select),
     });
     return projectRequeued(writtenActiveRunRow(context, result, runId, "requeueRun"), args.select);
   }

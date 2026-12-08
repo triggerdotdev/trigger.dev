@@ -84,6 +84,58 @@ const cases: Case[] = [
     column,
     readBack,
   })),
+  // A Json number as the run-ops write stores it, recorded through the run-ops Postgres store for
+  // each value at four paths: kept when its JSON text is an integer that fits a signed 64-bit
+  // integer, otherwise rounded to 16 significant digits. Both sides of that bound are here. A value
+  // a literal cannot hold exactly is given as its text.
+  ...(
+    [
+      [0.30000000000000004, 0.3],
+      [1.0000000000000002, 1],
+      [123456789.12345679, 123456789.1234568],
+      [0.7999999999999999, 0.7999999999999999],
+      [0.123456789012345, 0.123456789012345],
+      [Number("12345678901234567"), 12345678901234568],
+      [Number("-12345678901234567"), -12345678901234568],
+      [Number("9007199254740993"), 9007199254740992],
+      [4611686018427387400, 4611686018427387400],
+      [-4611686018427387400, -4611686018427387400],
+      [10000000000000002000, 10000000000000000000],
+      [-10000000000000002000, -10000000000000000000],
+      [Number("12345678901234567890"), 12345678901234570000],
+      [Number("-12345678901234567890"), -12345678901234570000],
+      [Number("123456789012345678901"), 123456789012345700000],
+      [1e21, 1e21],
+      [1.5e-7, 1.5e-7],
+      [5e-324, 5e-324],
+      [-0.30000000000000004, -0.3],
+      [-0, 0],
+      ["0.30000000000000004", "0.30000000000000004"],
+    ] as const
+  ).map(([value, readBack]): Case => {
+    const at = (v: unknown) => ({ top: v, twoDeep: { b: { c: v } }, inArray: [v], nested: [[v]] });
+    return {
+      name: `annotations ${JSON.stringify(value)} reads back as ${JSON.stringify(readBack)} at every depth`,
+      kind: "stored",
+      data: createData({ annotations: at(value) }),
+      column: "annotations",
+      readBack: at(readBack),
+    };
+  }),
+  {
+    name: "annotations that are the number 0.30000000000000004 read back as 0.3",
+    kind: "stored",
+    data: createData({ annotations: 0.30000000000000004 }),
+    column: "annotations",
+    readBack: 0.3,
+  },
+  {
+    name: "a runTags element that looks like a number reads back unchanged",
+    kind: "stored",
+    data: createData({ runTags: ["0.30000000000000004"] }),
+    column: "runTags",
+    readBack: ["0.30000000000000004"],
+  },
   {
     name: "every nullable column null round trip",
     kind: "roundTrip",

@@ -7,27 +7,35 @@
 import type { TaskRun } from "@trigger.dev/database";
 import { SnapshotWriteUnavailableError } from "../taskRunExecutionSnapshotStore.js";
 import { readTarget, type ActiveRunStoreContext } from "./context.js";
-import { ActiveRunStoreUnsupportedError } from "./errors.js";
+import { ActiveRunRecordValueError, ActiveRunStoreUnsupportedError } from "./errors.js";
 import { activeRunRecordKey, activeRunWriteKeys } from "./keys.js";
 import { answerNotHeld } from "./notHeldAnswer.js";
-import { decodeActiveRunRecord, encodeActiveRunRecord } from "./record.js";
+import { notFoundError } from "./readsById.js";
+import { ACTIVE_RUN_COLUMNS, decodeActiveRunRecord, encodeActiveRunRecord } from "./record.js";
 import type { ActiveRunScriptRunner } from "./scriptRunner.js";
 import { SNAPSHOT_STATE_LOST_LUA, SNAPSHOT_TRANSITION_LUA, WRITE_FRAME_LUA } from "./scripts.js";
 import type { StagedActiveRunEntry } from "./snapshotState.js";
 
 const COMMIT_WRITE_SCRIPT = "activeRunCommitWriteIndexedStateEveryEntryReturningForwardUpdatedAt";
 
-// ARGV: run id, organisation id (`''` checks none), then `{ entries, set?, unset?, returning? }` as
-// JSON, decoded as `finalizeSnapshotUnit` decodes its staged list. Each refusal returns before any
+// ARGV: run id, organisation id (`''` checks none), then `{ entries, set?, unset?, condition?,
+// append?, increment?, returning? }` as JSON, decoded as `finalizeSnapshotUnit` decodes its staged
+// list; every value is a string, so `cjson` encodes no number. Each refusal returns before any
 // write, in the snapshot store's order: the duplicate (a retried write that already applied: every
-// entry stored) before the head check. Some entries stored and some not is neither a retry nor a new
-// write, so it is refused. A write with entries to a run whose snapshot state is partly gone is
-// refused after the duplicate, so a write never rebuilds a lost history. With `returning`, the reply
-// ends with the record after the write, as `UPDATE ... RETURNING`: `'*'` every field, a list only
-// the fields it names that are set. With `forwardUpdatedAt` (a unit's commit), a staged `updatedAt`
-// at or before the stored one is written as the stored one plus 1 ms, so a writer that takes no run
-// lock and committed while the unit was open never leaves `updatedAt` going backwards. `%.0f`,
-// because `tostring` writes a 13-digit number in exponent form.
+// entry stored) before the condition (`{ set, unset }`: each `set` column must hold its value, each
+// `unset` column must be absent), the condition before the head check, and the head check before
+// the range check (an `increment` whose result is outside the Int range, as Postgres refuses the
+// update). Some entries stored and some not is neither a retry nor a new write, so it is refused. A
+// write with entries to a run whose snapshot state is partly gone is refused after the duplicate,
+// so a write never rebuilds a lost history. After `set` and `unset`, each `append` (column, the
+// elements' JSON text without brackets) is spliced into the stored list before its closing bracket,
+// so no stored value is decoded or re-encoded (`cjson` would turn `[]` into `{}`), then each
+// `increment` (column, amount). With `returning`, the reply ends with the record after the write,
+// as `UPDATE ... RETURNING`: `'*'` every field, a list only the fields it names that are set.
+// With `forwardUpdatedAt` (a unit's commit), a staged `updatedAt` at or before the stored one is
+// written as the stored one plus 1 ms, so a writer that takes no run lock and committed while the
+// unit was open never leaves `updatedAt` going backwards. `%.0f`, because `tostring` writes a
+// 13-digit number in exponent form.
 const COMMIT_WRITE_LUA = `
 ${WRITE_FRAME_LUA}
 ${SNAPSHOT_STATE_LOST_LUA}
@@ -48,23 +56,47 @@ local function returnedRecord()
   end
   return fields
 end
+-- The value HINCRBY meets: the column after the step's set and unset.
+local function valueBeforeIncrement(column)
+  for i = 1, #(step.unset or {}) do
+    if step.unset[i] == column then return nil end
+  end
+  for i = 1, #(step.set or {}), 2 do
+    if step.set[i] == column then return step.set[i + 1] end
+  end
+  return redis.call('HGET', recordKey, column)
+end
 if redis.call('EXISTS', recordKey) == 0 then return { 'notHeld' } end
 if organizationId ~= '' and redis.call('HGET', recordKey, 'organizationId') ~= organizationId then
   return { 'orgMismatch' }
 end
-local stored = 0
+local storedEntries = 0
 for i = 1, #entries do
-  if redis.call('HEXISTS', eKey, entries[i].id .. '#s') == 1 then stored = stored + 1 end
+  if redis.call('HEXISTS', eKey, entries[i].id .. '#s') == 1 then storedEntries = storedEntries + 1 end
 end
-if stored > 0 then
-  if stored < #entries then return { 'partlyApplied' } end
+if storedEntries > 0 then
+  if storedEntries < #entries then return { 'partlyApplied' } end
   if step.returning ~= nil then return { 'duplicate', returnedRecord() } end
   return { 'duplicate' }
 end
 local first = entries[1]
 if first ~= nil and snapshotStateLost() then return { 'stateLost' } end
+if step.condition ~= nil then
+  local held, absent = step.condition.set, step.condition.unset
+  for i = 1, #held, 2 do
+    if redis.call('HGET', recordKey, held[i]) ~= held[i + 1] then return { 'conditionFailed' } end
+  end
+  for i = 1, #absent do
+    if redis.call('HEXISTS', recordKey, absent[i]) == 1 then return { 'conditionFailed' } end
+  end
+end
 if first ~= nil and first.expectedCur ~= nil and not headMatches(first.expectedCur) then
   return { 'forked', redis.call('GET', curKey) or '' }
+end
+local increments = step.increment or {}
+for i = 1, #increments, 2 do
+  local result = tonumber(valueBeforeIncrement(increments[i]) or '0') + tonumber(increments[i + 1])
+  if result < -2147483648 or result > 2147483647 then return { 'outOfRange', increments[i] } end
 end
 if step.forwardUpdatedAt == true and step.set ~= nil then
   local storedAt = tonumber(redis.call('HGET', recordKey, 'updatedAt') or '')
@@ -77,6 +109,19 @@ end
 removeRunLifetimes()
 if step.set ~= nil and #step.set > 0 then redis.call('HSET', recordKey, unpack(step.set)) end
 if step.unset ~= nil and #step.unset > 0 then redis.call('HDEL', recordKey, unpack(step.unset)) end
+local appended = step.append or {}
+for i = 1, #appended, 2 do
+  local column, text = appended[i], appended[i + 1]
+  if text ~= '' then
+    local stored = redis.call('HGET', recordKey, column)
+    if not stored or stored == '[]' then
+      redis.call('HSET', recordKey, column, '[' .. text .. ']')
+    else
+      redis.call('HSET', recordKey, column, string.sub(stored, 1, #stored - 1) .. ',' .. text .. ']')
+    end
+  end
+end
+for i = 1, #increments, 2 do redis.call('HINCRBY', recordKey, increments[i], increments[i + 1]) end
 for i = 1, #entries do
   local e = entries[i]
   applyTransitionEntry(e.id, e.raw, e.valid, e.isTerminal, e.cycleMode, e.cycleSeqIn, e.orderJson, e.records, e.orderCount, e.distinctJson)
@@ -88,9 +133,16 @@ return { 'committed', changeSequence }
 
 type ActiveRunWriteEntry = StagedActiveRunEntry & { expectedCur?: string };
 
+/** The list columns a write can append to, as Prisma's `{ push }`. */
+type ActiveRunListColumn = "runTags" | "bulkActionGroupIds" | "realtimeStreams";
+
 /**
  * One write of a run. `record` holds the columns the write sets: `undefined` leaves a column, `null`
- * removes it.
+ * removes it. `condition` holds the values the record must hold for the write to apply (`null`: the
+ * column must be absent), as Prisma's extra `where` on an update by id; a Json or String[] column is
+ * refused. `increment` adds an amount to an Int column, as Prisma's `{ increment }`. `append` adds
+ * elements to the end of a list column, duplicates kept, as Prisma's `{ push }`. A column named in
+ * two of `record`, `append` and `increment` ends with the later one's result, in that order.
  *
  * The `updatedAt` rule: a write with `record` sets `updatedAt` to the time of the call when
  * `record.updatedAt` is `undefined`, and keeps the value it is given otherwise, as Prisma keeps an
@@ -112,6 +164,9 @@ export type ActiveRunWrite = {
   organizationId?: string;
   entries?: ActiveRunWriteEntry[];
   record?: Partial<TaskRun>;
+  condition?: Partial<TaskRun>;
+  increment?: Partial<Record<keyof TaskRun, number>>;
+  append?: Partial<Record<ActiveRunListColumn, string[]>>;
   returning?: ReadonlyArray<keyof TaskRun>;
 };
 
@@ -140,12 +195,22 @@ type ActiveRunWriteResult =
   | { outcome: "notHeld" }
   | { outcome: "orgMismatch" }
   | { outcome: "stateLost" }
-  | { outcome: "forked"; actualCur: string };
+  | { outcome: "forked"; actualCur: string }
+  | { outcome: "conditionFailed" }
+  | { outcome: "outOfRange"; column: string };
 
 type RecordChanges = { set: string[]; unset: string[]; forwardUpdatedAt?: true };
 
-// The step fields of the commit script beyond the record changes.
-type StepFields = { returning?: "*" | string[] };
+// The step fields of the commit script beyond the record changes, every value a string.
+type StepFields = {
+  condition?: RecordChanges;
+  increment?: string[];
+  append?: string[];
+  returning?: "*" | string[];
+};
+
+const INT_MIN = -2_147_483_648;
+const INT_MAX = 2_147_483_647;
 
 /**
  * Defines the script `activeRunCommitWriteIndexedStateEveryEntryReturningForwardUpdatedAt`. Every
@@ -163,6 +228,51 @@ function encodedChanges(record: Partial<TaskRun>): RecordChanges {
     ...record,
     updatedAt: record.updatedAt === undefined ? new Date() : record.updatedAt,
   });
+}
+
+// Throws, before anything is sent or staged, for a step field this store cannot apply: a condition on
+// a Json or String[] column (ActiveRunStoreUnsupportedError), an increment of a column that is not
+// Int or by an amount that is not an Int, an append to a column that is not a list, or a value the
+// column cannot hold (ActiveRunRecordValueError).
+function encodedStepFields(write: ActiveRunWrite): StepFields {
+  const step: StepFields = {};
+  if (write.condition) {
+    for (const [column, value] of Object.entries(write.condition)) {
+      const kind = ACTIVE_RUN_COLUMNS[column as keyof TaskRun];
+      if (value !== undefined && (kind === "json" || kind === "stringList")) {
+        throw new ActiveRunStoreUnsupportedError(write.operation, `condition.${column}`);
+      }
+    }
+    step.condition = encodeActiveRunRecord(write.condition);
+  }
+  if (write.increment) {
+    step.increment = [];
+    for (const [column, amount] of Object.entries(write.increment)) {
+      if (amount === undefined) continue;
+      if (ACTIVE_RUN_COLUMNS[column as keyof TaskRun] !== "int") {
+        throw new ActiveRunRecordValueError(column, "an increment of a column that is not Int");
+      }
+      if (!Number.isInteger(amount) || amount < INT_MIN || amount > INT_MAX) {
+        throw new ActiveRunRecordValueError(
+          column,
+          "an increment that is not an integer from -2147483648 to 2147483647"
+        );
+      }
+      step.increment.push(column, String(amount));
+    }
+  }
+  if (write.append) {
+    step.append = [];
+    for (const [column, elements] of Object.entries(write.append)) {
+      if (elements === undefined) continue;
+      if (ACTIVE_RUN_COLUMNS[column as keyof TaskRun] !== "stringList") {
+        throw new ActiveRunRecordValueError(column, "an append to a column that is not a list");
+      }
+      const [, text] = encodeActiveRunRecord({ [column]: elements }).set;
+      step.append.push(column, text.slice(1, -1));
+    }
+  }
+  return step;
 }
 
 function rowFromReply(fields: string[], returning: StepFields["returning"]): TaskRun {
@@ -232,6 +342,10 @@ async function commitActiveRunWrite(
       return { outcome: "stateLost" };
     case "forked":
       return { outcome: "forked", actualCur: (reply[1] as string | undefined) ?? "" };
+    case "conditionFailed":
+      return { outcome: "conditionFailed" };
+    case "outOfRange":
+      return { outcome: "outOfRange", column: reply[1] as string };
     case "partlyApplied":
       throw new Error("snapshot prepare rejected: partlyApplied");
     default:
@@ -295,6 +409,14 @@ async function stageActiveRunWrite(
       "another run inside a transaction unit"
     );
   }
+  for (const field of ["append", "increment", "condition"] as const) {
+    if (write[field] !== undefined) {
+      throw new ActiveRunStoreUnsupportedError(
+        write.operation,
+        `${field} inside a transaction unit`
+      );
+    }
+  }
   if (
     write.organizationId === "" ||
     (write.organizationId !== undefined &&
@@ -328,7 +450,7 @@ export async function writeActiveRun(
 ): Promise<ActiveRunWriteResult> {
   if (context.unit) return stageActiveRunWrite(context, context.unit, write);
   if (write.organizationId === "") return { outcome: "orgMismatch" };
-  const step: StepFields = {};
+  const step = encodedStepFields(write);
   const changes = write.record ? encodedChanges(write.record) : undefined;
   if (changes) step.returning = write.returning ? [...write.returning] : "*";
   return commitActiveRunWrite(context, write, write.entries ?? [], changes, step);
@@ -336,7 +458,10 @@ export async function writeActiveRun(
 
 /**
  * The row a write with `record` answers. A run not held throws as the counterpart's update does
- * (P2025); the tenant, lost-state and head refusals throw as the snapshot write does.
+ * (P2025), and so does a failed `condition`, with the plain P2025 of an update whose `where` matches
+ * no row; the tenant, lost-state and head refusals throw as the snapshot write does. An increment
+ * past the Int range throws ActiveRunRecordValueError, having written nothing, as Postgres refuses
+ * the update.
  */
 export function writtenActiveRunRow(
   context: ActiveRunStoreContext,
@@ -359,6 +484,10 @@ export function writtenActiveRunRow(
       throw new SnapshotWriteUnavailableError(runId, "snapshot state incomplete");
     case "forked":
       throw new Error("snapshot prepare rejected: forkGuard");
+    case "conditionFailed":
+      throw notFoundError();
+    case "outOfRange":
+      throw new ActiveRunRecordValueError(result.column, "an increment past the Int range");
   }
   return result.row as TaskRun;
 }

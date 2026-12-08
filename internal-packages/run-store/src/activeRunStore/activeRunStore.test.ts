@@ -49,6 +49,7 @@ import {
 import {
   buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
+  buildActiveRunFailedInput,
   buildActiveRunLockInput,
   buildActiveRunSnapshotInput,
   generation3RunId,
@@ -186,6 +187,11 @@ const READ_ARGUMENTS: ReadonlySet<string> = new Set([
   "suspendForCheckpoint",
   "resumeFromCheckpoint",
   "markRunWaitpointsOnStore",
+  "updateMetadata",
+  "pushTags",
+  "pushRealtimeStream",
+  "recordBulkActionMembership",
+  "createFailedRun",
 ]);
 const REFUSED_OPERATIONS = RUN_STORE_METHOD_NAMES.filter((name) => !READ_ARGUMENTS.has(name));
 
@@ -1571,7 +1577,14 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       ...(
         [
           ["createCancelledRun", () => store.createCancelledRun({} as never)],
-          ["createFailedRun", () => store.createFailedRun({} as never)],
+          [
+            "createFailedRun",
+            () =>
+              store.createFailedRun(
+                buildActiveRunFailedInput(runId, { data: { batchId: `batch_${runId}` } })
+              ),
+            "batchMembership",
+          ],
           ["findRuns", () => store.findRuns({ where: { runtimeEnvironmentId: "env" } }), "where"],
           ["findRun", () => store.findRun({ runtimeEnvironmentId: "env" })],
           [
@@ -5270,6 +5283,575 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         "markRunWaitpointsOnStore",
       ].map((name) => [name, ActiveRunStoreUnsupportedError, name, "inside a transaction unit"])
     );
+  });
+
+  // Catches: a metadata, tag, stream or bulk-action write that is not one script in the run's slot,
+  // raises the change sequence other than once, keeps a lifetime, re-encodes the stored list, checks
+  // a window, does not list a completed run again once cleared, lists it twice, writes anything when
+  // refused, or answers a failed version or environment as a run not held.
+  it("changes to a run", async () => {
+    const given = new Date("2026-03-01T10:00:09.000Z");
+    const metadataSet = {
+      metadata: '{"a":1}',
+      metadataVersion: { increment: 1 },
+      updatedAt: given,
+    };
+    // Each write is given the run as read before it, for the expected version.
+    const writes: Array<
+      [
+        string,
+        (runId: string, run: { metadataVersion: number }) => Promise<unknown>,
+        (row: any) => void,
+      ]
+    > = [
+      [
+        "updateMetadata",
+        (runId) => store.updateMetadata(runId, metadataSet, {}),
+        (row) => expect([row.metadata, row.metadataVersion]).toEqual(['{"a":1}', 2]),
+      ],
+      [
+        "updateMetadata with the version",
+        (runId, run) =>
+          store.updateMetadata(
+            runId,
+            { ...metadataSet, metadata: '{"b":2}' },
+            { expectedMetadataVersion: run.metadataVersion }
+          ),
+        (row) => expect(row.metadata).toBe('{"b":2}'),
+      ],
+      // Elements with a slash, which Lua's JSON encoder would write as `\/`.
+      [
+        "pushTags",
+        (runId) => store.pushTags(runId, ["t1", "t2/x"], { runtimeEnvironmentId: `env_${runId}` }),
+        (row) => expect(row.runTags.slice(-2)).toEqual(["t1", "t2/x"]),
+      ],
+      [
+        "pushRealtimeStream",
+        (runId) => store.pushRealtimeStream(runId, "stream/1"),
+        (row) => expect(row.realtimeStreams.slice(-1)).toEqual(["stream/1"]),
+      ],
+      [
+        "recordBulkActionMembership",
+        (runId) => store.recordBulkActionMembership(runId, "bulk/1"),
+        (row) => expect(row.bulkActionGroupIds.slice(-1)).toEqual(["bulk/1"]),
+      ],
+    ];
+
+    // On a created run: one commit each, with the change, the lists spliced byte for byte.
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    for (const [label, write, holdsChange] of writes) {
+      await consumedPendingChange(client, runId);
+      const before = await beforeMeasuredWrite(client, runId);
+      const previous = (await store.findRun({ id: runId }))!;
+      const clockBefore = Date.now();
+      const from = await monitor.mark();
+      const answer = await write(runId, previous);
+      const commands = await commandsSince(monitor, from);
+      const clockAfter = Date.now();
+      await expectOneCommit(client, runId, label, before, commands);
+      expect(
+        clientCalls(commands).map((c) => [isScript(c), keysOf(c)]),
+        label
+      ).toEqual([[true, activeRunWriteKeys(runId)]]);
+      const row = (await store.findRun({ id: runId }))!;
+      holdsChange(row);
+      if (label.startsWith("updateMetadata")) {
+        expect(answer, label).toEqual({ count: 1 });
+        expect(row.metadataVersion, label).toBe(previous.metadataVersion + 1);
+        expect(row.updatedAt, label).toEqual(given);
+      } else {
+        expect(row.updatedAt.getTime(), label).toBeGreaterThanOrEqual(clockBefore);
+        expect(row.updatedAt.getTime(), label).toBeLessThanOrEqual(clockAfter);
+      }
+      for (const column of ["runTags", "realtimeStreams", "bulkActionGroupIds"] as const) {
+        expect(await client.hget(activeRunRecordKey(runId), column), `${label}: ${column}`).toBe(
+          JSON.stringify(row[column])
+        );
+      }
+    }
+    expect((await store.findRun({ id: runId }))!.runTags).toEqual(["tag-a", "tag-b", "t1", "t2/x"]);
+    await expectUnlisted(client, runId, "a run not final");
+
+    // On a completed run: each write lists it again once the mark is cleared, and only then.
+    const completed = generation3RunId();
+    await createdAndLocked(store, completed);
+    await store.completeAttemptSuccess(completed, completionOf(completed), STATUS_SELECT);
+    let entry = await expectListed(client, completed, "completed");
+    for (const [label, write] of writes) {
+      await client.eval(
+        CLEAR_MARK_LUA,
+        2,
+        outflowMarkKey(completed),
+        outflowStreamKeyForRun(completed),
+        entry
+      );
+      await expectUnlisted(client, completed, `${label}: cleared`);
+      const run = (await store.findRun({ id: completed }))!;
+      const from = await monitor.mark();
+      await write(completed, run);
+      const scripted = (await commandsSince(monitor, from)).filter((c) => c.script);
+      const listedAgain = await expectListed(client, completed, `${label}: listed again`);
+      expect(listedAgain, label).not.toBe(entry);
+      expect(
+        listingCommands(scripted, completed).map((c) => c.name),
+        label
+      ).toEqual(["xadd", "set"]);
+      entry = listedAgain;
+
+      const again = (await store.findRun({ id: completed }))!;
+      const markedFrom = await monitor.mark();
+      await write(completed, again);
+      const marked = (await commandsSince(monitor, markedFrom)).filter((c) => c.script);
+      expect(
+        marked.filter((c) => c.name === "exists" && c.args[0] === outflowMarkKey(completed)),
+        label
+      ).toHaveLength(1);
+      expect(listingCommands(marked, completed), label).toEqual([]);
+      expect(await expectListed(client, completed, `${label}: still listed`)).toBe(entry);
+    }
+    expect((await store.findRun({ id: completed }))?.status).toBe("COMPLETED_SUCCESSFULLY");
+
+    // A refused write changes no key, lists nothing and keeps the lifetimes it found.
+    const refused = async (label: string, call: () => Promise<unknown>) => {
+      await consumedPendingChange(client, completed);
+      const keys = runKeys(completed);
+      await client.pexpire(keys.record, 600_000);
+      const state = await runState(client, completed);
+      const outflow = [
+        await client.get(outflowMarkKey(completed)),
+        await outflowEntries(client, completed),
+      ];
+      const outcome = await call().catch((e) => e);
+      expect(await runState(client, completed), label).toEqual(state);
+      expect(state.pending, label).toEqual({});
+      expect(
+        [await client.get(outflowMarkKey(completed)), await outflowEntries(client, completed)],
+        label
+      ).toEqual(outflow);
+      expect(await client.pttl(keys.record), label).toBeGreaterThan(0);
+      return outcome;
+    };
+    const version = (await store.findRun({ id: completed }))!.metadataVersion;
+    expect(
+      await refused("a stale version", () =>
+        store.updateMetadata(completed, metadataSet, { expectedMetadataVersion: version + 1 })
+      )
+    ).toEqual({ count: 0 });
+    const otherEnvironment: any = await refused("another environment", () =>
+      store.pushTags(completed, ["t9"], { runtimeEnvironmentId: "env_other" })
+    );
+    expect(otherEnvironment).toBeInstanceOf(Prisma.PrismaClientKnownRequestError);
+    expect(otherEnvironment).not.toBeInstanceOf(ActiveRunNotHeldError);
+    expect([otherEnvironment.code, otherEnvironment.message]).toEqual([
+      "P2025",
+      "No TaskRun found",
+    ]);
+    // Reaching the largest Int commits; an increment past it is refused as Postgres refuses the
+    // update, with and without the version.
+    const largest = 2_147_483_647;
+    await store.updateMetadata(
+      completed,
+      { ...metadataSet, metadataVersion: { increment: largest - version } },
+      {}
+    );
+    expect((await store.findRun({ id: completed }))!.metadataVersion).toBe(largest);
+    for (const [label, options] of [
+      ["past the Int range", {}],
+      ["past the Int range with the version", { expectedMetadataVersion: largest }],
+    ] as const) {
+      const outOfRange: any = await refused(label, () =>
+        store.updateMetadata(completed, metadataSet, options)
+      );
+      expect([outOfRange.constructor, outOfRange.column], label).toEqual([
+        ActiveRunRecordValueError,
+        "metadataVersion",
+      ]);
+    }
+
+    // A run not held: nothing written, and each answer under both forms.
+    const unknown = generation3RunId();
+    const erroring = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    for (const [label, form] of [
+      ["notFound", store],
+      ["error", erroring],
+    ] as const) {
+      const calls: Array<[string, () => Promise<unknown>]> = [
+        ["updateMetadata", () => form.updateMetadata(unknown, metadataSet, {})],
+        [
+          "updateMetadata",
+          () => form.updateMetadata(unknown, metadataSet, { expectedMetadataVersion: 1 }),
+        ],
+        [
+          "pushTags",
+          () => form.pushTags(unknown, ["t1"], { runtimeEnvironmentId: `env_${unknown}` }),
+        ],
+        ["pushRealtimeStream", () => form.pushRealtimeStream(unknown, "stream-1")],
+        ["recordBulkActionMembership", () => form.recordBulkActionMembership(unknown, "bulk_1")],
+      ];
+      for (const [index, [operation, call]] of calls.entries()) {
+        const outcome: any = await call().catch((e) => e);
+        if (index === 1 && label === "notFound") {
+          expect(outcome, `${label}: ${operation} with the version`).toEqual({ count: 0 });
+          continue;
+        }
+        expect(outcome, `${label}: ${operation}`).toBeInstanceOf(ActiveRunNotHeldError);
+        expect([outcome.code, outcome.operation], `${label}: ${operation}`).toEqual([
+          "P2025",
+          operation,
+        ]);
+      }
+    }
+    const { pendingIndex, ...unknownKeys } = runKeys(unknown);
+    for (const key of [...Object.values(unknownKeys), outflowMarkKey(unknown)]) {
+      expect(await client.exists(key), key).toBe(0);
+    }
+    expect(await client.zscore(pendingIndex, unknown)).toBeNull();
+    expect(await outflowEntries(client, unknown)).toEqual([]);
+  });
+
+  // Catches: a write whose reply carries more of the record than its caller answers, such as the
+  // run's payload and output on every tag, metadata, stream or bulk-action write.
+  it("a write reads back only what its caller answers", async () => {
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    const record = activeRunRecordKey(runId);
+    // The record reads the script makes for its reply, without the frame's status and organisation.
+    const readBack = async (call: () => Promise<unknown>) => {
+      const from = await monitor.mark();
+      const answer = await call();
+      const reads = (await commandsSince(monitor, from))
+        .filter(
+          (c) => c.script && c.args[0] === record && (c.name === "hgetall" || c.name === "hmget")
+        )
+        .map((c) => [c.name, ...c.args.slice(1)].join(" "))
+        .filter((read) => read !== "hmget status organizationId");
+      return { answer, reads };
+    };
+    const metadataSet = {
+      metadata: '{"a":1}',
+      metadataVersion: { increment: 1 },
+      updatedAt: new Date("2026-03-01T10:00:09.000Z"),
+    };
+    const calls: Array<[string, () => Promise<unknown>, unknown, string[]]> = [
+      [
+        "pushTags",
+        () => store.pushTags(runId, ["t1"], { runtimeEnvironmentId: `env_${runId}` }),
+        { updatedAt: expect.any(Date) },
+        ["hmget updatedAt"],
+      ],
+      ["updateMetadata", () => store.updateMetadata(runId, metadataSet, {}), { count: 1 }, []],
+      [
+        "updateMetadata with the version",
+        () => store.updateMetadata(runId, metadataSet, { expectedMetadataVersion: 2 }),
+        { count: 1 },
+        [],
+      ],
+      ["pushRealtimeStream", () => store.pushRealtimeStream(runId, "stream-1"), undefined, []],
+      [
+        "recordBulkActionMembership",
+        () => store.recordBulkActionMembership(runId, "bulk_1"),
+        undefined,
+        [],
+      ],
+      // A select: `id`, the selected column and the id column of the selected relation.
+      [
+        "requeueRun",
+        () => store.requeueRun(runId, { select: { status: true, parentTaskRun: true } }),
+        { id: runId, status: "PENDING", parentTaskRun: null },
+        ["hmget id status parentTaskRunId"],
+      ],
+    ];
+    for (const [label, call, answer, reads] of calls) {
+      expect(await readBack(call), label).toEqual({ answer, reads });
+    }
+  });
+
+  // Catches: a born-final create that writes a snapshot or residency marker, records its pending
+  // change without the creation, leaves the run unlisted or with a lifetime, writes a span entry for
+  // an empty span id, refuses late or after a command, or writes over a held run.
+  it("born terminal", async () => {
+    const runId = generation3RunId();
+    const keys = runKeys(runId);
+    const streamKey = activeRunUnsettledStreamKeyForRun(runId);
+    const spanKey = activeRunSpanEntryKey(`env_${runId}`, `span_${runId}`);
+    const tag = `{${partitionTag(runToPartition(runId))}}`;
+    const from = await monitor.mark();
+    const created = await store.createFailedRun(buildActiveRunFailedInput(runId));
+    const commands = await commandsSince(monitor, from);
+    expect([created.id, created.status, created.associatedWaitpoint]).toEqual([
+      runId,
+      "SYSTEM_FAILURE",
+      null,
+    ]);
+    const record = await client.hgetall(keys.record);
+    expect([record.status, record.completedAt]).toEqual([
+      "SYSTEM_FAILURE",
+      String(new Date("2026-03-01T10:00:09.001Z").getTime()),
+    ]);
+    for (const key of [keys.e, keys.idx, keys.cur, keys.seq, keys.residency]) {
+      expect(await client.exists(key), key).toBe(0);
+    }
+    expect(await client.get(keys.changeSequence)).toBe("1");
+    const pending = parsePendingChange(Object.entries(await client.hgetall(keys.pending)).flat());
+    expect([pending?.changeSequence, pending?.includesCreation]).toEqual([BigInt(1), true]);
+    await expectListed(client, runId, "born terminal");
+    expect(await client.get(spanKey)).toBe(runId);
+    expect(await unsettledEntries(client, runId)).toEqual([]);
+    for (const key of [keys.record, keys.changeSequence, outflowMarkKey(runId), spanKey]) {
+      expect(await client.pttl(key), key).toBe(-1);
+    }
+    expect(await store.findLatestExecutionSnapshot(runId)).toBeNull();
+    expect(await store.findRun({ id: runId })).toEqual({
+      ...created,
+      associatedWaitpoint: undefined,
+    });
+    const scripts = clientCalls(commands).filter((c) => isScript(c) && keysOf(c).length > 1);
+    expect(scripts.map(keysOf)).toEqual([[...activeRunWriteKeys(runId), streamKey]]);
+    for (const key of keysOf(scripts[0])) expect(key).toContain(tag);
+    expect(
+      subsequenceOf(
+        commands.filter((c) => c.script),
+        [
+          ["hset", keys.record],
+          ["xadd", streamKey],
+          ["hset", pendingChangeKey(runId)],
+          ["xadd", outflowStreamKeyForRun(runId)],
+          ["set", outflowMarkKey(runId)],
+        ]
+      )
+    ).toBe(true);
+    for (const command of commands) {
+      expect(["scan", "keys"]).not.toContain(command.name);
+      expect(setsLifetime(command)).toBe(false);
+    }
+
+    // Each refusal, before any command.
+    const refusals: Array<[string, Parameters<ActiveRunStore["createFailedRun"]>[0]]> = [
+      [
+        "associatedWaitpoint",
+        buildActiveRunFailedInput(runId, { associatedWaitpoint: {} as never }),
+      ],
+      ["batchMembership", buildActiveRunFailedInput(runId, { data: { batchId: "batch_1" } })],
+      ["friendlyId", buildActiveRunFailedInput(runId, { data: { friendlyId: "run_other" } })],
+      ["organizationId", buildActiveRunFailedInput(runId, { data: { organizationId: "" } })],
+      // Two refusals at once: the earlier one in the order answers.
+      [
+        "associatedWaitpoint",
+        buildActiveRunFailedInput(runId, {
+          associatedWaitpoint: {} as never,
+          data: { batchId: "batch_1" },
+        }),
+      ],
+      [
+        "batchMembership",
+        buildActiveRunFailedInput(runId, { data: { batchId: "batch_1", friendlyId: "run_other" } }),
+      ],
+      [
+        "friendlyId",
+        buildActiveRunFailedInput(runId, { data: { friendlyId: "run_other", organizationId: "" } }),
+      ],
+    ];
+    for (const [detail, input] of refusals) {
+      const refusedFrom = await monitor.mark();
+      const error: any = await store.createFailedRun(input).catch((e) => e);
+      expect(await commandsSince(monitor, refusedFrom), detail).toEqual([]);
+      expect([error.constructor, error.operation, error.detail]).toEqual([
+        ActiveRunStoreUnsupportedError,
+        "createFailedRun",
+        detail,
+      ]);
+    }
+
+    // The same id again: P2002, and nothing changed; the lifetime the record had is kept.
+    await client.pexpire(keys.record, 600_000);
+    const state = await runState(client, runId);
+    const outflow = [await client.get(outflowMarkKey(runId)), await outflowEntries(client, runId)];
+    const streamLength = await client.xlen(streamKey);
+    const held: any = await store.createFailedRun(buildActiveRunFailedInput(runId)).catch((e) => e);
+    expect([held.code, held.meta?.target]).toEqual(["P2002", ["id"]]);
+    expect(await runState(client, runId)).toEqual(state);
+    expect([await client.get(outflowMarkKey(runId)), await outflowEntries(client, runId)]).toEqual(
+      outflow
+    );
+    expect([await client.get(spanKey), await client.xlen(streamKey)]).toEqual([
+      runId,
+      streamLength,
+    ]);
+    expect(await client.pttl(keys.record)).toBeGreaterThan(0);
+
+    // An empty span id gets no span entry, from either create; the stream entry is still settled.
+    const spanless = generation3RunId();
+    const spanlessFrom = await monitor.mark();
+    await store.createFailedRun(buildActiveRunFailedInput(spanless, { data: { spanId: "" } }));
+    const spanlessCommands = await commandsSince(monitor, spanlessFrom);
+    const emptySpanKey = activeRunSpanEntryKey(`env_${spanless}`, "");
+    expect(await client.exists(emptySpanKey)).toBe(0);
+    expect(spanlessCommands.filter((c) => c.name === "set" && c.args[0] === emptySpanKey)).toEqual(
+      []
+    );
+    expect(await unsettledEntries(client, spanless)).toEqual([]);
+    expect((await store.findRun({ id: spanless }))?.status).toBe("SYSTEM_FAILURE");
+
+    const spanlessRun = generation3RunId();
+    await store.createRun(
+      buildActiveRunCreateInput(spanlessRun, { data: { spanId: "", parentSpanId: "" } })
+    );
+    expect((await store.findRun({ id: spanlessRun }))?.id).toBe(spanlessRun);
+    expect(await client.exists(activeRunSpanEntryKey(`env_${spanlessRun}`, ""))).toBe(0);
+    expect(await client.exists(activeRunParentSpanEntryKey(""))).toBe(0);
+    expect(await unsettledEntries(client, spanlessRun)).toEqual([]);
+
+    // The repair reader on such a run settles it and writes no entry.
+    const repaired = generation3RunId();
+    await store.createFailedRun(buildActiveRunFailedInput(repaired, { data: { spanId: "" } }));
+    await client.xadd(activeRunUnsettledStreamKeyForRun(repaired), "*", "runId", repaired);
+    expect(await unsettledEntries(client, repaired)).toHaveLength(1);
+    const sweeper = new ActiveRunRepairSweeper({
+      client,
+      owner: `born_terminal_${repaired}`,
+      leaseTtlMs: 30_000,
+    });
+    try {
+      const tick = await sweeper.tick();
+      expect(tick.skipped).toBe(false);
+      expect(tick.outcomes.filter((o) => o.runId === repaired)).toEqual([
+        { kind: "repaired", runId: repaired },
+      ]);
+    } finally {
+      await sweeper.stop();
+    }
+    expect(await unsettledEntries(client, repaired)).toEqual([]);
+    expect(await client.exists(activeRunSpanEntryKey(`env_${repaired}`, ""))).toBe(0);
+    expect(await client.exists(activeRunParentSpanEntryKey(""))).toBe(0);
+  });
+
+  // Catches: a condition checked before the duplicate or after the head, a null condition that does
+  // not mean "absent", a step field this store cannot apply sent to the script, or a step field
+  // staged in a transaction unit.
+  it("step fields", async () => {
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    const context = {
+      runner: new ActiveRunScriptRunner(client, new Logger("test", "error")),
+    } as unknown as ActiveRunStoreContext;
+    const entry = (id: string, expectedCur: string) => ({
+      ...stageActiveRunEntry(
+        entryFromCreateExecutionSnapshot(
+          { id, runId, createdAt: at(1) },
+          buildActiveRunSnapshotInput(runId, { id, createdAt: at(1) })
+        ),
+        undefined
+      ),
+      expectedCur,
+    });
+    const failing = { status: "EXECUTING" as const };
+    const state = await runState(client, runId);
+
+    expect(
+      await writeActiveRun(context, {
+        runId,
+        operation: "test",
+        condition: failing,
+        entries: [entry(`birth_${runId}`, "")],
+      })
+    ).toEqual({ outcome: "duplicate" });
+    expect(
+      await writeActiveRun(context, {
+        runId,
+        operation: "test",
+        condition: failing,
+        entries: [entry(`t1_${runId}`, "not_the_head")],
+      })
+    ).toEqual({ outcome: "conditionFailed" });
+    const absent = { runId, operation: "test", condition: { concurrencyKey: null } };
+    expect(await writeActiveRun(context, absent)).toEqual({ outcome: "conditionFailed" });
+    expect(await runState(client, runId)).toEqual(state);
+    await writeActiveRun(context, { runId, operation: "test", record: { concurrencyKey: null } });
+    expect((await writeActiveRun(context, absent)).outcome).toBe("committed");
+
+    // Every column of a condition is checked: the first holds, the second does not.
+    const second = { status: "PENDING_VERSION" as const, taskIdentifier: "another-task" };
+    expect(await writeActiveRun(context, { runId, operation: "test", condition: second })).toEqual({
+      outcome: "conditionFailed",
+    });
+    expect(
+      (
+        await writeActiveRun(context, {
+          runId,
+          operation: "test",
+          condition: { ...second, taskIdentifier: "create-task" },
+        })
+      ).outcome
+    ).toBe("committed");
+
+    // An empty append leaves the stored list as it was, byte for byte.
+    const storedTags = await client.hget(activeRunRecordKey(runId), "runTags");
+    await writeActiveRun(context, { runId, operation: "test", append: { runTags: [] } });
+    expect(await client.hget(activeRunRecordKey(runId), "runTags")).toBe(storedTags);
+
+    const refusals: Array<[string, Partial<Parameters<typeof writeActiveRun>[1]>, unknown]> = [
+      ["condition on runTags", { condition: { runTags: ["a"] } }, ActiveRunStoreUnsupportedError],
+      ["increment on runTags", { increment: { runTags: 1 } }, ActiveRunRecordValueError],
+      ["increment of 1.5", { increment: { metadataVersion: 1.5 } }, ActiveRunRecordValueError],
+      [
+        "increment of 2147483648",
+        { increment: { metadataVersion: 2_147_483_648 } },
+        ActiveRunRecordValueError,
+      ],
+      [
+        "increment of -2147483649",
+        { increment: { metadataVersion: -2_147_483_649 } },
+        ActiveRunRecordValueError,
+      ],
+      ["increment on status", { increment: { status: 1 } as never }, ActiveRunRecordValueError],
+      ["increment on costInCents", { increment: { costInCents: 1 } }, ActiveRunRecordValueError],
+      ["append on metadata", { append: { metadata: ["a"] } as never }, ActiveRunRecordValueError],
+      ["append of U+0000", { append: { runTags: ["a\u0000b"] } }, ActiveRunRecordValueError],
+    ];
+    for (const [label, fields, expected] of refusals) {
+      const from = await monitor.mark();
+      const error = await writeActiveRun(context, { runId, operation: "test", ...fields }).catch(
+        (e) => e
+      );
+      expect(await commandsSince(monitor, from), label).toEqual([]);
+      expect(error, label).toBeInstanceOf(expected);
+    }
+
+    // In a transaction unit each step field is refused, before any read, staging nothing.
+    const unit: ActiveRunUnit = {
+      runId,
+      record: new Map(),
+      recordChanged: false,
+      entries: [],
+      closed: false,
+    };
+    const unitContext = {
+      client,
+      replicaClient: client,
+      runner: context.runner,
+      unit,
+    } as unknown as ActiveRunStoreContext;
+    const inUnit: Array<[string, Partial<Parameters<typeof writeActiveRun>[1]>]> = [
+      ["append", { append: { runTags: ["t1"] }, record: {} }],
+      ["increment", { increment: { metadataVersion: 1 }, record: {} }],
+      ["condition", { condition: { status: "PENDING_VERSION" }, record: {} }],
+    ];
+    for (const [field, fields] of inUnit) {
+      const from = await monitor.mark();
+      const error: any = await writeActiveRun(unitContext, {
+        runId,
+        operation: "test",
+        entries: [entry(`unit_${runId}`, `birth_${runId}`)],
+        ...fields,
+      }).catch((e) => e);
+      expect(await commandsSince(monitor, from), field).toEqual([]);
+      expect([error.constructor, error.detail], field).toEqual([
+        ActiveRunStoreUnsupportedError,
+        `${field} inside a transaction unit`,
+      ]);
+      expect([unit.record.size, unit.recordChanged, unit.entries], field).toEqual([0, false, []]);
+    }
   });
 
   // Catches: a unit whose commit writes the `updatedAt` it staged over a later or equal one that a

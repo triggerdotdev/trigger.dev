@@ -45,6 +45,7 @@ import { PostgresRunStore } from "../PostgresRunStore.js";
 import {
   buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
+  buildActiveRunFailedInput,
   buildActiveRunLockInput,
   buildActiveRunSnapshotInput,
   generation3RunId,
@@ -659,6 +660,83 @@ function markerCase(
 ): DifferentialCase {
   return { name, group: "Waiting and resuming", run, ...options };
 }
+
+function changeCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Metadata, tags and streams", run, ...options };
+}
+
+function membershipCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Cancellation", run, ...options };
+}
+
+function bornFinalCase(name: string, run: DifferentialCase["run"]): DifferentialCase {
+  return { name, group: "Create", run };
+}
+
+// `UpdateMetadataService`'s write: a metadata set with the caller's `updatedAt`.
+const metadataSet = (metadata: string | null = '{"a":1}') => ({
+  metadata,
+  ...(metadata !== null && { metadataType: "application/json" }),
+  metadataVersion: { increment: 1 },
+  updatedAt: snapshotAt(9),
+});
+
+const METADATA_READ = { select: { ...UPDATE_METADATA_SELECT, updatedAt: true } };
+
+const versionOf = async (store: RunStore, runId: string) =>
+  (await store.findRun({ id: runId }, { select: { metadataVersion: true } }))!.metadataVersion;
+
+// Created, locked and completed.
+async function completedRun(store: RunStore, runId: string) {
+  await lockedAfterBirth(store, runId);
+  await store.completeAttemptSuccess(runId, completionInput(runId), { select: { id: true } });
+}
+
+const listRead = (store: RunStore, runId: string) =>
+  store.findRun(
+    { id: runId },
+    { select: { runTags: true, realtimeStreams: true, bulkActionGroupIds: true, updatedAt: true } }
+  );
+
+// Each of the four writes, as a write of the run's own tenant.
+const CHANGE_WRITES: Array<[string, (store: RunStore, runId: string) => Promise<unknown>]> = [
+  ["updateMetadata", (store, runId) => store.updateMetadata(runId, metadataSet(), {})],
+  [
+    "updateMetadata with the version",
+    // The create default, which no other write of the row changes.
+    (store, runId) => store.updateMetadata(runId, metadataSet(), { expectedMetadataVersion: 1 }),
+  ],
+  [
+    "pushTags",
+    (store, runId) => store.pushTags(runId, ["t1"], { runtimeEnvironmentId: `env_${runId}` }),
+  ],
+  ["pushRealtimeStream", (store, runId) => store.pushRealtimeStream(runId, "stream-1")],
+  [
+    "recordBulkActionMembership",
+    (store, runId) => store.recordBulkActionMembership(runId, "bulk_1"),
+  ],
+];
+
+// Json numbers the counterpart rounds (17 significant digits) at three depths.
+const JSON_NUMBERS = {
+  ratio: 0.30000000000000004,
+  list: [1.0000000000000002, { deep: 123456789.12345679 }],
+};
+
+// The largest finite numbers, at two depths. The counterpart reads back `null` for each, and does
+// not refuse the write.
+const JSON_NUMBER_EXTREMES = {
+  max: Number.MAX_VALUE,
+  list: [{ min: -Number.MAX_VALUE }],
+};
 
 // The engine's projections of these writes, copied from each call.
 const START_ATTEMPT_SELECT = {
@@ -1905,6 +1983,183 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
     (store, runId) => store.markRunWaitpointsOnStore(runId),
     { throws: true }
   ),
+  changeCase("updateMetadata without the version, then the run", async (store, runId) => {
+    await created(store, runId);
+    const updated = await store.updateMetadata(runId, metadataSet(), {});
+    return { updated, run: await store.findRun({ id: runId }, METADATA_READ) };
+  }),
+  changeCase("updateMetadata with the matching version, then the run", async (store, runId) => {
+    await created(store, runId);
+    const expectedMetadataVersion = await versionOf(store, runId);
+    const updated = await store.updateMetadata(runId, metadataSet(), { expectedMetadataVersion });
+    return { updated, run: await store.findRun({ id: runId }, METADATA_READ) };
+  }),
+  changeCase("updateMetadata with a stale version, then the run", async (store, runId) => {
+    await created(store, runId);
+    const expectedMetadataVersion = (await versionOf(store, runId)) + 5;
+    const updated = await store.updateMetadata(runId, metadataSet(), { expectedMetadataVersion });
+    return { updated, run: await store.findRun({ id: runId }, METADATA_READ) };
+  }),
+  changeCase("updateMetadata removing the metadata, then the run", async (store, runId) => {
+    await created(store, runId);
+    const updated = await store.updateMetadata(runId, metadataSet(null), {});
+    return { updated, run: await store.findRun({ id: runId }, METADATA_READ) };
+  }),
+  changeCase("updateMetadata twice with the same version, then the run", async (store, runId) => {
+    await created(store, runId);
+    const expectedMetadataVersion = await versionOf(store, runId);
+    const first = await store.updateMetadata(runId, metadataSet(), { expectedMetadataVersion });
+    const second = await store.updateMetadata(runId, metadataSet('{"b":2}'), {
+      expectedMetadataVersion,
+    });
+    return { first, second, run: await store.findRun({ id: runId }, METADATA_READ) };
+  }),
+  changeCase("updateMetadata past the Int range, then the run", async (store, runId) => {
+    await created(store, runId);
+    const toLargest = { ...metadataSet(), metadataVersion: { increment: 2_147_483_646 } };
+    const largest = await store.updateMetadata(runId, toLargest, {});
+    const past = await outcomeOf(() => store.updateMetadata(runId, metadataSet('{"b":2}'), {}));
+    const pastWithVersion = await outcomeOf(() =>
+      store.updateMetadata(runId, metadataSet('{"b":2}'), {
+        expectedMetadataVersion: 2_147_483_647,
+      })
+    );
+    return {
+      largest,
+      past,
+      pastWithVersion,
+      run: await store.findRun({ id: runId }, METADATA_READ),
+    };
+  }),
+  changeCase("pushTags, then the run's tags", async (store, runId) => {
+    await created(store, runId);
+    const pushed = await store.pushTags(runId, ["t1", "t2"], {
+      runtimeEnvironmentId: `env_${runId}`,
+    });
+    return { pushed, run: await listRead(store, runId) };
+  }),
+  changeCase(
+    "pushTags twice with an overlapping tag, then the run's tags",
+    async (store, runId) => {
+      await created(store, runId);
+      const where = { runtimeEnvironmentId: `env_${runId}` };
+      const first = await store.pushTags(runId, ["t1", "t2"], where);
+      const second = await store.pushTags(runId, ["t2", "t3"], where);
+      return { first, second, run: await listRead(store, runId) };
+    }
+  ),
+  changeCase("pushTags in another environment, then the run's tags", async (store, runId) => {
+    await created(store, runId);
+    const pushed = await outcomeOf(() =>
+      store.pushTags(runId, ["t1"], { runtimeEnvironmentId: "env_other" })
+    );
+    return { pushed, run: await listRead(store, runId) };
+  }),
+  changeCase("pushRealtimeStream twice, then the run's streams", async (store, runId) => {
+    await created(store, runId);
+    const first = await store.pushRealtimeStream(runId, "stream-1");
+    const second = await store.pushRealtimeStream(runId, "stream-2");
+    return { first, second, run: await listRead(store, runId) };
+  }),
+  membershipCase(
+    "recordBulkActionMembership twice, then the run's bulk actions",
+    async (store, runId) => {
+      await created(store, runId);
+      const first = await store.recordBulkActionMembership(runId, "bulk_1");
+      const second = await store.recordBulkActionMembership(runId, "bulk_2");
+      return { first, second, run: await listRead(store, runId) };
+    }
+  ),
+  ...CHANGE_WRITES.map(([label, write]) =>
+    (label === "recordBulkActionMembership" ? membershipCase : changeCase)(
+      `${label} on a completed run, then the run`,
+      async (store, runId) => {
+        await completedRun(store, runId);
+        const written = await write(store, runId);
+        return {
+          written,
+          run: await store.findRun({ id: runId }, METADATA_READ),
+          lists: await listRead(store, runId),
+        };
+      }
+    )
+  ),
+  ...CHANGE_WRITES.map(([label, write]) =>
+    (label === "recordBulkActionMembership" ? membershipCase : changeCase)(
+      `${label} for a run never created`,
+      (store, runId) => write(store, runId),
+      // A versioned metadata write answers `{ count: 0 }`; every other write throws.
+      label === "updateMetadata with the version" ? {} : { throws: true }
+    )
+  ),
+  bornFinalCase("createFailedRun of a child, then the run and the latest", async (store, runId) => {
+    const parent = await relatedRun(store, runId, 1);
+    const failed = await store.createFailedRun(
+      buildActiveRunFailedInput(runId, {
+        data: {
+          parentTaskRunId: parent,
+          rootTaskRunId: parent,
+          depth: 1,
+          resumeParentOnCompletion: true,
+        },
+      })
+    );
+    return {
+      failed,
+      run: await store.findRun({ id: runId }),
+      latest: await store.findLatestExecutionSnapshot(runId),
+    };
+  }),
+  bornFinalCase("createFailedRun with a held run id", async (store, runId) => {
+    await store.createFailedRun(buildActiveRunFailedInput(runId));
+    const second = await outcomeOf(() => store.createFailedRun(buildActiveRunFailedInput(runId)));
+    return { second, run: await store.findRun({ id: runId }) };
+  }),
+  bornFinalCase(
+    "createFailedRun with no parent, then tags and a bulk action",
+    async (store, runId) => {
+      const failed = await store.createFailedRun(buildActiveRunFailedInput(runId));
+      const tagged = await store.pushTags(runId, ["t1"], { runtimeEnvironmentId: `env_${runId}` });
+      const member = await store.recordBulkActionMembership(runId, "bulk_1");
+      return { failed, tagged, member, run: await store.findRun({ id: runId }) };
+    }
+  ),
+  bornFinalCase("createRun with Json numbers, then the annotations", async (store, runId) => {
+    await store.createRun(
+      buildActiveRunCreateInput(runId, {
+        data: { annotations: JSON_NUMBERS } as Partial<CreateRunData>,
+      })
+    );
+    return store.findRun({ id: runId }, { select: { annotations: true } });
+  }),
+  bornFinalCase(
+    "createRun with the largest finite Json numbers, then the annotations",
+    async (store, runId) => {
+      await store.createRun(
+        buildActiveRunCreateInput(runId, {
+          data: { annotations: JSON_NUMBER_EXTREMES } as Partial<CreateRunData>,
+        })
+      );
+      return store.findRun({ id: runId }, { select: { annotations: true } });
+    }
+  ),
+  bornFinalCase("startAttempt with Json numbers, then the annotations", async (store, runId) => {
+    await lockedAfterBirth(store, runId);
+    await store.startAttempt(
+      runId,
+      { ...FIRST_ATTEMPT, annotations: JSON_NUMBERS },
+      { select: { annotations: true } }
+    );
+    return store.findRun({ id: runId }, { select: { annotations: true } });
+  }),
+  bornFinalCase("createFailedRun with Json numbers, then the error", async (store, runId) => {
+    await store.createFailedRun(
+      buildActiveRunFailedInput(runId, {
+        data: { error: { type: "STRING_ERROR", raw: "failed", numbers: JSON_NUMBERS } },
+      })
+    );
+    return store.findRun({ id: runId }, { select: { error: true } });
+  }),
   {
     name: "findRun for an unknown id with a select naming runtimeEnvironment",
     group: "Reads by id",

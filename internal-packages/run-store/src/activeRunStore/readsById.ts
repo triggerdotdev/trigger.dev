@@ -5,7 +5,6 @@ import { ActiveRunStoreUnsupportedError } from "./errors.js";
 import { answerNotHeld } from "./notHeldAnswer.js";
 import { findRunByEntry, findRunsByEntry } from "./readsByEntry.js";
 import {
-  ACTIVE_RUN_COLUMNS,
   activeRunWhereMatcher,
   columnsKeptForProjection,
   compareActiveRunRows,
@@ -30,9 +29,6 @@ const FRIENDLY_ID_PREFIX = "run_";
 
 // The ids a set read sends at once: it holds at most this many records' replies at a time.
 const SET_READ_ROUND = 100;
-
-// The record's columns: any other key of a projection is a relation.
-const COLUMNS: ReadonlySet<string> = new Set(Object.keys(ACTIVE_RUN_COLUMNS));
 
 // As the run-ops Postgres store reads its arguments: an object with a `select` or `include` key is
 // a projection, anything else a client.
@@ -99,27 +95,8 @@ function assertServedRead(
   projected(emptyRow, projection, operation);
 }
 
-// The columns a read needs: with a `select`, the columns `columnsKeptForProjection` names for the
-// keys it requests (`id`, the selected columns and the id column of each relation answered from the
-// record) and the columns `where` names, so the payload and output are not read unless selected;
-// without one, `undefined`, as the answer is every column. `id` is always a field of a held record, so
-// an all-nil reply is a run not held.
-function columnsRead(
-  where: Prisma.TaskRunWhereInput,
-  projection: Projection
-): Array<keyof TaskRun> | undefined {
-  if (!projection.select) return undefined;
-  const requested = Object.fromEntries(
-    Object.entries(projection.select).filter(([, value]) => value)
-  );
-  const columns = new Set<keyof TaskRun>(
-    columnsKeptForProjection({ select: requested }, undefined)
-  );
-  for (const key of Object.keys(where)) if (COLUMNS.has(key)) columns.add(key as keyof TaskRun);
-  return [...columns];
-}
-
-function notFoundError(): Prisma.PrismaClientKnownRequestError {
+/** The plain P2025 Prisma throws when an update or a read-or-throw by id matches no row. */
+export function notFoundError(): Prisma.PrismaClientKnownRequestError {
   return new Prisma.PrismaClientKnownRequestError("No TaskRun found", {
     code: "P2025",
     clientVersion: Prisma.prismaVersion.client,
@@ -172,9 +149,9 @@ export function readsByIdOperations(
     }
   }
 
-  // One read of the record (see `readActiveRunRecord`): HMGET of `columnsRead` with a `select`,
-  // else HGETALL. `null` for a predicate the record does not match; a missing record answers as
-  // `answerNotHeld` says.
+  // One read of the record (see `readActiveRunRecord`): with a `select`, an HMGET of the columns
+  // it and `where` read (`columnsKeptForProjection`), else HGETALL. `null` for a predicate the
+  // record does not match; a missing record answers as `answerNotHeld` says.
   async function readRun(
     operation: string,
     where: Prisma.TaskRunWhereInput,
@@ -194,7 +171,7 @@ export function readsByIdOperations(
       runId,
       operation,
       client,
-      columnsRead(where, projection)
+      columnsKeptForProjection(projection, undefined, where)
     );
     if (Object.keys(hash).length === 0) {
       return answerNotHeld(context, {
@@ -248,10 +225,7 @@ export function readsByIdOperations(
     // the set is held, as one run's read refuses it; and read once for all rows. Every key of a
     // `where` it accepts is a column.
     const matches = activeRunWhereMatcher(args.where, "findRuns");
-    const keptColumns = columnsKeptForProjection(projection, args.orderBy);
-    const columns =
-      keptColumns &&
-      ([...new Set([...keptColumns, ...Object.keys(args.where)])] as Array<keyof TaskRun>);
+    const columns = columnsKeptForProjection(projection, args.orderBy, args.where);
     for (let start = 0; start < distinct.length; start += SET_READ_ROUND) {
       const round = distinct.slice(start, start + SET_READ_ROUND);
       const records = await Promise.all(

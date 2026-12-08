@@ -4,6 +4,8 @@ import { MEMORYDB_SHARD_KEY } from "../runOpsStore.js";
 import type {
   CompletionSnapshotInput,
   CreateExecutionSnapshotInput,
+  CreateFailedRunData,
+  CreateFailedRunInput,
   CreateRunData,
   CreateRunInput,
   CreateRunSnapshotInput,
@@ -295,6 +297,47 @@ export function buildActiveRunCreateInput(
       organizationId: snapshotOrganizationId,
       ...overrides.snapshot,
     },
+  };
+}
+
+/**
+ * A born-final create's input (`createFailedRun`), built as the run engine's `createFailedTaskRun`
+ * builds its data, in the tenant of `buildActiveRunCreateInput`: a `STRING_ERROR`, a fixed
+ * `completedAt`, and a span and trace id of the run's own. No parent, batch or associated waitpoint.
+ */
+export function buildActiveRunFailedInput(
+  runId: string,
+  overrides: {
+    data?: Partial<CreateFailedRunData>;
+    associatedWaitpoint?: CreateFailedRunInput["associatedWaitpoint"];
+  } = {}
+): CreateFailedRunInput {
+  const { data, ...input } = overrides;
+  return {
+    data: {
+      id: runId,
+      engine: "V2",
+      status: "SYSTEM_FAILURE",
+      friendlyId: `run_${runId}`,
+      runtimeEnvironmentId: `env_${runId}`,
+      environmentType: "PRODUCTION",
+      organizationId: `org_${runId}`,
+      projectId: `proj_${runId}`,
+      taskIdentifier: "failed-task",
+      payload: '{"failed":true}',
+      payloadType: "application/json",
+      context: {},
+      traceContext: { traceparent: "00-failed-01" },
+      traceId: `trace_${runId}`,
+      spanId: `span_${runId}`,
+      queue: "task/failed-task",
+      isTest: false,
+      completedAt: new Date("2026-03-01T10:00:09.001Z"),
+      error: { type: "STRING_ERROR", raw: "failed before it could start" },
+      depth: 0,
+      ...data,
+    },
+    ...input,
   };
 }
 
