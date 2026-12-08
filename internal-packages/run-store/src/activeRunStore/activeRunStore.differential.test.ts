@@ -45,6 +45,7 @@ import { PostgresRunStore } from "../PostgresRunStore.js";
 import {
   buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
+  buildActiveRunExpireInput,
   buildActiveRunFailedInput,
   buildActiveRunLockInput,
   buildActiveRunSnapshotInput,
@@ -889,6 +890,110 @@ const PERMANENT_FAILURE_STATUSES = [
 ] as const;
 
 const MARKED_READ = { select: { annotations: true, updatedAt: true } };
+
+function ttlCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "TTL expiry", run, ...options };
+}
+
+function pendingVersionCase(
+  name: string,
+  run: DifferentialCase["run"],
+  options: Pick<DifferentialCase, "throws"> = {}
+): DifferentialCase {
+  return { name, group: "Pending version", run, ...options };
+}
+
+// The `select`s of the engine's `RunAttemptSystem.cancelRun`, `TtlSystem.expireRun` and
+// `DequeueSystem.#pendingVersion`, copied.
+const CANCEL_RUN_SELECT = {
+  id: true,
+  friendlyId: true,
+  status: true,
+  attemptNumber: true,
+  spanId: true,
+  batchId: true,
+  createdAt: true,
+  completedAt: true,
+  taskEventStore: true,
+  parentTaskRunId: true,
+  delayUntil: true,
+  updatedAt: true,
+  runtimeEnvironmentId: true,
+  associatedWaitpoint: { select: { id: true } },
+  childRuns: { select: { id: true } },
+} as const;
+
+const EXPIRE_RUN_SELECT = {
+  id: true,
+  runtimeEnvironmentId: true,
+  spanId: true,
+  ttl: true,
+  updatedAt: true,
+  associatedWaitpoint: { select: { id: true } },
+  createdAt: true,
+  completedAt: true,
+  taskEventStore: true,
+  parentTaskRunId: true,
+  expiredAt: true,
+  status: true,
+} as const;
+
+const PARK_SELECT = {
+  id: true,
+  runtimeEnvironmentId: true,
+  status: true,
+  attemptNumber: true,
+  updatedAt: true,
+  createdAt: true,
+  runTags: true,
+  batchId: true,
+} as const;
+
+const cancelInput = (extra: Record<string, unknown> = {}) => ({
+  completedAt: snapshotAt(6),
+  error: { type: "STRING_ERROR" as const, raw: "Canceled by user" },
+  ...extra,
+});
+
+const expireInput = (runId: string) =>
+  buildActiveRunExpireInput(runId, { id: `exp_${runId}`, createdAt: snapshotAt(5) });
+
+const parkedExpireInput = (runId: string) => ({
+  ...expireInput(runId),
+  statusReason: "EXTERNAL_DEPLOYMENT_NOT_FOUND",
+});
+
+// Created with the birth entry and status PENDING: not parked.
+const notParkedWithBirth = (store: RunStore, runId: string) =>
+  store.createRun(
+    buildActiveRunCreateInput(runId, {
+      data: { status: "PENDING" },
+      snapshot: { id: `birth_${runId}`, createdAt: snapshotAt(0) },
+    })
+  );
+
+const latestOf = async (store: RunStore, runId: string) =>
+  snapshotOutcome(await store.findLatestExecutionSnapshot(runId));
+
+// The engine's promotion unit, with the QUEUED snapshot on the birth entry.
+const promotionUnit = (store: RunStore, runId: string) =>
+  store.runInTransaction(runId, async (unit, tx) => {
+    const promoted = await unit.promotePendingVersionRuns(runId, { status: "PENDING" }, tx);
+    if (promoted.count === 0) return false;
+    await unit.findRunOrThrow({ id: runId }, tx);
+    await unit.createExecutionSnapshot(
+      transitionInput(runId, 1, {
+        run: { id: runId, status: "PENDING" },
+        snapshot: { executionStatus: "QUEUED", description: "Run was QUEUED" },
+      }),
+      tx
+    );
+    return true;
+  });
 
 // The marker on a run created with these annotations, then the run.
 async function markedWith(store: RunStore, runId: string, annotations: unknown) {
@@ -2160,6 +2265,201 @@ const DIFFERENTIAL_CASES: DifferentialCase[] = [
     );
     return store.findRun({ id: runId }, { select: { error: true } });
   }),
+  membershipCase("cancelRun on a created run, then the run", async (store, runId) => {
+    await created(store, runId);
+    const cancelled = await store.cancelRun(runId, cancelInput(), { select: CANCEL_RUN_SELECT });
+    return { cancelled, run: await store.findRun({ id: runId }) };
+  }),
+  membershipCase("cancelRun with a bulk action, then the run", async (store, runId) => {
+    await created(store, runId);
+    const cancelled = await store.cancelRun(runId, cancelInput({ bulkActionId: "bulk_1" }), {
+      select: CANCEL_RUN_SELECT,
+    });
+    return { cancelled, run: await store.findRun({ id: runId }) };
+  }),
+  membershipCase("cancelRun without completedAt, then the run", async (store, runId) => {
+    await store.createRun(
+      buildActiveRunCreateInput(runId, {
+        data: { completedAt: snapshotAt(2) } as Partial<CreateRunData>,
+      })
+    );
+    const cancelled = await store.cancelRun(runId, cancelInput({ completedAt: undefined }), {
+      select: CANCEL_RUN_SELECT,
+    });
+    return { cancelled, run: await store.findRun({ id: runId }) };
+  }),
+  membershipCase("cancelRun with usage and cost, then the run", async (store, runId) => {
+    await created(store, runId);
+    const cancelled = await store.cancelRun(
+      runId,
+      cancelInput({ usageDurationMs: 4_321, costInCents: 2.5 }),
+      { select: CANCEL_RUN_SELECT }
+    );
+    return { cancelled, run: await store.findRun({ id: runId }) };
+  }),
+  membershipCase(
+    "cancelRun on a completed run with a bulk action, then the run",
+    async (store, runId) => {
+      await completedRun(store, runId);
+      const cancelled = await store.cancelRun(runId, cancelInput({ bulkActionId: "bulk_1" }), {
+        select: CANCEL_RUN_SELECT,
+      });
+      const run = await store.findRun(
+        { id: runId },
+        { select: { status: true, completedAt: true, error: true, bulkActionGroupIds: true } }
+      );
+      return { cancelled, run };
+    }
+  ),
+  membershipCase(
+    "cancelRun for a run never created",
+    (store, runId) => store.cancelRun(runId, cancelInput(), { select: CANCEL_RUN_SELECT }),
+    { throws: true }
+  ),
+  ttlCase("expireRun on a run not parked, then the run and the latest", async (store, runId) => {
+    await notParkedWithBirth(store, runId);
+    const expired = await store.expireRun(runId, expireInput(runId), { select: EXPIRE_RUN_SELECT });
+    return {
+      expired,
+      run: await store.findRun({ id: runId }),
+      latest: await latestOf(store, runId),
+    };
+  }),
+  ttlCase("expireRun on a completed run, then the run and the latest", async (store, runId) => {
+    await completedRun(store, runId);
+    const expired = await store.expireRun(runId, expireInput(runId), { select: EXPIRE_RUN_SELECT });
+    return {
+      expired,
+      run: await store.findRun({ id: runId }),
+      latest: await latestOf(store, runId),
+    };
+  }),
+  ttlCase(
+    "expireRun for a run never created",
+    (store, runId) => store.expireRun(runId, expireInput(runId), { select: EXPIRE_RUN_SELECT }),
+    { throws: true }
+  ),
+  pendingVersionCase(
+    "parkPendingVersion on a run not parked, then the run",
+    async (store, runId) => {
+      await notParkedWithBirth(store, runId);
+      const parked = await store.parkPendingVersion(
+        runId,
+        { statusReason: "NO_DEPLOYMENT" },
+        { select: PARK_SELECT }
+      );
+      return { parked, run: await store.findRun({ id: runId }) };
+    }
+  ),
+  ...(
+    [
+      ["", undefined],
+      [
+        " with the pin fields",
+        {
+          lockedToVersionId: "worker_version_pin",
+          taskVersion: "20260301.3",
+          sdkVersion: "4.6.2",
+          cliVersion: "4.6.3",
+        },
+      ],
+      [" to DELAYED", { status: "DELAYED" }],
+    ] as const
+  ).map(([label, args]) =>
+    pendingVersionCase(
+      `promotePendingVersionRuns on a parked run${label}, then the run`,
+      async (store, runId) => {
+        await createdWithBirth(store, runId);
+        const promoted = await store.promotePendingVersionRuns(runId, args);
+        return { promoted, run: await store.findRun({ id: runId }) };
+      }
+    )
+  ),
+  pendingVersionCase(
+    "promotePendingVersionRuns on a run not parked, then the run",
+    async (store, runId) => {
+      await notParkedWithBirth(store, runId);
+      const promoted = await store.promotePendingVersionRuns(runId, { status: "PENDING" });
+      return { promoted, run: await store.findRun({ id: runId }) };
+    }
+  ),
+  pendingVersionCase(
+    "the promotion unit on a parked run, then the run and the latest",
+    async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const value = await promotionUnit(store, runId);
+      return {
+        value,
+        run: await store.findRun({ id: runId }),
+        latest: await latestOf(store, runId),
+      };
+    }
+  ),
+  pendingVersionCase(
+    "the promotion unit on a run not parked, then the run and the latest",
+    async (store, runId) => {
+      await notParkedWithBirth(store, runId);
+      const value = await promotionUnit(store, runId);
+      return {
+        value,
+        run: await store.findRun({ id: runId }),
+        latest: await latestOf(store, runId),
+      };
+    }
+  ),
+  pendingVersionCase(
+    "expireParkedRun on a parked run, then the run and the latest",
+    async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const expired = await store.expireParkedRun(runId, parkedExpireInput(runId));
+      return {
+        expired,
+        run: await store.findRun({ id: runId }),
+        latest: await latestOf(store, runId),
+      };
+    }
+  ),
+  pendingVersionCase(
+    "expireParkedRun on a run not parked, then the run and the latest",
+    async (store, runId) => {
+      await notParkedWithBirth(store, runId);
+      const expired = await store.expireParkedRun(runId, parkedExpireInput(runId));
+      return {
+        expired,
+        run: await store.findRun({ id: runId }),
+        latest: await latestOf(store, runId),
+      };
+    }
+  ),
+  pendingVersionCase(
+    "expireParkedRun twice with the same snapshot id, then the run and the latest",
+    async (store, runId) => {
+      await createdWithBirth(store, runId);
+      const first = await store.expireParkedRun(runId, parkedExpireInput(runId));
+      const second = await store.expireParkedRun(runId, parkedExpireInput(runId));
+      return {
+        first,
+        second,
+        run: await store.findRun({ id: runId }),
+        latest: await latestOf(store, runId),
+      };
+    }
+  ),
+  pendingVersionCase(
+    "parkPendingVersion for a run never created",
+    (store, runId) =>
+      store.parkPendingVersion(runId, { statusReason: "NO_DEPLOYMENT" }, { select: PARK_SELECT }),
+    { throws: true }
+  ),
+  pendingVersionCase("promotePendingVersionRuns for a run never created", (store, runId) =>
+    store.promotePendingVersionRuns(runId, { status: "PENDING" })
+  ),
+  pendingVersionCase("the promotion unit for a run never created", (store, runId) =>
+    promotionUnit(store, runId)
+  ),
+  pendingVersionCase("expireParkedRun for a run never created", (store, runId) =>
+    store.expireParkedRun(runId, parkedExpireInput(runId))
+  ),
   {
     name: "findRun for an unknown id with a select naming runtimeEnvironment",
     group: "Reads by id",

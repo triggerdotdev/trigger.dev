@@ -49,6 +49,7 @@ import {
 import {
   buildActiveRunCompletionInput,
   buildActiveRunCreateInput,
+  buildActiveRunExpireInput,
   buildActiveRunFailedInput,
   buildActiveRunLockInput,
   buildActiveRunSnapshotInput,
@@ -192,6 +193,11 @@ const READ_ARGUMENTS: ReadonlySet<string> = new Set([
   "pushRealtimeStream",
   "recordBulkActionMembership",
   "createFailedRun",
+  "cancelRun",
+  "expireRun",
+  "parkPendingVersion",
+  "promotePendingVersionRuns",
+  "expireParkedRun",
 ]);
 const REFUSED_OPERATIONS = RUN_STORE_METHOD_NAMES.filter((name) => !READ_ARGUMENTS.has(name));
 
@@ -2759,10 +2765,12 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const unknown = generation3RunId();
     const waitpointId = `wp_${unknown}`;
     const indexKey = activeRunWaitpointIndexKey(waitpointId);
-    // The partition's outflow stream exists whenever any run of the partition was listed, and its
-    // pending change index whenever another test left a change of a run of the partition pending.
-    const partitionKeys = [outflowStreamKeyForRun(unknown), pendingChangeIndexKeyForRun(unknown)];
-    const unknownKeys = activeRunWriteKeys(unknown).filter((key) => !partitionKeys.includes(key));
+    // The partition's outflow stream exists whenever any run of the partition was listed.
+    // So does its pending-change index, whenever any run of the partition has a pending change.
+    const unknownKeys = activeRunWriteKeys(unknown).filter(
+      (key) =>
+        key !== outflowStreamKeyForRun(unknown) && key !== pendingChangeIndexKeyForRun(unknown)
+    );
     const calls = (s: ActiveRunStore) =>
       [
         [
@@ -4628,6 +4636,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const unit: ActiveRunUnit = {
       runId,
       record: new Map(),
+      condition: new Map(),
       recordChanged: false,
       entries: [],
       closed: false,
@@ -5561,6 +5570,34 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
         { id: runId, status: "PENDING", parentTaskRun: null },
         ["hmget id status parentTaskRunId"],
       ],
+      // The engine's cancel projection: columns, the associated waitpoint and the children.
+      [
+        "cancelRun",
+        () =>
+          store.cancelRun(
+            runId,
+            {
+              completedAt: new Date("2026-03-01T10:00:10.000Z"),
+              error: { type: "STRING_ERROR", raw: "Canceled by user" },
+            },
+            {
+              select: {
+                status: true,
+                completedAt: true,
+                associatedWaitpoint: { select: { id: true } },
+                childRuns: { select: { id: true } },
+              },
+            }
+          ),
+        {
+          id: runId,
+          status: "CANCELED",
+          completedAt: new Date("2026-03-01T10:00:10.000Z"),
+          associatedWaitpoint: null,
+          childRuns: [],
+        },
+        ["hmget id status completedAt"],
+      ],
     ];
     for (const [label, call, answer, reads] of calls) {
       expect(await readBack(call), label).toEqual({ answer, reads });
@@ -5822,6 +5859,7 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const unit: ActiveRunUnit = {
       runId,
       record: new Map(),
+      condition: new Map(),
       recordChanged: false,
       entries: [],
       closed: false,
@@ -5835,7 +5873,6 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
     const inUnit: Array<[string, Partial<Parameters<typeof writeActiveRun>[1]>]> = [
       ["append", { append: { runTags: ["t1"] }, record: {} }],
       ["increment", { increment: { metadataVersion: 1 }, record: {} }],
-      ["condition", { condition: { status: "PENDING_VERSION" }, record: {} }],
     ];
     for (const [field, fields] of inUnit) {
       const from = await monitor.mark();
@@ -5852,6 +5889,578 @@ describe.skipIf(!hasLocalRedisServer())("active run store on a local cluster", (
       ]);
       expect([unit.record.size, unit.recordChanged, unit.entries], field).toEqual([0, false, []]);
     }
+  });
+
+  // Catches: a cancel, expiry, park, promotion or parked expiry that is not one script in the run's
+  // slot, raises the change sequence other than once, leaves a lifetime, lists a run that is not
+  // final or misses one that is, changes a run whose status, tenant or absence refuses the write,
+  // answers otherwise than the counterpart, or a bulk expiry that is not refused.
+  it("cancel, expiry and pending version", async () => {
+    const parked = async (runId: string) => {
+      await store.createRun(birthInput(runId));
+      return runId;
+    };
+    const notParked = async (runId: string) => {
+      await store.createRun(
+        buildActiveRunCreateInput(runId, {
+          data: { status: "PENDING" },
+          snapshot: { id: `birth_${runId}`, createdAt: at(0) },
+        })
+      );
+      return runId;
+    };
+    const cancelInput = (bulkActionId?: string) => ({
+      completedAt: at(6),
+      error: { type: "STRING_ERROR" as const, raw: "Canceled by user" },
+      ...(bulkActionId && { bulkActionId }),
+    });
+    const expireInput = (runId: string, id = `exp_${runId}`, organizationId = `org_${runId}`) =>
+      buildActiveRunExpireInput(runId, { id, createdAt: at(5), organizationId });
+    const parkedExpireInput = (runId: string, organizationId?: string) => ({
+      ...expireInput(runId, `exp_${runId}`, organizationId),
+      statusReason: "EXTERNAL_DEPLOYMENT_NOT_FOUND",
+    });
+    const selected = (status: string) => (runId: string) => ({ id: runId, status });
+    const counted = () => ({ count: 1 });
+    const writes: Array<
+      [
+        string,
+        (runId: string) => Promise<string>,
+        (runId: string) => Promise<unknown>,
+        (runId: string) => unknown,
+        string,
+      ]
+    > = [
+      [
+        "cancelRun",
+        notParked,
+        (r) => store.cancelRun(r, cancelInput("bulk_1"), STATUS_SELECT),
+        selected("CANCELED"),
+        "CANCELED",
+      ],
+      [
+        "expireRun",
+        notParked,
+        (r) => store.expireRun(r, expireInput(r), STATUS_SELECT),
+        selected("EXPIRED"),
+        "EXPIRED",
+      ],
+      [
+        "parkPendingVersion",
+        notParked,
+        (r) => store.parkPendingVersion(r, { statusReason: "NO_DEPLOYMENT" }, STATUS_SELECT),
+        selected("PENDING_VERSION"),
+        "PENDING_VERSION",
+      ],
+      [
+        "promotePendingVersionRuns",
+        parked,
+        (r) => store.promotePendingVersionRuns(r, { status: "PENDING" }),
+        counted,
+        "PENDING",
+      ],
+      [
+        "expireParkedRun",
+        parked,
+        (r) => store.expireParkedRun(r, parkedExpireInput(r)),
+        counted,
+        "EXPIRED",
+      ],
+    ];
+    for (const [label, setUp, write, answer, status] of writes) {
+      const runId = await setUp(generation3RunId());
+      await consumedPendingChange(client, runId);
+      const before = await beforeMeasuredWrite(client, runId);
+      const from = await monitor.mark();
+      expect(await write(runId), label).toEqual(answer(runId));
+      const commands = await commandsSince(monitor, from);
+      await expectOneCommit(client, runId, label, before, commands);
+      expect(
+        clientCalls(commands).map((c) => [isScript(c), keysOf(c)]),
+        label
+      ).toEqual([[true, activeRunWriteKeys(runId)]]);
+      expect((await store.findRun({ id: runId }))?.status, label).toBe(status);
+      const scripted = commands.filter((c) => c.script);
+      const expiry = label.startsWith("expire");
+      if (FINAL_RUN_STATUSES.includes(status as never)) {
+        await expectListed(client, runId, label);
+        const listing: Array<[string, string]> = [
+          ["hset", activeRunRecordKey(runId)],
+          ...(expiry ? [["hset", snapshotKeys(runId).e] as [string, string]] : []),
+          ["hset", pendingChangeKey(runId)],
+          ["xadd", outflowStreamKeyForRun(runId)],
+          ["set", outflowMarkKey(runId)],
+        ];
+        expect(subsequenceOf(scripted, listing), label).toBe(true);
+      } else {
+        await expectUnlisted(client, runId, label);
+        expect(listingCommands(scripted, runId), label).toEqual([]);
+      }
+      if (expiry) {
+        const latest = await store.findLatestExecutionSnapshot(runId);
+        expect(
+          [
+            latest?.id,
+            latest?.executionStatus,
+            (latest?.metadata as any)?.snapshotStore?.residency,
+          ],
+          label
+        ).toEqual([`exp_${runId}`, "FINISHED", "redis-primary"]);
+      }
+    }
+
+    // On a completed run: with the mark present each write checks it and keeps the run's one entry;
+    // once it is cleared each lists the run again with a new entry.
+    const completed = generation3RunId();
+    await createdAndLocked(store, completed);
+    await store.completeAttemptSuccess(completed, completionOf(completed), STATUS_SELECT);
+    let entry = await expectListed(client, completed, "completed");
+    let n = 0;
+    const again: Array<[string, () => Promise<unknown>]> = [
+      ["cancelRun", () => store.cancelRun(completed, cancelInput("bulk_2"), STATUS_SELECT)],
+      [
+        "expireRun",
+        () =>
+          store.expireRun(
+            completed,
+            expireInput(completed, `exp${++n}_${completed}`),
+            STATUS_SELECT
+          ),
+      ],
+    ];
+    for (const [label, write] of again) {
+      const from = await monitor.mark();
+      await write();
+      const scripted = (await commandsSince(monitor, from)).filter((c) => c.script);
+      expect(
+        scripted.some((c) => c.name === "exists" && c.args[0] === outflowMarkKey(completed)),
+        label
+      ).toBe(true);
+      expect(listingCommands(scripted, completed), label).toEqual([]);
+      expect(await expectListed(client, completed, `${label}: marked`), label).toBe(entry);
+      await client.eval(
+        CLEAR_MARK_LUA,
+        2,
+        outflowMarkKey(completed),
+        outflowStreamKeyForRun(completed),
+        entry
+      );
+      await expectUnlisted(client, completed, `${label}: cleared`);
+      await write();
+      const next = await expectListed(client, completed, `${label}: again`);
+      expect(next, label).not.toBe(entry);
+      entry = next;
+    }
+
+    // A write the run's state, tenant or absence refuses changes no key.
+    const unchanged = async (
+      label: string,
+      runId: string,
+      write: () => Promise<unknown>,
+      expected: (outcome: unknown) => void
+    ) => {
+      const state = await runState(client, runId);
+      const entries = await outflowEntries(client, runId);
+      const mark = await client.get(outflowMarkKey(runId));
+      expected(await write().catch((error) => error));
+      expect(await runState(client, runId), label).toEqual(state);
+      expect(await outflowEntries(client, runId), label).toEqual(entries);
+      expect(await client.get(outflowMarkKey(runId)), label).toBe(mark);
+    };
+    const countOf = (count: number) => (outcome: unknown) => expect(outcome).toEqual({ count });
+    const throws = (error: unknown) => (outcome: unknown) => expect(outcome).toBeInstanceOf(error);
+    const waiting = await notParked(generation3RunId());
+    await consumedPendingChange(client, waiting);
+    await client.pexpire(activeRunRecordKey(waiting), 600_000);
+    await unchanged(
+      "promote a run not parked",
+      waiting,
+      () => store.promotePendingVersionRuns(waiting, { status: "PENDING" }),
+      countOf(0)
+    );
+    await unchanged(
+      "expire a run not parked",
+      waiting,
+      () => store.expireParkedRun(waiting, parkedExpireInput(waiting)),
+      countOf(0)
+    );
+    expect(await client.pttl(activeRunRecordKey(waiting))).toBeGreaterThan(0);
+
+    const strict = new ActiveRunStore({ client, notHeldAnswer: "error" });
+    for (const [form, target] of [
+      ["notFound", store],
+      ["error", strict],
+    ] as const) {
+      const absent = generation3RunId();
+      const notHeld = throws(ActiveRunNotHeldError);
+      const counts = form === "error" ? notHeld : countOf(0);
+      await unchanged(
+        `cancelRun (${form})`,
+        absent,
+        () => target.cancelRun(absent, cancelInput(), STATUS_SELECT),
+        notHeld
+      );
+      await unchanged(
+        `expireRun (${form})`,
+        absent,
+        () => target.expireRun(absent, expireInput(absent), STATUS_SELECT),
+        notHeld
+      );
+      await unchanged(
+        `parkPendingVersion (${form})`,
+        absent,
+        () => target.parkPendingVersion(absent, { statusReason: "NO_DEPLOYMENT" }, STATUS_SELECT),
+        notHeld
+      );
+      await unchanged(
+        `promotePendingVersionRuns (${form})`,
+        absent,
+        () => target.promotePendingVersionRuns(absent),
+        counts
+      );
+      await unchanged(
+        `expireParkedRun (${form})`,
+        absent,
+        () => target.expireParkedRun(absent, parkedExpireInput(absent)),
+        counts
+      );
+    }
+
+    const tenant = await parked(generation3RunId());
+    const mismatch = throws(SnapshotWriteUnavailableError);
+    await unchanged(
+      "expireRun in another organisation",
+      tenant,
+      () =>
+        store.expireRun(tenant, expireInput(tenant, `exp_${tenant}`, "org_other"), STATUS_SELECT),
+      mismatch
+    );
+    await unchanged(
+      "expireParkedRun in another organisation",
+      tenant,
+      () => store.expireParkedRun(tenant, parkedExpireInput(tenant, "org_other")),
+      mismatch
+    );
+
+    const from = await monitor.mark();
+    const refused = await store
+      .expireRunsBatch([tenant], { error: { type: "STRING_ERROR", raw: "expired" }, now: at(7) })
+      .catch((error) => error);
+    expect(await commandsSince(monitor, from)).toEqual([]);
+    expect(refused).toBeInstanceOf(ActiveRunStoreUnsupportedError);
+  });
+
+  // Catches: an expiry or park that reads the whole record back (HGETALL in the commit script, so
+  // the payload, output and metadata cross the wire) instead of `id` and the selected columns, or a
+  // promotion or parked expiry that reads any column back when it answers only a count.
+  it("pending version and expiry writes read back only what they answer", async () => {
+    const select = { select: { status: true, taskIdentifier: true } };
+    const readBacks = async (runId: string, write: () => Promise<unknown>) => {
+      const key = activeRunRecordKey(runId);
+      const from = await monitor.mark();
+      const answer = await write();
+      const reads = (await commandsSince(monitor, from))
+        .filter((c) => ["hgetall", "hmget"].includes(c.name) && c.args[0] === key)
+        .map((c) => [c.name, ...c.args.slice(1)]);
+      return { answer, reads };
+    };
+    const created = async (status?: "PENDING") => {
+      const runId = generation3RunId();
+      await store.createRun(
+        buildActiveRunCreateInput(runId, {
+          ...(status && { data: { status } }),
+          snapshot: { id: `birth_${runId}`, createdAt: at(0) },
+        })
+      );
+      return runId;
+    };
+    const finalCheck = ["hmget", "status", "organizationId"];
+    const answered = (runId: string, status: string) => ({
+      id: runId,
+      status,
+      taskIdentifier: "create-task",
+    });
+
+    const expired = await created("PENDING");
+    const expireInput = buildActiveRunExpireInput(expired, {
+      id: `exp_${expired}`,
+      createdAt: at(5),
+    });
+    expect(await readBacks(expired, () => store.expireRun(expired, expireInput, select))).toEqual({
+      answer: answered(expired, "EXPIRED"),
+      reads: [finalCheck, ["hmget", "id", "status", "taskIdentifier"]],
+    });
+    // A retried expiry answers the row from the duplicate check, read the same way.
+    expect(await readBacks(expired, () => store.expireRun(expired, expireInput, select))).toEqual({
+      answer: answered(expired, "EXPIRED"),
+      reads: [["hmget", "id", "status", "taskIdentifier"]],
+    });
+
+    const parking = await created("PENDING");
+    expect(
+      await readBacks(parking, () =>
+        store.parkPendingVersion(parking, { statusReason: "NO_DEPLOYMENT" }, select)
+      )
+    ).toEqual({
+      answer: answered(parking, "PENDING_VERSION"),
+      reads: [finalCheck, ["hmget", "id", "status", "taskIdentifier"]],
+    });
+
+    const promoted = await created();
+    expect(
+      await readBacks(promoted, () =>
+        store.promotePendingVersionRuns(promoted, { status: "PENDING" })
+      )
+    ).toEqual({ answer: { count: 1 }, reads: [finalCheck] });
+
+    const parkedExpiry = await created();
+    expect(
+      await readBacks(parkedExpiry, () =>
+        store.expireParkedRun(parkedExpiry, {
+          ...buildActiveRunExpireInput(parkedExpiry, {
+            id: `exp_${parkedExpiry}`,
+            createdAt: at(5),
+          }),
+          statusReason: "EXTERNAL_DEPLOYMENT_NOT_FOUND",
+        })
+      )
+    ).toEqual({ answer: { count: 1 }, reads: [finalCheck] });
+  });
+
+  // Catches: a status condition inside a unit that is not checked against the unit's view, or not
+  // checked again at commit; a promotion unit that commits in parts, or over another writer's change
+  // of the run; or a write served inside a unit that should refuse there.
+  it("promotion unit", async () => {
+    const pin = {
+      lockedToVersionId: "worker_version_pin",
+      taskVersion: "20260301.3",
+      sdkVersion: "4.6.2",
+      cliVersion: "4.6.3",
+    };
+    // The engine's promotion unit; `between` runs after the promotion is staged.
+    const promotion = (runId: string, between: () => Promise<unknown> = async () => {}) =>
+      store.runInTransaction(runId, async (unit, tx) => {
+        const promoted = await unit.promotePendingVersionRuns(
+          runId,
+          { status: "PENDING", ...pin },
+          tx
+        );
+        if (promoted.count === 0) return false;
+        await between();
+        const run = await unit.findRunOrThrow({ id: runId }, tx);
+        await unit.createExecutionSnapshot(
+          queuedSnapshot(runId, `queued_${runId}`, `birth_${runId}`),
+          tx
+        );
+        return { promoted, run };
+      });
+
+    // A parked run: the unit sees its promotion, the committed record does not until one commit.
+    const runId = generation3RunId();
+    await store.createRun(birthInput(runId));
+    await consumedPendingChange(client, runId);
+    const before = await beforeMeasuredWrite(client, runId);
+    let committedInside: string | null = null;
+    const from = await monitor.mark();
+    const value = await promotion(runId, async () => {
+      committedInside = await client.hget(activeRunRecordKey(runId), "status");
+    });
+    const commands = await commandsSince(monitor, from);
+    expect(committedInside).toBe("PENDING_VERSION");
+    expect(value && value.promoted).toEqual({ count: 1 });
+    const seen = value ? value.run : undefined;
+    expect([
+      seen?.status,
+      seen?.lockedToVersionId,
+      seen?.taskVersion,
+      seen?.sdkVersion,
+      seen?.cliVersion,
+    ]).toEqual(["PENDING", ...Object.values(pin)]);
+    await expectOneCommit(client, runId, "promotion unit", before, commands);
+    const scripts = clientCalls(commands).filter(isScript);
+    expect(scripts.map(keysOf)).toEqual([activeRunWriteKeys(runId)]);
+    // MONITOR shows an argument with its quotes and backslashes escaped.
+    const stepText = scripts[0].args[2 + ACTIVE_RUN_WRITE_KEY_COUNT + 2].replace(
+      /\\(["\\])/g,
+      "$1"
+    );
+    const step = JSON.parse(stepText);
+    expect(step.condition).toEqual({ set: ["status", "PENDING_VERSION"], unset: [] });
+    expect((await store.findRun({ id: runId }))?.status).toBe("PENDING");
+    expect((await store.findLatestExecutionSnapshot(runId))?.id).toBe(`queued_${runId}`);
+    await expectUnlisted(client, runId, "promoted");
+
+    // A run not parked: the unit answers false and sends no write.
+    const waiting = generation3RunId();
+    await store.createRun(
+      buildActiveRunCreateInput(waiting, {
+        data: { status: "PENDING" },
+        snapshot: { id: `birth_${waiting}`, createdAt: at(0) },
+      })
+    );
+    const waitingState = await runState(client, waiting);
+    const waitingFrom = await monitor.mark();
+    expect(await promotion(waiting)).toBe(false);
+    expect((await commandsSince(monitor, waitingFrom)).filter(isScript)).toEqual([]);
+    expect(await runState(client, waiting)).toEqual(waitingState);
+
+    // Another writer changes the run between staging and commit: the unit commits nothing.
+    const outerWrites: Array<[string, (runId: string) => Promise<unknown>, string, string]> = [
+      [
+        "expireParkedRun",
+        (r) =>
+          store.expireParkedRun(r, {
+            ...buildActiveRunExpireInput(r, { id: `exp_${r}`, createdAt: at(5) }),
+            statusReason: "EXTERNAL_DEPLOYMENT_NOT_FOUND",
+          }),
+        "EXPIRED",
+        "exp_",
+      ],
+      [
+        "cancelRun",
+        (r) =>
+          store.cancelRun(
+            r,
+            { completedAt: at(6), error: { type: "STRING_ERROR", raw: "Canceled by user" } },
+            STATUS_SELECT
+          ),
+        "CANCELED",
+        "birth_",
+      ],
+    ];
+    for (const [label, outer, status, head] of outerWrites) {
+      const r = generation3RunId();
+      await store.createRun(birthInput(r));
+      let afterOuter: Awaited<ReturnType<typeof runState>> | undefined;
+      const error: any = await promotion(r, async () => {
+        await outer(r);
+        afterOuter = await runState(client, r);
+      }).catch((e) => e);
+      expect([error?.constructor, error?.phase], label).toEqual([
+        SnapshotWriteUnavailableError,
+        "transaction",
+      ]);
+      expect(afterOuter?.record.status, label).toBe(status);
+      expect(await runState(client, r), label).toEqual(afterOuter);
+      expect((await store.findLatestExecutionSnapshot(r))?.id, label).toBe(`${head}${r}`);
+      expect(await client.hexists(snapshotKeys(r).e, `queued_${r}`), label).toBe(0);
+    }
+
+    // A hand-built unit: the condition is checked against the unit's view when it is staged.
+    const held = generation3RunId();
+    await store.createRun(birthInput(held));
+    const runner = new ActiveRunScriptRunner(client, new Logger("test", "error"));
+    const handBuilt = () => {
+      const unit: ActiveRunUnit = {
+        runId: held,
+        record: new Map(),
+        condition: new Map(),
+        recordChanged: false,
+        entries: [],
+        closed: false,
+      };
+      const context = { client, replicaClient: client, runner, unit };
+      const staged = (fields: Partial<Parameters<typeof writeActiveRun>[1]>) =>
+        writeActiveRun(context as unknown as ActiveRunStoreContext, {
+          runId: held,
+          operation: "test",
+          ...fields,
+        });
+      return { unit, staged };
+    };
+    const first = handBuilt();
+    expect(
+      await first.staged({
+        condition: { status: "PENDING" },
+        record: { status: "EXECUTING" },
+        entries: [
+          stageActiveRunEntry(
+            entryFromCreateExecutionSnapshot(
+              { id: `t1_${held}`, runId: held, createdAt: at(1) },
+              buildActiveRunSnapshotInput(held, { id: `t1_${held}`, createdAt: at(1) })
+            ),
+            undefined
+          ),
+        ],
+      })
+    ).toEqual({ outcome: "conditionFailed" });
+    expect([[...first.unit.record], [...first.unit.condition], first.unit.entries]).toEqual([
+      [],
+      [],
+      [],
+    ]);
+    expect(
+      (
+        await first.staged({
+          condition: { status: "PENDING_VERSION" },
+          record: { status: "PENDING" },
+        })
+      ).outcome
+    ).toBe("staged");
+    expect([...first.unit.condition]).toEqual([["status", "PENDING_VERSION"]]);
+
+    const second = handBuilt();
+    await second.staged({ record: { status: "PENDING" } });
+    expect((await second.staged({ condition: { status: "PENDING" } })).outcome).toBe("staged");
+    expect([...second.unit.condition]).toEqual([]);
+    expect(await second.staged({ condition: { status: "PENDING_VERSION" } })).toEqual({
+      outcome: "conditionFailed",
+    });
+
+    const refusals: Array<[string, Partial<Parameters<typeof writeActiveRun>[1]>]> = [
+      ["condition.runTags", { condition: { runTags: ["a"] } }],
+      ["append inside a transaction unit", { append: { runTags: ["t1"] }, record: {} }],
+      ["increment inside a transaction unit", { increment: { metadataVersion: 1 }, record: {} }],
+    ];
+    for (const [detail, fields] of refusals) {
+      const refusalFrom = await monitor.mark();
+      const error: any = await handBuilt()
+        .staged(fields)
+        .catch((e) => e);
+      expect(await commandsSince(monitor, refusalFrom), detail).toEqual([]);
+      expect([error?.constructor, error?.detail], detail).toEqual([
+        ActiveRunStoreUnsupportedError,
+        detail,
+      ]);
+    }
+
+    // Inside a unit the other writes of this group refuse and send no command.
+    await store.runInTransaction(held, async (unit) => {
+      const calls: Array<[string, () => Promise<unknown>]> = [
+        [
+          "cancelRun",
+          () =>
+            unit.cancelRun(
+              held,
+              { error: { type: "STRING_ERROR", raw: "Canceled by user" } },
+              STATUS_SELECT
+            ),
+        ],
+        ["expireRun", () => unit.expireRun(held, buildActiveRunExpireInput(held), STATUS_SELECT)],
+        [
+          "parkPendingVersion",
+          () => unit.parkPendingVersion(held, { statusReason: "NO_DEPLOYMENT" }, STATUS_SELECT),
+        ],
+        [
+          "expireParkedRun",
+          () =>
+            unit.expireParkedRun(held, {
+              ...buildActiveRunExpireInput(held),
+              statusReason: "EXTERNAL_DEPLOYMENT_NOT_FOUND",
+            }),
+        ],
+      ];
+      for (const [name, call] of calls) {
+        const callFrom = await monitor.mark();
+        const error: any = await call().catch((e) => e);
+        expect(await commandsSince(monitor, callFrom), name).toEqual([]);
+        expect([error?.constructor, error?.operation, error?.detail], name).toEqual([
+          ActiveRunStoreUnsupportedError,
+          name,
+          "inside a transaction unit",
+        ]);
+      }
+    });
   });
 
   // Catches: a unit whose commit writes the `updatedAt` it staged over a later or equal one that a

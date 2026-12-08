@@ -1,10 +1,11 @@
 import {
   compareDeploymentVersions,
   parseNaturalLanguageDuration,
+  resolveShard,
 } from "@trigger.dev/core/v3/isomorphic";
 import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import { tryCatch } from "@trigger.dev/core/utils";
-import { toWireRoute, type SnapshotRouteWire } from "@internal/run-store";
+import { MEMORYDB_SHARD_KEY, toWireRoute, type SnapshotRouteWire } from "@internal/run-store";
 import type { MinimalAuthenticatedEnvironment } from "../../shared/index.js";
 import type { EnqueueSystem } from "./enqueueSystem.js";
 import {
@@ -589,26 +590,34 @@ export class PendingVersionSystem {
       });
     }
 
-    const result = await this.$.runStore.expireParkedRun(
-      runId,
-      {
-        error,
-        completedAt: now,
-        expiredAt: now,
-        statusReason: EXPIRED_ON_EXTERNAL_DEPLOYMENT_STATUS_REASON,
-        snapshot: {
-          engine: "V2",
-          executionStatus: "FINISHED",
-          description: `Run was expired because no deployment with external id '${externalDeploymentId}' became available`,
-          runStatus: "EXPIRED",
-          environmentId: run.runtimeEnvironmentId,
-          environmentType: env.type,
-          projectId: run.projectId,
-          organizationId: run.organizationId,
+    const organizationId = run.organizationId;
+    const expireParkedRun = () =>
+      this.$.runStore.expireParkedRun(
+        runId,
+        {
+          error,
+          completedAt: now,
+          expiredAt: now,
+          statusReason: EXPIRED_ON_EXTERNAL_DEPLOYMENT_STATUS_REASON,
+          snapshot: {
+            engine: "V2",
+            executionStatus: "FINISHED",
+            description: `Run was expired because no deployment with external id '${externalDeploymentId}' became available`,
+            runStatus: "EXPIRED",
+            environmentId: run.runtimeEnvironmentId,
+            environmentType: env.type,
+            projectId: run.projectId,
+            organizationId,
+          },
         },
-      },
-      this.$.prisma
-    );
+        this.$.prisma
+      );
+    // A promotion staged in the in-memory run store holds no row lock until its commit, so for a run
+    // of that store the expiry takes the run lock the promotions take, keeping the two apart.
+    const result =
+      resolveShard(runId) === MEMORYDB_SHARD_KEY
+        ? await this.$.runLock.lock("expireParkedExternalDeploymentRun", [runId], expireParkedRun)
+        : await expireParkedRun();
 
     if (result.count === 0) {
       return;

@@ -1,6 +1,30 @@
-import { assertNonNullable, containerTest } from "@internal/testcontainers";
+import {
+  createRedisClient,
+  createRedisClusterClient,
+  type Cluster,
+  type RedisOptions,
+} from "@internal/redis";
+import {
+  ActiveRunStore,
+  MEMORYDB_SHARD_KEY,
+  PostgresRunStore,
+  RoutingRunStore,
+} from "@internal/run-store";
+import {
+  assertNonNullable,
+  containerTest,
+  hasLocalRedisServer,
+  network,
+  redisContainer,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+  type StartedNetwork,
+} from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
+import { generateRunOpsId } from "@trigger.dev/core/v3/isomorphic";
 import type { PrismaClient } from "@trigger.dev/database";
+import { afterAll, beforeAll } from "vitest";
+import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
 import { RunEngine } from "../index.js";
 import { NoopPendingVersionRunIdLookup } from "../services/pendingVersionLookup.js";
 import { PostgresPendingVersionRunIdLookup } from "./postgresPendingVersionLookup.js";
@@ -821,6 +845,65 @@ describe("RunEngine external deployment parking", () => {
     }
   );
 
+  // Catches: a run lock taken around the parked-run expiry of a run whose id is not of the
+  // in-memory run store's shape, or a changed outcome for such a run.
+  containerTest(
+    "the parking deadline expires a run-ops root under no run lock",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const engine = createEngine(prisma, redisOptions);
+
+      try {
+        const taskIdentifier = "test-task";
+
+        const run = await engine.trigger(
+          {
+            number: 1,
+            friendlyId: `run_${generateRunOpsId()}`,
+            environment: authenticatedEnvironment,
+            taskIdentifier,
+            payload: "{}",
+            payloadType: "application/json",
+            context: {},
+            traceContext: {},
+            traceId: "t1234",
+            spanId: "s1234",
+            queue: `task/${taskIdentifier}`,
+            isTest: false,
+            tags: [],
+            annotations: {
+              triggerSource: "sdk",
+              triggerAction: "trigger",
+              rootTriggerSource: "sdk",
+              externalDeploymentId: "commit-unlocked",
+            },
+            parkedOnExternalDeploymentId: "commit-unlocked",
+          },
+          prisma
+        );
+
+        const lock = vi.spyOn((engine as any).runLock, "lock");
+        await engine.pendingVersionSystem.expireParkedExternalDeploymentRun({
+          runId: run.id,
+          externalDeploymentId: "commit-unlocked",
+        });
+        const locksOnRun = lock.mock.calls.filter(([, resources]) =>
+          (resources as string[]).includes(run.id)
+        );
+        expect(locksOnRun).toEqual([]);
+
+        const expired = await prisma.taskRun.findFirstOrThrow({ where: { id: run.id } });
+
+        expect(expired.status).toBe("EXPIRED");
+        expect(expired.statusReason).toBe("EXTERNAL_DEPLOYMENT_NOT_FOUND");
+        expect(expired.expiredAt).not.toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+        await engine.quit();
+      }
+    }
+  );
+
   containerTest(
     "the parking deadline re-checks Postgres and releases instead of expiring when the deployment did land",
     async ({ prisma, redisOptions }) => {
@@ -1055,3 +1138,194 @@ describe("RunEngine external deployment parking", () => {
     }
   );
 });
+
+// The run queue on a Redis of its own, so a test can pause the queue while the run lock still works.
+const queueApartTest = containerTest.extend<{
+  network: StartedNetwork;
+  queueRedisOptions: RedisOptions;
+}>({
+  network,
+  queueRedisOptions: async ({ network, task }, use) => {
+    await redisContainer({ network, task } as Parameters<typeof redisContainer>[0], (container) =>
+      use({
+        host: container.getHost(),
+        port: container.getPort(),
+        password: container.getPassword(),
+      })
+    );
+  },
+});
+
+async function startActiveRunCluster(): Promise<{ cluster: LocalRedisCluster; client: Cluster }> {
+  const cluster = await startLocalRedisCluster();
+  const client = createRedisClusterClient({ nodes: cluster.nodes });
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      await client.set("{probe}ready", "1");
+      return { cluster, client };
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
+describe.skipIf(!hasLocalRedisServer())(
+  "RunEngine external deployment parking of a MemoryDB root",
+  () => {
+    let cluster: LocalRedisCluster;
+    let redis: Cluster;
+
+    beforeAll(async () => {
+      ({ cluster, client: redis } = await startActiveRunCluster());
+    });
+
+    afterAll(async () => {
+      await redis?.quit();
+      await cluster?.stop();
+    });
+
+    // Catches: a parking deadline that expires a MemoryDB root without the run lock. It would commit
+    // EXPIRED while a promotion that started first has staged its update and is publishing the run,
+    // and that promotion would then reject at commit with the run already on the queue.
+    queueApartTest(
+      "the parking deadline of a MemoryDB root waits for a promotion that started first",
+      async ({ prisma, redisOptions, queueRedisOptions }) => {
+        const routing = new RoutingRunStore({
+          new: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+          legacy: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+          shards: [{ key: MEMORYDB_SHARD_KEY, store: new ActiveRunStore({ client: redis }) }],
+          memoryDbGate: {
+            bornHere: () => false,
+            organizationOpens: async () => true,
+            archiveFlagsOn: async () => false,
+          },
+        });
+        const engine = createEngine(prisma, redisOptions, {
+          store: routing,
+          worker: { redis: redisOptions, disabled: true },
+          queue: {
+            redis: queueRedisOptions,
+            processWorkerQueueDebounceMs: 50,
+            masterQueueConsumersDisabled: true,
+          },
+        });
+        const lockRedis = createRedisClient(redisOptions);
+        const queueRedis = createRedisClient(queueRedisOptions);
+        const monitorClient = createRedisClient(redisOptions);
+        let monitor: Awaited<ReturnType<typeof monitorClient.monitor>> | undefined;
+        let queuePaused = false;
+
+        try {
+          const taskIdentifier = "test-task";
+          const authenticatedEnvironment = await setupAuthenticatedEnvironment(
+            prisma,
+            "PRODUCTION"
+          );
+          const { worker } = await setupBackgroundWorker(
+            engine,
+            authenticatedEnvironment,
+            taskIdentifier
+          );
+          // The worker carrying the id is registered but its deployment is not DEPLOYED yet: the
+          // promotion pins the run to that worker, and the deadline finds no deployed worker and expires.
+          await prisma.workerDeployment.update({
+            where: { workerId: worker.id },
+            data: { externalId: "commit-race", status: "DEPLOYING" },
+          });
+
+          const runId = generation3RunId();
+          await engine.trigger(
+            {
+              number: 1,
+              friendlyId: `run_${runId}`,
+              environment: authenticatedEnvironment,
+              taskIdentifier,
+              payload: "{}",
+              payloadType: "application/json",
+              context: {},
+              traceContext: {},
+              traceId: "t1234",
+              spanId: "s1234",
+              queue: `task/${taskIdentifier}`,
+              isTest: false,
+              tags: [],
+              annotations: {
+                triggerSource: "sdk",
+                triggerAction: "trigger",
+                rootTriggerSource: "sdk",
+                externalDeploymentId: "commit-race",
+              },
+              parkedOnExternalDeploymentId: "commit-race",
+            },
+            prisma
+          );
+          expect((await engine.runStore.findRun({ id: runId }))?.status).toBe("PENDING_VERSION");
+
+          // With the queue's writes paused, the promotion takes the run lock, stages its update and
+          // stops at its queue publish, before its commit.
+          await queueRedis.client("PAUSE", 30_000, "WRITE");
+          queuePaused = true;
+          const promotion = engine.pendingVersionSystem.enqueueRunsForBackgroundWorker(
+            worker.id,
+            0,
+            [runId]
+          );
+          const deadline = Date.now() + 10_000;
+          for (;;) {
+            const lockHeld = (await lockRedis.keys(`*runlock:${runId}`)).length > 0;
+            const clients = (await queueRedis.client("LIST")) as string;
+            const publishWaiting = clients.split("\n").some((line) => /\bflags=\S*b/.test(line));
+            if (lockHeld && publishWaiting) break;
+            if (Date.now() > deadline)
+              throw new Error("the promotion never reached its queue publish");
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+
+          // MONITOR sees each attempt on the run's lock key after the promotion took it: only
+          // redlock's acquire script runs EXISTS on it.
+          let lockAttempts = 0;
+          monitor = await monitorClient.monitor();
+          monitor.on("monitor", (_time: string, args: string[]) => {
+            if (args[0] === "exists" && args[1]?.endsWith(`runlock:${runId}`)) lockAttempts++;
+          });
+          const expiry = engine.pendingVersionSystem.expireParkedExternalDeploymentRun({
+            runId,
+            externalDeploymentId: "commit-race",
+          });
+          expiry.catch(() => {});
+          // The promotion is released only once the expiry waits at the run lock, however long its
+          // reads before it take. An expiry outside the lock never tries it.
+          await expect
+            .poll(() => lockAttempts, {
+              timeout: 10_000,
+              interval: 10,
+              message: "expiry never waited for the run lock",
+            })
+            .toBeGreaterThanOrEqual(1);
+          await queueRedis.client("UNPAUSE");
+          queuePaused = false;
+
+          const [promoted, expired] = await Promise.allSettled([promotion, expiry]);
+          expect(promoted).toEqual({ status: "fulfilled", value: undefined });
+          expect(expired).toEqual({ status: "fulfilled", value: undefined });
+
+          const run = await engine.runStore.findRun({ id: runId });
+          expect(run?.status).toBe("PENDING");
+          expect(run?.lockedToVersionId).toBe(worker.id);
+          expect(run?.expiredAt).toBeNull();
+          const data = await engine.getRunExecutionData({ runId });
+          expect(data?.snapshot.executionStatus).toBe("QUEUED");
+        } finally {
+          if (queuePaused) await queueRedis.client("UNPAUSE");
+          monitor?.disconnect();
+          monitorClient.disconnect();
+          await lockRedis.quit();
+          await queueRedis.quit();
+          await engine.quit();
+        }
+      }
+    );
+  }
+);

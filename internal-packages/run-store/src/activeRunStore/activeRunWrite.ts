@@ -173,12 +173,16 @@ export type ActiveRunWrite = {
 /**
  * A transaction unit's staged writes, for one run. `record` maps a column to its encoded value,
  * `null` for a removal; a later write replaces an earlier one, so the unit commits the same final
- * row as the counterpart's sequential updates. `organizationId` is the first one a write named.
+ * row as the counterpart's sequential updates. `condition` maps a column to the encoded value the
+ * committed record must hold at commit (`null`: the column must be absent), for each condition a
+ * write checked against the unit's view on a column the unit had not staged. `organizationId` is
+ * the first one a write named.
  */
 export type ActiveRunUnit = {
   runId: string;
   organizationId?: string;
   record: Map<string, string | null>;
+  condition: Map<string, string | null>;
   recordChanged: boolean;
   entries: ActiveRunWriteEntry[];
   closed: boolean;
@@ -230,21 +234,28 @@ function encodedChanges(record: Partial<TaskRun>): RecordChanges {
   });
 }
 
-// Throws, before anything is sent or staged, for a step field this store cannot apply: a condition on
-// a Json or String[] column (ActiveRunStoreUnsupportedError), an increment of a column that is not
-// Int or by an amount that is not an Int, an append to a column that is not a list, or a value the
-// column cannot hold (ActiveRunRecordValueError).
+// Throws, before anything is sent or staged, for a condition on a Json or String[] column
+// (ActiveRunStoreUnsupportedError) or a value the column cannot hold (ActiveRunRecordValueError).
+// Both the write outside a unit and the staging inside one call it.
+function encodedCondition(write: ActiveRunWrite): RecordChanges | undefined {
+  if (!write.condition) return undefined;
+  for (const [column, value] of Object.entries(write.condition)) {
+    const kind = ACTIVE_RUN_COLUMNS[column as keyof TaskRun];
+    if (value !== undefined && (kind === "json" || kind === "stringList")) {
+      throw new ActiveRunStoreUnsupportedError(write.operation, `condition.${column}`);
+    }
+  }
+  return encodeActiveRunRecord(write.condition);
+}
+
+// Throws, before anything is sent or staged, for a step field this store cannot apply: a condition
+// `encodedCondition` refuses, an increment of a column that is not Int or by an amount that is not
+// an Int, an append to a column that is not a list, or a value the column cannot hold
+// (ActiveRunRecordValueError).
 function encodedStepFields(write: ActiveRunWrite): StepFields {
   const step: StepFields = {};
-  if (write.condition) {
-    for (const [column, value] of Object.entries(write.condition)) {
-      const kind = ACTIVE_RUN_COLUMNS[column as keyof TaskRun];
-      if (value !== undefined && (kind === "json" || kind === "stringList")) {
-        throw new ActiveRunStoreUnsupportedError(write.operation, `condition.${column}`);
-      }
-    }
-    step.condition = encodeActiveRunRecord(write.condition);
-  }
+  const condition = encodedCondition(write);
+  if (condition) step.condition = condition;
   if (write.increment) {
     step.increment = [];
     for (const [column, amount] of Object.entries(write.increment)) {
@@ -394,7 +405,11 @@ export async function readActiveRunRecord(
   return { hash, readFrom };
 }
 
-// Inside a unit. Each refusal stages nothing and sends no command.
+// Inside a unit. Each refusal stages nothing and sends no command. A condition is checked against
+// the unit's view (the committed record with the unit's staged changes); a failed one answers
+// `conditionFailed` and stages nothing. A passing condition on a column the unit has not staged is
+// kept in `unit.condition`, for the commit script to check again; one on a column the unit already
+// staged is decided by the view alone.
 async function stageActiveRunWrite(
   context: ActiveRunStoreContext,
   unit: ActiveRunUnit,
@@ -409,7 +424,7 @@ async function stageActiveRunWrite(
       "another run inside a transaction unit"
     );
   }
-  for (const field of ["append", "increment", "condition"] as const) {
+  for (const field of ["append", "increment"] as const) {
     if (write[field] !== undefined) {
       throw new ActiveRunStoreUnsupportedError(
         write.operation,
@@ -417,6 +432,7 @@ async function stageActiveRunWrite(
       );
     }
   }
+  const condition = encodedCondition(write);
   if (
     write.organizationId === "" ||
     (write.organizationId !== undefined &&
@@ -426,13 +442,24 @@ async function stageActiveRunWrite(
     return { outcome: "orgMismatch" };
   }
   let row: TaskRun | undefined;
-  if (write.record) {
-    const changes = changeList(encodedChanges(write.record));
+  if (write.record || condition) {
+    const changes = write.record ? changeList(encodedChanges(write.record)) : [];
     const { hash } = await readActiveRunRecord(context, write.runId, write.operation, undefined);
     if (Object.keys(hash).length === 0) return { outcome: "notHeld" };
-    row = decodeActiveRunRecord(applyChanges(hash, changes));
-    for (const [column, value] of changes) unit.record.set(column, value);
-    unit.recordChanged = true;
+    if (condition) {
+      const held = changeList(condition);
+      for (const [column, value] of held) {
+        if ((hash[column] ?? null) !== value) return { outcome: "conditionFailed" };
+      }
+      for (const [column, value] of held) {
+        if (!unit.record.has(column)) unit.condition.set(column, value);
+      }
+    }
+    if (write.record) {
+      row = decodeActiveRunRecord(applyChanges(hash, changes));
+      for (const [column, value] of changes) unit.record.set(column, value);
+      unit.recordChanged = true;
+    }
   }
   unit.entries.push(...(write.entries ?? []));
   if (unit.organizationId === undefined) unit.organizationId = write.organizationId;
@@ -494,11 +521,12 @@ export function writtenActiveRunRow(
 
 /**
  * Commits everything a unit staged in one script,
- * `activeRunCommitWriteIndexedStateEveryEntryReturningForwardUpdatedAt`: the unit's organisation, every
- * staged entry in order and the merged record changes. The reply carries no record: the unit's
- * writes answered when they were staged. The staged `updatedAt` was stamped when the write staged,
- * and a writer without the run lock may have committed a later one since, so the commit keeps
- * `updatedAt` moving forward.
+ * `activeRunCommitWriteIndexedStateEveryEntryReturningForwardUpdatedAt`: the unit's organisation,
+ * every staged entry in order, the merged record changes and the staged condition, which the
+ * script checks against the committed record before it writes anything. The reply carries no
+ * record: the unit's writes answered when they were staged. The staged `updatedAt` was stamped
+ * when the write staged, and a writer without the run lock may have committed a later one since,
+ * so the commit keeps `updatedAt` moving forward.
  */
 export function commitActiveRunUnit(
   context: ActiveRunStoreContext,
@@ -513,10 +541,16 @@ export function commitActiveRunUnit(
     }
     if (typeof unit.record.get("updatedAt") === "string") changes.forwardUpdatedAt = true;
   }
+  const step: StepFields = changes ? { returning: [] } : {};
+  if (unit.condition.size > 0) step.condition = { set: [], unset: [] };
+  for (const [column, value] of unit.condition) {
+    if (value === null) step.condition!.unset.push(column);
+    else step.condition!.set.push(column, value);
+  }
   const write = {
     runId: unit.runId,
     operation: "runInTransaction",
     organizationId: unit.organizationId,
   };
-  return commitActiveRunWrite(context, write, unit.entries, changes, changes && { returning: [] });
+  return commitActiveRunWrite(context, write, unit.entries, changes, step);
 }

@@ -12,6 +12,7 @@ import { attemptsOperations } from "./attempts.js";
 import type { ActiveRunStoreContext, RunStoreOperations } from "./context.js";
 import { ActiveRunStoreUnsupportedError, refuseOperations } from "./errors.js";
 import { ActiveRunNotHeldError } from "./notHeldAnswer.js";
+import { pendingVersionOperations } from "./pendingVersion.js";
 import { queueAndDequeueOperations } from "./queueAndDequeue.js";
 import { readsByIdOperations } from "./readsById.js";
 import { snapshotOperations } from "./snapshots.js";
@@ -25,7 +26,8 @@ import { snapshotOperations } from "./snapshots.js";
  *
  * A staged write holds no lock: between a staged write and the commit, another caller's write of
  * the run commits, and the unit's commit then overwrites the columns it staged; only a moved
- * snapshot head is refused (`forked`). Every engine unit runs inside the engine's run lock
+ * snapshot head (`forked`) or a changed column a staged condition names (`conditionFailed`) is
+ * refused. Every engine unit runs inside the engine's run lock
  * (`runLock.lock(...)`), which keeps such writers out, and a write that joins units must be called
  * only inside it.
  */
@@ -50,6 +52,7 @@ const UNIT_OPERATIONS: ReadonlyArray<{
   },
   { operations: queueAndDequeueOperations, names: ["lockRunToWorker", "requeueRun"] },
   { operations: attemptsOperations, names: ["startAttempt"] },
+  { operations: pendingVersionOperations, names: ["promotePendingVersionRuns"] },
 ];
 
 // The store a unit's callback is given: every operation not in UNIT_OPERATIONS refused.
@@ -78,6 +81,15 @@ export function transactionUnitOperations(
    * failed commit does not undo it. The commit is never retried: one that throws rejects with the
    * runner's retryable error even if it applied, and a later unit staging the same entries answers
    * as a duplicate.
+   *
+   * A condition staged in the unit is checked again at commit: a change by another writer between
+   * staging and commit rejects the unit retryably (`SnapshotWriteUnavailableError`, phase
+   * `"transaction"`) with nothing committed, without undoing what `fn` did besides the store (a
+   * run-queue publish). A condition on a column the unit had already staged is checked only against
+   * the unit's view and is not re-sent, so, unlike Postgres, which would block the concurrent writer
+   * until the transaction ends, another writer's change to that column between staging and commit is
+   * overwritten by the commit. The promotion never meets this case (its condition is its first write
+   * in the unit), and the engine's run lock keeps such writers out.
    */
   async function runInTransaction<R>(
     runId: string | undefined,
@@ -90,6 +102,7 @@ export function transactionUnitOperations(
     const unit: ActiveRunUnit = {
       runId,
       record: new Map(),
+      condition: new Map(),
       recordChanged: false,
       entries: [],
       closed: false,
@@ -119,6 +132,10 @@ export function transactionUnitOperations(
         throw new SnapshotWriteUnavailableError(runId, "snapshot state incomplete");
       case "forked":
         throw new Error("snapshot prepare rejected: forkGuard");
+      case "conditionFailed":
+        throw new SnapshotWriteUnavailableError(runId, "transaction unit condition failed", {
+          phase: "transaction",
+        });
     }
     return value;
   }

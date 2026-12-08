@@ -6,12 +6,22 @@
 // absent): those runs alone resolve residency durably, expiring resident runs correctly and taking the
 // efficient bulk SQL path only for a CONFIRMED never-enrolled run; an unresolvable residency fails
 // closed (skipped). Two engines model two pods sharing one Postgres + Redis + MemoryDB. Real infra.
-import { assertNonNullable, containerTest } from "@internal/testcontainers";
-import { trace } from "@internal/tracing";
-import { expect } from "vitest";
-import { createRedisClient } from "@internal/redis";
 import {
+  assertNonNullable,
+  containerTest,
+  hasLocalRedisServer,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+} from "@internal/testcontainers";
+import { trace } from "@internal/tracing";
+import { afterAll, beforeAll, expect } from "vitest";
+import { createRedisClient, createRedisClusterClient, type Cluster } from "@internal/redis";
+import {
+  ActiveRunStore,
+  MEMORYDB_SHARD_KEY,
+  outflowMarkKey,
   PostgresRunStore,
+  RoutingRunStore,
   RedisSnapshotStore,
   SnapshotResidencyResolver,
   snapshotKeys,
@@ -20,6 +30,9 @@ import {
   type SnapshotRouteWire,
   type SnapshotStoreDial,
 } from "@internal/run-store";
+import { generateRunOpsId } from "@trigger.dev/core/v3/isomorphic";
+import { activeRunRecordKey } from "../../../../run-store/src/activeRunStore/keys.js";
+import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
 import { RunEngine } from "../index.js";
 import { createCompletedWaitpointResolver } from "../systems/completedWaitpointResolver.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
@@ -580,6 +593,134 @@ describe("RunEngine TTL batch expiry snapshot route (ADDENDUM #1 / BULK TTL)", (
         await producer.quit();
         await engine?.quit();
         await snapshotStore.quit();
+      }
+    }
+  );
+});
+
+async function startActiveRunCluster(): Promise<{ cluster: LocalRedisCluster; client: Cluster }> {
+  const cluster = await startLocalRedisCluster();
+  const client = createRedisClusterClient({ nodes: cluster.nodes });
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      await client.set("{probe}ready", "1");
+      return { cluster, client };
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
+describe.skipIf(!hasLocalRedisServer())("RunEngine TTL sweep of a MemoryDB root", () => {
+  let cluster: LocalRedisCluster;
+  let redis: Cluster;
+
+  beforeAll(async () => {
+    ({ cluster, client: redis } = await startActiveRunCluster());
+  });
+
+  afterAll(async () => {
+    await redis?.quit();
+    await cluster?.stop();
+  });
+
+  // Catches: a TTL sweep that sends a root held in the in-memory run store to the bulk expiry, or a
+  // per-run expiry that store refuses or does not finish, leaving the root queued; or a Postgres root
+  // that stops taking the bulk expiry.
+  containerTest(
+    "the sweep expires a MemoryDB root through the per-run expiry and a Postgres root through the bulk expiry",
+    async ({ prisma, redisOptions }) => {
+      // Every refusal the engine meets, with the operation and its detail.
+      const refusals: string[] = [];
+      const memoryDb = new ActiveRunStore({ client: redis });
+      const watched = new Proxy(memoryDb, {
+        get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            const record = (error: unknown) => {
+              if ((error as Error)?.name === "ActiveRunStoreUnsupportedError") {
+                refusals.push(`${String(key)} (${(error as { detail?: string }).detail ?? ""})`);
+              }
+              throw error;
+            };
+            try {
+              const result = value.apply(target, args);
+              return result instanceof Promise ? result.catch(record) : result;
+            } catch (error) {
+              return record(error);
+            }
+          };
+        },
+      });
+      const routing = new RoutingRunStore({
+        new: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+        legacy: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+        shards: [{ key: MEMORYDB_SHARD_KEY, store: watched as unknown as ActiveRunStore }],
+        memoryDbGate: {
+          bornHere: () => false,
+          organizationOpens: async () => true,
+          archiveFlagsOn: async () => false,
+        },
+      });
+      const engine = new RunEngine({
+        prisma,
+        store: routing,
+        worker: { redis: redisOptions, workers: 1, tasksPerWorker: 10, pollIntervalMs: 100 },
+        queue: {
+          redis: redisOptions,
+          masterQueueConsumersDisabled: true,
+          processWorkerQueueDebounceMs: 50,
+          ttlSystem: { pollIntervalMs: 100, batchSize: 10, batchMaxWaitMs: 100 },
+        },
+        runLock: { redis: redisOptions },
+        machines,
+        tracer: trace.getTracer("test", "0.0.0"),
+      });
+      const storeExpireRun = vi.spyOn(memoryDb, "expireRun");
+      const storeExpireRunsBatch = vi.spyOn(memoryDb, "expireRunsBatch");
+      const routedExpireRunsBatch = vi.spyOn(routing, "expireRunsBatch");
+
+      try {
+        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        await setupBackgroundWorker(engine, env, "test-task");
+        // Env concurrency 0, so both roots stay queued in the TTL set until the sweep expires them.
+        await engine.runQueue.updateEnvConcurrencyLimits({ ...env, maximumConcurrencyLimit: 0 });
+
+        const memoryDbId = generation3RunId();
+        const postgresId = generateRunOpsId();
+        await engine.trigger(triggerInput(env, `run_${memoryDbId}`, "m3", "1s"), prisma);
+        await engine.trigger(triggerInput(env, `run_${postgresId}`, "pg", "1s"), prisma);
+
+        let statuses: Array<string | undefined> = [];
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline) {
+          statuses = [
+            (await engine.runStore.findRun({ id: memoryDbId }))?.status,
+            (await prisma.taskRun.findUnique({ where: { id: postgresId } }))?.status,
+          ];
+          if (statuses.every((status) => status === "EXPIRED")) break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        expect(refusals, `the store refused: ${refusals.join(", ")}`).toEqual([]);
+        expect(statuses).toEqual(["EXPIRED", "EXPIRED"]);
+
+        expect(storeExpireRun.mock.calls.map((call) => call[0])).toContain(memoryDbId);
+        const routedIdLists = routedExpireRunsBatch.mock.calls.map((call) => call[0] as string[]);
+        expect(routedIdLists.filter((ids) => ids.includes(memoryDbId))).toEqual([]);
+        expect(storeExpireRunsBatch).not.toHaveBeenCalled();
+        expect(routedIdLists.filter((ids) => ids.includes(postgresId))).toHaveLength(1);
+
+        expect(await prisma.taskRun.findUnique({ where: { id: memoryDbId } })).toBeNull();
+        expect(await redis.get(outflowMarkKey(memoryDbId))).not.toBeNull();
+        expect(await redis.pttl(activeRunRecordKey(memoryDbId))).toBe(-1);
+        const data = await engine.getRunExecutionData({ runId: memoryDbId });
+        expect(data?.snapshot.executionStatus).toBe("FINISHED");
+      } finally {
+        vi.restoreAllMocks();
+        await engine.quit();
       }
     }
   );

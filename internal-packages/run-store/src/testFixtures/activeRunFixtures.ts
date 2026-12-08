@@ -9,6 +9,7 @@ import type {
   CreateRunData,
   CreateRunInput,
   CreateRunSnapshotInput,
+  ExpireSnapshotInput,
   LockRunData,
   LockSnapshotInput,
   RunStore,
@@ -445,6 +446,35 @@ export function buildActiveRunCompletionInput(
       organizationId: `org_${runId}`,
       workerId: `worker_${runId}`,
       runnerId: `runner_${runId}`,
+      ...snapshot,
+    },
+  };
+}
+
+type ActiveRunExpireData = Parameters<RunStore["expireRun"]>[1];
+
+/**
+ * An expiry's input (the `data` of `expireRun`, and with a `statusReason` of `expireParkedRun`) for
+ * the run `buildActiveRunCreateInput` creates, as `TtlSystem.expireRun` passes it: fixed times and
+ * the `FINISHED` snapshot in the run's tenant. The caller's snapshot id and time are spread over it.
+ */
+export function buildActiveRunExpireInput(
+  runId: string,
+  snapshot: Partial<ExpireSnapshotInput> = {}
+): ActiveRunExpireData {
+  return {
+    error: { type: "STRING_ERROR", raw: "Run expired because the TTL (1s) was reached" },
+    completedAt: new Date("2026-03-01T10:00:06.001Z"),
+    expiredAt: new Date("2026-03-01T10:00:06.002Z"),
+    snapshot: {
+      engine: "V2",
+      executionStatus: "FINISHED",
+      description: "Run was expired because the TTL was reached",
+      runStatus: "EXPIRED",
+      environmentId: `env_${runId}`,
+      environmentType: "PRODUCTION",
+      projectId: `proj_${runId}`,
+      organizationId: `org_${runId}`,
       ...snapshot,
     },
   };
