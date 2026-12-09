@@ -1,5 +1,14 @@
 # trigger.dev
 
+## 4.9.5
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.5`
+  - `@trigger.dev/build@4.9.5`
+  - `@trigger.dev/schema-to-json@4.9.5`
+
 ## 4.9.4
 
 ### Patch Changes
