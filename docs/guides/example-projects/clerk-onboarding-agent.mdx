@@ -1,0 +1,162 @@
+---
+title: "Run an AI onboarding agent when someone signs up with Clerk"
+sidebarTitle: "Clerk onboarding agent"
+description: "Use Clerk's user.created webhook to start a Trigger.dev AI agent that writes each new user a welcome email and waits for your approval to send it."
+---
+
+<iframe
+  width="100%"
+  height="315"
+  src="https://www.youtube.com/embed/tdqLGDX2leo"
+  title="Clerk onboarding agent"
+  allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+  referrerPolicy="strict-origin-when-cross-origin"
+  allowFullScreen
+/>
+
+In this guide, you run an AI agent, built by Timonwa Akintokun, each time someone signs up with [Clerk](https://clerk.com). The agent reads the new user's website and writes them a welcome email. It then waits until you approve the email on an admin page, and sends it.
+
+The guide has 3 parts:
+
+1. **[Set up the project](#set-up-the-project):** clone the example and add your keys.
+2. **[Connect the Clerk `user.created` webhook](#connect-the-clerk-user-created-webhook):** send Clerk's `user.created` webhook to Trigger.dev.
+3. **[Sign up and approve the email](#sign-up-and-approve-the-email):** watch the agent run, then approve its draft.
+
+The code is in the [clerk-onboarding-agent repo](https://github.com/Timonwa/clerk-onboarding-agent). For the full build, step by step, read [Build an AI onboarding agent with Clerk and Trigger.dev](https://trigger.dev/blog/ai-onboarding-agent-clerk).
+
+## Prerequisites
+
+- A [Trigger.dev](https://cloud.trigger.dev) project
+- A [Clerk](https://clerk.com) application and a [Supabase](https://supabase.com) project
+- A Gemini API key from [Google AI Studio](https://aistudio.google.com)
+- A [Zoho CPaaS](https://www.zoho.com/cpaas/) Mail Agent, to send the email
+
+## Set up the project
+
+**1. Clone the example**
+
+The example pins pnpm 11, which needs Node.js 22.13 or later.
+
+```bash
+git clone https://github.com/Timonwa/clerk-onboarding-agent.git
+cd clerk-onboarding-agent
+pnpm install
+cp .env.example .env.local
+```
+
+Fill in `.env.local`. The [README](https://github.com/Timonwa/clerk-onboarding-agent#environment-variables) says where to find each value. For `TRIGGER_SECRET_KEY`, create an API key with [**Waitpoints only**](/apikeys#access-presets) access in your project's **Development** environment. The admin page uses it to resume the agent. Set `project` in `trigger.config.ts` to your project ref.
+
+**2. Set up the database and sign-up form**
+
+In the Supabase SQL editor, run `supabase/schema.sql`. In the Clerk dashboard, open **User & authentication** and turn on **First and last name**, so the email greets each user by name.
+
+**3. Start the app and invite yourself as an admin**
+
+Run `pnpm dev`. In a second terminal, invite yourself with a different address from the one you test with, because the agent skips admins:
+
+```bash
+pnpm invite-admin admin@yourdomain.com
+```
+
+Open the invitation link and sign up. You land on the `/admin` page.
+
+## Connect the Clerk `user.created` webhook
+
+**1. Start Trigger.dev**
+
+In a third terminal, run `pnpm dev:trigger`. When it shows `Local worker ready`, open **Webhooks** in Trigger.dev, select the `clerk` endpoint, and copy its webhook URL.
+
+![The clerk webhook endpoint in Trigger.dev, with its webhook URL under Connect](/images/clerk-onboarding-agent-endpoint.png)
+
+**2. Add the endpoint in Clerk**
+
+In Clerk, open **Webhooks**, add an endpoint with that URL, and subscribe it to `user.created`.
+
+![Clerk's Webhooks page with the Trigger.dev endpoint URL added](/images/clerk-onboarding-agent-clerk-webhooks.png)
+
+**3. Set the signing secret**
+
+Copy the endpoint's signing secret from Clerk (`whsec_...`). In Trigger.dev, choose **Set signing secret** on the `clerk` endpoint and paste it. Until then, Trigger.dev rejects every delivery.
+
+## Sign up and approve the email
+
+**1. Sign up as a test user**
+
+Sign up in the app with a business website the agent can read. A `user.created` delivery appears on the `clerk` endpoint, and its timeline links to the `clerk-user-created` run it started.
+
+![A succeeded user.created delivery on the clerk endpoint, with Clerk's event and the run it started](/images/clerk-onboarding-agent-delivery.png)
+
+**2. Watch the agent**
+
+From that run, open its `onboard-new-user` child run. The trace shows each Gemini call and `readPage` call, ending with `saveWorkspace`. Then the run waits for you.
+
+![The onboard-new-user run trace, with Gemini calls and readPage tool calls, ending in saveWorkspace](/images/clerk-onboarding-agent-trace.png)
+
+**3. Approve the email**
+
+Sign in as your admin and open `/admin`. Edit the draft if you like, and select **Approve and send**. The run resumes and sends the email.
+
+![A welcome email draft on the /admin page, with the agent's note, the editable subject and email, and an Approve and send button](/images/clerk-onboarding-agent-admin.png)
+
+The welcome email lands in the test user's inbox, with a link to their workspace.
+
+![The welcome email in the new user's inbox](/images/clerk-onboarding-agent-email.png)
+
+<Note>
+  Keep `pnpm dev:trigger` running until the email is sent. Locally, the waiting run lives in that
+  process, and stopping it cancels the run. With the global key shown in
+  [How it works](#how-it-works), a canceled run keeps its
+  [idempotency key](/idempotency#failed-runs-and-idempotency) for 30 days, so replaying that
+  user's event won't start a new run. Sign up as a new test user, or reset the key with
+  `idempotencyKeys.reset("onboard-new-user", "onboard-<user id>", { scope: "global" })`, using
+  your Development secret key (a Waitpoints only key can't reset it).
+</Note>
+
+## How it works
+
+Trigger.dev verifies the signature on each incoming Clerk request, then a webhook task starts one agent run per user. The [filter](/webhooks/filters) passes only incoming `user.created` events, and the [idempotency key](/idempotency) stops a resent event from starting a second run:
+
+```ts src/trigger/clerk-webhook.ts
+export const clerkUserCreated = webhook({
+  id: "clerk-user-created",
+  endpoint: clerk, // webhooks.clerk<WebhookEvent>() checks the signature
+  filter: "event.type == 'user.created'",
+  onEvent: async ({ event }) => {
+    // Global scope: one onboarding per user, even if Clerk resends the event (keys last 30 days)
+    const idempotencyKey = await idempotencyKeys.create(`onboard-${event.data.id}`, {
+      scope: "global",
+    });
+    await onboardNewUser.trigger({ userId: event.data.id }, { idempotencyKey });
+  },
+});
+```
+
+After drafting, the agent waits on a [wait token](/wait-for-token). The admin page completes it with the approved email:
+
+```ts src/trigger/onboard-new-user.ts
+const token = await wait.createToken({ timeout: "7d", idempotencyKey: `welcome-approval-${userId}` });
+const approval = await wait.forToken<WelcomeApproval>(token); // paused until approved
+```
+
+```ts src/app/admin/actions.ts
+await wait.completeToken<WelcomeApproval>(draft.tokenId, { subject, body });
+```
+
+In production, a waiting run is paused, so a draft can wait for days and you aren't charged for the wait.
+
+You don't verify Clerk's Svix signature yourself: `webhooks.clerk()` checks it on every incoming request with the signing secret you set. To start an agent from other Clerk events, such as `session.created` or `organization.created`, subscribe the endpoint to them in Clerk, change the `filter`, and change what `onEvent` passes to the agent and uses in the idempotency key, since `event.data.id` is then a session or organization ID (a session's user is `event.data.user_id`).
+
+## See every model call in the trace
+
+The trace above comes from AI SDK 7's `@ai-sdk/otel` adapter, registered once at the top of the task file:
+
+```ts src/trigger/onboard-new-user.ts
+registerTelemetry(new OpenTelemetry());
+```
+
+## Next steps
+
+- [Clerk webhooks](/webhooks/providers/clerk): endpoint setup and signature checks
+- [Wait for token](/wait-for-token): create, wait on, and complete tokens
+- [AI SDK observability](/ai/observability): model and tool call spans in the trace
+- To deploy, run `pnpm dlx trigger.dev@latest deploy` and add your `.env.local` variables except `TRIGGER_SECRET_KEY` to the **Production** environment, with `APP_URL` set to your deployed app's URL and `CLERK_SECRET_KEY` set to your Clerk production secret key. Put your Clerk production keys, the Supabase credentials and a Production **Waitpoints only** key (as `TRIGGER_SECRET_KEY`) in your deployed Next.js app's environment, connect Clerk's production instance to the production `clerk` endpoint, and set that endpoint's own signing secret. The agent fetches whatever website a user enters at sign-up, so before opening sign-ups to the public, restrict its outbound requests to public addresses, including after redirects

@@ -41,3 +41,7 @@ export const clerkEvents = webhook({
 2. Add the webhook URL as an endpoint in Clerk's webhook settings and subscribe it to the event types your subscribers need.
 3. Copy the endpoint's signing secret (it starts with `whsec_`), then choose **Set signing secret** on the Trigger.dev endpoint.
 4. Send a test event from Clerk, or use the endpoint's **Test** tab with the Clerk `user.created` sample, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+
+## Example project
+
+[Run an AI onboarding agent when someone signs up with Clerk](/guides/example-projects/clerk-onboarding-agent) starts an agent on each `user.created` event. It researches the new user's website and waits for an admin to approve its welcome email. For the full build, read [Build an AI onboarding agent with Clerk and Trigger.dev](https://trigger.dev/blog/ai-onboarding-agent-clerk).
