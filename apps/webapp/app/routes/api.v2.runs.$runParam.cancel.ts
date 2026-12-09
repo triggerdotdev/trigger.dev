@@ -18,6 +18,7 @@ const { action } = createActionApiRoute(
   {
     params: ParamsSchema,
     allowJWT: true,
+    allowAccessTokens: true,
     corsStrategy: "none",
     // PG-or-buffer resolver. Returning null here would 404 BEFORE the
     // action runs (`apiBuilder.server.ts:321`), so buffered cancels need

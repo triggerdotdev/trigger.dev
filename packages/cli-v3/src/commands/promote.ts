@@ -10,7 +10,8 @@ import {
 import { loadConfig } from "../config.js";
 import { printStandloneInitialBanner } from "../utilities/initialBanner.js";
 import { logger } from "../utilities/logger.js";
-import { getProjectClient } from "../utilities/session.js";
+import { CliApiClient } from "../apiClient.js";
+import { projectCommandCredentials } from "../utilities/session.js";
 import { login } from "./login.js";
 import { createGitMeta } from "../utilities/gitMeta.js";
 import { getBranch } from "@trigger.dev/core/v3";
@@ -143,20 +144,16 @@ async function _promoteCommand(version: string, options: PromoteCommandOptions) 
     }
   }
 
-  const projectClient = await getProjectClient({
-    accessToken: authorization.auth.accessToken,
-    apiUrl: authorization.auth.apiUrl,
+  const { apiUrl, accessToken, additionalHeaders } = await projectCommandCredentials({
+    ...authorization.auth,
     projectRef: resolvedConfig.project,
     env: options.env,
-    branch,
+    branch: branch ?? options.branch,
     profile: options.profile,
   });
 
-  if (!projectClient) {
-    throw new Error("Failed to get project client");
-  }
-
-  const promotion = await projectClient.client.promoteDeployment(version);
+  const client = new CliApiClient(apiUrl, accessToken, branch, { additionalHeaders });
+  const promotion = await client.promoteDeployment(version);
 
   if (!promotion.success) {
     throw new Error(promotion.error);

@@ -19,6 +19,7 @@ export const loader = createLoaderApiRoute(
     // The MCP `get_report` tool calls this with a scoped JWT (read:query), so JWT auth
     // must be allowed — same as api.v1.query.ts.
     allowJWT: true,
+    allowAccessTokens: true,
     findResource: async () => 1, // dummy — report key validated in the handler
     authorization: {
       action: "read",

@@ -9,7 +9,8 @@ import {
 } from "../cli/common.js";
 import { loadConfig } from "../config.js";
 import { ReportPeriodSchema } from "../mcp/schemas.js";
-import { getProjectClient } from "../utilities/session.js";
+import { CliApiClient } from "../apiClient.js";
+import { projectCommandCredentials } from "../utilities/session.js";
 import { login } from "./login.js";
 import { authenticateFromEnv } from "../utilities/projectAuth.js";
 
@@ -71,22 +72,15 @@ async function _reportCommand(key: string, options: ReportOptions) {
   });
 
   const env = options.env === "production" ? "prod" : options.env;
-  if (env === "preview" && !options.branch) {
-    throw new Error("Missing branch for the preview environment.");
-  }
-
-  const projectClient = await getProjectClient({
-    accessToken: authorization.auth.accessToken,
-    apiUrl: authorization.auth.apiUrl,
+  const { apiUrl, accessToken, additionalHeaders } = await projectCommandCredentials({
+    ...authorization.auth,
     projectRef: resolvedConfig.project,
     env,
     branch: options.branch,
     profile: options.profile,
   });
 
-  if (!projectClient) {
-    throw new Error("Failed to get project client");
-  }
+  const client = new CliApiClient(apiUrl, accessToken, options.branch, { additionalHeaders });
 
   // Colour in a real terminal; plain markdown when piped. NO_COLOR / FORCE_COLOR follow the
   // de-facto supports-color spec: NO_COLOR (any value) OR FORCE_COLOR=0 disables outright;
@@ -100,9 +94,7 @@ async function _reportCommand(key: string, options: ReportOptions) {
       ? true
       : Boolean(process.stdout.isTTY);
   const format = useColor ? "ansi" : "markdown";
-  const [error, report] = await tryCatch(
-    projectClient.client.getReport(key, { period: options.period, format })
-  );
+  const [error, report] = await tryCatch(client.getReport(key, { period: options.period, format }));
 
   if (error) {
     throw error;

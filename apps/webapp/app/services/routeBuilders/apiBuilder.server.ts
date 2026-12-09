@@ -13,6 +13,10 @@ import { logger } from "../logger.server";
 import { rbac } from "../rbac.server";
 import { authenticateBearerWithTelemetry } from "~/services/authTelemetry.server";
 import { notePersonalAccessTokenAuthentication } from "~/services/auditLogs/auditContext.server";
+import {
+  authenticateProjectAccessToken,
+  type ProjectAccessTokenAuthentication,
+} from "~/services/projectAccessToken.server";
 import type { RbacAbility, RbacResource } from "@trigger.dev/rbac";
 import type { RbacSubject } from "@trigger.dev/plugins";
 import { isUserActorToken, resolveJwtSigningKey } from "@trigger.dev/rbac";
@@ -118,23 +122,21 @@ function logBoundaryError(
   }
 }
 
-// Bridges the RBAC plugin (source of truth for auth + abilities) to the legacy
-// ApiAuthenticationResultSuccess shape route handlers still expect. All three
-// apiBuilder call sites funnel through this helper — no handler-level changes
-// needed.
+async function authenticateRequestForApiBuilder<AllowAccessTokens extends boolean = false>(
+  request: Request,
+  options: { allowJWT: boolean },
+  allowAccessTokens?: AllowAccessTokens
+): Promise<BuilderAuthResult<AllowAccessTokens>>;
 async function authenticateRequestForApiBuilder(
   request: Request,
-  { allowJWT }: { allowJWT: boolean }
-): Promise<
-  | { ok: false; status: 401 | 403; error: string }
-  | {
-      ok: true;
-      authentication: ApiAuthenticationResultSuccess;
-      ability: RbacAbility;
-      restrictedApiKey: boolean;
-      subject: RbacSubject;
-    }
-> {
+  { allowJWT }: { allowJWT: boolean },
+  allowAccessTokens?: boolean
+): Promise<BuilderAuthResult<boolean>> {
+  if (allowAccessTokens) {
+    const accessToken = await authenticateProjectAccessToken(request);
+    if (accessToken) return { ...accessToken, ok: true, restrictedApiKey: false };
+  }
+
   const result = await authenticateBearerWithTelemetry(request, { allowJWT });
   if (!result.ok) {
     // Plugin auth distinguishes 401 (who are you?) from 403 (you're not
@@ -174,6 +176,24 @@ async function authenticateRequestForApiBuilder(
     subject: result.subject,
   };
 }
+
+type BuilderAuthentication<AllowAccessTokens extends boolean> = AllowAccessTokens extends true
+  ? ApiAuthenticationResultSuccess | ProjectAccessTokenAuthentication
+  : ApiAuthenticationResultSuccess;
+
+type BuilderSubject<AllowAccessTokens extends boolean> = AllowAccessTokens extends true
+  ? RbacSubject | undefined
+  : RbacSubject;
+
+type BuilderAuthResult<AllowAccessTokens extends boolean> =
+  | { ok: false; status: 401 | 403; error: string }
+  | {
+      ok: true;
+      authentication: BuilderAuthentication<AllowAccessTokens>;
+      ability: RbacAbility;
+      restrictedApiKey: boolean;
+      subject: BuilderSubject<AllowAccessTokens>;
+    };
 
 /**
  * The sealed `key` claim a token minted for this request should carry: the request's own scoped
@@ -455,23 +475,25 @@ type ApiKeyRouteBuilderOptions<
   TSearchParamsSchema extends AnyZodSchema | undefined = undefined,
   THeadersSchema extends AnyZodSchema | undefined = undefined,
   TResource = never,
+  AllowAccessTokens extends boolean = false,
 > = {
   params?: TParamsSchema;
   searchParams?: TSearchParamsSchema;
   headers?: THeadersSchema;
   allowJWT?: boolean;
+  allowAccessTokens?: AllowAccessTokens;
   corsStrategy?: "all" | "none";
   findResource: (
     params: TParamsSchema extends z.ZodFirstPartySchemaTypes | z.ZodDiscriminatedUnion<any, any>
       ? z.infer<TParamsSchema>
       : undefined,
-    authentication: ApiAuthenticationResultSuccess,
+    authentication: BuilderAuthentication<AllowAccessTokens>,
     searchParams: TSearchParamsSchema extends
       | z.ZodFirstPartySchemaTypes
       | z.ZodDiscriminatedUnion<any, any>
       ? z.infer<TSearchParamsSchema>
       : undefined,
-    subject: RbacSubject
+    subject: BuilderSubject<AllowAccessTokens>
   ) => Promise<TResource | undefined>;
   shouldRetryNotFound?: boolean;
   // Opt-in metrics label for the request and its ClickHouse queries.
@@ -500,6 +522,7 @@ type ApiKeyHandlerFunction<
   TSearchParamsSchema extends AnyZodSchema | undefined,
   THeadersSchema extends AnyZodSchema | undefined = undefined,
   TResource = never,
+  AllowAccessTokens extends boolean = false,
 > = (args: {
   params: TParamsSchema extends z.ZodFirstPartySchemaTypes | z.ZodDiscriminatedUnion<any, any>
     ? z.infer<TParamsSchema>
@@ -512,7 +535,7 @@ type ApiKeyHandlerFunction<
   headers: THeadersSchema extends z.ZodFirstPartySchemaTypes | z.ZodDiscriminatedUnion<any, any>
     ? z.infer<THeadersSchema>
     : undefined;
-  authentication: ApiAuthenticationResultSuccess;
+  authentication: BuilderAuthentication<AllowAccessTokens>;
   ability: RbacAbility;
   request: Request;
   resource: NonNullable<TResource>;
@@ -532,9 +555,22 @@ export function createLoaderApiRoute<
   TSearchParamsSchema extends AnyZodSchema | undefined = undefined,
   THeadersSchema extends AnyZodSchema | undefined = undefined,
   TResource = never,
+  AllowAccessTokens extends boolean = false,
 >(
-  options: ApiKeyRouteBuilderOptions<TParamsSchema, TSearchParamsSchema, THeadersSchema, TResource>,
-  handler: ApiKeyHandlerFunction<TParamsSchema, TSearchParamsSchema, THeadersSchema, TResource>
+  options: ApiKeyRouteBuilderOptions<
+    TParamsSchema,
+    TSearchParamsSchema,
+    THeadersSchema,
+    TResource,
+    AllowAccessTokens
+  >,
+  handler: ApiKeyHandlerFunction<
+    TParamsSchema,
+    TSearchParamsSchema,
+    THeadersSchema,
+    TResource,
+    AllowAccessTokens
+  >
 ) {
   // Read the options once, when the route is created.
   const {
@@ -549,13 +585,24 @@ export function createLoaderApiRoute<
     feature,
   } = options;
 
+  const allowAccessTokens = Object.hasOwn(options, "allowAccessTokens")
+    ? options.allowAccessTokens
+    : undefined;
+  if (allowAccessTokens && !authorization) {
+    throw new Error("Access-token routes must declare resource authorization");
+  }
+
   const loader = async function ({ request, params }: LoaderFunctionArgs) {
     if (corsStrategy !== "none" && request.method.toUpperCase() === "OPTIONS") {
       return apiCors(request, json({}));
     }
 
     try {
-      const authResult = await authenticateRequestForApiBuilder(request, { allowJWT });
+      const authResult = await authenticateRequestForApiBuilder(
+        request,
+        { allowJWT },
+        allowAccessTokens
+      );
       if (!authResult.ok) {
         return await wrapResponse(
           request,
@@ -1355,24 +1402,26 @@ type ApiKeyActionRouteBuilderOptions<
   THeadersSchema extends AnyZodSchema | undefined = undefined,
   TBodySchema extends AnyZodSchema | undefined = undefined,
   TResource = never,
+  AllowAccessTokens extends boolean = false,
 > = {
   params?: TParamsSchema;
   searchParams?: TSearchParamsSchema;
   headers?: THeadersSchema;
   allowJWT?: boolean;
+  allowAccessTokens?: AllowAccessTokens;
   corsStrategy?: "all" | "none";
   method?: "POST" | "PUT" | "DELETE" | "PATCH";
   findResource?: (
     params: TParamsSchema extends z.ZodFirstPartySchemaTypes | z.ZodDiscriminatedUnion<any, any>
       ? z.infer<TParamsSchema>
       : undefined,
-    authentication: ApiAuthenticationResultSuccess,
+    authentication: BuilderAuthentication<AllowAccessTokens>,
     searchParams: TSearchParamsSchema extends
       | z.ZodFirstPartySchemaTypes
       | z.ZodDiscriminatedUnion<any, any>
       ? z.infer<TSearchParamsSchema>
       : undefined,
-    subject: RbacSubject
+    subject: BuilderSubject<AllowAccessTokens>
   ) => Promise<TResource | undefined>;
   authorization?: {
     action: string;
@@ -1409,6 +1458,7 @@ type ApiKeyActionHandlerFunction<
   THeadersSchema extends AnyZodSchema | undefined = undefined,
   TBodySchema extends AnyZodSchema | undefined = undefined,
   TResource = never,
+  AllowAccessTokens extends boolean = false,
 > = (args: {
   params: TParamsSchema extends z.ZodFirstPartySchemaTypes | z.ZodDiscriminatedUnion<any, any>
     ? z.infer<TParamsSchema>
@@ -1424,9 +1474,9 @@ type ApiKeyActionHandlerFunction<
   body: TBodySchema extends z.ZodFirstPartySchemaTypes | z.ZodDiscriminatedUnion<any, any>
     ? z.infer<TBodySchema>
     : undefined;
-  authentication: ApiAuthenticationResultSuccess;
+  authentication: BuilderAuthentication<AllowAccessTokens>;
   restrictedApiKey: boolean;
-  subject: RbacSubject;
+  subject: BuilderSubject<AllowAccessTokens>;
   ability: RbacAbility;
   request: Request;
   resource?: TResource;
@@ -1438,20 +1488,23 @@ export function createActionApiRoute<
   THeadersSchema extends AnyZodSchema | undefined = undefined,
   TBodySchema extends AnyZodSchema | undefined = undefined,
   TResource = never,
+  AllowAccessTokens extends boolean = false,
 >(
   options: ApiKeyActionRouteBuilderOptions<
     TParamsSchema,
     TSearchParamsSchema,
     THeadersSchema,
     TBodySchema,
-    TResource
+    TResource,
+    AllowAccessTokens
   >,
   handler: ApiKeyActionHandlerFunction<
     TParamsSchema,
     TSearchParamsSchema,
     THeadersSchema,
     TBodySchema,
-    TResource
+    TResource,
+    AllowAccessTokens
   >
 ) {
   const {
@@ -1466,6 +1519,13 @@ export function createActionApiRoute<
     method,
     findResource,
   } = options;
+
+  const allowAccessTokens = Object.hasOwn(options, "allowAccessTokens")
+    ? options.allowAccessTokens
+    : undefined;
+  if (allowAccessTokens && !authorization) {
+    throw new Error("Access-token routes must declare resource authorization");
+  }
 
   async function loader({ request, params }: LoaderFunctionArgs) {
     if (corsStrategy !== "none" && request.method.toUpperCase() === "OPTIONS") {
@@ -1487,7 +1547,11 @@ export function createActionApiRoute<
     }
 
     try {
-      const authResult = await authenticateRequestForApiBuilder(request, { allowJWT });
+      const authResult = await authenticateRequestForApiBuilder(
+        request,
+        { allowJWT },
+        allowAccessTokens
+      );
       if (!authResult.ok) {
         return await wrapResponse(
           request,

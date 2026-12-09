@@ -23,6 +23,8 @@ const OVERRIDES = {
   "POST /api/v1/waitpoints/tokens/{waitpointId}/callback/{callbackHash}": null,
   // The v2 events endpoint; the webapp doesn't serve it.
   "POST /api/v1/events": null,
+  // Both authentication paths use the shared promotion permission.
+  "POST /api/v1/deployments/{version}/promote": "write:deployments",
   // Authorized per item as a task trigger (utils/batchItemAuthorization.ts).
   "POST /api/v3/batches/{batchId}/items": "trigger:tasks",
 };

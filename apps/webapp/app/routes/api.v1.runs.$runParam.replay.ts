@@ -107,6 +107,7 @@ const { action } = createActionApiRoute(
     params: ParamsSchema,
     method: "POST",
     allowJWT: true,
+    allowAccessTokens: true,
     findResource: (params, authentication) =>
       resolveRunForMutation({
         runParam: params.runParam,

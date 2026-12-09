@@ -1,12 +1,12 @@
 import type { Command } from "commander";
 import { z } from "zod";
-import { getDevBranch } from "@trigger.dev/core/v3";
+import { ApiClient, getDevBranch } from "@trigger.dev/core/v3";
 import { CommonCommandOptions } from "../../cli/common.js";
 import { loadConfig } from "../../config.js";
 import { resolveLocalEnvVars } from "../../utilities/localEnvVars.js";
 import { logger } from "../../utilities/logger.js";
 import { authenticateFromEnv } from "../../utilities/projectAuth.js";
-import { getProjectEnvApiClient } from "../../utilities/session.js";
+import { getProjectEnvApiClient, projectCommandCredentials } from "../../utilities/session.js";
 import { login } from "../login.js";
 
 export const RunsCommonOptions = CommonCommandOptions.extend({
@@ -30,7 +30,10 @@ export function runsOptions(command: Command) {
 }
 
 /** Resolves the project + environment and returns a core API client scoped to it. */
-export async function resolveRunsClient(options: RunsCommonOptions) {
+export async function resolveRunsClient(
+  options: RunsCommonOptions,
+  auth: "direct" | "bootstrap" = "bootstrap"
+) {
   const authorization = await authenticateFromEnv({
     apiUrl: options.apiUrl,
     profile: options.profile,
@@ -64,14 +67,20 @@ export async function resolveRunsClient(options: RunsCommonOptions) {
     throw new Error("Missing branch for the preview environment.");
   }
 
-  const apiClient = await getProjectEnvApiClient({
-    accessToken: authorization.auth.accessToken,
-    apiUrl: authorization.auth.apiUrl,
+  const target = {
+    ...authorization.auth,
     projectRef: resolvedConfig.project,
     env,
     branch,
     profile: options.profile,
-  });
+  };
+  if (auth === "direct") {
+    const { apiUrl, accessToken, additionalHeaders } = await projectCommandCredentials(target);
+    const apiClient = new ApiClient(apiUrl, accessToken, branch, { additionalHeaders });
+    return { apiClient, projectRef: resolvedConfig.project, env, branch, login: authorization };
+  }
+
+  const apiClient = await getProjectEnvApiClient(target);
 
   if (!apiClient) {
     throw new Error("Failed to get project client");

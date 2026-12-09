@@ -14,6 +14,7 @@ export const loader = createLoaderApiRoute(
   {
     searchParams: ApiRunListSearchParams,
     allowJWT: true,
+    allowAccessTokens: true,
     corsStrategy: "all",
     authorization: {
       action: "read",

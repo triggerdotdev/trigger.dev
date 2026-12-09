@@ -52,7 +52,7 @@ async function runsListCommand(options: unknown) {
 async function listRuns(options: RunsListCommandOptions) {
   intro("Listing runs");
 
-  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options);
+  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options, "direct");
 
   const page = await apiClient.listRuns({
     limit: options.limit,

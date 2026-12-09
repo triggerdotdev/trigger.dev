@@ -1,4 +1,5 @@
 import { ApiClient, type GitMeta } from "@trigger.dev/core/v3";
+import { isValidGitBranchName, sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
 import { CliApiClient } from "../apiClient.js";
 import { environmentFromApiKey } from "../deploy/environment.js";
 import { readAuthConfigProfile } from "./configFiles.js";
@@ -160,6 +161,37 @@ export async function getProjectEnvApiClient(options: GetEnvOptions) {
     projectClient.client.accessToken,
     options.branch
   );
+}
+
+/** Credentials for commands whose platform routes accept a PAT or OAT directly. */
+export async function projectCommandCredentials(
+  options: GetEnvOptions & { tokenType: LoginResultOk["auth"]["tokenType"] | "apiKey" }
+) {
+  const { accessToken, branch, env, projectRef } = options;
+  if (branch !== undefined) {
+    if (env !== "dev" && env !== "preview") {
+      throw new Error("--branch can only be used with --env dev or preview.");
+    }
+    const sanitized = sanitizeBranchName(branch);
+    if (!sanitized || !isValidGitBranchName(sanitized)) {
+      throw new Error(`Invalid branch: ${branch}`);
+    }
+  } else if (env === "preview") {
+    throw new Error("Missing branch for the preview environment.");
+  }
+
+  if (options.tokenType === "apiKey") {
+    // Older servers validate the key's project and environment here. Send only the presented key.
+    const project = await getProjectClient(options);
+    if (!project) throw new Error("Failed to get project client");
+    return { apiUrl: project.client.apiURL, accessToken };
+  }
+
+  return {
+    apiUrl: options.apiUrl,
+    accessToken,
+    additionalHeaders: { "x-trigger-project-ref": projectRef, "x-trigger-environment": env },
+  };
 }
 
 export type UpsertBranchOptions = {

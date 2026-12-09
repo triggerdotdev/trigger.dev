@@ -225,7 +225,10 @@ export class CliApiClient {
     // TODO: consider making this required
     public readonly accessToken?: string,
     public readonly branch?: string,
-    options?: { source?: "cli" | "mcp" }
+    private readonly options?: {
+      source?: "cli" | "mcp";
+      additionalHeaders?: Record<string, string>;
+    }
   ) {
     this.apiURL = apiURL.replace(/\/$/, "");
     this.engineURL = this.apiURL;
@@ -1352,6 +1355,7 @@ export class CliApiClient {
 
   private getHeaders() {
     return {
+      ...this.options?.additionalHeaders,
       Authorization: `Bearer ${this.accessToken}`,
       "Content-Type": "application/json",
       "x-trigger-source": this.source,
