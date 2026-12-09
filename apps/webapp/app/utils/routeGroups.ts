@@ -265,3 +265,24 @@ export function createRouteGroupsSocketGate(
     callback(allowed ? null : "Not Found", allowed);
   };
 }
+
+/**
+ * Socket.IO namespaces share the `/socket.io` path, so the gate above can't tell them apart. This
+ * namespace middleware applies the group of the HTTP routes the namespace's clients use.
+ */
+export function createRouteGroupsNamespaceGate(
+  config: RouteGroupsConfig,
+  group: RouteGroup,
+  logOptions: RouteGroupsLogOptions = {}
+) {
+  const logOutOfGroup = createOutOfGroupLogger(logOptions);
+  return (socket: { nsp: { name: string } }, next: (error?: Error) => void) => {
+    if (config.groups.has(group)) {
+      next();
+      return;
+    }
+    const enforced = config.mode === "enforce";
+    logOutOfGroup({ path: `socket.io namespace ${socket.nsp.name}`, group, enforced });
+    next(enforced ? new Error("Not Found") : undefined);
+  };
+}

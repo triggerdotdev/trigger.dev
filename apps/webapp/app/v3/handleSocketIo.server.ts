@@ -12,6 +12,11 @@ import { boundedIn } from "~/db.server";
 import { env } from "~/env.server";
 import { authenticateApiRequestWithFailure } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
+import {
+  createRouteGroupsNamespaceGate,
+  parseRouteGroups,
+  type RouteGroup,
+} from "~/utils/routeGroups";
 import { singleton } from "~/utils/singleton";
 import {
   createLazySocketIoAdapter,
@@ -41,6 +46,7 @@ function initalizeIoServer() {
     io,
     lazyAdapter,
     namespace: "/worker",
+    routeGroup: "worker",
     authenticate: async (request) => {
       const tokenService = new WorkerGroupTokenService();
       const authenticatedInstance = await tokenService.authenticate(request);
@@ -55,6 +61,7 @@ function initalizeIoServer() {
     io,
     lazyAdapter,
     namespace: "/dev-worker",
+    routeGroup: "api",
     authenticate: async (request) => {
       const authentication = await authenticateApiRequestWithFailure(request);
       if (!authentication.ok) {
@@ -151,16 +158,23 @@ function createWorkerNamespace({
   io,
   lazyAdapter,
   namespace,
+  routeGroup,
   authenticate,
 }: {
   io: Server;
   lazyAdapter: LazySocketIoAdapter | undefined;
   namespace: string;
+  routeGroup: RouteGroup;
   // A returned environmentId limits run subscriptions to that environment's runs.
   authenticate: (request: Request) => Promise<{ environmentId?: string } | false>;
 }) {
   const worker: Namespace<WorkerClientToServerEvents, WorkerServerToClientEvents> =
     io.of(namespace);
+
+  const routeGroups = parseRouteGroups(env.ROUTE_GROUPS, env.ROUTE_GROUPS_MODE);
+  if (routeGroups) {
+    worker.use(createRouteGroupsNamespaceGate(routeGroups, routeGroup));
+  }
 
   worker.use(async (socket, next) => {
     try {

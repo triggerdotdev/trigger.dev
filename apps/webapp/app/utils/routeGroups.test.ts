@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { getRouterPath } from "./sanitizeHttpUrl";
 import {
   createRouteGroupsMiddleware,
+  createRouteGroupsNamespaceGate,
   createRouteGroupsSocketGate,
   parseRouteGroups,
   routeGroupFor,
@@ -201,6 +202,32 @@ describe("createRouteGroupsSocketGate", () => {
   it("only logs in report mode", () => {
     const { result, lines } = decide("secret-proxy", "report", "/socket.io/?EIO=4");
     expect(result).toBe(true);
+    expect(lines).toHaveLength(1);
+  });
+});
+
+describe("createRouteGroupsNamespaceGate", () => {
+  function connect(groups: string, mode: string, group: RouteGroup) {
+    const lines: string[] = [];
+    const gate = createRouteGroupsNamespaceGate(parseRouteGroups(groups, mode)!, group, {
+      log: (line) => lines.push(line),
+    });
+    let error: Error | undefined;
+    gate({ nsp: { name: "/worker" } }, (err) => (error = err));
+    return { refused: error !== undefined, lines };
+  }
+
+  it("refuses the managed worker namespace on a service that only serves the api", () => {
+    expect(connect("api,sockets", "enforce", "worker")).toMatchObject({ refused: true });
+    expect(connect("worker,sockets", "enforce", "worker")).toMatchObject({
+      refused: false,
+      lines: [],
+    });
+  });
+
+  it("only logs in report mode", () => {
+    const { refused, lines } = connect("api,sockets", "report", "worker");
+    expect(refused).toBe(false);
     expect(lines).toHaveLength(1);
   });
 });
