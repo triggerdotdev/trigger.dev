@@ -1,13 +1,13 @@
 ---
-title: "Generate an image using DALL·E 3"
-sidebarTitle: "DALL·E image generation"
-description: "This example will show you how to generate an image using DALL·E 3 and text using GPT-4o with Trigger.dev."
+title: "Generate an image using OpenAI"
+sidebarTitle: "OpenAI image generation"
+description: "This example will show you how to generate an image using OpenAI's GPT Image model and text using GPT-4o with Trigger.dev."
 hidden: true
 ---
 
 ## Overview
 
-This example demonstrates how to use Trigger.dev to make reliable calls to AI APIs, specifically OpenAI's GPT-4o and DALL-E 3. It showcases automatic retrying with a maximum of 3 attempts, built-in error handling to avoid timeouts, and the ability to trace and monitor API calls.
+This example demonstrates how to use Trigger.dev to make reliable calls to AI APIs, specifically OpenAI's GPT-4o and GPT Image models. It showcases automatic retrying with a maximum of 3 attempts, built-in error handling to avoid timeouts, and the ability to trace and monitor API calls.
 
 ## Task code
 
@@ -33,7 +33,7 @@ export const generateContent = task({
     // Generate text
     const textResult = await openai.chat.completions.create({
       model: "gpt-4o",
-      messages: generateTextPrompt(theme, description),
+      messages: [{ role: "user", content: generateTextPrompt(theme, description) }],
     });
 
     if (!textResult.choices[0]) {
@@ -42,17 +42,18 @@ export const generateContent = task({
 
     // Generate image
     const imageResult = await openai.images.generate({
-      model: "dall-e-3",
+      model: "gpt-image-2.6-flare",
       prompt: generateImagePrompt(theme, description),
     });
 
-    if (!imageResult.data[0]) {
+    if (!imageResult.data?.[0]?.b64_json) {
       throw new Error("No image, retrying…");
     }
 
     return {
       text: textResult.choices[0],
-      image: imageResult.data[0].url,
+      // GPT Image models return the image as base64, not a URL
+      imageBase64: imageResult.data[0].b64_json,
     };
   },
 });
