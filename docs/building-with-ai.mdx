@@ -12,7 +12,7 @@ We provide multiple tools to help AI coding assistants write correct Trigger.dev
 <Steps>
 
 <Step title="Install the MCP Server">
-  Give your AI assistant direct access to Trigger.dev tools — search docs, trigger tasks, deploy projects, and monitor runs. Works with Claude Code, Codex, Cursor, VS Code (Copilot), Gemini CLI, Zed and other MCP clients.
+  Give your AI assistant direct access to Trigger.dev tools — search docs, trigger tasks, deploy projects, and monitor runs. Works with Claude Code, Codex, VS Code (Copilot), Gemini CLI, Zed and other MCP clients.
 
   ```bash
   npx trigger.dev@latest install-mcp
@@ -24,7 +24,7 @@ We provide multiple tools to help AI coding assistants write correct Trigger.dev
 </Step>
 
 <Step title="Install Skills">
-  Portable instruction sets that teach any AI coding assistant Trigger.dev best practices: writing tasks, realtime frontends, and `chat.agent` AI agents. They install with the CLI into Claude Code, Cursor, VS Code (Copilot), and AGENTS-compatible tools such as Codex via `.agents/skills/`, and draw their API guidance from a version-pinned reference shipped in `@trigger.dev/sdk`.
+  Portable instruction sets that teach any AI coding assistant Trigger.dev best practices: writing tasks, realtime frontends, and `chat.agent` AI agents. They install with the CLI into Claude Code, VS Code (Copilot), and AGENTS-compatible tools such as Codex via `.agents/skills/`, and draw their API guidance from a version-pinned reference shipped in `@trigger.dev/sdk`.
 
   ```bash
   npx trigger.dev@latest skills
@@ -55,9 +55,9 @@ If you prefer a lightweight/passive approach, paste the snippet below into a con
 
 | File | Read by |
 |:-----|:--------|
-| `AGENTS.md` | Most coding agents, including Codex, Cursor, GitHub Copilot, Devin Desktop, Cline, Jules and opencode |
+| `AGENTS.md` | Most coding agents, including Codex, GitHub Copilot, Devin Desktop, Cline, Jules and opencode |
 | `CLAUDE.md` | Claude Code |
-| `.cursor/rules/*.md` | Cursor |
+| `.cursor/rules/*.md` | Grok Build terminal app (formerly Cursor) |
 | `.github/copilot-instructions.md` | GitHub Copilot |
 | `CONVENTIONS.md` | Aider (load it with `aider --read CONVENTIONS.md`) |
 
@@ -221,8 +221,8 @@ export default defineConfig({
 The docs have their own MCP server at `https://trigger.dev/docs/mcp`, separate from the [remote MCP server](/mcp-remote) for your projects. It needs no login or API key, and gives your AI tool two tools: search the docs, and read a page as markdown. Use it when you only want the docs, or alongside the [MCP Server](/mcp-introduction), which works with your projects.
 
 <CardGroup cols={2}>
-  <Card title="Add to Cursor" icon="plug" href="cursor://anysphere.cursor-deeplink/mcp/install?name=trigger-docs&config=eyJ1cmwiOiJodHRwczovL3RyaWdnZXIuZGV2L2RvY3MvbWNwIn0=">
-    Opens Cursor and adds the docs MCP server.
+  <Card title="Add to Grok Build" icon="plug" href="cursor://anysphere.cursor-deeplink/mcp/install?name=trigger-docs&config=eyJ1cmwiOiJodHRwczovL3RyaWdnZXIuZGV2L2RvY3MvbWNwIn0=">
+    Opens Grok Build and adds the docs MCP server.
   </Card>
   <Card title="Add to VS Code" icon="plug" href="vscode:mcp/install?%7B%22name%22%3A%22trigger-docs%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Ftrigger.dev%2Fdocs%2Fmcp%22%7D">
     Opens VS Code and adds the docs MCP server for Copilot.

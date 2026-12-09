@@ -6,7 +6,7 @@ sidebarTitle: "Skills"
 
 ## What are agent skills?
 
-Skills are portable instruction sets that teach AI coding assistants how to use Trigger.dev effectively. Unlike vendor-specific config files (`.cursor/rules`, `CLAUDE.md`), skills use an open standard that works across all major AI assistants, so Cursor users and Claude Code users get the same knowledge from a single install.
+Skills are portable instruction sets that teach AI coding assistants how to use Trigger.dev effectively. Unlike vendor-specific config files (`.cursor/rules`, `CLAUDE.md`), skills use an open standard that works across all major AI assistants, so users of every assistant get the same knowledge from a single install.
 
 Each skill is a directory containing a `SKILL.md` file: YAML frontmatter (name, description) plus markdown instructions with patterns, examples, and common mistakes that AI assistants discover on demand and follow.
 
@@ -57,9 +57,11 @@ Skills use the open [Agent Skills standard](https://agentskills.io). The CLI ins
 | Assistant | Installs to |
 | --- | --- |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | `.claude/skills/` |
-| [Cursor](https://cursor.com) | `.cursor/skills/` |
+| [Grok Build (formerly Cursor)](https://cursor.com) | `.cursor/skills/` |
 | [GitHub Copilot (VS Code)](https://github.com/features/copilot) | `.github/skills/` |
 | [Codex CLI](https://github.com/openai/codex), Jules, OpenCode | `.agents/skills/` |
+
+The Grok Build terminal app (`grok`) has its own skills folder, `.grok/skills/`, and also scans Cursor skills folders unless its `[compat.cursor]` `skills` setting is turned off.
 
 Using a tool that does not support skills yet? Select "Unsupported target" in the installer for manual setup instructions.
 

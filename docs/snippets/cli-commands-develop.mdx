@@ -32,7 +32,7 @@ When a build fails, the dev command keeps watching your files and rebuilds as so
 
 ## Running dev from a coding agent
 
-The dev command detects when a coding agent such as Claude Code, Cursor, Codex or Gemini CLI is running it, and changes its output so the agent can act on it:
+The dev command detects when a coding agent such as Claude Code, Codex or Gemini CLI is running it, and changes its output so the agent can act on it:
 
 - It skips the prompts to install the MCP server and agent skills.
 - If your `@trigger.dev/*` packages don't match the CLI version, it exits with instructions instead of asking whether to update them.
