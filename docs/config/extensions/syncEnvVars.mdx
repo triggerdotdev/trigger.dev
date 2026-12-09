@@ -13,6 +13,8 @@ import { defineConfig } from "@trigger.dev/sdk";
 import { syncEnvVars } from "@trigger.dev/build/extensions/core";
 
 export default defineConfig({
+  project: "<project ref>",
+  maxDuration: 3600,
   build: {
     extensions: [
       syncEnvVars(async (ctx) => {
@@ -44,6 +46,8 @@ import { defineConfig } from "@trigger.dev/sdk";
 import { syncEnvVars } from "@trigger.dev/build/extensions/core";
 
 export default defineConfig({
+  project: "<project ref>",
+  maxDuration: 3600,
   build: {
     extensions: [
       syncEnvVars(async (ctx) => {
@@ -78,6 +82,8 @@ import { syncEnvVars } from "@trigger.dev/build/extensions/core";
 import { InfisicalSDK } from "@infisical/sdk";
 
 export default defineConfig({
+  project: "<project ref>",
+  maxDuration: 3600,
   build: {
     extensions: [
       syncEnvVars(async (ctx) => {

@@ -16,6 +16,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 export default defineConfig({
   // Your project ref (you can see it on the Project settings page in the dashboard)
   project: "<project ref>",
+  maxDuration: 3600,
   //The paths for your trigger folders
   dirs: ["./trigger"],
   retries: {
@@ -57,6 +58,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   dirs: ["./trigger"],
 });
 ```
@@ -70,6 +72,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   dirs: ["./trigger"],
   ignorePatterns: ["**/*.my-test.ts"],
 });
@@ -84,6 +87,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   dirs: ["./trigger"],
   tsconfig: "./custom-tsconfig.json", // Custom tsconfig path
 });
@@ -307,6 +311,7 @@ const redactEmails: SpanProcessor = {
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   telemetry: {
     spanProcessors: [redactEmails],
   },
@@ -396,7 +401,7 @@ export default defineConfig({
 
 ## Max duration
 
-You can set the default `maxDuration` for all tasks in your project:
+You must set a default `maxDuration` for all tasks in your project:
 
 ```ts trigger.config.ts
 import { defineConfig } from "@trigger.dev/sdk";

@@ -24,6 +24,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [
       {
@@ -50,6 +51,7 @@ import { BuildExtension } from "@trigger.dev/build";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [myExtension()],
   },
@@ -76,6 +78,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [
       {
@@ -111,6 +114,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [
       {
@@ -131,6 +135,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [
       {
@@ -161,6 +166,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [
       {
@@ -187,6 +193,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [
       {
@@ -244,14 +251,14 @@ npx trigger.dev@latest deploy # BuildTarget is "deploy"
 
 ### resolvePath()
 
-Resolves a path relative to the project's working directory.
+Resolves a package or file path from the project's working directory. Returns a promise that resolves to the absolute path, or `undefined` if it can't be resolved.
 
 <ParamField path="path" type="string">
   The path to resolve.
 </ParamField>
 
 ```ts
-const resolvedPath = context.resolvePath("my-other-dependency");
+const resolvedPath = await context.resolvePath("my-other-dependency");
 ```
 
 ### properties

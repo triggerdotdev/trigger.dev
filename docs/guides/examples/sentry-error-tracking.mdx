@@ -73,6 +73,7 @@ import { sentryEsbuildPlugin } from "@sentry/esbuild-plugin";
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   runtime: "bun",
   build: {
     extensions: [

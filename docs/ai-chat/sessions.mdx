@@ -188,7 +188,7 @@ for await (const s of sessions.list({
 | Filter | Type | Notes |
 |---|---|---|
 | `type` | `string \| string[]` | e.g. `"chat.agent"` |
-| `tag` | `string \| string[]` | Matches `triggerConfig.tags` |
+| `tag` | `string \| string[]` | Matches the session's own `tags` (the `tags` you pass to `sessions.start`, `chat.createStartSessionAction` or `sessions.update`). It doesn't match `triggerConfig.tags`, including the automatic `chat:{chatId}` run tag. An array matches any of the tags. |
 | `taskIdentifier` | `string \| string[]` | Filter by task |
 | `externalId` | `string` | Exact match |
 | `status` | `"ACTIVE" \| "CLOSED" \| "EXPIRED"` | Lifecycle state |

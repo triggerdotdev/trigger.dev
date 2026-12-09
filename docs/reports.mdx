@@ -139,7 +139,7 @@ curl "https://api.trigger.dev/api/v1/reports/health?period=24h&format=json" \
 
 The environment comes from the key. Use an environment secret key, or a JWT scoped `read:query` for the report's tables. Personal access tokens are not accepted.
 
-An unknown report key returns `404` with the list of available keys.
+An unknown report key returns `403`. If a request with a valid API key is refused, check the report key.
 
 ## Next steps
 

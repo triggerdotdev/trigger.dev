@@ -22,7 +22,7 @@ Choose one of three options:
 
 A billing limit applies to your whole organization and covers billable environments: `production`, `staging`, and `preview`. Your `dev` environment is not affected.
 
-Optionally, enable **Cancel in-progress runs when this limit is reached** to immediately cancel executing runs when the limit is hit, instead of letting them finish naturally.
+When you set a limit for the first time, **Cancel in-progress runs when this limit is reached** is on by default. An existing limit keeps the setting you saved. With this option on, runs that are executing are canceled as soon as you reach the limit. Turn the option off to let those runs finish instead.
 
 ## Billing alerts
 
@@ -39,7 +39,7 @@ Alerts only notify you — they never pause environments or reject runs. Use the
 
 When your organization's spend reaches the billing limit, billable environments enter a **grace period**:
 
-1. Queues pause across `production`, `staging`, and `preview`. In-progress runs finish naturally (unless you enabled **Cancel in-progress runs**).
+1. Queues pause across `production`, `staging`, and `preview`. In-progress runs are canceled if **Cancel in-progress runs** is on. If it's off, they finish naturally.
 2. New runs can still be triggered and are queued, but they won't start executing. Queued runs incur no compute cost until they start.
 3. You have **24 hours** to review and decide what to do.
 

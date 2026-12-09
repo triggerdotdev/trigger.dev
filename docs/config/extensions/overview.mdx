@@ -15,6 +15,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [
       {
@@ -36,6 +37,7 @@ import { ffmpeg } from "@trigger.dev/build/extensions/core";
 
 export default defineConfig({
   project: "my-project",
+  maxDuration: 3600,
   build: {
     extensions: [ffmpeg()],
   },

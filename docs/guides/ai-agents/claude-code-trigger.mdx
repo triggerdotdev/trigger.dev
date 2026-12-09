@@ -33,6 +33,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: process.env.TRIGGER_PROJECT_REF!,
+  maxDuration: 3600,
   build: {
     external: ["@anthropic-ai/claude-agent-sdk"],
   },

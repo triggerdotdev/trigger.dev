@@ -13,6 +13,7 @@ import { lightpanda } from "@trigger.dev/build/extensions/lightpanda";
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   build: {
     extensions: [lightpanda()],
   },
@@ -32,6 +33,7 @@ import { lightpanda } from "@trigger.dev/build/extensions/lightpanda";
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   build: {
     extensions: [
       lightpanda({

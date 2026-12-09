@@ -156,11 +156,11 @@ type RecoveryBootResult<TUIM extends UIMessage = UIMessage> = {
 The customer's UX treats cancel as "throw the work away":
 
 ```ts
-onRecoveryBoot: async ({ inFlightUsers, partialAssistant }) => {
+onRecoveryBoot: async ({ inFlightUsers, partialAssistant, settledMessages }) => {
   if (!partialAssistant) return;          // No partial → nothing to drop
   return {
-    chain: undefined,                      // Use settledMessages, don't splice partial
-    recoveredTurns: inFlightUsers.slice(1) // Still skip the first user (the dead run was answering it)
+    chain: settledMessages,                // Drop the partial and the question it was answering
+    recoveredTurns: inFlightUsers.slice(1) // Re-run only the messages sent after the interrupted one
   };
 }
 ```

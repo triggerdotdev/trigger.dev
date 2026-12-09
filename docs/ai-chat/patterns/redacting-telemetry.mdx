@@ -97,6 +97,7 @@ const redactEmails: SpanProcessor = {
 
 export default defineConfig({
   project: "<project ref>",
+  maxDuration: 3600,
   telemetry: { spanProcessors: [redactEmails] },
 });
 ```
