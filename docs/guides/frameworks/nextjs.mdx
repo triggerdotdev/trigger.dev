@@ -98,9 +98,9 @@ Here are the steps to trigger your task in the Next.js App and Pages router and 
 
     <Step title="Create an `actions.ts` file">
 
-      Create an `actions.ts` file in the `app/api` directory and add this code which imports your `helloWorldTask()` task. Make sure to include `"use server";` at the top of the file.
+      Create an `actions.ts` file in the `app` directory and add this code which imports your `helloWorldTask()` task. Make sure to include `"use server";` at the top of the file.
 
-      ```ts app/api/actions.ts
+      ```ts app/actions.ts
         "use server";
 
         import type { helloWorldTask } from "@/trigger/example";
@@ -360,9 +360,9 @@ This task takes a `path` as a payload and will revalidate the path you specify, 
 
 <Note>
 
-To run this task locally you will need to set the `REVALIDATION_SECRET` environment variable in your `.env.local` file (or `.env` file if using Pages router).
+To run this task locally you will need to set the `REVALIDATION_SECRET` and `NEXTJS_APP_URL` environment variables in your `.env.local` file (or `.env` file if using Pages router). Set `NEXTJS_APP_URL` to your local app URL, for example `http://localhost:3000`.
 
-To run this task in production, you will need to set the `REVALIDATION_SECRET` environment variable in Vercel, in your project settings, and also in your environment variables in the Trigger.dev dashboard.
+To run this task in production, you will need to set the `REVALIDATION_SECRET` environment variable in Vercel, in your project settings, and also in your environment variables in the Trigger.dev dashboard. Also set `NEXTJS_APP_URL` to your deployed app URL in the Trigger.dev dashboard.
 
 </Note>
 
@@ -384,7 +384,7 @@ export const revalidatePath = task({
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          path: `${NEXTJS_APP_URL}/${path}`,
+          path: path.startsWith("/") ? path : `/${path}`,
           secret: REVALIDATION_SECRET,
         }),
       });
@@ -419,11 +419,11 @@ export const revalidatePath = task({
 
 #### Testing the revalidation task
 
-You can test your revalidation task in the Trigger.dev dashboard on the testing page, using the following payload.
+You can test your revalidation task in the Trigger.dev dashboard on the testing page, using the following payload. Replace `/blog` with a path in your app that uses ISR.
 
 ```json
 {
-  "path": "<path-to-revalidate>" // e.g. "blog"
+  "path": "/blog"
 }
 ```
 
