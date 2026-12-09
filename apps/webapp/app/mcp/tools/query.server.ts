@@ -1,10 +1,15 @@
-import { QueryError } from "@internal/clickhouse";
+import { isInvalidQueryError, QueryError } from "@internal/clickhouse";
 import { logger } from "~/services/logger.server";
 import { executeQuery, isQueryConcurrencyRejection } from "~/services/queryService.server";
 import { env } from "~/env.server";
 import { resolveQueryScope, type QueryScopeCeiling } from "~/v3/queryScope";
 import { fenceUntrusted } from "../gate/fence.server";
-import type { McpToolContext, McpToolResult } from "../gate/withMcpToolAuth.server";
+import type { McpErrorKind } from "../gate/types";
+import {
+  markErrorKind,
+  type McpToolContext,
+  type McpToolResult,
+} from "../gate/withMcpToolAuth.server";
 import type { McpToolDefinition } from "../registry.server";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { agentQueryTables, queryErrorText, unknownTableText } from "./format/queryTables";
@@ -28,13 +33,14 @@ export async function runScopedQuery(
     to?: string | null;
   }
 ): Promise<
-  { ok: true; rows: Record<string, unknown>[] } | { ok: false; error: string; invalidQuery?: true }
+  | { ok: true; rows: Record<string, unknown>[] }
+  | { ok: false; error: string; kind: McpErrorKind; invalidQuery?: true }
 > {
   const resolvedScope = resolveQueryScope({
     ceiling: MCP_QUERY_SCOPE_CEILING,
     requested: options.scope,
   });
-  if (!resolvedScope.ok) return { ok: false, error: resolvedScope.error };
+  if (!resolvedScope.ok) return { ok: false, error: resolvedScope.error, kind: "scope_refused" };
 
   const queryResult = await executeQuery({
     name: "api-query",
@@ -52,13 +58,14 @@ export async function runScopedQuery(
 
   if (!queryResult.success) {
     if (isQueryConcurrencyRejection(queryResult.error)) {
-      return { ok: false, error: queryResult.error.message };
+      return { ok: false, error: queryResult.error.message, kind: "concurrency_limit" };
     }
     if (queryResult.error instanceof QueryError) {
       logger.warn("MCP query error", { error: queryResult.error.message });
       return {
         ok: false,
         error: queryErrorText(queryResult.error.message, queryTablesVisible()),
+        kind: isInvalidQueryError(queryResult.error) ? "invalid_query" : "execution_failed",
         invalidQuery: true,
       };
     }
@@ -66,6 +73,7 @@ export async function runScopedQuery(
     return {
       ok: false,
       error: "The query failed unexpectedly. Try again later.",
+      kind: "error",
     };
   }
 
@@ -108,16 +116,22 @@ export const queryTools: McpToolDefinition[] = [
       "Execute a TRQL query against your Trigger.dev data. TRQL is a SQL-style query language for analyzing runs, metrics, and LLM usage. Call the get_query_schema tool first to discover available tables and columns before writing a query.",
     shape: QueryInput.shape,
     auth: { action: "read", subject: "query" },
+    thrownErrorKind: "error",
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
+      if (!environment) {
+        return markErrorKind(errorResult(ENVIRONMENT_NOT_FOUND), "environment_not_found");
+      }
 
       const result = await runScopedQuery(environment, input);
       if (!result.ok) {
-        return errorResult(
-          result.invalidQuery
-            ? `${result.error}\nThe query may be invalid, or it may have hit a time or resource limit. Check it against get_query_schema, and narrow the time range or add filters, then call query again.`
-            : result.error
+        return markErrorKind(
+          errorResult(
+            result.invalidQuery
+              ? `${result.error}\nThe query may be invalid, or it may have hit a time or resource limit. Check it against get_query_schema, and narrow the time range or add filters, then call query again.`
+              : result.error
+          ),
+          result.kind
         );
       }
 

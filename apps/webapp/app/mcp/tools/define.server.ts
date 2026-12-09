@@ -2,7 +2,7 @@ import { z } from "zod";
 import { env } from "~/env.server";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
 import { requiresApproval } from "../gate/approval.server";
-import type { McpToolAuth } from "../gate/types";
+import type { McpErrorKind, McpToolAuth } from "../gate/types";
 import {
   withMcpToolAuth,
   type McpToolContext,
@@ -27,10 +27,12 @@ export function defineReadTool<S extends z.ZodRawShape>(tool: {
   description: string;
   shape: S;
   auth: McpToolAuth;
+  thrownErrorKind?: McpErrorKind;
   run: (input: z.output<z.ZodObject<S>>, ctx: McpToolContext) => Promise<McpToolResult>;
 }): McpToolDefinition {
   const schema = z.object(tool.shape);
   const gated = withMcpToolAuth(tool.auth, tool.run, tool.name, {
+    thrownErrorKind: tool.thrownErrorKind,
     ...("projectRef" in tool.shape ? { projectArgument: true as const } : {}),
     ...(runIdRequired(tool.shape) ? { runArgument: true as const } : {}),
     ...(acceptedEnvironments(tool.shape) ? { environments: acceptedEnvironments(tool.shape) } : {}),

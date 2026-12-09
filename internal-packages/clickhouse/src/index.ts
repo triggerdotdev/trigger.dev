@@ -145,6 +145,7 @@ export type { ColumnFormatType, OutputColumnMetadata } from "@internal/tsql";
 export {
   QueryError,
   isClickhouseResourceLimitError,
+  isInvalidQueryError,
   insertErrorServerText,
   insertErrorType,
 } from "./client/errors.js";

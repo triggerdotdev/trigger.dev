@@ -30,6 +30,16 @@ export type McpRefusalKind =
   | "not_found"
   | "run_elsewhere";
 
+export type McpErrorKind =
+  | "concurrency_limit"
+  | "invalid_query"
+  | "execution_failed"
+  | "not_found"
+  | "invalid_input"
+  | "scope_refused"
+  | "environment_not_found"
+  | "error";
+
 export type McpFoundBy = "run_id_project" | "run_id_environment";
 
 export type McpPreviewRefusal = { refuse: string; kind?: McpRefusalKind };

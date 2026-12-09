@@ -3,6 +3,7 @@ import { builtInDashboard } from "~/presenters/v3/BuiltInDashboards.server";
 import type { BuiltInDashboard } from "~/presenters/v3/MetricDashboardPresenter.server";
 import { MetricDashboardService, toDashboardSummary } from "~/v3/services/metricDashboard.server";
 import { fenceUntrusted } from "../gate/fence.server";
+import { markErrorKind } from "../gate/withMcpToolAuth.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, textResult } from "./define.server";
 import { queryResultText, runScopedQuery, subjectEnvironment } from "./query.server";
@@ -88,17 +89,23 @@ export const dashboardsTools: McpToolDefinition[] = [
       "Execute a single widget query from a built-in or custom dashboard. Use list_dashboards first to see available dashboards, widget IDs, and their queries. Supports time period and scope options.",
     shape: RunDashboardQueryInput.shape,
     auth: { action: "read", subject: "query" },
+    thrownErrorKind: "error",
     run: async (input, ctx) => {
       const environment = await subjectEnvironment(ctx);
-      if (!environment) return errorResult(ENVIRONMENT_NOT_FOUND);
+      if (!environment) {
+        return markErrorKind(errorResult(ENVIRONMENT_NOT_FOUND), "environment_not_found");
+      }
 
       const dashboards = await listDashboards(ctx.subject!.organizationId);
       const dashboard = dashboards.find((d) => d.key === input.dashboardKey);
 
       if (!dashboard) {
         const available = dashboards.map((d) => d.key).join(", ");
-        return errorResult(
-          `Dashboard ${echo(input.dashboardKey, "dashboard-key")} was not found. Use one of the available dashboards: ${fence(available)}`
+        return markErrorKind(
+          errorResult(
+            `Dashboard ${echo(input.dashboardKey, "dashboard-key")} was not found. Use one of the available dashboards: ${fence(available)}`
+          ),
+          "not_found"
         );
       }
 
@@ -106,15 +113,22 @@ export const dashboardsTools: McpToolDefinition[] = [
 
       if (!widget) {
         const available = dashboard.widgets.map((w) => `${w.id} (${fence(w.title)})`).join(", ");
-        return errorResult(
-          `Widget ${echo(input.widgetId, "widget-id")} was not found in dashboard ${echo(input.dashboardKey, "dashboard-key")}. Use one of the available widgets: ${available}`
+        return markErrorKind(
+          errorResult(
+            `Widget ${echo(input.widgetId, "widget-id")} was not found in dashboard ${echo(input.dashboardKey, "dashboard-key")}. Use one of the available widgets: ${available}`
+          ),
+          "not_found"
         );
       }
 
-      if (!input.period && input.to && !input.from) return errorResult(LONE_TO);
+      if (!input.period && input.to && !input.from) {
+        return markErrorKind(errorResult(LONE_TO), "invalid_input");
+      }
 
       const period = input.period === undefined ? undefined : checkPeriod(input.period);
-      if (period && !period.ok) return errorResult(period.error);
+      if (period && !period.ok) {
+        return markErrorKind(errorResult(period.error), "invalid_input");
+      }
 
       const result = await runScopedQuery(environment, {
         query: widget.query,
@@ -124,10 +138,13 @@ export const dashboardsTools: McpToolDefinition[] = [
         to: input.to,
       });
       if (!result.ok) {
-        return errorResult(
-          result.invalidQuery
-            ? `${result.error}\nThis widget's query may have hit a time or resource limit, or its saved query may be invalid. Narrow the time range with period, or with from and to together, and call run_dashboard_query again, or pick another widget (list_dashboards shows them).`
-            : result.error
+        return markErrorKind(
+          errorResult(
+            result.invalidQuery
+              ? `${result.error}\nThis widget's query may have hit a time or resource limit, or its saved query may be invalid. Narrow the time range with period, or with from and to together, and call run_dashboard_query again, or pick another widget (list_dashboards shows them).`
+              : result.error
+          ),
+          result.kind
         );
       }
 

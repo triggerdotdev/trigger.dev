@@ -72,6 +72,21 @@ describe("toolCalledProperties", () => {
   });
 });
 
+describe("toolCalledProperties errorKind", () => {
+  const base = { tool: "query", outcome: "error", durationMs: 1, args: {}, tokenKind: "pat" };
+
+  // Catches: the error kind missing from $mcp_error_message, or overriding a refusal kind.
+  it("reports the kind, and lets a refusal kind win the message", () => {
+    expect(toolCalledProperties({ ...base, errorKind: "concurrency_limit" })).toMatchObject({
+      errorKind: "concurrency_limit",
+      $mcp_error_message: "concurrency_limit",
+    });
+    expect(
+      toolCalledProperties({ ...base, errorKind: "invalid_query", refusalKind: "forbidden" })
+    ).toMatchObject({ errorKind: "invalid_query", $mcp_error_message: "forbidden" });
+  });
+});
+
 describe("toolCalledProperties $mcp_is_error", () => {
   it.each([
     ["error", undefined, true],

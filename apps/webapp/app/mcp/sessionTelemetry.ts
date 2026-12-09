@@ -1,6 +1,6 @@
 import { CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
-import type { McpFoundBy, McpRefusalKind } from "./gate/types";
+import type { McpErrorKind, McpFoundBy, McpRefusalKind } from "./gate/types";
 
 const SESSION_PATTERN = /^mcps_[0-9a-f-]{36}$/;
 
@@ -153,6 +153,7 @@ export function toolCalledProperties(input: {
   environmentType?: string;
   denyReason?: string;
   refusalKind?: McpRefusalKind;
+  errorKind?: McpErrorKind;
   resultChars?: number;
   foundBy?: McpFoundBy;
   approvalDecision?: string;
@@ -180,7 +181,10 @@ export function toolCalledProperties(input: {
     environmentType: input.environmentType,
     denyReason: input.denyReason,
     refusalKind: input.refusalKind,
-    ...(input.refusalKind ? { $mcp_error_message: input.refusalKind } : {}),
+    errorKind: input.errorKind,
+    ...(input.refusalKind || input.errorKind
+      ? { $mcp_error_message: input.refusalKind ?? input.errorKind }
+      : {}),
     resultChars: input.resultChars,
     foundBy: input.foundBy,
     approvalDecision: input.approvalDecision,

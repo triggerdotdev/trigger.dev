@@ -105,3 +105,47 @@ export function isClickhouseResourceLimitError(error: unknown): boolean {
     CLICKHOUSE_RESOURCE_LIMIT_ERROR_TYPES.has(error.clickhouseErrorType)
   );
 }
+
+/**
+ * ClickHouse error types that mean the SQL itself is wrong. Only treated as the
+ * caller's fault when the query was written by the caller — the same error on a
+ * query we generated is our bug and has to keep alerting.
+ */
+export const CLICKHOUSE_INVALID_SQL_ERROR_TYPES = new Set([
+  "NOT_AN_AGGREGATE",
+  "ILLEGAL_AGGREGATION",
+  "UNKNOWN_IDENTIFIER",
+  "UNKNOWN_FUNCTION",
+  "UNKNOWN_TABLE",
+  "AMBIGUOUS_COLUMN_NAME",
+  "MULTIPLE_EXPRESSIONS_FOR_ALIAS",
+  "SYNTAX_ERROR",
+  "BAD_ARGUMENTS",
+  "TYPE_MISMATCH",
+  "NO_COMMON_TYPE",
+  "ILLEGAL_TYPE_OF_ARGUMENT",
+  "ILLEGAL_COLUMN",
+  "CANNOT_CONVERT_TYPE",
+  "CANNOT_PARSE_TEXT",
+  "CANNOT_PARSE_NUMBER",
+  "CANNOT_PARSE_DATE",
+  "CANNOT_PARSE_DATETIME",
+  "CANNOT_PARSE_INPUT_ASSERTION_FAILED",
+]);
+
+const invalidQueryErrors = new WeakSet<object>();
+
+export function markInvalidQueryError<T extends QueryError>(error: T): T {
+  invalidQueryErrors.add(error);
+  return error;
+}
+
+/** True when the failure is positively the caller's bad input, not an outage or internal fault. */
+export function isInvalidQueryError(error: unknown): boolean {
+  return (
+    error instanceof QueryError &&
+    (invalidQueryErrors.has(error) ||
+      (error.clickhouseErrorType !== undefined &&
+        CLICKHOUSE_INVALID_SQL_ERROR_TYPES.has(error.clickhouseErrorType)))
+  );
+}

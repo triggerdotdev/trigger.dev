@@ -12,7 +12,7 @@ import type { Counter, Histogram, Meter, Span, Tracer, UpDownCounter } from "@in
 import { getMeter, recordSpanError, startSpan, trace } from "@internal/tracing";
 import { flattenAttributes, tryCatch, type Result } from "@trigger.dev/core/v3";
 import { z } from "zod";
-import { InsertError, QueryError } from "./errors.js";
+import { CLICKHOUSE_INVALID_SQL_ERROR_TYPES, InsertError, QueryError } from "./errors.js";
 import type {
   ClickhouseCommandFunction,
   ClickhouseInsertFunction,
@@ -1342,33 +1342,6 @@ const CLICKHOUSE_QUOTA_ERROR_TYPES = new Set([
   "TOO_MANY_ROWS",
   "TOO_MANY_BYTES",
   "TOO_MANY_ROWS_OR_BYTES",
-]);
-
-/**
- * ClickHouse error types that mean the SQL itself is wrong. Only treated as the
- * caller's fault when the query was written by the caller — the same error on a
- * query we generated is our bug and has to keep alerting.
- */
-const CLICKHOUSE_INVALID_SQL_ERROR_TYPES = new Set([
-  "NOT_AN_AGGREGATE",
-  "ILLEGAL_AGGREGATION",
-  "UNKNOWN_IDENTIFIER",
-  "UNKNOWN_FUNCTION",
-  "UNKNOWN_TABLE",
-  "AMBIGUOUS_COLUMN_NAME",
-  "MULTIPLE_EXPRESSIONS_FOR_ALIAS",
-  "SYNTAX_ERROR",
-  "BAD_ARGUMENTS",
-  "TYPE_MISMATCH",
-  "NO_COMMON_TYPE",
-  "ILLEGAL_TYPE_OF_ARGUMENT",
-  "ILLEGAL_COLUMN",
-  "CANNOT_CONVERT_TYPE",
-  "CANNOT_PARSE_TEXT",
-  "CANNOT_PARSE_NUMBER",
-  "CANNOT_PARSE_DATE",
-  "CANNOT_PARSE_DATETIME",
-  "CANNOT_PARSE_INPUT_ASSERTION_FAILED",
 ]);
 
 type ClickhouseErrorCategory = "quota" | "invalid-sql" | "fault";

@@ -45,6 +45,7 @@ import { findRunEnvironment, findRunProjectId } from "../tools/runEnvironment.se
 import type {
   McpAuthorizeFor,
   McpFoundBy,
+  McpErrorKind,
   McpRefusalKind,
   McpConfirmSpec,
   McpIdentity,
@@ -67,6 +68,8 @@ export type McpGateOptions = {
   confirmationMode?: McpConfirmationModeReader;
   accessDecision?: McpAccessDecider;
   report?: ReportToolCall;
+  /** The error kind reported when the handler throws. */
+  thrownErrorKind?: McpErrorKind;
   /** The tool's input declares `projectRef`, so a call without one is answered by name. */
   projectArgument?: true;
   /** The tool's input requires `runId`, so a call without an environment uses the run's. */
@@ -131,6 +134,13 @@ const refusalKinds = new WeakMap<McpToolResult, McpRefusalKind>();
 
 export const markRefusal = (result: McpToolResult, kind: McpRefusalKind): McpToolResult => {
   refusalKinds.set(result, kind);
+  return result;
+};
+
+const errorKinds = new WeakMap<McpToolResult, McpErrorKind>();
+
+export const markErrorKind = (result: McpToolResult, kind: McpErrorKind): McpToolResult => {
+  errorKinds.set(result, kind);
   return result;
 };
 
@@ -577,10 +587,12 @@ export function withMcpToolAuth<TArgs>(
     // Set by the organization access check: the refusal reason, or access_check_failed.
     let blockedReason: string | undefined;
     let refusalKind: McpRefusalKind | undefined;
+    let errorKind: McpErrorKind | undefined;
     let foundBy: McpFoundBy | undefined;
     let resultChars = 0;
-    const answer = (result: McpToolResult, kind?: McpRefusalKind) => {
+    const answer = (result: McpToolResult, kind?: McpRefusalKind, error?: McpErrorKind) => {
       refusalKind = kind;
+      errorKind = error;
       resultChars = textLength(result);
       return result;
     };
@@ -807,10 +819,11 @@ export function withMcpToolAuth<TArgs>(
             : approvalDecision
               ? "skipped"
               : "ok";
-      return answer(result, refusalKinds.get(handled));
+      return answer(result, refusalKinds.get(handled), errorKinds.get(handled));
     } catch (error) {
       if (error instanceof UrlElicitationRequiredError) throw error;
       logger.error("mcp.tool failed", { tool, error });
+      errorKind = options.thrownErrorKind;
       return failed();
     } finally {
       const handling = sessionHandling(extra.era, request.headers);
@@ -830,6 +843,7 @@ export function withMcpToolAuth<TArgs>(
           environmentType: subject?.environmentType,
           denyReason,
           refusalKind,
+          errorKind,
           resultChars,
           foundBy,
           approvalDecision,
@@ -855,6 +869,7 @@ export function withMcpToolAuth<TArgs>(
         environmentType: subject?.environmentType,
         denyReason,
         refusalKind,
+        errorKind,
         resultChars,
         foundBy,
         confirmationId,

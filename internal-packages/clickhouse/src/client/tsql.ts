@@ -22,7 +22,7 @@ import {
 } from "@internal/tsql";
 import { Logger } from "@trigger.dev/core/logger";
 import { z } from "zod";
-import { QueryError } from "./errors.js";
+import { markInvalidQueryError, QueryError } from "./errors.js";
 import type { ClickhouseReader, QueryStats } from "./types.js";
 
 const logger = new Logger("tsql", "info");
@@ -242,7 +242,10 @@ export async function executeTSQL<TOut extends z.ZodSchema>(
     if (error) {
       // Sanitize error message to show TSQL names instead of ClickHouse internals
       const sanitizedMessage = sanitizeErrorMessage(error.message, options.tableSchema);
-      return [new QueryError(sanitizedMessage, { query: options.query }), null];
+      return [
+        new QueryError(sanitizedMessage, { query: options.query }, error.clickhouseErrorType),
+        null,
+      ];
     }
 
     const { rows, stats } = result;
@@ -343,7 +346,8 @@ export async function executeTSQL<TOut extends z.ZodSchema>(
     const sanitizedMessage = sanitizeErrorMessage(errorMessage, options.tableSchema);
 
     if (error instanceof Error) {
-      return [new QueryError(sanitizedMessage, { query: options.query }), null];
+      const queryError = new QueryError(sanitizedMessage, { query: options.query });
+      return [callerWroteABadQuery ? markInvalidQueryError(queryError) : queryError, null];
     }
     return [new QueryError("Unknown error executing TSQL query", { query: options.query }), null];
   }

@@ -51,6 +51,8 @@ vi.mock("~/services/realtime/v1StreamsGlobal.server", () => ({
   getRealtimeStreamInstance: () => mocks.stream,
 }));
 
+import { builtInDashboard } from "~/presenters/v3/BuiltInDashboards.server";
+import { logger } from "~/services/logger.server";
 import { S2RealtimeStreams } from "~/services/realtime/s2realtimeStreams.server";
 import type { McpIdentity } from "~/mcp/types";
 import { dashboardsTools } from "~/mcp/tools/dashboards.server";
@@ -330,6 +332,83 @@ describe("MCP read tools", () => {
     const result = await runScopedQuery({} as never, { query: "SELECT 1", scope: "project" });
 
     expect(result.ok).toBe(false);
+  });
+
+  postgresTest("query tools report a fixed error kind through the gate", async ({ prisma }) => {
+    const { a, identity, request } = await seed(prisma);
+    const info = vi.spyOn(logger, "info");
+    const { widgets } = builtInDashboard("overview").layout as {
+      widgets: Record<string, { display: { type: string } }>;
+    };
+    const widgetId = Object.keys(widgets).find((id) => widgets[id]!.display.type !== "title")!;
+    const dashboard = { ...base(a.project.externalRef), widgetId };
+    const missingWidget = { ...dashboard, widgetId: "missing" };
+    const throwing = (table: string) => {
+      const db = mocks.db;
+      mocks.db = new Proxy(db, {
+        get: (target, prop) =>
+          prop === table
+            ? new Proxy({}, { get: () => () => Promise.reject(new Error("db down")) })
+            : target[prop],
+      });
+      return () => {
+        mocks.db = db;
+      };
+    };
+    const cases: Array<[unknown, string, unknown, string, (() => () => void)?]> = [
+      [
+        queryTools,
+        "query",
+        { ...base(a.project.externalRef), query: "SELECT 1", scope: "organization" },
+        "scope_refused",
+      ],
+      [dashboardsTools, "run_dashboard_query", { ...dashboard, dashboardKey: "nope" }, "not_found"],
+      [
+        dashboardsTools,
+        "run_dashboard_query",
+        { ...missingWidget, dashboardKey: "overview" },
+        "not_found",
+      ],
+      [
+        dashboardsTools,
+        "run_dashboard_query",
+        { ...dashboard, dashboardKey: "overview", to: "2026-01-02T00:00:00Z" },
+        "invalid_input",
+      ],
+      [
+        dashboardsTools,
+        "run_dashboard_query",
+        { ...dashboard, dashboardKey: "overview", period: "nonsense" },
+        "invalid_input",
+      ],
+      [
+        dashboardsTools,
+        "run_dashboard_query",
+        { ...dashboard, dashboardKey: "x" },
+        "error",
+        () => throwing("metricsDashboard"),
+      ],
+      [
+        queryTools,
+        "query",
+        { ...base(a.project.externalRef), query: "SELECT 1" },
+        "error",
+        () => throwing("project"),
+      ],
+    ];
+
+    for (const [tools, name, args, kind, arrange] of cases) {
+      info.mockClear();
+      const restore = arrange?.();
+      await tool(tools as never, name)(args, identity, request);
+      restore?.();
+      const line = info.mock.calls.find(([message]) => message === "mcp.tool");
+      expect({ name, kind: (line?.[1] as { errorKind?: string })?.errorKind }).toEqual({
+        name,
+        kind,
+      });
+    }
+    info.mockRestore();
   });
 
   postgresTest("list_prompts resolves a preview branch environment", async ({ prisma }) => {

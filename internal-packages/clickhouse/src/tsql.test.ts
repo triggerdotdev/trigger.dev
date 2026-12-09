@@ -3,6 +3,7 @@ import type { MockInstance } from "vitest";
 import { z } from "zod";
 import { ClickhouseClient } from "./client/client.js";
 import { executeTSQL, createTSQLExecutor, type TableSchema } from "./client/tsql.js";
+import { isClickhouseResourceLimitError } from "./client/errors.js";
 import { insertTaskRuns } from "./taskRuns.js";
 import { insertMetrics } from "./metrics.js";
 import { column } from "@internal/tsql";
@@ -1943,7 +1944,7 @@ describe("TSQL Error Log Levels", () => {
       clickhouseSettings: { max_rows_to_read: "1" },
     });
 
-    expect(error).not.toBeNull();
+    expect(isClickhouseResourceLimitError(error)).toBe(true);
     expect(logged(warnSpy)).toContain("Query exceeded a ClickHouse limit");
     expect(logged(errorSpy)).not.toContain("Error querying clickhouse");
   });
