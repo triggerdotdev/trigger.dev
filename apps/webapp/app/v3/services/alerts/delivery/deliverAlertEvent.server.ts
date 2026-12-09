@@ -43,6 +43,7 @@ import {
   findSlackIntegration as defaultFindSlackIntegration,
   postSlackMessage as defaultPostSlackMessage,
   deliverWebhookPayload as defaultDeliverWebhookPayload,
+  sendAlertEmailOrThrow,
 } from "../alertTransport.server";
 import { buildAlertSlackMessage } from "./alertSlackMessage";
 import { groupFiredDetail } from "../groupFired";
@@ -360,13 +361,17 @@ export async function deliverAlertEvent(
         });
         logger.warn("[deliverAlertEvent] Delivery retries exhausted", {
           deliveryId: delivery.id,
+          alertId: alert.id,
+          channelType,
+          channelId,
           attempts: claim.delivery.attempts,
-          error,
+          reason: describeFailure(channelType, error),
         });
         continue;
       }
 
       await releaseDelivery(db, { id: delivery.id, eventAt, claimId });
+      const cause = describeFailure(channelType, error);
       logger.warn("[deliverAlertEvent] Delivery failed, will retry", {
         deliveryId: delivery.id,
         eventId,
@@ -374,10 +379,10 @@ export async function deliverAlertEvent(
         channelType,
         channelId,
         attempts: claim.delivery.attempts,
-        error,
+        reason: cause,
       });
       retryableErrors.push(error);
-      retryableCauses.push(describeFailure(channelType, error));
+      retryableCauses.push(cause);
     }
   }
 
@@ -502,24 +507,27 @@ async function deliverEmail(params: {
   const context = await params.getContext();
   if (!context) throw new SkipRetryError("environment_not_found");
 
-  await params.sendEmail({
-    email: "alert-raised",
-    to: emailProps.data.email,
-    alertName: params.alert.name ?? params.alert.capabilityKey,
-    capabilityKey: params.alert.capabilityKey,
-    headline: params.headline,
-    raisedAt: params.event.at.toISOString(),
-    detail: await channelDetail(params.alert, params.event, params.getErrorTitle),
-    facts: params.facts,
-    dashboardLink: alertDashboardLink(
-      context,
-      params.alert.id,
-      linkFingerprint(params.alert.capabilityKey, params.event.facts)
-    ),
-    organization: context.organization.title,
-    project: context.project.name,
-    environment: context.environment.name,
-  });
+  await sendAlertEmailOrThrow(
+    {
+      email: "alert-raised",
+      to: emailProps.data.email,
+      alertName: params.alert.name ?? params.alert.capabilityKey,
+      capabilityKey: params.alert.capabilityKey,
+      headline: params.headline,
+      raisedAt: params.event.at.toISOString(),
+      detail: await channelDetail(params.alert, params.event, params.getErrorTitle),
+      facts: params.facts,
+      dashboardLink: alertDashboardLink(
+        context,
+        params.alert.id,
+        linkFingerprint(params.alert.capabilityKey, params.event.facts)
+      ),
+      organization: context.organization.title,
+      project: context.project.name,
+      environment: context.environment.name,
+    },
+    params.sendEmail
+  );
 
   return null;
 }

@@ -1,7 +1,10 @@
+import { context, propagation } from "@opentelemetry/api";
+import { suppressTracing } from "@opentelemetry/core";
 import http from "node:http";
 import https from "node:https";
 import { promises as dnsPromises } from "node:dns";
 import { isIP, type LookupFunction } from "node:net";
+import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
 import { ipLiteralHost } from "~/services/publicAddress.server";
 import {
@@ -10,6 +13,7 @@ import {
   assertSafeWebhookUrlLexical,
   UnsafeWebhookUrlError,
 } from "./safeWebhookUrl.server";
+import { safeUrlHost } from "./safeUrlHost.server";
 
 /**
  * `fetch`-like wrapper for delivering user-supplied webhook URLs. The lexical
@@ -33,6 +37,7 @@ export type SafeWebhookFetchInit = {
   body?: string | Buffer;
   signal?: AbortSignal;
   redirectLimit?: number;
+  propagateTrace?: boolean;
 };
 
 // DNS lookup that validates every resolved address before handing it to the
@@ -86,36 +91,47 @@ function requestOnce(urlStr: string, init: SafeWebhookFetchInit): Promise<Respon
   ) {
     headers["content-length"] = String(Buffer.byteLength(init.body));
   }
+  // Suppressed tracing below also skips propagation, so add the trace headers here.
+  const traceHeaders: Record<string, string> = {};
+  if (init.propagateTrace ?? !env.DISABLE_HTTP_INSTRUMENTATION) {
+    propagation.inject(context.active(), traceHeaders);
+  }
+  for (const [key, value] of Object.entries(traceHeaders)) {
+    headers[key] ??= value;
+  }
   return new Promise((resolve, reject) => {
-    const req = mod.request(
-      url,
-      {
-        method: init.method ?? "GET",
-        headers,
-        lookup: safeLookup,
-        signal: init.signal,
-      },
-      (res) => {
-        res.on("data", () => {});
-        res.on("end", () => {
-          const responseHeaders = new Headers();
-          for (const [key, value] of Object.entries(res.headers)) {
-            if (Array.isArray(value)) {
-              for (const v of value) responseHeaders.append(key, v);
-            } else if (value !== undefined) {
-              responseHeaders.set(key, value);
+    // Auto HTTP spans would record the full webhook URL.
+    const req = context.with(suppressTracing(context.active()), () =>
+      mod.request(
+        url,
+        {
+          method: init.method ?? "GET",
+          headers,
+          lookup: safeLookup,
+          signal: init.signal,
+        },
+        (res) => {
+          res.on("data", () => {});
+          res.on("end", () => {
+            const responseHeaders = new Headers();
+            for (const [key, value] of Object.entries(res.headers)) {
+              if (Array.isArray(value)) {
+                for (const v of value) responseHeaders.append(key, v);
+              } else if (value !== undefined) {
+                responseHeaders.set(key, value);
+              }
             }
-          }
-          resolve(
-            new Response(null, {
-              status: res.statusCode ?? 502,
-              statusText: res.statusMessage ?? "",
-              headers: responseHeaders,
-            })
-          );
-        });
-        res.on("error", reject);
-      }
+            resolve(
+              new Response(null, {
+                status: res.statusCode ?? 502,
+                statusText: res.statusMessage ?? "",
+                headers: responseHeaders,
+              })
+            );
+          });
+          res.on("error", reject);
+        }
+      )
     );
     req.on("error", reject);
     if (init.body != null) {
@@ -143,25 +159,40 @@ export async function safeWebhookFetch(
     }
     const location = response.headers.get("location");
     if (!location) return response;
-    if (hop === limit) {
-      throw new UnsafeWebhookUrlError(
-        `Refusing to deliver webhook to ${nextUrl}: exceeded redirect limit (${limit}) following ${location}`
-      );
-    }
-    const target = new URL(location, nextUrl);
-    try {
-      nextUrl = assertSafeWebhookUrlLexical(target.href).href;
-    } catch (err) {
-      logger.warn("Refusing to follow webhook redirect", {
-        from: nextUrl,
-        to: target.href,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throw err;
-    }
+    nextUrl = nextRedirectUrl(nextUrl, location, hop, limit);
   }
   // Unreachable — the loop always returns or throws.
   throw new UnsafeWebhookUrlError(
-    `Refusing to deliver webhook to ${nextUrl}: exhausted redirect loop`
+    `Refusing to deliver webhook to ${safeUrlHost(nextUrl)}: exhausted redirect loop`
   );
+}
+
+export function nextRedirectUrl(
+  currentUrl: string,
+  location: string,
+  hop: number,
+  limit: number
+): string {
+  if (hop === limit) {
+    throw new UnsafeWebhookUrlError(
+      `Refusing to deliver webhook to ${safeUrlHost(currentUrl)}: exceeded redirect limit (${limit}) following ${safeUrlHost(location, currentUrl)}`
+    );
+  }
+  let target: URL;
+  try {
+    target = new URL(location, currentUrl);
+  } catch {
+    // Node's URL TypeError carries the raw input and base URL as properties.
+    throw Object.assign(new TypeError("Invalid URL"), { code: "ERR_INVALID_URL" });
+  }
+  try {
+    return assertSafeWebhookUrlLexical(target.href).href;
+  } catch (err) {
+    logger.warn("Refusing to follow webhook redirect", {
+      from: safeUrlHost(currentUrl),
+      to: target.host,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
 }

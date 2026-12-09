@@ -126,7 +126,11 @@ export const action = createActionPATApiRoute(
         return json({ error: error.message }, { status: 422 });
       }
 
-      logger.error("Failed to create alert channel", { error, projectRef });
+      logger.error("Failed to create alert channel", {
+        projectRef,
+        errorName: error instanceof Error ? error.name : typeof error,
+        errorCode: error instanceof Error && "code" in error ? String(error.code) : undefined,
+      });
       return json({ error: "Something went wrong, please try again." }, { status: 500 });
     }
   }

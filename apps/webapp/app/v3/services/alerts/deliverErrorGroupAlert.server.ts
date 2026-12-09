@@ -1,25 +1,16 @@
-import {
-  type ChatPostMessageArguments,
-  ErrorCode,
-  type WebAPIPlatformError,
-  type WebAPIRateLimitedError,
-} from "@slack/web-api";
+import { type ChatPostMessageArguments } from "@slack/web-api";
 import { type ProjectAlertChannelType } from "@trigger.dev/database";
 import assertNever from "assert-never";
-import { prisma } from "~/db.server";
+import { prisma, type PrismaClientOrTransaction } from "~/db.server";
 import { env } from "~/env.server";
 import { v3ErrorPath } from "~/utils/pathBuilder";
-import {
-  isIntegrationForService,
-  type OrganizationIntegrationForService,
-  OrgIntegrationRepository,
-} from "~/models/orgIntegration.server";
+import { isIntegrationForService } from "~/models/orgIntegration.server";
 import {
   ProjectAlertEmailProperties,
   ProjectAlertSlackProperties,
   ProjectAlertWebhookProperties,
 } from "~/models/projectAlert.server";
-import { sendAlertEmail } from "~/services/email.server";
+import type { sendAlertEmail } from "~/services/email.server";
 import { logger } from "~/services/logger.server";
 import { decryptSecret } from "~/services/secrets/secretStore.server";
 import { subtle } from "crypto";
@@ -28,14 +19,38 @@ import {
   buildErrorGroupSlackMessage,
   type ErrorAlertPayload,
 } from "./errorGroupSlackMessage.server";
-import { findSlackIntegration } from "./alertTransport.server";
+import {
+  findSlackIntegration,
+  postSlackMessage,
+  sendAlertEmailOrThrow,
+  type SendSlackMessage,
+  SkipRetryError,
+} from "./alertTransport.server";
 import { safeWebhookFetch } from "./safeWebhookFetch.server";
-
-class SkipRetryError extends Error {}
+import { safeUrlHost } from "./safeUrlHost.server";
 
 export class DeliverErrorGroupAlertService {
+  #prisma: PrismaClientOrTransaction;
+  #fetchWebhook: typeof safeWebhookFetch;
+  #sendSlackMessage?: SendSlackMessage;
+  #emailSender?: typeof sendAlertEmail;
+
+  constructor(
+    opts: {
+      prisma?: PrismaClientOrTransaction;
+      fetchWebhook?: typeof safeWebhookFetch;
+      sendSlackMessage?: SendSlackMessage;
+      sendEmail?: typeof sendAlertEmail;
+    } = {}
+  ) {
+    this.#prisma = opts.prisma ?? prisma;
+    this.#fetchWebhook = opts.fetchWebhook ?? safeWebhookFetch;
+    this.#sendSlackMessage = opts.sendSlackMessage;
+    this.#emailSender = opts.sendEmail;
+  }
+
   async call(payload: ErrorAlertPayload): Promise<void> {
-    const channel = await prisma.projectAlertChannel.findFirst({
+    const channel = await this.#prisma.projectAlertChannel.findFirst({
       where: { id: payload.channelId, enabled: true },
       include: {
         project: {
@@ -109,22 +124,25 @@ export class DeliverErrorGroupAlertService {
       return;
     }
 
-    await sendAlertEmail({
-      email: "alert-error-group",
-      to: emailProperties.data.email,
-      classification: payload.classification,
-      taskIdentifier: payload.error.taskIdentifier,
-      environment: payload.error.environmentName,
-      error: {
-        message: payload.error.errorMessage,
-        type: payload.error.errorType,
-        stackTrace: payload.error.sampleStackTrace || undefined,
+    await sendAlertEmailOrThrow(
+      {
+        email: "alert-error-group",
+        to: emailProperties.data.email,
+        classification: payload.classification,
+        taskIdentifier: payload.error.taskIdentifier,
+        environment: payload.error.environmentName,
+        error: {
+          message: payload.error.errorMessage,
+          type: payload.error.errorType,
+          stackTrace: payload.error.sampleStackTrace || undefined,
+        },
+        occurrenceCount: payload.error.occurrenceCount,
+        errorLink,
+        organization: channel.project.organization.title,
+        project: channel.project.name,
       },
-      occurrenceCount: payload.error.occurrenceCount,
-      errorLink,
-      organization: channel.project.organization.title,
-      project: channel.project.name,
-    });
+      this.#emailSender
+    );
   }
 
   async #sendSlack(
@@ -145,7 +163,7 @@ export class DeliverErrorGroupAlertService {
     }
 
     const integration = await findSlackIntegration(
-      prisma,
+      this.#prisma,
       {
         integrationId: slackProperties.data.integrationId,
         organizationId: channel.project.organizationId,
@@ -160,14 +178,16 @@ export class DeliverErrorGroupAlertService {
 
     const message = buildErrorGroupSlackMessage(payload, errorLink, channel.project.name);
 
-    await this.#postSlackMessage(integration, {
-      channel: slackProperties.data.channelId,
-      ...message,
-    } as ChatPostMessageArguments);
+    await postSlackMessage(
+      integration,
+      { channel: slackProperties.data.channelId, ...message } as ChatPostMessageArguments,
+      this.#sendSlackMessage
+    );
   }
 
   async #sendWebhook(
     channel: {
+      id: string;
       type: ProjectAlertChannelType;
       properties: unknown;
       project: {
@@ -222,7 +242,7 @@ export class DeliverErrorGroupAlertService {
     const signatureHex = Buffer.from(signature).toString("hex");
 
     // Deliver via the SSRF-safe wrapper (see safeWebhookFetch.server.ts).
-    const response = await safeWebhookFetch(webhookProperties.data.url, {
+    const response = await this.#fetchWebhook(webhookProperties.data.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -233,52 +253,13 @@ export class DeliverErrorGroupAlertService {
     });
 
     if (!response.ok) {
+      const host = safeUrlHost(webhookProperties.data.url);
       logger.info("[DeliverErrorGroupAlert] Failed to send webhook", {
         status: response.status,
-        statusText: response.statusText,
-        url: webhookProperties.data.url,
+        urlHost: host,
+        channelId: channel.id,
       });
-      throw new Error(`Failed to send error group alert webhook to ${webhookProperties.data.url}`);
+      throw new Error(`Failed to send error group alert webhook to ${host}`);
     }
   }
-
-  async #postSlackMessage(
-    integration: OrganizationIntegrationForService<"SLACK">,
-    message: ChatPostMessageArguments
-  ) {
-    const client = await OrgIntegrationRepository.getAuthenticatedClientForIntegration(
-      integration,
-      { forceBotToken: true }
-    );
-
-    try {
-      return await client.chat.postMessage({
-        ...message,
-        unfurl_links: false,
-        unfurl_media: false,
-      });
-    } catch (error) {
-      if (isWebAPIRateLimitedError(error)) {
-        throw new Error("Slack rate limited");
-      }
-      if (isWebAPIPlatformError(error)) {
-        if (
-          (error as WebAPIPlatformError).data.error === "invalid_blocks" ||
-          (error as WebAPIPlatformError).data.error === "account_inactive"
-        ) {
-          throw new SkipRetryError(`Slack: ${(error as WebAPIPlatformError).data.error}`);
-        }
-        throw new Error("Slack platform error");
-      }
-      throw error;
-    }
-  }
-}
-
-function isWebAPIPlatformError(error: unknown): error is WebAPIPlatformError {
-  return (error as WebAPIPlatformError).code === ErrorCode.PlatformError;
-}
-
-function isWebAPIRateLimitedError(error: unknown): error is WebAPIRateLimitedError {
-  return (error as WebAPIRateLimitedError).code === ErrorCode.RateLimitedError;
 }

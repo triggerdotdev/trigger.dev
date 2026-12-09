@@ -28,7 +28,6 @@ import {
 import { ApiRetrieveRunPresenter } from "~/presenters/v3/ApiRetrieveRunPresenter.server";
 import { processGitMetadata, type GitMetaLinks } from "~/presenters/v3/BranchesPresenter.server";
 import { DeploymentPresenter } from "~/presenters/v3/DeploymentPresenter.server";
-import { sendAlertEmail } from "~/services/email.server";
 import { VercelProjectIntegrationDataSchema } from "~/v3/vercel/vercelProjectIntegrationSchema";
 import { logger } from "~/services/logger.server";
 import { v3RunPath } from "~/utils/pathBuilder";
@@ -47,8 +46,10 @@ import {
   findSlackIntegration,
   postSlackMessage,
   deliverWebhookPayload,
+  sendAlertEmailOrThrow,
 } from "./alertTransport.server";
 import type { safeWebhookFetch } from "./safeWebhookFetch.server";
+import type { sendAlertEmail } from "~/services/email.server";
 
 // Run-ops scalars read off `alert.taskRun` downstream. The control-plane fields (env type/branch,
 // lockedBy file/export, lockedToVersion version) are resolved via the resolver and stitched on
@@ -123,6 +124,10 @@ type DeploymentIntegrationMetadata = {
   vercelDeploymentUrl: string | undefined;
 };
 
+function alertLogFields(alert: FoundAlert) {
+  return { alertId: alert.id, channelId: alert.channel.id, channelType: alert.channel.type };
+}
+
 export async function markAlertFailed(db: PrismaClientOrTransaction, alertId: string) {
   await db.projectAlert.updateMany({
     where: { id: alertId, status: "PENDING" },
@@ -133,6 +138,7 @@ export async function markAlertFailed(db: PrismaClientOrTransaction, alertId: st
 export class DeliverAlertService extends BaseService {
   #controlPlaneResolver: ControlPlaneResolver;
   #fetchWebhook: typeof safeWebhookFetch | undefined;
+  #emailSender?: typeof sendAlertEmail;
 
   constructor(
     opts: {
@@ -141,11 +147,13 @@ export class DeliverAlertService extends BaseService {
       runStore?: RunStore;
       controlPlaneResolver?: ControlPlaneResolver;
       fetchWebhook?: typeof safeWebhookFetch;
+      sendEmail?: typeof sendAlertEmail;
     } = {}
   ) {
     super(opts.prisma, opts.replica, opts.runStore);
     this.#controlPlaneResolver = opts.controlPlaneResolver ?? defaultControlPlaneResolver;
     this.#fetchWebhook = opts.fetchWebhook;
+    this.#emailSender = opts.sendEmail;
   }
 
   public async call(alertId: string, { isLastAttempt }: { isLastAttempt: boolean }) {
@@ -156,6 +164,7 @@ export class DeliverAlertService extends BaseService {
 
       if (skipped) {
         logger.warn("[DeliverAlert] Skipping retry", {
+          alertId,
           reason: error.message,
         });
       }
@@ -296,7 +305,7 @@ export class DeliverAlertService extends BaseService {
     if (!emailProperties.success) {
       logger.error("[DeliverAlert] Failed to parse email properties", {
         issues: emailProperties.error.issues,
-        properties: alert.channel.properties,
+        ...alertLogFields(alert),
       });
 
       return;
@@ -311,22 +320,25 @@ export class DeliverAlertService extends BaseService {
         if (alert.taskRun) {
           const taskRunError = this.#getRunError(alert);
 
-          await sendAlertEmail({
-            email: "alert-run",
-            to: emailProperties.data.email,
-            runId: alert.taskRun.friendlyId,
-            taskIdentifier: alert.taskRun.taskIdentifier,
-            fileName: alert.taskRun.lockedBy?.filePath ?? "Unknown",
-            version: alert.taskRun.lockedToVersion?.version ?? "Unknown",
-            project: alert.project.name,
-            environment: environmentTitle(alert.taskRun.runtimeEnvironment),
-            error: createJsonErrorObject(taskRunError),
-            runLink: `${env.APP_ORIGIN}/projects/v3/${alert.project.externalRef}/runs/${alert.taskRun.friendlyId}`,
-            organization: alert.project.organization.title,
-          });
+          await sendAlertEmailOrThrow(
+            {
+              email: "alert-run",
+              to: emailProperties.data.email,
+              runId: alert.taskRun.friendlyId,
+              taskIdentifier: alert.taskRun.taskIdentifier,
+              fileName: alert.taskRun.lockedBy?.filePath ?? "Unknown",
+              version: alert.taskRun.lockedToVersion?.version ?? "Unknown",
+              project: alert.project.name,
+              environment: environmentTitle(alert.taskRun.runtimeEnvironment),
+              error: createJsonErrorObject(taskRunError),
+              runLink: `${env.APP_ORIGIN}/projects/v3/${alert.project.externalRef}/runs/${alert.taskRun.friendlyId}`,
+              organization: alert.project.organization.title,
+            },
+            this.#emailSender
+          );
         } else {
           logger.error("[DeliverAlert] Task run not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -340,39 +352,43 @@ export class DeliverAlertService extends BaseService {
 
           if (!preparedError) {
             logger.error("[DeliverAlert] Failed to prepare deployment error data", {
-              errorData: alert.workerDeployment.errorData,
+              ...alertLogFields(alert),
+              deploymentId: alert.workerDeployment.id,
             });
 
             return;
           }
 
-          await sendAlertEmail({
-            email: "alert-deployment-failure",
-            to: emailProperties.data.email,
-            version: alert.workerDeployment.version,
-            environment: environmentTitle(alert.workerDeployment.environment),
-            shortCode: alert.workerDeployment.shortCode,
-            failedAt: alert.workerDeployment.failedAt ?? new Date(),
-            error: preparedError,
-            deploymentLink: `${env.APP_ORIGIN}/projects/v3/${alert.project.externalRef}/deployments/${alert.workerDeployment.shortCode}`,
-            organization: alert.project.organization.title,
-            git: deploymentMeta.git
-              ? {
-                  branchName: deploymentMeta.git.branchName,
-                  shortSha: deploymentMeta.git.shortSha,
-                  commitMessage: deploymentMeta.git.commitMessage,
-                  commitUrl: deploymentMeta.git.commitUrl,
-                  branchUrl: deploymentMeta.git.branchUrl,
-                  pullRequestNumber: deploymentMeta.git.pullRequestNumber,
-                  pullRequestTitle: deploymentMeta.git.pullRequestTitle,
-                  pullRequestUrl: deploymentMeta.git.pullRequestUrl,
-                }
-              : undefined,
-            vercelDeploymentUrl: deploymentMeta.vercelDeploymentUrl,
-          });
+          await sendAlertEmailOrThrow(
+            {
+              email: "alert-deployment-failure",
+              to: emailProperties.data.email,
+              version: alert.workerDeployment.version,
+              environment: environmentTitle(alert.workerDeployment.environment),
+              shortCode: alert.workerDeployment.shortCode,
+              failedAt: alert.workerDeployment.failedAt ?? new Date(),
+              error: preparedError,
+              deploymentLink: `${env.APP_ORIGIN}/projects/v3/${alert.project.externalRef}/deployments/${alert.workerDeployment.shortCode}`,
+              organization: alert.project.organization.title,
+              git: deploymentMeta.git
+                ? {
+                    branchName: deploymentMeta.git.branchName,
+                    shortSha: deploymentMeta.git.shortSha,
+                    commitMessage: deploymentMeta.git.commitMessage,
+                    commitUrl: deploymentMeta.git.commitUrl,
+                    branchUrl: deploymentMeta.git.branchUrl,
+                    pullRequestNumber: deploymentMeta.git.pullRequestNumber,
+                    pullRequestTitle: deploymentMeta.git.pullRequestTitle,
+                    pullRequestUrl: deploymentMeta.git.pullRequestUrl,
+                  }
+                : undefined,
+              vercelDeploymentUrl: deploymentMeta.vercelDeploymentUrl,
+            },
+            this.#emailSender
+          );
         } else {
           logger.error("[DeliverAlert] Worker deployment not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -380,33 +396,36 @@ export class DeliverAlertService extends BaseService {
       }
       case "DEPLOYMENT_SUCCESS": {
         if (alert.workerDeployment) {
-          await sendAlertEmail({
-            email: "alert-deployment-success",
-            to: emailProperties.data.email,
-            version: alert.workerDeployment.version,
-            environment: environmentTitle(alert.workerDeployment.environment),
-            shortCode: alert.workerDeployment.shortCode,
-            deployedAt: alert.workerDeployment.deployedAt ?? new Date(),
-            deploymentLink: `${env.APP_ORIGIN}/projects/v3/${alert.project.externalRef}/deployments/${alert.workerDeployment.shortCode}`,
-            taskCount: alert.workerDeployment.worker?.tasks.length ?? 0,
-            organization: alert.project.organization.title,
-            git: deploymentMeta.git
-              ? {
-                  branchName: deploymentMeta.git.branchName,
-                  shortSha: deploymentMeta.git.shortSha,
-                  commitMessage: deploymentMeta.git.commitMessage,
-                  commitUrl: deploymentMeta.git.commitUrl,
-                  branchUrl: deploymentMeta.git.branchUrl,
-                  pullRequestNumber: deploymentMeta.git.pullRequestNumber,
-                  pullRequestTitle: deploymentMeta.git.pullRequestTitle,
-                  pullRequestUrl: deploymentMeta.git.pullRequestUrl,
-                }
-              : undefined,
-            vercelDeploymentUrl: deploymentMeta.vercelDeploymentUrl,
-          });
+          await sendAlertEmailOrThrow(
+            {
+              email: "alert-deployment-success",
+              to: emailProperties.data.email,
+              version: alert.workerDeployment.version,
+              environment: environmentTitle(alert.workerDeployment.environment),
+              shortCode: alert.workerDeployment.shortCode,
+              deployedAt: alert.workerDeployment.deployedAt ?? new Date(),
+              deploymentLink: `${env.APP_ORIGIN}/projects/v3/${alert.project.externalRef}/deployments/${alert.workerDeployment.shortCode}`,
+              taskCount: alert.workerDeployment.worker?.tasks.length ?? 0,
+              organization: alert.project.organization.title,
+              git: deploymentMeta.git
+                ? {
+                    branchName: deploymentMeta.git.branchName,
+                    shortSha: deploymentMeta.git.shortSha,
+                    commitMessage: deploymentMeta.git.commitMessage,
+                    commitUrl: deploymentMeta.git.commitUrl,
+                    branchUrl: deploymentMeta.git.branchUrl,
+                    pullRequestNumber: deploymentMeta.git.pullRequestNumber,
+                    pullRequestTitle: deploymentMeta.git.pullRequestTitle,
+                    pullRequestUrl: deploymentMeta.git.pullRequestUrl,
+                  }
+                : undefined,
+              vercelDeploymentUrl: deploymentMeta.vercelDeploymentUrl,
+            },
+            this.#emailSender
+          );
         } else {
           logger.error("[DeliverAlert] Worker deployment not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -429,7 +448,7 @@ export class DeliverAlertService extends BaseService {
     if (!webhookProperties.success) {
       logger.error("[DeliverAlert] Failed to parse webhook properties", {
         issues: webhookProperties.error.issues,
-        properties: alert.channel.properties,
+        ...alertLogFields(alert),
       });
 
       return;
@@ -555,7 +574,7 @@ export class DeliverAlertService extends BaseService {
           }
         } else {
           logger.error("[DeliverAlert] Task run not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -569,7 +588,8 @@ export class DeliverAlertService extends BaseService {
 
           if (!preparedError) {
             logger.error("[DeliverAlert] Failed to prepare deployment error data", {
-              errorData: alert.workerDeployment.errorData,
+              ...alertLogFields(alert),
+              deploymentId: alert.workerDeployment.id,
             });
 
             return;
@@ -659,7 +679,7 @@ export class DeliverAlertService extends BaseService {
           }
         } else {
           logger.error("[DeliverAlert] Worker deployment not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -763,7 +783,7 @@ export class DeliverAlertService extends BaseService {
           }
         } else {
           logger.error("[DeliverAlert] Worker deployment not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -786,7 +806,7 @@ export class DeliverAlertService extends BaseService {
     if (!slackProperties.success) {
       logger.error("[DeliverAlert] Failed to parse slack properties", {
         issues: slackProperties.error.issues,
-        properties: alert.channel.properties,
+        ...alertLogFields(alert),
       });
 
       return;
@@ -803,7 +823,7 @@ export class DeliverAlertService extends BaseService {
 
     if (!integration) {
       logger.error("[DeliverAlert] Slack integration not found", {
-        alert,
+        ...alertLogFields(alert),
       });
 
       return;
@@ -911,7 +931,7 @@ export class DeliverAlertService extends BaseService {
           }
         } else {
           logger.error("[DeliverAlert] Task run not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -925,7 +945,8 @@ export class DeliverAlertService extends BaseService {
 
           if (!preparedError) {
             logger.error("[DeliverAlert] Failed to prepare deployment error data", {
-              errorData: alert.workerDeployment.errorData,
+              ...alertLogFields(alert),
+              deploymentId: alert.workerDeployment.id,
             });
 
             return;
@@ -977,7 +998,7 @@ export class DeliverAlertService extends BaseService {
           });
         } else {
           logger.error("[DeliverAlert] Worker deployment not found", {
-            alert,
+            ...alertLogFields(alert),
           });
         }
 
@@ -1026,7 +1047,7 @@ export class DeliverAlertService extends BaseService {
           return;
         } else {
           logger.error("[DeliverAlert] Worker deployment not found", {
-            alert,
+            ...alertLogFields(alert),
           });
 
           return;
@@ -1230,7 +1251,7 @@ export class DeliverAlertService extends BaseService {
       if (!res.success) {
         logger.error("[DeliverAlert] Failed to parse task run error, sending with unknown error", {
           issues: res.error.issues,
-          taskRunError: alert.taskRun.error,
+          ...alertLogFields(alert),
         });
 
         return {

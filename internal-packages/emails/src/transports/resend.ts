@@ -26,9 +26,7 @@ export class ResendMailTransport implements MailTransport {
     });
 
     if (result.error) {
-      console.error(
-        `Failed to send email to ${to}, ${subject}. Error ${result.error.name}: ${result.error.message}`
-      );
+      console.error(`Failed to send email. Error ${result.error.name}`);
       throw new EmailError(result.error);
     }
   }
@@ -43,9 +41,7 @@ export class ResendMailTransport implements MailTransport {
     });
 
     if (result.error) {
-      console.error(
-        `Failed to send email to ${to}, ${subject}. Error ${result.error.name}: ${result.error.message}`
-      );
+      console.error(`Failed to send email. Error ${result.error.name}`);
       throw new EmailError(result.error);
     }
   }

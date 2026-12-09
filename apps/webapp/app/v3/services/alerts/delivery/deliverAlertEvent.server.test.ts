@@ -19,8 +19,11 @@ import { deliverAlertEvent, type DeliverAlertEventDeps } from "./deliverAlertEve
 import { DeliverAlertEventPayload } from "./deliverAlertEventPayload";
 import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
+import { redact } from "@trigger.dev/core/logger";
+import { EmailError } from "emails/src/transports/index";
 import { ErrorCode } from "@slack/web-api";
 import { deliverWebhookPayload, SkipRetryError, toSlackSendError } from "../alertTransport.server";
+import { nextRedirectUrl } from "../safeWebhookFetch.server";
 import { enqueueAlertEventDelivery } from "./enqueueAlertEventDelivery.server";
 import { alertsWorker } from "~/v3/alertsWorker.server";
 import { encryptSecret } from "~/services/secrets/secretStore.server";
@@ -190,8 +193,10 @@ describe("deliverAlertEvent", () => {
     )) as AggregateError;
     expect(error).toBeInstanceOf(AggregateError);
     expect(error.errors).toHaveLength(1);
-    expect(error.errors[0]).toEqual(expect.objectContaining({ message: "SMTP timeout" }));
-    expect(error.message).toBe("1 deliveries failed: EMAIL: Error");
+    expect(error.errors[0]).toEqual(
+      expect.objectContaining({ message: "Failed to send alert email" })
+    );
+    expect(error.message).toBe("1 deliveries failed: EMAIL: email_provider_error");
 
     const pending = await listPendingDeliveriesForEvent(db, event.id, event.at);
     expect(pending).toHaveLength(1);
@@ -230,25 +235,63 @@ describe("deliverAlertEvent", () => {
       await resetAlerts();
       const { event } = await seedAlertWithLease({
         notifiers: [
-          { type: "channel", channelId: "chan_email" },
-          { type: "channel", channelId: "chan_email_2" },
+          { type: "channel", channelId: "chan_slack" },
+          { type: "channel", channelId: "chan_slack_2" },
         ],
       });
       const findChannel = vi
         .fn()
-        .mockImplementation(async ({ id }: { id: string }) => mockChannel(id, "EMAIL"));
-      const sendEmail = vi.fn().mockRejectedValueOnce(thrown).mockResolvedValue(undefined);
+        .mockImplementation(async ({ id }: { id: string }) => mockChannel(id, "SLACK"));
+      const sendSlackMessage = vi
+        .fn()
+        .mockRejectedValueOnce(thrown)
+        .mockResolvedValue({ ts: "ts_1" });
 
       const error = (await deliverAlertEvent(
         event.id,
         event.at,
-        makeDeps({ findChannel, sendEmail })
+        makeDeps({
+          findChannel,
+          sendSlackMessage,
+          findSlackIntegration: vi.fn().mockResolvedValue({ id: "int_1" } as any),
+        })
       ).catch((e) => e)) as AggregateError;
 
-      expect(error.message).toBe(`1 deliveries failed: EMAIL: ${reason}`);
+      expect(error.message).toBe(`1 deliveries failed: SLACK: ${reason}`);
       expect(error.errors[0]).toBe(thrown);
-      expect(sendEmail).toHaveBeenCalledTimes(2);
+      expect(sendSlackMessage).toHaveBeenCalledTimes(2);
     }
+  });
+
+  it("retries an email provider rejection without carrying the recipient", async () => {
+    const marker = "MARKERRECIPIENT";
+    const { event } = await seedAlertWithLease({
+      notifiers: [{ type: "channel", channelId: "chan_email" }],
+    });
+    const sendEmail = async () => {
+      throw Object.assign(
+        new EmailError({ name: "validation_error", message: `Rejected ${marker}@x.example` }),
+        { recipient: `${marker}@x.example` }
+      );
+    };
+
+    const error = (await deliverAlertEvent(
+      event.id,
+      event.at,
+      makeDeps({ findChannel: async () => mockChannel("chan_email", "EMAIL"), sendEmail })
+    ).catch((e) => e)) as AggregateError;
+
+    expect(error.message).toBe("1 deliveries failed: EMAIL: email_provider_error");
+    const forms = [error, ...error.errors].map((e: Error) => ({
+      message: e.message,
+      fields: { ...e },
+      sentry: redact({ error: e }),
+    }));
+    expect(JSON.stringify(forms)).not.toContain(marker);
+    const pending = await listPendingDeliveriesForEvent(db, event.id, event.at);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.status).toBe("pending");
+    expect(pending[0]!.attempts).toBe(1);
   });
 
   it("reports a retryable webhook HTTP failure by status, without the host", async () => {
@@ -278,6 +321,40 @@ describe("deliverAlertEvent", () => {
 
     expect(error.message).toBe("1 deliveries failed: WEBHOOK: http_500");
     expect(error.errors[0].message).toBe("Failed to send alert webhook to hooks.customer.example");
+  });
+
+  it("stores only hosts as the failure reason when the redirect limit is hit", async () => {
+    const keyring = resolveEncryptionKeyring(undefined, "0123456789abcdef0123456789abcdef");
+    const markers = ["MARKERUSER", "MARKERPATH", "MARKERQUERY"];
+    const markerUrl = (host: string) =>
+      `https://user:${markers[0]}@${host}/hook/${markers[1]}?token=${markers[2]}`;
+    const { event } = await seedAlertWithLease({
+      notifiers: [{ type: "channel", channelId: "chan_webhook" }],
+    });
+    const findChannel = async () => ({
+      ...mockChannel("chan_webhook", "WEBHOOK"),
+      properties: {
+        url: markerUrl("hooks.customer.example"),
+        secret: await encryptSecret(keyring, "whsec_test"),
+      },
+    });
+    const deliverWebhook: DeliverAlertEventDeps["deliverWebhook"] = (params) =>
+      deliverWebhookPayload({
+        ...params,
+        encryptionKey: keyring,
+        fetchWebhook: async (url) => {
+          nextRedirectUrl(url, markerUrl("next.customer.example"), 5, 5);
+          return new Response(null);
+        },
+      });
+
+    await deliverAlertEvent(event.id, event.at, makeDeps({ findChannel, deliverWebhook }));
+
+    const [delivery] = await deliveriesForEvent(event.id);
+    expect(delivery?.status).toBe("failed");
+    expect(delivery?.failureReason).toContain("exceeded redirect limit");
+    expect(delivery?.failureReason).toContain("next.customer.example");
+    for (const marker of markers) expect(delivery?.failureReason).not.toContain(marker);
   });
 
   it("reports a retryable Slack failure by its code or label", async () => {

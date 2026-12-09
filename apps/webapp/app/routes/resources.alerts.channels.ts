@@ -210,7 +210,8 @@ export const action = dashboardAction(
         organizationId: project.organizationId,
         projectId: project.id,
         userId: user.id,
-        error,
+        errorName: error instanceof Error ? error.name : typeof error,
+        errorCode: error instanceof Error && "code" in error ? String(error.code) : undefined,
       });
       throw error;
     }

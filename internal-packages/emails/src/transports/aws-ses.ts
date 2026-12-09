@@ -30,9 +30,7 @@ export class AwsSesMailTransport implements MailTransport {
       });
     } catch (error) {
       if (error instanceof Error) {
-        console.error(
-          `Failed to send email to ${to}, ${subject}. Error ${error.name}: ${error.message}`
-        );
+        console.error(`Failed to send email. Error ${error.name}`);
         throw new EmailError(error);
       } else {
         throw error;
@@ -51,9 +49,7 @@ export class AwsSesMailTransport implements MailTransport {
       });
     } catch (error) {
       if (error instanceof Error) {
-        console.error(
-          `Failed to send email to ${to}, ${subject}. Error ${error.name}: ${error.message}`
-        );
+        console.error(`Failed to send email. Error ${error.name}`);
         throw new EmailError(error);
       } else {
         throw error;

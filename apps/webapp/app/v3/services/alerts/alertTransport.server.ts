@@ -14,10 +14,12 @@ import {
   OrgIntegrationRepository,
 } from "~/models/orgIntegration.server";
 import type { ProjectAlertWebhookProperties } from "~/models/projectAlert.server";
+import { sendAlertEmail } from "~/services/email.server";
 import { logger } from "~/services/logger.server";
 import { decryptSecret } from "~/services/secrets/secretStore.server";
 import type { EncryptionKeyring } from "~/utils/encryptionKeyring.server";
 import { safeWebhookFetch, UnsafeWebhookUrlError } from "./safeWebhookFetch.server";
+import { safeUrlHost } from "./safeUrlHost.server";
 
 export class SkipRetryError extends Error {}
 
@@ -93,43 +95,59 @@ export async function findSlackIntegration(
   return integration;
 }
 
-export async function postSlackMessage(
+export type SendSlackMessage = (
   integration: OrganizationIntegrationForService<"SLACK">,
   message: ChatPostMessageArguments
-): Promise<ChatPostMessageResponse> {
+) => Promise<ChatPostMessageResponse>;
+
+const sendWithBotToken: SendSlackMessage = async (integration, message) => {
   const client = await OrgIntegrationRepository.getAuthenticatedClientForIntegration(integration, {
     forceBotToken: true,
   });
+  return client.chat.postMessage(message);
+};
 
+export async function postSlackMessage(
+  integration: OrganizationIntegrationForService<"SLACK">,
+  message: ChatPostMessageArguments,
+  send: SendSlackMessage = sendWithBotToken
+): Promise<ChatPostMessageResponse> {
   try {
-    return await client.chat.postMessage({
-      ...message,
-      unfurl_links: false,
-      unfurl_media: false,
-    });
+    return await send(integration, { ...message, unfurl_links: false, unfurl_media: false });
   } catch (error) {
-    throw toSlackSendError(error, message);
+    throw toSlackSendError(error, { channel: message.channel, integrationId: integration.id });
   }
 }
 
-export function toSlackSendError(error: unknown, message?: ChatPostMessageArguments): unknown {
+export function toSlackSendError(
+  error: unknown,
+  context?: { channel?: string; integrationId?: string }
+): unknown {
+  const logFields = { ...context, code: slackErrorCode(error) };
+
   if (isWebAPIRateLimitedError(error)) {
-    logger.warn("[alertTransport] Slack rate limited", { error, message });
+    logger.warn("[alertTransport] Slack rate limited", logFields);
     return withReason(new Error("Slack rate limited"), "rate_limited");
   }
 
   if (isWebAPIHTTPError(error)) {
-    logger.warn("[alertTransport] Slack HTTP error", { error, message });
+    logger.warn("[alertTransport] Slack HTTP error", {
+      ...logFields,
+      statusCode: error.statusCode,
+    });
     return withReason(new Error("Slack HTTP error"), "http_error");
   }
 
   if (isWebAPIRequestError(error)) {
-    logger.warn("[alertTransport] Slack request error", { error, message });
+    logger.warn("[alertTransport] Slack request error", logFields);
     return withReason(new Error("Slack request error"), "request_error");
   }
 
   if (isWebAPIPlatformError(error)) {
-    logger.warn("[alertTransport] Slack platform error", { error, message });
+    logger.warn("[alertTransport] Slack platform error", {
+      ...logFields,
+      slackError: error.data.error,
+    });
 
     if (error.data.error === "invalid_blocks") {
       return withReason(new SkipRetryError("Slack invalid blocks"), "invalid_blocks");
@@ -142,8 +160,47 @@ export function toSlackSendError(error: unknown, message?: ChatPostMessageArgume
     return withReason(new Error("Slack platform error"), error.data.error);
   }
 
-  logger.warn("[alertTransport] Failed to send slack message", { error, message });
-  return error;
+  logger.warn("[alertTransport] Failed to send slack message", {
+    ...logFields,
+    errorName: error instanceof Error ? error.name : typeof error,
+  });
+  return withSafeFields(new Error("Slack send failed"), error);
+}
+
+export function toAlertEmailError(error: unknown): Error {
+  return withReason(
+    withSafeFields(new Error("Failed to send alert email"), error),
+    "email_provider_error"
+  );
+}
+
+export async function sendAlertEmailOrThrow(
+  data: Parameters<typeof sendAlertEmail>[0],
+  send: (data: Parameters<typeof sendAlertEmail>[0]) => Promise<unknown> = sendAlertEmail
+) {
+  try {
+    await send(data);
+  } catch (error) {
+    throw toAlertEmailError(error);
+  }
+}
+
+const SAFE_FIELD = /^[A-Za-z0-9_.-]{1,64}$/;
+
+// Keeps only the name and code of a provider error; its other fields can hold request data.
+function withSafeFields(target: Error, source: unknown): Error {
+  let name: unknown;
+  let code: string | undefined;
+  try {
+    name = source instanceof Error ? source.name : undefined;
+    code = slackErrorCode(source);
+  } catch {
+    return target;
+  }
+  return Object.assign(target, {
+    ...(typeof name === "string" && SAFE_FIELD.test(name) ? { providerError: name } : {}),
+    ...(code && SAFE_FIELD.test(code) ? { code } : {}),
+  });
 }
 
 export async function deliverWebhookPayload(params: {
@@ -178,7 +235,12 @@ export async function deliverWebhookPayload(params: {
     signal: AbortSignal.timeout(5000),
   }).catch((error) => {
     if (error instanceof UnsafeWebhookUrlError) {
-      throw withReason(new SkipRetryError(error.message), "unsafe_url");
+      throw withReason(
+        new SkipRetryError(
+          `Refusing to deliver webhook to ${safeUrlHost(params.url)}: ${error.message}`
+        ),
+        "unsafe_url"
+      );
     }
     if (isTimeoutError(error)) withReason(error, "timeout");
     throw error;
@@ -187,7 +249,6 @@ export async function deliverWebhookPayload(params: {
   if (!response.ok) {
     logger.info("[alertTransport] Failed to send webhook", {
       status: response.status,
-      statusText: response.statusText,
       urlHost: safeUrlHost(params.url),
       ...params.context,
     });
@@ -203,17 +264,14 @@ export async function deliverWebhookPayload(params: {
   return response;
 }
 
+function slackErrorCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
 function isTimeoutError(error: unknown): error is Error {
   const named = (e: unknown) => (e as { name?: unknown } | null)?.name === "TimeoutError";
   return error instanceof Error && (named(error) || named(error.cause));
-}
-
-function safeUrlHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return "unknown";
-  }
 }
 
 function isWebAPIPlatformError(error: unknown): error is WebAPIPlatformError {
