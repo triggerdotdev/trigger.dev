@@ -58,23 +58,27 @@ You can also override machine size when triggering if you know certain payloads 
 
 Idempotency keys prevent expensive duplicate work by ensuring the same operation isn't performed multiple times. This is especially valuable during task retries or when the same trigger might fire multiple times.
 
-When you use an idempotency key, Trigger.dev remembers the result and skips re-execution, saving you compute costs:
+When you trigger a task with an idempotency key that was already used, Trigger.dev returns the existing run instead of starting a new one, so you don't pay for the same work twice:
 
 ```ts
+import { idempotencyKeys, task } from "@trigger.dev/sdk";
+
+export const processUser = task({
+  id: "process-user",
+  run: async (payload: { userId: string }) => {
+    return await processUserData(payload.userId);
+  },
+});
+
 export const expensiveApiCall = task({
   id: "expensive-api-call",
   run: async (payload: { userId: string }) => {
-    // This expensive operation will only run once per user
-    await wait.for(
-      { seconds: 30 },
-      {
-        idempotencyKey: `user-processing-${payload.userId}`,
-        idempotencyKeyTTL: "1h",
-      }
-    );
+    // processUser runs only once per user while the key is valid
+    const idempotencyKey = await idempotencyKeys.create(`user-processing-${payload.userId}`, {
+      scope: "global",
+    });
 
-    const result = await processUserData(payload.userId);
-    return result;
+    await processUser.trigger(payload, { idempotencyKey, idempotencyKeyTTL: "1h" });
   },
 });
 ```
@@ -98,7 +102,7 @@ await childTask.triggerAndWait(
 );
 ```
 
-The `idempotencyKeyTTL` controls how long the result is cached. Use shorter TTLs (like "1h") for time-sensitive operations, or longer ones (up to 30 days default) for expensive operations that rarely need re-execution. This prevents both unnecessary duplicate work and stale data issues.
+The `idempotencyKeyTTL` controls how long the key is honored. After it expires, the same key starts a new run or creates a new waitpoint. Keys on triggered runs last 30 days by default. A `wait.createToken` key without a TTL doesn't expire, so set one if the token should be created again later. Use shorter TTLs (like "1h") for time-sensitive operations so the work can run again with fresh data.
 
 ## Do more work in parallel in a single task
 

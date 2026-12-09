@@ -796,7 +796,7 @@ This webhook is sent by error group alerts. The payload is available on the `obj
 
 This webhook is sent when a new alert or group raises and notifies, not when it recovers or raises again before you mark it resolved. The payload is available on the `object` property.
 
-Verifying `alert.raised` with `webhooks.constructEvent` needs an up-to-date `@trigger.dev/sdk`. Older versions throw a `WebhookError` for this type, so update the SDK.
+Verifying `alert.raised` with `webhooks.constructEvent` requires `@trigger.dev/sdk` 4.9.2 or later. Earlier versions throw a `WebhookError` for this type.
 
 <ParamField path="object.alert.id" type="string">
   Alert ID
