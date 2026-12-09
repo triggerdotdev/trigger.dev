@@ -6,7 +6,7 @@ import { fenceUntrusted } from "../gate/fence.server";
 import { markErrorKind } from "../gate/withMcpToolAuth.server";
 import type { McpToolDefinition } from "../registry.server";
 import { defineReadTool, errorResult, textResult } from "./define.server";
-import { queryResultText, runScopedQuery, subjectEnvironment } from "./query.server";
+import { queryResultText, runScopedQuery, subjectEnvironment, withQueryWait } from "./query.server";
 import { ListDashboardsInput, RunDashboardQueryInput } from "./schemas/dashboards";
 import { ENVIRONMENT_NOT_FOUND, echo } from "./format/toolErrors";
 import { checkPeriod } from "./readArguments";
@@ -136,28 +136,35 @@ export const dashboardsTools: McpToolDefinition[] = [
         period: dashboardQueryPeriod(input),
         from: input.from,
         to: input.to,
+        signal: ctx.signal,
       });
       if (!result.ok) {
-        return markErrorKind(
-          errorResult(
-            result.invalidQuery
-              ? `${result.error}\nThis widget's query may have hit a time or resource limit, or its saved query may be invalid. Narrow the time range with period, or with from and to together, and call run_dashboard_query again, or pick another widget (list_dashboards shows them).`
-              : result.error
+        return withQueryWait(
+          markErrorKind(
+            errorResult(
+              result.invalidQuery
+                ? `${result.error}\nThis widget's query may have hit a time or resource limit, or its saved query may be invalid. Narrow the time range with period, or with from and to together, and call run_dashboard_query again, or pick another widget (list_dashboards shows them).`
+                : result.error
+            ),
+            result.kind
           ),
-          result.kind
+          result.concurrencyWait
         );
       }
 
       const rowCount = result.rows.length;
-      return queryResultText(
-        result.rows,
-        [
-          `## ${fence(widget.title)}`,
-          "",
-          `**Dashboard:** ${fence(dashboard.title)} | **Widget:** \`${widget.id}\` | **${rowCount} row${rowCount === 1 ? "" : "s"}**`,
-          "",
-        ],
-        "dashboard"
+      return withQueryWait(
+        queryResultText(
+          result.rows,
+          [
+            `## ${fence(widget.title)}`,
+            "",
+            `**Dashboard:** ${fence(dashboard.title)} | **Widget:** \`${widget.id}\` | **${rowCount} row${rowCount === 1 ? "" : "s"}**`,
+            "",
+          ],
+          "dashboard"
+        ),
+        result.concurrencyWait
       );
     },
   }),

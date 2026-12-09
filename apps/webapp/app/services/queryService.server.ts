@@ -27,6 +27,7 @@ import {
   DEFAULT_ORG_CONCURRENCY_LIMIT,
   GLOBAL_CONCURRENCY_LIMIT,
 } from "./queryConcurrencyLimiter.server";
+import type { AcquireWithinResult } from "./redisConcurrencyLimiter.server";
 import { getLimit } from "./platform.v3.server";
 import { timeFilters, timeFilterFromTo } from "~/components/runs/v3/SharedFilters";
 import parse from "parse-duration";
@@ -112,7 +113,7 @@ export type ExecuteQueryOptions<TOut extends z.ZodSchema> = Omit<
   /** Custom per-org concurrency limit (overrides default) */
   customOrgConcurrencyLimit?: number;
   /** Alert evaluations run on their own per-project lane so they never block user queries. */
-  concurrency?: { lane: QueryConcurrencyLane };
+  concurrency?: { lane: QueryConcurrencyLane; wait?: QueryConcurrencyWaitOptions };
   /**
    * Set when the caller wrote `query` themselves, as on the public query API and
    * the query editor. ClickHouse rejecting their SQL is then their mistake, so it
@@ -127,6 +128,29 @@ export type ExecuteQueryOptions<TOut extends z.ZodSchema> = Omit<
 
 export type QueryConcurrencyLane = "user" | "alerts";
 
+export type QueryConcurrencyWaitOptions = {
+  maxWaitMs: number;
+  maxWaiters: number;
+  signal?: AbortSignal;
+};
+
+/** How a slot was sought when `concurrency.wait` was passed. */
+export type QueryConcurrencyWait = {
+  outcome: AcquireWithinResult["outcome"];
+  reason?: Extract<AcquireWithinResult, { success: false }>["reason"];
+  waitMs: number;
+  attempts: number;
+};
+
+function toConcurrencyWait(result: AcquireWithinResult): QueryConcurrencyWait {
+  return {
+    outcome: result.outcome,
+    ...(result.success ? {} : { reason: result.reason }),
+    waitMs: result.waitMs,
+    attempts: result.attempts,
+  };
+}
+
 /**
  * Extended result type that includes the optional queryId when saved to history
  */
@@ -138,8 +162,9 @@ export type ExecuteQueryResult<T> =
       periodClipped: number | null;
       maxQueryPeriod: number;
       timeRange: { from: Date; to: Date };
+      concurrencyWait?: QueryConcurrencyWait;
     }
-  | { success: false; error: Error };
+  | { success: false; error: Error; concurrencyWait?: QueryConcurrencyWait };
 
 /** Own-property flag tagged on the transient "query concurrency exceeded" rejection (retryable). */
 const QUERY_CONCURRENCY_REJECTION_FLAG = "__queryConcurrencyRejection";
@@ -328,14 +353,25 @@ export async function executeQuery<TOut extends z.ZodSchema>(
     : (customOrgConcurrencyLimit ?? DEFAULT_ORG_CONCURRENCY_LIMIT);
 
   // Acquire concurrency slot
-  const acquireResult = await queryConcurrencyLimiter.acquire({
+  const slot = {
     key: concurrencyKey,
     requestId,
     keyLimit: orgLimit,
     globalLimit: GLOBAL_CONCURRENCY_LIMIT,
-  });
+  };
+  const waited = concurrency?.wait
+    ? await queryConcurrencyLimiter.acquireWithin({ ...slot, ...concurrency.wait })
+    : undefined;
+  const acquireResult = waited ?? (await queryConcurrencyLimiter.acquire(slot));
+  const withWait = waited ? { concurrencyWait: toConcurrencyWait(waited) } : {};
 
   if (!acquireResult.success) {
+    if (acquireResult.reason === "aborted") {
+      const error = new QueryError("The query was cancelled before it started.", {
+        query: options.query,
+      });
+      return { success: false, error, ...withWait };
+    }
     const errorMessage =
       acquireResult.reason === "key_limit"
         ? `You've exceeded your query concurrency of ${orgLimit} for this project. Please try again later.`
@@ -344,7 +380,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
     // Stable marker so callers can retry on a transient concurrency rejection without
     // matching the message text (which is free to change).
     Object.assign(error, { [QUERY_CONCURRENCY_REJECTION_FLAG]: true });
-    return { success: false, error };
+    return { success: false, error, ...withWait };
   }
 
   // Each table schema declares its primary time column via timeConstraint
@@ -514,7 +550,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
 
     // If query failed, return early with no queryId
     if (result[0] !== null) {
-      return { success: false, error: result[0] };
+      return { success: false, error: result[0], ...withWait };
     }
 
     let queryId: string | null = null;
@@ -585,6 +621,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
       periodClipped: periodClipped ? maxQueryPeriod : null,
       maxQueryPeriod,
       timeRange,
+      ...withWait,
     };
   } finally {
     // Always release the concurrency slot

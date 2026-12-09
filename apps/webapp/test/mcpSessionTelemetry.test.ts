@@ -87,6 +87,27 @@ describe("toolCalledProperties errorKind", () => {
   });
 });
 
+describe("toolCalledProperties concurrency wait", () => {
+  const base = { tool: "query", outcome: "ok", durationMs: 1, args: {}, tokenKind: "pat" };
+  const keys = ["concurrency_wait_outcome", "concurrency_wait_ms", "concurrency_wait_attempts"];
+
+  it("reports the wait on a successful call", () => {
+    const wait = { outcome: "waited", waitMs: 420, attempts: 3 } as const;
+
+    expect(toolCalledProperties({ ...base, concurrencyWait: wait })).toMatchObject({
+      concurrency_wait_outcome: "waited",
+      concurrency_wait_ms: 420,
+      concurrency_wait_attempts: 3,
+    });
+  });
+
+  it("has no wait keys when nothing was attached", () => {
+    const props = toolCalledProperties(base);
+
+    expect(keys.filter((key) => key in props)).toEqual([]);
+  });
+});
+
 describe("toolCalledProperties $mcp_is_error", () => {
   it.each([
     ["error", undefined, true],

@@ -27,6 +27,9 @@ const mocks = vi.hoisted(() => {
     db: undefined as unknown as Record<string | symbol, unknown>,
     rbac: undefined as unknown as Record<string, (...args: any[]) => any>,
     ch: undefined as unknown,
+    within: { success: true, outcome: "immediate", waitMs: 0, attempts: 1 } as unknown,
+    limiterCalls: [] as { signal?: AbortSignal }[],
+    reports: [] as { properties: Record<string, unknown> }[],
   };
 });
 
@@ -54,14 +57,24 @@ vi.mock("~/services/clickhouse/clickhouseFactoryInstance.server", () => ({
 vi.mock("~/services/queryConcurrencyLimiter.server", () => ({
   queryConcurrencyLimiter: {
     acquire: async () => ({ success: true }),
+    acquireWithin: async (options: { signal?: AbortSignal }) => {
+      mocks.limiterCalls.push(options);
+      return mocks.within;
+    },
     release: async () => {},
   },
   DEFAULT_ORG_CONCURRENCY_LIMIT: 10,
   GLOBAL_CONCURRENCY_LIMIT: 100,
 }));
 
+vi.mock("~/mcp/gate/reportToolCall.server", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  reportToolCall: (call: { properties: Record<string, unknown> }) => mocks.reports.push(call),
+}));
+
 import type { McpIdentity } from "~/mcp/types";
 import { dashboardsTools } from "~/mcp/tools/dashboards.server";
+import { queryTools } from "~/mcp/tools/query.server";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -178,7 +191,27 @@ async function seed(prisma: PrismaClient, clickhouseUrl: string) {
     )) as { isError?: boolean; content: { text: string }[] };
     return { isError: result.isError, text: result.content.map((c) => c.text).join("\n") };
   };
-  return { run, now };
+  const call = async (
+    name: "query" | "run_dashboard_query",
+    signal = new AbortController().signal
+  ) => {
+    const args =
+      name === "query"
+        ? { query: "SELECT run_id FROM runs", period: "7d" }
+        : { dashboardKey: "dashboard_window", widgetId: "w1" };
+    const tool = [...queryTools, ...dashboardsTools].find((t) => t.name === name)!;
+    const result = (await tool.handler(
+      { projectRef: a.project.externalRef, environment: "prod", ...args },
+      identity,
+      request,
+      { signal, requestId: "r1" }
+    )) as { content: { text: string }[] };
+    return {
+      outcome: mocks.reports[mocks.reports.length - 1]?.properties.concurrency_wait_outcome,
+      text: result.content.map((c) => c.text).join("\n"),
+    };
+  };
+  return { run, call, now };
 }
 
 containerTestWithClickhouse(
@@ -231,6 +264,59 @@ containerTestWithClickhouse(
       periodAndRange: ["run_fresh", "run_recent", "run_old"],
       loneTo: [true, true],
     });
+  }
+);
+
+containerTestWithClickhouse(
+  "query and run_dashboard_query report the slot wait and pass the call's signal",
+  async ({ prisma, clickhouseContainer }) => {
+    const { call } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+    const results = [
+      { success: true, outcome: "waited" },
+      { success: false, reason: "key_limit", outcome: "wait_timeout" },
+      { success: false, reason: "key_limit", outcome: "waiters_full" },
+      { success: false, reason: "global_limit", outcome: "rejected" },
+      { success: false, reason: "aborted", outcome: "aborted" },
+    ];
+
+    const reported: Record<string, unknown> = {};
+    const texts: Record<string, string> = {};
+    for (const name of ["query", "run_dashboard_query"] as const) {
+      for (const within of results) {
+        mocks.within = { ...within, waitMs: 700, attempts: 4 };
+        const { outcome, text } = await call(name);
+        reported[`${name} ${within.outcome}`] = outcome;
+        if (!within.success) texts[`${name} ${within.outcome}`] = text;
+      }
+    }
+    mocks.limiterCalls = [];
+    await call("query", AbortSignal.abort());
+
+    const answers = {
+      wait_timeout:
+        "This query did not run: this project's query slots stayed busy for 5s. It was not checked or executed. Retry the same call in a few seconds. Sending independent queries in parallel is fine; the server waits a short time for a free slot.",
+      waiters_full:
+        "This query did not run: this project's query slots are busy and too many other calls are already waiting for one. It was not checked or executed. Retry the same call in a few seconds.",
+      rejected:
+        "The query service is busy right now, so this query did not run. It was not checked or executed. Retry the same call in a few seconds.",
+      aborted: "The query was cancelled before it started.",
+    };
+    expect(reported).toEqual(
+      Object.fromEntries(
+        ["query", "run_dashboard_query"].flatMap((name) =>
+          results.map((r) => [`${name} ${r.outcome}`, r.outcome])
+        )
+      )
+    );
+    expect(texts).toEqual(
+      Object.fromEntries(
+        ["query", "run_dashboard_query"].flatMap((name) =>
+          Object.entries(answers).map(([outcome, text]) => [`${name} ${outcome}`, text])
+        )
+      )
+    );
+    expect(Object.values(texts).filter((text) => /queue/i.test(text))).toEqual([]);
+    expect(mocks.limiterCalls.map((c) => c.signal?.aborted)).toEqual([true]);
   }
 );
 

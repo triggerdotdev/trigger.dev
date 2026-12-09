@@ -8,6 +8,7 @@ import {
   withActionAliases,
 } from "@trigger.dev/rbac";
 import { logger } from "~/services/logger.server";
+import type { QueryConcurrencyWait } from "~/services/queryService.server";
 import { resolveAndRecheckUserActorClaims } from "~/services/personalAccessToken.server";
 import { MCP_SCOPES, mcpResource } from "~/services/oauth/metadata.server";
 import { rbac } from "~/services/rbac.server";
@@ -141,6 +142,16 @@ const errorKinds = new WeakMap<McpToolResult, McpErrorKind>();
 
 export const markErrorKind = (result: McpToolResult, kind: McpErrorKind): McpToolResult => {
   errorKinds.set(result, kind);
+  return result;
+};
+
+const concurrencyWaits = new WeakMap<McpToolResult, QueryConcurrencyWait>();
+
+export const markConcurrencyWait = (
+  result: McpToolResult,
+  wait: QueryConcurrencyWait
+): McpToolResult => {
+  concurrencyWaits.set(result, wait);
   return result;
 };
 
@@ -588,6 +599,7 @@ export function withMcpToolAuth<TArgs>(
     let blockedReason: string | undefined;
     let refusalKind: McpRefusalKind | undefined;
     let errorKind: McpErrorKind | undefined;
+    let concurrencyWait: QueryConcurrencyWait | undefined;
     let foundBy: McpFoundBy | undefined;
     let resultChars = 0;
     const answer = (result: McpToolResult, kind?: McpRefusalKind, error?: McpErrorKind) => {
@@ -819,6 +831,7 @@ export function withMcpToolAuth<TArgs>(
             : approvalDecision
               ? "skipped"
               : "ok";
+      concurrencyWait = concurrencyWaits.get(handled);
       return answer(result, refusalKinds.get(handled), errorKinds.get(handled));
     } catch (error) {
       if (error instanceof UrlElicitationRequiredError) throw error;
@@ -844,6 +857,7 @@ export function withMcpToolAuth<TArgs>(
           denyReason,
           refusalKind,
           errorKind,
+          concurrencyWait,
           resultChars,
           foundBy,
           approvalDecision,
@@ -870,6 +884,9 @@ export function withMcpToolAuth<TArgs>(
         denyReason,
         refusalKind,
         errorKind,
+        concurrencyWaitOutcome: concurrencyWait?.outcome,
+        concurrencyWaitMs: concurrencyWait?.waitMs,
+        concurrencyWaitAttempts: concurrencyWait?.attempts,
         resultChars,
         foundBy,
         confirmationId,

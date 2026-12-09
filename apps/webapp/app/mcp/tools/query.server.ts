@@ -1,11 +1,17 @@
 import { isInvalidQueryError, QueryError } from "@internal/clickhouse";
 import { logger } from "~/services/logger.server";
-import { executeQuery, isQueryConcurrencyRejection } from "~/services/queryService.server";
+import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
+import {
+  executeQuery,
+  isQueryConcurrencyRejection,
+  type QueryConcurrencyWait,
+} from "~/services/queryService.server";
 import { env } from "~/env.server";
 import { resolveQueryScope, type QueryScopeCeiling } from "~/v3/queryScope";
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpErrorKind } from "../gate/types";
 import {
+  markConcurrencyWait,
   markErrorKind,
   type McpToolContext,
   type McpToolResult,
@@ -31,16 +37,31 @@ export async function runScopedQuery(
     period?: string | null;
     from?: string | null;
     to?: string | null;
+    signal?: AbortSignal;
   }
 ): Promise<
-  | { ok: true; rows: Record<string, unknown>[] }
-  | { ok: false; error: string; kind: McpErrorKind; invalidQuery?: true }
+  (
+    | { ok: true; rows: Record<string, unknown>[] }
+    | { ok: false; error: string; kind: McpErrorKind; invalidQuery?: true }
+  ) & { concurrencyWait?: QueryConcurrencyWait }
 > {
   const resolvedScope = resolveQueryScope({
     ceiling: MCP_QUERY_SCOPE_CEILING,
     requested: options.scope,
   });
   if (!resolvedScope.ok) return { ok: false, error: resolvedScope.error, kind: "scope_refused" };
+
+  const maxWaitMs = env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS;
+  const maxWaiters = env.QUERY_MCP_CONCURRENCY_MAX_WAITERS;
+  const requestSignal = getRequestAbortSignal();
+  const wait =
+    maxWaitMs > 0 && maxWaiters > 0
+      ? {
+          maxWaitMs,
+          maxWaiters,
+          signal: options.signal ? AbortSignal.any([requestSignal, options.signal]) : requestSignal,
+        }
+      : undefined;
 
   const queryResult = await executeQuery({
     name: "api-query",
@@ -54,11 +75,22 @@ export async function runScopedQuery(
     from: options.from,
     to: options.to,
     history: { source: "API" },
+    concurrency: wait ? { lane: "user", wait } : undefined,
   });
+  const concurrencyWait = queryResult.concurrencyWait;
+  const withWait = concurrencyWait ? { concurrencyWait } : {};
 
   if (!queryResult.success) {
+    if (concurrencyWait?.outcome === "aborted") {
+      return { ok: false, error: queryResult.error.message, kind: "error", ...withWait };
+    }
     if (isQueryConcurrencyRejection(queryResult.error)) {
-      return { ok: false, error: queryResult.error.message, kind: "concurrency_limit" };
+      return {
+        ok: false,
+        error: concurrencyWaitText(concurrencyWait, maxWaitMs) ?? queryResult.error.message,
+        kind: "concurrency_limit",
+        ...withWait,
+      };
     }
     if (queryResult.error instanceof QueryError) {
       logger.warn("MCP query error", { error: queryResult.error.message });
@@ -67,6 +99,7 @@ export async function runScopedQuery(
         error: queryErrorText(queryResult.error.message, queryTablesVisible()),
         kind: isInvalidQueryError(queryResult.error) ? "invalid_query" : "execution_failed",
         invalidQuery: true,
+        ...withWait,
       };
     }
     logger.error("MCP query error", { error: queryResult.error });
@@ -74,10 +107,41 @@ export async function runScopedQuery(
       ok: false,
       error: "The query failed unexpectedly. Try again later.",
       kind: "error",
+      ...withWait,
     };
   }
 
-  return { ok: true, rows: queryResult.result.rows as Record<string, unknown>[] };
+  return { ok: true, rows: queryResult.result.rows as Record<string, unknown>[], ...withWait };
+}
+
+function waitSeconds(ms: number): string {
+  const seconds = ms / 1000;
+  return Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1);
+}
+
+function concurrencyWaitText(
+  wait: QueryConcurrencyWait | undefined,
+  maxWaitMs: number
+): string | undefined {
+  switch (wait?.outcome) {
+    case "wait_timeout":
+      return `This query did not run: this project's query slots stayed busy for ${waitSeconds(maxWaitMs)}s. It was not checked or executed. Retry the same call in a few seconds. Sending independent queries in parallel is fine; the server waits a short time for a free slot.`;
+    case "waiters_full":
+      return "This query did not run: this project's query slots are busy and too many other calls are already waiting for one. It was not checked or executed. Retry the same call in a few seconds.";
+    case "rejected":
+      return wait.reason === "global_limit"
+        ? "The query service is busy right now, so this query did not run. It was not checked or executed. Retry the same call in a few seconds."
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+export function withQueryWait(
+  result: McpToolResult,
+  wait: QueryConcurrencyWait | undefined
+): McpToolResult {
+  return wait ? markConcurrencyWait(result, wait) : result;
 }
 
 export function queryResultText(
@@ -123,23 +187,29 @@ export const queryTools: McpToolDefinition[] = [
         return markErrorKind(errorResult(ENVIRONMENT_NOT_FOUND), "environment_not_found");
       }
 
-      const result = await runScopedQuery(environment, input);
+      const result = await runScopedQuery(environment, { ...input, signal: ctx.signal });
       if (!result.ok) {
-        return markErrorKind(
-          errorResult(
-            result.invalidQuery
-              ? `${result.error}\nThe query may be invalid, or it may have hit a time or resource limit. Check it against get_query_schema, and narrow the time range or add filters, then call query again.`
-              : result.error
+        return withQueryWait(
+          markErrorKind(
+            errorResult(
+              result.invalidQuery
+                ? `${result.error}\nThe query may be invalid, or it may have hit a time or resource limit. Check it against get_query_schema, and narrow the time range or add filters, then call query again.`
+                : result.error
+            ),
+            result.kind
           ),
-          result.kind
+          result.concurrencyWait
         );
       }
 
       const rowCount = result.rows.length;
-      return queryResultText(
-        result.rows,
-        [`## Query Results (${rowCount} row${rowCount === 1 ? "" : "s"})`, ""],
-        "query"
+      return withQueryWait(
+        queryResultText(
+          result.rows,
+          [`## Query Results (${rowCount} row${rowCount === 1 ? "" : "s"})`, ""],
+          "query"
+        ),
+        result.concurrencyWait
       );
     },
   }),

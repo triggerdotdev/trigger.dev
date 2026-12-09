@@ -32,6 +32,7 @@ vi.mock("~/services/platform.v3.server", () => ({ getLimit: async () => 30 }));
 vi.mock("~/services/queryConcurrencyLimiter.server", () => ({
   queryConcurrencyLimiter: {
     acquire: async () => ({ success: true }),
+    acquireWithin: async () => ({ success: true, outcome: "waited", waitMs: 300, attempts: 2 }),
     release: async () => {},
   },
   DEFAULT_ORG_CONCURRENCY_LIMIT: 10,
@@ -99,4 +100,21 @@ describe("query tool errors", () => {
       expect(error.replace(fenced!, "")).not.toContain(INJECTION);
     }
   );
+
+  clickhouseTest("a query that waited for a slot runs", async ({ clickhouseContainer }) => {
+    holder.ch = new ClickHouse({ url: clickhouseContainer.getConnectionUrl(), name: "mcp-wait" });
+    const environment = {
+      id: TENANT.env,
+      organizationId: TENANT.org,
+      projectId: TENANT.project,
+    } as AuthenticatedEnvironment;
+
+    const result = await runScopedQuery(environment, {
+      query: "SELECT count() AS n FROM runs",
+      scope: "environment",
+      period: "7d",
+    });
+
+    expect(result).toMatchObject({ ok: true, concurrencyWait: { outcome: "waited" } });
+  });
 });

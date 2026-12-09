@@ -33,6 +33,16 @@ vi.mock("~/services/queryConcurrencyLimiter.server", () => ({
   queryConcurrencyLimiter: {
     acquire: async () =>
       holder.reject ? { success: false, reason: "key_limit" } : { success: true },
+    acquireWithin: async () =>
+      holder.reject
+        ? {
+            success: false,
+            reason: "key_limit",
+            outcome: "wait_timeout",
+            waitMs: 5_000,
+            attempts: 3,
+          }
+        : { success: true, outcome: "immediate", waitMs: 0, attempts: 1 },
     release: async () => {},
   },
   DEFAULT_ORG_CONCURRENCY_LIMIT: 10,

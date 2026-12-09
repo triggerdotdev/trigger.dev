@@ -1,4 +1,6 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { createRedisClient, type RedisClient, type RedisWithClusterOptions } from "~/redis.server";
+import { logger } from "./logger.server";
 
 export type RedisConcurrencyLimiterOptions = {
   redis: RedisWithClusterOptions;
@@ -11,6 +13,20 @@ export type RedisConcurrencyLimiterOptions = {
 export type AcquireResult =
   | { success: true }
   | { success: false; reason: "key_limit" | "global_limit" };
+
+export type AcquireWithinResult =
+  | { success: true; outcome: "immediate" | "waited"; waitMs: number; attempts: number }
+  | {
+      success: false;
+      reason: "key_limit" | "global_limit" | "aborted";
+      outcome: "rejected" | "wait_timeout" | "waiters_full" | "aborted";
+      waitMs: number;
+      attempts: number;
+    };
+
+const WAITER_GRACE_MS = 2000;
+const INITIAL_BACKOFF_MS = 100;
+const MAX_BACKOFF_MS = 500;
 
 /**
  * A generic Redis-based concurrency limiter that supports two-level limiting:
@@ -86,8 +102,159 @@ export class RedisConcurrencyLimiter {
     const keyKey = this.#getKeyKey(key);
     const globalKey = this.#getGlobalKey();
 
+    const fields = { keyPrefix: this.keyPrefix, key, requestId };
+
     // Remove from both sets in a single round trip
-    await this.redis.pipeline().zrem(keyKey, requestId).zrem(globalKey, requestId).exec();
+    let results: [Error | null, unknown][] | null;
+    try {
+      results = await this.redis
+        .pipeline()
+        .zrem(keyKey, requestId)
+        .zrem(globalKey, requestId)
+        .exec();
+    } catch (error) {
+      logger.error("Concurrency slot release failed", {
+        ...fields,
+        command: "pipeline",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+
+    results?.forEach(([error], index) => {
+      if (!error) return;
+      logger.error("Concurrency slot release failed", {
+        ...fields,
+        command: index === 0 ? "zrem key" : "zrem global",
+        error: error.message,
+      });
+    });
+  }
+
+  /**
+   * Acquire a slot, waiting up to `maxWaitMs` while the key limit is reached.
+   * Waiters per key are capped at `maxWaiters`; there is no ordering between them.
+   * On `success: true` the caller owns the slot. On any other exit, including a
+   * thrown Redis error, no slot or waiter entry is left for `requestId`.
+   */
+  async acquireWithin(options: {
+    key: string;
+    requestId: string;
+    keyLimit: number;
+    globalLimit: number;
+    maxWaitMs: number;
+    maxWaiters: number;
+    signal?: AbortSignal;
+  }): Promise<AcquireWithinResult> {
+    const { key, requestId, keyLimit, globalLimit, maxWaitMs, maxWaiters, signal } = options;
+    const startedAt = Date.now();
+    const deadline = startedAt + maxWaitMs;
+    const waitersKey = this.#getWaitersKey(key);
+    let attempts = 0;
+    let registered = false;
+
+    const done = <T extends object>(result: T) => ({
+      ...result,
+      waitMs: Date.now() - startedAt,
+      attempts,
+    });
+    const aborted = () =>
+      done({ success: false as const, reason: "aborted" as const, outcome: "aborted" as const });
+    const attempt = () => {
+      attempts++;
+      return this.acquire({ key, requestId, keyLimit, globalLimit });
+    };
+
+    if (signal?.aborted) return aborted();
+
+    try {
+      let result = await attempt();
+      if (signal?.aborted) {
+        if (result.success) await this.release({ key, requestId });
+        return aborted();
+      }
+      if (result.success) {
+        return done({ success: true as const, outcome: "immediate" as const });
+      }
+      if (result.reason === "global_limit" || maxWaitMs <= 0 || maxWaiters <= 0) {
+        return done({
+          success: false as const,
+          reason: result.reason,
+          outcome: "rejected" as const,
+        });
+      }
+
+      registered = true;
+      const now = Date.now();
+      // @ts-expect-error - Custom command defined via defineCommand
+      const added = await this.redis.registerConcurrencyWaiter(
+        waitersKey,
+        now.toString(),
+        requestId,
+        (now + maxWaitMs + WAITER_GRACE_MS).toString(),
+        maxWaiters.toString(),
+        (maxWaitMs + WAITER_GRACE_MS).toString()
+      );
+      if (signal?.aborted) return aborted();
+      if (added !== 1) {
+        return done({
+          success: false as const,
+          reason: "key_limit" as const,
+          outcome: "waiters_full" as const,
+        });
+      }
+
+      let backoffMs = INITIAL_BACKOFF_MS;
+      while (true) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          return done({
+            success: false as const,
+            reason: "key_limit" as const,
+            outcome: "wait_timeout" as const,
+          });
+        }
+        await sleep(Math.min(Math.random() * backoffMs, remainingMs), undefined, { signal }).catch(
+          () => {}
+        );
+        backoffMs = Math.min(backoffMs * 1.5, MAX_BACKOFF_MS);
+        if (signal?.aborted) return aborted();
+
+        result = await attempt();
+        if (signal?.aborted) {
+          if (result.success) await this.release({ key, requestId });
+          return aborted();
+        }
+        if (result.success) {
+          registered = false;
+          await this.redis.zrem(waitersKey, requestId).catch(() => {});
+          if (signal?.aborted) {
+            await this.release({ key, requestId });
+            return aborted();
+          }
+          return done({ success: true as const, outcome: "waited" as const });
+        }
+        if (result.reason === "global_limit") {
+          return done({
+            success: false as const,
+            reason: "global_limit" as const,
+            outcome: "rejected" as const,
+          });
+        }
+      }
+    } catch (error) {
+      await this.release({ key, requestId }).catch((releaseError) =>
+        logger.error("Concurrency slot release after a failed wait failed", {
+          keyPrefix: this.keyPrefix,
+          key,
+          requestId,
+          error: releaseError instanceof Error ? releaseError.message : String(releaseError),
+        })
+      );
+      throw error;
+    } finally {
+      if (registered) await this.redis.zrem(waitersKey, requestId).catch(() => {});
+    }
   }
 
   #getKeyKey(key: string): string {
@@ -98,7 +265,33 @@ export class RedisConcurrencyLimiter {
     return `${this.keyPrefix}:global`;
   }
 
+  #getWaitersKey(key: string): string {
+    return `${this.keyPrefix}:waiters:${key}`;
+  }
+
   #registerCommands() {
+    this.redis.defineCommand("registerConcurrencyWaiter", {
+      numberOfKeys: 1,
+      lua: /* lua */ `
+        local waitersKey = KEYS[1]
+        local now = tonumber(ARGV[1])
+        local requestId = ARGV[2]
+        local score = tonumber(ARGV[3])
+        local maxWaiters = tonumber(ARGV[4])
+        local ttlMs = tonumber(ARGV[5])
+
+        redis.call('ZREMRANGEBYSCORE', waitersKey, '-inf', now)
+        if redis.call('ZCARD', waitersKey) >= maxWaiters then
+            return 0
+        end
+        redis.call('ZADD', waitersKey, score, requestId)
+        if redis.call('PTTL', waitersKey) < ttlMs then
+            redis.call('PEXPIRE', waitersKey, ttlMs)
+        end
+        return 1
+      `,
+    });
+
     this.redis.defineCommand("acquireConcurrency", {
       numberOfKeys: 2,
       lua: /* lua */ `

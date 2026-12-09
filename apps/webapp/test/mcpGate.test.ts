@@ -63,6 +63,7 @@ import { resolveMcpSubject } from "~/mcp/gate/resolveSubject.server";
 import { createMcpConfirmationStore, type McpConfirmationStore } from "~/mcp/confirm/store.server";
 import type { McpIdentity, McpToolAuth } from "~/mcp/gate/types";
 import {
+  markConcurrencyWait,
   markRefusal,
   withMcpToolAuth,
   type McpConfirmationModeReader,
@@ -741,6 +742,27 @@ describe("withMcpToolAuth", () => {
       mocks.rbac = fallback;
 
       expect(reported.at(-1)?.refusalKind).toBe("forbidden");
+
+      await withMcpToolAuth(
+        readRuns,
+        async () =>
+          markConcurrencyWait(
+            { content: [{ type: "text", text: "x" }] },
+            { outcome: "waited", waitMs: 300, attempts: 2 }
+          ),
+        "t",
+        { report }
+      )(own, identity, request);
+      expect(reported.at(-1)).toMatchObject({
+        outcome: "ok",
+        concurrency_wait_outcome: "waited",
+        concurrency_wait_ms: 300,
+        concurrency_wait_attempts: 2,
+      });
+      expect(mocks.info).toHaveBeenLastCalledWith(
+        "mcp.tool",
+        expect.objectContaining({ concurrencyWaitOutcome: "waited", concurrencyWaitMs: 300 })
+      );
       expect(results.map(({ kind }) => kind)).toEqual(rows.map(({ kind }) => kind));
       expect(results.map(({ chars }) => chars)).toEqual(results.map(({ length }) => length));
       expect(mocks.info).toHaveBeenCalledWith(
