@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSessionStreamEntityId } from "~/presenters/v3/SpanPresenter.server";
+import { parseSessionStreamEntityId } from "~/presenters/v3/sessionStreamEntityId";
 
 describe("parseSessionStreamEntityId", () => {
   it("parses a standard session-stream entity id without colons", () => {

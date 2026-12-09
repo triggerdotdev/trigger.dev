@@ -1,4 +1,5 @@
 import { runBufferDetails } from "./ApiRetrieveRunPresenter.server";
+import { parseSessionStreamEntityId } from "./sessionStreamEntityId";
 import { readExternalDeploymentIdAnnotation } from "@internal/run-engine";
 import {
   type MachinePreset,
@@ -122,43 +123,6 @@ type FindRunResult = NonNullable<
 // Run-ops TaskRun reads (parent run in `call`, hydrate in `findRun`, children in
 // `#getSpan`) go through the `runStore` seam; split routing is the RoutingRunStore's
 // job below it. Control-plane reads stay on `this._replica`/`this._prisma`.
-export function parseSessionStreamEntityId(
-  entityId: string,
-  runFriendlyId?: string
-): {
-  sessionId: string;
-  channel: string | undefined;
-  io: "in" | "out";
-} | null {
-  const parts = entityId.split(":");
-  if (parts.length < 3) {
-    return null;
-  }
-
-  const io = parts.at(-1);
-  const channel = parts.at(-2) ?? "";
-  let sessionId = parts.slice(0, -2).join(":");
-
-  if (io !== "out" && io !== "in") {
-    return null;
-  }
-
-  // SessionInputChannel.once() prepends `${runId}:` to input-channel span entity IDs.
-  if (io === "in" && runFriendlyId && sessionId.startsWith(`${runFriendlyId}:`)) {
-    sessionId = sessionId.slice(runFriendlyId.length + 1);
-  }
-
-  if (!sessionId) {
-    return null;
-  }
-
-  return {
-    sessionId,
-    channel: channel.length > 0 ? channel : undefined,
-    io,
-  };
-}
-
 export class SpanPresenter extends BasePresenter {
   public async call({
     userId,
