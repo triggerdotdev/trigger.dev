@@ -935,6 +935,8 @@ function assertTaskUsableAsTool(task: AnyTask): void {
   }
 }
 
+const TOOL_CALL_ID_TAG_PREFIX = "toolCallId:";
+
 /**
  * Shared implementation: run a task as a tool invocation (`triggerAndSubscribe` + tool metadata).
  * Used by {@link toolExecute} and the deprecated `ai.tool()` wrapper.
@@ -955,7 +957,9 @@ function createTaskToolExecuteHandler<
   ): Promise<TOutput> {
     toolOpts?.abortSignal?.throwIfAborted();
 
-    const tags = toolOpts?.toolCallId ? [`toolCallId:${toolOpts.toolCallId}`] : undefined;
+    const tags = toolOpts?.toolCallId
+      ? [`${TOOL_CALL_ID_TAG_PREFIX}${toolOpts.toolCallId}`]
+      : undefined;
 
     // Never forward ambient parent chat state or tool context into a sandbox run.
     if (isSandboxTask(task)) {
@@ -1154,7 +1158,10 @@ function getToolOptionsFromMetadata(): ToolCallExecutionOptions | undefined {
  * Returns `undefined` if not running as a tool subtask.
  */
 function getToolCallId(): string | undefined {
-  return getToolOptionsFromMetadata()?.toolCallId;
+  const fromMetadata = getToolOptionsFromMetadata()?.toolCallId;
+  if (fromMetadata) return fromMetadata;
+  const tag = taskContext.ctx?.run.tags?.find((t) => t.startsWith(TOOL_CALL_ID_TAG_PREFIX));
+  return tag ? tag.slice(TOOL_CALL_ID_TAG_PREFIX.length) || undefined : undefined;
 }
 
 /**

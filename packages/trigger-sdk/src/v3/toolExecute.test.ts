@@ -170,6 +170,33 @@ describe("ai.toolExecute", () => {
     });
   });
 
+  it("exposes ai.toolCallId() from run tags inside a sandbox run without chat context or locals", async () => {
+    runFields = {
+      status: "COMPLETED_SUCCESSFULLY",
+      output: JSON.stringify({ stdout: "hi" }),
+      outputType: "application/json",
+    };
+
+    await runInMockTaskContext(async () => {
+      secretLocal.init({ secret: "private-local" });
+      await ai.toolExecute(sandboxSnippet)({ code: "1" }, {
+        toolCallId: "call_sandbox_42",
+        abortSignal: new AbortController().signal,
+      } as never);
+    });
+
+    const childTags = triggerRequests[0]!.body.options.tags as string[];
+    await runInMockTaskContext(
+      async () => {
+        expect(ai.toolCallId()).toBe("call_sandbox_42");
+        expect(ai.chatContext()).toBeUndefined();
+        expect(() => ai.chatContextOrThrow()).toThrow();
+        expect(() => secretLocal.get()).toThrow();
+      },
+      { ctx: { run: { tags: childTags } } }
+    );
+  });
+
   it("throws SubtaskUnwrapError when the child run fails", async () => {
     runFields = {
       status: "COMPLETED_WITH_ERRORS",
