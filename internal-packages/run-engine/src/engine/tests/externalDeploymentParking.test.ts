@@ -727,6 +727,16 @@ describe("RunEngine external deployment parking", () => {
 
         const stillParked = await prisma.taskRun.findFirstOrThrow({ where: { id: run.id } });
         expect(stillParked.status).toBe("PENDING_VERSION");
+
+        // Promotion arms a parked run's delayed enqueue; the push must not arm one early.
+        expect(await engine["worker"].getJob(`enqueueDelayedRun:${run.id}`)).toBeNull();
+
+        // Nor may a stray wakeup that finds the delay still ahead.
+        await engine.delayedRunSystem.enqueueDelayedRun({ runId: run.id });
+        expect(await engine["worker"].getJob(`enqueueDelayedRun:${run.id}`)).toBeNull();
+        expect((await prisma.taskRun.findFirstOrThrow({ where: { id: run.id } })).status).toBe(
+          "PENDING_VERSION"
+        );
       } finally {
         await engine.quit();
       }

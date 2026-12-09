@@ -91,7 +91,12 @@ export class DelayedRunSystem {
             prisma
           );
 
-          await this.$.worker.reschedule(`enqueueDelayedRun:${updatedRun.id}`, delayUntil);
+          // A fresh enqueue, not a reschedule: it replaces the job's deduplication key, so a
+          // handler already in flight cannot ack away the job this arms. A parked run has no job;
+          // its promotion arms one.
+          if (!isParked) {
+            await this.scheduleDelayedRunEnqueuing({ runId: updatedRun.id, delayUntil });
+          }
 
           this.$.eventBus.emit("runDelayRescheduled", {
             time: new Date(),
@@ -208,8 +213,13 @@ export class DelayedRunSystem {
       }
 
       // Check if delayUntil has been rescheduled to the future (e.g., by debounce)
-      // If so, don't enqueue - the rescheduled worker job will handle it
+      // If so, don't enqueue yet: re-arm the job at the persisted time rather than trust whoever
+      // moved the delay to have armed one (a promotion can publish a stale time). The fresh
+      // deduplication key keeps this job's own ack from deleting it. A parked run's promotion arms it.
       if (run.delayUntil && run.delayUntil > new Date()) {
+        if (run.status !== "PENDING_VERSION") {
+          await this.scheduleDelayedRunEnqueuing({ runId, delayUntil: run.delayUntil });
+        }
         this.$.logger.debug(
           "enqueueDelayedRun: delay was rescheduled to the future, skipping enqueue",
           {

@@ -1,6 +1,27 @@
-import { containerTest, assertNonNullable } from "@internal/testcontainers";
+import {
+  createRedisClient,
+  createRedisClusterClient,
+  type Cluster,
+  type RedisOptions,
+} from "@internal/redis";
+import {
+  ActiveRunStore,
+  MEMORYDB_SHARD_KEY,
+  PostgresRunStore,
+  RoutingRunStore,
+} from "@internal/run-store";
+import {
+  containerTest,
+  assertNonNullable,
+  hasLocalRedisServer,
+  startLocalRedisCluster,
+  type LocalRedisCluster,
+} from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
-import { expect } from "vitest";
+import { generateRunOpsId } from "@trigger.dev/core/v3/isomorphic";
+import type { PrismaClient } from "@trigger.dev/database";
+import { afterAll, beforeAll, expect } from "vitest";
+import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
 import { RunEngine } from "../index.js";
 import { setTimeout } from "timers/promises";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
@@ -538,3 +559,340 @@ describe("RunEngine delays", () => {
     }
   );
 });
+
+function createDelaysTestEngine(
+  prisma: PrismaClient,
+  redisOptions: ConstructorParameters<typeof RunEngine>[0]["runLock"]["redis"],
+  store?: RoutingRunStore
+) {
+  return new RunEngine({
+    prisma,
+    ...(store ? { store } : {}),
+    worker: { redis: redisOptions, workers: 1, tasksPerWorker: 10, pollIntervalMs: 100 },
+    queue: { redis: redisOptions },
+    runLock: { redis: redisOptions },
+    machines: {
+      defaultMachine: "small-1x",
+      machines: {
+        "small-1x": { name: "small-1x" as const, cpu: 0.5, memory: 0.5, centsPerMs: 0.0001 },
+      },
+      baseCostInCents: 0.0001,
+    },
+    tracer: trace.getTracer("test", "0.0.0"),
+  });
+}
+
+/**
+ * Triggers a delayed run, lets its enqueueDelayedRun job come due and be dequeued, and reschedules
+ * the run while that job's handler is still in flight. Returns the run's execution status once it
+ * reaches QUEUED, or its last status when it never does.
+ */
+async function rescheduleWhileEnqueueJobInFlight(
+  engine: RunEngine,
+  prisma: PrismaClient,
+  runId: string
+) {
+  const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+  await setupBackgroundWorker(engine, environment, "test-task");
+  await engine.trigger(
+    {
+      number: 1,
+      friendlyId: `run_${runId}`,
+      environment,
+      taskIdentifier: "test-task",
+      payload: "{}",
+      payloadType: "application/json",
+      context: {},
+      traceContext: {},
+      traceId: `t_${runId}`,
+      spanId: `s_${runId}`,
+      workerQueue: "main",
+      queue: "task/test-task",
+      isTest: false,
+      tags: [],
+      delayUntil: new Date(Date.now() + 200),
+    },
+    prisma
+  );
+
+  const jobId = `enqueueDelayedRun:${runId}`;
+  // Holding the run lock parks the due job's handler at the lock: dequeued, not yet acked.
+  await engine["runLock"].lock("test", [runId], async () => {
+    // A dequeue moves the job's score out by its 30s visibility timeout.
+    const isInFlight = async () =>
+      ((await engine["worker"].getJob(jobId))?.timestamp.getTime() ?? 0) > Date.now() + 10_000;
+    const deadline = performance.now() + 10_000;
+    while (!(await isInFlight()) && performance.now() < deadline) await setTimeout(20);
+    expect(await isInFlight(), "the enqueueDelayedRun job was never dequeued").toBe(true);
+    const inFlightKey = (await engine["worker"].getJob(jobId))?.deduplicationKey;
+
+    // Nested in the held lock, the reschedule commits before the in-flight handler reads the run.
+    // 2s out: the handler's lock retries (about 0.2s, 0.5s, 1s, 1.6s) wake it before the new time.
+    await engine.rescheduleDelayedRun({ runId, delayUntil: new Date(Date.now() + 2_000) });
+
+    // The in-flight handler acks by its own key: the armed job must carry a different one, or the
+    // ack deletes it. Checked while the handler is still parked, so it holds however slow the runner.
+    const armedKey = (await engine["worker"].getJob(jobId))?.deduplicationKey;
+    expect(inFlightKey, "the in-flight job has no deduplication key").toBeTruthy();
+    expect(armedKey, "the rescheduled job shares the in-flight job's key").not.toBe(inFlightKey);
+  });
+
+  const deadline = performance.now() + 6_000;
+  let status = (await engine.getRunExecutionData({ runId }))?.snapshot.executionStatus;
+  while (status !== "QUEUED" && performance.now() < deadline) {
+    await setTimeout(50);
+    status = (await engine.getRunExecutionData({ runId }))?.snapshot.executionStatus;
+  }
+  return status;
+}
+
+describe("RunEngine delays: rescheduling while the enqueue job is in flight", () => {
+  // Catches: the in-flight job's ack deleting the job the reschedule re-armed, leaving the run
+  // DELAYED forever (a debounce push landing as the first delay expires).
+  containerTest(
+    "a run rescheduled while its enqueue job is in flight is queued at the new time",
+    async ({ prisma, redisOptions }) => {
+      const engine = createDelaysTestEngine(prisma, redisOptions);
+      try {
+        expect(
+          await rescheduleWhileEnqueueJobInFlight(engine, prisma, generateRunOpsId()),
+          "the rescheduled run never left DELAYED"
+        ).toBe("QUEUED");
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+});
+
+/**
+ * Promotes a parked, delayed run with a stale delayUntil: the promotion reads the run, then waits at
+ * the run lock while a debounce push moves the delay out. The promotion arms the run's enqueue job at
+ * the old time. Returns the job as the early wakeup leaves it, and the run's status once it reaches
+ * QUEUED, or its last status when it never does.
+ */
+async function promoteWithStaleDelay(
+  engine: RunEngine,
+  prisma: PrismaClient,
+  redisOptions: RedisOptions,
+  runId: string
+) {
+  const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+  // The run still parks with the worker registered; the deployment takes the run's id only after.
+  const { worker } = await setupBackgroundWorker(engine, environment, "test-task");
+  await engine.trigger(
+    {
+      number: 1,
+      friendlyId: `run_${runId}`,
+      environment,
+      taskIdentifier: "test-task",
+      payload: "{}",
+      payloadType: "application/json",
+      context: {},
+      traceContext: {},
+      traceId: `t_${runId}`,
+      spanId: `s_${runId}`,
+      queue: "task/test-task",
+      isTest: false,
+      tags: [],
+      delayUntil: new Date(Date.now() + 60_000),
+      annotations: {
+        triggerSource: "sdk",
+        triggerAction: "trigger",
+        rootTriggerSource: "sdk",
+        externalDeploymentId: "commit-stale",
+      },
+      parkedOnExternalDeploymentId: "commit-stale",
+    },
+    prisma
+  );
+  expect((await engine.runStore.findRun({ id: runId }))?.status).toBe("PENDING_VERSION");
+  await prisma.workerDeployment.update({
+    where: { workerId: worker.id },
+    data: { externalId: "commit-stale" },
+  });
+  // The delay the promotion will read, set once setup is done so slow setup can't run it out.
+  await engine.rescheduleDelayedRun({ runId, delayUntil: new Date(Date.now() + 1_500) });
+
+  const jobId = `enqueueDelayedRun:${runId}`;
+  let pushedDelayUntil = new Date();
+  let lockHeld!: () => void;
+  const isLockHeld = new Promise<void>((resolve) => (lockHeld = resolve));
+  let promotionWaiting!: () => void;
+  const isPromotionWaiting = new Promise<void>((resolve) => (promotionWaiting = resolve));
+  // The holder pushes the delay once the promotion waits behind it, nested in the lock it holds.
+  const holder = engine["runLock"].lock("test", [runId], async () => {
+    lockHeld();
+    await isPromotionWaiting;
+    // The run is still parked, so the push arms no job: promotion is left to arm one.
+    pushedDelayUntil = new Date(Date.now() + 3_000);
+    await engine.rescheduleDelayedRun({ runId, delayUntil: pushedDelayUntil });
+  });
+  holder.catch(() => {});
+  await isLockHeld;
+
+  // Started outside the holder's lock context, so the promotion really waits for the lock.
+  const monitorClient = createRedisClient(redisOptions);
+  const monitor = await monitorClient.monitor();
+  let promotion: Promise<unknown> = Promise.resolve();
+  try {
+    // Only redlock's acquire script runs EXISTS on the lock key: it counts the promotion's attempts
+    // to take the lock, each made after it read the run's delayUntil.
+    let lockAttempts = 0;
+    monitor.on("monitor", (_time: string, args: string[]) => {
+      if (args[0] === "exists" && args[1]?.endsWith(`runlock:${runId}`)) lockAttempts++;
+    });
+    promotion = engine.pendingVersionSystem.enqueueRunsForBackgroundWorker(worker.id, 0, [runId]);
+    promotion.catch(() => {});
+    await expect
+      .poll(() => lockAttempts, {
+        timeout: 10_000,
+        interval: 10,
+        message: "the promotion never waited for the run lock",
+      })
+      .toBeGreaterThanOrEqual(1);
+    promotionWaiting();
+    await holder;
+    await promotion;
+  } finally {
+    // On a failed wait too, so neither outlives the test's engine.
+    promotionWaiting();
+    await Promise.allSettled([holder, promotion]);
+    monitor.disconnect();
+    monitorClient.disconnect();
+  }
+  expect((await engine.runStore.findRun({ id: runId }))?.status).toBe("DELAYED");
+
+  // Wait for the early wakeup at the stale time to finish: its job is then gone or re-armed.
+  const wakeupDone = async () => {
+    const job = await engine["worker"].getJob(jobId);
+    return job === null || job.timestamp.getTime() === pushedDelayUntil.getTime();
+  };
+  let deadline = performance.now() + 10_000;
+  while (!(await wakeupDone()) && performance.now() < deadline) await setTimeout(20);
+  const jobAfterEarlyWakeup = await engine["worker"].getJob(jobId);
+
+  deadline = performance.now() + 8_000;
+  let status = (await engine.getRunExecutionData({ runId }))?.snapshot.executionStatus;
+  while (status !== "QUEUED" && performance.now() < deadline) {
+    await setTimeout(50);
+    status = (await engine.getRunExecutionData({ runId }))?.snapshot.executionStatus;
+  }
+  return { jobAfterEarlyWakeup, pushedDelayUntil, status };
+}
+
+async function expectStalePromotionStillQueued(
+  result: Awaited<ReturnType<typeof promoteWithStaleDelay>>
+) {
+  expect(
+    result.jobAfterEarlyWakeup?.timestamp.getTime(),
+    "the early wakeup left no enqueue job at the pushed delayUntil"
+  ).toBe(result.pushedDelayUntil.getTime());
+  expect(result.status, "the promoted run never left DELAYED").toBe("QUEUED");
+}
+
+describe("RunEngine delays: a promotion that publishes a stale delayUntil", () => {
+  // Catches: an early wakeup at the stale time that skips and acks the only job, leaving the run
+  // DELAYED forever (a debounce push landing between the promotion's read and its lock).
+  containerTest(
+    "a promoted run whose delay was pushed during the promotion is queued at the pushed time",
+    async ({ prisma, redisOptions }) => {
+      const engine = createDelaysTestEngine(prisma, redisOptions);
+      try {
+        await expectStalePromotionStillQueued(
+          await promoteWithStaleDelay(engine, prisma, redisOptions, generateRunOpsId())
+        );
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+});
+
+async function startActiveRunCluster(): Promise<{ cluster: LocalRedisCluster; client: Cluster }> {
+  const cluster = await startLocalRedisCluster();
+  const client = createRedisClusterClient({ nodes: cluster.nodes });
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      await client.set("{probe}ready", "1");
+      return { cluster, client };
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await setTimeout(100);
+    }
+  }
+}
+
+describe.skipIf(!hasLocalRedisServer())(
+  "RunEngine delays: rescheduling a MemoryDB run while its enqueue job is in flight",
+  () => {
+    let cluster: LocalRedisCluster;
+    let redis: Cluster;
+
+    // A cluster's start can outlast the default hook timeout on a loaded machine.
+    beforeAll(async () => {
+      ({ cluster, client: redis } = await startActiveRunCluster());
+    }, 60_000);
+
+    afterAll(async () => {
+      await redis?.quit();
+      await cluster?.stop();
+    });
+
+    // Catches: the same lost wakeup for a run the in-memory run store holds.
+    containerTest(
+      "a MemoryDB run rescheduled while its enqueue job is in flight is queued at the new time",
+      async ({ prisma, redisOptions }) => {
+        const routing = new RoutingRunStore({
+          new: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+          legacy: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+          shards: [{ key: MEMORYDB_SHARD_KEY, store: new ActiveRunStore({ client: redis }) }],
+          memoryDbGate: {
+            bornHere: () => false,
+            organizationOpens: async () => true,
+            archiveFlagsOn: async () => false,
+          },
+        });
+        const engine = createDelaysTestEngine(prisma, redisOptions, routing);
+        try {
+          const runId = generation3RunId();
+          expect(
+            await rescheduleWhileEnqueueJobInFlight(engine, prisma, runId),
+            "the rescheduled run never left DELAYED"
+          ).toBe("QUEUED");
+          // The run lived in the in-memory run store, not Postgres.
+          expect(await prisma.taskRun.findUnique({ where: { id: runId } })).toBeNull();
+        } finally {
+          await engine.quit();
+        }
+      }
+    );
+    // Catches: the same stale-promotion lost wakeup for a run the in-memory run store holds.
+    containerTest(
+      "a promoted MemoryDB run whose delay was pushed during the promotion is queued at the pushed time",
+      async ({ prisma, redisOptions }) => {
+        const routing = new RoutingRunStore({
+          new: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+          legacy: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+          shards: [{ key: MEMORYDB_SHARD_KEY, store: new ActiveRunStore({ client: redis }) }],
+          memoryDbGate: {
+            bornHere: () => false,
+            organizationOpens: async () => true,
+            archiveFlagsOn: async () => false,
+          },
+        });
+        const engine = createDelaysTestEngine(prisma, redisOptions, routing);
+        try {
+          const runId = generation3RunId();
+          await expectStalePromotionStillQueued(
+            await promoteWithStaleDelay(engine, prisma, redisOptions, runId)
+          );
+          expect(await prisma.taskRun.findUnique({ where: { id: runId } })).toBeNull();
+        } finally {
+          await engine.quit();
+        }
+      }
+    );
+  }
+);
