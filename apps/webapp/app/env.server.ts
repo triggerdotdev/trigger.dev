@@ -1103,8 +1103,12 @@ const EnvironmentSchema = z
       .string()
       .default("small-1x")
       .transform(parseMachinePresetCsv),
-    // Percentage of deploys from orgs without compute that still prebuild in shadow mode.
+    // Percentage of deploys from orgs without compute that still prebuild.
     TEMPLATE_BUILDER_SHADOW_ROLLOUT_PCT: z.coerce.number().min(0).max(100).default(0),
+    // Fallback for the computeTemplateRolloutMode flag: what those sampled deploys do with their
+    // build. shadow builds in the background, wait holds finalisation for it, and require also
+    // fails the deploy when no template was stored.
+    TEMPLATE_BUILDER_ROLLOUT_MODE: z.enum(["shadow", "wait", "require"]).default("shadow"),
     // Leave `no_snap` off the request, so a builder with deploy snapshots builds the deployment's
     // warmed snapshot before it answers. Only once every builder runs an fcrun that has them: an
     // older one would build a whole template's snapshot with the deployment's warmup.

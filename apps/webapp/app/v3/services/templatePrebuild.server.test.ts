@@ -70,6 +70,7 @@ function config(overrides: Partial<TemplateBuilderConfig> = {}): TemplateBuilder
     timeoutMs: 5_000,
     presets: ["small-1x"],
     shadowRolloutPct: 0,
+    rolloutMode: "shadow",
     mixedRuntimeWorkerGroups: [],
     ...overrides,
   };
@@ -372,6 +373,26 @@ describe("resolveMode", () => {
         project.id
       )
     ).toEqual({ mode: "shadow", reason: "rollout" });
+  });
+
+  postgresTest("gives a rollout-sampled project the rollout mode", async ({ prisma }) => {
+    const project = await createProject(prisma, { workloadType: "CONTAINER" });
+    expect(
+      await new TemplatePrebuildService(
+        prisma,
+        config({ shadowRolloutPct: 100, rolloutMode: "wait" })
+      ).resolveMode(project.id)
+    ).toEqual({ mode: "wait", reason: "rollout" });
+
+    const overridden = await createProject(prisma, {
+      workloadType: "CONTAINER",
+      orgFlags: { [FEATURE_FLAG.computeTemplateRolloutMode]: "require" },
+    });
+    expect(
+      await new TemplatePrebuildService(prisma, config({ shadowRolloutPct: 100 })).resolveMode(
+        overridden.id
+      )
+    ).toEqual({ mode: "require", reason: "rollout" });
   });
 });
 
@@ -1555,7 +1576,7 @@ describe("prebuild retries", () => {
     }
   });
 
-  postgresTest("queues nothing for an org sampled by the shadow rollout", async ({ prisma }) => {
+  postgresTest("queues a retry for a deploy sampled by the rollout", async ({ prisma }) => {
     const server = await builder(reply(500, { error: "pull failed" }));
     try {
       const project = await createProject(prisma);
@@ -1571,11 +1592,8 @@ describe("prebuild retries", () => {
         imageReference: IMAGE,
         imageDigest: DIGEST,
       });
-      await vi.waitFor(() => expect(server.requests).toHaveLength(1));
-      await settle();
-
       expect(result).toEqual({ mode: "shadow", reason: "rollout" });
-      expect(queuedRetries(row.id)).toEqual([]);
+      await vi.waitFor(() => expect(queuedRetries(row.id)).toHaveLength(1));
     } finally {
       await server.close();
     }

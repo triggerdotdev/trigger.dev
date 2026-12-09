@@ -34,6 +34,7 @@ export const FEATURE_FLAG = {
   computeMigrationFreePercentage: "computeMigrationFreePercentage",
   computeMigrationPaidPercentage: "computeMigrationPaidPercentage",
   computeTemplatePrebuildWait: "computeTemplatePrebuildWait",
+  computeTemplateRolloutMode: "computeTemplateRolloutMode",
   runOpsMintKind: "runOpsMintKind",
   // Grace-linger stamp carried alongside runOpsMintKind on flip. See mintFlipGrace.ts.
   runOpsMintKindPrev: "runOpsMintKindPrev",
@@ -190,6 +191,11 @@ export const FeatureFlagCatalog = {
   // prebuild instead of firing it in the background. Never fails the deploy.
   // Global or per org. Strict boolean (see above).
   [FEATURE_FLAG.computeTemplatePrebuildWait]: z.boolean(),
+  // For deploys that prebuild only because TEMPLATE_BUILDER_SHADOW_ROLLOUT_PCT sampled them:
+  // shadow builds in the background, wait holds finalisation for the build, and require also
+  // fails the deploy when no template was stored. Global or per org. Unset:
+  // TEMPLATE_BUILDER_ROLLOUT_MODE.
+  [FEATURE_FLAG.computeTemplateRolloutMode]: z.enum(["shadow", "wait", "require"]),
   // Per-org run-ops-id mint cutover. Defaults to "cuid"; only honored when
   // RUN_OPS_MINT_ENABLED is on AND isSplitEnabled() is true.
   [FEATURE_FLAG.runOpsMintKind]: z.enum(["cuid", "runOpsId"]),

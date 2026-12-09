@@ -202,6 +202,51 @@ describe("finalize and deployment checks", () => {
   );
 
   containerTest(
+    "fails a deployment whose required template was not stored",
+    async ({ prisma, redisOptions }) => {
+      // Catches: a deploy that must have a template going live without one, or a deploy that has
+      // its template being refused.
+      const loaded = await load(redisOptions);
+      const service = new loaded.FinalizeDeploymentService(
+        prisma,
+        async () => {},
+        async () => ({ kind: "proceed", checked: false })
+      );
+      const body = { skipPromotion: true, imageDigest: DIGEST };
+      const status = async (id: string) =>
+        (await prisma.workerDeployment.findFirstOrThrow({ where: { id } })).status;
+
+      const keyless = await seed(prisma, loaded, "DEPLOYING");
+      await expect(
+        service.call(
+          keyless.authenticated,
+          keyless.deployment.friendlyId,
+          body,
+          undefined,
+          undefined,
+          true
+        )
+      ).rejects.toThrow("couldn't be completed");
+      expect(await status(keyless.deployment.id)).toBe("FAILED");
+
+      const built = await seed(prisma, loaded, "DEPLOYING");
+      await prisma.workerDeployment.update({
+        where: { id: built.deployment.id },
+        data: { templateKey: "0123456789abcdef".repeat(4) },
+      });
+      await service.call(
+        built.authenticated,
+        built.deployment.friendlyId,
+        body,
+        undefined,
+        undefined,
+        true
+      );
+      expect(await status(built.deployment.id)).toBe("DEPLOYED");
+    }
+  );
+
+  containerTest(
     "fails a refused deployment, and keeps the resolved digest when it goes on",
     async ({ prisma, redisOptions }) => {
       // Catches: a refused deployment marked DEPLOYED or given a follow-up check, the client's

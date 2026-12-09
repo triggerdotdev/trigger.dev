@@ -171,6 +171,7 @@ function builderConfig(url: string) {
     timeoutMs: 5_000,
     presets: ["small-1x" as const],
     shadowRolloutPct: 0,
+    rolloutMode: "shadow" as const,
     mixedRuntimeWorkerGroups: [],
   };
 }

@@ -115,7 +115,7 @@ export class FinalizeDeploymentV2Service extends BaseService {
       // Runs before the template build, on the machine images as stored.
       const gate = await this.#gate(authenticatedEnv, deployment, id, body, machineImages);
       const checkedBody = withResolvedDigest(body, gate);
-      await this.#prebuildTemplate(
+      const templateRequired = await this.#prebuildTemplate(
         deployment,
         id,
         checkedBody,
@@ -124,7 +124,14 @@ export class FinalizeDeploymentV2Service extends BaseService {
         machineImages
       );
 
-      return finalizeService.call(authenticatedEnv, id, checkedBody, orgFeatureFlags, gate);
+      return finalizeService.call(
+        authenticatedEnv,
+        id,
+        checkedBody,
+        orgFeatureFlags,
+        gate,
+        templateRequired
+      );
     }
 
     const externalBuildData = deployment.externalBuildData
@@ -197,7 +204,7 @@ export class FinalizeDeploymentV2Service extends BaseService {
     // Runs before the template build.
     const gate = await this.#gate(authenticatedEnv, deployment, id, body);
     const checkedBody = withResolvedDigest(body, gate);
-    await this.#prebuildTemplate(
+    const templateRequired = await this.#prebuildTemplate(
       deployment,
       id,
       checkedBody,
@@ -205,7 +212,14 @@ export class FinalizeDeploymentV2Service extends BaseService {
       writer
     );
 
-    return finalizeService.call(authenticatedEnv, id, checkedBody, orgFeatureFlags, gate);
+    return finalizeService.call(
+      authenticatedEnv,
+      id,
+      checkedBody,
+      orgFeatureFlags,
+      gate,
+      templateRequired
+    );
   }
 
   /** Runs the finalize step; a refused deploy is failed here and the error thrown for the client. */
@@ -287,7 +301,8 @@ export class FinalizeDeploymentV2Service extends BaseService {
   }
 
   // Waits for the build when the deployment contains sandbox tasks or the org is compute-only;
-  // the finalizer rejects it if no template was stored.
+  // the finalizer rejects it if no template was stored. Resolves to whether the build itself
+  // ran in require mode, which the finalizer cannot tell from the deployment.
   async #prebuildTemplate(
     deployment: {
       id: string;
@@ -303,9 +318,9 @@ export class FinalizeDeploymentV2Service extends BaseService {
     computeOnly: boolean,
     writer?: WritableStreamDefaultWriter,
     machineImages?: MachineImage[]
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!deployment.imageReference || !deployment.worker) {
-      return;
+      return false;
     }
 
     const sandboxTask = await this._prisma.backgroundWorkerTask.findFirst({
@@ -313,7 +328,7 @@ export class FinalizeDeploymentV2Service extends BaseService {
       select: { slug: true },
     });
 
-    await new TemplatePrebuildService(this._prisma).prebuild({
+    const { mode } = await new TemplatePrebuildService(this._prisma).prebuild({
       projectId: deployment.worker.project.id,
       deploymentId: deployment.id,
       deploymentFriendlyId,
@@ -326,6 +341,7 @@ export class FinalizeDeploymentV2Service extends BaseService {
       workerId: deployment.worker.id,
       machineImages,
     });
+    return mode === "require";
   }
 
   async #assertImagePullable(

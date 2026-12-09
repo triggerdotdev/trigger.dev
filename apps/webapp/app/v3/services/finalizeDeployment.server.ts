@@ -22,7 +22,7 @@ import {
 } from "../deploymentChecks.server";
 import { computeOnlyEnabled, loadOrgFeatureFlags } from "~/v3/computeOnlyFlag.server";
 
-const COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE =
+const MISSING_TEMPLATE_MESSAGE =
   "This deploy couldn't be completed. Try deploying again, or contact support if it keeps failing.";
 
 export class FinalizeDeploymentService extends BaseService {
@@ -49,7 +49,9 @@ export class FinalizeDeploymentService extends BaseService {
     /**
      * The finalize-time result, when the caller already ran it. Left out, it runs here.
      */
-    gated?: DeploymentGateResult
+    gated?: DeploymentGateResult,
+    /** The caller's template build ran in require mode, so a deployment without a template fails. */
+    templateRequired = false
   ) {
     const deployment = await this._prisma.workerDeployment.findFirst({
       where: {
@@ -107,7 +109,7 @@ export class FinalizeDeploymentService extends BaseService {
     const sandboxTask = deployment.worker.tasks.find((task) => task.executionMode === "SANDBOX");
     const secretProxyProject = deployment.worker.project.secretProxyEnabled;
     const computeOnly = computeOnlyEnabled(orgFeatureFlags) || secretProxyProject;
-    if (!deployment.templateKey && (sandboxTask || computeOnly)) {
+    if (!deployment.templateKey && (sandboxTask || computeOnly || templateRequired)) {
       const error = sandboxTask
         ? {
             name: "MissingComputeTemplate",
@@ -119,12 +121,13 @@ export class FinalizeDeploymentService extends BaseService {
               message:
                 "This project uses the secret proxy, which needs microVM compute, but this deployment has no compute template.",
             }
-          : { name: "DeploymentFailed", message: COMPUTE_ONLY_MISSING_TEMPLATE_MESSAGE };
+          : { name: "DeploymentFailed", message: MISSING_TEMPLATE_MESSAGE };
       if (!sandboxTask && !secretProxyProject) {
         // The reason stays in the log: the user only learns what to do next.
-        logger.warn("Finalize refused: compute-only org's deployment has no template", {
+        logger.warn("Finalize refused: deployment has no template", {
           organizationId: authenticatedEnv.organizationId,
           deploymentId: deployment.id,
+          reason: computeOnly ? "compute-only" : "template-required",
         });
       }
       await new FailDeploymentService(this._prisma).call(authenticatedEnv, deployment.friendlyId, {

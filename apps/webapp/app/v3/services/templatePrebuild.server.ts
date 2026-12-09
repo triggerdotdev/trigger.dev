@@ -27,8 +27,9 @@ import {
 export type MachineImage = { machineId: string; imageReference: string };
 
 // wait: hold finalisation until the builder replies or times out. shadow: fire and
-// forget. Neither ever fails the deploy.
-export type TemplatePrebuildMode = "wait" | "shadow" | "skip";
+// forget. Neither ever fails the deploy. require: as wait, and the finalizer fails the
+// deploy when no template was stored.
+export type TemplatePrebuildMode = "require" | "wait" | "shadow" | "skip";
 
 export type TemplatePrebuildReason =
   | "no-builder"
@@ -133,6 +134,8 @@ export type TemplateBuilderConfig = {
   timeoutMs: number;
   presets: MachinePresetName[];
   shadowRolloutPct: number;
+  /** The mode of a deploy the rollout sampled, unless the computeTemplateRolloutMode flag is set. */
+  rolloutMode: Exclude<TemplatePrebuildMode, "skip">;
   /** Worker groups that are their own compute backing (see selfBackingWorkerGroups). */
   mixedRuntimeWorkerGroups: readonly string[];
   /** Mean wait before retrying a 429 (no free build slot) or 504 (build outlasted the proxy). */
@@ -291,6 +294,7 @@ export class TemplatePrebuildService {
       timeoutMs: env.TEMPLATE_BUILDER_TIMEOUT_MS,
       presets: env.TEMPLATE_BUILDER_MACHINE_PRESETS,
       shadowRolloutPct: env.TEMPLATE_BUILDER_SHADOW_ROLLOUT_PCT,
+      rolloutMode: env.TEMPLATE_BUILDER_ROLLOUT_MODE,
       deploySnapshots: env.TEMPLATE_BUILDER_DEPLOY_SNAPSHOTS,
       mixedRuntimeWorkerGroups: selfBackingWorkerGroups(
         env.RUN_ENGINE_MIXED_RUNTIME_WORKER_GROUPS,
@@ -404,8 +408,7 @@ export class TemplatePrebuildService {
     payload: TemplateBuildRetryPayload,
     outcomes: TemplateBuildOutcome[]
   ): Promise<void> {
-    // The rollout samples orgs without compute to load the builder; no run uses their templates.
-    if (payload.reason === "rollout" || !outcomes.some(lacksKey)) {
+    if (!outcomes.some(lacksKey)) {
       return;
     }
     try {
@@ -524,15 +527,22 @@ export class TemplatePrebuildService {
     if (reason === "none") {
       return { mode: "skip", reason, diagnostics };
     }
-    // The rollout only samples orgs without compute, so it never holds their deploys.
+    const overrides = (project.organization.featureFlags as Record<string, unknown>) ?? {};
+    // The rollout samples orgs without compute. Its own mode decides whether it holds their
+    // deploys, so the wait flag of the orgs with compute never does.
     if (reason === "rollout") {
-      return { mode: "shadow", reason, diagnostics };
+      const mode = await makeFlag(this.prisma)({
+        key: FEATURE_FLAG.computeTemplateRolloutMode,
+        defaultValue: this.config.rolloutMode,
+        overrides,
+      });
+      return { mode, reason, diagnostics };
     }
 
     const wait = await makeFlag(this.prisma)({
       key: FEATURE_FLAG.computeTemplatePrebuildWait,
       defaultValue: false,
-      overrides: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+      overrides,
     });
 
     return { mode: wait ? "wait" : "shadow", reason, diagnostics };

@@ -143,6 +143,7 @@ function service(prisma: any, url: string) {
     timeoutMs: 5_000,
     presets: ["small-1x"],
     shadowRolloutPct: 0,
+    rolloutMode: "shadow",
     mixedRuntimeWorkerGroups: [],
   });
 }
