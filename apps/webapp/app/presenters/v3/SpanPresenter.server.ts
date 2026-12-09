@@ -265,6 +265,7 @@ export class SpanPresenter extends BasePresenter {
         organizationId: project.organizationId,
         showDebug,
         rootRunId: traceRootRunId(parentRun),
+        runFriendlyId,
         userId,
       });
 
@@ -758,6 +759,7 @@ export class SpanPresenter extends BasePresenter {
     insertedAtEnd,
     showDebug,
     rootRunId,
+    runFriendlyId,
     userId,
   }: {
     organizationId: string;
@@ -772,6 +774,7 @@ export class SpanPresenter extends BasePresenter {
     insertedAtEnd: Date | undefined;
     showDebug: boolean;
     rootRunId: string;
+    runFriendlyId: string;
     userId: string;
   }) {
     const span = await eventRepository.getSpan(
