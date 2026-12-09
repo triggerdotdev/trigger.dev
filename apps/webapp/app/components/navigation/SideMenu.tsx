@@ -51,6 +51,7 @@ import { CreditCardIcon } from "~/assets/icons/CreditCardIcon";
 import { UserCrossIcon } from "~/assets/icons/UserCrossIcon";
 import { UserGroupIcon } from "~/assets/icons/UserGroupIcon";
 import { RolesIcon } from "~/assets/icons/RolesIcon";
+import { ListCheckedIcon } from "~/assets/icons/ListCheckedIcon";
 import { PadlockIcon } from "~/assets/icons/PadlockIcon";
 import { SlackIcon } from "~/assets/icons/SlackIcon";
 import { VercelLogo } from "~/components/integrations/VercelLogo";
@@ -70,6 +71,7 @@ import { useHasAdminAccess, useIsViewingAsUser } from "~/hooks/useUser";
 import { type UserWithDashboardPreferences } from "~/models/user.server";
 import {
   useCurrentPlan,
+  useIsUsingAuditLogPlugin,
   useIsUsingCouponsPlugin,
   useIsUsingRbacPlugin,
   useIsUsingSsoPlugin,
@@ -86,6 +88,7 @@ import {
   logoutPath,
   newOrganizationPath,
   newProjectPath,
+  organizationAuditLogPath,
   organizationRolesPath,
   organizationSettingsPath,
   organizationSlackIntegrationPath,
@@ -106,7 +109,7 @@ import {
 } from "~/utils/pathBuilder";
 import { FreePlanUsage } from "../billing/FreePlanUsage";
 import { ConnectionIcon, DevPresencePanel, useDevPresence } from "../DevPresence";
-import { BetaBadge } from "../FeatureBadges";
+import { BetaBadge, NewBadge } from "../FeatureBadges";
 import { Button, LinkButton } from "../primitives/Buttons";
 import { Dialog, DialogContent, DialogTrigger } from "../primitives/Dialog";
 import { type RenderIcon } from "../primitives/Icon";
@@ -1488,6 +1491,8 @@ function OrgSelector({
   const isUsingRbacPlugin = useIsUsingRbacPlugin();
   const isUsingCouponsPlugin = useIsUsingCouponsPlugin();
   const isUsingSsoPlugin = useIsUsingSsoPlugin();
+  const featureFlags = useFeatureFlags();
+  const isUsingAuditLogPlugin = useIsUsingAuditLogPlugin();
 
   const isPaying = currentPlan?.v3Subscription?.isPaying === true;
   const planTitle = currentPlan?.v3Subscription?.plan?.title;
@@ -1624,6 +1629,21 @@ function OrgSelector({
               to={organizationSsoPath(organization)}
               title="SSO"
               icon={PadlockIcon}
+              leadingIconClassName={SIDE_MENU_POPOVER_ITEM_ICON}
+              className={SIDE_MENU_POPOVER_ITEM_LABEL}
+            />
+          )}
+          {/* Same rule as the settings side menu: the plugin, and the org's flag, which admins bypass. */}
+          {isUsingAuditLogPlugin && (featureFlags.hasAuditLogsAccess === true || isAdmin) && (
+            <PopoverMenuItem
+              to={organizationAuditLogPath(organization)}
+              title={
+                <div className="flex w-full items-center justify-between text-text-bright">
+                  <span className="grow truncate text-left">Audit log</span>
+                  <NewBadge />
+                </div>
+              }
+              icon={ListCheckedIcon}
               leadingIconClassName={SIDE_MENU_POPOVER_ITEM_ICON}
               className={SIDE_MENU_POPOVER_ITEM_LABEL}
             />

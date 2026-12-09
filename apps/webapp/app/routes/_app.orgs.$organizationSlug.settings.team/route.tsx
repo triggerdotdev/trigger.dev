@@ -48,6 +48,7 @@ import { REMOVE_MEMBER_ABOVE_ACTOR } from "~/utils/inviteRoleLadder";
 import { redirectWithSuccessMessage } from "~/models/message.server";
 import { resolveOrgIdFromSlugForUser } from "~/models/organization.server";
 import { getUserId } from "~/services/session.server";
+import { isUsingAuditLogPlugin } from "~/services/auditLogs/auditLogs.server";
 import { hasAuditLogsAccess } from "~/services/auditLogs/auditLogsAccess.server";
 import { getImpersonationState } from "~/services/impersonation.server";
 import { TeamPresenter } from "~/presenters/TeamPresenter.server";
@@ -118,12 +119,14 @@ export const loader = dashboardLoader(
     const policy = await ssoController.getMembershipPolicy(orgId);
     const manualMembershipAllowed = policy.isOk() ? policy.value.manualMembershipAllowed : true;
 
-    // Each member's "View activity" link: shown where the org has the audit log, enabled for roles
-    // that can read it. The page checks both again.
+    // Each member's "View activity" link: shown where the org has the audit log (the plugin and
+    // access), enabled for roles that can read it. The page checks both again.
     const { isImpersonating } = await getImpersonationState(request, user.id);
-    const auditLog = (await hasAuditLogsAccess({ admin: user.admin, isImpersonating }, orgId))
-      ? { canView: ability.can("manage", { type: "audit-logs" }) }
-      : null;
+    const auditLog =
+      (await isUsingAuditLogPlugin()) &&
+      (await hasAuditLogsAccess({ admin: user.admin, isImpersonating }, orgId))
+        ? { canView: ability.can("manage", { type: "audit-logs" }) }
+        : null;
 
     return typedjson({
       ...result,

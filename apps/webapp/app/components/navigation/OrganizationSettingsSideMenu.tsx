@@ -44,6 +44,7 @@ import { SideMenuItem } from "./SideMenuItem";
 import { useShowSelfServe } from "~/hooks/useShowSelfServe";
 import {
   useCurrentPlan,
+  useIsUsingAuditLogPlugin,
   useIsUsingCouponsPlugin,
 } from "~/routes/_app.orgs.$organizationSlug/route";
 import { Paragraph } from "../primitives/Paragraph";
@@ -75,6 +76,7 @@ export function OrganizationSettingsSideMenu({
   const currentPlan = useCurrentPlan();
   const showSelfServe = useShowSelfServe();
   const isUsingCouponsPlugin = useIsUsingCouponsPlugin();
+  const isUsingAuditLogPlugin = useIsUsingAuditLogPlugin();
   const isAdmin = useHasAdminAccess();
   const showBuildInfo = isAdmin || !isManagedCloud;
 
@@ -230,9 +232,9 @@ export function OrganizationSettingsSideMenu({
                 data-action="support-access"
               />
             )}
-          {/* The org's flag, which admins and impersonators bypass. Display only: the page checks
-              the flag itself, also for an admin viewing as a user. */}
-          {(featureFlags.hasAuditLogsAccess === true || isAdmin) && (
+          {/* The plugin (self-hosted has none), and the org's flag, which admins and impersonators
+              bypass. Display only: the page checks both itself, also for an admin viewing as a user. */}
+          {isUsingAuditLogPlugin && (featureFlags.hasAuditLogsAccess === true || isAdmin) && (
             <SideMenuItem
               name="Audit log"
               icon={ListCheckedIcon}

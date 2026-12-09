@@ -55,6 +55,7 @@ import { useOrganization } from "~/hooks/useOrganizations";
 import { useProject } from "~/hooks/useProject";
 import { ApiKeysPresenter } from "~/presenters/v3/ApiKeysPresenter.server";
 import { rootKeyReference } from "~/presenters/v3/auditLogCredentials.server";
+import { isUsingAuditLogPlugin } from "~/services/auditLogs/auditLogs.server";
 import { hasAuditLogsAccess } from "~/services/auditLogs/auditLogsAccess.server";
 import { getImpersonationState } from "~/services/impersonation.server";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
@@ -163,6 +164,7 @@ export const loader = dashboardLoader(
       // enabled for roles that can read it.
       const auditLog =
         context.organizationId &&
+        (await isUsingAuditLogPlugin()) &&
         (await hasAuditLogsAccess({ admin: user.admin, isImpersonating }, context.organizationId))
           ? { canView: ability.can("manage", { type: "audit-logs" }) }
           : null;

@@ -8,6 +8,7 @@ import { useOptionalOrganization } from "~/hooks/useOrganizations";
 import { useTypedMatchesData } from "~/hooks/useTypedMatchData";
 import { OrganizationsPresenter } from "~/presenters/OrganizationsPresenter.server";
 import { RegionsPresenter, type Region } from "~/presenters/v3/RegionsPresenter.server";
+import { isUsingAuditLogPlugin } from "~/services/auditLogs/auditLogs.server";
 import { getImpersonationId } from "~/services/impersonation.server";
 import {
   getCachedUsage,
@@ -62,6 +63,16 @@ export function useIsUsingCouponsPlugin(matches?: UIMatch[]) {
   });
 
   return data?.isUsingCouponsPlugin ?? false;
+}
+
+/** Whether the audit log plugin is installed (gates links to the audit log). */
+export function useIsUsingAuditLogPlugin(matches?: UIMatch[]) {
+  const data = useTypedMatchesData<typeof loader>({
+    id: "routes/_app.orgs.$organizationSlug",
+    matches,
+  });
+
+  return data?.isUsingAuditLogPlugin ?? false;
 }
 
 /** Whether the optional SSO plugin is installed (gates the SSO UI). */
@@ -149,6 +160,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     isUsingRbacPlugin,
     isUsingSsoPlugin,
     usingCouponsPlugin,
+    usingAuditLogPlugin,
     unpaidInvoices,
   ] = await Promise.all([
     rbac
@@ -180,6 +192,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     rbac.isUsingPlugin().catch(() => false),
     ssoController.isUsingPlugin().catch(() => false),
     isUsingCouponsPlugin(),
+    isUsingAuditLogPlugin(),
     getUnpaidInvoices(organization.id),
   ]);
   const userCanManageBillingLimits = sessionAuth.ok
@@ -259,6 +272,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     isUsingRbacPlugin,
     isUsingSsoPlugin,
     isUsingCouponsPlugin: usingCouponsPlugin,
+    isUsingAuditLogPlugin: usingAuditLogPlugin,
   });
 };
 

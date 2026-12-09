@@ -111,6 +111,7 @@ const FAVORITE_PAGE_ICONS: Record<
   roles: { icon: RolesIcon, activeColor: "text-text-bright" },
   sso: { icon: PadlockIcon, activeColor: "text-text-bright" },
   "private-connections": { icon: ChainLinkIcon, activeColor: "text-text-bright" },
+  "audit-log": { icon: ListCheckedIcon, activeColor: "text-text-bright" },
   account: { icon: AvatarCircleIcon, activeColor: "text-text-bright" },
   tokens: { icon: ShieldIcon, activeColor: "text-text-bright" },
   security: { icon: PadlockIcon, activeColor: "text-text-bright" },
@@ -252,6 +253,7 @@ const ORG_SETTINGS_PAGE_META: Record<string, PageMeta> = {
   roles: { icon: "roles", name: "Roles" },
   sso: { icon: "sso", name: "SSO" },
   "private-connections": { icon: "private-connections", name: "Private connections" },
+  "audit-log": { icon: "audit-log", name: "Audit log" },
   integrations: { icon: "integrations", name: "Integrations" },
   danger: { icon: "org-settings", name: "Danger zone" },
 };

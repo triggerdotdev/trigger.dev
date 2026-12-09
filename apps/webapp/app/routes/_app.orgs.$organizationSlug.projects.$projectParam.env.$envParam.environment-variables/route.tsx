@@ -98,6 +98,7 @@ import { redirectWithSuccessMessage } from "~/models/message.server";
 import { EnvironmentVariableKeyPresenter } from "~/presenters/v3/EnvironmentVariableKeyPresenter.server";
 import { EnvironmentVariablesPresenter } from "~/presenters/v3/EnvironmentVariablesPresenter.server";
 import { type EnvironmentVariablesEnvironment } from "~/presenters/v3/environmentVariablesEnvironments.server";
+import { isUsingAuditLogPlugin } from "~/services/auditLogs/auditLogs.server";
 import { hasAuditLogsAccess } from "~/services/auditLogs/auditLogsAccess.server";
 import { recordDashboardEnvironmentVariablesListed } from "~/services/auditLogs/envVarReadAudit.server";
 import { getImpersonationState } from "~/services/impersonation.server";
@@ -299,6 +300,7 @@ export const loader = dashboardLoader(
       const { isImpersonating, isViewingAsUser } = await getImpersonationState(request, user.id);
       const auditLog =
         context.organizationId &&
+        (await isUsingAuditLogPlugin()) &&
         (await hasAuditLogsAccess({ admin: user.admin, isImpersonating }, context.organizationId))
           ? { canView: ability.can("manage", { type: "audit-logs" }) }
           : null;

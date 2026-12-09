@@ -24,6 +24,11 @@ export function getAuditLogController(): Promise<AuditLogController | null> {
   );
 }
 
+/** Whether the audit log plugin is installed (self-hosted has none): gates every link to the audit log. */
+export async function isUsingAuditLogPlugin(): Promise<boolean> {
+  return (await getAuditLogController().catch(() => null)) !== null;
+}
+
 /** Entry point for audit events and credential fingerprints. */
 export const auditLogs = singleton("auditLogs", () => {
   const audit = createAuditLogs({
