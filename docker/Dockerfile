@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+ARG NODE_IMAGE=node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 # OS security patches come from apt, not from the node image, and the node image
 # rarely changes. Without a changing input the upgrade layers below stay cached
 # for months and ship known-fixed CVEs. Every workflow that publishes this image
@@ -13,13 +13,13 @@ ARG PACKAGES_REFRESH=unset
 # webapp on another base; docker/runner/setup.sh lists what the runtime needs
 # from it. The published `-alpine` image is this Dockerfile built with
 # RUNNER_IMAGE=alpine-runner-base (the stage below).
-ARG RUNNER_IMAGE=node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
+ARG RUNNER_IMAGE=node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
 
 FROM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS goose_builder
 RUN go install github.com/pressly/goose/v3/cmd/goose@v3.30.0
 
 # The base of the published `-alpine` image. Only pulled when RUNNER_IMAGE names it.
-FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS alpine-runner-base
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS alpine-runner-base
 
 # Prisma's engines for the runner stage's platform, for a build that cannot reach Prisma's
 # download host: `--build-context prisma-engines=<directory>` replaces this empty stage. See

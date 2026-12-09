@@ -170,7 +170,7 @@ A build behind an allowlist or a proxy needs every source in this table, or a mi
 
 | Stage | Downloads | From |
 | :--- | :--- | :--- |
-| All build stages | The Node.js build image, `node:24.22.3-bookworm-slim` | Docker Hub. Replace it with `--build-arg NODE_IMAGE=<your mirror's copy>`, pinned by digest. |
+| All build stages | The Node.js build image, `node:24.24.0-bookworm-slim` | Docker Hub. Replace it with `--build-arg NODE_IMAGE=<your mirror's copy>`, pinned by digest. |
 | `goose_builder` | The Go image, `golang:1.26.11-alpine`, and the goose module with its dependencies | Docker Hub, and the Go module proxy (`proxy.golang.org`, `sum.golang.org`) |
 | `pruner` | `turbo`, through `npx` | The npm registry |
 | `base`, `builder` | Debian package upgrades, `openssl`, `dumb-init`, `ca-certificates` | The Debian package repositories (`deb.debian.org`) |
