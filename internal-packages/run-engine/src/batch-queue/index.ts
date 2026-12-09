@@ -1136,7 +1136,7 @@ export class BatchQueue {
 
       span?.setAttribute("batch.processingDurationMs", processingDuration);
 
-      this.logger.info("Batch completed", {
+      this.logger.debug("Batch completed", {
         batchId,
         friendlyId: meta.friendlyId,
         successfulRunCount: result.successfulRunCount,

@@ -392,7 +392,7 @@ export class WorkerGroupTokenService extends WithRunEngine {
           return;
         }
 
-        logger.info("[WorkerGroupTokenService] Worker authenticated", {
+        logger.debug("[WorkerGroupTokenService] Worker authenticated", {
           instanceName,
           workerGroupId: workerGroup.id,
           tokenKind: workerGroup.tokenKind,

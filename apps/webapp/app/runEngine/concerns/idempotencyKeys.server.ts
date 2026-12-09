@@ -510,8 +510,7 @@ export class IdempotencyKeyConcern {
     // The idempotency key has expired
     if (existingRun.idempotencyKeyExpiresAt && existingRun.idempotencyKeyExpiresAt < new Date()) {
       logger.debug("[TriggerTaskService][call] Idempotency key has expired", {
-        idempotencyKey: request.options?.idempotencyKey,
-        run: existingRun,
+        runId: existingRun.id,
       });
 
       // Update the existing run to remove the idempotency key
@@ -526,7 +525,6 @@ export class IdempotencyKeyConcern {
     // If the existing run failed or was expired, we clear the key and do a new run
     if (shouldIdempotencyKeyBeCleared(existingRun.status)) {
       logger.debug("[TriggerTaskService][call] Idempotency key should be cleared", {
-        idempotencyKey: request.options?.idempotencyKey,
         runStatus: existingRun.status,
         runId: existingRun.id,
       });

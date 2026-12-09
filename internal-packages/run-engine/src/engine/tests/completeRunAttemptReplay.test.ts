@@ -1,7 +1,8 @@
-import { containerTestWithIsolatedRedis } from "@internal/testcontainers";
+import { assertNonNullable, containerTestWithIsolatedRedis } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
+import { Logger } from "@trigger.dev/core/logger";
 import type { RedisOptions } from "@internal/redis";
-import type { TaskRunExecutionResult } from "@trigger.dev/core/v3";
+import { stringifyIO, type TaskRunExecutionResult } from "@trigger.dev/core/v3";
 import type { PrismaClient } from "@trigger.dev/database";
 import { setTimeout } from "node:timers/promises";
 import { expect } from "vitest";
@@ -23,9 +24,10 @@ const flushedMetadata = {
   dataType: "application/json",
 };
 
-function createEngine(prisma: PrismaClient, redisOptions: RedisOptions) {
+function createEngine(prisma: PrismaClient, redisOptions: RedisOptions, logger?: Logger) {
   return new RunEngine({
     prisma,
+    logger,
     worker: {
       redis: redisOptions,
       workers: 1,
@@ -183,6 +185,99 @@ describe("RunEngine replayed attempt completion", () => {
           status: 400,
           metadata: { code: "SNAPSHOT_CONFLICT", latestSnapshotId: first.snapshot.id },
         });
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  containerTestWithIsolatedRedis(
+    "invalid flushed metadata is skipped and its values are not logged",
+    async ({ prisma, redisOptions }) => {
+      const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const logger = new Logger("RunEngine", "warn");
+      const warn = vi.spyOn(logger, "warn");
+      const engine = createEngine(prisma, redisOptions, logger);
+
+      try {
+        await setupBackgroundWorker(engine, environment, taskIdentifier);
+        const { runId, snapshotId } = await startAttempt(engine, prisma, environment);
+        const events = recordEvents(engine);
+
+        const secret = "value-that-must-not-be-logged";
+        const data = JSON.stringify({ operations: [{ type: "not-an-operation", key: secret }] });
+
+        await engine.completeRunAttempt({
+          runId,
+          snapshotId,
+          completion: {
+            ok: true,
+            id: runId,
+            output: "{}",
+            outputType: "application/json",
+            flushedMetadata: { data, dataType: "application/json" },
+          },
+        });
+
+        expect(events).toEqual(["runSucceeded"]);
+        const call = warn.mock.calls.find(([message]) =>
+          String(message).includes("failed to validate flushed metadata")
+        );
+        assertNonNullable(call);
+        expect(call[1]).toMatchObject({
+          runId,
+          issueCodes: ["invalid_union"],
+          issueCount: 1,
+          flushedMetadataBytes: Buffer.byteLength(data),
+        });
+        expect(JSON.stringify(call.slice(1))).not.toContain(secret);
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  containerTestWithIsolatedRedis(
+    "invalid flushed metadata under a customer-chosen key logs neither the key nor the value",
+    async ({ prisma, redisOptions }) => {
+      const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const logger = new Logger("RunEngine", "warn");
+      const warn = vi.spyOn(logger, "warn");
+      const engine = createEngine(prisma, redisOptions, logger);
+
+      try {
+        await setupBackgroundWorker(engine, environment, taskIdentifier);
+        const { runId, snapshotId } = await startAttempt(engine, prisma, environment);
+
+        // superjson splits its paths on dots, so keep the key dotless for the Date to survive.
+        const key = "jane_doe@example";
+        const value = new Date("2031-02-03T04:05:06.789Z");
+        // A Date survives super+json but isn't JSON, so the record entry fails validation.
+        const packet = await stringifyIO({ metadata: { [key]: value } });
+        assertNonNullable(packet.data);
+
+        await engine.completeRunAttempt({
+          runId,
+          snapshotId,
+          completion: {
+            ok: true,
+            id: runId,
+            output: "{}",
+            outputType: "application/json",
+            flushedMetadata: { data: packet.data, dataType: packet.dataType },
+          },
+        });
+
+        const call = warn.mock.calls.find(([message]) =>
+          String(message).includes("failed to validate flushed metadata")
+        );
+        assertNonNullable(call);
+        expect(call[1]).toMatchObject({ runId, issueCount: 1 });
+        const logged = JSON.stringify(call.slice(1));
+        expect(logged).not.toContain(key);
+        expect(logged).not.toContain("jane_doe");
+        expect(logged).not.toContain(value.toISOString());
+        expect(logged).not.toContain("2031");
       } finally {
         await engine.quit();
       }

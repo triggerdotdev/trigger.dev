@@ -4170,7 +4170,7 @@ export class RunQueue {
   #logWorkerQueuePushes(messages: DequeuedMessage[]) {
     // The dequeue scripts return only runs they pushed, so each one reached a worker queue.
     if (this._scriptMetrics.enabled) this._scriptMetrics.recordDequeueWait(messages);
-    this.logger.info("enqueueMessagesToWorkerQueues", {
+    this.logger.debug("enqueueMessagesToWorkerQueues", {
       service: this.name,
       operations: messages.map((message) => ({
         workerQueueKey: this.keys.workerQueueKey(this.#getWorkerQueueFromMessage(message.message)),

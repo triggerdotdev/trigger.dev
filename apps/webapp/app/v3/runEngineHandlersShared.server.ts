@@ -243,7 +243,7 @@ export async function handleBatchCompletion(
       await deps.tryCompleteBatch(batchId, result.organizationId);
     }
 
-    logger.info("Batch completion handled", {
+    logger.debug("Batch completion handled", {
       batchId,
       status,
       successfulRunCount,

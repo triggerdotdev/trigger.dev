@@ -112,7 +112,7 @@ const { action, loader } = createActionApiRoute(
       runCount: body.runCount,
       parentRunId: body.parentRunId,
       resumeParentOnCompletion: body.resumeParentOnCompletion,
-      idempotencyKey: body.idempotencyKey,
+      hasIdempotencyKey: body.idempotencyKey !== undefined,
       triggerVersion,
       isFromWorker,
       triggerClient,

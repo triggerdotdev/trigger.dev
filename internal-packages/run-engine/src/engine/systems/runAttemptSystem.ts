@@ -3323,8 +3323,11 @@ export class RunAttemptSystem {
         // non-JSON values in `operations[].value`). System ignores it.
         this.$.logger.warn("RunEngine.completeRunAttempt(): failed to validate flushed metadata", {
           runId,
-          flushedMetadata: completion.flushedMetadata,
-          error: metadata.error,
+          // The metadata is customer data, and so are its keys: log what kind of issue and how
+          // big it is, never a path or a value.
+          issueCodes: [...new Set(metadata.error.issues.map((issue) => issue.code))],
+          issueCount: metadata.error.issues.length,
+          flushedMetadataBytes: Buffer.byteLength(completion.flushedMetadata.data ?? ""),
         });
 
         return;

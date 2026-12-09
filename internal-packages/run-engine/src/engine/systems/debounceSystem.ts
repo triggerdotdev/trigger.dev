@@ -247,9 +247,8 @@ return 0
 
     if (result === "OK") {
       this.$.logger.debug("claimDebounceKey: claimed key", {
-        redisKey,
         claimId,
-        debounceKey,
+        environmentId,
       });
       return { claimed: true };
     }
@@ -260,8 +259,7 @@ return 0
     if (!existingValue) {
       // Key expired between SET and GET - rare race, return null to trigger retry
       this.$.logger.debug("claimDebounceKey: key expired between SET and GET", {
-        redisKey,
-        debounceKey,
+        environmentId,
       });
       return { claimed: false, existingRunId: null };
     }
@@ -269,8 +267,7 @@ return 0
     if (existingValue.startsWith("pending:")) {
       // Another server is creating the run - return null to trigger wait/retry
       this.$.logger.debug("claimDebounceKey: key is pending (another server is creating)", {
-        redisKey,
-        debounceKey,
+        environmentId,
         existingValue,
       });
       return { claimed: false, existingRunId: null };
@@ -278,8 +275,6 @@ return 0
 
     // It's a run ID
     this.$.logger.debug("claimDebounceKey: found existing run", {
-      redisKey,
-      debounceKey,
       existingRunId: existingValue,
     });
     return { claimed: false, existingRunId: existingValue };
@@ -317,7 +312,6 @@ return 0
 
     if (claimResult.claimed) {
       this.$.logger.debug("claimKeyForNewRun: claimed key, returning new", {
-        debounceKey: debounce.key,
         taskIdentifier,
         environmentId,
         claimId,
@@ -328,7 +322,6 @@ return 0
     if (claimResult.existingRunId) {
       // Another server registered a run while we were processing - handle it
       this.$.logger.debug("claimKeyForNewRun: found existing run, handling it", {
-        debounceKey: debounce.key,
         existingRunId: claimResult.existingRunId,
       });
       return await this.handleExistingRun({
@@ -343,7 +336,7 @@ return 0
 
     // Another server is creating (pending state) - wait for it
     this.$.logger.debug("claimKeyForNewRun: key is pending, waiting for existing run", {
-      debounceKey: debounce.key,
+      environmentId,
     });
     return await this.waitForExistingRun({
       environmentId,
@@ -379,8 +372,7 @@ return 0
       if (!value) {
         // Key expired or was deleted - atomically claim before returning "new"
         this.$.logger.debug("waitForExistingRun: key expired/deleted, claiming key", {
-          redisKey,
-          debounceKey: debounce.key,
+          environmentId,
           attempt: i + 1,
         });
         return await this.claimKeyForNewRun({
@@ -394,8 +386,6 @@ return 0
       if (!value.startsWith("pending:")) {
         // It's a run ID now - proceed with reschedule logic
         this.$.logger.debug("waitForExistingRun: found run ID, handling existing run", {
-          redisKey,
-          debounceKey: debounce.key,
           existingRunId: value,
           attempt: i + 1,
         });
@@ -410,8 +400,7 @@ return 0
       }
 
       this.$.logger.debug("waitForExistingRun: still pending, retrying", {
-        redisKey,
-        debounceKey: debounce.key,
+        environmentId,
         attempt: i + 1,
         value,
       });
@@ -423,8 +412,7 @@ return 0
     this.$.logger.warn(
       "waitForExistingRun: timed out waiting for pending claim, attempting conditional delete",
       {
-        redisKey,
-        debounceKey: debounce.key,
+        environmentId,
       }
     );
 
@@ -433,8 +421,7 @@ return 0
     if (deleteResult.deleted) {
       // Key was pending (or didn't exist) - atomically claim before returning "new"
       this.$.logger.debug("waitForExistingRun: stale pending key deleted, claiming key", {
-        redisKey,
-        debounceKey: debounce.key,
+        environmentId,
       });
       return await this.claimKeyForNewRun({
         environmentId,
@@ -449,8 +436,6 @@ return 0
     this.$.logger.debug(
       "waitForExistingRun: original server completed during timeout, handling existing run",
       {
-        redisKey,
-        debounceKey: debounce.key,
         existingRunId: deleteResult.existingRunId,
       }
     );
@@ -675,7 +660,6 @@ return 0
 
     this.$.logger.debug("handleExistingRun: fast-path skip, existing delayUntil already covers", {
       existingRunId,
-      debounceKey: debounce.key,
       newDelayUntil,
       currentDelayUntil: fullRun.delayUntil,
     });
@@ -712,7 +696,6 @@ return 0
         "handleExistingRun: lock contention, but existing run is no longer debounceable - rethrowing",
         {
           existingRunId,
-          debounceKey: debounce.key,
           status: fullRun?.status,
         }
       );
@@ -730,7 +713,6 @@ return 0
       "handleExistingRun: lock contention, returning existing run without rescheduling",
       {
         existingRunId,
-        debounceKey: debounce.key,
         currentDelayUntil: fullRun.delayUntil,
         mode: debounce.mode,
         hasUpdateData: !!debounce.updateData,
@@ -785,7 +767,6 @@ return 0
         // Run no longer exists or has no snapshot
         this.$.logger.debug("handleExistingRun: existing run not found or has no snapshot", {
           existingRunId,
-          debounceKey: debounce.key,
           error,
         });
         // Clean up stale Redis key and atomically claim before returning "new"
@@ -803,7 +784,6 @@ return 0
         this.$.logger.debug("handleExistingRun: existing run is no longer delayed", {
           existingRunId,
           executionStatus: snapshot.executionStatus,
-          debounceKey: debounce.key,
         });
         // Clean up Redis key and atomically claim before returning "new"
         await this.redis.del(redisKey);
@@ -829,7 +809,6 @@ return 0
       if (!existingRun) {
         this.$.logger.debug("handleExistingRun: existing run not found in database", {
           existingRunId,
-          debounceKey: debounce.key,
         });
         // Clean up stale Redis key and atomically claim before returning "new"
         await this.redis.del(redisKey);
@@ -862,7 +841,6 @@ return 0
       if (maxDelayUntil && newDelayUntil > maxDelayUntil) {
         this.$.logger.debug("handleExistingRun: max debounce duration would be exceeded", {
           existingRunId,
-          debounceKey: debounce.key,
           runCreatedAt,
           newDelayUntil,
           maxDelayUntil,
@@ -897,7 +875,6 @@ return 0
 
         this.$.logger.debug("handleExistingRun: rescheduled existing debounced run", {
           existingRunId,
-          debounceKey: debounce.key,
           newDelayUntil,
         });
       } else {
@@ -905,7 +882,6 @@ return 0
           "handleExistingRun: skipping reschedule, new delay is not later than current",
           {
             existingRunId,
-            debounceKey: debounce.key,
             currentDelayUntil,
             newDelayUntil,
           }
@@ -923,7 +899,6 @@ return 0
 
         this.$.logger.debug("handleExistingRun: updated run data for trailing mode", {
           existingRunId,
-          debounceKey: debounce.key,
         });
       }
 
@@ -980,7 +955,6 @@ return 0
           // We successfully claimed the key - return "new" to create the run
           // Caller will call registerDebouncedRun after creating the run
           this.$.logger.debug("handleDebounce: claimed key, returning new", {
-            debounceKey: debounce.key,
             taskIdentifier,
             environmentId,
             claimId,
@@ -993,7 +967,6 @@ return 0
         if (!claimResult.existingRunId) {
           // Another server is creating - wait and retry to get the run ID
           this.$.logger.debug("handleDebounce: key is pending, waiting for existing run", {
-            debounceKey: debounce.key,
             taskIdentifier,
             environmentId,
           });
@@ -1079,7 +1052,6 @@ return 0
               runId,
               environmentId,
               taskIdentifier,
-              debounceKey,
               claimId,
             });
             span.setAttribute("claimLost", true);
@@ -1094,7 +1066,6 @@ return 0
           runId,
           environmentId,
           taskIdentifier,
-          debounceKey,
           delayUntil,
           ttlMs,
           claimId,
@@ -1133,7 +1104,6 @@ return 0
     this.$.logger.debug("clearDebounceKey: cleared debounce key mapping", {
       environmentId,
       taskIdentifier,
-      debounceKey,
     });
   }
 
