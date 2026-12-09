@@ -37,18 +37,18 @@ describe("formatCommandForDiagnostics", () => {
 const images: Array<[BuildRuntime, string, string]> = [
   [
     "node",
-    "triggerdotdev/node:24-bookworm@sha256:5e793c37441944a967373ccaa870eeadd53b002659833df18a1c6cc60ee3cd88",
-    "triggerdotdev/node:24-bookworm-build@sha256:a06fb6ae57b679ef6d26ced9665344fb975ea82c111838a42bf29255184de502",
+    "triggerdotdev/node:24-bookworm@sha256:1f6a2ef17aa800d3aefdfffef610c9b06e3e5a40cb4f57a2ebf882ad7923d47e",
+    "triggerdotdev/node:24-bookworm-build@sha256:f3c568e5fb5b2099b4c40c413505c201fa29b02cc88441b5a8c85b840fe50d5f",
   ],
   [
     "node-24",
-    "triggerdotdev/node:24-bookworm@sha256:5e793c37441944a967373ccaa870eeadd53b002659833df18a1c6cc60ee3cd88",
-    "triggerdotdev/node:24-bookworm-build@sha256:a06fb6ae57b679ef6d26ced9665344fb975ea82c111838a42bf29255184de502",
+    "triggerdotdev/node:24-bookworm@sha256:1f6a2ef17aa800d3aefdfffef610c9b06e3e5a40cb4f57a2ebf882ad7923d47e",
+    "triggerdotdev/node:24-bookworm-build@sha256:f3c568e5fb5b2099b4c40c413505c201fa29b02cc88441b5a8c85b840fe50d5f",
   ],
   [
     "node-26",
-    "triggerdotdev/node:26-bookworm@sha256:b3bc8ac5962eb3fd94ea4a52d48f98b4844d036214222d14222b08ca0190e17e",
-    "triggerdotdev/node:26-bookworm-build@sha256:d9d5fcf3fef64b235b901a343d1fb6e9723c8521ac4e2f9a36a90c94874b3300",
+    "triggerdotdev/node:26-bookworm@sha256:864bf50b33c0c540597e2103e880041d35918721618f7f177f22502f84fed47d",
+    "triggerdotdev/node:26-bookworm-build@sha256:8a824fe09b8a235d3867cc182d4383f0dc332014f20a3a5416f0795fd8f088fc",
   ],
   [
     "bun",

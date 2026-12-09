@@ -902,13 +902,13 @@ export const BASE_IMAGE: Record<BuildRuntime, string> = {
   "bun-legacy": BUN_LEGACY_BASE_IMAGE,
   "bun-1.4":
     "triggerdotdev/bun:1.4-bookworm@sha256:ea45da91013847ccae499d91e9a569a258880bb0c8763b787947b23415554875",
-  node: "triggerdotdev/node:24-bookworm@sha256:5e793c37441944a967373ccaa870eeadd53b002659833df18a1c6cc60ee3cd88",
+  node: "triggerdotdev/node:24-bookworm@sha256:1f6a2ef17aa800d3aefdfffef610c9b06e3e5a40cb4f57a2ebf882ad7923d47e",
   "node-22":
-    "triggerdotdev/node:22-bookworm@sha256:fbff16cfafe759265990b1d221024fa23b1d22ecbd15aec9b6723293bb6d4b47",
+    "triggerdotdev/node:22-bookworm@sha256:d5d5dc9aaca28cd89b06ad659e461f3c8b1dab4a3f05df8e6db0a77e01f09196",
   "node-24":
-    "triggerdotdev/node:24-bookworm@sha256:5e793c37441944a967373ccaa870eeadd53b002659833df18a1c6cc60ee3cd88",
+    "triggerdotdev/node:24-bookworm@sha256:1f6a2ef17aa800d3aefdfffef610c9b06e3e5a40cb4f57a2ebf882ad7923d47e",
   "node-26":
-    "triggerdotdev/node:26-bookworm@sha256:b3bc8ac5962eb3fd94ea4a52d48f98b4844d036214222d14222b08ca0190e17e",
+    "triggerdotdev/node:26-bookworm@sha256:864bf50b33c0c540597e2103e880041d35918721618f7f177f22502f84fed47d",
 };
 
 export const BUILD_IMAGE: Record<BuildRuntime, string> = {
@@ -916,13 +916,13 @@ export const BUILD_IMAGE: Record<BuildRuntime, string> = {
   "bun-legacy": BUN_LEGACY_BUILD_IMAGE,
   "bun-1.4":
     "triggerdotdev/bun:1.4-bookworm-build@sha256:84de22f86f6934b3b4e4ede26fd92c8d66d2855e52de207e5754996762a03f78",
-  node: "triggerdotdev/node:24-bookworm-build@sha256:a06fb6ae57b679ef6d26ced9665344fb975ea82c111838a42bf29255184de502",
+  node: "triggerdotdev/node:24-bookworm-build@sha256:f3c568e5fb5b2099b4c40c413505c201fa29b02cc88441b5a8c85b840fe50d5f",
   "node-22":
-    "triggerdotdev/node:22-bookworm-build@sha256:de596e0723275d046710b19982cf3358f4a6ba84ecb51ef81db145b24924c3ac",
+    "triggerdotdev/node:22-bookworm-build@sha256:aa50dd30fd74604d7059d2869066d2f7844761281bbf1c824c4f062234068be1",
   "node-24":
-    "triggerdotdev/node:24-bookworm-build@sha256:a06fb6ae57b679ef6d26ced9665344fb975ea82c111838a42bf29255184de502",
+    "triggerdotdev/node:24-bookworm-build@sha256:f3c568e5fb5b2099b4c40c413505c201fa29b02cc88441b5a8c85b840fe50d5f",
   "node-26":
-    "triggerdotdev/node:26-bookworm-build@sha256:d9d5fcf3fef64b235b901a343d1fb6e9723c8521ac4e2f9a36a90c94874b3300",
+    "triggerdotdev/node:26-bookworm-build@sha256:8a824fe09b8a235d3867cc182d4383f0dc332014f20a3a5416f0795fd8f088fc",
 };
 
 // Preinstalled in the published base images; must match base-images/images.json
