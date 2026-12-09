@@ -61,6 +61,7 @@ export const TaskRunV2 = z.object({
   worker_lane: z.string().default(""),
   buffer_item_count: z.number().int().default(0),
   buffer_key: z.string().default(""),
+  replayed_from_friendly_id: z.string().default(""),
   _version: z.string(),
   _is_deleted: z.number().int().default(0),
 });
@@ -129,6 +130,7 @@ export const TASK_RUN_COLUMNS = [
   "worker_lane",
   "buffer_item_count",
   "buffer_key",
+  "replayed_from_friendly_id",
 ] as const;
 
 export type TaskRunColumnName = (typeof TASK_RUN_COLUMNS)[number];
@@ -204,6 +206,7 @@ export type TaskRunFieldTypes = {
   worker_lane: string;
   buffer_item_count: number;
   buffer_key: string;
+  replayed_from_friendly_id: string;
 };
 
 /**
@@ -378,6 +381,7 @@ export type TaskRunInsertArray = [
   worker_lane: string,
   buffer_item_count: number,
   buffer_key: string,
+  replayed_from_friendly_id: string,
 ];
 
 /**
@@ -648,6 +652,51 @@ export function getChildRunStatusCounts(ch: ClickhouseReader, settings?: ClickHo
     `,
     schema: ChildRunStatusCountsQueryResult,
     params: ChildRunStatusCountsQueryParams,
+    settings,
+  });
+}
+
+export const LatestReplaysQueryResult = z.object({
+  replayed_from_friendly_id: z.string(),
+  friendly_id: z.string(),
+  status: z.string(),
+});
+
+export type LatestReplaysQueryResult = z.infer<typeof LatestReplaysQueryResult>;
+
+export const LatestReplaysQueryParams = z.object({
+  organizationId: z.string(),
+  projectId: z.string(),
+  environmentId: z.string(),
+  replayedFromFriendlyIds: z.array(z.string()).min(1),
+  since: z.number().int(),
+});
+
+/**
+ * The latest replay in the same environment of each given run.
+ * A replay is created after its original, so `since` is at most the oldest original's created_at.
+ * `replayed_from_friendly_id` never changes after insert, so it is safe in PREWHERE with FINAL.
+ */
+export function getLatestReplays(ch: ClickhouseReader, settings?: ClickHouseSettings) {
+  return ch.query({
+    name: "getLatestReplays",
+    query: `
+    SELECT
+        replayed_from_friendly_id,
+        argMax(friendly_id, (created_at, run_id)) AS friendly_id,
+        argMax(status, (created_at, run_id)) AS status
+    FROM trigger_dev.task_runs_v2 FINAL
+    PREWHERE replayed_from_friendly_id IN {replayedFromFriendlyIds: Array(String)}
+    WHERE
+        organization_id = {organizationId: String}
+        AND project_id = {projectId: String}
+        AND environment_id = {environmentId: String}
+        AND created_at >= fromUnixTimestamp64Milli({since: Int64})
+        AND _is_deleted = 0
+    GROUP BY replayed_from_friendly_id
+    `,
+    schema: LatestReplaysQueryResult,
+    params: LatestReplaysQueryParams,
     settings,
   });
 }

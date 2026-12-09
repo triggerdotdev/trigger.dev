@@ -187,6 +187,7 @@ export async function loadTaskDetailPage({
       cursor,
       direction,
       includeHasAnyRuns: true,
+      includeLatestReplays: true,
       columns,
     })
     .catch((error) => {

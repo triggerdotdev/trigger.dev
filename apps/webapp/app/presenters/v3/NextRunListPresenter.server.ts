@@ -12,6 +12,7 @@ import { findDisplayableEnvironment } from "~/models/runtimeEnvironment.server";
 import { getTaskIdentifiers } from "~/models/task.server";
 import { RunsRepository } from "~/services/runsRepository/runsRepository.server";
 import { env } from "~/env.server";
+import { logger } from "~/services/logger.server";
 import {
   createCache,
   createLRUMemoryStore,
@@ -88,6 +89,8 @@ export type RunListOptions = {
   pageSize?: number;
   // Run the empty-state "has any run ever" probe. Only the runs list consumes it.
   includeHasAnyRuns?: boolean;
+  // Look up each run's latest replay for the table's replay badge.
+  includeLatestReplays?: boolean;
   /**
    * Visible-column set used to derive the Postgres select. Omitted => the
    * default select (all fields, no payload/output). Provided by the list route
@@ -100,6 +103,11 @@ export type RunListOptions = {
 };
 
 const DEFAULT_PAGE_SIZE = 25;
+
+// Bounds the replay lookup on pages whose runs span a long time. Older replays get no badge.
+const REPLAY_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+
+export type LatestReplay = { friendlyId: string; status: TaskRunStatus };
 
 export type NextRunList = Awaited<ReturnType<NextRunListPresenter["call"]>>;
 export type NextRunListItem = NextRunList["runs"][0];
@@ -155,6 +163,47 @@ export class NextRunListPresenter {
     return result.val ?? false;
   }
 
+  // The badge is extra context, so a failed lookup shows the page without it.
+  async #latestReplays(
+    organizationId: string,
+    projectId: string,
+    environmentId: string,
+    runs: { friendlyId: string; createdAt: Date }[]
+  ): Promise<Map<string, LatestReplay>> {
+    const replays = new Map<string, LatestReplay>();
+    if (runs.length === 0) return replays;
+
+    // The client returns some errors and throws others (e.g. reading the response body).
+    const [error, rows] = await this.clickhouse.taskRuns
+      .getLatestReplays({
+        organizationId,
+        projectId,
+        environmentId,
+        replayedFromFriendlyIds: runs.map((run) => run.friendlyId),
+        since: Math.max(
+          Math.min(...runs.map((run) => run.createdAt.getTime())),
+          Date.now() - REPLAY_LOOKBACK_MS
+        ),
+      })
+      .catch((thrown: unknown) => [thrown, null] as const);
+
+    if (error || !rows) {
+      logger.warn("Runs list replay lookup failed", {
+        environmentId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return replays;
+    }
+
+    for (const row of rows) {
+      replays.set(row.replayed_from_friendly_id, {
+        friendlyId: row.friendly_id,
+        status: row.status as TaskRunStatus,
+      });
+    }
+    return replays;
+  }
+
   public async call(
     organizationId: string,
     environmentId: string,
@@ -185,6 +234,7 @@ export class NextRunListPresenter {
       cursor,
       pageSize = DEFAULT_PAGE_SIZE,
       includeHasAnyRuns = false,
+      includeLatestReplays = false,
       columns,
     }: RunListOptions
   ) {
@@ -324,14 +374,15 @@ export class NextRunListPresenter {
 
     let hasAnyRuns = runs.length > 0;
 
-    if (!hasAnyRuns && includeHasAnyRuns) {
-      hasAnyRuns = await this.#anyRunExistsInEnv(
-        runsRepository,
-        organizationId,
-        projectId,
-        environmentId
-      );
-    }
+    const [latestReplays, anyRunExists] = await Promise.all([
+      includeLatestReplays
+        ? this.#latestReplays(organizationId, projectId, environmentId, runs)
+        : Promise.resolve(new Map<string, LatestReplay>()),
+      !hasAnyRuns && includeHasAnyRuns
+        ? this.#anyRunExistsInEnv(runsRepository, organizationId, projectId, environmentId)
+        : Promise.resolve(hasAnyRuns),
+    ]);
+    hasAnyRuns = anyRunExists;
 
     return {
       runs: runs.map((run) => {
@@ -387,6 +438,7 @@ export class NextRunListPresenter {
           taskKind: annotations?.taskKind ?? "STANDARD",
           /** Set on a buffered task's runs: the window's item count, close and buffer key. */
           buffer: annotations?.buffer ?? null,
+          latestReplay: latestReplays.get(run.friendlyId) ?? null,
         };
       }),
       pagination: {

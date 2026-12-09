@@ -128,6 +128,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     projectId: project.id,
     ...filters,
     includeHasAnyRuns: true,
+    includeLatestReplays: true,
     columns: getRunColumnsForSelect(request),
   });
 

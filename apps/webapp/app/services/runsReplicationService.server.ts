@@ -1640,6 +1640,7 @@ export class RunsReplicationService {
       // A buffered task's run with no window annotation was a direct trigger: one item.
       annotations?.buffer?.itemCount ?? (annotations?.taskKind === "BUFFERED" ? 1 : 0), // buffer_item_count
       annotations?.buffer?.bufferKey ?? "", // buffer_key
+      run.replayedFromTaskRunFriendlyId ?? "", // replayed_from_friendly_id
     ];
   }
 

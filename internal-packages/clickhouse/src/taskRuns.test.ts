@@ -5,6 +5,7 @@ import {
   TASK_RUN_INDEX,
   composeTaskRunVersion,
   getChildRunStatusCounts,
+  getLatestReplays,
   getTaskRunsQueryBuilder,
   insertRawTaskRunPayloadsCompactArrays,
   insertTaskRunsCompactArrays,
@@ -98,6 +99,7 @@ describe("Task Runs V2", () => {
       "", // worker_lane
       0, // buffer_item_count
       "", // buffer_key
+      "", // replayed_from_friendly_id
     ];
 
     const [insertError, insertResult] = await insert([taskRunData]);
@@ -246,6 +248,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const [insertError, insertResult] = await insert([taskRunData]);
@@ -351,6 +354,7 @@ describe("Task Runs V2", () => {
       "", // worker_lane
       0, // buffer_item_count
       "", // buffer_key
+      "", // replayed_from_friendly_id
     ];
 
     const run2: TaskRunInsertArray = [
@@ -414,6 +418,7 @@ describe("Task Runs V2", () => {
       "", // worker_lane
       0, // buffer_item_count
       "", // buffer_key
+      "", // replayed_from_friendly_id
     ];
 
     const [insertError, insertResult] = await insert([run1, run2]);
@@ -524,6 +529,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const [_insertError, _insertResult] = await insert([taskRun]);
@@ -642,6 +648,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const childA_v1: TaskRunInsertArray = [
@@ -705,6 +712,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const childA_v2: TaskRunInsertArray = [...childA_v1];
@@ -772,6 +780,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const childDeleted_v1: TaskRunInsertArray = [
@@ -835,6 +844,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const childDeleted_v2: TaskRunInsertArray = [...childDeleted_v1];
@@ -889,6 +899,107 @@ describe("Task Runs V2", () => {
           root_run_id: "root_run_1",
           status: "EXECUTING",
           count: 1,
+        },
+      ]);
+    }
+  );
+
+  clickhouseTest(
+    "should return the latest replay of each run, with its current status",
+    async ({ clickhouseContainer }) => {
+      const client = new ClickhouseClient({
+        name: "test",
+        url: clickhouseContainer.getConnectionUrl(),
+      });
+      const insert = insertTaskRunsCompactArrays(client, { async_insert: 0 });
+
+      const createdAt = new Date("2025-05-01T12:00:00.000Z").getTime();
+      const row = (
+        runId: string,
+        offsetMs: number,
+        status: string,
+        version: string,
+        replayedFrom = ""
+      ): TaskRunInsertArray => {
+        const r = new Array(TASK_RUN_INDEX.replayed_from_friendly_id + 1).fill("") as unknown[];
+        Object.assign(r, {
+          [TASK_RUN_INDEX.environment_id]: "env_replay",
+          [TASK_RUN_INDEX.organization_id]: "org_replay",
+          [TASK_RUN_INDEX.project_id]: "project_replay",
+          [TASK_RUN_INDEX.run_id]: runId,
+          [TASK_RUN_INDEX.friendly_id]: `run_${runId}`,
+          [TASK_RUN_INDEX.created_at]: createdAt + offsetMs,
+          [TASK_RUN_INDEX.updated_at]: createdAt + offsetMs,
+          [TASK_RUN_INDEX.status]: status,
+          [TASK_RUN_INDEX.environment_type]: "DEVELOPMENT",
+          [TASK_RUN_INDEX.engine]: "V2",
+          [TASK_RUN_INDEX.output]: { data: null },
+          [TASK_RUN_INDEX.error]: { data: null },
+          [TASK_RUN_INDEX.tags]: [],
+          [TASK_RUN_INDEX.bulk_action_group_ids]: [],
+          [TASK_RUN_INDEX._version]: version,
+          [TASK_RUN_INDEX._is_deleted]: 0,
+          [TASK_RUN_INDEX.is_test]: false,
+          [TASK_RUN_INDEX.replayed_from_friendly_id]: replayedFrom,
+        });
+        for (const key of [
+          "attempt",
+          "depth",
+          "usage_duration_ms",
+          "cost_in_cents",
+          "base_cost_in_cents",
+          "buffer_item_count",
+        ] as const) {
+          r[TASK_RUN_INDEX[key]] = 0;
+        }
+        for (const key of [
+          "queue_timestamp",
+          "completed_at",
+          "started_at",
+          "executed_at",
+          "delay_until",
+          "queued_at",
+          "expired_at",
+          "max_duration_in_seconds",
+          "is_warm_start",
+        ] as const) {
+          r[TASK_RUN_INDEX[key]] = null;
+        }
+        return r as TaskRunInsertArray;
+      };
+
+      const [insertError] = await insert([
+        row("original", 0, "COMPLETED_WITH_ERRORS", "1"),
+        row("first_replay", 1_000, "COMPLETED_WITH_ERRORS", "1", "run_original"),
+        row("second_replay", 2_000, "EXECUTING", "1", "run_original"),
+        row("deleted_replay", 3_000, "EXECUTING", "1", "run_original"),
+        row("not_replayed", 0, "COMPLETED_WITH_ERRORS", "1"),
+      ]);
+      expect(insertError).toBeNull();
+      // Newer versions in their own part. FINAL must return the finished status and drop the
+      // deleted replay, whose older version would otherwise be the latest.
+      const deleted = row("deleted_replay", 3_000, "EXECUTING", "2", "run_original");
+      deleted[TASK_RUN_INDEX._is_deleted] = 1;
+      const [updateError] = await insert([
+        row("second_replay", 2_000, "COMPLETED_SUCCESSFULLY", "2", "run_original"),
+        deleted,
+      ]);
+      expect(updateError).toBeNull();
+
+      const [queryError, result] = await getLatestReplays(client)({
+        organizationId: "org_replay",
+        projectId: "project_replay",
+        environmentId: "env_replay",
+        replayedFromFriendlyIds: ["run_original", "run_not_replayed"],
+        since: createdAt,
+      });
+
+      expect(queryError).toBeNull();
+      expect(result).toEqual([
+        {
+          replayed_from_friendly_id: "run_original",
+          friendly_id: "run_second_replay",
+          status: "COMPLETED_SUCCESSFULLY",
         },
       ]);
     }
@@ -1018,6 +1129,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const rdsSnapshot: TaskRunInsertArray = [...base];
@@ -1127,6 +1239,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const earlier: TaskRunInsertArray = [...base];
@@ -1236,6 +1349,7 @@ describe("Task Runs V2", () => {
         "", // worker_lane
         0, // buffer_item_count
         "", // buffer_key
+        "", // replayed_from_friendly_id
       ];
 
       const rdsSnapshot: TaskRunInsertArray = [...base];

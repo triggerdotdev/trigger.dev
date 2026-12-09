@@ -60,6 +60,7 @@ import {
   TaskRunStatusCombo,
 } from "./TaskRunStatus";
 import { RunStatusCellTooltip } from "./RunStatusCellTooltip";
+import { ReplayedBadge } from "./ReplayedBadge";
 import { TaskTriggerSourceIcon } from "./TaskTriggerSource";
 import { useOptimisticLocation } from "~/hooks/useOptimisticLocation";
 import { useSearchParams } from "~/hooks/useSearchParam";
@@ -207,7 +208,10 @@ const STANDARD_RENDERERS: Record<string, StandardColumnRenderer> = {
       </TableHeaderCell>
     ),
     cell: ({ run, path, childrenStatusesBasePath }) => (
-      <TableCell to={path}>
+      <TableCell
+        to={path}
+        trailingContent={run.latestReplay ? <ReplayedBadge replay={run.latestReplay} /> : undefined}
+      >
         {run.rootTaskRunId === null && childrenStatusesBasePath ? (
           <RunStatusCellTooltip
             friendlyId={run.friendlyId}

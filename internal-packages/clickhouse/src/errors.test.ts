@@ -64,6 +64,7 @@ function failedRun(runId: string, createdAt: number, completedAt: number): TaskR
     "", // worker_lane
     0, // buffer_item_count
     "", // buffer_key
+    "", // replayed_from_friendly_id
   ];
 }
 

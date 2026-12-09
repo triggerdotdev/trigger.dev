@@ -5,6 +5,7 @@ import { useInterval } from "~/hooks/useInterval";
 import type { NextRunListItem } from "~/presenters/v3/NextRunListPresenter.server";
 import type { loader as liveRunsLoader } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.runs.live";
 import { stripBulkInspectorUiParams } from "./shouldRevalidateRunsList";
+import { isFinalRunStatus } from "~/v3/taskStatus";
 
 const RUNS_PAGINATION_SEARCH_PARAMS = ["cursor", "direction"] as const;
 const RUNS_POLL_INTERVAL_MS = 3000;
@@ -72,6 +73,11 @@ function patchVisibleRunsWithLiveUpdates(currentRuns: ListedRun[], liveRuns: Liv
   const updatesById = new Map(liveRuns.map((run) => [run.friendlyId, run]));
 
   return currentRuns.map((run) => {
+    const replayUpdate = run.latestReplay && updatesById.get(run.latestReplay.friendlyId);
+    if (replayUpdate && run.latestReplay) {
+      run = { ...run, latestReplay: { ...run.latestReplay, status: replayUpdate.status } };
+    }
+
     const update = updatesById.get(run.friendlyId);
     if (!update) return run;
 
@@ -228,8 +234,13 @@ export function useRunsLiveReload({
   const activeRunIdsParam = useMemo(
     () =>
       visibleRuns
-        .filter((run) => !run.hasFinished)
-        .map((run) => run.friendlyId)
+        .flatMap((run) => [
+          ...(run.hasFinished ? [] : [run.friendlyId]),
+          // Keeps a replay badge current, also when the replay row is filtered out.
+          ...(run.latestReplay && !isFinalRunStatus(run.latestReplay.status)
+            ? [run.latestReplay.friendlyId]
+            : []),
+        ])
         .join(","),
     [visibleRuns]
   );

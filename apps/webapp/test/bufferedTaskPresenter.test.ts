@@ -21,7 +21,7 @@ function row(
     "env_1", "org_1", "proj_1", runId, createdAt, createdAt, createdAt, "COMPLETED_SUCCESSFULLY",
     "PRODUCTION", `friendly_${runId}`, 1, "V2", task, `task/${task}`, "", "", null, null, null, null,
     null, null, 0, 0, 0, {}, {}, "", [], "1", "1", "1", "small-1x", "", "", 0, "", "", "", "", "", "",
-    false, "1", 0, "", [], "", "", "", null, "", "", "", null, "", "", "", 0, "",
+    false, "1", 0, "", [], "", "", "", null, "", "", "", null, "", "", "", 0, "", "",
   ];
   r[TASK_RUN_INDEX.buffer_item_count] = items;
   r[TASK_RUN_INDEX.buffer_key] = bufferKey;

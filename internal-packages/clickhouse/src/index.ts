@@ -11,6 +11,7 @@ import {
   getTaskActivityQueryBuilder,
   getCurrentRunningStats,
   getChildRunStatusCounts,
+  getLatestReplays,
   getAverageDurations,
   getTaskUsageByOrganization,
   getTaskRunsCountQueryBuilder,
@@ -333,6 +334,7 @@ export class ClickHouse {
       getTaskActivity: getTaskActivityQueryBuilder(this.reader),
       getCurrentRunningStats: getCurrentRunningStats(this.reader),
       getChildRunStatusCounts: getChildRunStatusCounts(this.reader),
+      getLatestReplays: getLatestReplays(this.reader, { max_execution_time: 2 }),
       getAverageDurations: getAverageDurations(this.reader),
       getTaskUsageByOrganization: getTaskUsageByOrganization(this.reader),
     };
