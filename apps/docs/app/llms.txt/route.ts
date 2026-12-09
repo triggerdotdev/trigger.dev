@@ -31,6 +31,7 @@ export function GET() {
     "",
     "## For agents",
     "",
+    "- Import from `@trigger.dev/sdk`. The `@trigger.dev/sdk/v3` path is deprecated.",
     `- [Full docs as one file](${docsUrl}/llms-full.txt), or one section at a time: ${sections
       .map((s) => `[${s}](${docsUrl}/llms-full/${sectionFile(s)})`)
       .join(", ")}`,
