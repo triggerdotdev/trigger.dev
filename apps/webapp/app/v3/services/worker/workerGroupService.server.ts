@@ -1,5 +1,5 @@
 import type { WorkerInstanceGroup, WorkloadType } from "@trigger.dev/database";
-import { WorkerInstanceGroupType } from "@trigger.dev/database";
+import { Prisma, WorkerInstanceGroupType } from "@trigger.dev/database";
 import { WithRunEngine } from "../baseService.server";
 import { isWorkerGroupAllowedForProject } from "./workerGroupAccess";
 import { WorkerGroupTokenService } from "./workerGroupTokenService.server";
@@ -132,6 +132,46 @@ export class WorkerGroupService extends WithRunEngine {
         description,
       },
     });
+  }
+
+  /**
+    Turns the enqueue fast path on or off for a worker group. Nothing else on the group changes.
+    Returns undefined if the group doesn't exist.
+    */
+  async setWorkerGroupFastPath({
+    workerGroupId,
+    enableFastPath,
+  }: {
+    workerGroupId: string;
+    enableFastPath: boolean;
+  }) {
+    const workerGroup = await this._prisma.workerInstanceGroup.findUnique({
+      where: { id: workerGroupId },
+      select: { enableFastPath: true },
+    });
+
+    if (!workerGroup) {
+      return;
+    }
+
+    let updatedWorkerGroup: WorkerInstanceGroup;
+    try {
+      updatedWorkerGroup = await this._prisma.workerInstanceGroup.update({
+        where: { id: workerGroupId },
+        data: { enableFastPath },
+      });
+    } catch (error) {
+      // Deleted between the read and the update
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+        return;
+      }
+      throw error;
+    }
+
+    return {
+      workerGroup: updatedWorkerGroup,
+      previousEnableFastPath: workerGroup.enableFastPath,
+    };
   }
 
   /**
