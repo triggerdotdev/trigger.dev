@@ -17,6 +17,8 @@ export type OrganizationAccessTokenAuthenticationResult = {
   tokenId: string;
   /** `SYSTEM` for tokens the platform mints for itself, such as a build's credentials. */
   type: OrganizationAccessTokenType;
+  /** When the token stops working, if it expires. Anything minted from it shouldn't outlive it. */
+  expiresAt?: Date | null;
 };
 
 const AuthorizationHeaderSchema = z.string().regex(/^Bearer .+$/);
@@ -92,6 +94,7 @@ export async function authenticateOrganizationAccessToken(
     organizationId: organizationAccessToken.organizationId,
     tokenId: organizationAccessToken.id,
     type: organizationAccessToken.type,
+    expiresAt: organizationAccessToken.expiresAt,
   };
 }
 

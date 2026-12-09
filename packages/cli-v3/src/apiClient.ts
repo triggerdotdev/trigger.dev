@@ -569,6 +569,19 @@ export class CliApiClient {
     );
   }
 
+  /** Exchanges a PAT or OAT for a short-lived deploy-only key for the environment or branch. */
+  async createDeployKey({ projectRef, env }: { projectRef: string; env: string }) {
+    if (!this.accessToken) {
+      throw new Error("createDeployKey: No access token");
+    }
+
+    return wrapZodFetch(
+      GetProjectEnvResponse,
+      `${this.apiURL}/api/v1/projects/${projectRef}/${env}/deploy-key`,
+      { method: "POST", headers: this.getHeaders() }
+    );
+  }
+
   async upsertBranch(projectRef: string, body: UpsertBranchRequestBody) {
     if (!this.accessToken) {
       throw new Error("upsertBranch: No access token");

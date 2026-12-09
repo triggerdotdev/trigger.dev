@@ -519,6 +519,7 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     env: options.env,
     branch,
     profile: options.profile,
+    deployKey: true,
   });
 
   if (!projectClient) {
@@ -818,7 +819,6 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     apiKey: projectClient.client.accessToken!,
     apiClient: projectClient.client,
     branchName: branch,
-    authAccessToken: authorization.auth.accessToken,
     compilationPath: destination.path,
     buildEnvVars: buildManifest.build.env,
     buildsMachineImages: isLocalBuild && deployment.supportsMachineImages,
@@ -1974,7 +1974,6 @@ async function buildAndFinalizeFromBundle({
   deployment,
   options,
   dashboardUrl,
-  authAccessToken,
   compilationPath,
   buildEnvVars,
   branch,
@@ -1986,7 +1985,6 @@ async function buildAndFinalizeFromBundle({
   deployment: Deployment;
   options: DeployCommandOptions;
   dashboardUrl: string;
-  authAccessToken: string;
   compilationPath: string;
   buildEnvVars: Record<string, string | undefined> | undefined;
   branch: string | undefined;
@@ -2046,7 +2044,6 @@ async function buildAndFinalizeFromBundle({
     apiKey: apiClient.accessToken!,
     apiClient,
     branchName: branch,
-    authAccessToken,
     compilationPath,
     buildEnvVars,
     buildsMachineImages: isLocalBuild && deployment.supportsMachineImages,
@@ -2332,6 +2329,7 @@ async function handleFromBundleDeploy({
     env: options.env,
     branch,
     profile: options.profile,
+    deployKey: true,
   });
 
   if (!projectClient) {
@@ -2418,7 +2416,6 @@ async function handleFromBundleDeploy({
     deployment,
     options,
     dashboardUrl,
-    authAccessToken: auth.accessToken,
     compilationPath: bundlePath,
     buildEnvVars,
     branch,

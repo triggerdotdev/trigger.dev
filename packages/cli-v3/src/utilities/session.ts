@@ -101,6 +101,8 @@ export type GetEnvOptions = {
   env: string;
   branch?: string;
   profile: string;
+  /** Exchange a PAT or OAT for a short-lived deploy-only key instead of the environment's root key. */
+  deployKey?: boolean;
 };
 
 export async function getProjectClient(options: GetEnvOptions) {
@@ -117,12 +119,15 @@ export async function getProjectClient(options: GetEnvOptions) {
     return;
   }
 
-  const apiClient = new CliApiClient(options.apiUrl, options.accessToken);
-
-  const projectEnv = await apiClient.getProjectEnv({
-    projectRef: options.projectRef,
-    env: options.env,
-  });
+  const projectEnv =
+    options.deployKey && !apiKeyEnv
+      ? await new CliApiClient(options.apiUrl, options.accessToken, options.branch).createDeployKey(
+          { projectRef: options.projectRef, env: options.env }
+        )
+      : await new CliApiClient(options.apiUrl, options.accessToken).getProjectEnv({
+          projectRef: options.projectRef,
+          env: options.env,
+        });
 
   if (!projectEnv.success) {
     if (projectEnv.error === "Project not found") {

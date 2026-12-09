@@ -37,7 +37,6 @@ export interface BuildImageOptions {
   builder: string;
 
   // Flattened properties from nested structures
-  authAccessToken: string;
   imageTag: string;
   deploymentId: string;
   deploymentVersion: string;
@@ -74,7 +73,6 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
     push,
     authenticateToRegistry,
     load,
-    authAccessToken,
     imageTag,
     deploymentId,
     deploymentVersion,
@@ -140,7 +138,6 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
   }
 
   return remoteBuildImage({
-    auth: authAccessToken,
     buildId: externalBuildId,
     buildToken: externalBuildToken,
     buildProjectId: externalBuildProjectId,
@@ -166,7 +163,6 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
 }
 
 interface DepotBuildImageOptions {
-  auth: string;
   buildId: string;
   buildToken: string;
   buildProjectId: string;

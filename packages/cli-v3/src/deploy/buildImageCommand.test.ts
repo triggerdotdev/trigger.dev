@@ -32,7 +32,6 @@ const { buildImage } = await import("./buildImage.js");
 
 const options = {
   imagePlatform: "linux/amd64",
-  authAccessToken: "access-token",
   imageTag: "registry.example.com/proj:1",
   deploymentId: "deployment_1",
   deploymentVersion: "1",

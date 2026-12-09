@@ -710,7 +710,9 @@ export class TaskRunProcess {
       return false;
     }
 
-    return this._child.connected;
+    // `exit` can fire before the IPC channel disconnects, so `connected` alone can call a dead child healthy.
+    const exited = this._child.exitCode !== null || this._child.signalCode !== null;
+    return !exited && this._child.connected;
   }
 
   static parseExecuteError(error: unknown, dockerMode = true): TaskRunInternalError {
