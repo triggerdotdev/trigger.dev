@@ -22,7 +22,7 @@ The guide has 3 parts:
 2. **[Connect the Clerk `user.created` webhook](#connect-the-clerk-user-created-webhook):** send Clerk's `user.created` webhook to Trigger.dev.
 3. **[Sign up and approve the email](#sign-up-and-approve-the-email):** watch the agent run, then approve its draft.
 
-The code is in the [clerk-onboarding-agent repo](https://github.com/Timonwa/clerk-onboarding-agent). For the full build, step by step, read [Build an AI onboarding agent with Clerk and Trigger.dev](https://trigger.dev/blog/ai-onboarding-agent-clerk).
+The code is in the [clerk-onboarding-agent repo](https://github.com/jackbridger/clerk-onboarding-agent). For the full build, step by step, read [Build an AI onboarding agent with Clerk and Trigger.dev](https://trigger.dev/blog/ai-onboarding-agent-clerk).
 
 ## Prerequisites
 
@@ -38,13 +38,13 @@ The code is in the [clerk-onboarding-agent repo](https://github.com/Timonwa/cler
 The example pins pnpm 11, which needs Node.js 22.13 or later.
 
 ```bash
-git clone https://github.com/Timonwa/clerk-onboarding-agent.git
+git clone https://github.com/jackbridger/clerk-onboarding-agent.git
 cd clerk-onboarding-agent
 pnpm install
 cp .env.example .env.local
 ```
 
-Fill in `.env.local`. The [README](https://github.com/Timonwa/clerk-onboarding-agent#environment-variables) says where to find each value. For `TRIGGER_SECRET_KEY`, create an API key with [**Waitpoints only**](/apikeys#access-presets) access in your project's **Development** environment. The admin page uses it to resume the agent. Set `project` in `trigger.config.ts` to your project ref.
+Fill in `.env.local`. The [README](https://github.com/jackbridger/clerk-onboarding-agent#environment-variables) says where to find each value. For `TRIGGER_SECRET_KEY`, create an API key with [**Waitpoints only**](/apikeys#access-presets) access in your project's **Development** environment. The admin page uses it to resume the agent. Set `project` in `trigger.config.ts` to your project ref.
 
 **2. Set up the database and sign-up form**
 
