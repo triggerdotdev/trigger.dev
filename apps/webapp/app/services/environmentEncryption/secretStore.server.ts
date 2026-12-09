@@ -16,35 +16,63 @@ export async function protectedSecretKeys(
   projectId: string,
   environmentIds: string[]
 ): Promise<Set<string>> {
-  if (!environmentIds.length) return new Set();
+  return (await secretKeyPolicies(db, projectId, environmentIds)).protectedKeys;
+}
+
+/** With `notInRuns`, the same query also lists the ordinary values runs don't get. */
+export async function secretKeyPolicies(
+  db: PrismaClientOrTransaction,
+  projectId: string,
+  environmentIds: string[],
+  options?: { notInRuns?: boolean }
+): Promise<{
+  protectedKeys: Set<string>;
+  notInRuns: Array<{ environmentId: string; key: string }>;
+}> {
+  if (!environmentIds.length) return { protectedKeys: new Set(), notInRuns: [] };
+  const notInRunsBranch = options?.notInRuns
+    ? Prisma.sql`
+    UNION ALL
+    SELECT e.id AS "environmentId", v.key, false AS "inSecretProxy"
+    FROM environments e
+    JOIN "EnvironmentVariableValue" value ON value."environmentId" = e.id
+    JOIN "EnvironmentVariable" v ON v.id = value."variableId"
+    WHERE value."availableInRuns" = false AND value."isProxyOnly" = false
+      AND v."projectId" = ${projectId}`
+    : Prisma.empty;
   const policies = await db
-    .$queryRaw<Array<{ environmentId: string; key: string }>>(Prisma.sql`
+    .$queryRaw<Array<{ environmentId: string; key: string; inSecretProxy: boolean }>>(Prisma.sql`
     WITH environments AS (
       SELECT id, "parentEnvironmentId"
       FROM "RuntimeEnvironment"
       WHERE id = ANY(${[...new Set(environmentIds)]}::text[]) AND "projectId" = ${projectId}
     )
-    SELECT e.id AS "environmentId", v.key
+    SELECT e.id AS "environmentId", v.key, true AS "inSecretProxy"
     FROM environments e
     JOIN "EnvironmentVariableValue" value ON value."environmentId" = e.id
     JOIN "EnvironmentVariable" v ON v.id = value."variableId"
     WHERE value."isProxyOnly" = true AND v."projectId" = ${projectId}
     UNION ALL
-    SELECT e.id AS "environmentId", v.key
+    SELECT e.id AS "environmentId", v.key, true AS "inSecretProxy"
     FROM environments e
     JOIN "EnvironmentVariableValue" value ON value."environmentId" = e."parentEnvironmentId"
     JOIN "EnvironmentVariable" v ON v.id = value."variableId"
-    WHERE value."isProxyOnly" = true AND v."projectId" = ${projectId}
+    WHERE value."isProxyOnly" = true AND v."projectId" = ${projectId}${notInRunsBranch}
   `)
     .catch((error: unknown) => {
       recordSecretProxyFailure("metadata", "dependency");
       throw error;
     });
-  return new Set(
-    policies.map(
-      (policy) => `${environmentSecretPrefix(projectId, policy.environmentId)}${policy.key}`
-    )
-  );
+  return {
+    protectedKeys: new Set(
+      policies
+        .filter((policy) => policy.inSecretProxy)
+        .map((policy) => `${environmentSecretPrefix(projectId, policy.environmentId)}${policy.key}`)
+    ),
+    notInRuns: policies
+      .filter((policy) => !policy.inSecretProxy)
+      .map(({ environmentId, key }) => ({ environmentId, key })),
+  };
 }
 
 /**

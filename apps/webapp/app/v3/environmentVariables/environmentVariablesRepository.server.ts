@@ -44,7 +44,7 @@ import {
 import { environmentEncryption } from "~/services/environmentEncryption/instance.server";
 import {
   EnvironmentSecretStore,
-  protectedSecretKeys,
+  secretKeyPolicies,
 } from "~/services/environmentEncryption/secretStore.server";
 import type {
   EnvironmentEncryptionService,
@@ -1831,8 +1831,8 @@ export class EnvironmentVariablesRepository implements Repository {
     projectId: string,
     environmentId: string,
     parentEnvironmentId?: string,
-    // Unset `grant` means every variable.
-    options?: { readFromReplica?: boolean; grant?: EnvVarGrant }
+    // Unset `grant` means every variable. `forRuns` leaves out values runs don't get.
+    options?: { readFromReplica?: boolean; grant?: EnvVarGrant; forRuns?: boolean }
   ) {
     const grant = options?.grant ?? "all";
     if (grant !== "all" && grant.length === 0) return { variables: [], proxyValues: [] };
@@ -1840,7 +1840,9 @@ export class EnvironmentVariablesRepository implements Repository {
     const environmentIds = parentEnvironmentId
       ? [parentEnvironmentId, environmentId]
       : [environmentId];
-    const protectedKeys = await protectedSecretKeys(db, projectId, environmentIds);
+    const { protectedKeys, notInRuns } = await secretKeyPolicies(db, projectId, environmentIds, {
+      notInRuns: options?.forRuns,
+    });
     const proxyValues = protectedKeys.size
       ? (
           await effectiveEnvironmentVariables(db, projectId, environmentId, parentEnvironmentId)
@@ -1849,6 +1851,12 @@ export class EnvironmentVariablesRepository implements Repository {
     // A protected child value must not fall back to an ordinary parent value.
     for (const value of proxyValues) {
       for (const id of environmentIds) protectedKeys.add(secretKey(projectId, id, value.key));
+    }
+    for (const value of notInRuns) {
+      // A branch value runs don't get hides its parent's value too.
+      const hiddenIn =
+        value.environmentId === environmentId ? environmentIds : [value.environmentId];
+      for (const id of hiddenIn) protectedKeys.add(secretKey(projectId, id, value.key));
     }
     const secretStore = new EnvironmentSecretStore(
       db,
@@ -2351,13 +2359,16 @@ export async function resolveVariablesForEnvironment(
   runtimeEnvironment: RuntimeEnvironmentForEnvRepo,
   parentEnvironment?: RuntimeEnvironmentForEnvRepo
 ) {
-  return (await prepareVariablesForEnvironment(runtimeEnvironment, parentEnvironment)).variables;
+  // Development has no builds, so only its runs read it.
+  const forRuns = runtimeEnvironment.type === "DEVELOPMENT";
+  return (await prepareVariablesForEnvironment(runtimeEnvironment, parentEnvironment, { forRuns }))
+    .variables;
 }
 
 export async function prepareVariablesForEnvironment(
   runtimeEnvironment: RuntimeEnvironmentForEnvRepo,
   parentEnvironment?: RuntimeEnvironmentForEnvRepo,
-  options?: { grant?: EnvVarGrant }
+  options?: { grant?: EnvVarGrant; forRuns?: boolean }
 ) {
   const resolved = await environmentVariablesRepository.resolveEnvironmentVariables(
     runtimeEnvironment.projectId,
@@ -2368,6 +2379,7 @@ export async function prepareVariablesForEnvironment(
     {
       readFromReplica: env.CONTROL_PLANE_DEQUEUE_READS_FROM_REPLICA === "1",
       grant: options?.grant,
+      forRuns: options?.forRuns,
     }
   );
 

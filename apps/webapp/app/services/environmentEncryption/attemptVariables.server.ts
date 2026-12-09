@@ -16,7 +16,10 @@ export async function resolveAttemptVariables(
   options?: { grant?: EnvVarGrant }
 ) {
   try {
-    const prepared = await prepareVariablesForEnvironment(environment, parentEnvironment, options);
+    const prepared = await prepareVariablesForEnvironment(environment, parentEnvironment, {
+      ...options,
+      forRuns: true,
+    });
     recordSecretProxyDelivery(
       "prepare",
       env.SECRET_PROXY_ENABLED,
