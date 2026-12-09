@@ -3,7 +3,7 @@ import { CronPattern } from "../schedules";
 import { BaseService, ServiceValidationError } from "./baseService.server";
 import { resolveProjectScopedEnvironments } from "./resolveProjectScopedEnvironments";
 import { getLimit } from "~/services/platform.v3.server";
-import { getTimezones } from "~/utils/timezones.server";
+import { isValidScheduleTimezone } from "~/utils/timezones.server";
 import { env } from "~/env.server";
 import { boundedIn, type PrismaClientOrTransaction } from "@trigger.dev/database";
 import { validateScheduleWindowSyntax } from "../scheduleWindow.server";
@@ -40,8 +40,7 @@ export class CheckScheduleService extends BaseService {
 
     //chek it's a valid timezone
     if (schedule.timezone) {
-      const possibleTimezones = getTimezones();
-      if (!possibleTimezones.includes(schedule.timezone)) {
+      if (!isValidScheduleTimezone(schedule.timezone)) {
         throw new ServiceValidationError(
           `Invalid IANA timezone: '${schedule.timezone}'. View the list of valid timezones at ${env.APP_ORIGIN}/timezones`
         );

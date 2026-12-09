@@ -1,3 +1,4 @@
+import { getTimezones } from "~/utils/timezones.server";
 import { fenceUntrusted } from "../../gate/fence.server";
 import { SCHEDULE_ID } from "../schemas/schedules";
 import { type EnvironmentFacts, environmentLabel } from "./environments";
@@ -6,7 +7,7 @@ import { escapeText } from "./runsEditPreview";
 
 const TEXT_CHARS = 256;
 const ANCHOR = /^Next fire times after (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z) /m;
-const TIMEZONES = new Set(["UTC", ...Intl.supportedValuesOf("timeZone")]);
+const TIMEZONES = new Set(getTimezones());
 
 export const FIRE_TIMES = 3;
 
