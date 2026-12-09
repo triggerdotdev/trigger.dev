@@ -1296,14 +1296,23 @@ export type WorkersCreateResponseBody = z.infer<typeof WorkersCreateResponseBody
 /** Sent by dev workers that give tasks run tokens and can run without passing their own key. */
 export const DEV_RUN_TOKENS_HEADER = "x-trigger-dev-run-tokens";
 
+export const DevWorkerSessionResponse = z.object({
+  apiKey: z.string(),
+  expiresAt: z.string().datetime(),
+  apiUrl: z.string(),
+  name: z.string(),
+});
+
 export const DevConfigResponseBody = z.object({
   environmentId: z.string(),
+  projectRef: z.string().optional(),
   dequeueIntervalWithRun: z.number(),
   dequeueIntervalWithoutRun: z.number(),
   maxConcurrentRuns: z.number(),
   engineUrl: z.string(),
-  /** Root key injection is disabled: task processes must get a run token and never the CLI's key. */
   requiresRunToken: z.boolean().optional(),
+  /** The worker authenticated with a user-created named key that tasks can also use. */
+  useNamedKeyForTasks: z.boolean().optional(),
 });
 export type DevConfigResponseBody = z.infer<typeof DevConfigResponseBody>;
 

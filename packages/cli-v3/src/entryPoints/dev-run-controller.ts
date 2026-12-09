@@ -27,7 +27,11 @@ import { existsSync } from "node:fs";
 import type { BackgroundWorker } from "../dev/backgroundWorker.js";
 import { eventBus } from "../utilities/eventBus.js";
 import type { TaskRunProcessPool } from "../dev/taskRunProcessPool.js";
-import { DEV_ATTEMPT_START_CAPABILITIES } from "../dev/runToken.js";
+import {
+  DEV_ATTEMPT_START_CAPABILITIES,
+  RUN_TOKEN_ENV_KEY,
+  stripDevCredentials,
+} from "../dev/runToken.js";
 import { hasUsableRunToken, RunTokenRefresher } from "./managed/runTokenRefresh.js";
 
 type DevRunControllerOptions = {
@@ -36,6 +40,7 @@ type DevRunControllerOptions = {
   httpClient: CliApiClient;
   logLevel: LogLevel;
   taskRunProcessPool: TaskRunProcessPool;
+  taskApiKey?: string;
   onSubscribeToRunNotifications: (run: Run, snapshot: Snapshot) => void;
   onUnsubscribeFromRunNotifications: (run: Run, snapshot: Snapshot) => void;
   onFinished: () => void;
@@ -643,11 +648,18 @@ export class DevRunController {
       projectRef: execution.project.ref,
     });
 
-    if (
-      requiresRunToken &&
-      (Object.hasOwn(runEnv, "TRIGGER_SECRET_KEY") ||
-        !hasUsableRunToken(runEnv.TRIGGER_RUN_TOKEN, execution.run.id, execution.attempt.number))
+    stripDevCredentials(runEnv);
+    const runTokenFromStart = envVars?.[RUN_TOKEN_ENV_KEY];
+    if (this.opts.taskApiKey) {
+      runEnv.TRIGGER_SECRET_KEY = this.opts.taskApiKey;
+    } else if (
+      runTokenFromStart &&
+      hasUsableRunToken(runTokenFromStart, execution.run.id, execution.attempt.number)
     ) {
+      runEnv[RUN_TOKEN_ENV_KEY] = runTokenFromStart;
+    }
+
+    if (requiresRunToken && !runEnv[RUN_TOKEN_ENV_KEY]) {
       throw new Error(
         "This environment now requires run tokens. Restart `trigger dev` to pick up the change."
       );

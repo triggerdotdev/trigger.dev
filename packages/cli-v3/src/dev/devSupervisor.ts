@@ -36,11 +36,7 @@ import { cliLink, prettyError, prettyWarning } from "../utilities/cliOutput.js";
 import { devBranchPathSegment } from "../utilities/devBranch.js";
 import { eventBus } from "../utilities/eventBus.js";
 import { resolveDevEnvVars } from "../utilities/localEnvVars.js";
-import {
-  CLI_CREDENTIAL_ENV_KEYS,
-  DEV_ATTEMPT_START_CAPABILITIES,
-  RUN_TOKEN_ENV_KEY,
-} from "./runToken.js";
+import { DEV_ATTEMPT_START_CAPABILITIES, stripDevCredentials } from "./runToken.js";
 import { logger } from "../utilities/logger.js";
 import { resolveSourceFiles } from "../utilities/sourceFiles.js";
 import { getTmpRoot } from "../utilities/tempDirectories.js";
@@ -49,6 +45,14 @@ import { TaskRunProcessPool } from "./taskRunProcessPool.js";
 import type { WorkerRuntime } from "./workerRuntime.js";
 import { SchedulePlanLimitError } from "./errors.js";
 
+const DEV_CREDENTIAL_REFRESH_MARGIN_MS = 2 * 60_000;
+const DEV_CREDENTIAL_RETRY_DELAY_MS = 5_000;
+
+export type DevWorkerCredential = {
+  expiresAt: string;
+  renew: () => ReturnType<CliApiClient["createDevWorkerSession"]>;
+};
+
 export type WorkerRuntimeOptions = {
   name: string | undefined;
   branch?: string;
@@ -56,6 +60,8 @@ export type WorkerRuntimeOptions = {
   args: DevCommandOptions;
   client: CliApiClient;
   dashboardUrl: string;
+  credential?: DevWorkerCredential;
+  onErr?: (error: Error) => void | Promise<void>;
 };
 
 export async function startWorkerRuntime(options: WorkerRuntimeOptions): Promise<WorkerRuntime> {
@@ -74,9 +80,12 @@ export async function startWorkerRuntime(options: WorkerRuntimeOptions): Promise
  */
 class DevSupervisor implements WorkerRuntime {
   private config?: DevConfigResponseBody;
+  private taskApiKey?: string;
   private disconnectPresence: (() => void) | undefined;
   private lastManifest?: BuildManifest;
   private latestWorkerId?: string;
+  private stopped = false;
+  private credentialTimer?: ReturnType<typeof setTimeout>;
 
   /** Receive notifications when runs change state */
   private socket?: Socket<WorkerServerToClientEvents, WorkerClientToServerEvents>;
@@ -101,18 +110,18 @@ class DevSupervisor implements WorkerRuntime {
   constructor(public readonly options: WorkerRuntimeOptions) {}
 
   async init(): Promise<void> {
-    logger.debug("[DevSupervisor] initialized worker runtime", { options: this.options });
+    logger.debug("[DevSupervisor] initialized worker runtime", {
+      projectRef: this.options.config.project,
+      branch: this.options.branch,
+    });
 
-    //get the settings for dev
-    const settings = await this.options.client.dev.config();
-    if (!settings.success) {
-      throw new Error(
-        `Failed to connect to ${this.options.client.apiURL}. Couldn't retrieve settings: ${settings.error}`
-      );
+    const { client, credential } = this.options;
+    this.config = await this.#loadConfig(credential ? client.accessToken : undefined);
+    if (!credential && this.config.useNamedKeyForTasks) {
+      this.taskApiKey = client.accessToken;
     }
 
-    logger.debug("[DevSupervisor] Got dev settings", { settings: settings.data });
-    this.config = settings.data;
+    logger.debug("[DevSupervisor] Got dev settings", { settings: this.config });
 
     this.options.client.dev.setEngineURL(this.config.engineUrl);
 
@@ -164,7 +173,7 @@ class DevSupervisor implements WorkerRuntime {
     this.socket = this.#createSocket();
 
     //start an SSE connection for presence
-    this.disconnectPresence = await this.#startPresenceConnection();
+    this.disconnectPresence = this.#startPresenceConnection();
 
     // Handle SIGTERM/SIGINT to gracefully stop all run controllers
     process.on("SIGTERM", this.#handleSigterm);
@@ -172,9 +181,30 @@ class DevSupervisor implements WorkerRuntime {
 
     // Spawn detached watchdog to cancel runs if CLI is killed (e.g. pnpm SIGKILL)
     this.#spawnWatchdog();
+    if (this.options.credential) {
+      this.#scheduleCredentialRenewal(this.options.credential);
+    }
 
     //start dequeuing
     await this.#dequeueRuns();
+  }
+
+  async #loadConfig(freshWorkerKey?: string) {
+    const settings = await this.options.client.dev.config(freshWorkerKey);
+    if (!settings.success) {
+      throw new Error(
+        `Failed to connect to ${this.options.client.apiURL}. Couldn't retrieve settings: ${settings.error}`
+      );
+    }
+    if (!settings.data.projectRef) {
+      throw new Error(
+        "This Trigger.dev server cannot verify the dev project's API key. Upgrade the server or use the previous CLI version."
+      );
+    }
+    if (settings.data.projectRef !== this.options.config.project) {
+      throw new Error("The Development API key does not belong to the target project.");
+    }
+    return settings.data;
   }
 
   #handleSigterm = async () => {
@@ -188,6 +218,9 @@ class DevSupervisor implements WorkerRuntime {
   };
 
   async shutdown(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    clearTimeout(this.credentialTimer);
     process.off("SIGTERM", this.#handleSigterm);
     process.off("SIGINT", this.#handleSigterm);
 
@@ -250,9 +283,8 @@ class DevSupervisor implements WorkerRuntime {
     try {
       this.watchdogProcess = spawn(process.execPath, [watchdogScript], {
         detached: true,
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
         env: {
-          ...process.env,
           WATCHDOG_PARENT_PID: process.pid.toString(),
           WATCHDOG_API_URL: this.config?.engineUrl ?? this.options.client.apiURL,
           WATCHDOG_API_KEY: this.options.client.accessToken ?? "",
@@ -265,6 +297,7 @@ class DevSupervisor implements WorkerRuntime {
       });
 
       this.watchdogProcess.unref();
+      this.watchdogProcess.channel?.unref();
 
       logger.debug("[DevSupervisor] Spawned watchdog", {
         watchdogPid: this.watchdogProcess.pid,
@@ -352,7 +385,7 @@ class DevSupervisor implements WorkerRuntime {
 
     logger.debug("initializing background worker", { manifest });
 
-    await backgroundWorker.initialize();
+    await backgroundWorker.initialize(this.taskApiKey);
 
     if (!backgroundWorker.manifest) {
       stop();
@@ -449,6 +482,7 @@ class DevSupervisor implements WorkerRuntime {
    * For the latest version we will pull from the main queue, so we don't specify that.
    */
   async #dequeueRuns() {
+    if (this.stopped) return;
     if (!this.config) {
       throw new Error("No config, can't dequeue runs");
     }
@@ -475,6 +509,7 @@ class DevSupervisor implements WorkerRuntime {
         currentWorker: this.latestWorkerId,
         oldWorkers: [], // This isn't even used on the server side, so we can just pass an empty array
       });
+      if (this.stopped) return;
 
       if (!result.success) {
         logger.debug(`[DevSupervisor] dequeueRuns. Failed to dequeue runs`, {
@@ -571,6 +606,7 @@ class DevSupervisor implements WorkerRuntime {
           httpClient: this.options.client,
           logLevel: this.options.args.logLevel,
           taskRunProcessPool: this.taskRunProcessPool,
+          taskApiKey: this.taskApiKey,
           cwd,
           onFinished: () => {
             logger.debug("[DevSupervisor] Run finished", { runId: message.run.friendlyId });
@@ -647,34 +683,77 @@ class DevSupervisor implements WorkerRuntime {
     });
   }
 
-  async #startPresenceConnection() {
-    try {
-      const eventSource = this.options.client.dev.presenceConnection();
+  #startPresenceConnection() {
+    const eventSource = this.options.client.dev.presenceConnection();
+    return () => eventSource.close();
+  }
 
-      // Regular "ping" messages
-      eventSource.addEventListener("presence", (event: any) => {
-        // logger.debug(`Presence ping received`, { event });
-      });
+  #scheduleCredentialRenewal(credential: DevWorkerCredential, delay?: number) {
+    const expiresAt = Date.parse(credential.expiresAt);
+    const refreshInMs = Math.max(0, expiresAt - Date.now() - DEV_CREDENTIAL_REFRESH_MARGIN_MS);
+    this.credentialTimer = setTimeout(async () => {
+      if (this.stopped) return;
+      const result = await credential.renew();
+      if (this.stopped) return;
 
-      // Connection was lost and successfully reconnected
-      eventSource.addEventListener("reconnect", (event: any) => {
-        logger.debug("[DevSupervisor] Presence connection restored");
-      });
+      if (!result.success) {
+        const remaining = expiresAt - Date.now();
+        if (
+          remaining > 0 &&
+          [401, 403, 404].every((statusCode) => result.statusCode !== statusCode)
+        ) {
+          this.#scheduleCredentialRenewal(
+            credential,
+            Math.min(remaining, DEV_CREDENTIAL_RETRY_DELAY_MS)
+          );
+          return;
+        }
 
-      // Handle messages that might have been missed during disconnection
-      eventSource.addEventListener("missed_events", (event: any) => {
-        logger.debug("[DevSupervisor] Missed some presence events during disconnection");
-      });
+        await this.shutdown();
+        await this.options.onErr?.(
+          new Error(
+            `Could not renew the dev session: ${result.error}. Run \`trigger login\` and restart dev.`
+          )
+        );
+        return;
+      }
 
-      // If you need to close it manually
-      return () => {
-        logger.info("[DevSupervisor] Closing presence connection");
-        eventSource.close();
-      };
-      // eslint-disable-next-line no-useless-catch
-    } catch (error) {
-      throw error;
-    }
+      const { apiKey, expiresAt: renewedExpiry } = result.data;
+      // Keep using the current key until the engine accepts its replacement.
+      try {
+        const settings = await this.#loadConfig(apiKey);
+        if (settings.environmentId !== this.config?.environmentId) {
+          throw new Error("The renewed credential does not belong to the current dev environment.");
+        }
+      } catch (error) {
+        if (this.stopped) return;
+        await this.shutdown();
+        await this.options.onErr?.(
+          new Error(
+            `Could not activate the renewed dev session: ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
+        return;
+      }
+      if (this.stopped) return;
+
+      this.options.client.setAccessToken(apiKey);
+      if (this.socket) {
+        this.socket.io.opts.extraHeaders = this.#workerHeaders();
+        this.socket.disconnect().connect();
+      }
+      this.disconnectPresence?.();
+      this.disconnectPresence = this.#startPresenceConnection();
+      if (this.watchdogProcess?.connected) {
+        this.watchdogProcess.send(apiKey, (error) => {
+          if (error) logger.debug("[DevSupervisor] Failed to renew watchdog credential", { error });
+        });
+      }
+      this.#scheduleCredentialRenewal(
+        { ...credential, expiresAt: renewedExpiry },
+        renewedExpiry === credential.expiresAt ? Math.max(0, expiresAt - Date.now()) : undefined
+      );
+    }, delay ?? refreshInMs);
   }
 
   async #getEnvVars() {
@@ -695,22 +774,13 @@ class DevSupervisor implements WorkerRuntime {
       overrides: {
         NODE_ENV: "development",
         TRIGGER_API_URL: this.options.client.apiURL,
-        ...(this.config?.requiresRunToken
-          ? {}
-          : { TRIGGER_SECRET_KEY: this.options.client.accessToken! }),
         OTEL_EXPORTER_OTLP_COMPRESSION: "none",
         OTEL_IMPORT_HOOK_INCLUDES,
       },
     });
 
-    // Run tokens come only from the attempt start or a refresh, never from the local environment.
-    // When the environment requires them, the CLI's own credential must not reach tasks either.
-    const stripped = [
-      RUN_TOKEN_ENV_KEY,
-      ...(this.config?.requiresRunToken ? CLI_CREDENTIAL_ENV_KEYS : []),
-    ];
     for (const env of [resolved.processEnv, resolved.envOverrides, resolved.env]) {
-      for (const key of stripped) delete env[key];
+      stripDevCredentials(env);
     }
 
     return resolved;
@@ -736,16 +806,20 @@ class DevSupervisor implements WorkerRuntime {
     this.workers.set(worker.serverWorker.id, worker);
   }
 
+  #workerHeaders() {
+    return {
+      Authorization: `Bearer ${this.options.client.accessToken}`,
+      ...this.options.client.getBranchHeader(),
+    };
+  }
+
   #createSocket() {
     const wsUrl = new URL(this.options.client.apiURL);
     wsUrl.pathname = "/dev-worker";
 
     const socket = io(wsUrl.href, {
       transports: ["websocket"],
-      extraHeaders: {
-        Authorization: `Bearer ${this.options.client.accessToken}`,
-        ...this.options.client.getBranchHeader(),
-      },
+      extraHeaders: this.#workerHeaders(),
     });
 
     socket.on("run:notify", async ({ version, run }) => {
@@ -802,12 +876,6 @@ class DevSupervisor implements WorkerRuntime {
         eventBus.emit("socketConnectionDisconnected", reason);
       }
     });
-
-    const _interval = setInterval(() => {
-      logger.debug("[DevSupervisor] Socket connections", {
-        connections: Array.from(this.socketConnections),
-      });
-    }, 5000);
 
     return socket;
   }

@@ -64,9 +64,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return json({ error: reservedPrismaJsonKeyMessage("metadata") }, { status: 400 });
     }
 
-    // Schedules and webhooks act without a running dev session, so only full-access keys may
-    // declare them.
-    if (authResult.authentication.environmentScoped && declaresSchedulesOrWebhooks(body.data)) {
+    const { devWorkerSessionExpiresAt, environmentScoped } = authResult.authentication;
+    // Login-issued sessions can register schedules and webhooks for their own dev branch.
+    const restricted = environmentScoped && !devWorkerSessionExpiresAt;
+    if (restricted && declaresSchedulesOrWebhooks(body.data)) {
       return json(
         { error: "Declaring schedules or webhooks requires an API key with full access" },
         { status: 403 }
@@ -77,7 +78,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     try {
       const backgroundWorker = await service.call(projectRef, authenticatedEnv, body.data, {
-        restricted: authResult.authentication.environmentScoped,
+        restricted,
       });
 
       return json(

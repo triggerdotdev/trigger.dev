@@ -1,4 +1,4 @@
-import { isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
+import { DEV_WORKER_SESSION_PRESET, isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
 import { extractJWTSub, isPublicJWT, validateJWT } from "@trigger.dev/core/v3/jwt";
 import { isDefaultDevBranch, sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
 import type { Prisma, PrismaClient } from "@trigger.dev/database";
@@ -68,6 +68,7 @@ export type BearerResolution = {
   // Who issued a resolved additional key: `SYSTEM` for keys the platform mints for itself, such as
   // a build's deploy key; `USER` for keys a member created.
   apiKeyIssuedBy?: "USER" | "SYSTEM";
+  devWorkerSessionExpiresAt?: Date;
 };
 
 export type BearerCredentialResult = BearerAuthResult & {
@@ -328,12 +329,13 @@ export class BearerCredentialResolver {
       };
     }
 
-    const branchName = sanitizeBranchName(request.headers.get("x-trigger-branch"));
+    const branchHeader = request.headers.get("x-trigger-branch");
+    const branchName = sanitizeBranchName(branchHeader);
 
     if (isAdditionalApiKey(rawToken)) {
       return this.resolveAdditionalKey(
         rawToken,
-        branchName,
+        branchHeader,
         clientIpFromHeaders(request.headers),
         options?.allowPreviewParent,
         recordScopeUse
@@ -432,11 +434,12 @@ export class BearerCredentialResolver {
 
   private async resolveAdditionalKey(
     rawToken: string,
-    branchName: string | null,
+    branchHeader: string | null,
     clientIp: string | null,
     allowPreviewParent = false,
     recordScopeUse?: ApiKeyScopeRecorder
   ): Promise<BearerCredentialResult> {
+    const branchName = sanitizeBranchName(branchHeader);
     const resolution: BearerResolution = {
       credentialKind: "additional_api_key",
       lookupPath: "additional",
@@ -460,6 +463,8 @@ export class BearerCredentialResolver {
         scopes: true,
         allowedIpRanges: true,
         issuedBy: true,
+        presetId: true,
+        expiresAt: true,
         runtimeEnvironment: { include: environmentInclude(branchName) },
       },
     });
@@ -478,18 +483,32 @@ export class BearerCredentialResolver {
       };
     }
 
-    const [branchError, resolvedEnvironment] = resolveBranch(
-      match.runtimeEnvironment,
-      branchName,
-      allowPreviewParent
-    );
-    if (branchError !== null) {
-      return {
-        ok: false,
-        status: 401,
-        error: branchError,
-        resolution,
+    let resolvedEnvironment: AuthenticatedEnvironment;
+    const environment = match.runtimeEnvironment;
+    if (match.issuedBy === "SYSTEM" && match.presetId === DEV_WORKER_SESSION_PRESET) {
+      const requestedBranch = isDefaultDevBranch(branchName) ? null : branchName;
+      if (
+        environment.type !== "DEVELOPMENT" ||
+        environment.archivedAt ||
+        environment.organization.deletedAt ||
+        !environment.orgMember ||
+        !match.expiresAt ||
+        environment.branchName !== requestedBranch ||
+        (branchHeader !== null && branchName === null)
+      ) {
+        return { ok: false, status: 401, error: "Invalid dev session for this branch", resolution };
+      }
+      resolution.devWorkerSessionExpiresAt = match.expiresAt;
+      resolvedEnvironment = {
+        ...environment,
+        apiKey: environment.parentEnvironment?.apiKey ?? environment.apiKey,
       };
+    } else {
+      const [branchError, resolved] = resolveBranch(environment, branchName, allowPreviewParent);
+      if (branchError !== null) {
+        return { ok: false, status: 401, error: branchError, resolution };
+      }
+      resolvedEnvironment = resolved;
     }
 
     if (!match.lastUsedAt || match.lastUsedAt < new Date(now.getTime() - 300_000)) {

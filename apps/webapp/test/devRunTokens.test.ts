@@ -6,6 +6,7 @@ import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "@internal/
 import { trace } from "@internal/tracing";
 import { RunId } from "@trigger.dev/core/v3/isomorphic";
 import { DEV_RUN_TOKENS_HEADER } from "@trigger.dev/core/v3/schemas";
+import { DEV_WORKER_SESSION_PRESET } from "@trigger.dev/core/v3/apiKeys";
 import { decodeJwt } from "jose";
 import { expect, onTestFinished, vi } from "vitest";
 
@@ -63,7 +64,46 @@ containerTest(
     const { loader: configLoader } = await import("~/routes/engine.v1.dev.config");
 
     const environment = await setupAuthenticatedEnvironment(prisma, "DEVELOPMENT");
-    const tasks = ["flag-off", "flag-on", "required", "old-cli"];
+    const { generateAdditionalApiKey } = await import("~/utils/apiKeys");
+    const { createTestUser } = await import("./fixtures/environmentVariablesFixtures");
+    const user = await createTestUser(prisma);
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: {
+        orgMember: { create: { organizationId: environment.organizationId, userId: user.id } },
+      },
+    });
+    const workerCredential = generateAdditionalApiKey("DEVELOPMENT");
+    await prisma.apiKey.create({
+      data: {
+        name: "CLI dev session",
+        runtimeEnvironmentId: environment.id,
+        keyHash: workerCredential.keyHash,
+        lastFour: workerCredential.lastFour,
+        expiresAt: new Date(Date.now() + 15 * 60_000),
+        presetId: DEV_WORKER_SESSION_PRESET,
+        issuedBy: "SYSTEM",
+        scopes: ["write:devWorkers", "read:envvars"],
+      },
+    });
+    const namedKeys = await Promise.all(
+      [["write:devWorkers"], ["admin"]].map(async (scopes) => {
+        const key = generateAdditionalApiKey("DEVELOPMENT");
+        await prisma.apiKey.create({
+          data: {
+            name: "Named dev key",
+            runtimeEnvironmentId: environment.id,
+            keyHash: key.keyHash,
+            lastFour: key.lastFour,
+            issuedBy: "USER",
+            scopes,
+          },
+        });
+        return key.apiKey;
+      })
+    );
+    const namedTasks = ["restricted-named-key", "full-access-named-key"];
+    const tasks = ["flag-on", "scoped-session", "required", "old-cli", ...namedTasks];
     await setupBackgroundWorker(engine, environment, tasks);
     const headers = {
       Authorization: `Bearer ${environment.apiKey}`,
@@ -109,12 +149,17 @@ containerTest(
 
     async function start(
       params: { runFriendlyId: string; snapshotFriendlyId: string },
-      body: Record<string, unknown>
+      body: Record<string, unknown>,
+      bearer = environment.apiKey
     ) {
       const response = await startAction({
         request: new Request(
           `http://localhost/engine/v1/dev/runs/${params.runFriendlyId}/snapshots/${params.snapshotFriendlyId}/attempts/start`,
-          { method: "POST", headers, body: JSON.stringify(body) }
+          {
+            method: "POST",
+            headers: { ...headers, Authorization: `Bearer ${bearer}` },
+            body: JSON.stringify(body),
+          }
         ),
         params,
         context: {},
@@ -172,7 +217,21 @@ containerTest(
 
     // Task code holding the run token can't use it to renew itself.
     const selfRenewal = await heartbeat(flagOn.body, flagOn.body.envVars.TRIGGER_RUN_TOKEN);
-    expect(await selfRenewal.json()).toEqual({ ok: true });
+    expect(selfRenewal.status).toBe(403);
+
+    const scopedSession = await start(
+      await dequeue("scoped-session", 5),
+      NEW_CLI,
+      workerCredential.apiKey
+    );
+    expect(scopedSession.status).toBe(200);
+    expect(scopedSession.body.requiresRunToken).toBe(true);
+    expect(scopedSession.body.envVars.TRIGGER_RUN_TOKEN).toBeTruthy();
+    expect(scopedSession.body.envVars).not.toHaveProperty("TRIGGER_SECRET_KEY");
+    expect(scopedSession.body.envVars).not.toHaveProperty("TRIGGER_ACCESS_TOKEN");
+    const renewed = await heartbeat(scopedSession.body, workerCredential.apiKey);
+    expect(renewed.status).toBe(200);
+    expect((await renewed.json()).runToken).toBeTruthy();
 
     await prisma.runtimeEnvironment.update({
       where: { id: environment.id },
@@ -187,6 +246,23 @@ containerTest(
     expect(required.body.requiresRunToken).toBe(true);
     expect(required.body.envVars.TRIGGER_RUN_TOKEN).toBeTruthy();
     expect(required.body.envVars).not.toHaveProperty("TRIGGER_SECRET_KEY");
+
+    // A named key stays the task credential with root injection off, even if the CLI requests
+    // a run token and the key has full access.
+    for (const [index, bearer] of namedKeys.entries()) {
+      const named = await start(
+        await dequeue(namedTasks[index], 6 + index),
+        { ...NEW_CLI, requestDevRunToken: true },
+        bearer
+      );
+      expect(named.status).toBe(200);
+      expect(named.body.requiresRunToken).toBeUndefined();
+      expect(named.body.envVars).not.toHaveProperty("TRIGGER_RUN_TOKEN");
+      expect(named.body.envVars).not.toHaveProperty("TRIGGER_SECRET_KEY");
+      const heartbeatResponse = await heartbeat(named.body, bearer);
+      expect(heartbeatResponse.status).toBe(200);
+      expect(await heartbeatResponse.json()).not.toHaveProperty("runToken");
+    }
 
     // A CLI that can't run without its key is refused before the attempt starts.
     const oldCliRun = await dequeue("old-cli", 4);

@@ -4,7 +4,10 @@ import { z } from "zod";
 import { prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
-import { devWorkerAuthorization } from "~/services/devWorkerAuthorization.server";
+import {
+  devWorkerAuthorization,
+  isNamedDevWorkerKey,
+} from "~/services/devWorkerAuthorization.server";
 import { createLoaderApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { findRootKeyInjectionDisabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 
@@ -21,11 +24,12 @@ export const loader = createLoaderApiRoute(
     logger.debug("Get dev settings", { environmentId: authentication.environment.id });
 
     try {
+      const useNamedKeyForTasks = isNamedDevWorkerKey(authentication);
       // Read once per session, from the primary so a just-changed policy is never missed.
-      const requiresRunToken = await findRootKeyInjectionDisabled(
-        prisma,
-        authentication.environment
-      );
+      const requiresRunToken =
+        !useNamedKeyForTasks &&
+        (!!authentication.devWorkerSessionExpiresAt ||
+          (await findRootKeyInjectionDisabled(prisma, authentication.environment)));
       // An older CLI would pass its own key to task code while indexing, before any attempt
       // starts, so refuse it here rather than at the first run.
       if (requiresRunToken && headers[DEV_RUN_TOKENS_HEADER] !== "1") {
@@ -40,6 +44,7 @@ export const loader = createLoaderApiRoute(
 
       return json({
         environmentId: authentication.environment.id,
+        projectRef: authentication.environment.project.externalRef,
         dequeueIntervalWithRun: env.DEV_DEQUEUE_INTERVAL_WITH_RUN,
         dequeueIntervalWithoutRun: env.DEV_DEQUEUE_INTERVAL_WITHOUT_RUN,
         // Limit max runs to smaller of an optional global limit and the environment limit
@@ -49,6 +54,7 @@ export const loader = createLoaderApiRoute(
         ),
         engineUrl: env.DEV_ENGINE_URL,
         requiresRunToken,
+        ...(useNamedKeyForTasks ? { useNamedKeyForTasks } : {}),
       });
     } catch (error) {
       if (error instanceof Response) throw error;

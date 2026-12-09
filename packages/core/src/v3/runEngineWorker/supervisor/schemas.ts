@@ -165,6 +165,8 @@ export const WorkerApiRunAttemptStartRequestBody = z.object({
   supportsRunTokenRefresh: z.boolean().optional().catch(undefined),
   supportsUsageJwtRefresh: z.boolean().optional().catch(undefined),
   supportsRootKeyFreeExecution: z.boolean().optional().catch(undefined),
+  /** Dev clients that never inject an environment key request a token even on self-hosted servers. */
+  requestDevRunToken: z.boolean().optional().catch(undefined),
 });
 export type WorkerApiRunAttemptStartRequestBody = z.infer<
   typeof WorkerApiRunAttemptStartRequestBody

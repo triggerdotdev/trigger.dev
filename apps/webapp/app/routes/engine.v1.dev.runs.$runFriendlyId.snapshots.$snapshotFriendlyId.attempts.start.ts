@@ -8,14 +8,14 @@ import type { WorkerApiRunAttemptStartResponseBody } from "@trigger.dev/core/v3/
 import { WorkerApiRunAttemptStartRequestBody } from "@trigger.dev/core/v3/workers";
 import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
-import { env } from "~/env.server";
 import { generateJWTTokenForEnvironment } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import { resolveAttemptVariables } from "~/services/environmentEncryption/attemptVariables.server";
 import { defaultMachine } from "~/services/platform.v3.server";
 import {
   devWorkerAuthorization,
-  isDevWorkerCredential,
+  canIssueDevRunToken,
+  isNamedDevWorkerKey,
 } from "~/services/devWorkerAuthorization.server";
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import type { EnvironmentVariable } from "~/v3/environmentVariables/repository";
@@ -60,13 +60,16 @@ const { action } = createActionApiRoute(
       }
 
       const environment = authentication.environment;
-      const requiresRunToken = await findRootKeyInjectionDisabled($replica, environment);
+      const useNamedKeyForTasks = isNamedDevWorkerKey(authentication);
       const runTokenSupported =
-        isDevWorkerCredential(authentication) && body.supportsRunTokenRefresh === true;
-      if (
-        requiresRunToken &&
-        (!runTokenSupported || !body.supportsRootKeyFreeExecution || !env.RUN_TOKEN_ISSUER_URL)
-      ) {
+        canIssueDevRunToken(authentication) && body.supportsRunTokenRefresh === true;
+      const requiresRunToken =
+        !useNamedKeyForTasks &&
+        (!!authentication.devWorkerSessionExpiresAt ||
+          (runTokenSupported && body.requestDevRunToken === true) ||
+          (await findRootKeyInjectionDisabled($replica, environment)));
+
+      if (requiresRunToken && (!runTokenSupported || !body.supportsRootKeyFreeExecution)) {
         throw json(
           {
             error:
@@ -103,12 +106,18 @@ const { action } = createActionApiRoute(
           environmentId: environment.id,
         });
       }
-      if (runToken) variables.push({ key: "TRIGGER_RUN_TOKEN", value: runToken });
+      const attemptVariables =
+        requiresRunToken || useNamedKeyForTasks
+          ? variables.filter(
+              ({ key }) => key !== "TRIGGER_SECRET_KEY" && key !== "TRIGGER_ACCESS_TOKEN"
+            )
+          : variables;
+      if (runToken) attemptVariables.push({ key: "TRIGGER_RUN_TOKEN", value: runToken });
 
       const defaultMachinePreset = machinePresetFromName(defaultMachine);
 
       const envVars = await getEnvVars(
-        variables,
+        attemptVariables,
         environment,
         engineResult.run.id,
         engineResult.execution.machine ?? defaultMachinePreset,

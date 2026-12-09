@@ -27,7 +27,7 @@ import { logger } from "../utilities/logger.js";
 import type { EphemeralDirectory } from "../utilities/tempDirectories.js";
 import { clearTmpDirs, getStoreDir, getTmpDir } from "../utilities/tempDirectories.js";
 import { startDevOutput } from "./devOutput.js";
-import { startWorkerRuntime } from "./devSupervisor.js";
+import { startWorkerRuntime, type DevWorkerCredential } from "./devSupervisor.js";
 import { writeJSONFile } from "../utilities/fileSystem.js";
 import { join } from "node:path";
 import { SchedulePlanLimitError } from "./errors.js";
@@ -41,12 +41,13 @@ export type DevSessionOptions = {
   rawConfig: ResolvedConfig;
   rawArgs: DevCommandOptions;
   client: CliApiClient;
+  credential?: DevWorkerCredential;
   onErr?: (error: Error) => void | Promise<void>;
   keepTmpFiles: boolean;
 };
 
 export type DevSessionInstance = {
-  stop: () => void;
+  stop: () => Promise<void>;
 };
 
 export async function startDevSession({
@@ -55,6 +56,7 @@ export async function startDevSession({
   branch,
   rawArgs,
   client,
+  credential,
   dashboardUrl,
   keepTmpFiles,
   onErr,
@@ -70,6 +72,8 @@ export async function startDevSession({
     config: rawConfig,
     args: rawArgs,
     client,
+    credential,
+    onErr,
     dashboardUrl,
   });
 
@@ -248,12 +252,11 @@ export async function startDevSession({
   const stopBundling = await runBundle();
 
   return {
-    stop: () => {
+    stop: async () => {
       logger.debug("Stopping dev session");
 
+      await Promise.allSettled([stopBundling?.(), runtime.shutdown()]);
       destination.remove();
-      stopBundling?.().catch((error) => {});
-      runtime.shutdown().catch((error) => {});
       stopOutput();
     },
   };

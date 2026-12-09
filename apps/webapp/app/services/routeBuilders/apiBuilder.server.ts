@@ -159,6 +159,8 @@ async function authenticateRequestForApiBuilder(
     type: result.subject.type === "publicJWT" ? "PUBLIC_JWT" : "PRIVATE",
     environmentScoped: restrictedApiKey,
     credentialKind: result.resolution.credentialKind,
+    apiKeyIssuedBy: result.resolution.apiKeyIssuedBy,
+    devWorkerSessionExpiresAt: result.resolution.devWorkerSessionExpiresAt,
     environment: result.environment,
     realtime: result.jwt?.realtime,
     oneTimeUse: result.jwt?.oneTimeUse,
@@ -1269,11 +1271,12 @@ export function createActionPATApiRoute<
             corsStrategy !== "none"
           );
         }
-        authenticationResult = { userId: patAuth.userId };
-        notePersonalAccessTokenAuthentication(request, {
+        authenticationResult = {
           userId: patAuth.userId,
           tokenId: patAuth.tokenId,
-        });
+          validUntil: patAuth.expiresAt ?? undefined,
+        };
+        notePersonalAccessTokenAuthentication(request, authenticationResult);
         ability = patAuth.ability;
         await updateLastAccessedAtIfStale(patAuth.tokenId, patAuth.lastAccessedAt);
       }

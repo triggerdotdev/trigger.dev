@@ -1,3 +1,5 @@
+import type { ApiAuthenticationResultSuccess } from "./apiAuth.server";
+
 // Operating a local dev worker: fetching dev config, dequeuing, running attempts, and
 // registering worker versions. Root keys hold `admin` and already pass.
 export const DEV_WORKER_ACTION = "write";
@@ -8,16 +10,19 @@ export const devWorkerAuthorization = {
   resource: () => DEV_WORKER_RESOURCE,
 };
 
-/**
- * Dev run tokens are minted and refreshed only for a dev worker's own credential in a Development
- * environment. A run token can't act as the worker that renews it.
- */
-export function isDevWorkerCredential(authentication: {
-  credentialKind?: string;
-  environment: { type: string };
-}): boolean {
+export function isNamedDevWorkerKey(authentication: ApiAuthenticationResultSuccess): boolean {
   return (
-    authentication.credentialKind !== "run_token" &&
-    authentication.environment.type === "DEVELOPMENT"
+    authentication.environment.type === "DEVELOPMENT" &&
+    authentication.credentialKind === "additional_api_key" &&
+    authentication.apiKeyIssuedBy === "USER"
+  );
+}
+
+export function canIssueDevRunToken(authentication: ApiAuthenticationResultSuccess): boolean {
+  // A run token carries broad task authority. An explicit named key keeps its own scopes.
+  return (
+    authentication.environment.type === "DEVELOPMENT" &&
+    (!!authentication.devWorkerSessionExpiresAt ||
+      (authentication.credentialKind === "root_api_key" && !authentication.environmentScoped))
   );
 }

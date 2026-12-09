@@ -89,6 +89,8 @@ export type RunTokenRefreshRequest = {
   needsRunToken?: boolean;
   findRun: FindRunForRefresh;
   replica: PrismaClientOrTransaction;
+  /** A dev runner can receive tokens even when deployed injection is off. */
+  dev?: boolean;
   now?: Date;
 };
 
@@ -180,10 +182,13 @@ async function issue(
     sandboxRunId,
     findRun,
     replica,
+    dev,
   }: RunTokenRefreshRequest,
   trigger: RunTokenRefreshTrigger
 ): Promise<IssueOutcome> {
-  if (!runTokenInjectionEnabled()) return { result: "skipped", reason: "injection_disabled" };
+  if (!dev && !runTokenInjectionEnabled()) {
+    return { result: "skipped", reason: "injection_disabled" };
+  }
   // Legacy workload calls carry no verified tenant scope, even in enforcement mode.
   if (!environmentId) return { result: "skipped", reason: "identity_mismatch" };
 

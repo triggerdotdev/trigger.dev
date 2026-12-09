@@ -1,4 +1,4 @@
-import { decodeProtectedHeader } from "jose";
+import { decodeProtectedHeader, jwtVerify } from "jose";
 import { z } from "zod";
 import { verifyRs256Jwt, type PublicJwks } from "./crypto";
 import { RUN_TOKEN_AUDIENCE, RUN_TOKEN_TYPE, RUN_TOKEN_USE } from "./runTokenClaims";
@@ -33,24 +33,25 @@ export function isRunTokenFormat(token: string): boolean {
  */
 export async function verifyRunTokenWithExpiry({
   token,
-  jwks,
   issuer,
   now,
+  ...keys
 }: {
   token: string;
-  jwks: PublicJwks;
   issuer: string;
   now?: Date;
-}): Promise<(RunTokenClaims & { exp: number }) | undefined> {
+} & ({ jwks: PublicJwks } | { devSigningKey: Uint8Array })): Promise<
+  (RunTokenClaims & { exp: number }) | undefined
+> {
   try {
-    const { payload } = await verifyRs256Jwt({
-      token,
-      jwks,
-      issuer,
-      audience: RUN_TOKEN_AUDIENCE,
-      typ: RUN_TOKEN_TYPE,
-      now,
-    });
+    const options = { issuer, audience: RUN_TOKEN_AUDIENCE, typ: RUN_TOKEN_TYPE };
+    const { payload } = await ("jwks" in keys
+      ? verifyRs256Jwt({ token, jwks: keys.jwks, ...options, now })
+      : jwtVerify(token, keys.devSigningKey, {
+          ...options,
+          algorithms: ["HS256"],
+          currentDate: now,
+        }));
     const parsed = RunTokenPayload.safeParse(payload);
     if (!parsed.success) return undefined;
 

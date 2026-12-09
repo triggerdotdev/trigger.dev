@@ -9,10 +9,14 @@ type EnvironmentVariable = {
  */
 export function environmentVariablesForApiKeyResponse(
   variables: EnvironmentVariable[],
-  presentedApiKey: string
+  presentedApiKey: string | undefined
 ): Record<string, string> {
   return variables.reduce<Record<string, string>>((acc, variable) => {
-    acc[variable.key] = variable.key === "TRIGGER_SECRET_KEY" ? presentedApiKey : variable.value;
+    if (variable.key === "TRIGGER_SECRET_KEY") {
+      if (presentedApiKey) acc[variable.key] = presentedApiKey;
+    } else {
+      acc[variable.key] = variable.value;
+    }
     return acc;
   }, {});
 }

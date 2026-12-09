@@ -3,7 +3,9 @@ import type { AuthenticatedEnvironment } from "@trigger.dev/core/v3/auth/environ
 import { buildJwtAbility, withActionAliases, type RbacAbility } from "@trigger.dev/rbac";
 import { env } from "~/env.server";
 import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
+import { DEV_WORKER_RESOURCE } from "~/services/devWorkerAuthorization.server";
 import { internalRunSigningService } from "./instance.server";
+import { DEV_RUN_TOKEN_ISSUER, devRunSigningKey } from "./runToken.server";
 import { verifyRunToken, type RunTokenClaims } from "./runTokenVerify";
 
 export type RunTokenAuthResult =
@@ -16,14 +18,16 @@ export type RunTokenAuthResult =
     };
 
 async function verifyRunTokenWithActiveKeys(token: string): Promise<RunTokenClaims | undefined> {
-  if (!env.RUN_TOKEN_ISSUER_URL) return undefined;
-
-  // Internal keys only, loaded from storage through the service cache. Never the external JWKS.
-  return verifyRunToken({
-    token,
-    jwks: await internalRunSigningService.getPublicJwks(),
-    issuer: env.RUN_TOKEN_ISSUER_URL,
-  });
+  // Internal keys only. Never accept the external JWKS here.
+  return verifyRunToken(
+    env.RUN_TOKEN_ISSUER_URL
+      ? {
+          token,
+          issuer: env.RUN_TOKEN_ISSUER_URL,
+          jwks: await internalRunSigningService.getPublicJwks(),
+        }
+      : { token, issuer: DEV_RUN_TOKEN_ISSUER, devSigningKey: devRunSigningKey() }
+  );
 }
 
 /**
@@ -42,6 +46,7 @@ export async function resolveRunToken(
   if (
     !environment ||
     environment.archivedAt !== null ||
+    (!env.RUN_TOKEN_ISSUER_URL && environment.type !== "DEVELOPMENT") ||
     environment.organizationId !== claims.org_id ||
     environment.projectId !== claims.project_id
   ) {
@@ -67,10 +72,18 @@ export async function authenticateRunToken(token: string): Promise<RunTokenAuthR
     "auth.run_token.attempt": claims.attempt,
   });
 
+  const ability = withActionAliases(buildJwtAbility(claims.scopes));
+
   return {
     ok: true,
     environment,
-    ability: withActionAliases(buildJwtAbility(claims.scopes)),
+    ability: {
+      can: (action, resource) =>
+        (Array.isArray(resource) ? resource : [resource]).some(
+          (target) => target.type !== DEV_WORKER_RESOURCE.type && ability.can(action, target)
+        ),
+      canSuper: () => false,
+    },
     claims,
   };
 }

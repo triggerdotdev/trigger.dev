@@ -10,7 +10,7 @@ import type { Namespace, Socket } from "socket.io";
 import { Server } from "socket.io";
 import { boundedIn } from "~/db.server";
 import { env } from "~/env.server";
-import { authenticateApiRequestWithFailure } from "~/services/apiAuth.server";
+import { authenticateDevWorker } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
 import {
   createRouteGroupsNamespaceGate,
@@ -63,14 +63,14 @@ function initalizeIoServer() {
     namespace: "/dev-worker",
     routeGroup: "api",
     authenticate: async (request) => {
-      const authentication = await authenticateApiRequestWithFailure(request);
-      if (!authentication.ok) {
+      const result = await authenticateDevWorker(request);
+      if (!result.ok || result.authentication.environment.type !== "DEVELOPMENT") {
         return false;
       }
-      if (authentication.environment.type !== "DEVELOPMENT") {
-        return false;
-      }
-      return { environmentId: authentication.environment.id };
+      return {
+        environmentId: result.authentication.environment.id,
+        expiresAt: result.authentication.devWorkerSessionExpiresAt,
+      };
     },
   });
 
@@ -166,7 +166,7 @@ function createWorkerNamespace({
   namespace: string;
   routeGroup: RouteGroup;
   // A returned environmentId limits run subscriptions to that environment's runs.
-  authenticate: (request: Request) => Promise<{ environmentId?: string } | false>;
+  authenticate: (request: Request) => Promise<{ environmentId?: string; expiresAt?: Date } | false>;
 }) {
   const worker: Namespace<WorkerClientToServerEvents, WorkerServerToClientEvents> =
     io.of(namespace);
@@ -196,6 +196,7 @@ function createWorkerNamespace({
       }
 
       socket.data.environmentId = authentication.environmentId;
+      socket.data.expiresAt = authentication.expiresAt;
 
       next();
     } catch (error) {
@@ -217,6 +218,12 @@ function createWorkerNamespace({
 
   worker.on("connection", async (socket) => {
     logger.debug("worker connected", { namespace, socketId: socket.id });
+
+    if (socket.data.expiresAt) {
+      const expiresInMs = Math.max(0, socket.data.expiresAt.getTime() - Date.now());
+      const expiryTimer = setTimeout(() => socket.disconnect(), expiresInMs);
+      socket.once("disconnect", () => clearTimeout(expiryTimer));
+    }
 
     const rooms = new Set<string>();
     const subscriptions = new WorkerRunSubscriptions((ids) =>

@@ -1,5 +1,7 @@
 import { customAlphabet } from "nanoid";
 
+export const DEV_WORKER_SESSION_PRESET = "DEV_WORKER_SESSION";
+
 const ADDITIONAL_API_KEY_PATTERN =
   /^tr_(dev|stg|prod|preview)_sk_(?:[0-9a-zA-Z]{24}|[0-9a-zA-Z]{30})$/;
 

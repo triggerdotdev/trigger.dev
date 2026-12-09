@@ -12,7 +12,7 @@ import { $replica, prisma } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import {
   devWorkerAuthorization,
-  isDevWorkerCredential,
+  canIssueDevRunToken,
 } from "~/services/devWorkerAuthorization.server";
 import { createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { engine } from "~/v3/runEngine.server";
@@ -56,7 +56,7 @@ const { action } = createActionApiRoute(
         organizationId: authentication.environment.organizationId,
       });
 
-      const runToken = isDevWorkerCredential(authentication)
+      const runToken = canIssueDevRunToken(authentication)
         ? await refreshRunTokenOnHeartbeat({
             report: await runTokenReport(request),
             heartbeat,
@@ -67,6 +67,7 @@ const { action } = createActionApiRoute(
             sandboxRunId: runFriendlyId,
             findRun: async () => foundRun,
             replica: $replica,
+            dev: true,
           })
         : undefined;
 

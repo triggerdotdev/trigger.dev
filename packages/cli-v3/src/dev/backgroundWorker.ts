@@ -52,7 +52,7 @@ export class BackgroundWorker {
     this.params.stop();
   }
 
-  async initialize() {
+  async initialize(taskApiKey?: string) {
     if (this.manifest) {
       throw new Error("Worker already initialized");
     }
@@ -67,7 +67,7 @@ export class BackgroundWorker {
       indexWorkerPath: this.build.indexWorkerEntryPoint,
       buildManifestPath: this.buildManifestPath,
       nodeOptions: execOptionsForRuntime(this.build.runtime, this.build),
-      env: this.params.env,
+      env: taskApiKey ? { ...this.params.env, TRIGGER_SECRET_KEY: taskApiKey } : this.params.env,
       cwd: this.params.cwd,
       otelHookInclude: this.build.otelImportHook?.include,
       otelHookExclude: this.build.otelImportHook?.exclude,

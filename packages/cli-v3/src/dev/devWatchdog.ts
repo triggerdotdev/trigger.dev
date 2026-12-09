@@ -31,7 +31,7 @@ const MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 const parentPid = parseInt(process.env.WATCHDOG_PARENT_PID!, 10);
 const apiUrl = process.env.WATCHDOG_API_URL!;
-const apiKey = process.env.WATCHDOG_API_KEY!;
+let apiKey = process.env.WATCHDOG_API_KEY!;
 const branch = process.env.WATCHDOG_BRANCH;
 const activeRunsPath = process.env.WATCHDOG_ACTIVE_RUNS!;
 const pidFilePath = process.env.WATCHDOG_PID_FILE!;
@@ -41,6 +41,11 @@ const lockFilePath = process.env.WATCHDOG_LOCK_FILE;
 if (!parentPid || !apiUrl || !apiKey || !activeRunsPath || !pidFilePath) {
   process.exit(1);
 }
+
+// Renew in memory. The watchdog can still disconnect runs after its parent exits.
+process.on("message", (credential) => {
+  if (typeof credential === "string") apiKey = credential;
+});
 
 // Ensure directory exists
 const dir = dirname(pidFilePath);

@@ -84,6 +84,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     allowEmptyEnvironmentVariableValues: await emptyEnvironmentVariableValuesEnabled(
       project.organization.featureFlags
     ),
-    variables: environmentVariablesForApiKeyResponse(variables, authenticationResult.apiKey),
+    variables: environmentVariablesForApiKeyResponse(
+      variables,
+      authenticationResult.devWorkerSessionExpiresAt ? undefined : authenticationResult.apiKey
+    ),
   });
 }

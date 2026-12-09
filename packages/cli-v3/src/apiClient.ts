@@ -28,6 +28,7 @@ import {
   DevConfigResponseBody,
   DevDequeueResponseBody,
   DevDisconnectResponseBody,
+  DevWorkerSessionResponse,
   EnvironmentVariableResponseBody,
   FailDeploymentResponseBody,
   GetDeploymentBuildEnvVarsResponseBody,
@@ -77,9 +78,12 @@ import {
 import type { ApiResult } from "@trigger.dev/core/v3/zodfetch";
 import { wrapZodFetch, zodfetchSSE } from "@trigger.dev/core/v3/zodfetch";
 import { EventSource } from "eventsource";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { logger } from "./utilities/logger.js";
 import { VERSION } from "./version.js";
+
+const DEV_WORKER_KEY_VISIBILITY_RETRY_DELAYS_MS = [100, 250, 500, 1_000];
 
 const MintUserActorTokenResponseSchema = z.object({
   token: z.string(),
@@ -219,11 +223,11 @@ export type RunProject = z.output<typeof RunProjectResponse>;
 export class CliApiClient {
   private engineURL: string;
   private source: "cli" | "mcp";
+  #accessToken?: string;
 
   constructor(
     public readonly apiURL: string,
-    // TODO: consider making this required
-    public readonly accessToken?: string,
+    accessToken?: string,
     public readonly branch?: string,
     private readonly options?: {
       source?: "cli" | "mcp";
@@ -233,6 +237,15 @@ export class CliApiClient {
     this.apiURL = apiURL.replace(/\/$/, "");
     this.engineURL = this.apiURL;
     this.source = options?.source ?? "cli";
+    this.#accessToken = accessToken;
+  }
+
+  get accessToken() {
+    return this.#accessToken;
+  }
+
+  setAccessToken(accessToken: string) {
+    this.#accessToken = accessToken;
   }
 
   async createAuthorizationCode(body: CreateAuthorizationCodeRequest) {
@@ -523,6 +536,19 @@ export class CliApiClient {
         headers: this.getHeaders(),
         body: JSON.stringify(body),
       }
+    );
+  }
+
+  async createDevWorkerSession(projectRef: string, branch?: string) {
+    return wrapZodFetch(
+      DevWorkerSessionResponse,
+      `${this.apiURL}/api/v1/projects/${encodeURIComponent(projectRef)}/dev-worker-session`,
+      {
+        method: "POST",
+        headers: { ...this.getHeaders(), ...(branch ? { "x-trigger-branch": branch } : {}) },
+        signal: AbortSignal.timeout(15_000),
+      },
+      { retry: { maxAttempts: 1 } }
     );
   }
 
@@ -1039,29 +1065,38 @@ export class CliApiClient {
     });
   }
 
-  private async devConfig(): Promise<ApiResult<DevConfigResponseBody>> {
-    if (!this.accessToken) {
+  private async devConfig(freshWorkerKey?: string): Promise<ApiResult<DevConfigResponseBody>> {
+    const accessToken = freshWorkerKey ?? this.accessToken;
+    if (!accessToken) {
       throw new Error("devConfig: No access token");
     }
 
-    return wrapZodFetch(DevConfigResponseBody, `${this.engineURL}/engine/v1/dev/config`, {
-      headers: {
-        Authorization: `Bearer ${this.accessToken}`,
-        Accept: "application/json",
-        [DEV_RUN_TOKENS_HEADER]: "1",
-        ...this.getBranchHeader(),
-      },
-    });
+    const fetchConfig = () =>
+      wrapZodFetch(DevConfigResponseBody, `${this.engineURL}/engine/v1/dev/config`, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+          [DEV_RUN_TOKENS_HEADER]: "1",
+          ...this.getBranchHeader(),
+        },
+      });
+
+    let result = await fetchConfig();
+    if (freshWorkerKey) {
+      // A newly minted key may not be visible on the replica yet.
+      for (const delay of DEV_WORKER_KEY_VISIBILITY_RETRY_DELAYS_MS) {
+        if (result.success || result.statusCode !== 401 || result.shouldRetry === false) break;
+        await sleep(delay);
+        result = await fetchConfig();
+      }
+    }
+    return result;
   }
 
   private devPresenceConnection(): EventSource {
     if (!this.accessToken) {
       throw new Error("connectToPresence: No access token");
     }
-
-    let retryCount = 0;
-    const maxRetries = 5;
-    const retryDelay = 1000; // Start with 1 second delay
 
     const eventSource = new EventSource(`${this.engineURL}/engine/v1/dev/presence`, {
       fetch: (input, init) =>
@@ -1077,35 +1112,10 @@ export class CliApiClient {
 
     eventSource.onopen = () => {
       logger.debug("Presence connection established");
-      retryCount = 0; // Reset retry count on successful connection
     };
 
-    eventSource.onerror = (error: any) => {
-      // The connection will automatically try to reconnect
-      logger.debug("Presence connection error, will automatically attempt to reconnect", {
-        error,
-        readyState: eventSource.readyState,
-      });
-
-      if (eventSource.readyState === EventSource.CLOSED) {
-        logger.debug("Presence connection permanently closed", { error, retryCount });
-
-        if (retryCount < maxRetries) {
-          retryCount++;
-          const backoffDelay = retryDelay * Math.pow(2, retryCount - 1); // Exponential backoff
-
-          logger.debug(
-            `Attempting reconnection in ${backoffDelay}ms (attempt ${retryCount}/${maxRetries})`
-          );
-          eventSource.close();
-
-          setTimeout(() => {
-            this.devPresenceConnection();
-          }, backoffDelay);
-        } else {
-          logger.debug("Max retry attempts reached, giving up");
-        }
-      }
+    eventSource.onerror = (error) => {
+      logger.debug("Presence connection error", { error, readyState: eventSource.readyState });
     };
 
     return eventSource;

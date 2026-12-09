@@ -54,6 +54,8 @@ import {
   notePersonalAccessTokenAuthentication,
 } from "~/services/auditLogs/auditContext.server";
 
+import { DEV_WORKER_ACTION, DEV_WORKER_RESOURCE } from "./devWorkerAuthorization.server";
+
 const ClaimsSchema = z.object({
   scopes: z.array(z.string()).optional(),
   // One-time use token
@@ -91,6 +93,8 @@ export type ApiAuthenticationResultSuccess = {
   // Scoped credentials need resource authorization and packet namespace protections.
   environmentScoped?: boolean;
   credentialKind?: BearerCredentialKind;
+  apiKeyIssuedBy?: "USER" | "SYSTEM";
+  devWorkerSessionExpiresAt?: Date;
   environment: AuthenticatedEnvironment;
   oneTimeUse?: boolean;
   realtime?: {
@@ -511,10 +515,18 @@ export async function authenticateApiKeyWithScope(
         (result.subject.type === "apiKey" && result.subject.restricted),
       credentialKind:
         result.subject.type === "runToken" ? "run_token" : result.resolution.credentialKind,
+      devWorkerSessionExpiresAt: result.resolution.devWorkerSessionExpiresAt,
       environment: result.environment,
       ability: result.ability,
     },
   };
+}
+
+export function authenticateDevWorker(request: Request) {
+  return authenticateApiKeyWithScope(request, {
+    action: DEV_WORKER_ACTION,
+    resource: DEV_WORKER_RESOURCE,
+  });
 }
 
 export type ScopedApiKeyAuthenticationDependencies = {

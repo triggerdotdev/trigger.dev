@@ -15,9 +15,11 @@ import {
   wrapCommandAction,
 } from "../cli/common.js";
 import { loadConfig, watchConfig } from "../config.js";
+import { environmentFromApiKey } from "../deploy/environment.js";
 import type { DevSessionInstance } from "../dev/devSession.js";
 import { startDevSession } from "../dev/devSession.js";
 import { createLockFile } from "../dev/lock.js";
+import { stripDevCredentials } from "../dev/runToken.js";
 import { isAgent } from "../utilities/agent.js";
 import { chalkError } from "../utilities/cliOutput.js";
 import {
@@ -33,7 +35,6 @@ import {
 } from "../utilities/platformNotifications.js";
 import { runtimeChecks } from "../utilities/runtimeCheck.js";
 import { authenticateFromEnv, type ProjectAuthorization } from "../utilities/projectAuth.js";
-import { getProjectClient } from "../utilities/session.js";
 import { spinner } from "../utilities/windows.js";
 import { verifyDirectory } from "./deploy.js";
 import { installMcpServer } from "./install-mcp.js";
@@ -274,8 +275,8 @@ type StartDevOptions = DevCommandOptions & {
   cwd: string;
 };
 
-async function startDev(options: StartDevOptions) {
-  logger.debug("Starting dev CLI", { options });
+async function startDev({ login: authorization, ...options }: StartDevOptions) {
+  logger.debug("Starting dev CLI", { cwd: options.cwd, profile: options.profile });
 
   let watcher: Awaited<ReturnType<typeof watchConfig>> | undefined;
   let removeLockFile: (() => void) | undefined;
@@ -285,11 +286,22 @@ async function startDev(options: StartDevOptions) {
       logger.loggerLevel = options.logLevel;
     }
 
-    const apiClient = new CliApiClient(options.login.auth.apiUrl, options.login.auth.accessToken);
+    const { apiUrl, accessToken, tokenType } = authorization.auth;
+    if (tokenType === "organization") {
+      throw new Error("Dev sessions require a personal login. Run `trigger login` and try again.");
+    }
+    if (tokenType === "apiKey" && environmentFromApiKey(accessToken) !== "dev") {
+      throw new Error("TRIGGER_ACCESS_TOKEN must be a Development API key for `trigger dev`.");
+    }
+
+    // Config and build extensions run in the CLI process.
+    stripDevCredentials(process.env);
+
+    const apiClient = new CliApiClient(apiUrl, accessToken);
 
     // Platform notifications are per user, so an environment API key can't fetch them.
     const notificationPromise =
-      options.skipPlatformNotifications || options.login.auth.tokenType === "apiKey"
+      options.skipPlatformNotifications || tokenType === "apiKey"
         ? undefined
         : fetchPlatformNotification({
             apiClient,
@@ -324,10 +336,7 @@ async function startDev(options: StartDevOptions) {
       async onUpdate(config) {
         logger.debug("Updated config, rerendering", { config });
 
-        if (devInstance) {
-          devInstance.stop();
-        }
-
+        await devInstance?.stop();
         devInstance = await bootDevSession(config);
       },
       overrides: {
@@ -359,30 +368,30 @@ async function startDev(options: StartDevOptions) {
 
     // eslint-disable-next-line no-inner-declarations
     async function bootDevSession(configParam: ResolvedConfig) {
-      const projectClient = await getProjectClient({
-        accessToken: options.login.auth.accessToken,
-        apiUrl: options.login.auth.apiUrl,
-        projectRef: configParam.project,
-        env: "dev",
-        branch,
-        profile: options.profile,
-      });
-
-      if (!projectClient) {
-        process.exit(1);
+      const renew = () => apiClient.createDevWorkerSession(configParam.project, branch);
+      const credential = tokenType === "personal" ? await renew() : undefined;
+      if (credential && !credential.success) {
+        const hint =
+          credential.statusCode === 404
+            ? " Check the project and branch. If you self-host Trigger.dev, upgrade the server or use the previous CLI version."
+            : "";
+        throw new Error(`Failed to start a dev worker session: ${credential.error}.${hint}`);
       }
 
+      const session = credential?.data;
       return startDevSession({
-        name: projectClient.name,
+        name: session?.name ?? configParam.project,
         branch,
         rawArgs: options,
         rawConfig: configParam,
-        client: projectClient.client,
+        client: new CliApiClient(session?.apiUrl ?? apiUrl, session?.apiKey ?? accessToken, branch),
+        credential: session && { expiresAt: session.expiresAt, renew },
         initialMode: "local",
-        dashboardUrl: options.login.dashboardUrl,
+        dashboardUrl: authorization.dashboardUrl,
         showInteractiveDevSession: true,
         keepTmpFiles: options.keepTmpFiles,
-        onErr: async () => {
+        onErr: async (error) => {
+          logger.error(error.message);
           process.exitCode = 1;
           await watcher?.stop();
           removeLockFile?.();
@@ -398,7 +407,7 @@ async function startDev(options: StartDevOptions) {
     return {
       watcher,
       stop: async () => {
-        devInstance?.stop();
+        await devInstance?.stop();
         await watcher?.stop();
         removeLockFile?.();
       },
