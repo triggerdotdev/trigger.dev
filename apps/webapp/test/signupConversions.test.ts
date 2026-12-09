@@ -4,6 +4,7 @@ import {
   loadSignupConversionsController,
   runSignupConversionJob,
   signupConversionsForPage,
+  signupConversionUser,
 } from "~/services/signupConversions.server";
 import {
   enteringSignupConversionPage,
@@ -136,6 +137,26 @@ describe("signupConversionsForPage", () => {
     await expect(
       signupConversionsForPage(request, user, { controller: failedLoad })
     ).resolves.toEqual(none);
+  });
+});
+
+describe("signupConversionUser", () => {
+  const row = { id: "user_1", createdAt: new Date("2026-12-08T00:00:00Z") };
+
+  it("passes the onboarding role and nothing else from the user row", () => {
+    const fullRow = {
+      ...row,
+      email: "someone@example.com",
+      name: "Someone",
+      onboardingData: { role: "Some role", referralSource: "Event" },
+    };
+    expect(signupConversionUser(fullRow)).toEqual({ ...row, role: "Some role" });
+  });
+
+  it("leaves the role out before onboarding or when it isn't a string", () => {
+    for (const onboardingData of [null, undefined, "role", [], {}, { role: 7 }, { role: "" }]) {
+      expect(signupConversionUser({ ...row, onboardingData })).toEqual(row);
+    }
   });
 });
 

@@ -48,6 +48,22 @@ function getController(): MaybeController {
   });
 }
 
+/** Only what the plugin needs: never the rest of the user row. */
+export function signupConversionUser(user: {
+  id: string;
+  createdAt: Date;
+  onboardingData: unknown;
+}): SignupConversionUser {
+  const data = user.onboardingData;
+  const role =
+    typeof data === "object" && data !== null && "role" in data && typeof data.role === "string"
+      ? data.role
+      : undefined;
+  return role
+    ? { id: user.id, createdAt: user.createdAt, role }
+    : { id: user.id, createdAt: user.createdAt };
+}
+
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 // A slow queue must never hold up a sign-up page.

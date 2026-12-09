@@ -29,7 +29,10 @@ import { getUser } from "./services/session.server";
 import { adminEnvForRequest, adminOriginForRequest } from "./services/adminOrigin.server";
 import { ADMIN_ENV_FAVICON } from "./utils/adminEnv";
 import { docsHintCookie } from "./services/docsReader.server";
-import { signupConversionsForPage } from "./services/signupConversions.server";
+import {
+  signupConversionsForPage,
+  signupConversionUser,
+} from "./services/signupConversions.server";
 import {
   enteringSignupConversionPage,
   isSignupConversionPage,
@@ -136,7 +139,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   // Managed cloud only. Never throws; the plugin decides and queues any ad conversions.
   if (user && features.isManagedCloud && isSignupConversionPage(new URL(request.url).pathname)) {
-    const { setCookies } = await signupConversionsForPage(request, user);
+    const { setCookies } = await signupConversionsForPage(request, signupConversionUser(user));
     for (const cookie of setCookies) headers.append("Set-Cookie", cookie);
   }
   const appOrigin = adminOriginForRequest(request) ?? env.APP_ORIGIN;

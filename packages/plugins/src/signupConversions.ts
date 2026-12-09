@@ -17,6 +17,8 @@ export type SignupConversionJson =
 export type SignupConversionUser = {
   id: string;
   createdAt: Date;
+  /** The role the user picked during onboarding, once they have. */
+  role?: string;
 };
 
 /** A conversion to send in the background. `id` dedupes it while queued. */
