@@ -90,7 +90,8 @@ const WRITE_TOOLS = new Set([
 ]);
 
 export async function runToolCall(
-  run: () => CallToolResult | Promise<CallToolResult>
+  run: () => CallToolResult | Promise<CallToolResult>,
+  tool?: string
 ): Promise<{ result: CallToolResult; ok: boolean; errorKind: McpErrorKind }> {
   try {
     // await so a rejected async handler (e.g. a network failure in get_report) is caught
@@ -99,7 +100,11 @@ export async function runToolCall(
     const ok = !result?.isError;
     return { result, ok, errorKind: ok ? "error" : errorKindOfResult(result) };
   } catch (error) {
-    return { result: respondWithError(error), ok: false, errorKind: errorKindOfThrown(error) };
+    return {
+      result: respondWithError(error),
+      ok: false,
+      errorKind: errorKindOfThrown(error, tool),
+    };
   }
 }
 
@@ -189,8 +194,9 @@ export function registerTools(context: McpContext) {
       async (input, extra) => {
         const startedAt = performance.now();
         const scope: { projectRef?: string } = {};
-        const { result, ok, errorKind } = await runToolCall(() =>
-          runInCallScope(scope, () => tool.handler(input, { ...extra, ctx: context }))
+        const { result, ok, errorKind } = await runToolCall(
+          () => runInCallScope(scope, () => tool.handler(input, { ...extra, ctx: context })),
+          tool.name
         );
         context.telemetry.toolCalled({
           tool: tool.name,
