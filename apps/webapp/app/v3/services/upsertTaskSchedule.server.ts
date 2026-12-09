@@ -151,6 +151,18 @@ export class UpsertTaskScheduleService extends BaseService {
       throw new ServiceValidationError(DEDUPLICATION_KEY_TAKEN, 409);
     }
 
+    if (existingSchedule && !schedule.friendlyId) {
+      const instances = await this._prisma.taskScheduleInstance.findMany({
+        where: { taskScheduleId: existingSchedule.id },
+        select: { environmentId: true },
+      });
+      if (instances.some((instance) => !schedule.environments.includes(instance.environmentId))) {
+        throw new ServiceValidationError(
+          "A schedule with this deduplication key already exists in another environment of this project. Use a different deduplication key."
+        );
+      }
+    }
+
     if (revision !== undefined) {
       // A revision is checked under the run-token row lock; without it the check could not hold.
       if (!runTokenEnvironmentId) {

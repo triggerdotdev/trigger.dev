@@ -290,7 +290,7 @@ const createdSchedule = await schedules.create({
 You can create many schedules with the same `task`, `cron`, and `externalId` but only one with the same `deduplicationKey`.
 
 <Note>
-  The deduplication key is **per project**, not per environment. Using the same key in Production and Staging creates a single schedule; the last create/update decides which environment it appears in. For fixed schedules, prefer **declarative** (cron on the task). If using imperative across environments, use a different deduplication key per environment (e.g. include the env name in the key).
+  The deduplication key is **per project**, not per environment. Creating a schedule with a key that is already used in another environment of the project fails with a validation error. For fixed schedules, prefer **declarative** (cron on the task). If using imperative across environments, use a different deduplication key per environment (e.g. include the env name in the key).
 </Note>
 
 This means you can have thousands of schedules attached to a single task, but only one schedule per `deduplicationKey`. Here's an example with all the options:
