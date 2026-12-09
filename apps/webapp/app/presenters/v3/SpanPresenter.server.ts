@@ -265,7 +265,6 @@ export class SpanPresenter extends BasePresenter {
         organizationId: project.organizationId,
         showDebug,
         rootRunId: traceRootRunId(parentRun),
-        runFriendlyId,
         userId,
       });
 
@@ -759,7 +758,6 @@ export class SpanPresenter extends BasePresenter {
     insertedAtEnd,
     showDebug,
     rootRunId,
-    runFriendlyId,
     userId,
   }: {
     organizationId: string;
@@ -774,7 +772,6 @@ export class SpanPresenter extends BasePresenter {
     insertedAtEnd: Date | undefined;
     showDebug: boolean;
     rootRunId: string;
-    runFriendlyId: string;
     userId: string;
   }) {
     const span = await eventRepository.getSpan(
@@ -988,7 +985,7 @@ export class SpanPresenter extends BasePresenter {
           return { ...data, entity: null };
         }
 
-        const parsed = parseSessionStreamEntityId(span.entity.id, runFriendlyId);
+        const parsed = parseSessionStreamEntityId(span.entity.id, span.runId);
 
         if (!parsed) {
           logger.error(`SpanPresenter: Invalid session stream id`, {
