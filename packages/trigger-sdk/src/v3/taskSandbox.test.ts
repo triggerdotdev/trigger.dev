@@ -78,6 +78,21 @@ describe("task sandbox registration", () => {
     });
   });
 
+  it("indexes a sandbox config declared as const", () => {
+    const sandbox = {
+      scopes: ["oidc"],
+      envVars: ["API_KEY"],
+      network: { allow: ["api.example.com"] },
+    } as const;
+    stableTask({ id: "readonly", sandbox, run: async () => undefined });
+
+    expect(indexedTask("readonly").sandbox).toMatchObject({
+      scopes: ["write:oidc"],
+      envVars: ["API_KEY"],
+      network: { allow: ["api.example.com"] },
+    });
+  });
+
   it("preserves the original trigger source when indexing declarative schedules", () => {
     schedules.task({
       id: "scheduled",

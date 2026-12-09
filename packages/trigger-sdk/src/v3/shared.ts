@@ -98,6 +98,8 @@ import {
   type TaskConcurrency,
   type ConcurrencyLimitOptions,
   type ConcurrencyLimit,
+  type EnvVarGrant,
+  type SandboxNetwork,
 } from "@trigger.dev/core/v3";
 import { resolveTriggerExternalDeploymentId, scopedEnvVar } from "./externalDeploymentId.js";
 import { tracer } from "./tracer.js";
@@ -277,8 +279,9 @@ function sandboxTaskMetadata({
     triggerSource: SANDBOX_TRIGGER_SOURCE,
     sandbox: {
       triggerSource,
-      envVars,
-      network,
+      // Passed through unchanged so manifest validation sees exactly what the task declared.
+      envVars: envVars as EnvVarGrant | undefined,
+      network: network as SandboxNetwork | undefined,
       scopes: requestedScopes.flatMap((scope) => {
         switch (scope) {
           case "basic":

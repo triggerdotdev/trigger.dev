@@ -17,6 +17,13 @@ import type {
 } from "../lifecycleHooks/types.js";
 import type { RunTags } from "../schemas/api.js";
 import type { EnvVarGrant, SandboxNetwork } from "../schemas/executionPolicy.js";
+
+/** Accepts `as const` arrays, which the schema-derived types reject. */
+type ReadonlyArrays<T> = T extends readonly (infer U)[]
+  ? readonly U[]
+  : T extends object
+    ? { [K in keyof T]: ReadonlyArrays<T[K]> }
+    : T;
 import type {
   MachineCpu,
   MachineMemory,
@@ -314,16 +321,16 @@ type CommonTaskOptions<
     | boolean
     | {
         /** Environment variables to grant. Defaults to none. */
-        envVars?: EnvVarGrant;
+        envVars?: ReadonlyArrays<EnvVarGrant>;
         /** Additional API scopes. Use `basic` to inspect/manage this run and use its session, `oidc` for OIDC tokens, or explicit scope strings. */
-        scopes?: string | string[];
+        scopes?: string | readonly string[];
         /**
          * Outbound internet access. Defaults to `"restricted"`: only Trigger.dev's own services, plus
          * the allowed domains of any granted Vault (proxy-only) variables. `{ allow: [...] }` also
          * allows HTTPS to the listed hosts (`"api.example.com"` or `"*.example.com"`). Restricted
          * sandboxes can only make outbound connections on port 443.
          */
-        network?: SandboxNetwork;
+        network?: ReadonlyArrays<SandboxNetwork>;
       };
 
   /**
