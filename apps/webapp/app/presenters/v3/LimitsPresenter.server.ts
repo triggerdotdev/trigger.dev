@@ -574,8 +574,8 @@ export class LimitsPresenter extends BasePresenter {
           value: supportLevel === "slack" ? "Priority" : "Community",
         },
         includedUsage: {
-          name: "Included compute",
-          description: "Monthly included compute credits",
+          name: "Included usage credits",
+          description: "Usage credits included with your plan each month",
           enabled: includedUsage !== null && includedUsage > 0,
           value: includedUsage ?? 0,
         },

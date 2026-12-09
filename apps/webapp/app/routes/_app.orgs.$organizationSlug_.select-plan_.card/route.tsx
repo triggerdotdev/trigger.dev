@@ -128,8 +128,8 @@ export default function FreeCardStepPage() {
                   <Header2>Verify your card to unlock your Free tier credits</Header2>
                   <Paragraph variant="small">
                     It’s a verification check only, so you won’t be charged. The Free tier includes
-                    $5 of compute each month, and we won’t charge you if you go over. Your bank may
-                    show a temporary $1 hold that’s auto-released.
+                    $5 of usage credits each month, and we won’t charge you if you go over. Your
+                    bank may show a temporary $1 hold that’s auto-released.
                   </Paragraph>
                 </div>
                 <div className="flex flex-col gap-3">

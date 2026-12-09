@@ -874,7 +874,7 @@ function FeatureRow({
   showSelfServe: boolean;
 }) {
   const displayValue = () => {
-    if (feature.name === "Included compute" && typeof feature.value === "number") {
+    if (feature.name === "Included usage credits" && typeof feature.value === "number") {
       if (!feature.enabled || feature.value === 0) {
         return <span className="text-text-dimmed">None</span>;
       }

@@ -28,7 +28,7 @@ const render = (quotas: ReturnType<typeof dayQuotas>) => {
     features: {
       hasStagingEnvironment: { name: "Staging environment", enabled: false },
       support: { name: "Support level", enabled: true, value: "Community" },
-      includedUsage: { name: "Included compute", enabled: false },
+      includedUsage: { name: "Included usage credits", enabled: false },
     },
   } as unknown as LimitsResult);
 };

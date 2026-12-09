@@ -598,7 +598,7 @@ export function TierFree({
         <FeatureItem checked>
           <DefinitionTip
             title="Free credits"
-            content={`You get $${plan.limits.includedUsage / 100} of compute each month for free.`}
+            content={`You get $${plan.limits.includedUsage / 100} of usage credits each month for free.`}
           >
             ${plan.limits.includedUsage / 100} / month free credits
           </DefinitionTip>
@@ -741,8 +741,8 @@ export function TierHobby({
             title="Credits included"
             content={
               <Paragraph variant="small/dimmed" spacing>
-                This plan includes ${plan.limits.includedUsage / 100} of compute each month. After
-                that's used, tasks keep running and you're billed per our{" "}
+                This plan includes ${plan.limits.includedUsage / 100} of usage credits each month.
+                After that's used, tasks keep running and you're billed per our{" "}
                 <TextLink target="_blank" to="https://trigger.dev/pricing#computePricing">
                   compute usage rates
                 </TextLink>
@@ -855,8 +855,8 @@ export function TierPro({
             title="Credits included"
             content={
               <Paragraph variant="small/dimmed" spacing>
-                This plan includes ${plan.limits.includedUsage / 100} of compute each month. After
-                that's used, tasks keep running and you're billed per our{" "}
+                This plan includes ${plan.limits.includedUsage / 100} of usage credits each month.
+                After that's used, tasks keep running and you're billed per our{" "}
                 <TextLink target="_blank" to="https://trigger.dev/pricing#computePricing">
                   compute usage rates
                 </TextLink>
