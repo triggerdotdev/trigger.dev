@@ -1,3 +1,8 @@
+import type { SupportAccessMode } from "@trigger.dev/database";
+
+/** The modes an organization can choose for itself. Only staff set DISALLOW. */
+export type CustomerSupportAccessMode = Exclude<SupportAccessMode, "DISALLOW">;
+
 export const SUPPORT_ACCESS_APPROVAL_DAYS = 7;
 const SUPPORT_ACCESS_PENDING_DAYS = 7;
 

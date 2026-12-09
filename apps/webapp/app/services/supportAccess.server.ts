@@ -1,8 +1,12 @@
-import { type SupportAccessMode, type SupportAccessRequest } from "@trigger.dev/database";
+import { type SupportAccessRequest } from "@trigger.dev/database";
 import { errAsync, fromPromise, okAsync, type ResultAsync } from "neverthrow";
 import { $transaction, prisma, type PrismaClientOrTransaction } from "~/db.server";
 import { forcedSupportAccess } from "~/services/accessPolicy.server";
-import { SUPPORT_ACCESS_APPROVAL_DAYS, pendingRequestCutoff } from "~/utils/supportAccess";
+import {
+  SUPPORT_ACCESS_APPROVAL_DAYS,
+  pendingRequestCutoff,
+  type CustomerSupportAccessMode,
+} from "~/utils/supportAccess";
 
 const APPROVAL_MS = SUPPORT_ACCESS_APPROVAL_DAYS * 24 * 60 * 60 * 1000;
 
@@ -30,7 +34,10 @@ export class SupportAccessService {
     organizationSlug: string;
     userId: string;
     now?: Date;
-  }): ResultAsync<SessionAccess, DbError | { type: "org_not_found" } | { type: "not_a_member" }> {
+  }): ResultAsync<
+    SessionAccess,
+    DbError | { type: "org_not_found" } | { type: "not_a_member" } | { type: "disallowed" }
+  > {
     return fromPromise(
       this.#prismaClient.organization.findFirst({
         where: { slug: organizationSlug, deletedAt: null },
@@ -54,6 +61,9 @@ export class SupportAccessService {
       return fromPromise(forcedSupportAccess([org.id]), toDbError).andThen((forced) => {
         if (forced.has(org.id)) {
           return okAsync<SessionAccess>({ type: "allow", organizationId: org.id });
+        }
+        if (org.supportAccessMode === "DISALLOW") {
+          return errAsync({ type: "disallowed" as const });
         }
         return this.getActiveApproval(org.id, now).map((approval): SessionAccess => {
           if (!approval?.expiresAt) {
@@ -97,6 +107,7 @@ export class SupportAccessService {
     | { type: "reason_required" }
     | { type: "org_not_found" }
     | { type: "org_allows_access" }
+    | { type: "disallowed" }
   > {
     const trimmed = reason.trim();
     if (!trimmed) {
@@ -115,6 +126,9 @@ export class SupportAccessService {
       }
       if (org.supportAccessMode === "ALLOW") {
         return errAsync({ type: "org_allows_access" as const });
+      }
+      if (org.supportAccessMode === "DISALLOW") {
+        return errAsync({ type: "disallowed" as const });
       }
       return fromPromise(
         this.#prismaClient.supportAccessRequest.create({
@@ -191,20 +205,23 @@ export class SupportAccessService {
     now = new Date(),
   }: {
     organizationId: string;
-    mode: SupportAccessMode;
+    mode: CustomerSupportAccessMode;
     updatedById: string;
     now?: Date;
-  }): ResultAsync<{ cancelledPending: number }, DbError> {
+  }): ResultAsync<{ cancelledPending: number }, DbError | { type: "set_by_staff" }> {
     return fromPromise(
       $transaction(this.#prismaClient, "supportAccess.setMode", async (tx) => {
-        await tx.organization.update({
-          where: { id: organizationId },
+        const { count: updated } = await tx.organization.updateMany({
+          where: { id: organizationId, supportAccessMode: { not: "DISALLOW" } },
           data: {
             supportAccessMode: mode,
             supportAccessModeUpdatedAt: now,
             supportAccessModeUpdatedById: updatedById,
           },
         });
+        if (updated === 0) {
+          return { setByStaff: true as const };
+        }
 
         if (mode !== "ALLOW") {
           return { cancelledPending: 0 };
@@ -221,7 +238,63 @@ export class SupportAccessService {
       if (!result) {
         return errAsync(toDbError(new Error("setMode transaction returned no result")));
       }
+      if ("setByStaff" in result) {
+        return errAsync({ type: "set_by_staff" as const });
+      }
       return okAsync(result);
+    });
+  }
+
+  /**
+   * Staff only. Disallowing cancels pending requests and ends active approvals. Clearing it
+   * leaves the org on Requires request, never Allow.
+   */
+  setDisallowed({
+    organizationId,
+    disallowed,
+    updatedById,
+    now = new Date(),
+  }: {
+    organizationId: string;
+    disallowed: boolean;
+    updatedById: string;
+    now?: Date;
+  }): ResultAsync<void, DbError> {
+    return fromPromise(
+      $transaction(this.#prismaClient, "supportAccess.setDisallowed", async (tx) => {
+        const modeUpdate = {
+          supportAccessModeUpdatedAt: now,
+          supportAccessModeUpdatedById: updatedById,
+        };
+
+        if (!disallowed) {
+          await tx.organization.updateMany({
+            where: { id: organizationId, supportAccessMode: "DISALLOW" },
+            data: { supportAccessMode: "REQUIRES_REQUEST", ...modeUpdate },
+          });
+          return true;
+        }
+
+        await tx.organization.update({
+          where: { id: organizationId },
+          data: { supportAccessMode: "DISALLOW", ...modeUpdate },
+        });
+        await tx.supportAccessRequest.updateMany({
+          where: { organizationId, status: "PENDING" },
+          data: { status: "CANCELLED", cancelledById: updatedById, cancelledAt: now },
+        });
+        await tx.supportAccessRequest.updateMany({
+          where: { organizationId, status: "APPROVED", expiresAt: { gt: now } },
+          data: { expiresAt: now },
+        });
+        return true;
+      }),
+      toDbError
+    ).andThen((result) => {
+      if (!result) {
+        return errAsync(toDbError(new Error("setDisallowed transaction returned no result")));
+      }
+      return okAsync(undefined);
     });
   }
 

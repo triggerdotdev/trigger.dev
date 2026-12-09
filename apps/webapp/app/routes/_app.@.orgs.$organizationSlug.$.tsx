@@ -15,6 +15,7 @@ import {
 import { logger } from "~/services/logger.server";
 import { requireUser } from "~/services/session.server";
 import { SupportAccessService } from "~/services/supportAccess.server";
+import { redirectWithErrorMessage } from "~/models/message.server";
 import { prisma } from "~/db.server";
 import {
   impersonationConsentPostBackPath,
@@ -92,6 +93,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     });
     if (access.isOk() && access.value.type === "request_required") {
       throw redirect(supportAccessRequestPath(organizationSlug));
+    }
+    if (access.isErr() && access.error.type === "disallowed") {
+      throw await redirectWithErrorMessage(
+        "/admin",
+        request,
+        "This organization doesn't allow Support Access."
+      );
     }
   }
 

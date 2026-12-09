@@ -1,6 +1,5 @@
 import { useFetcher } from "@remix-run/react";
 import { useState } from "react";
-import type { SupportAccessMode } from "@trigger.dev/database";
 import { typedjson, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { PageBody, PageContainer } from "~/components/layout/AppLayout";
@@ -39,7 +38,11 @@ import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashb
 import { getImpersonationState } from "~/services/impersonation.server";
 import { getUserId } from "~/services/session.server";
 import { SupportAccessService } from "~/services/supportAccess.server";
-import { SUPPORT_ACCESS_APPROVAL_DAYS, pendingRequestCutoff } from "~/utils/supportAccess";
+import {
+  SUPPORT_ACCESS_APPROVAL_DAYS,
+  pendingRequestCutoff,
+  type CustomerSupportAccessMode,
+} from "~/utils/supportAccess";
 import { cn } from "~/utils/cn";
 import { pageMeta } from "~/utils/pageTitle";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
@@ -64,13 +67,15 @@ function requireManagedCloud(request: Request) {
 }
 
 // Hidden until every webapp enforces the setting, so it can't be turned on before it's honoured.
-// Orgs already requiring requests keep the page, so their approvers aren't locked out.
+// Orgs already requiring requests keep the page, so their approvers aren't locked out, and
+// disallowed orgs keep it so they can see the setting.
 async function requireSettingsEnabled(organizationId: string) {
   const org = await prisma.organization.findFirst({
     where: { id: organizationId },
     select: { featureFlags: true, supportAccessMode: true },
   });
-  if (org?.supportAccessMode === "REQUIRES_REQUEST") return;
+  if (org?.supportAccessMode === "REQUIRES_REQUEST" || org?.supportAccessMode === "DISALLOW")
+    return;
   const overrides = org?.featureFlags;
   const enabled = await makeFlag(prisma)({
     key: FEATURE_FLAG.supportAccessSettingsEnabled,
@@ -170,7 +175,13 @@ export const action = dashboardAction(
           updatedById: user.id,
         });
         if (result.isErr()) {
-          return jsonWithErrorMessage({ ok: false }, request, "Couldn't save the access mode.");
+          return jsonWithErrorMessage(
+            { ok: false },
+            request,
+            result.error.type === "set_by_staff"
+              ? "Support Access is disallowed by Trigger.dev. Contact us to change it."
+              : "Couldn't save the access mode."
+          );
         }
         const cancelled = result.value.cancelledPending;
         return jsonWithSuccessMessage(
@@ -209,7 +220,7 @@ export const action = dashboardAction(
   }
 );
 
-const MODES: { id: SupportAccessMode; name: string; description: string }[] = [
+const MODES: { id: CustomerSupportAccessMode; name: string; description: string }[] = [
   {
     id: "ALLOW",
     name: "Allow",
@@ -222,6 +233,9 @@ const MODES: { id: SupportAccessMode; name: string; description: string }[] = [
   },
 ];
 
+const DISALLOWED_DESCRIPTION =
+  "Trigger.dev support can't access your dashboard. This was set by Trigger.dev, contact us to change it.";
+
 const STATUS_LABEL = {
   PENDING: { label: "Pending", className: "text-warning" },
   APPROVED: { label: "Approved", className: "text-success" },
@@ -232,17 +246,18 @@ const STATUS_LABEL = {
 export default function Page() {
   const { mode, readOnly, requests } = useTypedLoaderData<typeof loader>();
   const modeFetcher = useFetcher();
-  const pendingMode = modeFetcher.formData?.get("mode") as SupportAccessMode | undefined;
+  const pendingMode = modeFetcher.formData?.get("mode") as CustomerSupportAccessMode | undefined;
   const currentMode = pendingMode ?? mode;
+  const disallowed = currentMode === "DISALLOW";
   const currentModeInfo = MODES.find((m) => m.id === currentMode) ?? MODES[0];
   const requiresRequest = MODES.find((m) => m.id === "REQUIRES_REQUEST") ?? MODES[1];
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  const submitMode = (value: SupportAccessMode) =>
+  const submitMode = (value: CustomerSupportAccessMode) =>
     modeFetcher.submit({ intent: "setMode", mode: value }, { method: "post" });
 
   // Turning on Requires request affects the whole org, so it's confirmed first.
-  const changeMode = (value: SupportAccessMode) => {
+  const changeMode = (value: CustomerSupportAccessMode) => {
     if (value === currentMode) return;
     if (value === "REQUIRES_REQUEST") {
       setConfirmOpen(true);
@@ -270,26 +285,32 @@ export default function Page() {
             )}
             <SettingsRow
               title="Access mode"
-              description={currentModeInfo.description}
+              description={disallowed ? DISALLOWED_DESCRIPTION : currentModeInfo.description}
               action={
-                <Select<SupportAccessMode, (typeof MODES)[number]>
-                  value={currentMode}
-                  setValue={changeMode}
-                  items={MODES}
-                  variant="secondary/small"
-                  dropdownIcon
-                  disabled={readOnly}
-                  placement="bottom-end"
-                  text={(value) => MODES.find((m) => m.id === value)?.name ?? ""}
-                >
-                  {(items) =>
-                    items.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>
-                        {item.name}
-                      </SelectItem>
-                    ))
-                  }
-                </Select>
+                disallowed ? (
+                  <Paragraph variant="small" className="text-text-bright">
+                    Disallowed
+                  </Paragraph>
+                ) : (
+                  <Select<CustomerSupportAccessMode, (typeof MODES)[number]>
+                    value={currentMode}
+                    setValue={changeMode}
+                    items={MODES}
+                    variant="secondary/small"
+                    dropdownIcon
+                    disabled={readOnly}
+                    placement="bottom-end"
+                    text={(value) => MODES.find((m) => m.id === value)?.name ?? ""}
+                  >
+                    {(items) =>
+                      items.map((item) => (
+                        <SelectItem key={item.id} value={item.id}>
+                          {item.name}
+                        </SelectItem>
+                      ))
+                    }
+                  </Select>
+                )
               }
             />
           </SettingsSection>

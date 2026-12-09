@@ -156,7 +156,11 @@ export default function AdminDashboardRoute() {
                               </LinkButton>
                               {impersonationEnabled &&
                                 !organization.deletedAt &&
-                                (state === "request" ? (
+                                (state === "disallowed" ? (
+                                  <Button variant="tertiary/small" disabled>
+                                    Support Access disallowed
+                                  </Button>
+                                ) : state === "request" ? (
                                   <Button
                                     variant="danger/small"
                                     onClick={() => openRequestDialog(organization)}

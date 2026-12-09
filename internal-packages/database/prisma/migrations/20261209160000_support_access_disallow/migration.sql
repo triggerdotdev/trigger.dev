@@ -1,0 +1,1 @@
+ALTER TYPE "public"."SupportAccessMode" ADD VALUE IF NOT EXISTS 'DISALLOW';

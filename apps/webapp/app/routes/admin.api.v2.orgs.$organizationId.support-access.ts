@@ -62,6 +62,7 @@ const ERROR_MESSAGES = {
   reason_required: "Add a reason so the org's admins know why you need access.",
   org_not_found: "Organization not found.",
   org_allows_access: "This organization allows Support Access, so no request is needed.",
+  disallowed: "This organization doesn't allow Support Access.",
   other: "Something went wrong creating the request.",
 } as const;
 

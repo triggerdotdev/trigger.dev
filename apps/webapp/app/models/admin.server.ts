@@ -256,6 +256,7 @@ export async function adminGetOrganizations(userId: string, { page, search }: Se
 const SESSION_REFUSED = {
   org_not_found: "That organization doesn't exist or was deleted.",
   not_a_member: "That user isn't a member of the organization.",
+  disallowed: "This organization doesn't allow Support Access.",
   other: "Couldn't start a Support Access session.",
 } as const;
 

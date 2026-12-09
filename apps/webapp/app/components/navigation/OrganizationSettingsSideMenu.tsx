@@ -219,10 +219,11 @@ export function OrganizationSettingsSideMenu({
               data-action="sso"
             />
           )}
-          {/* Same rule as the page: flag on, or the org already requires requests. */}
+          {/* Same rule as the page: flag on, or the org already requires requests or is disallowed. */}
           {isManagedCloud &&
             (featureFlags.supportAccessSettingsEnabled === true ||
-              organization.supportAccessMode === "REQUIRES_REQUEST") && (
+              organization.supportAccessMode === "REQUIRES_REQUEST" ||
+              organization.supportAccessMode === "DISALLOW") && (
               <SideMenuItem
                 name="Support Access"
                 icon={ShieldIcon}

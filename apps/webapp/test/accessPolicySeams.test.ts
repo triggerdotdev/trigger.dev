@@ -356,6 +356,33 @@ describe("support access", () => {
     expect(listed.supportAccessForced).toBe(true);
     expect(supportAccessState(listed)).toBe("allow");
   });
+
+  // Catches: Disallow locking staff out of a banned org they need to investigate.
+  postgresTest("a ban opens an org that disallows support access", async ({ prisma }) => {
+    holder.prisma = prisma;
+    const s = Math.random().toString(36).slice(2, 10);
+    const member = await prisma.user.create({
+      data: { email: `member-${s}@example.test`, authenticationMethod: "MAGIC_LINK" },
+    });
+    const organization = await prisma.organization.create({
+      data: {
+        title: `disallowed-${s}`,
+        slug: `disallowed-${s}`,
+        isActivated: true,
+        supportAccessMode: "DISALLOW",
+        members: { create: { userId: member.id, role: "ADMIN" } },
+      },
+    });
+    const controller = fakeController();
+    const service = new SupportAccessService(prisma);
+    const resolve = () =>
+      service.resolveSessionAccess({ organizationSlug: organization.slug, userId: member.id });
+
+    expect((await resolve())._unsafeUnwrapErr()).toEqual({ type: "disallowed" });
+
+    controller.forcedSupportAccess.mockResolvedValue([organization.id]);
+    expect((await resolve())._unsafeUnwrap().type).toBe("allow");
+  });
 });
 
 describe("back office organization plugin actions", () => {

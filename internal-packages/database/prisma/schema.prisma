@@ -3630,6 +3630,7 @@ model ImpersonationAuditLog {
 enum SupportAccessMode {
   ALLOW
   REQUIRES_REQUEST
+  DISALLOW
 }
 
 enum SupportAccessRequestStatus {

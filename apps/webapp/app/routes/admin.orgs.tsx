@@ -63,7 +63,9 @@ export default function AdminDashboardRoute() {
   const location = useLocation();
   const deepLinkedOrg =
     searchParams.get("supportAccessRequest") === "1"
-      ? organizations.find((o) => o.slug === searchParams.get("search"))
+      ? organizations.find(
+          (o) => o.slug === searchParams.get("search") && supportAccessState(o) === "request"
+        )
       : undefined;
   const [dismissedLocationKey, setDismissedLocationKey] = useState<string | null>(null);
   const deepLinkOpen = deepLinkedOrg !== undefined && dismissedLocationKey !== location.key;
@@ -151,7 +153,11 @@ export default function AdminDashboardRoute() {
                           Flags
                         </Button>
                         {impersonationEnabled &&
-                          (supportAccessState(org) === "request" ? (
+                          (supportAccessState(org) === "disallowed" ? (
+                            <Button variant="tertiary/small" disabled>
+                              Support Access disallowed
+                            </Button>
+                          ) : supportAccessState(org) === "request" ? (
                             <Button
                               variant="danger/small"
                               onClick={() => openRequestDialog(org.id)}

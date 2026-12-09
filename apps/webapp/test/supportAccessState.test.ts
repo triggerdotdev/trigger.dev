@@ -22,4 +22,17 @@ describe("supportAccessState", () => {
       })
     ).toBe("request");
   });
+
+  it("shows a disallowed org as disallowed, unless the policy forces it open", () => {
+    expect(supportAccessState({ supportAccessMode: "DISALLOW", supportAccessRequests: [] })).toBe(
+      "disallowed"
+    );
+    expect(
+      supportAccessState({
+        supportAccessMode: "DISALLOW",
+        supportAccessRequests: [],
+        supportAccessForced: true,
+      })
+    ).toBe("allow");
+  });
 });

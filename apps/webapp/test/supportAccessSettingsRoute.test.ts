@@ -107,6 +107,35 @@ describe("Support Access settings action", () => {
     expect(after.supportAccessMode).toBe("ALLOW");
   });
 
+  // Catches: a customer lifting a staff-set Disallow from the settings page.
+  postgresTest("an org admin can't change the mode once it's disallowed", async ({ prisma }) => {
+    const { orgAdmin, org } = await seed(prisma, { mode: "DISALLOW" });
+
+    await (action as unknown as Handler)({
+      request: setModeRequest(org.slug),
+      context: { organizationId: org.id },
+      user: { id: orgAdmin.id },
+    });
+
+    const after = await prisma.organization.findFirstOrThrow({ where: { id: org.id } });
+    expect(after.supportAccessMode).toBe("DISALLOW");
+  });
+
+  // Catches: a customer choosing Disallow, which only staff may set.
+  postgresTest("an org admin can't choose Disallow", async ({ prisma }) => {
+    const { orgAdmin, org } = await seed(prisma);
+
+    const response = await (action as unknown as Handler)({
+      request: setModeRequest(org.slug, undefined, "DISALLOW"),
+      context: { organizationId: org.id },
+      user: { id: orgAdmin.id },
+    });
+
+    expect(response.status).toBe(400);
+    const after = await prisma.organization.findFirstOrThrow({ where: { id: org.id } });
+    expect(after.supportAccessMode).toBe("REQUIRES_REQUEST");
+  });
+
   postgresTest("an org admin can approve and cancel pending requests", async ({ prisma }) => {
     const { orgAdmin, org } = await seed(prisma);
     const [toApprove, toCancel] = await Promise.all(

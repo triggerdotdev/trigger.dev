@@ -40,6 +40,12 @@ import {
   MaxProjectsSection,
 } from "~/components/admin/backOffice/MaxProjectsSection";
 import { handleMaxProjectsAction } from "~/components/admin/backOffice/MaxProjectsSection.server";
+import {
+  SUPPORT_ACCESS_INTENT,
+  SUPPORT_ACCESS_SAVED_VALUE,
+  SupportAccessSection,
+} from "~/components/admin/backOffice/SupportAccessSection";
+import { handleSupportAccessAction } from "~/components/admin/backOffice/SupportAccessSection.server";
 import { WEBHOOK_LIMITS_INTENT } from "~/components/admin/backOffice/WebhookLimitsForm";
 import {
   WEBHOOK_LIMITS_SAVED_VALUE,
@@ -81,6 +87,7 @@ export const loader = dashboardLoader(
         bufferRateLimitConfig: true,
         maximumProjectCount: true,
         webhookLimitsConfig: true,
+        supportAccessMode: true,
       },
     });
 
@@ -133,6 +140,19 @@ export const action = dashboardAction(
       }
       return redirect(
         `/admin/back-office/orgs/${orgId}?${SAVED_QUERY_KEY}=${PLUGIN_PANEL_SAVED_VALUE}`
+      );
+    }
+
+    if (intent === SUPPORT_ACCESS_INTENT) {
+      const result = await handleSupportAccessAction(formData, orgId, user.id);
+      if (!result.ok) {
+        return typedjson(
+          { section: SUPPORT_ACCESS_SAVED_VALUE, errors: result.errors },
+          { status: 400 }
+        );
+      }
+      return redirect(
+        `/admin/back-office/orgs/${orgId}?${SAVED_QUERY_KEY}=${SUPPORT_ACCESS_SAVED_VALUE}`
       );
     }
 
@@ -222,6 +242,8 @@ export default function BackOfficeOrgPage() {
     navigation.state !== "idle" && submittingIntent === BUFFER_RATE_LIMIT_INTENT;
   const isSubmittingMaxProjects =
     navigation.state !== "idle" && submittingIntent === MAX_PROJECTS_INTENT;
+  const isSubmittingSupportAccess =
+    navigation.state !== "idle" && submittingIntent === SUPPORT_ACCESS_INTENT;
   const isSubmittingWebhookLimits =
     navigation.state !== "idle" && submittingIntent === WEBHOOK_LIMITS_INTENT;
 
@@ -275,6 +297,13 @@ export default function BackOfficeOrgPage() {
           isSubmitting={isSubmittingPlugin}
         />
       )}
+
+      <SupportAccessSection
+        mode={org.supportAccessMode}
+        error={errorSection === SUPPORT_ACCESS_SAVED_VALUE ? errors?.disallowed?.[0] : undefined}
+        savedJustNow={savedSection === SUPPORT_ACCESS_SAVED_VALUE}
+        isSubmitting={isSubmittingSupportAccess}
+      />
 
       <ApiRateLimitSection
         effective={apiEffective}

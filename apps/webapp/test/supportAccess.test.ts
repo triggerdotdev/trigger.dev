@@ -22,7 +22,10 @@ import { SUPPORT_ACCESS_APPROVAL_DAYS } from "~/utils/supportAccess";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-async function seed(prisma: PrismaClient, mode: "ALLOW" | "REQUIRES_REQUEST" = "REQUIRES_REQUEST") {
+async function seed(
+  prisma: PrismaClient,
+  mode: "ALLOW" | "REQUIRES_REQUEST" | "DISALLOW" = "REQUIRES_REQUEST"
+) {
   const suffix = Math.random().toString(36).slice(2, 10);
   const staff = await prisma.user.create({
     data: { email: `staff-${suffix}@example.com`, authenticationMethod: "MAGIC_LINK", admin: true },
@@ -251,5 +254,118 @@ describe("SupportAccessService", () => {
     const org = await prisma.organization.findFirstOrThrow({ where: { id: organization.id } });
     expect(org.supportAccessMode).toBe("ALLOW");
     expect(org.supportAccessModeUpdatedById).toBe(orgAdmin.id);
+  });
+
+  // Catches: staff starting a session in, or requesting access to, an org that disallows it.
+  postgresTest("a disallowed org refuses sessions and requests", async ({ prisma }) => {
+    const { staff, orgAdmin, organization, service } = await seed(prisma, "DISALLOW");
+
+    const access = await service.resolveSessionAccess({
+      organizationSlug: organization.slug,
+      userId: orgAdmin.id,
+    });
+    expect(access._unsafeUnwrapErr()).toEqual({ type: "disallowed" });
+
+    const request = await service.createRequest({
+      organizationId: organization.id,
+      requestedById: staff.id,
+      reason: "stuck runs",
+    });
+    expect(request._unsafeUnwrapErr()).toEqual({ type: "disallowed" });
+  });
+
+  // Catches: a customer lifting a staff-set Disallow from their settings page.
+  postgresTest("an org can't change its mode once staff disallow it", async ({ prisma }) => {
+    const { orgAdmin, organization, service } = await seed(prisma, "DISALLOW");
+
+    const result = await service.setMode({
+      organizationId: organization.id,
+      mode: "ALLOW",
+      updatedById: orgAdmin.id,
+    });
+    expect(result._unsafeUnwrapErr()).toEqual({ type: "set_by_staff" });
+
+    const org = await prisma.organization.findFirstOrThrow({ where: { id: organization.id } });
+    expect(org.supportAccessMode).toBe("DISALLOW");
+  });
+
+  // Catches: a pending request or live approval surviving Disallow, then coming back when it's lifted.
+  postgresTest(
+    "disallowing ends requests and approvals, and lifting it requires requests",
+    async ({ prisma }) => {
+      const { staff, orgAdmin, organization, service } = await seed(prisma);
+      const pending = (
+        await service.createRequest({
+          organizationId: organization.id,
+          requestedById: staff.id,
+          reason: "a",
+        })
+      )._unsafeUnwrap();
+      const approved = (
+        await service.createRequest({
+          organizationId: organization.id,
+          requestedById: staff.id,
+          reason: "b",
+        })
+      )._unsafeUnwrap();
+      await service.approveRequest({
+        organizationId: organization.id,
+        requestId: approved.id,
+        approvedById: orgAdmin.id,
+      });
+
+      const now = new Date();
+      (
+        await service.setDisallowed({
+          organizationId: organization.id,
+          disallowed: true,
+          updatedById: staff.id,
+          now,
+        })
+      )._unsafeUnwrap();
+
+      const rows = await prisma.supportAccessRequest.findMany({
+        where: { organizationId: organization.id },
+      });
+      expect(rows.find((r) => r.id === pending.id)?.status).toBe("CANCELLED");
+      expect(rows.find((r) => r.id === approved.id)?.expiresAt?.getTime()).toBe(now.getTime());
+      const disallowed = await prisma.organization.findFirstOrThrow({
+        where: { id: organization.id },
+      });
+      expect(disallowed.supportAccessMode).toBe("DISALLOW");
+      expect(disallowed.supportAccessModeUpdatedById).toBe(staff.id);
+
+      (
+        await service.setDisallowed({
+          organizationId: organization.id,
+          disallowed: false,
+          updatedById: staff.id,
+        })
+      )._unsafeUnwrap();
+
+      const lifted = await prisma.organization.findFirstOrThrow({
+        where: { id: organization.id },
+      });
+      expect(lifted.supportAccessMode).toBe("REQUIRES_REQUEST");
+      const access = await service.resolveSessionAccess({
+        organizationSlug: organization.slug,
+        userId: orgAdmin.id,
+      });
+      expect(access._unsafeUnwrap().type).toBe("request_required");
+    }
+  );
+
+  // Catches: lifting Disallow on an org that never had it switching it away from Allow.
+  postgresTest("lifting Disallow leaves other modes alone", async ({ prisma }) => {
+    const { staff, organization, service } = await seed(prisma, "ALLOW");
+    (
+      await service.setDisallowed({
+        organizationId: organization.id,
+        disallowed: false,
+        updatedById: staff.id,
+      })
+    )._unsafeUnwrap();
+    const org = await prisma.organization.findFirstOrThrow({ where: { id: organization.id } });
+    expect(org.supportAccessMode).toBe("ALLOW");
   });
 });
