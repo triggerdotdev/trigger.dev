@@ -141,6 +141,18 @@ export type QueryConsumer =
   | "health_report"
   | "alert";
 
+/** The lane and slot wait for MCP queries. A limit of 0 sends them to the shared lane. */
+export function mcpQueryConcurrency(
+  signal: AbortSignal
+): ExecuteQueryOptions<z.ZodSchema>["concurrency"] {
+  const maxWaitMs = env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS;
+  const maxWaiters = env.QUERY_MCP_CONCURRENCY_MAX_WAITERS;
+  return {
+    lane: env.QUERY_MCP_CONCURRENCY_LIMIT > 0 ? "mcp" : "user",
+    wait: maxWaitMs > 0 && maxWaiters > 0 ? { maxWaitMs, maxWaiters, signal } : undefined,
+  };
+}
+
 export type QueryConcurrencyWaitOptions = {
   maxWaitMs: number;
   maxWaiters: number;

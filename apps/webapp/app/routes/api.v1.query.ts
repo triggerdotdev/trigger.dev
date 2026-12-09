@@ -5,8 +5,12 @@ import { createActionApiRoute, everyResource } from "~/services/routeBuilders/ap
 import {
   executeQuery,
   isQueryConcurrencyRejection,
+  mcpQueryConcurrency,
   type QueryScope,
 } from "~/services/queryService.server";
+import { env as appEnv } from "~/env.server";
+import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
+import { sanitizeTriggerSource } from "~/utils/triggerSource";
 import { logger } from "~/services/logger.server";
 import { rowsToCSV } from "~/utils/dataExport";
 import { detectQueryTables } from "~/v3/detectQueryTables";
@@ -52,8 +56,15 @@ const { action, loader } = createActionApiRoute(
       },
     },
   },
-  async ({ body, authentication }) => {
+  async ({ body, authentication, request }) => {
     const { query, scope, period, from, to, format } = body;
+    const localMcp =
+      appEnv.QUERY_LOCAL_MCP_LANE_ENABLED &&
+      appEnv.QUERY_MCP_CONCURRENCY_LIMIT > 0 &&
+      sanitizeTriggerSource(request.headers.get("x-trigger-source")) === "mcp" &&
+      authentication.type === "PUBLIC_JWT" &&
+      authentication.actor?.verified === true &&
+      !!authentication.actor.pat;
     const env = authentication.environment;
 
     // The credential's own scope is the ceiling, not the body's. See queryScope.ts.
@@ -67,7 +78,9 @@ const { action, loader } = createActionApiRoute(
 
     const queryResult = await executeQuery({
       name: "api-query",
-      consumer: "public_api",
+      ...(localMcp
+        ? { consumer: "local_mcp", concurrency: mcpQueryConcurrency(getRequestAbortSignal()) }
+        : { consumer: "public_api" }),
       query,
       userAuthoredQuery: true,
       scope: resolvedScope.scope,
@@ -83,6 +96,10 @@ const { action, loader } = createActionApiRoute(
     });
 
     if (!queryResult.success) {
+      // The caller left while waiting for a slot, so nobody reads this answer.
+      if (queryResult.concurrencyWait?.outcome === "aborted") {
+        return json({ error: queryResult.error.message }, { status: 499 });
+      }
       // A concurrency rejection is "too busy", not a bad query: 429 so callers retry it
       // instead of rewriting a query that was fine.
       if (isQueryConcurrencyRejection(queryResult.error)) {

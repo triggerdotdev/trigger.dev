@@ -4,6 +4,7 @@ import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
 import {
   executeQuery,
   isQueryConcurrencyRejection,
+  mcpQueryConcurrency,
   type QueryConcurrencyLane,
   type QueryConcurrencyWait,
 } from "~/services/queryService.server";
@@ -54,16 +55,7 @@ export async function runScopedQuery(
   if (!resolvedScope.ok) return { ok: false, error: resolvedScope.error, kind: "scope_refused" };
 
   const maxWaitMs = env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS;
-  const maxWaiters = env.QUERY_MCP_CONCURRENCY_MAX_WAITERS;
   const requestSignal = getRequestAbortSignal();
-  const wait =
-    maxWaitMs > 0 && maxWaiters > 0
-      ? {
-          maxWaitMs,
-          maxWaiters,
-          signal: options.signal ? AbortSignal.any([requestSignal, options.signal]) : requestSignal,
-        }
-      : undefined;
 
   const queryResult = await executeQuery({
     name: "api-query",
@@ -78,7 +70,9 @@ export async function runScopedQuery(
     from: options.from,
     to: options.to,
     history: { source: "API" },
-    concurrency: { lane: env.QUERY_MCP_CONCURRENCY_LIMIT > 0 ? "mcp" : "user", wait },
+    concurrency: mcpQueryConcurrency(
+      options.signal ? AbortSignal.any([requestSignal, options.signal]) : requestSignal
+    ),
   });
   const concurrencyWait = queryResult.concurrencyWait;
   const withWait = {

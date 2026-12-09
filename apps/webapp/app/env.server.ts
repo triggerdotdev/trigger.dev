@@ -2867,6 +2867,8 @@ const EnvironmentSchema = z
     // 0 turns waiting for a slot off for MCP queries
     QUERY_MCP_CONCURRENCY_MAX_WAIT_MS: z.coerce.number().int().min(0).default(5000),
     QUERY_MCP_CONCURRENCY_MAX_WAITERS: z.coerce.number().int().min(0).default(5),
+    // Sends local MCP calls on the query API to the MCP lane
+    QUERY_LOCAL_MCP_LANE_ENABLED: BoolEnv.default(false),
 
     // Metric widget concurrency limits
     METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT: z.coerce.number().int().default(30),
