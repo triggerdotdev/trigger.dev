@@ -45,7 +45,11 @@ const ROUTE_GROUP_DEFINITIONS = [
     ],
   },
   // Browser scripts, styles and static files, needed by any service that renders pages.
-  { name: "assets", exact: ["/favicon.ico", "/build-version"], prefixes: ["/assets", "/emails"] },
+  {
+    name: "assets",
+    exact: ["/favicon.ico", "/favicon-admin-test.svg", "/favicon-admin-prod.svg", "/build-version"],
+    prefixes: ["/assets", "/emails"],
+  },
   {
     name: "dashboard",
     exact: ["/"],

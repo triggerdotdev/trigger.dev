@@ -122,6 +122,11 @@ describe("route groups", () => {
     expect(routeGroupsAllow(config, "/orgs/acme")).toBe(false);
   });
 
+  it("serves the admin env favicons as assets", () => {
+    expect(routeGroupFor("/favicon-admin-test.svg")).toBe("assets");
+    expect(routeGroupFor("/favicon-admin-prod.svg")).toBe("assets");
+  });
+
   it("matches encoded and uppercase paths like the router", () => {
     expect(
       routeGroupFor(getRouterPath({ originalUrl: "/ENGINE/v1/%73ecret-proxy/resolve" })!)
