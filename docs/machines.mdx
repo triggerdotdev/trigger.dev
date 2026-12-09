@@ -42,6 +42,8 @@ export default defineConfig({
 | large-1x           | 4    | 8      | 10GB       |
 | large-2x           | 8    | 16     | 10GB       |
 
+Tasks can read and write files on the machine's disk while a run executes, for example temporary files in `/tmp`. The [FFmpeg video processing](/guides/examples/ffmpeg-video-processing) example writes the compressed video to the temporary directory from `os.tmpdir()` before uploading it to R2.
+
 You can view the Trigger.dev cloud pricing for these machines [here](https://trigger.dev/pricing#computePricing).
 
 ## Overriding the machine when triggering

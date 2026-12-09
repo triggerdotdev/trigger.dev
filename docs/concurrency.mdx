@@ -11,6 +11,35 @@ Controlling concurrency is useful when you have a task that can't be run concurr
 
 It's important to note that only actively executing runs count towards concurrency limits. Runs that are delayed or waiting in a queue do not consume concurrency slots until they begin execution.
 
+## Per-tenant concurrency with concurrency keys
+
+Trigger.dev supports per-tenant concurrency through concurrency keys. Pass a `concurrencyKey`, such as a user ID or organization ID, when you trigger a run. Each key gets its own concurrency limit, so one busy tenant can't run more than its own limit. Runs from every tenant still count toward your [environment's concurrency limit](#default-concurrency):
+
+```ts /trigger/per-tenant.ts
+import { task } from "@trigger.dev/sdk";
+
+export const summarizeDocument = task({
+  id: "summarize-document",
+  // each tenant runs at most 2 at once
+  concurrency: { perKey: 2 },
+  run: async (payload: { tenantId: string; documentId: string }) => {
+    // ...
+  },
+});
+```
+
+```ts Your backend code
+import { summarizeDocument } from "~/trigger/per-tenant";
+
+// every tenant gets its own concurrency pool
+await summarizeDocument.trigger(
+  { tenantId: "org_123", documentId: "doc_456" },
+  { concurrencyKey: "org_123" }
+);
+```
+
+[Concurrency keys and per-tenant limits](#concurrency-keys-and-per-tenant-limits) covers keys in more detail, including a ceiling on the total and a per-tenant cap across several tasks.
+
 ## Use cases
 
 - **Limit how many runs of a task execute at once**: [Setting task concurrency](#setting-task-concurrency)
