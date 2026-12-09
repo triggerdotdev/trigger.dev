@@ -21,7 +21,7 @@ import {
   resolveScheduleWindow,
   type NormalizedScheduleWindow,
 } from "./scheduleTiming.js";
-import { scheduleWorkerCatalog } from "./workerCatalog.js";
+import { isFinalTriggerScheduledTaskAttempt, scheduleWorkerCatalog } from "./workerCatalog.js";
 import { tryCatch } from "@trigger.dev/core/utils";
 
 export class ScheduleEngine {
@@ -374,10 +374,11 @@ export class ScheduleEngine {
 
   async #handleTriggerScheduledTaskJob({
     payload,
+    attempt,
   }: JobHandlerParams<typeof scheduleWorkerCatalog, "schedule.triggerScheduledTask">) {
     await this.triggerScheduledTask({
       instanceId: payload.instanceId,
-      finalAttempt: false, // TODO: implement retry logic
+      finalAttempt: isFinalTriggerScheduledTaskAttempt(attempt),
       exactScheduleTime: payload.exactScheduleTime,
       effectiveScheduleTime: payload.effectiveScheduleTime,
       lastScheduleTime: payload.lastScheduleTime,
@@ -777,6 +778,38 @@ export class ScheduleEngine {
         span.setAttribute("error", true);
         span.setAttribute("error_message", error instanceof Error ? error.message : String(error));
         span.setAttribute("total_duration_ms", totalDuration);
+
+        // Each fired tick is solely responsible for enqueueing its successor, so
+        // when the worker dead-letters this job nothing else ever registers the
+        // next one and the schedule stops for good. This is the last attempt, so
+        // register the next instance here: the tick is lost, the schedule is not.
+        // `lastScheduleTime` is carried forward untouched because this tick did
+        // not fire, matching the after-skip path above.
+        if (params.finalAttempt) {
+          const [recoveryError] = await tryCatch(
+            this.registerNextTaskScheduleInstance({
+              instanceId: params.instanceId,
+              fromTimestamp: exactScheduleTime,
+              lastScheduleTime: params.lastScheduleTime,
+            })
+          );
+
+          if (recoveryError) {
+            this.logger.error("Failed to register next schedule instance on the final attempt", {
+              instanceId: params.instanceId,
+              error: recoveryError instanceof Error ? recoveryError.message : String(recoveryError),
+            });
+
+            span.setAttribute("final_attempt_next_run_registration_error", true);
+          } else {
+            this.logger.warn("Registered next schedule instance after a failed final attempt", {
+              instanceId: params.instanceId,
+              exactScheduleTime: exactScheduleTime.toISOString(),
+            });
+
+            span.setAttribute("final_attempt_next_run_registered", true);
+          }
+        }
 
         throw error;
       }

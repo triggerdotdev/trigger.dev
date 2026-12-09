@@ -1,7 +1,8 @@
+import { calculateNextRetryDelay } from "@trigger.dev/core/v3/utils/retries";
 import { describe, expect, it } from "vitest";
-import { scheduleWorkerCatalog } from "./workerCatalog.js";
+import { isFinalTriggerScheduledTaskAttempt, scheduleWorkerCatalog } from "./workerCatalog.js";
 
-const schema = scheduleWorkerCatalog["schedule.triggerScheduledTask"].schema;
+const { schema, retry } = scheduleWorkerCatalog["schedule.triggerScheduledTask"];
 
 describe("scheduleWorkerCatalog", () => {
   it("accepts legacy payloads without an effective schedule time", () => {
@@ -28,5 +29,24 @@ describe("scheduleWorkerCatalog", () => {
 
     expect(payload.exactScheduleTime).toEqual(new Date(exactScheduleTime));
     expect(payload.effectiveScheduleTime).toEqual(new Date(effectiveScheduleTime));
+  });
+});
+
+describe("isFinalTriggerScheduledTaskAttempt", () => {
+  it("picks the same delivery the worker stops retrying after", () => {
+    // The worker requeues a failed item while
+    // `calculateNextRetryDelay(retry, attempt + 1)` returns a delay, and
+    // dead-letters it as soon as that returns nothing.
+    for (let attempt = 0; attempt <= retry.maxAttempts + 1; attempt++) {
+      const workerWillRetry = calculateNextRetryDelay(retry, attempt + 1) !== undefined;
+
+      expect(isFinalTriggerScheduledTaskAttempt(attempt)).toBe(!workerWillRetry);
+    }
+  });
+
+  it("does not treat an earlier delivery as final", () => {
+    expect(isFinalTriggerScheduledTaskAttempt(0)).toBe(false);
+    expect(isFinalTriggerScheduledTaskAttempt(retry.maxAttempts - 2)).toBe(false);
+    expect(isFinalTriggerScheduledTaskAttempt(retry.maxAttempts - 1)).toBe(true);
   });
 });

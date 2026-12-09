@@ -22,3 +22,17 @@ export const scheduleWorkerCatalog = {
     },
   },
 };
+
+/**
+ * Whether this delivery is the last one the worker will ever make for a
+ * `schedule.triggerScheduledTask` job.
+ *
+ * The worker hands handlers a zero-based `attempt` and, on failure, computes
+ * `calculateNextRetryDelay(retry, attempt + 1)`; that returns nothing once
+ * `attempt + 1 >= maxAttempts`, at which point the job is dead-lettered. So the
+ * delivery with `attempt === maxAttempts - 1` is the final chance to keep the
+ * schedule chain alive.
+ */
+export function isFinalTriggerScheduledTaskAttempt(attempt: number): boolean {
+  return attempt + 1 >= scheduleWorkerCatalog["schedule.triggerScheduledTask"].retry.maxAttempts;
+}

@@ -1,5 +1,6 @@
 import { containerTest } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
+import type { PrismaClient } from "@trigger.dev/database";
 import { describe, expect, vi } from "vitest";
 import type { TriggerScheduledTaskParams } from "../src/engine/types.js";
 import { ScheduleEngine } from "../src/index.js";
@@ -583,4 +584,157 @@ describe("Schedule Recovery", () => {
       }
     }
   );
+
+  // A tick that exhausts its retries is the only thing that would have
+  // enqueued the next one, so a dead-lettered job ended the schedule
+  // permanently (issue #5120: a short Postgres outage stopped 8 of 123
+  // schedules). On the final attempt the engine must still register the next
+  // instance, so only the tick is lost. `resolveEnvironment` throwing stands in
+  // for the "Can't reach database server" error from that incident: it is the
+  // same failure point inside `triggerScheduledTask`, injectable without
+  // taking the container's Postgres down.
+  containerTest(
+    "should register the next instance when the final attempt fails",
+    { timeout: 30_000 },
+    async ({ prisma, redisOptions }) => {
+      const engine = new ScheduleEngine({
+        prisma,
+        redis: redisOptions,
+        distributionWindow: { seconds: 10 },
+        schedulePhaseSecret: "test-schedule-phase-secret",
+        worker: { concurrency: 1, disabled: true, pollIntervalMs: 1000 },
+        tracer: trace.getTracer("test", "0.0.0"),
+        onTriggerScheduledTask: async () => ({ success: true }),
+        isDevEnvironmentConnectedHandler: vi.fn().mockResolvedValue(true),
+        resolveEnvironment: async () => {
+          throw new Error("Can't reach database server");
+        },
+      });
+
+      try {
+        const { scheduleInstance } = await createScheduleInstance(prisma, "final-attempt");
+
+        const exactScheduleTime = new Date("2026-01-01T00:00:00.000Z");
+        const lastScheduleTime = new Date("2025-12-31T23:55:00.000Z");
+
+        // The tick itself still fails, and the worker still sees that failure.
+        await expect(
+          engine.triggerScheduledTask({
+            instanceId: scheduleInstance.id,
+            finalAttempt: true,
+            exactScheduleTime,
+            lastScheduleTime,
+          })
+        ).rejects.toThrow("Can't reach database server");
+
+        // The chain survives: the next occurrence is enqueued anyway.
+        const job = await engine.getJob(`scheduled-task-instance:${scheduleInstance.id}`);
+        expect(job).not.toBeNull();
+
+        const item = job!.item as { exactScheduleTime: string; lastScheduleTime?: string };
+        expect(new Date(item.exactScheduleTime).getTime()).toBeGreaterThan(
+          exactScheduleTime.getTime()
+        );
+
+        // This tick never fired, so lastScheduleTime is carried forward rather
+        // than advanced to the slot that failed.
+        expect(item.lastScheduleTime).toBeDefined();
+        expect(new Date(item.lastScheduleTime!)).toEqual(lastScheduleTime);
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  // On any earlier attempt the error must still propagate untouched so the
+  // worker requeues the tick, and nothing may be registered: registering
+  // mid-retry would enqueue a job the retry then overwrites.
+  containerTest(
+    "should not register the next instance when a non-final attempt fails",
+    { timeout: 30_000 },
+    async ({ prisma, redisOptions }) => {
+      const engine = new ScheduleEngine({
+        prisma,
+        redis: redisOptions,
+        distributionWindow: { seconds: 10 },
+        schedulePhaseSecret: "test-schedule-phase-secret",
+        worker: { concurrency: 1, disabled: true, pollIntervalMs: 1000 },
+        tracer: trace.getTracer("test", "0.0.0"),
+        onTriggerScheduledTask: async () => ({ success: true }),
+        isDevEnvironmentConnectedHandler: vi.fn().mockResolvedValue(true),
+        resolveEnvironment: async () => {
+          throw new Error("Can't reach database server");
+        },
+      });
+
+      try {
+        const { scheduleInstance } = await createScheduleInstance(prisma, "retryable-attempt");
+
+        await expect(
+          engine.triggerScheduledTask({
+            instanceId: scheduleInstance.id,
+            finalAttempt: false,
+            exactScheduleTime: new Date("2026-01-01T00:00:00.000Z"),
+            lastScheduleTime: new Date("2025-12-31T23:55:00.000Z"),
+          })
+        ).rejects.toThrow("Can't reach database server");
+
+        const job = await engine.getJob(`scheduled-task-instance:${scheduleInstance.id}`);
+        expect(job).toBeNull();
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
 });
+
+async function createScheduleInstance(prisma: PrismaClient, slug: string) {
+  const key = slug.replace(/-/g, "_");
+
+  const organization = await prisma.organization.create({
+    data: { title: `${slug} org`, slug: `${slug}-org` },
+  });
+  const project = await prisma.project.create({
+    data: {
+      name: `${slug} project`,
+      slug: `${slug}-project`,
+      externalRef: `${slug}-ref`,
+      organizationId: organization.id,
+    },
+  });
+  const environment = await prisma.runtimeEnvironment.create({
+    data: {
+      slug: `${slug}-env`,
+      type: "PRODUCTION",
+      projectId: project.id,
+      organizationId: organization.id,
+      apiKey: `tr_${key}`,
+      pkApiKey: `pk_${key}`,
+      shortcode: `${slug}-short`,
+    },
+  });
+  const taskSchedule = await prisma.taskSchedule.create({
+    data: {
+      friendlyId: `sched_${key}`,
+      taskIdentifier: `${slug}-task`,
+      projectId: project.id,
+      deduplicationKey: `${slug}-dedup`,
+      userProvidedDeduplicationKey: false,
+      generatorExpression: "*/5 * * * *",
+      generatorDescription: "Every 5 minutes",
+      timezone: "UTC",
+      type: "DECLARATIVE",
+      active: true,
+    },
+  });
+  const scheduleInstance = await prisma.taskScheduleInstance.create({
+    data: {
+      taskScheduleId: taskSchedule.id,
+      environmentId: environment.id,
+      projectId: project.id,
+      active: true,
+    },
+  });
+
+  return { organization, project, environment, taskSchedule, scheduleInstance };
+}
