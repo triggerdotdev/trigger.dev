@@ -4859,6 +4859,7 @@ export class RunEngine {
       });
       return {
         stranded: state === "stranded",
+        snapshot,
         snapshotId: snapshot.id,
         queuedAt: snapshot.createdAt,
       };
@@ -4956,6 +4957,7 @@ export class RunEngine {
         orgId,
         messageId: runId,
         workerQueue: message ? this.#strandedRunWorkerQueue(message) : undefined,
+        restartWait: true,
       });
       await this.runQueue.clearStrandedSuspect(runId, recheck.snapshotId);
       if (requeued === undefined) {
@@ -4964,6 +4966,43 @@ export class RunEngine {
         return;
       }
       if (requeued) {
+        // The nack drops the message's TTL (its TTL-set entry went at the pop), so nothing would
+        // expire the run if it waits again. Schedule the expiry itself, before the snapshot write so
+        // a failed write can't leave the requeued run without one; the job skips a run that has
+        // started or locked to a version by then.
+        if (ttlExpiresAt !== undefined && !run.lockedAt) {
+          await this.worker.enqueue({
+            id: `expireRun:${runId}`,
+            job: "expireRun",
+            payload: { runId },
+            availableAt: new Date(ttlExpiresAt),
+          });
+        }
+        // Record the requeue, as the retry path does: the run's age then counts from now, so a run
+        // stranded again is judged on its new wait, and the requeue shows in the run's history. A
+        // run resuming from a checkpoint keeps it and its completed waitpoints, so it still restores.
+        const { snapshot } = recheck;
+        await this.executionSnapshotSystem.createExecutionSnapshot(this.prisma, {
+          run: { id: runId, status: snapshot.runStatus, attemptNumber: snapshot.attemptNumber },
+          snapshot: {
+            executionStatus: "QUEUED",
+            description: "Requeued a run stranded after a failed dequeue",
+            metadata: snapshot.metadata,
+          },
+          previousSnapshotId: snapshot.id,
+          previousSnapshot: snapshot,
+          snapshotRoute: snapshotRouteFromSnapshot(snapshot),
+          batchId: snapshot.batchId ?? undefined,
+          environmentId: snapshot.environmentId,
+          environmentType: snapshot.environmentType,
+          projectId: snapshot.projectId,
+          organizationId: snapshot.organizationId,
+          checkpointId: snapshot.checkpointId ?? undefined,
+          checkpointStore: snapshot.checkpointStore,
+          completedWaitpoints: snapshot.completedWaitpoints.map(({ id, index }) => ({ id, index })),
+          workerId: snapshot.workerId ?? undefined,
+          runnerId: snapshot.runnerId ?? undefined,
+        });
         this.strandedRunsReclaimedCounter.add(1, { result: "requeued" });
         return;
       }

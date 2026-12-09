@@ -3156,6 +3156,7 @@ export class RunQueue {
     resetAttemptCount = false,
     skipDequeueProcessing = false,
     workerQueue,
+    restartWait = false,
   }: {
     orgId: string;
     messageId: string;
@@ -3170,6 +3171,11 @@ export class RunQueue {
     skipDequeueProcessing?: boolean;
     /** Fresh attempts override the destination; omit for checkpoint redelivery. */
     workerQueue?: string;
+    /**
+     * Count the run's queue wait from this requeue, not from when it was first queued. For a run
+     * requeued after being lost, so the time it was lost isn't reported as queue wait.
+     */
+    restartWait?: boolean;
   }) {
     return this.#trace(
       "nackMessage",
@@ -3212,6 +3218,10 @@ export class RunQueue {
         }
 
         delete message.ttlExpiresAt;
+
+        if (restartWait) {
+          message.eligibleAtMs = retryAt ?? Date.now();
+        }
 
         if (!skipDequeueProcessing) {
           // For CK queues, use wildcard dedup so all CKs share one worker queue processing job
