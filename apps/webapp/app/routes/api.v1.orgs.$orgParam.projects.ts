@@ -10,8 +10,7 @@ import {
   createLoaderPATApiRoute,
 } from "~/services/routeBuilders/apiBuilder.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
-import cuid from "cuid";
-const { isCuid } = cuid;
+import { orgParamWhere } from "~/utils/orgParamWhere";
 
 const ParamsSchema = z.object({
   orgParam: z.string(),
@@ -25,7 +24,7 @@ export const loader = createLoaderPATApiRoute(
     const projects = await prisma.project.findMany({
       where: {
         organization: {
-          ...orgParamWhereClause(params.orgParam),
+          ...orgParamWhere(params.orgParam),
           deletedAt: null,
           members: {
             some: {
@@ -74,7 +73,7 @@ export const action = createActionPATApiRoute(
     // caller's role floor.
     context: async ({ orgParam }) => {
       const org = await prisma.organization.findFirst({
-        where: { ...orgParamWhereClause(orgParam), deletedAt: null },
+        where: { ...orgParamWhere(orgParam), deletedAt: null },
         select: { id: true },
       });
       return org ? { organizationId: org.id } : {};
@@ -85,7 +84,7 @@ export const action = createActionPATApiRoute(
   async ({ params, body, authentication }) => {
     const organization = await prisma.organization.findFirst({
       where: {
-        ...orgParamWhereClause(params.orgParam),
+        ...orgParamWhere(params.orgParam),
         deletedAt: null,
         members: {
           some: {
@@ -145,17 +144,3 @@ export const action = createActionPATApiRoute(
     return json(result);
   }
 );
-
-function orgParamWhereClause(orgParam: string) {
-  // If the orgParam is an ID, or if it's a slug
-  // IDs are cuid
-  if (isCuid(orgParam)) {
-    return {
-      id: orgParam,
-    };
-  }
-
-  return {
-    slug: orgParam,
-  };
-}

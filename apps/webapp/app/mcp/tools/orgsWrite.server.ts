@@ -1,19 +1,17 @@
 import { CreateProjectRequestBody } from "@trigger.dev/core/v3";
-import cuid from "cuid";
 import { prisma } from "~/db.server";
 import { createProject } from "~/models/project.server";
+import { orgParamWhere } from "~/utils/orgParamWhere";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import type { McpToolDefinition } from "../registry.server";
 import { textResult } from "./define.server";
 import { defineWriteTool, fencedError } from "./defineWrite.server";
 import { CreateProjectInOrgInput } from "./schemas/write";
 
-const { isCuid } = cuid;
-
 const memberOrganization = (orgParam: string, userId: string) =>
   prisma.organization.findFirst({
     where: {
-      ...(isCuid(orgParam) ? { id: orgParam } : { slug: orgParam }),
+      ...orgParamWhere(orgParam),
       deletedAt: null,
       members: { some: { userId } },
     },
