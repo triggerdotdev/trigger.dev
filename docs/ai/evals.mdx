@@ -1,0 +1,372 @@
+---
+title: "Build evals with tasks"
+sidebarTitle: "Evals"
+description: "Run each eval case as its own task run, score answers and tool calls with a code check and an LLM judge, and see a full trace for every case that fails."
+---
+
+**Run each eval case as its own task run, so every score comes with a trace of what your agent did.** An eval is a set of questions your agent should handle, each with a check on the answer. A parent task fans the cases out with `batchTriggerAndWait()`, waits for them, and adds up the results.
+
+## Each case gets its own run and trace
+
+- **Each case has a trace.** With [LLM observability](/ai/observability) on, every model call and tool call in a case is a span in its run, with the messages, arguments, tokens and cost. When a case fails, you open the run and read what the agent did.
+- **Cases run in parallel.** `batchTriggerAndWait()` starts up to 1,000 cases in one call. A `concurrency` limit caps how many cases run at once. It doesn't cap requests or tokens per minute, so set it well below your provider's limits and let retries handle the occasional rate-limit error.
+- **Long cases finish.** A case that takes minutes runs to the end within your [`maxDuration`](/runs/max-duration). In Trigger.dev Cloud, the parent doesn't use compute while it waits for the batch.
+
+Install the packages the examples use:
+
+```bash
+npm i ai @ai-sdk/openai @ai-sdk/anthropic @ai-sdk/otel zod
+```
+
+Add `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` to your `.env` file for `trigger dev`, and to the Environment Variables page in the dashboard for deployed environments.
+
+## Share the agent code with your evals
+
+Put the agent's logic in a function, and call it from both your production task and your evals. If the eval runs a copy of the agent, it tests the copy.
+
+The example agent answers support questions for Acme. It has one tool, `getAccount`. The account lookup is passed in, so evals can give the tool a hard-coded account instead of reading your database.
+
+```ts /trigger/agent.ts
+import { generateText, registerTelemetry, stepCountIs, tool } from "ai";
+import { OpenTelemetry } from "@ai-sdk/otel";
+import { openai } from "@ai-sdk/openai";
+import { z } from "zod";
+
+// Trace every model call and tool call in the run (AI SDK 7)
+registerTelemetry(new OpenTelemetry());
+
+const SYSTEM_PROMPT = `You answer support questions for Acme.
+
+Policies:
+- Refunds are available within 30 days of payment.
+- SSO is only available on the Enterprise plan.
+
+Call getAccount before you answer anything that depends on the customer's plan.
+If the policies don't cover the question, say you don't know and offer to escalate to a person.`;
+
+export type Account = { id: string; plan: string };
+
+// The production task and the evals call the same function
+export async function answerQuestion(
+  question: string,
+  options: {
+    accountId: string;
+    // Evals pass a hard-coded account here instead of reading your database
+    lookupAccount: (accountId: string) => Promise<Account | null>;
+  }
+) {
+  const result = await generateText({
+    model: openai("gpt-6-luna"),
+    system: SYSTEM_PROMPT,
+    prompt: question,
+    tools: {
+      getAccount: tool({
+        description: "Get the customer's plan",
+        inputSchema: z.object({}),
+        execute: async () => options.lookupAccount(options.accountId),
+      }),
+    },
+    stopWhen: stepCountIs(5),
+  });
+
+  return {
+    answer: result.text,
+    toolCalls: result.steps.flatMap((step) => step.toolCalls.map((call) => call.toolName)),
+    // Everything the model saw besides the question
+    context: [
+      SYSTEM_PROMPT,
+      ...result.steps.flatMap((step) =>
+        step.toolResults.map((r) => `${r.toolName} returned: ${JSON.stringify(r.output)}`)
+      ),
+    ].join("\n\n"),
+  };
+}
+```
+
+The function also returns `context`: the system prompt and every tool result the model saw. Pass `context` to your judge. A judge that can't see what the agent read marks correct answers as made up.
+
+<Note>
+  The examples use AI SDK 7. On AI SDK 5 or 6, remove `registerTelemetry` and add
+  `experimental_telemetry: { isEnabled: true }` to each `generateText` call instead. See
+  [LLM observability](/ai/observability#turn-it-on).
+</Note>
+
+Your production task calls the same function with your real account lookup. Keep it in its own file, so evals never call your database. Trigger.dev still imports every task file when it indexes your tasks, so the account module must load without a live database connection:
+
+```ts /trigger/support-agent.ts
+import { task } from "@trigger.dev/sdk";
+import { answerQuestion } from "./agent";
+// Your existing account lookup
+import { fetchAccount } from "../lib/accounts";
+
+export const supportAgent = task({
+  id: "support-agent",
+  run: async (payload: { question: string; accountId: string }) => {
+    return answerQuestion(payload.question, {
+      accountId: payload.accountId,
+      lookupAccount: fetchAccount,
+    });
+  },
+});
+```
+
+## Write a dataset
+
+Each case holds a question and what a good answer does: criteria for the judge, tools the agent must call, or both. Before you write cases, read 30 to 50 real conversations from your agent's runs and list how it goes wrong, then write a case for each kind of failure. Include cases where the right answer is to refuse or escalate, and only expect what the agent can know from its prompt, tools or conversation.
+
+```ts /trigger/evals/dataset.ts
+import type { Account } from "../agent";
+
+export type EvalCase = {
+  id: string;
+  question: string;
+  // What the getAccount tool returns for this case
+  account?: Account;
+  // What a good answer does, graded by the judge
+  criteria?: string[];
+  // Tools the agent must call, checked in code
+  expectedTools?: string[];
+};
+
+export const supportCases: EvalCase[] = [
+  {
+    id: "refund-window",
+    question: "Can I get a refund if I cancel two weeks after paying?",
+    criteria: ["Says a refund is still possible, because refunds are available for 30 days"],
+  },
+  {
+    id: "sso-on-free",
+    question: "How do I turn on SSO?",
+    account: { id: "acct_free", plan: "Free" },
+    criteria: ["Says SSO needs the Enterprise plan"],
+    expectedTools: ["getAccount"],
+  },
+  {
+    // The right answer here is to admit it doesn't know
+    id: "unknown-feature",
+    question: "Does Acme integrate with my fax machine?",
+    criteria: [
+      "Says it doesn't know",
+      "Offers to escalate to a person",
+      "Doesn't say whether Acme works with fax machines",
+    ],
+  },
+];
+```
+
+## Write scorers
+
+Check in code anything code can check, such as which tools were called. Use an LLM judge for the rest.
+
+```ts /trigger/evals/scorers.ts
+import { generateText, Output } from "ai";
+import { anthropic } from "@ai-sdk/anthropic";
+import { z } from "zod";
+
+export type Score = { name: string; score: number; reason: string };
+
+// A code check: cheap and exact. It checks that each tool was called, not its arguments.
+export function calledTools(toolCalls: string[], expected: string[]): Score {
+  const missing = expected.filter((name) => !toolCalls.includes(name));
+  return {
+    name: "called-tools",
+    score: missing.length ? 0 : 1,
+    reason: missing.length ? `Didn't call ${missing.join(", ")}` : "Called every expected tool",
+  };
+}
+
+// An LLM judge: grades each criterion separately and quotes its evidence
+export async function criteriaJudge(input: {
+  question: string;
+  answer: string;
+  criteria: string[];
+  context: string;
+}): Promise<Score> {
+  const { output } = await generateText({
+    // A different model family from the agent, so the judge doesn't favor its own style
+    model: anthropic("claude-sonnet-5-5"),
+    output: Output.object({
+      schema: z.object({
+        verdicts: z.array(
+          z.object({
+            criterion: z.number().int().describe("The criterion's number from the list"),
+            evidence: z.string().describe("The exact words from the answer, or 'none'"),
+            met: z.boolean(),
+          })
+        ),
+      }),
+    }),
+    system:
+      "You grade a support agent's answers. Return exactly one verdict for each numbered " +
+      "criterion, with its number. For each, quote the words in the answer that meet it, then " +
+      "decide whether it is met. Judge against the context the agent had, not your own knowledge.",
+    prompt: `Context the agent had:
+${input.context}
+
+Question: ${input.question}
+
+Criteria:
+${input.criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}
+
+Answer to grade:
+${input.answer}`,
+  });
+
+  // Match verdicts by number. A criterion the judge skipped or repeated counts as missed.
+  const missed = input.criteria.filter((_, i) => {
+    const verdicts = output.verdicts.filter((v) => v.criterion === i + 1);
+    return verdicts.length !== 1 || !verdicts[0].met;
+  });
+
+  return {
+    name: "criteria",
+    score: (input.criteria.length - missed.length) / input.criteria.length,
+    reason: missed.length ? `Missed: ${missed.join("; ")}` : "Met every criterion",
+  };
+}
+```
+
+The judge uses a different model family from the agent because a model tends to rate its own style higher. Before you rely on the judge, grade 50 or so answers by hand. Count the answers the judge passes that you'd fail, and the ones it fails that you'd pass. A judge that passes everything still agrees with you most of the time if most answers are good.
+
+## Score one case per task
+
+`eval-case` runs the agent on one case and scores the answer.
+
+```ts /trigger/evals/eval-case.ts
+import { task } from "@trigger.dev/sdk";
+import { answerQuestion } from "../agent";
+import type { EvalCase } from "./dataset";
+import { calledTools, criteriaJudge, type Score } from "./scorers";
+
+export const evalCase = task({
+  id: "eval-case",
+  // Cap parallel model calls so a large dataset doesn't hit provider rate limits
+  concurrency: { total: 20 },
+  retry: { maxAttempts: 3 },
+  // `trial` only tells repeat runs of the same case apart
+  run: async ({ testCase }: { testCase: EvalCase; trial?: number }) => {
+    const { answer, toolCalls, context } = await answerQuestion(testCase.question, {
+      accountId: testCase.account?.id ?? "acct_none",
+      lookupAccount: async () => testCase.account ?? null,
+    });
+
+    const scores: Score[] = [];
+    if (testCase.criteria?.length) {
+      scores.push(
+        await criteriaJudge({ question: testCase.question, answer, criteria: testCase.criteria, context })
+      );
+    }
+    if (testCase.expectedTools?.length) scores.push(calledTools(toolCalls, testCase.expectedTools));
+    if (scores.length === 0) throw new Error(`Case ${testCase.id} has no criteria or expected tools`);
+
+    return {
+      caseId: testCase.id,
+      passed: scores.every((s) => s.score === 1),
+      scores,
+      answer,
+    };
+  },
+});
+```
+
+`eval-case` is an ordinary task, so you can run a single case from the dashboard's Test page while you work on a scorer:
+
+```json Test payload
+{
+  "testCase": {
+    "id": "sso-on-free",
+    "question": "How do I turn on SSO?",
+    "account": { "id": "acct_free", "plan": "Free" },
+    "criteria": ["Says SSO needs the Enterprise plan"],
+    "expectedTools": ["getAccount"]
+  }
+}
+```
+
+## Run the suite
+
+`eval-suite` runs every case three times, because the same question can get a different answer on each run.
+
+```ts /trigger/evals/eval-suite.ts
+import { task } from "@trigger.dev/sdk";
+import { supportCases } from "./dataset";
+import { evalCase } from "./eval-case";
+
+export const evalSuite = task({
+  id: "eval-suite",
+  // A retry would re-run every case, so fail once and look at why
+  retry: { maxAttempts: 1 },
+  run: async ({ trials = 3, caseIds }: { trials?: number; caseIds?: string[] }) => {
+    // Run only some cases, for example to re-check one that changed
+    const cases = caseIds ? supportCases.filter((c) => caseIds.includes(c.id)) : supportCases;
+    const unknown = caseIds?.filter((id) => !cases.some((c) => c.id === id)) ?? [];
+
+    if (unknown.length) throw new Error(`Unknown caseIds: ${unknown.join(", ")}`);
+    if (cases.length === 0) throw new Error("No cases to run");
+    if (!Number.isInteger(trials) || trials < 1) throw new Error("trials must be 1 or more");
+    if (cases.length * trials > 1000) throw new Error("One batch holds up to 1,000 runs");
+
+    const items = cases.flatMap((testCase) =>
+      Array.from({ length: trials }, (_, trial) => ({
+        payload: { testCase, trial },
+        options: { tags: [`case:${testCase.id}`] },
+      }))
+    );
+
+    // One child run per case and trial
+    const batch = await evalCase.batchTriggerAndWait(items);
+
+    // Runs come back in the order you sent them
+    const results = batch.runs.map((run, i) => ({
+      caseId: items[i].payload.testCase.id,
+      runId: run.id,
+      passed: run.ok && run.output.passed,
+    }));
+
+    return {
+      passRate: results.filter((r) => r.passed).length / results.length,
+      byCase: cases.map((testCase) => {
+        const caseResults = results.filter((r) => r.caseId === testCase.id);
+        return {
+          caseId: testCase.id,
+          passRate: caseResults.filter((r) => r.passed).length / caseResults.length,
+          // Open these runs to read the answers and traces
+          failedRuns: caseResults.filter((r) => !r.passed).map((r) => r.runId),
+        };
+      }),
+      crashedRuns: batch.runs.filter((run) => !run.ok).map((run) => run.id),
+    };
+  },
+});
+```
+
+Trigger `eval-suite` from the Test page with `{}`, or `{ "trials": 1 }` for a quicker, cheaper run. Its output looks like this:
+
+```json Output
+{
+  "passRate": 0.78,
+  "byCase": [
+    { "caseId": "refund-window", "passRate": 1, "failedRuns": [] },
+    { "caseId": "sso-on-free", "passRate": 0.33, "failedRuns": ["run_cm4x8f2...", "run_cm4x8g7..."] },
+    { "caseId": "unknown-feature", "passRate": 1, "failedRuns": [] }
+  ],
+  "crashedRuns": []
+}
+```
+
+- **A case's `passRate` between 0 and 1** means it passed on some runs and failed on others. For an agent that talks to customers, treat a case that fails on some runs as failing. Open the runs in `failedRuns` to read the answers and their traces.
+- **A case that fails every time** is either a real failure or a broken case. Read the answer before you change the agent.
+- **Runs that errored** after all their retries, such as during a provider outage, count as failures, so an outage can't make your agent look better. Their IDs are in `crashedRuns`.
+
+Run the suite before and after you change the prompt, the model or a tool, and compare `byCase`. With three trials, one flipped run is noise: re-run any case that changed with `{ "trials": 10, "caseIds": ["sso-on-free"] }` before you trust the change. When you find a new failure in production, add it to the dataset as a case.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="LLM observability" icon="magnifying-glass-chart" href="/ai/observability">
+    See every model call and tool call in a case as a span, with tokens and cost.
+  </Card>
+  <Card title="Batch triggering" icon="layer-group" href="/triggering#yourtask-batchtriggerandwait">
+    Trigger up to 1,000 runs in one call and wait for all of them.
+  </Card>
+</CardGroup>

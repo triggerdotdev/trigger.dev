@@ -52,6 +52,7 @@
                 "pages": [
                   "ai/prompts",
                   "ai/observability",
+                  "ai/evals",
                   "ai-chat/fast-starts",
                   "ai-chat/compaction",
                   "ai-chat/prompt-caching",
