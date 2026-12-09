@@ -48,7 +48,7 @@ paths:
 
             const schedule = await schedules.create({
               task: 'my-task',
-              cron: '0 0 * * *'
+              cron: '0 0 * * *',
               deduplicationKey: 'my-schedule',
               timezone: 'America/New_York'
             });
@@ -529,12 +529,6 @@ paths:
       security:
         - secretKey: []
       x-codeSamples:
-        - lang: typescript
-          label: SDK
-          source: |-
-            import { runs } from "@trigger.dev/sdk";
-
-            await runs.addTags("run_1234", ["tag-1", "tag-2"]);
         - lang: typescript
           label: Fetch
           source: |-
@@ -2419,11 +2413,11 @@ paths:
             console.log("Payload:", result.payload);
             console.log("Output:", result.output);
 
-            // You can also access the attempts, which will give you information about errors (if they exist)
-            for (const attempt of result.attempts) {
-              if (attempt.status === "FAILED") {
-                console.log("Attempt failed with error:", attempt.error);
-              }
+            // You can see how many attempts the run has made, and the error if it failed
+            console.log("Attempts:", result.attemptCount);
+
+            if (result.error) {
+              console.log("Run failed with error:", result.error);
             }
 
   "/api/v1/runs":
@@ -2920,9 +2914,12 @@ paths:
               type: object
               properties:
                 variables:
-                  type: array
-                  items:
-                    "$ref": "#/components/schemas/EnvVar"
+                  type: object
+                  description: The variables to import, as a map of name to value.
+                  additionalProperties:
+                    type: string
+                  example:
+                    SLACK_API_KEY: slack_123456
                 override:
                   type: boolean
                   description: Whether to override existing variables or not
@@ -3244,10 +3241,7 @@ paths:
             await myTask.trigger({ message: "Hello, world!" }, {
               idempotencyKey: "unique-key-123",
               concurrencyKey: "user123-task",
-              queue: {
-                name: "my-task-queue",
-                concurrencyLimit: 5
-              },
+              queue: "my-task-queue",
             });
         - lang: curl
           source: |-
@@ -3263,8 +3257,7 @@ paths:
                     },
                     "options": {
                       "queue": {
-                        "name": "default",
-                        "concurrencyLimit": 5
+                        "name": "default"
                       },
                       "concurrencyKey": "user123-task",
                       "idempotencyKey": "unique-key-123"
@@ -3288,8 +3281,7 @@ paths:
                 },
                 "options": {
                     "queue": {
-                        "name": "default",
-                        "concurrencyLimit": 5
+                        "name": "default"
                     },
                     "concurrencyKey": "user123-task",
                     "idempotencyKey": "unique-key-123"
@@ -3306,7 +3298,7 @@ paths:
       x-trigger-access: batchTrigger:tasks
       operationId: batch_trigger_task_by_id_v1
       summary: Batch trigger a specific task
-      description: Batch trigger a specific task with up to 1,000 payloads. All items in the batch run the same task.
+      description: Batch trigger a specific task with up to 100 payloads. All items in the batch run the same task. The request body can be at most 3MB. To trigger up to 1,000 items, use `batchTrigger()` in SDK 4.3.1+.
       requestBody:
         required: true
         content:
@@ -3317,8 +3309,8 @@ paths:
               properties:
                 items:
                   type: array
-                  description: An array of payloads to trigger the task with (max 1,000 items).
-                  maxItems: 1000
+                  description: An array of payloads to trigger the task with (max 100 items).
+                  maxItems: 100
                   items:
                     $ref: "#/components/schemas/TriggerTaskRequestBody"
       responses:
@@ -3439,10 +3431,7 @@ paths:
                 options: {
                   idempotencyKey: "unique-key-123",
                   concurrencyKey: "user-123-task",
-                  queue: {
-                    name: "my-task-queue",
-                    concurrencyLimit: 5
-                  }
+                  queue: "my-task-queue"
                 }
               }
             ]);
@@ -3463,8 +3452,7 @@ paths:
                         },
                         "options": {
                           "queue": {
-                            "name": "default",
-                            "concurrencyLimit": 5
+                            "name": "default"
                           },
                           "concurrencyKey": "user123-task",
                           "idempotencyKey": "unique-key-123"
@@ -6546,11 +6534,6 @@ components:
         name:
           type: string
           description: You can define a shared queue and then pass the name in to your task.
-        concurrencyLimit:
-          type: integer
-          minimum: 0
-          maximum: 1000
-          description: An optional property that specifies the maximum number of concurrent run executions. If this property is omitted, the task can potentially use up the full concurrency of an environment.
     ConcurrencyLimitObject:
       type: object
       required:
@@ -7164,30 +7147,34 @@ components:
               enum:
                 - PENDING_VERSION
                 - QUEUED
+                - DEQUEUED
                 - EXECUTING
-                - REATTEMPTING
-                - FROZEN
+                - WAITING
                 - COMPLETED
                 - CANCELED
                 - FAILED
                 - CRASHED
-                - INTERRUPTED
                 - SYSTEM_FAILURE
+                - DELAYED
+                - EXPIRED
+                - TIMED_OUT
             - type: array
               items:
                 type: string
                 enum:
                   - PENDING_VERSION
                   - QUEUED
+                  - DEQUEUED
                   - EXECUTING
-                  - REATTEMPTING
-                  - FROZEN
+                  - WAITING
                   - COMPLETED
                   - CANCELED
                   - FAILED
                   - CRASHED
-                  - INTERRUPTED
                   - SYSTEM_FAILURE
+                  - DELAYED
+                  - EXPIRED
+                  - TIMED_OUT
         taskIdentifier:
           oneOf:
             - type: string
@@ -7846,13 +7833,15 @@ components:
           type: object
           properties:
             from:
-              type: string
-              format: date-time
-              description: The start date to filter the sessions by.
+              type: integer
+              format: int64
+              description: The start of the window, as a Unix timestamp in milliseconds.
+              example: 1735689600000
             to:
-              type: string
-              format: date-time
-              description: The end date to filter the sessions by.
+              type: integer
+              format: int64
+              description: The end of the window, as a Unix timestamp in milliseconds.
+              example: 1735776000000
             period:
               type: string
               description: The period to filter the sessions by.
@@ -8083,6 +8072,7 @@ components:
         - $ref: "#/components/schemas/CommonRunObject"
         - type: object
           required:
+            - attemptCount
             - attempts
           properties:
             payload:
@@ -8149,8 +8139,17 @@ components:
                       type: string
                       description: The description of the generator in plain english
                       example: Every day at midnight
+            attemptCount:
+              type: integer
+              description: The number of attempts the run has made.
+              example: 1
+            error:
+              $ref: "#/components/schemas/SerializedError"
+              description: The error from the run, if it failed.
             attempts:
               type: array
+              deprecated: true
+              description: Always an empty array. Use `attemptCount` and `error` instead.
               items:
                 type: object
                 required:

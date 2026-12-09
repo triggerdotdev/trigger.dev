@@ -57,7 +57,7 @@ const client = new TriggerClient();
 
 await client.tasks.trigger<typeof emailTask>("send-email", { to: "user@example.com" });
 await client.runs.list({ status: ["COMPLETED"], limit: 10 });
-await client.schedules.create({ task: "daily-report", cron: "0 9 * * *" });
+await client.schedules.create({ task: "daily-report", cron: "0 9 * * *", deduplicationKey: "daily-report-production" });
 await client.envvars.update("proj_1234", "preview", "DATABASE_URL", { value: "..." });
 ```
 
