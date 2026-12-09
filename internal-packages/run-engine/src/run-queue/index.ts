@@ -426,6 +426,14 @@ function queueGatesLuaHelpers(park: boolean): string {
 -- __parkPool and __parkTtl are the pool and head TTL of the block the current candidate
 -- met; __parkRoom is a pool its hint named that turned out to have room.
 local __parkPool, __parkTtl, __parkRoom = nil, nil, nil
+-- CK wildcard queues (without the key prefix) this script's wakes made due. A release script
+-- returns them so the caller can schedule their processing, as an ack does for its own queue.
+local __woken = {}
+local function __wokenList()
+  local out = {}
+  for name in pairs(__woken) do out[#out + 1] = name end
+  return out
+end
 -- A pool's waiters: <base>:ckWaiters:<key>, <base>:waiters or <base>:groupWaiters. Like ckHint,
 -- names no queue-derived key can take, whatever a concurrency key contains.
 local function __waitersKey(setKey)
@@ -504,6 +512,7 @@ local function __poolWake(setKey, keyPrefix, count)
         if not masterScore or tonumber(masterScore) > score then
           redis.call('ZADD', masterQueueKey, score, wildcard)
         end
+        __woken[wildcard] = true
       else
         dropped = dropped + 1
       end
@@ -853,6 +862,19 @@ const GATE_PARK_COMMANDS = [
   "clearMessageFromConcurrencySetsTracked",
 ] as const;
 type GateParkCommand = (typeof GATE_PARK_COMMANDS)[number];
+/** Release scripts whose parking copy returns the queues its wakes made due (see __woken). */
+const GATE_PARK_RELEASE_COMMANDS: ReadonlySet<GateParkCommand> = new Set([
+  "acknowledgeMessage",
+  "acknowledgeMessageCkTracked",
+  "nackMessage",
+  "nackMessageCkTracked",
+  "moveToDeadLetterQueue",
+  "moveToDeadLetterQueueCkTracked",
+  "releaseConcurrency",
+  "releaseConcurrencyTracked",
+  "clearMessageFromConcurrencySets",
+  "clearMessageFromConcurrencySetsTracked",
+]);
 
 // Prelude spliced at the top of every gauge-carrying script: declares the gauge slot and
 // the return wrapper. A splice fills __qm_g; every return goes through __qmret so the reply
@@ -960,7 +982,7 @@ const QUEUE_METRICS_CK_DEQUEUE_GAUGE_LUA = createMetricsGaugeComputeLua({
   ...QUEUE_METRICS_TOTAL_GAUGE_EXTRAS,
 });
 
-const ckDeadLetterLua = (gatesLua: string) => `
+const ckDeadLetterLua = (gatesLua: string, park = false) => `
 -- Keys:
 local masterQueueKey = KEYS[1]
 local messageKey = KEYS[2]
@@ -1046,9 +1068,9 @@ if removedFromDequeued == 1 then
   decrFloored(runningCounterKey)
 end
 __gatesRelease(keyPrefix, rawPayload, messageId)
-`;
+${park ? "return __wokenList()\n" : ""}`;
 
-const ckAcknowledgeLua = (gatesLua: string) => `
+const ckAcknowledgeLua = (gatesLua: string, park = false) => `
 -- Keys:
 local masterQueueKey = KEYS[1]
 local messageKey = KEYS[2]
@@ -1142,9 +1164,9 @@ __gatesRelease(keyPrefix, rawPayload, messageId)
 if removeFromWorkerQueue == '1' then
   redis.call('LREM', workerQueueKey, 0, messageKeyValue)
 end
-`;
+${park ? "return __wokenList()\n" : ""}`;
 
-const ckNackLua = (gatesLua: string) => `
+const ckNackLua = (gatesLua: string, park = false) => `
 -- Keys:
 local masterQueueKey = KEYS[1]
 local messageKey = KEYS[2]
@@ -1246,7 +1268,7 @@ end
 if messageQueueName ~= ckWildcardName then
   redis.call('ZREM', masterQueueKey, messageQueueName)
 end
-`;
+${park ? "return __wokenList()\n" : ""}`;
 
 const ckEnqueueLua = (gatesLua: string, park = false) => `
 local masterQueueKey = KEYS[1]
@@ -3123,6 +3145,7 @@ export class RunQueue {
         await this.#callAcknowledgeMessage({
           message,
           removeFromWorkerQueue: options?.removeFromWorkerQueue,
+          skipDequeueProcessing: options?.skipDequeueProcessing,
         });
 
         this.#emitQueueMetric(message.queue, { op: "ack", q: message.queue });
@@ -3211,7 +3234,7 @@ export class RunQueue {
           const lastAttempt = this.isLastDequeueAttempt(message);
           message.attempt = message.attempt + 1;
           if (lastAttempt) {
-            await this.#callMoveToDeadLetterQueue({ message });
+            await this.#callMoveToDeadLetterQueue({ message, skipDequeueProcessing });
             this.#emitQueueMetric(message.queue, { op: "dlq", q: message.queue });
             return false;
           }
@@ -3243,7 +3266,7 @@ export class RunQueue {
           });
         }
 
-        await this.#callNackMessage({ message, retryAt });
+        await this.#callNackMessage({ message, retryAt, skipDequeueProcessing });
 
         this.#emitQueueMetric(message.queue, { op: "nack", q: message.queue });
 
@@ -5048,9 +5071,11 @@ export class RunQueue {
   async #callAcknowledgeMessage({
     message,
     removeFromWorkerQueue,
+    skipDequeueProcessing,
   }: {
     message: OutputPayload;
     removeFromWorkerQueue?: boolean;
+    skipDequeueProcessing?: boolean;
   }) {
     const messageId = message.runId;
     const messageKey = this.keys.messageKey(message.orgId, messageId);
@@ -5091,7 +5116,7 @@ export class RunQueue {
       const lengthCounterKey = this.keys.queueLengthCounterKeyFromQueue(message.queue);
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(message.queue);
 
-      return this.#gateCommand("acknowledgeMessageCkTracked")(
+      return this.#gateCommand("acknowledgeMessageCkTracked", undefined, !skipDequeueProcessing)(
         masterQueueKey,
         messageKey,
         messageQueue,
@@ -5114,7 +5139,7 @@ export class RunQueue {
       );
     }
 
-    return this.#gateCommand("acknowledgeMessage")(
+    return this.#gateCommand("acknowledgeMessage", undefined, !skipDequeueProcessing)(
       masterQueueKey,
       messageKey,
       messageQueue,
@@ -5204,7 +5229,15 @@ export class RunQueue {
     );
   }
 
-  async #callNackMessage({ message, retryAt }: { message: OutputPayload; retryAt?: number }) {
+  async #callNackMessage({
+    message,
+    retryAt,
+    skipDequeueProcessing,
+  }: {
+    message: OutputPayload;
+    retryAt?: number;
+    skipDequeueProcessing?: boolean;
+  }) {
     const messageId = message.runId;
     const messageKey = this.keys.messageKey(message.orgId, message.runId);
     const messageQueue = message.queue;
@@ -5242,7 +5275,7 @@ export class RunQueue {
       const lengthCounterKey = this.keys.queueLengthCounterKeyFromQueue(message.queue);
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(message.queue);
 
-      await this.#gateCommand("nackMessageCkTracked")(
+      await this.#gateCommand("nackMessageCkTracked", undefined, !skipDequeueProcessing)(
         //keys
         masterQueueKey,
         messageKey,
@@ -5266,7 +5299,7 @@ export class RunQueue {
         String(this.counterTtlSeconds)
       );
     } else {
-      await this.#gateCommand("nackMessage")(
+      await this.#gateCommand("nackMessage", undefined, !skipDequeueProcessing)(
         //keys
         masterQueueKey,
         messageKey,
@@ -5287,7 +5320,13 @@ export class RunQueue {
     }
   }
 
-  async #callMoveToDeadLetterQueue({ message }: { message: OutputPayload }) {
+  async #callMoveToDeadLetterQueue({
+    message,
+    skipDequeueProcessing,
+  }: {
+    message: OutputPayload;
+    skipDequeueProcessing?: boolean;
+  }) {
     const messageId = message.runId;
     const messageKey = this.keys.messageKey(message.orgId, message.runId);
     const messageQueue = message.queue;
@@ -5308,7 +5347,7 @@ export class RunQueue {
       const lengthCounterKey = this.keys.queueLengthCounterKeyFromQueue(message.queue);
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(message.queue);
 
-      await this.#gateCommand("moveToDeadLetterQueueCkTracked")(
+      await this.#gateCommand("moveToDeadLetterQueueCkTracked", undefined, !skipDequeueProcessing)(
         masterQueueKey,
         messageKey,
         messageQueue,
@@ -5328,7 +5367,7 @@ export class RunQueue {
         this.options.redis.keyPrefix ?? ""
       );
     } else {
-      await this.#gateCommand("moveToDeadLetterQueue")(
+      await this.#gateCommand("moveToDeadLetterQueue", undefined, !skipDequeueProcessing)(
         masterQueueKey,
         messageKey,
         messageQueue,
@@ -5841,12 +5880,55 @@ export class RunQueue {
     }
   }
 
-  /** The command to call for a script that gate parking changes: its parking variant while on. */
-  #gateCommand<K extends GateParkCommand>(name: K, parking = this.#gateParkOn()): Redis[K] {
-    const command = parking
-      ? (this.redis as unknown as Record<string, Redis[K]>)[`${name}${GATE_PARK_SUFFIX}`]
-      : this.redis[name];
-    return (command as (...args: unknown[]) => unknown).bind(this.redis) as Redis[K];
+  /**
+   * The command to call for a script that gate parking changes: its parking variant while on.
+   * A parking release also schedules processing of the queues its wakes made due, unless
+   * `processWoken` is false (the caller's skipDequeueProcessing), and returns what the base
+   * script returns (nothing).
+   */
+  #gateCommand<K extends GateParkCommand>(
+    name: K,
+    parking = this.#gateParkOn(),
+    processWoken = true
+  ): Redis[K] {
+    if (!parking) {
+      return (this.redis[name] as (...args: unknown[]) => unknown).bind(this.redis) as Redis[K];
+    }
+    const command = (
+      this.redis as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>
+    )[`${name}${GATE_PARK_SUFFIX}`].bind(this.redis);
+    if (!GATE_PARK_RELEASE_COMMANDS.has(name)) return command as unknown as Redis[K];
+    return (async (...args: unknown[]) => {
+      const woken = await command(...args);
+      if (processWoken) await this.#processWokenQueues(woken);
+      return null;
+    }) as unknown as Redis[K];
+  }
+
+  /**
+   * Schedules the debounced processing job for each queue a gate wake made due, as an ack does
+   * for its own queue, so a key woken by a slot freed on another queue doesn't wait for the
+   * master queue sweep. Best effort: a failure leaves the key to the sweep.
+   */
+  async #processWokenQueues(woken: unknown) {
+    if (!Array.isArray(woken) || woken.length === 0) return;
+    const availableAt = new Date(Date.now() + (this.options.processWorkerQueueDebounceMs ?? 500));
+    for (const queueKey of woken) {
+      if (typeof queueKey !== "string") continue;
+      try {
+        await this.worker.enqueueOnce({
+          id: queueKey,
+          job: "processQueueForWorkerQueue",
+          payload: { queueKey, environmentId: this.keys.envIdFromQueue(queueKey) },
+          availableAt,
+        });
+      } catch (error) {
+        this.logger.error(`[${this.name}] Failed to schedule processing of a woken queue`, {
+          error,
+          queueKey,
+        });
+      }
+    }
   }
 
   /**
@@ -7312,7 +7394,7 @@ __gatesRelease(keyPrefix, rawPayload, messageId)
 if removeFromWorkerQueue == '1' then
   redis.call('LREM', workerQueueKey, 0, messageKeyValue)
 end
-`,
+${parkLua("return __wokenList()\n")}`,
     });
 
     defineCommand("nackMessage", {
@@ -7365,7 +7447,7 @@ if #earliestMessage == 0 then
 else
   redis.call('ZADD', masterQueueKey, earliestMessage[2], messageQueueName)
 end
-`,
+${parkLua("return __wokenList()\n")}`,
     });
 
     defineCommand("moveToDeadLetterQueue", {
@@ -7419,7 +7501,7 @@ redis.call('SREM', envCurrentConcurrencyKey, messageId)
 redis.call('SREM', queueCurrentDequeuedKey, messageId)
 redis.call('SREM', envCurrentDequeuedKey, messageId)
 __gatesRelease(keyPrefix, rawPayload, messageId)
-`,
+${parkLua("return __wokenList()\n")}`,
     });
 
     // CK-aware acknowledge: rebalances CK index and master queue with :ck:* member
@@ -7614,7 +7696,7 @@ redis.call('SREM', envCurrentDequeuedKey, messageId)
     // removed something).
     defineCommand("acknowledgeMessageCkTracked", {
       numberOfKeys: 13,
-      lua: ckAcknowledgeLua(gatesLua),
+      lua: ckAcknowledgeLua(gatesLua, park),
     });
 
     // Tracked variant: same as nackMessageCk. SREM currentDequeued may DECR
@@ -7622,14 +7704,14 @@ redis.call('SREM', envCurrentDequeuedKey, messageId)
     // lengthCounter only when ZADD reported a new entry.
     defineCommand("nackMessageCkTracked", {
       numberOfKeys: 12,
-      lua: ckNackLua(gatesLua),
+      lua: ckNackLua(gatesLua, park),
     });
 
     // Tracked variant: same as moveToDeadLetterQueueCk. ZREM may DECR
     // lengthCounter (defensive); SREM currentDequeued may DECR runningCounter.
     defineCommand("moveToDeadLetterQueueCkTracked", {
       numberOfKeys: 13,
-      lua: ckDeadLetterLua(gatesLua),
+      lua: ckDeadLetterLua(gatesLua, park),
     });
 
     defineCommand("releaseConcurrency", {
@@ -7658,7 +7740,7 @@ redis.call('SREM', envCurrentConcurrencyKey, messageId)
 redis.call('SREM', queueCurrentDequeuedKey, messageId)
 redis.call('SREM', envCurrentDequeuedKey, messageId)
 __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
-`,
+${parkLua("return __wokenList()\n")}`,
     });
 
     // Tracked variant: same as releaseConcurrency, with a floored DECR of the
@@ -7713,7 +7795,7 @@ if removedFromDequeued == 1 then
   end
 end
 __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
-`,
+${parkLua("return __wokenList()\n")}`,
     });
 
     defineCommand("updateEnvironmentConcurrencyLimits", {
@@ -7880,7 +7962,7 @@ redis.call('SREM', envCurrentConcurrencyKey, messageId)
 redis.call('SREM', queueCurrentDequeuedKey, messageId)
 redis.call('SREM', envCurrentDequeuedKey, messageId)
 __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
-`,
+${parkLua("return __wokenList()\n")}`,
     });
 
     // Tracked variant of clearMessageFromConcurrencySets — see releaseConcurrencyTracked
@@ -7929,7 +8011,7 @@ if removedFromDequeued == 1 then
   end
 end
 __gatesRelease(keyPrefix, redis.call('GET', messageKey), messageId)
-`,
+${parkLua("return __wokenList()\n")}`,
     });
     const missing = GATE_PARK_COMMANDS.filter((name) => !parkVariants.has(name));
     if (park && missing.length > 0) {

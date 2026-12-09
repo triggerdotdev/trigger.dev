@@ -1622,6 +1622,112 @@ describe("gate park", () => {
   });
 });
 
+// A slot freed on another queue: a release schedules processing of its own queue only, so
+// without this the woken key waits for the master queue sweep. Here there is no sweep at all.
+describe("gate park, woken queue processing", () => {
+  function createProcessingQueue(redisContainer: any, parking: boolean) {
+    return createQueue(redisContainer, { rechecksPerSecond: 1, active: () => parking }, true, {
+      processWorkerQueueDebounceMs: 50,
+      workerOptions: { pollIntervalMs: 50, immediatePollIntervalMs: 10 },
+    });
+  }
+
+  /** Pops the worker queue until a0 arrives or withinMs passes; returns what it popped. */
+  async function popUntilA0(queue: any, withinMs: number): Promise<string[]> {
+    const popped: string[] = [];
+    const deadline = performance.now() + withinMs;
+    while (performance.now() < deadline && !popped.includes("a0")) {
+      const message = await queue.dequeueMessageFromWorkerQueue("test", env.id, {
+        blockingPop: false,
+      });
+      if (message) popped.push(message.messageId);
+      else await sleep(20);
+    }
+    return popped;
+  }
+
+  const releases: Array<{
+    name: string;
+    holderExtra?: Partial<InputPayload>;
+    release: (queue: any) => Promise<unknown>;
+  }> = [
+    {
+      name: "ack",
+      release: (queue) => queue.acknowledgeMessage(env.organization.id, "holder"),
+    },
+    {
+      name: "nack",
+      release: (queue) =>
+        queue.nackMessage({
+          orgId: env.organization.id,
+          messageId: "holder",
+          retryAt: Date.now() + 600_000,
+        }),
+    },
+    {
+      // maxAttempts is 5, so a nack at attempt 4 dead-letters the holder.
+      name: "dead-letter nack",
+      holderExtra: { attempt: 4 },
+      release: (queue) => queue.nackMessage({ orgId: env.organization.id, messageId: "holder" }),
+    },
+    {
+      name: "releaseAllConcurrency",
+      release: (queue) => queue.releaseAllConcurrency(env.organization.id, "holder"),
+    },
+  ];
+
+  for (const { name, holderExtra, release } of releases) {
+    // Catches: a release not scheduling processing of the queues its wake made due.
+    redisTest(
+      `a key woken on another queue by ${name} is processed without the sweep`,
+      async ({ redisContainer }) => {
+        const queue = createProcessingQueue(redisContainer, true);
+        try {
+          await blockTenantA(queue, redisContainer, 1, OTHER_QUEUE, holderExtra);
+          expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+          await release(queue);
+          expect(await popUntilA0(queue, 3_000), "a0 never reached the worker queue").toContain(
+            "a0"
+          );
+        } finally {
+          await queue.quit();
+        }
+      }
+    );
+  }
+
+  // Catches: woken queues processed with parking off, where the base scripts must run unchanged.
+  redisTest("with parking off, nothing processes the other queue", async ({ redisContainer }) => {
+    const queue = createProcessingQueue(redisContainer, false);
+    try {
+      await blockTenantA(queue, redisContainer, 1);
+      expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+      await queue.acknowledgeMessage(env.organization.id, "holder");
+      expect(await popUntilA0(queue, 600)).toEqual([]);
+    } finally {
+      await queue.quit();
+    }
+  });
+
+  // Catches: a caller's skipDequeueProcessing ignored for the queues its release woke.
+  redisTest("skipDequeueProcessing schedules no woken queue", async ({ redisContainer }) => {
+    const queue = createProcessingQueue(redisContainer, true);
+    try {
+      await blockTenantA(queue, redisContainer, 1);
+      expect(await dequeueDue(queue, redisContainer)).toEqual([]);
+      await queue.acknowledgeMessage(env.organization.id, "holder", {
+        skipDequeueProcessing: true,
+      });
+      expect(await popUntilA0(queue, 600)).toEqual([]);
+      // The wake itself still happened: the key is due again for the next sweep. A plain dequeue
+      // reads the scores the release left behind, without forcing anything due.
+      expect(await dequeue(queue)).toEqual(["a0"]);
+    } finally {
+      await queue.quit();
+    }
+  });
+});
+
 // During a deploy, queues with parking (new) and without it (old, the scripts as before) share one Redis.
 describe("gate park, mixed versions", () => {
   // Catches: a run parked by a new queue stranded past its park time when an old queue frees the slot.
