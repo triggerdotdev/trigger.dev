@@ -8,11 +8,9 @@ export const QueryInput = CommonProjectsInput.extend({
       "The TRQL query to execute. TRQL is a SQL-style language for analyzing your Trigger.dev data. Use the get_query_schema tool first to discover available tables and columns."
     ),
   scope: z
-    .enum(["environment", "project", "organization"])
+    .enum(["environment"])
     .default("environment")
-    .describe(
-      "Data access scope. 'environment' (default) limits to the current environment, 'project' spans all environments, 'organization' spans all projects."
-    ),
+    .describe("Data access scope. Only 'environment' is supported."),
   period: z
     .string()
     .optional()

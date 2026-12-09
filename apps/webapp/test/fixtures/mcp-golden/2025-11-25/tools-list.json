@@ -1560,9 +1560,9 @@
                 },
                 "scope": {
                   "default": "environment",
-                  "description": "Data access scope. 'environment' (default) limits to the current environment, 'project' spans all environments, 'organization' spans all projects.",
+                  "description": "Data access scope. Only 'environment' is supported.",
                   "type": "string",
-                  "enum": ["environment", "project", "organization"]
+                  "enum": ["environment"]
                 },
                 "period": {
                   "description": "Time period shorthand, e.g. '1h', '7d', '30d'. Mutually exclusive with from/to.",
@@ -1659,9 +1659,9 @@
                 },
                 "scope": {
                   "default": "environment",
-                  "description": "Data access scope.",
+                  "description": "Data access scope. Only 'environment' is supported.",
                   "type": "string",
-                  "enum": ["environment", "project", "organization"]
+                  "enum": ["environment"]
                 }
               },
               "required": ["dashboardKey", "widgetId"]

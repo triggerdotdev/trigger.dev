@@ -255,15 +255,24 @@ const toJson = (shape: z.ZodRawShape) => z.toJSONSchema(z.object(shape), { io: "
 
 const REMOTE_DESCRIBED = ["projectRef", "environment", "branch"];
 const REMOTE_ONLY_ARGS: Record<string, string[]> = {};
-const twinSchema = (shape: z.ZodRawShape, remoteOnly: string[] = []) => {
+// Args the remote tool deliberately narrows; only enum and description may differ from the CLI.
+const REMOTE_NARROWED_ARGS: Record<string, string[]> = {
+  query: ["scope"],
+  run_dashboard_query: ["scope"],
+};
+const twinSchema = (shape: z.ZodRawShape, remoteOnly: string[] = [], narrowed: string[] = []) => {
   const { configPath: _configPath, ...kept } = shape;
   const rest = Object.fromEntries(
     Object.entries(kept).filter(([key]) => !remoteOnly.includes(key))
   );
   const json = toJson(rest) as {
-    properties?: Record<string, { description?: string; default?: unknown }>;
+    properties?: Record<string, { description?: string; default?: unknown; enum?: unknown }>;
   };
   for (const name of REMOTE_DESCRIBED) delete json.properties?.[name]?.description;
+  for (const name of narrowed) {
+    delete json.properties?.[name]?.enum;
+    delete json.properties?.[name]?.description;
+  }
   if ("runId" in rest) delete json.properties?.environment?.default;
   return json;
 };
@@ -327,8 +336,12 @@ describe("MCP remote/CLI contract", () => {
     expect(remote.annotations?.title).toBe(cli.annotations?.title);
     expect(remote.annotations?.readOnlyHint).toBe(cli.annotations?.readOnlyHint);
     expect(remote.annotations?.destructiveHint).toBe(cli.annotations?.destructiveHint);
-    expect(twinSchema(remote.inputSchema, REMOTE_ONLY_ARGS[name])).toEqual(
-      twinSchema(cli.inputSchema)
+    const narrowed = REMOTE_NARROWED_ARGS[name];
+    for (const arg of narrowed ?? []) {
+      expect(twinSchema(remote.inputSchema).properties?.[arg]?.enum).toEqual(["environment"]);
+    }
+    expect(twinSchema(remote.inputSchema, REMOTE_ONLY_ARGS[name], narrowed)).toEqual(
+      twinSchema(cli.inputSchema, [], narrowed)
     );
   });
 

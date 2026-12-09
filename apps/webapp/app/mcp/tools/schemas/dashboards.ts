@@ -47,9 +47,9 @@ export const RunDashboardQueryInput = CommonProjectsInput.extend({
   from: z.string().optional().describe("Start of time range (ISO 8601). Must be paired with 'to'."),
   to: z.string().optional().describe("End of time range (ISO 8601). Must be paired with 'from'."),
   scope: z
-    .enum(["environment", "project", "organization"])
+    .enum(["environment"])
     .default("environment")
-    .describe("Data access scope."),
+    .describe("Data access scope. Only 'environment' is supported."),
 });
 
 const DashboardId = z

@@ -2,7 +2,7 @@ import { postgresTest } from "@internal/testcontainers";
 import plugin from "@trigger.dev/rbac";
 import type { PrismaClient } from "@trigger.dev/database";
 import { createHash } from "node:crypto";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -56,7 +56,7 @@ import type { McpIdentity } from "~/mcp/types";
 import { dashboardsTools } from "~/mcp/tools/dashboards.server";
 import { promptsTools } from "~/mcp/tools/prompts.server";
 import { agentsTools } from "~/mcp/tools/agents.server";
-import { queryTools } from "~/mcp/tools/query.server";
+import { queryTools, runScopedQuery } from "~/mcp/tools/query.server";
 import { sessionsTools } from "~/mcp/tools/sessions.server";
 import { testSqlDatabaseSchema } from "./helpers/sqlDatabaseSchema";
 
@@ -326,17 +326,10 @@ describe("MCP read tools", () => {
     expect(result.content[0]!.text).toContain("| Column | Type | Description |");
   });
 
-  postgresTest("query rejects a scope wider than the token ceiling", async ({ prisma }) => {
-    const { a, identity, request } = await seed(prisma);
+  it("the MCP query ceiling refuses a wider scope", async () => {
+    const result = await runScopedQuery({} as never, { query: "SELECT 1", scope: "project" });
 
-    const result = await tool(queryTools, "query")(
-      { ...base(a.project.externalRef), query: "SELECT 1", scope: "organization" },
-      identity,
-      request
-    );
-
-    expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain("can't run a organization-scoped query");
+    expect(result.ok).toBe(false);
   });
 
   postgresTest("list_prompts resolves a preview branch environment", async ({ prisma }) => {
