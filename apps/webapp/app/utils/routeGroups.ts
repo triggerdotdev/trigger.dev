@@ -68,6 +68,7 @@ const ROUTE_GROUP_DEFINITIONS = [
       "/promo",
       "/ph",
       "/confirm-basic-details",
+      "/secure-your-account",
       "/mcp/confirm",
       "/_",
     ],
