@@ -47,3 +47,7 @@ export const shopifyEvents = webhook({
 3. Shopify signs app webhooks with the app's client secret, which is in the app's settings in the Shopify Dev Dashboard. Choose **Set signing secret** on the Trigger.dev endpoint and paste it.
 4. For a store without an app, add the webhook under **Settings > Notifications > Webhooks** in the store admin, and use the signing key shown on that page instead.
 5. Send a test event from Shopify, or use the endpoint's **Test** tab, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+
+## Example project
+
+The [Shopify supplier negotiator](/guides/example-projects/shopify-supplier-negotiator) checks every `inventory_levels/update` webhook against each product's reorder point, starts an AI agent that negotiates with suppliers when stock is low, and waits for the store owner to approve its purchase order.

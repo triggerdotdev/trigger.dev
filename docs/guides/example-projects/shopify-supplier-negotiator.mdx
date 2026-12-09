@@ -1,0 +1,165 @@
+---
+title: "Run an AI agent that negotiates with your Shopify store's suppliers"
+sidebarTitle: "Shopify supplier negotiator"
+description: "When a Shopify product runs low, a Trigger.dev AI agent emails suppliers for quotes, negotiates, and waits for the owner's approval before ordering."
+---
+
+<iframe
+  width="100%"
+  height="315"
+  src="https://www.youtube.com/embed/Jt2H8L0A0mQ"
+  title="Shopify supplier negotiator"
+  allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+  referrerPolicy="strict-origin-when-cross-origin"
+  allowFullScreen
+/>
+
+In this guide, you run an AI procurement agent for a Shopify store, built by Dhanush Reddy. When a product's stock changes, Shopify sends a webhook. If the stock is at its reorder point, the agent asks the product's suppliers for quotes, negotiates by email, and waits for the store owner to approve the best offer before it sends the purchase order.
+
+The guide has 3 parts:
+
+1. **[Set up the project](#set-up-the-project):** clone the example, add your keys, and start dev.
+2. **[Run a stockout in mock mode](#run-a-stockout-in-mock-mode):** watch a case reach a purchase order, with no store or real email.
+3. **[Connect your Shopify store](#connect-your-shopify-store):** start the agent from real stock changes.
+
+The full code is in the [shopify-supplier-negotiator repo](https://github.com/dhanushreddy291/shopify-supplier-negotiator).
+
+## Prerequisites
+
+- A [Trigger.dev](https://cloud.trigger.dev) project
+- An OpenAI API key, or a key for an OpenAI-compatible gateway
+- A Shopify store, for part 3
+
+## Set up the project
+
+**1. Clone the example**
+
+You need Node.js 22 or later.
+
+```bash
+git clone https://github.com/dhanushreddy291/shopify-supplier-negotiator.git
+cd shopify-supplier-negotiator
+npm install
+npm install @ai-sdk/openai@latest # 4.0.126 or later, for tool calls with gpt-6.x models
+cp .env.example .env.local
+```
+
+Set `project` in `trigger.config.ts` to your project ref.
+
+**2. Add your keys**
+
+In `.env.local`, set `OPENAI_API_KEY`, `AI_MODEL` (the example uses `gpt-6.1-terra`) and `OWNER_EMAIL`, and keep `EMAIL_MODE=mock`. If you use a gateway, set `OPENAI_BASE_URL` and pick a model that supports tool calls and structured outputs. In mock mode, the agent logs each email instead of sending it, and demo tasks reply as the suppliers and the owner.
+
+**3. Start the dev server**
+
+```bash
+npm run dev
+```
+
+The CLI lists the project's tasks, and the `shopify` and `resend` endpoints appear on your dev environment's **Webhooks** page.
+
+## Run a stockout in mock mode
+
+**1. Trigger a stockout**
+
+In a second terminal, simulate low stock for the demo catalog's `ESP-GASKET-58` gasket:
+
+```bash
+npm run demo:stockout
+```
+
+In the dashboard, the `simulate-inventory-low` run starts `evaluate-inventory`, which starts a `procurement-case` run with one `negotiate-with-supplier` run per supplier.
+
+<Note>
+  A case is idempotent per shop and SKU for 7 days, so running the demo again returns the same
+  case. To start a new one, trigger `simulate-inventory-low` with another SKU, such as
+  `{"sku":"BURRS-64"}`.
+</Note>
+
+**2. Watch the case reach a purchase order**
+
+Open the `procurement-case` run. Its metadata `status` moves from `negotiating` to `awaiting_approval` to `ordered`, with the `recommended` supplier and a `poNumber`. Each email the agent would have sent shows as "Mock email (not sent)" in the logs of the run that sends it. In mock mode, supplier replies wait at most 5 minutes and the approval 10 minutes. If the case ends with `no_quotes`, open a failed `negotiate-with-supplier` run to see its error.
+
+## Connect your Shopify store
+
+**1. Add your products**
+
+In `src/lib/catalog.ts`, add your SKUs to `PRODUCTS`, each with a reorder point, a reorder quantity and its suppliers. The agent ignores SKUs that aren't in the catalog.
+
+**2. Create an Admin API token**
+
+The agent looks up SKUs with the Admin API. In the Shopify [Dev Dashboard](https://dev.shopify.com/dashboard), create an app with the `read_inventory` and `read_products` scopes, release a version, and install it on your store. Then exchange the app's client ID and secret for a token with the [client credentials grant](https://shopify.dev/docs/apps/build/authentication-authorization/client-credentials-grant), which works when the app and store are in the same Shopify organization:
+
+```bash
+read -rs SHOPIFY_CLIENT_SECRET # paste the client secret, then press Enter
+printf '%s' "$SHOPIFY_CLIENT_SECRET" | curl -X POST "https://YOUR_STORE.myshopify.com/admin/oauth/access_token" \
+  -d grant_type=client_credentials -d client_id=YOUR_CLIENT_ID --data-urlencode client_secret@-
+```
+
+Set `SHOPIFY_STORE_DOMAIN` (your `<store>.myshopify.com` domain) and `SHOPIFY_ADMIN_ACCESS_TOKEN` (the response's `access_token`) in `.env.local`, then restart `npm run dev`. With a token set, `evaluate-inventory` fails for any other shop domain.
+
+<Warning>
+  The token expires after 24 hours, and the example doesn't renew it. Request a new one and
+  replace `SHOPIFY_ADMIN_ACCESS_TOKEN` each day, in `.env.local` (then restart `npm run dev`) and, once deployed, in Production.
+</Warning>
+
+**3. Add the webhook**
+
+Copy the `shopify` endpoint's **Webhook URL** from the **Webhooks** page. In Shopify Admin, go to **Settings > Notifications > Webhooks**, create an **Inventory level update** webhook in JSON format, and paste the URL. Copy the secret under **Signing secret** into **Set signing secret** on the `shopify` endpoint.
+
+![Shopify's Webhooks settings with an Inventory level update webhook pointing at the Trigger.dev endpoint URL](/images/shopify-supplier-negotiator-provider-settings.png)
+
+**4. Change a product's stock**
+
+In Shopify Admin, lower a catalog product's available stock to its reorder point or below. The delivery shows on the endpoint's **Deliveries** tab, and `evaluate-inventory` starts a new case.
+
+## How it works
+
+Shopify sends `inventory_levels/update` on every stock change, and the subscriber starts one `evaluate-inventory` run for each:
+
+```ts src/trigger/shopify-webhooks.ts
+filter: "header.x-shopify-topic == 'inventory_levels/update'",
+onEvent: async ({ event, headers, ctx }) => {
+  const shopDomain = headers.get("x-shopify-shop-domain") ?? DEFAULT_SHOP;
+  // same shop, item, level and time: a retried attempt or duplicate event doesn't start a second evaluation
+  const key = await idempotencyKeys.create(["inventory-eval", shopDomain, ...], { scope: "global" });
+  await evaluateInventoryTask.trigger({ ... }, { idempotencyKey: key, concurrencyKey: shopDomain });
+},
+```
+
+Each supplier negotiation sends a quote request and pauses on a [wait token](/wait-for-token) tagged with the email thread. When the supplier replies, an AI SDK agent reads the quote and either calls its `sendCounteroffer` or `answerQuestion` tool, which sends one more email and waits the same way, or finishes the negotiation. With real email, a reply can take up to 48 hours. Once deployed, the run uses no compute while it waits.
+
+```ts src/trigger/supplier-negotiation.ts
+// sendAndWait(): sends the quote request, then creates the token for its new thread.
+// A counteroffer (from the sendCounteroffer tool) replies in a known thread, so its token is created before sending.
+const sent = await sendEmail({ to: supplier.email, subject, text: text.trim(), idempotencyKey: ... });
+
+const token = await wait.createToken({
+  timeout: REPLY_TIMEOUT, // "48h"
+  tags: [`case:${caseId}`, `supplier:${supplier.id}`, threadTag(threadId)],
+});
+
+// ingest-inbound-email finds the token by its thread tag, checks the sender is this supplier,
+// and completes it with the reply
+const waited = await wait.forToken<InboundReply>(token.id);
+```
+
+![A negotiate-with-supplier span in a case's trace, with its model calls, the sendCounteroffer tool call and its wait.forToken() spans](/images/shopify-supplier-negotiator-run-trace.png)
+
+The owner's approval uses the same pattern: a 7-day token tagged with the approval email's thread, which only a reply from `OWNER_EMAIL` can complete. Once the owner approves, the run sends the purchase order.
+
+![The procurement-case trace after the owner replies APPROVE, ending in "Purchase order placed"](/images/shopify-supplier-negotiator-post-approval-run.png)
+
+![The purchase order email the agent sends to the winning supplier](/images/shopify-supplier-negotiator-result.png)
+
+## Bonus: send real email with Resend
+
+To email real suppliers and read their replies, set `EMAIL_MODE=resend`, `RESEND_API_KEY`, `RESEND_INBOX_ID`, and `SUPPLIER_EMAIL_1` to `SUPPLIER_EMAIL_3`. Also set `STORE_NAME` and `STORE_ADDRESS` to your own store, since the purchase order tells the supplier to ship there. Replies come in on a hosted `resend` endpoint, which completes the waiting token for that email thread. Subscribe it to `inbox.email.received` in Resend and set its signing secret; see [Resend webhooks](/webhooks/providers/resend).
+
+## Next steps
+
+- Deploy with `npm run deploy`, add the `.env.local` values to Production, point the Shopify webhook at the Production `shopify` endpoint's URL, and set the same signing secret on that endpoint. With `EMAIL_MODE=resend`, do the same for Resend: add an `inbox.email.received` webhook for the Production `resend` endpoint's URL and set its signing secret on that endpoint
+- [Shopify webhooks](/webhooks/providers/shopify): subscribe from a Shopify app instead of the store admin
+- [Wait for token](/wait-for-token): pause a run until an email, a click or another system completes a token
+- [Idempotency](/idempotency): keep retried webhooks from starting a second case
+- [Webhook filters](/webhooks/filters): run a subscriber only for some events
