@@ -51,6 +51,7 @@ import type {
   PreparedEnvironmentWrite,
 } from "~/services/environmentEncryption/service.server";
 import { deduplicateVariableArray } from "../deduplicateVariableArray.server";
+import { availabilityColumns, type EnvironmentVariableAvailability } from "./availability";
 import {
   ENVIRONMENT_VARIABLE_KEY_TOO_LONG_ERROR,
   isBlacklistedVariable,
@@ -182,6 +183,8 @@ function keepsStoredValue(
   );
 }
 
+type StoredAvailability = { availableInRuns: boolean; availableInBuilds: boolean };
+
 /** What `#writeVariable` did to one environment's value. */
 type WrittenValue = {
   created: boolean;
@@ -189,10 +192,60 @@ type WrittenValue = {
   previous: { id: string; version: number; isSecret: boolean } | null;
   /** Whether the value is a secret after this write. */
   isSecret: boolean;
+  availabilityChanges?: AuditLogChanges;
 };
 
 /** How long a write waits to learn whether its org records audit events before reading anyway. */
 const AUDIT_RECORDING_CHECK_WAIT_MS = 200;
+
+function availabilityChange(
+  before: StoredAvailability,
+  after: StoredAvailability
+): AuditLogChanges | undefined {
+  const changes: AuditLogChanges = {};
+  if (before.availableInRuns !== after.availableInRuns) {
+    changes.availableInRuns = { before: before.availableInRuns, after: after.availableInRuns };
+  }
+  if (before.availableInBuilds !== after.availableInBuilds) {
+    changes.availableInBuilds = {
+      before: before.availableInBuilds,
+      after: after.availableInBuilds,
+    };
+  }
+  return Object.keys(changes).length > 0 ? changes : undefined;
+}
+
+function newValueAvailabilityChanges(availability: StoredAvailability | undefined) {
+  return availability && !(availability.availableInRuns && availability.availableInBuilds)
+    ? availability
+    : undefined;
+}
+
+function settingsChange(previous: { isSecret: boolean }, written: WrittenValue): AuditLogChanges {
+  return {
+    ...(previous.isSecret !== written.isSecret
+      ? { isSecret: { before: previous.isSecret, after: written.isSecret } }
+      : undefined),
+    ...written.availabilityChanges,
+  };
+}
+
+const RUNS_ONLY_COLUMNS = { availableInRuns: true, availableInBuilds: false };
+
+/** Development has no builds: a copy out of it only carries a Builds only value. */
+function copiedAvailability(
+  stored: StoredAvailability,
+  sourceType: RuntimeEnvironmentType
+): EnvironmentVariableAvailability | undefined {
+  if (sourceType === "DEVELOPMENT" && stored.availableInRuns) return undefined;
+  return { runs: stored.availableInRuns, builds: stored.availableInBuilds };
+}
+
+const AVAILABLE_NOWHERE_ERROR = "A value must be available in runs, in builds or in both.";
+
+function nowhereAvailable(availability: EnvironmentVariableAvailability | undefined) {
+  return availability !== undefined && !availability.runs && !availability.builds;
+}
 
 /**
  * What a caller is told when a write throws. An error from the database never reaches them as
@@ -536,11 +589,27 @@ export class EnvironmentVariablesRepository implements Repository {
     }
   }
 
+  async #parentAvailability(
+    tx: PrismaClientOrTransaction,
+    variableId: string,
+    parentEnvironmentId: string | null | undefined
+  ): Promise<StoredAvailability | undefined> {
+    if (!parentEnvironmentId) return undefined;
+    const parent = await tx.environmentVariableValue.findFirst({
+      where: { variableId, environmentId: parentEnvironmentId },
+      select: { isProxyOnly: true, availableInRuns: true, availableInBuilds: true },
+    });
+    if (!parent) return undefined;
+    return parent.isProxyOnly
+      ? RUNS_ONLY_COLUMNS
+      : { availableInRuns: parent.availableInRuns, availableInBuilds: parent.availableInBuilds };
+  }
+
   /**
    * Writes one variable's value to each of the environments, inside the caller's transaction: the
    * save path of `create` and `copyValues`. `isSecret` set changes the kind of an existing value;
    * left out, an existing value keeps its kind and a new one takes its parent environment's,
-   * then `newValueIsSecret`.
+   * then `newValueIsSecret`. `availability` follows the same rule, and is never written into Vault.
    * Returns the variable and, per environment written, what the write did.
    */
   async #writeVariable(
@@ -549,10 +618,11 @@ export class EnvironmentVariablesRepository implements Repository {
     {
       key: variableKey,
       value,
-      environmentIds,
+      environments,
       isSecret,
       newValueIsSecret,
       vaultPolicy,
+      availability,
       parentEnvironmentId,
       lastUpdatedBy,
       prepared,
@@ -561,22 +631,29 @@ export class EnvironmentVariablesRepository implements Repository {
     }: {
       key: string;
       value: string;
-      environmentIds: string[];
+      environments: Array<{ id: string; parentEnvironmentId: string | null }>;
       isSecret?: boolean;
       newValueIsSecret?: boolean;
       vaultPolicy?: ProxyPolicy;
+      availability?: EnvironmentVariableAvailability;
       parentEnvironmentId?: string;
       lastUpdatedBy?: EnvironmentVariableUpdater;
       prepared: Map<string, PreparedEnvironmentWrite>;
       /** Whether an existing value is left as it is, because it already holds this value. */
       unchanged?: (
         environmentId: string,
-        existing: { id: string; version: number; isSecret: boolean }
+        existing: {
+          id: string;
+          version: number;
+          isSecret: boolean;
+          isProxyOnly: boolean;
+        } & StoredAvailability
       ) => boolean;
       /** False when the caller clears ignored Empty reasons itself, once for every key it writes. */
       clearsIgnoredEmpty?: boolean;
     }
   ): Promise<{ id: string; written: Map<string, WrittenValue> }> {
+    const environmentIds = environments.map((env) => env.id);
     const written = new Map<string, WrittenValue>();
     const environmentVariable = await tx.environmentVariable.upsert({
       where: {
@@ -619,6 +696,8 @@ export class EnvironmentVariablesRepository implements Repository {
 
     const effectiveIsSecret = isSecret ?? inheritedIsSecret ?? newValueIsSecret;
     const vaultFields = vaultPolicy ? { isProxyOnly: true, proxyConfig: vaultPolicy } : {};
+    const writtenAvailability =
+      availability && !vaultPolicy ? availabilityColumns(availability) : undefined;
 
     //set the secret values and references
     for (const environmentId of environmentIds) {
@@ -651,12 +730,16 @@ export class EnvironmentVariablesRepository implements Repository {
       // The row as this write replaced it. Its version comes from the update, which holds the
       // row's lock, so a write committed since the read above shows as a newer version.
       let previous: WrittenValue["previous"] = null;
+      let availabilityChanges: AuditLogChanges | undefined;
       if (existingValueRecord) {
+        const availabilityFields = existingValueRecord.isProxyOnly
+          ? undefined
+          : writtenAvailability;
         const updated = await tx.environmentVariableValue.update({
           where: {
             id: existingValueRecord.id,
           },
-          select: { version: true },
+          select: { version: true, availableInRuns: true, availableInBuilds: true },
           data: {
             version: {
               increment: 1,
@@ -665,6 +748,7 @@ export class EnvironmentVariablesRepository implements Repository {
             valueReferenceId: secretReference.id,
             // A Vault value stays a secret: it is never readable.
             ...(isSecret !== undefined && !existingValueRecord.isProxyOnly ? { isSecret } : {}),
+            ...availabilityFields,
             ...vaultFields,
           },
         });
@@ -673,13 +757,25 @@ export class EnvironmentVariablesRepository implements Repository {
           version: updated.version - 1,
           isSecret: existingValueRecord.isSecret,
         };
+        availabilityChanges = availabilityChange(existingValueRecord, updated);
       } else {
+        const newAvailability =
+          writtenAvailability ??
+          (vaultPolicy
+            ? undefined
+            : await this.#parentAvailability(
+                tx,
+                environmentVariable.id,
+                environments.find((env) => env.id === environmentId)?.parentEnvironmentId
+              ));
+        availabilityChanges = newValueAvailabilityChanges(newAvailability);
         await tx.environmentVariableValue.create({
           data: {
             variableId: environmentVariable.id,
             environmentId: environmentId,
             valueReferenceId: secretReference.id,
             isSecret: effectiveIsSecret,
+            ...newAvailability,
             ...vaultFields,
             version: 1,
             lastUpdatedBy: lastUpdatedBy ? lastUpdatedBy : Prisma.JsonNull,
@@ -694,6 +790,7 @@ export class EnvironmentVariablesRepository implements Repository {
         isSecret: existingValueRecord
           ? existingValueRecord.isProxyOnly || (isSecret ?? existingValueRecord.isSecret)
           : (effectiveIsSecret ?? false),
+        availabilityChanges,
       });
     }
 
@@ -721,6 +818,9 @@ export class EnvironmentVariablesRepository implements Repository {
     if (options.environmentIds.length === 0) {
       return { success: false as const, error: "At least one environment is required" };
     }
+    if (nowhereAvailable(options.availability)) {
+      return { success: false as const, error: AVAILABLE_NOWHERE_ERROR };
+    }
 
     const project = await this.prismaClient.project.findFirst({
       where: {
@@ -735,6 +835,7 @@ export class EnvironmentVariablesRepository implements Repository {
           select: {
             id: true,
             type: true,
+            parentEnvironmentId: true,
             encryptionPolicy: { select: { activeKeyId: true, revision: true } },
           },
         },
@@ -855,6 +956,10 @@ export class EnvironmentVariablesRepository implements Repository {
       ...(via ? { via } : {}),
     };
 
+    const environments = options.environmentIds.map((id) =>
+      project.environments.find((env) => env.id === id)!
+    );
+
     try {
       const prepared = await this.#prepareWrites(projectId, project.environments);
       const existingSecrets = new Map(
@@ -904,10 +1009,11 @@ export class EnvironmentVariablesRepository implements Repository {
           return this.#writeVariable(tx, projectId, {
             key: variable.key,
             value: variable.value,
-            environmentIds: options.environmentIds,
+            environments,
             isSecret: options.isSecret,
             newValueIsSecret: options.newValueIsSecret,
             vaultPolicy: options.vaultPolicy,
+            availability: options.availability,
             parentEnvironmentId: options.parentEnvironmentId,
             lastUpdatedBy: options.lastUpdatedBy,
             prepared,
@@ -915,7 +1021,14 @@ export class EnvironmentVariablesRepository implements Repository {
             unchanged: (environmentId, existingValueRecord) =>
               !options.vaultPolicy &&
               holdsSentValue(environmentId, existingValueRecord) &&
-              (options.isSecret === undefined || existingValueRecord.isSecret === options.isSecret),
+              (options.isSecret === undefined ||
+                existingValueRecord.isSecret === options.isSecret) &&
+              (options.availability === undefined ||
+                existingValueRecord.isProxyOnly ||
+                availabilityChange(
+                  existingValueRecord,
+                  availabilityColumns(options.availability)
+                ) === undefined),
           });
         });
 
@@ -933,19 +1046,20 @@ export class EnvironmentVariablesRepository implements Repository {
                   action: "envvar.created",
                   variable: variableRef,
                   environmentId,
-                  changes: { isSecret: written.isSecret, ...importMarker },
+                  changes: {
+                    isSecret: written.isSecret,
+                    ...written.availabilityChanges,
+                    ...importMarker,
+                  },
                 };
               }
-              const isSecretChange =
-                written.previous.isSecret !== written.isSecret
-                  ? { isSecret: { before: written.previous.isSecret, after: written.isSecret } }
-                  : undefined;
-              // Only the secret flag changed when the value written is the one stored.
-              const onlySecretFlagChanged =
-                isSecretChange !== undefined && holdsSentValue(environmentId, written.previous);
-              const recordedChanges = { ...isSecretChange, ...importMarker };
+              const settings = settingsChange(written.previous, written);
+              // Only settings changed when the value written is the one stored.
+              const onlySettingsChanged =
+                Object.keys(settings).length > 0 && holdsSentValue(environmentId, written.previous);
+              const recordedChanges = { ...settings, ...importMarker };
               return {
-                action: onlySecretFlagChanged ? "envvar.updated" : "envvar.value_updated",
+                action: onlySettingsChanged ? "envvar.updated" : "envvar.value_updated",
                 variable: variableRef,
                 environmentId,
                 changes: Object.keys(recordedChanges).length > 0 ? recordedChanges : undefined,
@@ -964,6 +1078,9 @@ export class EnvironmentVariablesRepository implements Repository {
   }
 
   async edit(projectId: string, options: EditEnvironmentVariable): Promise<Result> {
+    if (nowhereAvailable(options.availability)) {
+      return { success: false as const, error: AVAILABLE_NOWHERE_ERROR };
+    }
     const project = await this.prismaClient.project.findFirst({
       where: {
         id: projectId,
@@ -977,6 +1094,7 @@ export class EnvironmentVariablesRepository implements Repository {
           select: {
             id: true,
             type: true,
+            parentEnvironmentId: true,
             encryptionPolicy: { select: { activeKeyId: true, revision: true } },
           },
         },
@@ -1053,6 +1171,9 @@ export class EnvironmentVariablesRepository implements Repository {
           prepared,
           new Set()
         );
+        const writtenAvailability = options.availability
+          ? availabilityColumns(options.availability)
+          : undefined;
 
         //create the secret values and references
         for (const value of values) {
@@ -1080,23 +1201,25 @@ export class EnvironmentVariablesRepository implements Repository {
                   increment: 1,
                 },
                 lastUpdatedBy: options.lastUpdatedBy ? options.lastUpdatedBy : undefined,
+                ...(existingValue.isProxyOnly ? undefined : writtenAvailability),
               },
             });
+            const availabilityChanges = availabilityChange(existingValue, updated);
             // Saving the stored value again is still written, but changes nothing to record.
             // Unchanged only if no other write landed since the stored value was read.
             const stored = storedValues.get(
               storedValueKey(environmentVariable.id, value.environmentId)
             );
-            if (
-              !keepsStoredValue(stored, value.value, {
-                id: updated.id,
-                version: updated.version - 1,
-              })
-            ) {
+            const valueChanged = !keepsStoredValue(stored, value.value, {
+              id: updated.id,
+              version: updated.version - 1,
+            });
+            if (valueChanged || availabilityChanges) {
               changes.push({
-                action: "envvar.value_updated",
+                action: valueChanged ? "envvar.value_updated" : "envvar.updated",
                 variable: environmentVariable,
                 environmentId: value.environmentId,
+                changes: availabilityChanges,
               });
             }
             continue;
@@ -1110,6 +1233,14 @@ export class EnvironmentVariablesRepository implements Repository {
             },
           });
 
+          const newAvailability =
+            writtenAvailability ??
+            (await this.#parentAvailability(
+              tx,
+              environmentVariable.id,
+              project.environments.find((env) => env.id === value.environmentId)
+                ?.parentEnvironmentId
+            ));
           const _variableValue = await tx.environmentVariableValue.create({
             data: {
               variableId: environmentVariable.id,
@@ -1117,6 +1248,7 @@ export class EnvironmentVariablesRepository implements Repository {
               valueReferenceId: secretReference.id,
               version: 1,
               lastUpdatedBy: options.lastUpdatedBy ? options.lastUpdatedBy : Prisma.JsonNull,
+              ...newAvailability,
             },
           });
 
@@ -1127,7 +1259,7 @@ export class EnvironmentVariablesRepository implements Repository {
             action: "envvar.created",
             variable: environmentVariable,
             environmentId: value.environmentId,
-            changes: { isSecret: false },
+            changes: { isSecret: false, ...newValueAvailabilityChanges(newAvailability) },
           });
         }
 
@@ -1465,11 +1597,12 @@ export class EnvironmentVariablesRepository implements Repository {
     }
 
     try {
+      let removed: AuditLogChanges | undefined;
       await $transaction(this.prismaClient, "remove env var value from vault", async (tx) => {
         await lockVariableKeys(tx, projectId, [variable.key]);
         const value = await tx.environmentVariableValue.findFirst({
           where: { variableId: variable.id, environmentId: environment.id },
-          select: { isProxyOnly: true },
+          select: { isProxyOnly: true, availableInRuns: true, availableInBuilds: true },
         });
         if (
           environment.parentEnvironmentId &&
@@ -1496,14 +1629,16 @@ export class EnvironmentVariablesRepository implements Repository {
             isProxyOnly: false,
             proxyConfig: Prisma.DbNull,
             isSecret: true,
+            ...RUNS_ONLY_COLUMNS,
             version: { increment: 1 },
             lastUpdatedBy: { type: "user", userId: options.userId },
           },
         });
         await assertVaultPoliciesValid(tx, projectId, affected);
+        removed = availabilityChange(value, RUNS_ONLY_COLUMNS);
       });
       recordEnvironmentVariableChanges(projectId, project, [
-        { action: "envvar.updated", variable, environmentId: environment.id },
+        { action: "envvar.updated", variable, environmentId: environment.id, changes: removed },
       ]);
       return { success: true as const };
     } catch (error) {
@@ -2024,6 +2159,8 @@ export class EnvironmentVariablesRepository implements Repository {
                 isSecret: true,
                 isProxyOnly: true,
                 proxyConfig: true,
+                availableInRuns: true,
+                availableInBuilds: true,
               },
             },
           },
@@ -2096,10 +2233,11 @@ export class EnvironmentVariablesRepository implements Repository {
           const { written } = await this.#writeVariable(tx, projectId, {
             key: variable.key,
             value,
-            environmentIds: [target.id],
+            environments: [target],
             // Only ever made a secret: a plain value copied onto a secret leaves it a secret.
             isSecret: sourceIsSecret || vaultPolicy ? true : undefined,
             vaultPolicy,
+            availability: copiedAvailability(sourceValue(variable), source.type),
             parentEnvironmentId: target.parentEnvironmentId ?? undefined,
             lastUpdatedBy,
             prepared,
@@ -2174,21 +2312,18 @@ function copyChange(
       action: "envvar.created",
       variable,
       environmentId,
-      changes: { isSecret: write.isSecret, ...copiedFrom },
+      changes: { isSecret: write.isSecret, ...write.availabilityChanges, ...copiedFrom },
     };
   }
-  const isSecretChange =
-    write.previous.isSecret !== write.isSecret
-      ? { isSecret: { before: write.previous.isSecret, after: write.isSecret } }
-      : undefined;
+  const settings = settingsChange(write.previous, write);
   const sameValue = keepsStoredValue(stored, value, write.previous);
-  if (sameValue && !isSecretChange) return null;
+  if (sameValue && Object.keys(settings).length === 0) return null;
   return {
-    // The value already there, now a secret: only the secret flag changed.
+    // The value already there, with new settings: only the settings changed.
     action: sameValue ? "envvar.updated" : "envvar.value_updated",
     variable,
     environmentId,
-    changes: { ...isSecretChange, ...copiedFrom },
+    changes: { ...settings, ...copiedFrom },
   };
 }
 

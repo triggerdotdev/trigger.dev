@@ -1,4 +1,5 @@
 import { boundedIn, Prisma, type PrismaClientOrTransaction } from "@trigger.dev/database";
+import { effectiveAvailability } from "~/v3/environmentVariables/availability";
 import { environmentSecretPrefix } from "../environmentEncryption/secretStore.server";
 import {
   intersectProxyPolicy,
@@ -21,7 +22,7 @@ export async function effectiveEnvironmentVariables(
 ) {
   const environment = await db.runtimeEnvironment.findFirst({
     where: { id: environmentId, projectId },
-    select: { parentEnvironmentId: true },
+    select: { parentEnvironmentId: true, type: true },
   });
   if (
     !environment ||
@@ -45,6 +46,8 @@ export async function effectiveEnvironmentVariables(
       isSecret: true,
       isProxyOnly: true,
       proxyConfig: true,
+      availableInRuns: true,
+      availableInBuilds: true,
       variable: { select: { key: true } },
     },
   });
@@ -56,6 +59,10 @@ export async function effectiveEnvironmentVariables(
     ...value,
     key: value.variable.key,
     secretKey: `${environmentSecretPrefix(projectId, value.environmentId)}${value.variable.key}`,
+    availability: effectiveAvailability(value, {
+      inVault: value.isProxyOnly,
+      environmentType: environment.type,
+    }),
   }));
 }
 

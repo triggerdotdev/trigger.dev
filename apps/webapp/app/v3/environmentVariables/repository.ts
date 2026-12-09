@@ -18,6 +18,8 @@ const EnvironmentVariableUpdaterSchema = z.discriminatedUnion("type", [
 ]);
 export type EnvironmentVariableUpdater = z.infer<typeof EnvironmentVariableUpdaterSchema>;
 
+const EnvironmentVariableAvailabilitySchema = z.object({ runs: z.boolean(), builds: z.boolean() });
+
 export const CreateEnvironmentVariables = z.object({
   override: z.boolean(),
   environmentIds: z.array(z.string()),
@@ -29,6 +31,8 @@ export const CreateEnvironmentVariables = z.object({
     .object({ allowedHosts: z.array(z.string()), allowedHeaders: z.array(z.string()) })
     .optional(),
   parentEnvironmentId: z.string().optional(),
+  /** Unset: an existing value keeps its setting, and a new one takes its Preview parent's, then both. */
+  availability: EnvironmentVariableAvailabilitySchema.optional(),
   variables: z.array(z.object({ key: EnvironmentVariableKey, value: z.string() })),
   lastUpdatedBy: EnvironmentVariableUpdaterSchema.optional(),
 });
@@ -69,6 +73,7 @@ export const EditEnvironmentVariable = z.object({
       value: z.string(),
     })
   ),
+  availability: EnvironmentVariableAvailabilitySchema.optional(),
   lastUpdatedBy: EnvironmentVariableUpdaterSchema.optional(),
 });
 export type EditEnvironmentVariable = z.infer<typeof EditEnvironmentVariable>;

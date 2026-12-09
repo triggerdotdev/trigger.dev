@@ -294,6 +294,127 @@ describe("env var audit events", () => {
       })
   );
 
+  // Catches: a change of where a value is available that records nothing, or records a value change.
+  postgresTest(
+    "changing where a value is available records the before and after on create, edit, copy and leaving Vault",
+    async ({ prisma }) =>
+      inAuditedRequest(async () => {
+        const { user, project, production, staging, repository, events, variableId } =
+          await setup(prisma);
+        await prisma.project.update({
+          where: { id: project.id },
+          data: { secretProxyEnabled: true },
+        });
+        const value = `${VALUE_MARKER}-token`;
+        const create = (environmentId: string, availability: { runs: boolean; builds: boolean }) =>
+          repository.create(project.id, {
+            override: true,
+            environmentIds: [environmentId],
+            variables: [{ key: "TOKEN", value }],
+            availability,
+          });
+
+        await create(production.id, { runs: true, builds: true });
+        await create(production.id, { runs: false, builds: true });
+        const id = await variableId("TOKEN");
+        await repository.create(project.id, {
+          override: true,
+          environmentIds: [production.id],
+          variables: [{ key: "BUILD_ONLY", value }],
+          availability: { runs: false, builds: true },
+        });
+        await repository.edit(project.id, {
+          id,
+          values: [{ environmentId: production.id, value }],
+          availability: { runs: true, builds: true },
+        });
+        await create(staging.id, { runs: true, builds: false });
+        await repository.copyValues(project.id, {
+          sourceEnvironmentId: staging.id,
+          targetEnvironmentId: production.id,
+          variableIds: [id],
+        });
+        await repository.saveVaultValue(project.id, {
+          id,
+          environmentId: staging.id,
+          policy: { allowedHosts: ["api.example.com"] },
+          userId: user.id,
+        });
+        await repository.removeFromVault(project.id, {
+          id,
+          environmentId: staging.id,
+          userId: user.id,
+        });
+        await create(production.id, { runs: true, builds: true });
+        await repository.saveVaultValue(project.id, {
+          id,
+          environmentId: production.id,
+          policy: { allowedHosts: ["api.example.com"] },
+          userId: user.id,
+        });
+        await repository.removeFromVault(project.id, {
+          id,
+          environmentId: production.id,
+          userId: user.id,
+        });
+
+        const recorded = (await events()).map(({ action, environmentId, changes }) => ({
+          action,
+          environmentId,
+          changes,
+        }));
+        const flipped = (field: string, before: boolean) => ({
+          [field]: { before, after: !before },
+        });
+        expect(recorded).toEqual([
+          { action: "envvar.created", environmentId: production.id, changes: { isSecret: false } },
+          {
+            action: "envvar.updated",
+            environmentId: production.id,
+            changes: flipped("availableInRuns", true),
+          },
+          {
+            action: "envvar.created",
+            environmentId: production.id,
+            changes: { isSecret: false, availableInRuns: false, availableInBuilds: true },
+          },
+          {
+            action: "envvar.updated",
+            environmentId: production.id,
+            changes: flipped("availableInRuns", false),
+          },
+          {
+            action: "envvar.created",
+            environmentId: staging.id,
+            changes: { isSecret: false, availableInRuns: true, availableInBuilds: false },
+          },
+          {
+            action: "envvar.updated",
+            environmentId: production.id,
+            changes: {
+              ...flipped("availableInBuilds", true),
+              copiedFromEnvironmentId: staging.id,
+              copiedFromEnvironmentName: staging.slug,
+            },
+          },
+          { action: "envvar.updated", environmentId: staging.id, changes: null },
+          // Already runs only: leaving Vault changes nothing it stores.
+          { action: "envvar.updated", environmentId: staging.id, changes: null },
+          {
+            action: "envvar.updated",
+            environmentId: production.id,
+            changes: flipped("availableInBuilds", false),
+          },
+          { action: "envvar.updated", environmentId: production.id, changes: null },
+          {
+            action: "envvar.updated",
+            environmentId: production.id,
+            changes: flipped("availableInBuilds", true),
+          },
+        ]);
+      })
+  );
+
   // Catches: edit or editValue recording nothing, or the wrong action, after #writeVariable and clearIgnoredEmpty moved around them.
   postgresTest(
     "edit records value_updated for existing values and created for new ones; editValue records value_updated",

@@ -44,13 +44,14 @@ async function pushDatabaseSchema(databaseUrl: string) {
   await runSql(databaseUrl, await getDatabaseSchemaSql());
 }
 
-/** The full @trigger.dev/database schema as one SQL script. */
-export function getDatabaseSchemaSql(): Promise<string> {
+/** The full @trigger.dev/database schema as one SQL script, plus the CHECK Prisma can't express. */
+export async function getDatabaseSchemaSql(): Promise<string> {
   const databasePath = path.resolve(__dirname, "../../database");
-  return getSchemaSql(
+  const schemaSql = await getSchemaSql(
     `${databasePath}/node_modules/.bin/prisma`,
     `${databasePath}/prisma/schema.prisma`
   );
+  return `${schemaSql}\nALTER TABLE "public"."EnvironmentVariableValue" ADD CONSTRAINT "EnvironmentVariableValue_available_somewhere_check" CHECK ("availableInRuns" OR "availableInBuilds") NOT VALID;\n`;
 }
 
 /**

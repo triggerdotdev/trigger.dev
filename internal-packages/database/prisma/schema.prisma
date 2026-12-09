@@ -2668,6 +2668,10 @@ model EnvironmentVariableValue {
   isProxyOnly Boolean @default(false)
   proxyConfig Json?
 
+  /// Read through `effectiveAvailability`, which applies Agent Vault and Development.
+  availableInRuns   Boolean @default(true)
+  availableInBuilds Boolean @default(true)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
