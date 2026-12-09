@@ -298,15 +298,17 @@ export function configureDeployCommand(program: Command) {
         new CommandOption(
           "--depot-build",
           "Build the image with Depot, ignoring the build path configured for this project on the server"
-        ).conflicts([
-          "nativeBuild",
-          "nativeBuildServer",
-          "localBundle",
-          "localBuild",
-          "forceLocalBuild",
-          "fromBundle",
-          "detach",
-        ])
+        )
+          .conflicts([
+            "nativeBuild",
+            "nativeBuildServer",
+            "localBundle",
+            "localBuild",
+            "forceLocalBuild",
+            "fromBundle",
+            "detach",
+          ])
+          .hideHelp()
       )
       .addOption(
         new CommandOption(
