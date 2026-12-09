@@ -218,7 +218,7 @@ const result = await generateText({
 
 ## Using with chat.agent()
 
-Prompts integrate with `chat.agent()` via `chat.prompt` — a run-scoped store for the resolved prompt. Store a prompt once in a lifecycle hook, then access it anywhere during the run.
+Prompts integrate with `chat.agent()` via `chat.prompt` — a run-scoped store for the resolved prompt. Store a prompt in the `onBoot` hook, then access it anywhere during the run. `onBoot` also fires on continuation runs, so a new run that picks up the chat sets the prompt again.
 
 ### chat.prompt.set() and chat.prompt()
 
@@ -243,7 +243,7 @@ export const myChat = chat.agent({
   id: "my-chat",
   registry,
   clientDataSchema: z.object({ name: z.string() }),
-  onChatStart: async ({ clientData }) => {
+  onBoot: async ({ clientData }) => {
     const resolved = await systemPrompt.resolve({ name: clientData.name });
     chat.prompt.set(resolved);
   },

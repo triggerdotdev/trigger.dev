@@ -213,6 +213,18 @@ function stripReasoning(message: ModelMessage): ModelMessage {
   return { ...message, content: message.content.filter((part) => part.type !== "reasoning") };
 }
 
+// streamText doesn't throw when the provider call fails. The error arrives as a part on
+// the stream, so wait for the first real output before committing to a provider.
+// Block markers like text-start can arrive before an error, so they don't count.
+const FRAMING_PARTS = new Set(["start", "start-step", "text-start", "text-end", "reasoning-start", "reasoning-end"]);
+
+async function ensureStarted(result: { fullStream: AsyncIterable<{ type: string; error?: unknown }> }) {
+  for await (const part of result.fullStream) {
+    if (part.type === "error") throw part.error;
+    if (!FRAMING_PARTS.has(part.type)) return;
+  }
+}
+
 // Provider-agnostic summary: a plain string, portable across any provider.
 async function summarizeConversation(messages: ModelMessage[]): Promise<string> {
   const { text } = await generateText({
@@ -257,7 +269,10 @@ export const resilientChat = chat.agent({
     if (chatId) nativeStore.delete(chatId);
   },
 
-  run: async ({ messages, chatId, signal, streamText }) => {
+  run: async ({ messages, chatId, trigger, signal, streamText }) => {
+    // A regenerated reply replaces the one OpenAI's stored thread ends with.
+    if (trigger === "regenerate-message") nativeStore.delete(chatId);
+
     let lastError: unknown;
     for (const providerId of FALLBACK_ORDER) {
       const native = nativeStore.get(chatId);
@@ -266,9 +281,15 @@ export const resilientChat = chat.agent({
           // On a switch to OpenAI with no matching handle, `messages` is already the
           // compacted baseline (summary + recent), so raw history is not re-sent.
           const useHandle = native?.provider === "openai";
+          // The stored response already holds everything up to its own reply, so with a
+          // handle, send only the messages that came after the last assistant message.
+          const lastAssistant = messages.findLastIndex((m) => m.role === "assistant");
+          // Clear the handle until this response finishes. If the user stops it early, the
+          // partial reply stays in the transcript but isn't in OpenAI's stored thread.
+          nativeStore.delete(chatId);
           const result = streamText({
             model: openai("gpt-6-luna"),
-            messages,
+            messages: useHandle ? messages.slice(lastAssistant + 1) : messages,
             abortSignal: signal,
             stopWhen: stepCountIs(5),
             providerOptions: {
@@ -280,11 +301,12 @@ export const resilientChat = chat.agent({
           void result.providerMetadata.then((meta) => {
             const rid = typeof meta?.openai?.responseId === "string" ? meta.openai.responseId : undefined;
             if (rid) nativeStore.set(chatId, { provider: "openai", previousResponseId: rid });
-          });
+          }, () => {});
+          await ensureStarted(result);
           return result;
         }
 
-        return streamText({
+        const result = streamText({
           model: anthropic("claude-sonnet-5-5"),
           messages,
           abortSignal: signal,
@@ -297,6 +319,10 @@ export const resilientChat = chat.agent({
             },
           },
         });
+        await ensureStarted(result);
+        // Anthropic answered this turn, so OpenAI's stored thread is now behind.
+        nativeStore.delete(chatId);
+        return result;
       } catch (error) {
         lastError = error; // Provider failed, try the next one in the order.
       }
@@ -306,7 +332,7 @@ export const resilientChat = chat.agent({
 });
 ```
 
-When Anthropic is down, the loop falls through to OpenAI. Because `compaction` has already reduced `messages` to a summary plus the last couple of exchanges, the switch sends the portable baseline, not megabytes of raw transcript.
+When Anthropic is down, the loop falls through to OpenAI. `ensureStarted` is what makes the fallback work. `streamText` returns straight away and reports a failed provider call as an `error` part on the stream, not as a thrown error, so a plain `try`/`catch` around it never fires. Because `compaction` has already reduced `messages` to a summary plus the last couple of exchanges, the switch sends the portable baseline, not megabytes of raw transcript.
 
 <Note>
   The messages that `compactModelMessages` keeps after the summary now follow a different history from the one their thinking blocks were produced in. Claude 5.5 models reject those blocks with a 400 (`Invalid signature in thinking block`), which is why the example runs the retained messages through `stripReasoning`.

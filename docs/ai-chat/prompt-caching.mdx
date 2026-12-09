@@ -41,7 +41,7 @@ import { anthropic } from "@ai-sdk/anthropic";
 export const myChat = chat.agent({
   id: "my-chat",
   cacheControl: { type: "ephemeral" },
-  onChatStart: async () => {
+  onBoot: async () => {
     chat.prompt.set(SYSTEM_PROMPT); // a large, stable instruction block
   },
   run: async ({ messages, signal, streamText }) => {
@@ -73,7 +73,7 @@ export const myChat = chat.agent({
 **`providerOptions` on `chat.prompt.set()`** co-locates the intent with where the prompt is defined. It carries through to the managed `streamText` with no call-site change:
 
 ```ts /trigger/chat.ts
-onChatStart: async () => {
+onBoot: async () => {
   chat.prompt.set(SYSTEM_PROMPT, {
     providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
   });

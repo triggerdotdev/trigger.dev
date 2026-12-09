@@ -153,9 +153,9 @@ All three look identical to the browser. Only the agent task knows which path it
 
 | Hook | When it fires | Typical use |
 | --- | --- | --- |
-| `onBoot` | Once per worker process, before any chat work | Initialize `chat.local` resources |
+| `onBoot` | Once per worker process, before any chat work | Initialize `chat.local` resources, store the system prompt with `chat.prompt.set()` |
 | `onPreload` | Once per chat lifetime, if the chat was preloaded before the first message | Warm caches, fetch the user's profile |
-| `onChatStart` | Once per chat lifetime, on the first turn of a fresh chat (not on continuation) | First-message persistence, system-prompt setup |
+| `onChatStart` | Once per chat lifetime, on the first turn of a fresh chat (not on continuation) | First-message persistence |
 | `onValidateMessages` | Every turn, before merging the incoming message | Reject or transform user input |
 | `hydrateMessages` | Every turn, instead of snapshot+replay | Use your DB as the source of truth |
 | `onTurnStart` | Every turn, before `run()` | Compact history, persist the user message |

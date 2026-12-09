@@ -309,7 +309,7 @@ See [Tools](/ai-chat/tools) for `toModelOutput` across turns, per-turn dynamic t
 
 ### Using prompts
 
-Use [AI Prompts](/ai/prompts) to manage your system prompt as versioned, overridable config. Store the resolved prompt in a lifecycle hook with `chat.prompt.set()`. The `streamText` from `run`'s argument picks it up: system prompt, model, config and telemetry.
+Use [AI Prompts](/ai/prompts) to manage your system prompt as versioned, overridable config. Store the resolved prompt with `chat.prompt.set()` in [`onBoot`](/ai-chat/lifecycle-hooks#onboot). The stored prompt lives in the run's process, and `onBoot` is the hook that also fires on continuation runs, so the prompt is set again after `chat.endRun()`, a timeout or a crash. The `streamText` from `run`'s argument picks it up: system prompt, model, config and telemetry.
 
 ```ts
 import { chat } from "@trigger.dev/sdk/ai";
@@ -332,7 +332,7 @@ export const myChat = chat.agent({
   id: "my-chat",
   registry,
   clientDataSchema: z.object({ userId: z.string() }),
-  onChatStart: async ({ clientData }) => {
+  onBoot: async ({ clientData }) => {
     const user = await db.user.findUnique({ where: { id: clientData.userId } });
     const resolved = await systemPrompt.resolve({ name: user.name });
     chat.prompt.set(resolved);
