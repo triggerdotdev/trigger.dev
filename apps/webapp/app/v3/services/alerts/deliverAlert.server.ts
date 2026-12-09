@@ -14,6 +14,7 @@ import {
   type ProjectAlertType,
   type RuntimeEnvironmentType,
 } from "@trigger.dev/database";
+import { trace } from "@opentelemetry/api";
 import assertNever from "assert-never";
 import { environmentTitle } from "~/components/environments/EnvironmentLabel";
 import { type Prisma, type prisma, type PrismaClientOrTransaction } from "~/db.server";
@@ -42,10 +43,12 @@ import type { ControlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneReso
 import { controlPlaneResolver as defaultControlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import {
   SkipRetryError,
+  deliveryFailureAttributes,
   findSlackIntegration,
   postSlackMessage,
   deliverWebhookPayload,
 } from "./alertTransport.server";
+import type { safeWebhookFetch } from "./safeWebhookFetch.server";
 
 // Run-ops scalars read off `alert.taskRun` downstream. The control-plane fields (env type/branch,
 // lockedBy file/export, lockedToVersion version) are resolved via the resolver and stitched on
@@ -120,8 +123,16 @@ type DeploymentIntegrationMetadata = {
   vercelDeploymentUrl: string | undefined;
 };
 
+export async function markAlertFailed(db: PrismaClientOrTransaction, alertId: string) {
+  await db.projectAlert.updateMany({
+    where: { id: alertId, status: "PENDING" },
+    data: { status: "FAILED" },
+  });
+}
+
 export class DeliverAlertService extends BaseService {
   #controlPlaneResolver: ControlPlaneResolver;
+  #fetchWebhook: typeof safeWebhookFetch | undefined;
 
   constructor(
     opts: {
@@ -129,13 +140,39 @@ export class DeliverAlertService extends BaseService {
       replica?: PrismaClientOrTransaction;
       runStore?: RunStore;
       controlPlaneResolver?: ControlPlaneResolver;
+      fetchWebhook?: typeof safeWebhookFetch;
     } = {}
   ) {
     super(opts.prisma, opts.replica, opts.runStore);
     this.#controlPlaneResolver = opts.controlPlaneResolver ?? defaultControlPlaneResolver;
+    this.#fetchWebhook = opts.fetchWebhook;
   }
 
-  public async call(alertId: string) {
+  public async call(alertId: string, { isLastAttempt }: { isLastAttempt: boolean }) {
+    try {
+      await this.#deliver(alertId);
+    } catch (error) {
+      const skipped = error instanceof SkipRetryError;
+
+      if (skipped) {
+        logger.warn("[DeliverAlert] Skipping retry", {
+          reason: error.message,
+        });
+      }
+
+      if (skipped || isLastAttempt) {
+        await markAlertFailed(this._prisma, alertId).catch((markError) => {
+          logger.error("[DeliverAlert] Failed to mark alert FAILED", { alertId, markError });
+        });
+      }
+
+      if (!skipped) {
+        throw error;
+      }
+    }
+  }
+
+  async #deliver(alertId: string) {
     const alertWithoutRun = await this._prisma.projectAlert.findFirst({
       where: { id: alertId },
       include: {
@@ -210,7 +247,7 @@ export class DeliverAlertService extends BaseService {
 
     const alert: FoundAlert = { ...alertWithoutRun, taskRun };
 
-    if (alert.status !== "PENDING") {
+    if (alert.status === "SENT") {
       return;
     }
 
@@ -240,13 +277,7 @@ export class DeliverAlertService extends BaseService {
         }
       }
     } catch (error) {
-      if (error instanceof SkipRetryError) {
-        logger.warn("[DeliverAlert] Skipping retry", {
-          reason: error.message,
-        });
-
-        return;
-      }
+      trace.getActiveSpan()?.setAttributes(deliveryFailureAttributes(error, alert.channel));
 
       throw error;
     }
@@ -1024,6 +1055,7 @@ export class DeliverAlertService extends BaseService {
       rawPayload: JSON.stringify(payload),
       context,
       buildErrorMessage: (host) => `Failed to send alert webhook to ${host}`,
+      fetchWebhook: this.#fetchWebhook,
     });
   }
 

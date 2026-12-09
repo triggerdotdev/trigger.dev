@@ -5,6 +5,10 @@ import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
 import { singleton } from "~/utils/singleton";
 import { isAlertsConfigured } from "./services/alerts/alertsConfigured.server";
+import {
+  DELIVER_ALERT_MAX_ATTEMPTS,
+  isLastDeliverAlertAttempt,
+} from "./services/alerts/deliverAlertRetry";
 import { DeliverAlertService } from "./services/alerts/deliverAlert.server";
 import { DeliverErrorGroupAlertService } from "./services/alerts/deliverErrorGroupAlert.server";
 import { ErrorAlertEvaluator } from "./services/alerts/errorAlertEvaluator.server";
@@ -63,7 +67,7 @@ function initializeWorker() {
         }),
         visibilityTimeoutMs: 60_000,
         retry: {
-          maxAttempts: 3,
+          maxAttempts: DELIVER_ALERT_MAX_ATTEMPTS,
         },
         logErrors: false,
       },
@@ -137,10 +141,12 @@ function initializeWorker() {
     shutdownTimeoutMs: env.ALERTS_WORKER_SHUTDOWN_TIMEOUT_MS,
     logger: new Logger("AlertsWorker", env.ALERTS_WORKER_LOG_LEVEL),
     jobs: {
-      "v3.deliverAlert": async ({ payload }) => {
+      "v3.deliverAlert": async ({ payload, attempt }) => {
         const service = new DeliverAlertService();
 
-        await service.call(payload.alertId);
+        await service.call(payload.alertId, {
+          isLastAttempt: isLastDeliverAlertAttempt(attempt),
+        });
       },
       "v3.performDeploymentAlerts": async ({ payload }) => {
         const service = new PerformDeploymentAlertsService();

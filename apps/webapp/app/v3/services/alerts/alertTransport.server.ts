@@ -28,8 +28,35 @@ function withReason(error: Error, reason: string) {
   return error;
 }
 
-export function getDeliveryFailureReason(error: object): string | undefined {
+function getDeliveryFailureReason(error: object): string | undefined {
   return deliveryFailureReasons.get(error);
+}
+
+const SAFE_TOKEN = /^[A-Za-z0-9_]{1,64}$/;
+const SAFE_CODE = /^[A-Z][A-Z0-9_]{1,40}$/;
+
+function safeMatch(pattern: RegExp, value: unknown) {
+  return typeof value === "string" && pattern.test(value) ? value : undefined;
+}
+
+export function describeFailureReason(error: unknown) {
+  if (!(error instanceof Error)) return "unknown";
+  const reason = safeMatch(SAFE_TOKEN, getDeliveryFailureReason(error));
+  if (reason) return reason;
+  const name = safeMatch(SAFE_TOKEN, error.constructor?.name) ?? "Error";
+  const cause = error.cause as { code?: unknown } | null | undefined;
+  const code =
+    safeMatch(SAFE_CODE, (error as { code?: unknown }).code) ??
+    (typeof cause === "object" && cause !== null ? safeMatch(SAFE_CODE, cause.code) : undefined);
+  return code ? `${name} ${code}` : name;
+}
+
+export function deliveryFailureAttributes(error: unknown, channel: { id: string; type: string }) {
+  return {
+    alert_failure_reason: describeFailureReason(error),
+    alert_channel_type: channel.type,
+    alert_channel_id: channel.id,
+  };
 }
 
 const PERMANENT_WEBHOOK_STATUSES = [401, 403, 404, 410];
@@ -105,11 +132,11 @@ export function toSlackSendError(error: unknown, message?: ChatPostMessageArgume
     logger.warn("[alertTransport] Slack platform error", { error, message });
 
     if (error.data.error === "invalid_blocks") {
-      return new SkipRetryError("Slack invalid blocks");
+      return withReason(new SkipRetryError("Slack invalid blocks"), "invalid_blocks");
     }
 
     if (error.data.error === "account_inactive") {
-      return new SkipRetryError("Slack account inactive");
+      return withReason(new SkipRetryError("Slack account inactive"), "account_inactive");
     }
 
     return withReason(new Error("Slack platform error"), error.data.error);
@@ -150,7 +177,10 @@ export async function deliverWebhookPayload(params: {
     body: params.rawPayload,
     signal: AbortSignal.timeout(5000),
   }).catch((error) => {
-    if (error instanceof UnsafeWebhookUrlError) throw new SkipRetryError(error.message);
+    if (error instanceof UnsafeWebhookUrlError) {
+      throw withReason(new SkipRetryError(error.message), "unsafe_url");
+    }
+    if (isTimeoutError(error)) withReason(error, "timeout");
     throw error;
   });
 
@@ -165,12 +195,17 @@ export async function deliverWebhookPayload(params: {
     const message = params.buildErrorMessage?.(host) ?? `Failed to send alert webhook to ${host}`;
 
     if (PERMANENT_WEBHOOK_STATUSES.includes(response.status)) {
-      throw new SkipRetryError(message);
+      throw withReason(new SkipRetryError(message), `http_${response.status}`);
     }
     throw withReason(new Error(message), `http_${response.status}`);
   }
 
   return response;
+}
+
+function isTimeoutError(error: unknown): error is Error {
+  const named = (e: unknown) => (e as { name?: unknown } | null)?.name === "TimeoutError";
+  return error instanceof Error && (named(error) || named(error.cause));
 }
 
 function safeUrlHost(url: string): string {

@@ -39,7 +39,7 @@ import { alertsRateLimiter } from "~/v3/alertsRateLimiter.server";
 import { isOrganizationAlertsEnabled } from "~/v3/canUseAlertsList.server";
 import {
   SkipRetryError,
-  getDeliveryFailureReason,
+  describeFailureReason,
   findSlackIntegration as defaultFindSlackIntegration,
   postSlackMessage as defaultPostSlackMessage,
   deliverWebhookPayload as defaultDeliverWebhookPayload,
@@ -398,29 +398,10 @@ export async function deliverAlertEvent(
   }
 }
 
-const SAFE_TOKEN = /^[A-Za-z0-9_]{1,64}$/;
-const SAFE_CODE = /^[A-Z][A-Z0-9_]{1,40}$/;
-
-function safeMatch(pattern: RegExp, value: unknown) {
-  return typeof value === "string" && pattern.test(value) ? value : undefined;
-}
-
-function failureReason(error: unknown) {
-  if (!(error instanceof Error)) return "unknown";
-  const reason = safeMatch(SAFE_TOKEN, getDeliveryFailureReason(error));
-  if (reason) return reason;
-  const name = safeMatch(SAFE_TOKEN, error.constructor?.name) ?? "Error";
-  const cause = error.cause as { code?: unknown } | null | undefined;
-  const code =
-    safeMatch(SAFE_CODE, (error as { code?: unknown }).code) ??
-    (typeof cause === "object" && cause !== null ? safeMatch(SAFE_CODE, cause.code) : undefined);
-  return code ? `${name} ${code}` : name;
-}
-
 function describeFailure(channelType: string | undefined, error: unknown) {
   let reason: string;
   try {
-    reason = failureReason(error);
+    reason = describeFailureReason(error);
   } catch {
     reason = "unknown";
   }

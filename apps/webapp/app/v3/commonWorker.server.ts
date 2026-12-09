@@ -36,6 +36,10 @@ import {
 } from "./services/runSnapshotTag.server";
 import { runSnapshotTagJob } from "./services/runSnapshotTagInstance.server";
 import {
+  DELIVER_ALERT_MAX_ATTEMPTS,
+  isLastDeliverAlertAttempt,
+} from "./services/alerts/deliverAlertRetry";
+import {
   TEMPLATE_BUILD_RETRY,
   TEMPLATE_BUILD_RETRY_JOB,
   TemplateBuildRetryPayloadSchema,
@@ -269,7 +273,7 @@ function initializeWorker() {
         }),
         visibilityTimeoutMs: 60_000,
         retry: {
-          maxAttempts: 3,
+          maxAttempts: DELIVER_ALERT_MAX_ATTEMPTS,
         },
       },
       processBulkAction: {
@@ -465,10 +469,12 @@ function initializeWorker() {
         await service.processBatchTaskRun(payload);
       },
       // @deprecated, moved to alertsWorker.server.ts
-      "v3.deliverAlert": async ({ payload }) => {
+      "v3.deliverAlert": async ({ payload, attempt }) => {
         const service = new DeliverAlertService();
 
-        await service.call(payload.alertId);
+        await service.call(payload.alertId, {
+          isLastAttempt: isLastDeliverAlertAttempt(attempt),
+        });
       },
       // @deprecated, moved to alertsWorker.server.ts
       "v3.performDeploymentAlerts": async ({ payload }) => {
