@@ -242,7 +242,10 @@ export class MultiFactorAuthenticationService {
       // Only activate the secret we verified, not a concurrent replacement.
       await tx.user.update({
         where: { id: userId, mfaSecretReferenceId: user.mfaSecretReferenceId },
-        data: { mfaEnabledAt: changedAt },
+        // Settle the onboarding nudge here too: without this, disabling MFA later would clear
+        // mfaEnabledAt and leave mfaOnboardingSkippedAt still null, re-prompting a user who
+        // already made their choice once.
+        data: { mfaEnabledAt: changedAt, mfaOnboardingSkippedAt: changedAt },
       });
       await endSessionsIssuedBefore(userId, changedAt, tx);
 

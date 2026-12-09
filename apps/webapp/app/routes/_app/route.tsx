@@ -7,6 +7,7 @@ import { shouldShowMfaOnboardingStep } from "~/services/mfa/mfaOnboarding.server
 import { clearRedirectTo, commitSession } from "~/services/redirectTo.server";
 import { requireUser } from "~/services/session.server";
 import { tenantContext } from "~/services/tenantContext.server";
+import { sanitizeRedirectPath } from "~/utils";
 import { onlyDetailTabChanged } from "~/utils/detailTabRevalidation";
 import { confirmBasicDetailsPath, secureYourAccountPath } from "~/utils/pathBuilder";
 
@@ -21,7 +22,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   // Optional, skippable nudge to set MFA up. Setting it up or skipping it settles this for good.
   if (shouldShowMfaOnboardingStep(user)) {
-    return redirect(secureYourAccountPath());
+    const url = new URL(request.url);
+    const redirectTo = sanitizeRedirectPath(`${url.pathname}${url.search}`);
+    const searchParams = new URLSearchParams([["redirectTo", redirectTo]]);
+    return redirect(`${secureYourAccountPath()}?${searchParams}`);
   }
 
   return typedjson(
