@@ -8,6 +8,7 @@ import {
 } from "@trigger.dev/database";
 import { tryCatch } from "@trigger.dev/core/v3";
 import pMap from "p-map";
+import { $transaction, type PrismaTransactionClient } from "~/db.server";
 
 const ORG_PROVISIONING_PARALLELISM = 10;
 
@@ -54,7 +55,83 @@ export type ConcurrencyLimits = {
   development?: number;
   staging?: number;
   production?: number;
+  // Keeps each env's concurrency above `previous` defaults, trimmed to `purchased` when it's given.
+  allocations?: { previous: { staging: number; production: number }; purchased?: number };
 };
+
+type NonDevDefaults = { staging: number; production: number };
+
+type AllocatableEnvironment = {
+  id: string;
+  type: RuntimeEnvironment["type"];
+  maximumConcurrencyLimit: number;
+  // Branchable parents, archived envs and deleted projects hold no allocation.
+  allocatable: boolean;
+};
+
+// Non-production first, so production keeps its share longest.
+const TRIM_ORDER: RuntimeEnvironment["type"][] = ["PREVIEW", "STAGING", "PRODUCTION"];
+
+const defaultFor = (type: RuntimeEnvironment["type"], defaults: NonDevDefaults) =>
+  type === "PRODUCTION" ? defaults.production : defaults.staging;
+
+/**
+ * Each env's new limit: the new plan default plus the concurrency it had allocated above the old one.
+ * When the allocations add up to more than was purchased, the excess comes off preview, then staging,
+ * then production, each group lowered in proportion to what its envs hold.
+ */
+function planEnvironmentLimits(
+  environments: AllocatableEnvironment[],
+  next: NonDevDefaults,
+  previous: NonDevDefaults,
+  purchased: number | undefined
+): Map<string, number> {
+  const extra = new Map(
+    environments.map((env) => [
+      env.id,
+      env.allocatable
+        ? Math.max(0, env.maximumConcurrencyLimit - defaultFor(env.type, previous))
+        : 0,
+    ])
+  );
+  let over = purchased === undefined ? 0 : sum([...extra.values()]) - Math.max(0, purchased);
+
+  for (const type of TRIM_ORDER) {
+    if (over <= 0) break;
+    const group = environments.filter((env) => env.type === type && extra.get(env.id)! > 0);
+    const held = sum(group.map((env) => extra.get(env.id)!));
+    const keep = held - Math.min(over, held);
+    for (const [id, amount] of shareProportionally(
+      group.map((env) => [env.id, extra.get(env.id)!]),
+      keep
+    )) {
+      extra.set(id, amount);
+    }
+    over -= held - keep;
+  }
+
+  return new Map(
+    environments.map((env) => [env.id, defaultFor(env.type, next) + extra.get(env.id)!])
+  );
+}
+
+// Largest remainder, so the shares add up to exactly `total`.
+function shareProportionally(weights: [string, number][], total: number): [string, number][] {
+  const sumOfWeights = sum(weights.map(([, weight]) => weight));
+  if (sumOfWeights === 0) return weights.map(([id]) => [id, 0]);
+
+  const exact = weights.map(([id, weight]) => ({ id, value: (weight * total) / sumOfWeights }));
+  const shares = exact.map(({ id, value }) => ({ id, share: Math.floor(value), rest: value % 1 }));
+  let left = total - sum(shares.map(({ share }) => share));
+  for (const entry of [...shares].sort((a, b) => b.rest - a.rest)) {
+    if (left <= 0) break;
+    entry.share++;
+    left--;
+  }
+  return shares.map(({ id, share }) => [id, share]);
+}
+
+const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
 // Pushes every env in the target state, not just changed ones, so a retry repairs a crashed run.
 export async function convergeOrgRunsEnabled(
@@ -121,7 +198,11 @@ export async function setOrgConcurrencyLimits(
     { types: ["PRODUCTION"] as const, limit: limits.production },
   ];
 
-  if (limits.organization !== undefined) {
+  const { allocations, staging, production } = limits;
+  // A plan with a 0 default (Free has no staging) resets as before: nothing is bought on it.
+  const keepAllocations = allocations && staging && production;
+
+  if (limits.organization !== undefined && !keepAllocations) {
     await prisma.organization.update({
       where: { id: organizationId },
       data: { maximumConcurrencyLimit: limits.organization },
@@ -130,9 +211,87 @@ export async function setOrgConcurrencyLimits(
 
   for (const { types, limit } of byType) {
     if (!limit) continue;
+    if (keepAllocations && types[0] !== "DEVELOPMENT") continue;
     await prisma.runtimeEnvironment.updateMany({
       where: { organizationId, type: { in: boundedIn([...types]) }, project: { version: "V3" } },
       data: { maximumConcurrencyLimit: limit },
+    });
+  }
+
+  if (!keepAllocations) return;
+  // Serializable, like a dashboard allocation: a change saved meanwhile makes one of the two fail
+  // and retry against the rows as they are, instead of being overwritten.
+  await $transaction(
+    prisma,
+    "setNonDevLimitsKeepingAllocations",
+    (tx) =>
+      setNonDevLimitsKeepingAllocations(
+        organizationId,
+        limits.organization,
+        { staging, production },
+        allocations,
+        tx
+      ),
+    { isolationLevel: "Serializable" }
+  );
+}
+
+async function setNonDevLimitsKeepingAllocations(
+  organizationId: string,
+  organizationLimit: number | undefined,
+  next: NonDevDefaults,
+  { previous, purchased }: NonNullable<ConcurrencyLimits["allocations"]>,
+  tx: PrismaTransactionClient
+) {
+  // The org limit is written in this transaction too, so finding it already at the new value means
+  // this transition was applied: a retry rebases from the new defaults, not the old ones again.
+  const organization = await tx.organization.findFirst({
+    where: { id: organizationId },
+    select: { maximumConcurrencyLimit: true },
+  });
+  const replayed =
+    organizationLimit !== undefined && organization?.maximumConcurrencyLimit === organizationLimit;
+
+  const environments = await tx.runtimeEnvironment.findMany({
+    where: {
+      organizationId,
+      type: { in: boundedIn(["STAGING", "PREVIEW", "PRODUCTION"]) },
+      project: { version: "V3" },
+    },
+    select: {
+      id: true,
+      type: true,
+      maximumConcurrencyLimit: true,
+      isBranchableEnvironment: true,
+      archivedAt: true,
+      project: { select: { deletedAt: true } },
+    },
+  });
+
+  const limits = planEnvironmentLimits(
+    environments.map((env) => ({
+      id: env.id,
+      type: env.type,
+      maximumConcurrencyLimit: env.maximumConcurrencyLimit,
+      allocatable: !env.isBranchableEnvironment && !env.archivedAt && !env.project.deletedAt,
+    })),
+    next,
+    replayed ? next : previous,
+    purchased
+  );
+
+  const idsByLimit = new Map<number, string[]>();
+  for (const [id, limit] of limits) idsByLimit.set(limit, [...(idsByLimit.get(limit) ?? []), id]);
+  for (const [limit, ids] of idsByLimit) {
+    await tx.runtimeEnvironment.updateMany({
+      where: { id: { in: boundedIn(ids) } },
+      data: { maximumConcurrencyLimit: limit },
+    });
+  }
+  if (organizationLimit !== undefined) {
+    await tx.organization.update({
+      where: { id: organizationId },
+      data: { maximumConcurrencyLimit: organizationLimit },
     });
   }
 }

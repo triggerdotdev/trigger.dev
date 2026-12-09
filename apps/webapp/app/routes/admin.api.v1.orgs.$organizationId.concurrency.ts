@@ -17,6 +17,13 @@ const RequestBodySchema = z.object({
   development: z.number().optional(),
   staging: z.number().optional(),
   production: z.number().optional(),
+  allocations: z
+    .object({
+      previous: z.object({ staging: z.number(), production: z.number() }),
+      // Absent: keep every allocation, however much it is.
+      purchased: z.number().optional(),
+    })
+    .optional(),
 });
 
 async function handleAction({ request, params }: ActionFunctionArgs) {

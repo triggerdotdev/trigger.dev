@@ -271,6 +271,165 @@ describe("org concurrency limits", () => {
     expect(limitFor(v2Env.id)).toBeUndefined();
   });
 
+  describe("keeping purchased allocations", () => {
+    const PRO = { development: 25, staging: 25, production: 50 };
+
+    // Purchased concurrency held above the Pro defaults: preview 5, staging 10, production 30 + 15.
+    async function seedAllocated(prisma: PrismaClient) {
+      const seeded = await seedOrg(prisma);
+      const set = (id: string, limit: number) =>
+        prisma.runtimeEnvironment.update({
+          where: { id },
+          data: { maximumConcurrencyLimit: limit },
+        });
+      await set(seeded.envs.preview.id, 30);
+      await set(seeded.envs.paused.id, 35);
+      await set(seeded.envs.running.id, 80);
+      await set(seeded.envs.billingPaused.id, 65);
+      return seeded;
+    }
+
+    async function limitsOf(prisma: PrismaClient, organizationId: string) {
+      const rows = await prisma.runtimeEnvironment.findMany({
+        where: { organizationId },
+        select: { id: true, maximumConcurrencyLimit: true },
+      });
+      return new Map(rows.map((row) => [row.id, row.maximumConcurrencyLimit]));
+    }
+
+    postgresTest("re-applying the same plan keeps allocations that fit", async ({ prisma }) => {
+      const { organization, envs } = await seedAllocated(prisma);
+
+      await setOrgConcurrencyLimits(
+        organization.id,
+        { ...PRO, allocations: { previous: PRO, purchased: 60 } },
+        prisma
+      );
+
+      const limits = await limitsOf(prisma, organization.id);
+      expect(limits.get(envs.preview.id)).toBe(30);
+      expect(limits.get(envs.paused.id)).toBe(35);
+      expect(limits.get(envs.running.id)).toBe(80);
+      expect(limits.get(envs.billingPaused.id)).toBe(65);
+    });
+
+    postgresTest(
+      "trims preview, then staging, then production in proportion",
+      async ({ prisma }) => {
+        const { organization, envs } = await seedAllocated(prisma);
+
+        await setOrgConcurrencyLimits(
+          organization.id,
+          { ...PRO, allocations: { previous: PRO, purchased: 30 } },
+          prisma
+        );
+
+        const limits = await limitsOf(prisma, organization.id);
+        expect(limits.get(envs.preview.id)).toBe(25);
+        expect(limits.get(envs.paused.id)).toBe(25);
+        // 45 held in production, 30 kept: 30 → 20 and 15 → 10.
+        expect(limits.get(envs.running.id)).toBe(70);
+        expect(limits.get(envs.billingPaused.id)).toBe(60);
+      }
+    );
+
+    postgresTest("takes only what is needed from non-production", async ({ prisma }) => {
+      const { organization, envs } = await seedAllocated(prisma);
+
+      await setOrgConcurrencyLimits(
+        organization.id,
+        { ...PRO, allocations: { previous: PRO, purchased: 52 } },
+        prisma
+      );
+
+      const limits = await limitsOf(prisma, organization.id);
+      expect(limits.get(envs.preview.id)).toBe(25);
+      expect(limits.get(envs.paused.id)).toBe(32);
+      expect(limits.get(envs.running.id)).toBe(80);
+      expect(limits.get(envs.billingPaused.id)).toBe(65);
+    });
+
+    postgresTest(
+      "without a purchased amount keeps every allocation and raises envs below the default",
+      async ({ prisma }) => {
+        const { organization, envs } = await seedAllocated(prisma);
+        await prisma.runtimeEnvironment.update({
+          where: { id: envs.billingPaused.id },
+          data: { maximumConcurrencyLimit: 10 },
+        });
+
+        await setOrgConcurrencyLimits(
+          organization.id,
+          { ...PRO, allocations: { previous: PRO } },
+          prisma
+        );
+
+        const limits = await limitsOf(prisma, organization.id);
+        expect(limits.get(envs.preview.id)).toBe(30);
+        expect(limits.get(envs.paused.id)).toBe(35);
+        expect(limits.get(envs.running.id)).toBe(80);
+        expect(limits.get(envs.billingPaused.id)).toBe(50);
+      }
+    );
+
+    postgresTest("nothing purchased puts every env back on its default", async ({ prisma }) => {
+      const { organization, envs } = await seedAllocated(prisma);
+
+      await setOrgConcurrencyLimits(
+        organization.id,
+        { ...PRO, allocations: { previous: PRO, purchased: 0 } },
+        prisma
+      );
+
+      const limits = await limitsOf(prisma, organization.id);
+      expect(limits.get(envs.preview.id)).toBe(25);
+      expect(limits.get(envs.paused.id)).toBe(25);
+      expect(limits.get(envs.running.id)).toBe(50);
+      expect(limits.get(envs.billingPaused.id)).toBe(50);
+      expect(limits.get(envs.archivedBranch.id)).toBe(25);
+    });
+
+    postgresTest(
+      "applying the same plan change twice gives the same limits",
+      async ({ prisma }) => {
+        const { organization, envs } = await seedOrg(prisma);
+        await prisma.runtimeEnvironment.update({
+          where: { id: envs.running.id },
+          data: { maximumConcurrencyLimit: 50 },
+        });
+        const upgrade = {
+          ...PRO,
+          organization: 50,
+          allocations: { previous: { staging: 10, production: 20 }, purchased: 100 },
+        };
+
+        await setOrgConcurrencyLimits(organization.id, upgrade, prisma);
+        await setOrgConcurrencyLimits(organization.id, upgrade, prisma);
+
+        const limits = await limitsOf(prisma, organization.id);
+        expect(limits.get(envs.running.id)).toBe(80);
+      }
+    );
+
+    postgresTest("a plan change moves allocations onto the new defaults", async ({ prisma }) => {
+      const { organization, envs } = await seedOrg(prisma);
+      await prisma.runtimeEnvironment.update({
+        where: { id: envs.running.id },
+        data: { maximumConcurrencyLimit: 50 },
+      });
+
+      await setOrgConcurrencyLimits(
+        organization.id,
+        { ...PRO, allocations: { previous: { staging: 10, production: 20 }, purchased: 30 } },
+        prisma
+      );
+
+      const limits = await limitsOf(prisma, organization.id);
+      expect(limits.get(envs.running.id)).toBe(80);
+      expect(limits.get(envs.paused.id)).toBe(25);
+    });
+  });
+
   postgresTest("attempts every env before throwing on a failed push", async ({ prisma }) => {
     const { organization, envs } = await seedOrg(prisma);
     const { pushes, push } = recordingPush((env) => env.id === envs.running.id);
