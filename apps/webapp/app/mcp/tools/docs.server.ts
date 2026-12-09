@@ -58,6 +58,7 @@ export function createDocsTools({
         "Search across the Trigger.dev documentation to find relevant information, code examples, API references, and guides. Use this tool when you need to answer questions about Trigger.dev, find specific documentation, understand how features work, or locate implementation details. The search returns contextual content with titles and direct links to the documentation pages",
       shape: { query: z.string() },
       auth: { public: true },
+      openWorld: true,
       run: async (input) => {
         const response = await fetcher(DOCS_MCP_URL, {
           method: "POST",

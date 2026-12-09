@@ -58,7 +58,7 @@ import {
 } from "../gate/withMcpToolAuth.server";
 import type { McpApprovalClass, McpToolDefinition } from "../registry.server";
 import { errorResult, resolveToolEnvironment, textResult } from "./define.server";
-import { defineWriteTool } from "./defineWrite.server";
+import { defineWriteTool, writeAnnotations } from "./defineWrite.server";
 import {
   CloseAgentChatInput,
   SendAgentMessageInput,
@@ -700,6 +700,8 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
     description: string;
     shape: S;
     approval: McpApprovalClass;
+    destructive: boolean;
+    openWorld: boolean;
     missing: (chatId: string) => McpToolResult;
     run: (
       input: z.output<z.ZodObject<S>>,
@@ -754,7 +756,10 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
       title: tool.title,
       description: tool.description,
       inputSchema: tool.shape,
-      annotations: { title: tool.title, readOnlyHint: false, destructiveHint: true },
+      annotations: writeAnnotations(tool.title, {
+        destructive: tool.destructive,
+        openWorld: tool.openWorld,
+      }),
       confirm: requiresApproval(auth) !== false,
       approval: tool.approval,
       auth,
@@ -777,6 +782,8 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
         "Start a conversation with a chat agent. Returns a chatId you can use with send_agent_message. Optionally preloads the agent so it initializes before the first message.",
       shape: StartAgentChatInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth: { action: "write", subject: "sessions" },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
@@ -870,6 +877,8 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
         "Send a message to an active agent chat and get the full response text back. Use the chatId from start_agent_chat. The agent remembers full context from previous messages in the same chat.",
       shape: SendAgentMessageInput.shape,
       approval: "none",
+      destructive: true,
+      openWorld: true,
       missing: (chatId) => noActiveChat(chatId),
       run: async (input, handle, ctx) => {
         const environment = await resolveToolEnvironment(ctx);
@@ -904,6 +913,8 @@ export function createAgentChatTools(options: AgentChatToolsOptions = {}): McpTo
         "Close an agent chat conversation. The agent exits its loop gracefully. Without this, the agent will close on its own when its idle timeout expires.",
       shape: CloseAgentChatInput.shape,
       approval: "none",
+      destructive: true,
+      openWorld: true,
       missing: (chatId) => noActiveChat(chatId),
       run: async (input, handle, ctx) => {
         const environment = await resolveToolEnvironment(ctx);

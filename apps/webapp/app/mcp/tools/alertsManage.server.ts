@@ -639,6 +639,8 @@ export const alertsManageTools: McpToolDefinition[] = [
       "Change a monitoring alert's name, notifiers, expiry or, for an alert group, its composite mode. Only the fields you pass change.",
     shape: UpdateAlertInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: { preview: previewOf(updatePlan) },
     run: async (input, ctx) => {
@@ -721,6 +723,8 @@ export const alertsManageTools: McpToolDefinition[] = [
       "Stop an active monitoring alert so it no longer evaluates or notifies. Stopping a group releases its members.",
     shape: AlertIdInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: { preview: previewOf(stopPlan) },
     run: alertIdAction("stop", stopPlan, "stopped"),
@@ -732,6 +736,8 @@ export const alertsManageTools: McpToolDefinition[] = [
       "Activate a stopped, completed or expired monitoring alert, optionally with a new expiry or notifiers.",
     shape: ActivateAlertInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: { preview: previewOf(activatePlan) },
     run: async (input, ctx) => {
@@ -765,6 +771,8 @@ export const alertsManageTools: McpToolDefinition[] = [
       "Delete a stopped, completed or expired monitoring alert with its activity history. Deleting a group releases its members. The user approves the deletion in the dashboard before it runs.",
     shape: AlertIdInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: { preview: previewOf(deletePlan) },
     run: alertIdAction("delete", deletePlan, "deleted"),
@@ -776,6 +784,8 @@ export const alertsManageTools: McpToolDefinition[] = [
       "Combine 2 to 20 alerts into one group alert that notifies on their combined state: either existing active alerts (memberAlertIds) or new alerts defined like create_alert (members).",
     shape: CreateAlertGroupInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: {
       precheck: (input, ability, subject) =>
@@ -828,6 +838,8 @@ export const alertsManageTools: McpToolDefinition[] = [
       "Dissolve an alert group: the group alert and its history are deleted and every member keeps running on its own. The user approves this in the dashboard before it runs.",
     shape: AlertIdInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: { preview: previewOf(ungroupPlan) },
     run: async (input, ctx) => {

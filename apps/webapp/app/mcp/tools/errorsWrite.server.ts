@@ -191,6 +191,8 @@ export function createErrorsWriteTools({
         "Mark an error group resolved, like Resolve on the Errors page. Optionally record the version the fix ships in. If the error occurs again, the project's error alerts report it as a regression and it becomes unresolved.",
       shape: ResolveErrorInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: previewFor(resolvePreview, budgetMs) },
       run: async (input, ctx) => {
@@ -216,6 +218,8 @@ export function createErrorsWriteTools({
         "Ignore an error group, like Ignore on the Errors page, so it sends no error alerts. Optionally stop ignoring after a duration in milliseconds, once it occurs more than a rate per minute, or after a number of further occurrences, whichever comes first; with none it is ignored until changed.",
       shape: IgnoreErrorInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: previewFor(ignorePreview, budgetMs) },
       run: async (input, ctx) => {
@@ -250,6 +254,8 @@ export function createErrorsWriteTools({
         "Mark a resolved or ignored error group unresolved again, like Unresolve on the Errors page. This removes its resolution or ignore setting.",
       shape: ErrorWriteInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: previewFor(unresolvePreview, budgetMs) },
       run: async (input, ctx) => {

@@ -243,6 +243,8 @@ export function createSessionsWriteTools(
         "Append one record to a named side channel's `in` stream on a session. Use this to send control input to a running agent (e.g. a pause/viewport command) without waking or triggering a run. Requires a `channel` name; the reserved transcript and the `out` side are not writable here (`out` is producer-only). Pass `value` as an object for a structured record or a string for a raw one.",
       shape: WriteSessionChannelInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth: { action: "write", subject: "sessions" },
       run: async (input, ctx) => {
         if (!SESSION_CHANNEL_NAME_REGEX.test(input.channel)) {
@@ -288,6 +290,8 @@ export function createSessionsWriteTools(
         "Replace a session's tags, its metadata, or both, like the public API's session update. Omitted fields keep their values; pass metadata null to clear it. This also works on a closed session. The external ID can't be changed.",
       shape: UpdateSessionInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: planPreview(updatePlan) },
       run: (input, ctx) =>
@@ -309,6 +313,8 @@ export function createSessionsWriteTools(
         "Close a session for good, like the public API's session close. It accepts no more input and starts no more runs, and its current run is asked to stop (best effort). Optionally record a reason.",
       shape: CloseSessionInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth,
       confirm: { preview: planPreview(closePlan) },
       run: (input, ctx) =>

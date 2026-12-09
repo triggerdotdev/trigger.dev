@@ -387,6 +387,8 @@ function changeTool(direction: Direction, fingerprintKey: () => Promise<string>)
       : "Make an older deployed version the current deployment of an environment again, like Rollback on the Deployments page. New runs use it from then on. Identify it by its short code from list_deploys; for preview pass the branch.",
     shape: DeploymentWriteInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth: { ...auth, resolveSubject: resolvePreviewBranchSubject },
     confirm: {
       preview: async (args, subject) => {
@@ -544,6 +546,8 @@ function redeployTool(redeploy: Redeploy) {
     description: `Rebuild a finished deployment as a new deployment, like Redeploy on the Deployments page: from the same git commit, or from the files uploaded for it. Only deployments from the last ${env.DEPLOYMENTS_REDEPLOY_WINDOW_DAYS} days that are ${FINAL_DEPLOYMENT_STATUSES.join(", ")} can be redeployed. The build runs in the background; by default the new deployment becomes current if its build succeeds and nothing newer is current by then. Identify it by its short code from list_deploys; for preview pass the branch.`,
     shape: RedeployInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: true,
     auth: { ...auth, resolveSubject: resolvePreviewBranchSubject },
     confirm: {
       preview: async (args, subject) => {
@@ -775,6 +779,8 @@ function deployTrackedTool(
       "Build and deploy the branch tracked for an environment from the connected GitHub repository, like Deploy now in the Dashboard. It builds the latest commit on that branch at the time it runs; the build runs in the background. For preview pass the branch.",
     shape: DeployTrackedBranchInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: true,
     auth: { ...auth, resolveSubject: resolvePreviewBranchSubject },
     confirm: {
       preview: async (args, subject) => {
@@ -818,6 +824,8 @@ export const createDeploymentsWriteTools = (
       "Cancel a deployment that is still being built or deployed, like Cancel on the Deployments page. It never becomes current and this cannot be undone. Identify it by its short code from list_deploys; for preview pass the branch.",
     shape: DeploymentWriteInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth: { ...auth, resolveSubject: resolvePreviewBranchSubject },
     confirm: {
       preview: async (args, subject) => {

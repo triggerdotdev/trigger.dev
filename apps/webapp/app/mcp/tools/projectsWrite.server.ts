@@ -270,6 +270,8 @@ export const projectsWriteTools: McpToolDefinition[] = [
       "Rename a project, like Rename on the project's General settings page. The name is trimmed and must then be 3 to 50 characters. Its ref and slug do not change.",
     shape: RenameProjectInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: false,
     auth,
     confirm: {
       preview: async (args, subject) => {
@@ -300,6 +302,8 @@ export const projectsWriteTools: McpToolDefinition[] = [
       "Delete a project, like Delete project on the project's General settings page. Its schedules stop and its API keys stop working. Queued runs are cancelled when picked up, but one picked up by a process that still holds cached project state may start. This cannot be undone.",
     shape: DeleteProjectInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: false,
     auth,
     confirm: {
       preview: async (args, subject, ability) => {

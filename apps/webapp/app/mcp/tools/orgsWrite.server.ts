@@ -28,6 +28,8 @@ export const orgsWriteTools: McpToolDefinition[] = [
       "Create a new project in an organization. Only do this if the user wants to add Trigger.dev to an existing project. If there is already a trigger.config.ts file present, then you should not create a new project.",
     shape: CreateProjectInOrgInput.shape,
     approval: "configurable",
+    destructive: false,
+    openWorld: false,
     auth: {
       user: true,
       action: "write",

@@ -101,6 +101,8 @@ export function createRunsWriteTools(options: RunsWriteOptions = {}): McpToolDef
         "Cancel a run. The run ID is the ID of the run that was triggered. It starts with run_",
       shape: CommonRunsInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth: { action: "write", subject: "runs" },
       confirm: {
         preview: async (input, subject, _ability, _identity, authorizeFor) => {
@@ -170,6 +172,8 @@ export function createRunsWriteTools(options: RunsWriteOptions = {}): McpToolDef
         "Replay a run: create a new run of the same task in the same environment, reusing the original run's payload, metadata, tags, queue, concurrency key and machine. Pass any of payload, metadata, tags, queue, concurrencyKey, machine, version, region, delay, ttl, idempotencyKey, maxAttempts, maxDuration or priority to override them for the new run. The run ID starts with run_",
       shape: ReplayRunInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth: { action: "write", subject: "runs" },
       run: async (input, ctx) => {
         const environment = await resolveToolEnvironment(ctx);

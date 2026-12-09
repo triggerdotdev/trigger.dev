@@ -53,6 +53,8 @@ export const alertsWriteTools: McpToolDefinition[] = [
       "Create a monitoring alert for a project. Use list_alert_capabilities first to find a capabilityKey and understand its condition shape.",
     shape: CreateAlertInput.shape,
     approval: "configurable",
+    destructive: false,
+    openWorld: true,
     auth: { action: "write", subject: "alerts" },
     confirm: {
       precheck: (input, ability, subject) =>
@@ -118,6 +120,8 @@ export const alertsWriteTools: McpToolDefinition[] = [
       "Resolve a monitoring alert that needs attention, acknowledging it. The alert re-arms after resolving.",
     shape: ResolveAlertInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth: { action: "write", subject: "alerts" },
     run: async (input, ctx) => {
       const project = await findMonitoringAlertsProject(input.projectRef!, ctx.identity.userId);

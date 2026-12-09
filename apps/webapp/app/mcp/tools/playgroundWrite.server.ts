@@ -112,6 +112,8 @@ export const playgroundWriteTools: McpToolDefinition[] = [
       "Delete one of your own playground conversations, like the delete button in the agent's Playground conversation list. It removes the conversation and its saved messages from the playground; the session behind it and its runs are kept. It cannot be undone.",
     shape: DeletePlaygroundConversationInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: false,
     auth: { action: "write", subject: "sessions" },
     confirm: { preview },
     run,

@@ -28,6 +28,7 @@ export function defineReadTool<S extends z.ZodRawShape>(tool: {
   shape: S;
   auth: McpToolAuth;
   thrownErrorKind?: McpErrorKind;
+  openWorld?: true;
   run: (input: z.output<z.ZodObject<S>>, ctx: McpToolContext) => Promise<McpToolResult>;
 }): McpToolDefinition {
   const schema = z.object(tool.shape);
@@ -48,6 +49,7 @@ export function defineReadTool<S extends z.ZodRawShape>(tool: {
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
+      openWorldHint: tool.openWorld ?? false,
       title: tool.title,
     },
     confirm: requiresApproval(tool.auth) !== false,

@@ -791,6 +791,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
         "Pause a queue or named concurrency limit (an ID from list_queues). No new run starts on it until it is resumed; runs already executing finish normally, and waiting or newly triggered runs stay queued. Deploys do not resume it.",
       shape: QueueWriteInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: pause.preview },
       run: (input, ctx) =>
@@ -805,6 +807,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
         "Resume a paused queue or named concurrency limit, so its waiting runs start again up to its limits. It also releases the saved pause of a task's inline limit that is not listed.",
       shape: QueueWriteInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth,
       confirm: { preview: resume.preview },
       run: (input, ctx) =>
@@ -825,6 +829,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
         "Override the concurrency limits of a queue or named concurrency limit, replacing the limits set in code until reset_queue_concurrency. Pass limit (per concurrency key, or the whole queue when it has no keys) or percent (of the environment limit), and/or totalLimit (across all keys). Neither may exceed the environment limit. Running runs are not stopped.",
       shape: OverrideQueueInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth,
       confirm: { preview: override.preview },
       run: (input, ctx) =>
@@ -896,6 +902,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
         "Remove the concurrency override of a queue or named concurrency limit, restoring the per-key and total limits set in code. With no override, it applies the stored per-key and total limits again (a per-key limit of 0 while the queue is paused) if the running queue enforces different ones. Running runs are not stopped.",
       shape: QueueWriteInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth,
       confirm: { preview: reset.preview },
       run: (input, ctx) =>
@@ -1016,6 +1024,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
         "Archive a queue that is no longer used: it is hidden from the queue list and nothing else changes. Only a queue with no waiting or running runs, not paused, without a limit of 0 and not declared by the current deploy can be archived. unarchive_queue undoes it.",
       shape: QueueWriteInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: archive.preview },
       run: (input, ctx) =>
@@ -1037,6 +1047,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
       description: "Unarchive a queue so it shows in the queue list again. Nothing else changes.",
       shape: QueueWriteInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: unarchive.preview },
       run: (input, ctx) =>
@@ -1058,6 +1070,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
         "Pause a whole environment: no new run starts in any of its queues until it is resumed. Runs already executing finish normally; queued and newly triggered runs wait.",
       shape: CommonProjectsInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: pauseEnv.preview },
       run: (input, ctx) =>
@@ -1074,6 +1088,8 @@ export function createQueuesWriteTools(): McpToolDefinition[] {
         "Resume a paused environment so queued runs start again. An environment paused because the organization reached its billing limit, or by an administrator, cannot be resumed here.",
       shape: CommonProjectsInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth,
       confirm: { preview: resumeEnv.preview },
       run: (input, ctx) =>

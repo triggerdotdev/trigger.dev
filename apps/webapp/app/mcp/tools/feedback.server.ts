@@ -5,6 +5,7 @@ import { logger } from "~/services/logger.server";
 import type { McpToolDefinition } from "../registry.server";
 import { missingCapabilityEvent } from "../sessionTelemetry";
 import { defineReadTool, textResult } from "./define.server";
+import { writeAnnotations } from "./defineWrite.server";
 
 const MAX_MESSAGE_LENGTH = 4000;
 const MAX_TOOL_NAME_LENGTH = 100;
@@ -139,7 +140,7 @@ export function createFeedbackTools(
           );
         },
       }),
-      annotations: { title: "Submit Feedback", readOnlyHint: false, destructiveHint: true },
+      annotations: writeAnnotations("Submit Feedback", { destructive: false, openWorld: false }),
       approval: "none",
     },
   ];

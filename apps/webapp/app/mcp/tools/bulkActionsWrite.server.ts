@@ -119,6 +119,8 @@ const createBulkAction = defineWriteTool({
   description: `Cancel or replay many runs at once, selected by run IDs or by a filter. A filter selects runs created in its time window, the last ${DEFAULT_RUN_PERIOD} if none is given, and is checked again as each batch of runs is processed. Use get_bulk_action to follow its progress and abort_bulk_action to stop it.`,
   shape: CreateBulkActionInput.shape,
   approval: "required",
+  destructive: true,
+  openWorld: true,
   auth: { action: "write", subject: "runs" },
   confirm: {
     precheck: (args, ability, subject) =>
@@ -205,6 +207,8 @@ export const bulkActionsWriteTools: McpToolDefinition[] = [
       "Stop a bulk action that is still in progress. Runs it already cancelled or replayed are not changed back. The ID starts with bulk_",
     shape: BulkActionIdInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth: { action: "write", subject: "runs" },
     confirm: {
       preview: async (args, subject) =>

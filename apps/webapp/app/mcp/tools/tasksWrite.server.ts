@@ -116,6 +116,8 @@ export function createTasksWriteTools(options: TasksWriteOptions = {}): McpToolD
         "Trigger a task in the project. List the project's tasks first and ask the user to select one if it's not clear which one to use. The run executes in the background, so only wait for it to complete (with the wait_for_run_to_complete tool) if the user asked you to.",
       shape: TriggerTaskInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth: {
         action: "trigger",
         subject: "tasks",

@@ -112,6 +112,8 @@ export function createWebhookWaiterWriteTools(
         "Cancel a waiter on a webhook endpoint (a waitpoint id from list_webhook_waiters). Its waitpoint is completed with a WebhookWaiterCancelledError, so the runs waiting on it resume with that error; no event is delivered and it cannot be undone.",
       shape: CancelWaiterInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth: { action: "write", subject: "waitpoints" },
       confirm: {
         preview: async (args, subject) => {

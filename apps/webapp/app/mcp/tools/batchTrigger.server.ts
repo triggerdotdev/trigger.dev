@@ -239,6 +239,8 @@ export const batchTriggerTools: McpToolDefinition[] = [
     description: `Trigger up to ${BATCH_TRIGGER_MAX_ITEMS} runs in one batch, each item with its own task, payload and the same options as trigger_task. Every call needs the user's approval, which shows every item. Returns the batch ID and the run IDs. The runs execute in the background.`,
     shape: BatchTriggerTasksInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: true,
     // As the public batch route: batchTrigger on every task; access tokens get it from write:tasks.
     auth: {
       action: "batchTrigger",

@@ -74,6 +74,8 @@ export const promptsWriteTools: McpToolDefinition[] = [
       "Promote a prompt version to be the current active version. Only code-sourced versions can be promoted — dashboard overrides must use the override tools instead.",
     shape: PromoteInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth,
     run: (input, ctx) =>
       withVersion(ctx, input.slug, input.version, async (promptId, versionId, service) => {
@@ -88,6 +90,8 @@ export const promptsWriteTools: McpToolDefinition[] = [
       "Create a dashboard override for a prompt. The override takes precedence over the current code version when resolving the prompt. Provide the full text content for the override.",
     shape: CreateOverrideInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth,
     run: (input, ctx) =>
       withPrompt(ctx, input.slug, async (prompt, service) => {
@@ -107,6 +111,8 @@ export const promptsWriteTools: McpToolDefinition[] = [
       "Update the active dashboard override for a prompt. Only works if an override is currently active.",
     shape: UpdateOverrideInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth,
     run: (input, ctx) =>
       withPrompt(ctx, input.slug, async (prompt, service) => {
@@ -125,6 +131,8 @@ export const promptsWriteTools: McpToolDefinition[] = [
       "Remove the active dashboard override for a prompt, reverting to the current code version.",
     shape: PromptSlugInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth,
     run: (input, ctx) =>
       withPrompt(ctx, input.slug, async (prompt, service) => {
@@ -139,6 +147,8 @@ export const promptsWriteTools: McpToolDefinition[] = [
       "Reactivate a previous dashboard-sourced version as the active override. Use get_prompt_versions to find dashboard versions that can be reactivated.",
     shape: ReactivateOverrideInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth,
     run: (input, ctx) =>
       withVersion(ctx, input.slug, input.version, async (promptId, versionId, service) => {

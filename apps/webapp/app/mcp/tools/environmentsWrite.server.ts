@@ -428,6 +428,8 @@ export function createEnvironmentsWriteTools(
         "Create a preview branch, or a branch of your own dev environment, like New branch on the Branches pages. Each branch is its own environment with its own runs.",
       shape: CreateBranchInput.shape,
       approval: "configurable",
+      destructive: false,
+      openWorld: false,
       auth: branchAuth,
       confirm: {
         preview: async (args, subject) => {
@@ -471,6 +473,8 @@ export function createEnvironmentsWriteTools(
         "Archive a preview branch, or a branch of your own dev environment, like Archive branch on the Branches pages. It becomes permanently read-only: no runs can be triggered or executed in it. This cannot be undone.",
       shape: ArchiveBranchInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: false,
       auth: branchAuth,
       confirm: {
         preview: async (args, subject) => {
@@ -502,6 +506,8 @@ export function createEnvironmentsWriteTools(
         "Set or turn off automatic archiving of preview branches, like the auto-archive settings on the Preview branches page: branches are archived a number of days after their last deployment (or creation), except excluded branch names. Pass days null to turn it off.",
       shape: SetAutoArchiveInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: false,
       auth: branchesAuth,
       confirm: {
         precheck: (_args, ability) =>
@@ -547,6 +553,8 @@ export function createEnvironmentsWriteTools(
         "Set the project's default region, like Set as default on the Regions page. Runs triggered afterwards in deployed environments without their own region run there. list_regions lists the regions.",
       shape: SetDefaultRegionInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth: { action: "manage", subject: "project" },
       confirm: {
         preview: async (args, subject) => {

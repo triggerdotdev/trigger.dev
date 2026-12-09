@@ -7,6 +7,16 @@ import { defineReadTool, errorResult } from "./define.server";
 
 type WriteAuth = Extract<McpToolAuth, { action: string }>;
 
+export const writeAnnotations = (
+  title: string,
+  hints: { destructive: boolean; openWorld: boolean }
+) => ({
+  title,
+  readOnlyHint: false,
+  destructiveHint: hints.destructive,
+  openWorldHint: hints.openWorld,
+});
+
 export function defineWriteTool<S extends z.ZodRawShape>(tool: {
   name: string;
   title: string;
@@ -14,17 +24,19 @@ export function defineWriteTool<S extends z.ZodRawShape>(tool: {
   shape: S;
   auth: WriteAuth;
   approval: McpApprovalClass;
+  destructive: boolean;
+  openWorld: boolean;
   confirm?: McpConfirmSpec<z.output<z.ZodObject<S>>>;
   run: (input: z.output<z.ZodObject<S>>, ctx: McpToolContext) => Promise<McpToolResult>;
 }): McpToolDefinition {
-  const { confirm, approval, ...rest } = tool;
+  const { confirm, approval, destructive, openWorld, ...rest } = tool;
 
   return {
     ...defineReadTool({
       ...rest,
       auth: { ...tool.auth, approval, confirm: (confirm as McpConfirmSpec | undefined) ?? true },
     }),
-    annotations: { title: tool.title, readOnlyHint: false, destructiveHint: true },
+    annotations: writeAnnotations(tool.title, { destructive, openWorld }),
     approval,
   };
 }

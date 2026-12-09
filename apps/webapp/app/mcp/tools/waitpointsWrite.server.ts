@@ -354,6 +354,8 @@ export function createWaitpointsWriteTools({
         "Complete a waitpoint that a run is waiting on, as the run page in the dashboard does: complete a token with output (JSON the waiting runs receive), complete a token as timed out, or skip a wait.for or wait.until so it ends now. The waiting runs resume at once and it cannot be undone. It refuses a token with more than 10,000 waiting runs, or a store-kept token that 100 or more runs have waited on; complete those from the dashboard. The ID starts with waitpoint_",
       shape: CompleteWaitpointTokenInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: true,
       auth: { action: "write", subject: "waitpoints" },
       confirm: {
         preview: async (args, subject) => {

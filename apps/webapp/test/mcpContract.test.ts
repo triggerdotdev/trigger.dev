@@ -131,87 +131,108 @@ const REMOTE_ONLY: Record<string, string> = {
   resume_environment: "environments are only resumed in the dashboard",
 };
 
-const WRITE_TOOL_APPROVAL: Record<string, "required" | "configurable" | { none: string }> = {
-  replay_webhook_delivery: "required",
-  generate_webhook_secret: "required",
-  set_webhook_secret: "required",
-  remove_webhook_secret: "required",
-  generate_webhook_verify_token: "required",
-  pause_webhook_endpoint: "configurable",
-  resume_webhook_endpoint: "configurable",
-  cancel_webhook_waiter: "configurable",
-  complete_waitpoint_token: "required",
-  submit_feedback: { none: "only logs a report about the MCP server, touches no project data" },
-  send_agent_message: { none: "covered by the start_agent_chat confirmation for that chat" },
-  close_agent_chat: { none: "covered by the start_agent_chat confirmation for that chat" },
-  cancel_run: "configurable",
-  replay_run: "configurable",
-  replay_run_to_environment: "required",
-  reset_run_idempotency_key: "configurable",
-  update_run_metadata: "configurable",
-  add_run_tags: "configurable",
-  reschedule_run: "configurable",
-  create_bulk_action: "required",
-  abort_bulk_action: "configurable",
-  trigger_task: "configurable",
-  batch_trigger_tasks: "required",
-  create_alert: "configurable",
-  resolve_alert: "configurable",
-  update_alert: "configurable",
-  stop_alert: "configurable",
-  activate_alert: "configurable",
-  delete_alert: "required",
-  create_alert_group: "configurable",
-  ungroup_alert: "required",
-  create_dashboard: "configurable",
-  set_dashboard_widgets: "configurable",
-  update_dashboard_widget: "configurable",
-  update_dashboard: "configurable",
-  delete_dashboard: "required",
-  promote_prompt_version: "configurable",
-  create_prompt_override: "configurable",
-  update_prompt_override: "configurable",
-  remove_prompt_override: "configurable",
-  reactivate_prompt_override: "configurable",
-  start_agent_chat: "configurable",
-  write_session_channel: "configurable",
-  update_session: "configurable",
-  close_session: "configurable",
-  create_project_in_org: "configurable",
-  delete_playground_conversation: "required",
-  create_schedule: "configurable",
-  update_schedule: "configurable",
-  activate_schedule: "configurable",
-  deactivate_schedule: "configurable",
-  delete_schedule: "required",
-  resolve_error: "configurable",
-  ignore_error: "configurable",
-  unresolve_error: "configurable",
-  promote_deployment: "configurable",
-  rollback_deployment: "configurable",
-  cancel_deployment: "configurable",
-  redeploy_deployment: "required",
-  deploy_tracked_branch: "required",
-  create_branch: "configurable",
-  archive_branch: "required",
-  set_preview_auto_archive: "required",
-  set_default_region: "configurable",
-  rename_project: "required",
-  delete_project: "required",
-  pause_queue: "configurable",
-  resume_queue: "configurable",
-  override_queue_concurrency: "configurable",
-  reset_queue_concurrency: "configurable",
-  archive_queue: "required",
-  unarchive_queue: "required",
-  pause_environment: "required",
-  resume_environment: "configurable",
+// Read tools that send the caller's input outside the deployment.
+const OPEN_WORLD_READ_TOOLS = ["search_docs"];
+
+type WriteToolExpectation = {
+  approval: "required" | "configurable" | { none: string };
+  destructive: boolean;
+  openWorld: boolean;
+};
+
+const WRITE_TOOL_APPROVAL: Record<string, WriteToolExpectation> = {
+  replay_webhook_delivery: { approval: "required", destructive: true, openWorld: true },
+  generate_webhook_secret: { approval: "required", destructive: true, openWorld: false },
+  set_webhook_secret: { approval: "required", destructive: true, openWorld: false },
+  remove_webhook_secret: { approval: "required", destructive: true, openWorld: false },
+  generate_webhook_verify_token: { approval: "required", destructive: true, openWorld: false },
+  pause_webhook_endpoint: { approval: "configurable", destructive: true, openWorld: false },
+  resume_webhook_endpoint: { approval: "configurable", destructive: true, openWorld: true },
+  cancel_webhook_waiter: { approval: "configurable", destructive: true, openWorld: true },
+  complete_waitpoint_token: { approval: "required", destructive: true, openWorld: true },
+  submit_feedback: {
+    approval: { none: "only logs a report about the MCP server, touches no project data" },
+    destructive: false,
+    openWorld: false,
+  },
+  send_agent_message: {
+    approval: { none: "covered by the start_agent_chat confirmation for that chat" },
+    destructive: true,
+    openWorld: true,
+  },
+  close_agent_chat: {
+    approval: { none: "covered by the start_agent_chat confirmation for that chat" },
+    destructive: true,
+    openWorld: true,
+  },
+  cancel_run: { approval: "configurable", destructive: true, openWorld: true },
+  replay_run: { approval: "configurable", destructive: true, openWorld: true },
+  replay_run_to_environment: { approval: "required", destructive: true, openWorld: true },
+  reset_run_idempotency_key: { approval: "configurable", destructive: true, openWorld: false },
+  update_run_metadata: { approval: "configurable", destructive: true, openWorld: false },
+  add_run_tags: { approval: "configurable", destructive: false, openWorld: false },
+  reschedule_run: { approval: "configurable", destructive: true, openWorld: false },
+  create_bulk_action: { approval: "required", destructive: true, openWorld: true },
+  abort_bulk_action: { approval: "configurable", destructive: true, openWorld: false },
+  trigger_task: { approval: "configurable", destructive: true, openWorld: true },
+  batch_trigger_tasks: { approval: "required", destructive: true, openWorld: true },
+  create_alert: { approval: "configurable", destructive: false, openWorld: true },
+  resolve_alert: { approval: "configurable", destructive: true, openWorld: true },
+  update_alert: { approval: "configurable", destructive: true, openWorld: true },
+  stop_alert: { approval: "configurable", destructive: true, openWorld: true },
+  activate_alert: { approval: "configurable", destructive: true, openWorld: true },
+  delete_alert: { approval: "required", destructive: true, openWorld: true },
+  create_alert_group: { approval: "configurable", destructive: true, openWorld: true },
+  ungroup_alert: { approval: "required", destructive: true, openWorld: true },
+  create_dashboard: { approval: "configurable", destructive: false, openWorld: false },
+  set_dashboard_widgets: { approval: "configurable", destructive: true, openWorld: false },
+  update_dashboard_widget: { approval: "configurable", destructive: true, openWorld: false },
+  update_dashboard: { approval: "configurable", destructive: true, openWorld: false },
+  delete_dashboard: { approval: "required", destructive: true, openWorld: false },
+  promote_prompt_version: { approval: "configurable", destructive: true, openWorld: false },
+  create_prompt_override: { approval: "configurable", destructive: true, openWorld: false },
+  update_prompt_override: { approval: "configurable", destructive: true, openWorld: false },
+  remove_prompt_override: { approval: "configurable", destructive: true, openWorld: false },
+  reactivate_prompt_override: { approval: "configurable", destructive: true, openWorld: false },
+  start_agent_chat: { approval: "configurable", destructive: true, openWorld: true },
+  write_session_channel: { approval: "configurable", destructive: true, openWorld: true },
+  update_session: { approval: "configurable", destructive: true, openWorld: false },
+  close_session: { approval: "configurable", destructive: true, openWorld: true },
+  create_project_in_org: { approval: "configurable", destructive: false, openWorld: false },
+  delete_playground_conversation: { approval: "required", destructive: true, openWorld: false },
+  create_schedule: { approval: "configurable", destructive: true, openWorld: true },
+  update_schedule: { approval: "configurable", destructive: true, openWorld: true },
+  activate_schedule: { approval: "configurable", destructive: true, openWorld: true },
+  deactivate_schedule: { approval: "configurable", destructive: true, openWorld: false },
+  delete_schedule: { approval: "required", destructive: true, openWorld: false },
+  resolve_error: { approval: "configurable", destructive: true, openWorld: false },
+  ignore_error: { approval: "configurable", destructive: true, openWorld: false },
+  unresolve_error: { approval: "configurable", destructive: true, openWorld: false },
+  promote_deployment: { approval: "configurable", destructive: true, openWorld: true },
+  rollback_deployment: { approval: "configurable", destructive: true, openWorld: true },
+  cancel_deployment: { approval: "configurable", destructive: true, openWorld: false },
+  redeploy_deployment: { approval: "required", destructive: true, openWorld: true },
+  deploy_tracked_branch: { approval: "required", destructive: true, openWorld: true },
+  create_branch: { approval: "configurable", destructive: false, openWorld: false },
+  archive_branch: { approval: "required", destructive: true, openWorld: false },
+  set_preview_auto_archive: { approval: "required", destructive: true, openWorld: false },
+  set_default_region: { approval: "configurable", destructive: true, openWorld: false },
+  rename_project: { approval: "required", destructive: true, openWorld: false },
+  delete_project: { approval: "required", destructive: true, openWorld: false },
+  pause_queue: { approval: "configurable", destructive: true, openWorld: false },
+  resume_queue: { approval: "configurable", destructive: true, openWorld: true },
+  override_queue_concurrency: { approval: "configurable", destructive: true, openWorld: true },
+  reset_queue_concurrency: { approval: "configurable", destructive: true, openWorld: true },
+  archive_queue: { approval: "required", destructive: true, openWorld: false },
+  unarchive_queue: { approval: "required", destructive: true, openWorld: false },
+  pause_environment: { approval: "required", destructive: true, openWorld: false },
+  resume_environment: { approval: "configurable", destructive: true, openWorld: true },
 };
 
 type CliTool = {
   description?: string;
   inputSchema: z.ZodRawShape;
-  annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
+  annotations?: { title?: string; readOnlyHint?: boolean };
 };
 
 // Drives the CLI's own registerTools so name/description/schema come from the real definitions.
@@ -335,7 +356,6 @@ describe("MCP remote/CLI contract", () => {
     expect(remote.description).toBe(meta.description);
     expect(remote.annotations?.title).toBe(cli.annotations?.title);
     expect(remote.annotations?.readOnlyHint).toBe(cli.annotations?.readOnlyHint);
-    expect(remote.annotations?.destructiveHint).toBe(cli.annotations?.destructiveHint);
     const narrowed = REMOTE_NARROWED_ARGS[name];
     for (const arg of narrowed ?? []) {
       expect(twinSchema(remote.inputSchema).properties?.[arg]?.enum).toEqual(["environment"]);
@@ -356,16 +376,8 @@ describe("MCP remote/CLI contract", () => {
     }
   });
 
-  // Catches: a CLI or remote-only write tool advertised as read-only.
-  it("marks every write tool non-read-only", () => {
-    const remoteOnlyWrite = Object.keys(REMOTE_ONLY).filter((name) => name in WRITE_TOOL_APPROVAL);
-    for (const name of [...expectedWrite, ...remoteOnlyWrite]) {
-      expect(mcpTools.find((t) => t.name === name)!.annotations?.readOnlyHint).toBe(false);
-    }
-  });
-
-  // Catches: a write tool (by annotations, class, CLI twin or write auth) with no approval class or a wrong one, or a class that disagrees with whether the gate confirms it.
-  it("gives every write tool its approval class, none exactly for the unconfirmed ones", () => {
+  // Catches: a write tool (by annotations, class, CLI twin or write auth) with no approval class or a wrong one, a class that disagrees with whether the gate confirms it, or wrong destructive/open-world hints.
+  it("gives every write tool its approval class and hints, none exactly for the unconfirmed ones", () => {
     const writeTools = mcpTools.filter(
       (t) =>
         t.annotations?.readOnlyHint === false ||
@@ -374,17 +386,47 @@ describe("MCP remote/CLI contract", () => {
         (t.auth !== undefined && !("public" in t.auth) && t.auth.action !== "read")
     );
     const actual = Object.fromEntries(
-      writeTools.map((t) => [t.name, { approval: t.approval, confirms: t.confirm === true }])
+      writeTools.map((t) => [
+        t.name,
+        {
+          approval: t.approval,
+          confirms: t.confirm === true,
+          destructive: t.annotations?.destructiveHint,
+          openWorld: t.annotations?.openWorldHint,
+        },
+      ])
     );
     const expected = Object.fromEntries(
-      Object.entries(WRITE_TOOL_APPROVAL).map(([name, approval]) => [
+      Object.entries(WRITE_TOOL_APPROVAL).map(([name, { approval, destructive, openWorld }]) => [
         name,
         typeof approval === "string"
-          ? { approval, confirms: true }
-          : { approval: "none", confirms: false },
+          ? { approval, confirms: true, destructive, openWorld }
+          : { approval: "none", confirms: false, destructive, openWorld },
       ])
     );
     expect(actual).toEqual(expected);
+  });
+
+  // Catches: a hint left to the client's default, an extra hint such as idempotentHint, a write tool marked read-only, or a read tool with write hints.
+  it("declares all three hints on every tool, and the read set on every read tool", () => {
+    for (const { name, annotations } of mcpTools) {
+      const { title: _title, ...hints } = annotations ?? {};
+      expect({ name, hints }).toEqual({
+        name,
+        hints:
+          name in WRITE_TOOL_APPROVAL
+            ? {
+                readOnlyHint: false,
+                destructiveHint: expect.any(Boolean),
+                openWorldHint: expect.any(Boolean),
+              }
+            : {
+                readOnlyHint: true,
+                destructiveHint: false,
+                openWorldHint: OPEN_WORLD_READ_TOOLS.includes(name),
+              },
+      });
+    }
   });
 
   it("leaves only the agent-chat and session write tools pending", () => {

@@ -246,6 +246,8 @@ export function createReplayToEnvironmentTools(
         "Replay a run into another environment of the same project, like the Dashboard's replay dialog: create a new run of the same task in targetEnvironment (and targetBranch for a preview branch), reusing the original run's payload, metadata, tags, queue, concurrency key and machine. Takes the same overrides as replay_run. Every call needs the user's approval. The run ID starts with run_",
       shape: ReplayRunToEnvironmentInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: true,
       auth: { action: "write", subject: "runs" },
       confirm: {
         precheck: async (input, ability, subject, identity) => {

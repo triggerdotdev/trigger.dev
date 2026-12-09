@@ -587,6 +587,8 @@ export const schedulesWriteTools: McpToolDefinition[] = [
       "Create a schedule that triggers a scheduled task (one defined with schedules.task) on a cron, in this environment only. It is active at once and starts runs on its own until it is deactivated or deleted. Outside development environments it counts toward the project's schedule limit.",
     shape: CreateScheduleInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: { preview: planPreview(createPlan) },
     run: (input, ctx) =>
@@ -625,6 +627,8 @@ export const schedulesWriteTools: McpToolDefinition[] = [
       "Change an imperative schedule's cron, timezone, external ID or window. Omitted fields keep their values. Declarative schedules (defined in code) and schedules that also run in another environment can't be changed here.",
     shape: UpdateScheduleInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: true,
     auth,
     confirm: { preview: planPreview(updatePlan) },
     run: (input, ctx) =>
@@ -667,6 +671,8 @@ export const schedulesWriteTools: McpToolDefinition[] = [
         : "Deactivate an imperative schedule so it triggers no runs until it is activated again. Runs it already triggered are not affected.",
       shape: ScheduleIdInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: active,
       auth,
       confirm: {
         preview: planPreview((args: { scheduleId: string }, environment, anchor, read) =>
@@ -713,6 +719,8 @@ export const schedulesWriteTools: McpToolDefinition[] = [
       "Delete an imperative schedule permanently so it triggers no more runs. Runs it already triggered are kept. Declarative schedules (defined in code) are removed by deleting them from code and deploying.",
     shape: ScheduleIdInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: false,
     auth,
     confirm: {
       preview: planPreview((args: { scheduleId: string }, e, _anchor, read) =>

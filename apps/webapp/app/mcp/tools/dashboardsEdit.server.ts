@@ -229,6 +229,8 @@ export const dashboardsEditTools: McpToolDefinition[] = [
       "Change one widget of a custom dashboard: its title, TRQL query, display, gap filling or grid position. Fields you leave out keep their current values; a new query replaces the whole query and is checked before saving. Use get_dashboard to see the widgets.",
     shape: UpdateDashboardWidgetInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth,
     confirm: { preview: async (args, subject) => previewOf(await widgetPlan(args, subject)) },
     run: async (input, ctx) => {
@@ -260,6 +262,8 @@ export const dashboardsEditTools: McpToolDefinition[] = [
       "Rename a custom dashboard or change its description. Its widgets are not changed; use update_dashboard_widget or set_dashboard_widgets for those.",
     shape: UpdateDashboardInput.shape,
     approval: "configurable",
+    destructive: true,
+    openWorld: false,
     auth,
     confirm: { preview: async (args, subject) => previewOf(await updatePlan(args, subject)) },
     run: async (input, ctx) => {
@@ -287,6 +291,8 @@ export const dashboardsEditTools: McpToolDefinition[] = [
       "Delete a custom dashboard and all its widgets for everyone in the organization. The user approves the deletion in the Trigger.dev dashboard before it runs. It cannot be undone.",
     shape: DashboardRefInput.shape,
     approval: "required",
+    destructive: true,
+    openWorld: false,
     auth,
     confirm: { preview: async (args, subject) => previewOf(await deletePlan(args, subject)) },
     run: async (input, ctx) => {

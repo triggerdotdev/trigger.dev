@@ -34,6 +34,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Organizations"
             }
           },
@@ -60,6 +61,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Projects"
             }
           },
@@ -90,6 +92,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Current Worker"
             }
           },
@@ -125,6 +128,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Task Schema"
             }
           },
@@ -161,6 +165,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Tasks"
             }
           },
@@ -225,6 +230,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Schedules"
             }
           },
@@ -262,6 +268,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Schedule Details"
             }
           },
@@ -382,6 +389,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Runs"
             }
           },
@@ -427,6 +435,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Run Details"
             }
           },
@@ -465,6 +474,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Span Details"
             }
           },
@@ -504,6 +514,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Wait for Run to Complete"
             }
           },
@@ -550,6 +561,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Run Tags"
             }
           },
@@ -590,6 +602,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Run Log Download"
             }
           },
@@ -655,6 +668,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Read Run Stream"
             }
           },
@@ -735,6 +749,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Search Logs"
             }
           },
@@ -771,6 +786,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Log"
             }
           },
@@ -865,6 +881,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Errors"
             }
           },
@@ -934,6 +951,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Error Details"
             }
           },
@@ -975,6 +993,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Bulk Actions"
             }
           },
@@ -1010,6 +1029,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Bulk Action"
             }
           },
@@ -1067,6 +1087,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Batches"
             }
           },
@@ -1115,6 +1136,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Batch Details"
             }
           },
@@ -1189,6 +1211,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Waitpoint Tokens"
             }
           },
@@ -1225,6 +1248,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Waitpoint Token"
             }
           },
@@ -1290,6 +1314,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Deploys"
             }
           },
@@ -1310,6 +1335,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Preview Branches"
             }
           },
@@ -1347,6 +1373,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Deployment Details"
             }
           },
@@ -1390,6 +1417,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Agent Details"
             }
           },
@@ -1422,6 +1450,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Environment Variables"
             }
           },
@@ -1442,6 +1471,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Environments"
             }
           },
@@ -1483,6 +1513,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Branches"
             }
           },
@@ -1503,6 +1534,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Regions"
             }
           },
@@ -1538,6 +1570,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Query Schema"
             }
           },
@@ -1591,6 +1624,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Query"
             }
           },
@@ -1621,6 +1655,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Dashboards"
             }
           },
@@ -1678,6 +1713,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Run Dashboard Query"
             }
           },
@@ -1721,6 +1757,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Dashboard"
             }
           },
@@ -1751,6 +1788,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Query History"
             }
           },
@@ -1805,6 +1843,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Models"
             }
           },
@@ -1841,6 +1880,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Model"
             }
           },
@@ -1877,6 +1917,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Model Usage"
             }
           },
@@ -1907,6 +1948,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Prompts"
             }
           },
@@ -1942,6 +1984,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Prompt Versions"
             }
           },
@@ -2000,6 +2043,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Prompt"
             }
           },
@@ -2066,6 +2110,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Prompt Generations"
             }
           },
@@ -2096,6 +2141,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Agents"
             }
           },
@@ -2158,6 +2204,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Read Session Channel"
             }
           },
@@ -2266,6 +2313,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Sessions"
             }
           },
@@ -2303,6 +2351,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Session Details"
             }
           },
@@ -2353,6 +2402,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Read Session Transcript"
             }
           },
@@ -2396,6 +2446,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Playground Conversations"
             }
           },
@@ -2420,6 +2471,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Alert Capabilities"
             }
           },
@@ -2460,6 +2512,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Monitoring Alerts"
             }
           },
@@ -2495,6 +2548,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Monitoring Alert Details"
             }
           },
@@ -2525,6 +2579,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Alert Channels"
             }
           },
@@ -2555,6 +2610,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Webhook Endpoints"
             }
           },
@@ -2590,6 +2646,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Webhook Endpoint Details"
             }
           },
@@ -2653,6 +2710,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Webhook Deliveries"
             }
           },
@@ -2688,6 +2746,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Webhook Delivery"
             }
           },
@@ -2754,6 +2813,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Search Webhook Endpoints"
             }
           },
@@ -2790,6 +2850,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Task Webhook"
             }
           },
@@ -2836,6 +2897,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Webhook Waiters"
             }
           },
@@ -2881,6 +2943,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Report"
             }
           },
@@ -2901,6 +2964,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": true,
               "title": "Search Docs"
             }
           },
@@ -2953,7 +3017,8 @@
             "annotations": {
               "title": "Start Agent Chat",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -2978,7 +3043,8 @@
             "annotations": {
               "title": "Send Agent Message",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -2999,7 +3065,8 @@
             "annotations": {
               "title": "Close Agent Chat",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3223,7 +3290,8 @@
             "annotations": {
               "title": "Create Monitoring Alert",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": false,
+              "openWorldHint": true
             }
           },
           {
@@ -3258,7 +3326,8 @@
             "annotations": {
               "title": "Resolve Monitoring Alert",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3330,7 +3399,8 @@
             "annotations": {
               "title": "Update Monitoring Alert",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3366,7 +3436,8 @@
             "annotations": {
               "title": "Stop Monitoring Alert",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3427,7 +3498,8 @@
             "annotations": {
               "title": "Activate Monitoring Alert",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3463,7 +3535,8 @@
             "annotations": {
               "title": "Delete Monitoring Alert",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3732,7 +3805,8 @@
             "annotations": {
               "title": "Create Monitoring Alert Group",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3768,7 +3842,8 @@
             "annotations": {
               "title": "Ungroup Monitoring Alert",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -3994,7 +4069,8 @@
             "annotations": {
               "title": "Create Dashboard",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": false,
+              "openWorldHint": false
             }
           },
           {
@@ -4220,7 +4296,8 @@
             "annotations": {
               "title": "Set Dashboard Widgets",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4269,7 +4346,8 @@
             "annotations": {
               "title": "Resolve Error",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4335,7 +4413,8 @@
             "annotations": {
               "title": "Ignore Error",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4378,7 +4457,8 @@
             "annotations": {
               "title": "Unresolve Error",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4596,7 +4676,8 @@
             "annotations": {
               "title": "Update Dashboard Widget",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4643,7 +4724,8 @@
             "annotations": {
               "title": "Update Dashboard",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4679,7 +4761,8 @@
             "annotations": {
               "title": "Delete Dashboard",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4724,7 +4807,8 @@
             "annotations": {
               "title": "Submit Feedback",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": false,
+              "openWorldHint": false
             }
           },
           {
@@ -4749,7 +4833,8 @@
             "annotations": {
               "title": "Create Project in Organization",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": false,
+              "openWorldHint": false
             }
           },
           {
@@ -4776,7 +4861,8 @@
             "annotations": {
               "title": "Rename Project",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4798,7 +4884,8 @@
             "annotations": {
               "title": "Delete Project",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4835,7 +4922,8 @@
             "annotations": {
               "title": "Delete Playground Conversation",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4876,7 +4964,8 @@
             "annotations": {
               "title": "Promote Prompt Version",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4923,7 +5012,8 @@
             "annotations": {
               "title": "Create Prompt Override",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -4970,7 +5060,8 @@
             "annotations": {
               "title": "Update Prompt Override",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -5005,7 +5096,8 @@
             "annotations": {
               "title": "Remove Prompt Override",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -5046,7 +5138,8 @@
             "annotations": {
               "title": "Reactivate Prompt Override",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -5080,7 +5173,8 @@
             "annotations": {
               "title": "Cancel Run",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -5205,7 +5299,8 @@
             "annotations": {
               "title": "Replay Run",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -5339,7 +5434,8 @@
             "annotations": {
               "title": "Replay Run To Environment",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -5373,7 +5469,8 @@
             "annotations": {
               "title": "Reset Run Idempotency Key",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -5542,7 +5639,8 @@
             "annotations": {
               "title": "Update Run Metadata",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -5585,7 +5683,8 @@
             "annotations": {
               "title": "Add Run Tags",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": false,
+              "openWorldHint": false
             }
           },
           {
@@ -5623,7 +5722,8 @@
             "annotations": {
               "title": "Reschedule Run",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -5822,7 +5922,8 @@
             "annotations": {
               "title": "Create Bulk Action",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -5857,7 +5958,8 @@
             "annotations": {
               "title": "Abort Bulk Action",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -5911,7 +6013,8 @@
             "annotations": {
               "title": "Write Session Channel",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -5972,7 +6075,8 @@
             "annotations": {
               "title": "Update Session",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6014,7 +6118,8 @@
             "annotations": {
               "title": "Close Session",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6196,7 +6301,8 @@
             "annotations": {
               "title": "Trigger Task",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6390,7 +6496,8 @@
             "annotations": {
               "title": "Batch Trigger Tasks",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6457,7 +6564,8 @@
             "annotations": {
               "title": "Create Schedule",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6533,7 +6641,8 @@
             "annotations": {
               "title": "Update Schedule",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6570,7 +6679,8 @@
             "annotations": {
               "title": "Activate Schedule",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6607,7 +6717,8 @@
             "annotations": {
               "title": "Deactivate Schedule",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6644,7 +6755,8 @@
             "annotations": {
               "title": "Delete Schedule",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6683,7 +6795,8 @@
             "annotations": {
               "title": "Replay Webhook Delivery",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6724,7 +6837,8 @@
             "annotations": {
               "title": "Generate Webhook Secret",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6770,7 +6884,8 @@
             "annotations": {
               "title": "Set Webhook Secret",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6807,7 +6922,8 @@
             "annotations": {
               "title": "Remove Webhook Secret",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6844,7 +6960,8 @@
             "annotations": {
               "title": "Generate Webhook Verify Token",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6881,7 +6998,8 @@
             "annotations": {
               "title": "Pause Webhook Endpoint",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -6918,7 +7036,8 @@
             "annotations": {
               "title": "Resume Webhook Endpoint",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -6960,7 +7079,8 @@
             "annotations": {
               "title": "Cancel Webhook Waiter",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7006,7 +7126,8 @@
             "annotations": {
               "title": "Complete Waitpoint Token",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7043,7 +7164,8 @@
             "annotations": {
               "title": "Promote Deployment",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7080,7 +7202,8 @@
             "annotations": {
               "title": "Rollback Deployment",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7121,7 +7244,8 @@
             "annotations": {
               "title": "Redeploy Deployment",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7153,7 +7277,8 @@
             "annotations": {
               "title": "Deploy Tracked Branch",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7190,7 +7315,8 @@
             "annotations": {
               "title": "Cancel Deployment",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7222,7 +7348,8 @@
             "annotations": {
               "title": "Create Branch",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": false,
+              "openWorldHint": false
             }
           },
           {
@@ -7254,7 +7381,8 @@
             "annotations": {
               "title": "Archive Branch",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7298,7 +7426,8 @@
             "annotations": {
               "title": "Set Preview Branch Auto-Archive",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7325,7 +7454,8 @@
             "annotations": {
               "title": "Set Default Region",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7381,6 +7511,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "List Queues"
             }
           },
@@ -7424,6 +7555,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Queue Details"
             }
           },
@@ -7454,6 +7586,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Environment Concurrency"
             }
           },
@@ -7484,6 +7617,7 @@
             "annotations": {
               "readOnlyHint": true,
               "destructiveHint": false,
+              "openWorldHint": false,
               "title": "Get Limits"
             }
           },
@@ -7521,7 +7655,8 @@
             "annotations": {
               "title": "Pause Queue",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7558,7 +7693,8 @@
             "annotations": {
               "title": "Resume Queue",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7614,7 +7750,8 @@
             "annotations": {
               "title": "Override Queue Concurrency",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7651,7 +7788,8 @@
             "annotations": {
               "title": "Reset Queue Concurrency",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           },
           {
@@ -7688,7 +7826,8 @@
             "annotations": {
               "title": "Archive Queue",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7725,7 +7864,8 @@
             "annotations": {
               "title": "Unarchive Queue",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7755,7 +7895,8 @@
             "annotations": {
               "title": "Pause Environment",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": false
             }
           },
           {
@@ -7785,7 +7926,8 @@
             "annotations": {
               "title": "Resume Environment",
               "readOnlyHint": false,
-              "destructiveHint": true
+              "destructiveHint": true,
+              "openWorldHint": true
             }
           }
         ],

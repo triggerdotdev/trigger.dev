@@ -161,6 +161,8 @@ export function createWebhooksEndpointWriteTools(
         "Remove a hosted webhook endpoint's signing secret. Every delivery is then rejected until a new secret is set with set_webhook_secret or generate_webhook_secret; a source that sends its own secret (such as Notion) adopts the next one it sends. Use this when a secret leaked and the provider must be reconnected.",
       shape: EndpointWriteInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: withChecks(deps, "remove_webhook_secret", removeSecretPreview) },
       run: async (input, ctx) => {
@@ -180,6 +182,8 @@ export function createWebhooksEndpointWriteTools(
         "Generate a new verification token for a hosted webhook endpoint whose source verifies its URL with a GET request (such as Meta's hub.verify_token), and return it once. It replaces the current token. Give it to the provider and never print, log or commit it.",
       shape: EndpointWriteInput.shape,
       approval: "required",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: withChecks(deps, "generate_webhook_verify_token", verifyTokenPreview) },
       run: async (input, ctx) => {
@@ -203,6 +207,8 @@ export function createWebhooksEndpointWriteTools(
         "Pause a hosted webhook endpoint. Its URL answers 404 and records nothing, so events the provider sends meanwhile are lost unless it retries them; deliveries already accepted still run. A deploy does not resume it; use resume_webhook_endpoint.",
       shape: EndpointWriteInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth,
       confirm: { preview: withChecks(deps, "pause_webhook_endpoint", pausePreview) },
       run: async (input, ctx) => {
@@ -223,6 +229,8 @@ export function createWebhooksEndpointWriteTools(
         "Resume a paused hosted webhook endpoint so its URL accepts deliveries again. Events sent while it was paused are not recovered.",
       shape: EndpointWriteInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: true,
       auth,
       confirm: { preview: withChecks(deps, "resume_webhook_endpoint", resumePreview) },
       run: async (input, ctx) => {

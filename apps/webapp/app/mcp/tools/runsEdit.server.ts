@@ -291,6 +291,8 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
         "Clear the idempotency key of a run, so a new trigger with the same key starts a new run instead of returning this one. The run ID starts with run_",
       shape: ResetRunIdempotencyKeyInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth: { action: "write", subject: "runs" },
       confirm: {
         preview: async (args, subject) => {
@@ -361,6 +363,8 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
         "Update the metadata of a run that has not finished. Pass metadata to replace it all, or operations to change single keys. The run ID starts with run_",
       shape: UpdateRunMetadataInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth: { action: "write", subject: "runs" },
       confirm: {
         preview: (args, subject) => metadataPreview(args, subject),
@@ -431,6 +435,8 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
       description: `Add tags to a run. A run can have up to ${MAX_TAGS_PER_RUN} tags. The run ID starts with run_`,
       shape: AddRunTagsInput.shape,
       approval: "configurable",
+      destructive: false,
+      openWorld: false,
       auth: { action: "write", subject: "runs" },
       confirm: {
         preview: async (args, subject) => {
@@ -530,6 +536,8 @@ export function createRunsEditTools(options: RunsEditOptions = {}): McpToolDefin
         "Change when a delayed run starts. Only runs that are still delayed can be rescheduled. The run ID starts with run_",
       shape: RescheduleRunInput.shape,
       approval: "configurable",
+      destructive: true,
+      openWorld: false,
       auth: { action: "write", subject: "runs" },
       confirm: {
         preview: async (args, subject) => {
