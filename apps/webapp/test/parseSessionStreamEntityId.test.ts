@@ -26,8 +26,23 @@ describe("parseSessionStreamEntityId", () => {
     });
   });
 
+  it("strips the runFriendlyId prefix from input-channel spans while preserving colons", () => {
+    expect(parseSessionStreamEntityId("run_123:sess_abc::in", "run_123")).toEqual({
+      sessionId: "sess_abc",
+      channel: undefined,
+      io: "in",
+    });
+
+    expect(parseSessionStreamEntityId("run_123:clerk:user_XXXX:v2:chat:in", "run_123")).toEqual({
+      sessionId: "clerk:user_XXXX:v2",
+      channel: "chat",
+      io: "in",
+    });
+  });
+
   it("returns null for malformed ids or invalid io direction", () => {
     expect(parseSessionStreamEntityId("::out")).toBeNull();
+    expect(parseSessionStreamEntityId("run_123:::in", "run_123")).toBeNull();
     expect(parseSessionStreamEntityId("sess_123:out")).toBeNull();
     expect(parseSessionStreamEntityId("sess_123::err")).toBeNull();
   });
