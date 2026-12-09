@@ -110,7 +110,7 @@ describe("executeQuery consumer label", () => {
       context: {},
     } as any);
 
-    expect(mocks.acquired.map(({ key }) => key)).toEqual([PROJECT.id, PROJECT.id]);
+    expect(mocks.acquired.map(({ key }) => key)).toEqual([`widgets:${PROJECT.id}`, PROJECT.id]);
     expect(consumers()).toEqual(["dashboard_widget", "dashboard_query"]);
   });
 

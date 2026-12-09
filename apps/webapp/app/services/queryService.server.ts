@@ -130,7 +130,19 @@ export type ExecuteQueryOptions<TOut extends z.ZodSchema> = Omit<
   skipQueryPeriodLimit?: boolean;
 };
 
-export type QueryConcurrencyLane = "user" | "alerts" | "mcp";
+export type QueryConcurrencyLane = "user" | "alerts" | "mcp" | "widgets";
+
+/** Dashboard widgets get their own lane; limit 0 puts them back on the shared lane. */
+export function widgetQueryConcurrency(): Pick<
+  ExecuteQueryOptions<z.ZodSchema>,
+  "concurrency" | "customOrgConcurrencyLimit"
+> {
+  const limit =
+    env.QUERY_WIDGETS_CONCURRENCY_LIMIT ?? env.METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT;
+  return limit > 0
+    ? { concurrency: { lane: "widgets" }, customOrgConcurrencyLimit: limit }
+    : { customOrgConcurrencyLimit: env.METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT };
+}
 
 export type QueryConsumer =
   | "remote_mcp"

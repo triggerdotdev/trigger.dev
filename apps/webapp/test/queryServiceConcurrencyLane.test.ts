@@ -45,6 +45,7 @@ import {
   executeQuery,
   type QueryConcurrencyLane,
   type QueryConcurrencyWaitOptions,
+  widgetQueryConcurrency,
 } from "~/services/queryService.server";
 
 const PREFIX = "qs-lane";
@@ -105,12 +106,38 @@ function run(lane: QueryConcurrencyLane, projectId = "proj_a", wait?: QueryConcu
   });
 }
 
-function withMcpLimit(limit: number) {
-  const before = env.QUERY_MCP_CONCURRENCY_LIMIT;
-  env.QUERY_MCP_CONCURRENCY_LIMIT = limit;
-  onTestFinished(() => {
-    env.QUERY_MCP_CONCURRENCY_LIMIT = before;
+function widget(projectId = "proj_a") {
+  return executeQuery({
+    name: "lane-test",
+    consumer: "dashboard_widget",
+    query: VALID,
+    scope: "environment",
+    organizationId: ORG,
+    projectId,
+    environmentId: `env_${projectId}`,
+    period: "1h",
+    history: { source: "API", skip: true },
+    ...widgetQueryConcurrency(),
   });
+}
+
+type LimitEnv =
+  | "QUERY_MCP_CONCURRENCY_LIMIT"
+  | "QUERY_WIDGETS_CONCURRENCY_LIMIT"
+  | "METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT";
+
+function withLimits(limits: Partial<Record<LimitEnv, number | undefined>>) {
+  const before = Object.fromEntries(
+    Object.keys(limits).map((name) => [name, env[name as LimitEnv]])
+  );
+  Object.assign(env, limits);
+  onTestFinished(() => {
+    Object.assign(env, before);
+  });
+}
+
+function withMcpLimit(limit: number) {
+  withLimits({ QUERY_MCP_CONCURRENCY_LIMIT: limit });
 }
 
 async function waitFor(check: () => Promise<boolean>, what: string) {
@@ -297,7 +324,7 @@ describe("executeQuery mcp lane", () => {
         prisma,
         redisOptions
       );
-      withMcpLimit(3);
+      withLimits({ QUERY_MCP_CONCURRENCY_LIMIT: 3, QUERY_WIDGETS_CONCURRENCY_LIMIT: 2 });
       const info = vi.spyOn(logger, "info");
       onTestFinished(() => {
         info.mockRestore();
@@ -315,9 +342,12 @@ describe("executeQuery mcp lane", () => {
       await hold("mcp:proj_c", 3);
       await redis.zadd(`${PREFIX}:waiters:mcp:proj_c`, Date.now() + 60_000, "other");
       await run("mcp", "proj_c", wait);
+      await hold("widgets:proj_e", 2);
+      await widget("proj_e");
       await fillGlobal(100);
       await run("user", "proj_d");
       await run("mcp", "proj_d", wait);
+      await widget("proj_f");
       await redis.del(`${PREFIX}:global`, `${PREFIX}:waiters:mcp:proj_c`);
 
       expect(afterSuccess).toBe(0);
@@ -330,9 +360,16 @@ describe("executeQuery mcp lane", () => {
         "user key_limit no wait",
         "mcp key_limit wait_timeout",
         "mcp key_limit waiters_full",
+        "widgets key_limit no wait",
         "user global_limit no wait",
         "mcp global_limit rejected",
+        "widgets global_limit no wait",
       ]);
+      expect(refusals()[3]?.[1]).toMatchObject({
+        lane: "widgets",
+        consumer: "dashboard_widget",
+        projectId: "proj_e",
+      });
       expect(
         refusals()
           .slice(0, 2)
@@ -386,6 +423,7 @@ describe("executeQuery mcp lane", () => {
 
       await run("user", "proj_a");
       await run("mcp", "proj_a");
+      await widget("proj_a");
       const plain = (name: string) =>
         ch.reader.query({ name, query: "SELECT 1 AS n", schema: z.any() })({});
       await withQueryLabels({ consumer: "alert", lane: "alerts" }, () => plain("labelled"));
@@ -406,9 +444,184 @@ describe("executeQuery mcp lane", () => {
           status: "ok",
         },
         { operation: "lane-test", consumer: "remote_mcp", concurrency_lane: "mcp", status: "ok" },
+        {
+          operation: "lane-test",
+          consumer: "dashboard_widget",
+          concurrency_lane: "widgets",
+          status: "ok",
+        },
         { operation: "labelled", consumer: "alert", concurrency_lane: "alerts", status: "ok" },
         { operation: "plain", consumer: undefined, concurrency_lane: undefined, status: "ok" },
       ]);
+    }
+  );
+});
+
+describe("executeQuery widgets lane", () => {
+  containerTestWithClickhouse(
+    "a full widgets lane does not block the other lanes, and the reverse",
+    async ({ clickhouseContainer, prisma, redisOptions }) => {
+      const { hold } = setup(clickhouseContainer.getConnectionUrl(), prisma, redisOptions);
+      withLimits({ QUERY_WIDGETS_CONCURRENCY_LIMIT: 2, QUERY_MCP_CONCURRENCY_LIMIT: 3 });
+
+      await hold("widgets:proj_a", 2);
+      const results = [await run("user"), await run("mcp"), await run("alerts"), await widget()];
+      await hold("proj_b", 3);
+      results.push(await widget("proj_b"));
+
+      expect(results.map((result) => result.success)).toEqual([true, true, true, false, true]);
+    }
+  );
+
+  containerTestWithClickhouse(
+    "the widgets and mcp lane settings switch each lane alone",
+    async ({ clickhouseContainer, prisma, redisOptions }) => {
+      setup(clickhouseContainer.getConnectionUrl(), prisma, redisOptions);
+      withLimits({ QUERY_WIDGETS_CONCURRENCY_LIMIT: 0, QUERY_MCP_CONCURRENCY_LIMIT: 3 });
+      holder.prisma = new Proxy(prisma, {
+        get: (target, prop) =>
+          prop === "customerQuery"
+            ? { findFirst: async () => null, create: async () => ({ id: "cq_1" }) }
+            : target[prop as keyof typeof target],
+      }) as unknown as Record<string | symbol, unknown>;
+      const environment = {
+        id: "env_proj_a",
+        organizationId: ORG,
+        projectId: "proj_a",
+      } as AuthenticatedEnvironment;
+      const lanes: unknown[] = [];
+
+      for (const [widgets, mcp] of [
+        [0, 3],
+        [3, 0],
+      ]) {
+        Object.assign(env, {
+          QUERY_WIDGETS_CONCURRENCY_LIMIT: widgets,
+          QUERY_MCP_CONCURRENCY_LIMIT: mcp,
+        });
+        const fromWidget = await widget();
+        const fromMcp = await runScopedQuery(environment, {
+          query: VALID,
+          scope: "environment",
+          period: "1h",
+        });
+        lanes.push([fromWidget.concurrencyLane, fromMcp.concurrencyLane]);
+      }
+
+      expect(lanes).toEqual([
+        ["user", "mcp"],
+        ["widgets", "user"],
+      ]);
+    }
+  );
+
+  containerTestWithClickhouse(
+    "the widgets lane limit falls back to the existing widget cap, an explicit limit wins",
+    async ({ clickhouseContainer, prisma, redisOptions }) => {
+      const { hold } = setup(clickhouseContainer.getConnectionUrl(), prisma, redisOptions);
+      withLimits({
+        QUERY_WIDGETS_CONCURRENCY_LIMIT: undefined,
+        METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT:
+          env.METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT,
+      });
+      const outcomes: unknown[] = [];
+
+      for (const [widgets, cap, projectId] of [
+        [undefined, 5, "proj_a"],
+        [2, 5, "proj_b"],
+      ] as const) {
+        Object.assign(env, {
+          QUERY_WIDGETS_CONCURRENCY_LIMIT: widgets,
+          METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT: cap,
+        });
+        const limit = widgets ?? cap;
+        await hold(`widgets:${projectId}`, limit - 1);
+        const last = await widget(projectId);
+        await hold(`widgets:${projectId}_full`, limit);
+        const over = await widget(`${projectId}_full`);
+        outcomes.push([last.success, over.concurrencyLane, over.success || over.error.message]);
+      }
+
+      expect(outcomes).toEqual(
+        [5, 2].map((limit) => [
+          true,
+          "widgets",
+          `You've exceeded your query concurrency of ${limit} for this project. Please try again later.`,
+        ])
+      );
+    }
+  );
+
+  containerTestWithClickhouse(
+    "widgets limit 0 puts widgets back on the shared key with the widget limit",
+    async ({ clickhouseContainer, prisma, redisOptions }) => {
+      const { hold } = setup(clickhouseContainer.getConnectionUrl(), prisma, redisOptions);
+      withLimits({
+        QUERY_WIDGETS_CONCURRENCY_LIMIT: 0,
+        METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT:
+          env.METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT,
+      });
+      const outcomes: unknown[] = [];
+
+      for (const [widgets, cap, projectId] of [
+        [0, 4, "proj_a"],
+        [undefined, 0, "proj_b"],
+      ] as const) {
+        Object.assign(env, {
+          QUERY_WIDGETS_CONCURRENCY_LIMIT: widgets,
+          METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT: cap,
+        });
+        await hold(projectId, cap);
+        const result = await widget(projectId);
+        outcomes.push([result.concurrencyLane, result.success || result.error.message]);
+      }
+
+      expect(outcomes).toEqual(
+        [4, 0].map((limit) => [
+          "user",
+          `You've exceeded your query concurrency of ${limit} for this project. Please try again later.`,
+        ])
+      );
+    }
+  );
+
+  containerTestWithClickhouse(
+    "a widget query releases the lane key it took after the lane is switched off",
+    async ({ clickhouseContainer, prisma, redisOptions }) => {
+      const { limiter, redis } = setup(
+        clickhouseContainer.getConnectionUrl(),
+        prisma,
+        redisOptions
+      );
+      withLimits({ QUERY_WIDGETS_CONCURRENCY_LIMIT: 3 });
+      const keys: string[] = [];
+      for (const method of ["acquire", "release"] as const) {
+        const original = limiter[method].bind(limiter) as (o: { key: string }) => unknown;
+        (limiter as any)[method] = (options: { key: string }) => {
+          keys.push(options.key);
+          return original(options);
+        };
+      }
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      holder.prisma = new Proxy(prisma, {
+        get: (target, prop) =>
+          prop === "project"
+            ? { findMany: async (args: any) => (await gate, target.project.findMany(args)) }
+            : target[prop as keyof typeof target],
+      }) as unknown as Record<string | symbol, unknown>;
+
+      const query = widget();
+      await waitFor(
+        async () => (await redis.zcard(`${PREFIX}:key:widgets:proj_a`)) === 1,
+        "widgets slot acquired"
+      );
+      env.QUERY_WIDGETS_CONCURRENCY_LIMIT = 0;
+      open();
+      await query;
+
+      expect(await redis.zcard(`${PREFIX}:key:widgets:proj_a`)).toBe(0);
+      expect(new Set(keys)).toEqual(new Set(["widgets:proj_a"]));
     }
   );
 });

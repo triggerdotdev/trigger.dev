@@ -2872,6 +2872,11 @@ const EnvironmentSchema = z
 
     // Metric widget concurrency limits
     METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT: z.coerce.number().int().default(30),
+    // Unset uses the widget limit above on the widgets lane; 0 sends widgets to the shared lane
+    QUERY_WIDGETS_CONCURRENCY_LIMIT: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.coerce.number().int().min(0).optional()
+    ),
 
     // Admin ClickHouse URL (for admin dashboard queries like missing models)
     ADMIN_CLICKHOUSE_URL: z
