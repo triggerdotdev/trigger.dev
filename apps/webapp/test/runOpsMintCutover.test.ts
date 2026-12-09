@@ -272,8 +272,6 @@ const GRACE_MS = env.RUN_OPS_MINT_FLIP_GRACE_MS;
 const STORES_DOWN = {
   RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: "redis://127.0.0.1:1",
   RUN_ENGINE_WAITPOINT_STORE_REDIS_URL: "redis://127.0.0.1:1",
-  REALTIME_BACKEND_NATIVE_ENABLED: "1",
-  REALTIME_BACKEND_DEFAULT: "native",
   TRIGGER_MOLLIFIER_ENABLED: "0",
 };
 // The enrolment rule's organisation flags, without the switch.
@@ -282,7 +280,6 @@ const RULE_FLAGS = {
   checkpointStoreEnabled: true,
   clickhouseFeedEnabled: true,
   waitpointStoreEnabled: true,
-  realtimeNativeOnly: true,
 };
 const SIMPLE = { keyed: false, token: false, delayed: false, debounced: false };
 const STATUSES = [

@@ -3,12 +3,6 @@ import { safeParseNaturalLanguageDurationAgo } from "@trigger.dev/core/v3/isomor
 import { randomUUID } from "node:crypto";
 import type { API_VERSIONS } from "~/api/versions";
 import { CURRENT_API_VERSION } from "~/api/versions";
-import {
-  type CachedLimitProvider,
-  type RealtimeEnvironment,
-  type RealtimeRequestOptions,
-  type RealtimeRunsParams,
-} from "../realtimeClient.server";
 import { logger } from "../logger.server";
 import {
   buildElectricSchemaHeader,
@@ -33,38 +27,25 @@ import { type RealtimeConcurrencyLimiter } from "./realtimeConcurrencyLimiter.se
 import { InMemoryReplayCursorStore, type ReplayCursorStore } from "./replayCursorStore.server";
 
 /** Widened with projectId so the tag-list feed can resolve ids via ClickHouse (needs org + project + env). */
-export type RealtimeListEnvironment = RealtimeEnvironment & { projectId: string };
-
-/** The realtime feeds the run routes depend on (single-run, tag-list, batch); both backends satisfy it. */
-export interface RealtimeStreamClient {
-  streamRun(
-    url: URL | string,
-    environment: RealtimeEnvironment,
-    runId: string,
-    apiVersion: API_VERSIONS,
-    requestOptions?: RealtimeRequestOptions,
-    clientVersion?: string,
-    signal?: AbortSignal
-  ): Promise<Response>;
-  streamRuns(
-    url: URL | string,
-    environment: RealtimeListEnvironment,
-    params: RealtimeRunsParams,
-    apiVersion: API_VERSIONS,
-    requestOptions?: RealtimeRequestOptions,
-    clientVersion?: string,
-    signal?: AbortSignal
-  ): Promise<Response>;
-  streamBatch(
-    url: URL | string,
-    environment: RealtimeListEnvironment,
-    batchId: string,
-    apiVersion: API_VERSIONS,
-    requestOptions?: RealtimeRequestOptions,
-    clientVersion?: string,
-    signal?: AbortSignal
-  ): Promise<Response>;
+interface CachedLimitProvider {
+  getCachedLimit: (organizationId: string, defaultValue: number) => Promise<number | undefined>;
 }
+
+export type RealtimeEnvironment = {
+  id: string;
+  organizationId: string;
+};
+
+export type RealtimeRunsParams = {
+  tags?: string[];
+  createdAt?: string;
+};
+
+export type RealtimeRequestOptions = {
+  skipColumns?: string[];
+};
+
+export type RealtimeListEnvironment = RealtimeEnvironment & { projectId: string };
 
 type WakeupReason = "notify" | "timeout" | "abort";
 
@@ -199,7 +180,7 @@ type ResponseHeaderInput = {
  * runs, and serializes their wire values once; this client owns the snapshot, the per-handle working-set
  * diff, the ClickHouse backstop, and the wire response (opaque `offset`/`handle`/`cursor` tokens).
  */
-export class NativeRealtimeClient implements RealtimeStreamClient {
+export class NativeRealtimeClient {
   #seq = 0;
   readonly #workingSetCache: BoundedTtlCache<WorkingSet>;
   /** Coalescing cache for the multi-run resolve+hydrate, keyed by (env, filter, columns), so identical filters share one resolve. */

@@ -1,6 +1,6 @@
 # Core local-dev stack: the minimum a contributor needs to boot the webapp.
 # For optional services (object store, observability, HTTP/2 proxy, chaos
-# tooling, ClickHouse UI, extra electric shard) see ./docker-compose.extras.yml
+# tooling, ClickHouse UI) see ./docker-compose.extras.yml
 # and the `pnpm run docker:full` script.
 #
 # Every host port is overridable via env vars from the root `.env` so multiple
@@ -176,21 +176,6 @@ services:
       MC_HOST_local: http://minioadmin:minioadmin@minio:9000
     command: ["mb", "--ignore-existing", "local/packets", "local/deployment-indexes"]
     restart: "no"
-
-  electric:
-    container_name: ${CONTAINER_PREFIX:-}electric
-    image: electricsql/electric:1.2.4@sha256:20da3d0b0e74926c5623392db67fd56698b9e374c4aeb6cb5cadeb8fea171c36
-    restart: always
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@database:5432/postgres?sslmode=disable
-      ELECTRIC_INSECURE: true
-      ELECTRIC_ENABLE_INTEGRATION_TESTING: true
-    networks:
-      - app_network
-    ports:
-      - "${ELECTRIC_HOST_PORT:-3060}:3000"
-    depends_on:
-      - database
 
   clickhouse:
     image: clickhouse/clickhouse-server:26.2.19.43@sha256:c2f2605585899d5103a0447daadbc0005f362200d5f0fcca7f40db3ca0dd36dd

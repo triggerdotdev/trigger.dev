@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
-import { resolveRealtimeStreamClient } from "~/services/realtime/resolveRealtimeStreamClient.server";
+import { getNativeRealtimeClient } from "~/services/realtime/nativeRealtimeClientInstance.server";
 import { anyResource, createLoaderApiRoute } from "~/services/routeBuilders/apiBuilder.server";
-import { UNSAFE_REALTIME_TAG_CHARS } from "~/v3/electricShape.server";
+
+/** Control chars, DEL, backslash and double quote are rejected in realtime tag filters. */
+const UNSAFE_REALTIME_TAG_CHARS = /[\x00-\x1f\x7f\\"]/;
 
 const SearchParamsSchema = z.object({
   tags: z
@@ -14,8 +16,6 @@ const SearchParamsSchema = z.object({
     .superRefine((tags, ctx) => {
       if (!tags) return;
       for (const tag of tags) {
-        // Mirror the runtime sanitiser's reject list so the API returns 400
-        // instead of a 500. Single quotes are allowed — escaped downstream.
         if (UNSAFE_REALTIME_TAG_CHARS.test(tag) || tag.length === 0) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -47,7 +47,7 @@ export const loader = createLoaderApiRoute(
   },
   async ({ searchParams, authentication, request, apiVersion }) => {
     // Resolve the native realtime client; it implements streamRuns.
-    const client = resolveRealtimeStreamClient();
+    const client = getNativeRealtimeClient();
 
     return client.streamRuns(
       request.url,

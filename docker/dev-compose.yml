@@ -34,19 +34,6 @@ services:
       - -c
       - shared_preload_libraries=pg_partman_bgw
 
-  electric:
-    container_name: electric-dev
-    image: electricsql/electric:1.2.4@sha256:20da3d0b0e74926c5623392db67fd56698b9e374c4aeb6cb5cadeb8fea171c36
-    restart: always
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres?sslmode=disable
-    networks:
-      - app_network
-    ports:
-      - "3060:3000"
-    depends_on:
-      - db
-
   clickhouse:
     image: bitnamilegacy/clickhouse:latest
     container_name: clickhouse-dev
@@ -100,7 +87,6 @@ services:
       - 3030:3030
     depends_on:
       - db
-      - electric
       - clickhouse
       - redis
     environment:

@@ -380,8 +380,6 @@ async function harness({ prisma14, prisma17, redisOptions }: any, options: Harne
   holder.residencyEnv = {
     RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: "redis://snapshot-store.invalid",
     RUN_ENGINE_WAITPOINT_STORE_REDIS_URL: "redis://waitpoint-store.invalid",
-    REALTIME_BACKEND_NATIVE_ENABLED: "1",
-    REALTIME_BACKEND_DEFAULT: "native",
     TRIGGER_MOLLIFIER_ENABLED: "0",
   };
   holder.split = true;
@@ -761,7 +759,6 @@ const NEVER_ON = {
   archiveStoreEnabled: true,
   archiveReadPathEnabled: true,
   outflowEnabled: true,
-  realtimeNativeOnly: true,
   waitpointStoreEnabled: true,
 };
 const ON = { ...NEVER_ON, runResidencyEnabled: true };
@@ -1497,20 +1494,6 @@ describe("a new root of an enrolled organisation, with a store under m", () => {
       const cases: Array<[string, Record<string, unknown>, Record<string, unknown>, string]> = [
         ["no snapshot store URL", { RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: "" }, {}, "cuid"],
         ["no waitpoint store URL", { RUN_ENGINE_WAITPOINT_STORE_REDIS_URL: "" }, {}, "cuid"],
-        [
-          "native realtime off, not native-only",
-          { REALTIME_BACKEND_NATIVE_ENABLED: "0" },
-          { realtimeNativeOnly: false },
-          "cuid",
-        ],
-        ["native-only, backend electric", { REALTIME_BACKEND_DEFAULT: "electric" }, {}, "gen2:m"],
-        ["native-only, backend shadow", { REALTIME_BACKEND_DEFAULT: "shadow" }, {}, "gen2:m"],
-        [
-          "native-only, native realtime off",
-          { REALTIME_BACKEND_NATIVE_ENABLED: "0" },
-          {},
-          "gen2:m",
-        ],
       ];
       const defaults = { ...holder.residencyEnv };
       for (const [name, envPatch, flagPatch, expected] of cases) {

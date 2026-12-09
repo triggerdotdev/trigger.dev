@@ -353,7 +353,6 @@ describe("createRootResidencyDecision", () => {
       activeRunStoreEnabled: true,
       checkpointStoreEnabled: true,
       clickhouseFeedEnabled: true,
-      realtimeNativeOnly: true,
       idempotencyStoreEnabled: true,
       batchStoreEnabled: true,
     };
@@ -378,8 +377,6 @@ describe("createRootResidencyDecision", () => {
       vi.stubEnv("RUN_OPS_SHARDS", undefined);
       vi.stubEnv("RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL", "redis://127.0.0.1:1");
       vi.stubEnv("RUN_ENGINE_WAITPOINT_STORE_REDIS_URL", "redis://127.0.0.1:1");
-      vi.stubEnv("REALTIME_BACKEND_NATIVE_ENABLED", "1");
-      vi.stubEnv("REALTIME_BACKEND_DEFAULT", "native");
       vi.stubEnv("TRIGGER_MOLLIFIER_ENABLED", "0");
       try {
         const { rootResidency: production } = await import("./resolveRootResidency.server");

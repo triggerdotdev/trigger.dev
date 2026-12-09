@@ -599,10 +599,6 @@ const EnvironmentSchema = z
     // Global default for internalApiOriginEnabled when an org hasn't set it.
     INTERNAL_API_ORIGIN_ENABLED: z.string().default("0"),
     STREAM_ORIGIN: z.string().optional(),
-    ELECTRIC_ORIGIN: z.string().default("http://localhost:3060"),
-    // A comma separated list of electric origins to shard into different electric instances by environmentId
-    // example: "http://localhost:3060,http://localhost:3061,http://localhost:3062"
-    ELECTRIC_ORIGIN_SHARDS: z.string().optional(),
     APP_ENV: z.string().default(process.env.NODE_ENV),
     SERVICE_NAME: z.string().default("trigger.dev webapp"),
     SENTRY_DSN: z.string().optional(),
@@ -815,11 +811,7 @@ const EnvironmentSchema = z
       .int()
       .default(24 * 60 * 60 * 1000), // 1 day in milliseconds
 
-    // Master switch for the native realtime backend; off = Electric serves everything, publishes no-op.
-    REALTIME_BACKEND_NATIVE_ENABLED: z.string().default("0"),
-    // Backend that serves the realtime run feed when REALTIME_BACKEND_NATIVE_ENABLED is on.
-    REALTIME_BACKEND_DEFAULT: z.enum(["electric", "native", "shadow"]).default("electric"),
-    // Live long-poll backstop hold (ms); matches Electric's ~20s cadence.
+    // Live long-poll backstop hold (ms).
     REALTIME_BACKEND_NATIVE_LIVE_POLL_TIMEOUT_MS: z.coerce.number().int().default(20_000),
     // Jitter ratio on the live-poll hold (0.15 = ±15%) to avoid synchronized refetch herds.
     REALTIME_BACKEND_NATIVE_LIVE_POLL_JITTER_RATIO: z.coerce.number().default(0.15),

@@ -39,11 +39,7 @@ import {
 } from "./utils/prismaErrors";
 import { singleton } from "./utils/singleton";
 import { registerDatabaseMetricsSource } from "./utils/databaseMetrics.server";
-import {
-  isSplitEnabled,
-  assertShardsRequireSplit,
-  assertSplitRealtimeInterlock,
-} from "./v3/runOpsMigration/splitMode.server";
+import { isSplitEnabled, assertShardsRequireSplit } from "./v3/runOpsMigration/splitMode.server";
 import { computeRunOpsSplitReadEnabled } from "./v3/runOpsMigration/runOpsSplitReadGate";
 import { resolveRunOpsPoolKnobs } from "./v3/runOpsPoolKnobs.server";
 import { buildRunOpsShardTable } from "./v3/runOpsShardTable";
@@ -781,13 +777,6 @@ export async function assertRunOpsSplitSentinel(): Promise<void> {
     shards: env.RUN_OPS_SHARDS,
   });
   if (!env.RUN_OPS_SPLIT_ENABLED) return;
-  // Realtime interlock (synchronous): Electric replicates only from the control-plane
-  // DB, so split-on without the native realtime backend leaves NEW-resident runs
-  // invisible and hangs every subscription. Fail fast before the async DB probe.
-  assertSplitRealtimeInterlock({
-    splitEnabled: env.RUN_OPS_SPLIT_ENABLED,
-    nativeRealtimeEnabled: env.REALTIME_BACKEND_NATIVE_ENABLED === "1",
-  });
   const ok = await isSplitEnabled();
   if (!ok) {
     throw new Error(

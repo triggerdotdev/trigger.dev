@@ -1,14 +1,14 @@
 ---
 title: "How Realtime works"
 sidebarTitle: "How it works"
-description: "Technical architecture behind Trigger.dev's real-time run updates, built on Electric SQL and PostgreSQL syncing."
+description: "Technical architecture behind Trigger.dev's real-time run updates."
 ---
 
 This page covers the infrastructure behind **run updates** (status, metadata, tags). [Streaming](/tasks/streams) uses a separate transport.
 
 ## Architecture
 
-The run updates system is built on top of [Electric SQL](https://electric-sql.com/), an open-source PostgreSQL syncing engine. The Trigger.dev API wraps Electric SQL and provides a simple API to subscribe to [runs](/runs) and get updates as they happen.
+The Trigger.dev API serves run updates over HTTP long-polling, using the [Electric SQL](https://electric-sql.com/) shape protocol. When a run changes, the API notifies the open subscriptions for that run, its tags or its batch, and they receive the new state. You can subscribe to [runs](/runs) and get updates as they happen.
 
 ## Run changes
 

@@ -20,8 +20,6 @@ import { type HotStandby, startHotStandby } from "./hotStandby";
 import { getTaskMetadata, logCleanup, logSetup } from "./logs";
 import { type MinIOConnectionConfig, type StartedMinIOContainer, MinIOContainer } from "./minio";
 import {
-  createClickHouseContainer,
-  createElectricContainer,
   createPostgresContainer,
   createRedisContainer,
   postgresUriWithDatabase,
@@ -79,14 +77,8 @@ type RedisContext = NetworkContext & {
   redisOptions: RedisOptions;
 };
 
-type ElectricContext = {
-  electricOrigin: string;
-};
-
 export type ContainerContext = NetworkContext & PostgresContext & RedisContext & ClickhouseContext;
 export type PostgresAndRedisContext = NetworkContext & PostgresContext & RedisContext;
-export type ContainerWithElectricAndRedisContext = ContainerContext & ElectricContext;
-export type ContainerWithElectricContext = NetworkContext & PostgresContext & ElectricContext;
 
 export type {
   StartedClickHouseContainer,
@@ -724,54 +716,6 @@ export const isolatedRedisTest = test.extend<RedisContext>({
   redisOptions,
 });
 
-const electricOrigin = async (
-  {
-    postgresContainer,
-    network,
-    task,
-  }: { postgresContainer: StartedPostgreSqlContainer; network: StartedNetwork } & TestContext,
-  use: Use<string>
-) => {
-  const {
-    origin,
-    container,
-    metadata: _metadata,
-  } = await withContainerSetup({
-    name: "electricContainer",
-    task,
-    setup: createElectricContainer(postgresContainer, network),
-  });
-
-  await useContainer("electricContainer", { container, task, use: () => use(origin) });
-};
-
-const clickhouseContainer = async (
-  { network, task }: { network: StartedNetwork } & TestContext,
-  use: Use<StartedClickHouseContainer>
-) => {
-  const { container, metadata: _metadata } = await withContainerSetup({
-    name: "clickhouseContainer",
-    task,
-    setup: createClickHouseContainer(network),
-  });
-
-  await useContainer("clickhouseContainer", { container, task, use: () => use(container) });
-};
-
-const clickhouseClient = async (
-  { clickhouseContainer, task }: { clickhouseContainer: StartedClickHouseContainer } & TestContext,
-  use: Use<ClickHouseClient>
-) => {
-  const testName = task.name;
-  const client = createClient({ url: clickhouseContainer.getConnectionUrl() });
-
-  try {
-    await use(client);
-  } finally {
-    await logCleanup("clickhouseClient", client.close(), { testName });
-  }
-};
-
 type ClickhouseContext = {
   network: StartedNetwork;
   clickhouseContainer: StartedClickHouseContainer;
@@ -968,24 +912,6 @@ export const replicationContainerTest = test.extend<ReplicationContainerTestCont
   clickhouseContainer: [bootWorkerClickhouse, { scope: "worker" }],
   resetClickhouse: [truncateClickhouseFixture, { auto: true }],
   clickhouseClient: scopedClickhouseClient,
-});
-
-export const containerWithElectricTest = test.extend<ContainerWithElectricContext>({
-  network,
-  postgresContainer,
-  prisma,
-  electricOrigin,
-});
-
-export const containerWithElectricAndRedisTest = test.extend<ContainerWithElectricAndRedisContext>({
-  network,
-  postgresContainer,
-  prisma,
-  redisContainer,
-  redisOptions,
-  electricOrigin,
-  clickhouseContainer,
-  clickhouseClient,
 });
 
 // Boot minio once per worker; reset the bucket per test (auto fixture).

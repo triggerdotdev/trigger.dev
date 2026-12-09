@@ -106,8 +106,8 @@ vi.mock("~/services/requestIdempotencyInstance.server", () => ({
 // Realtime stream client (orthogonal). Under lag the realtime loader 404s at the resource gate
 // before reaching it; stubbing it just keeps the import light. `getRequestAbortSignal` is likewise only
 // reached on the found path, so httpAsyncStorage.server is left real (the logger needs getHttpContext).
-vi.mock("~/services/realtime/resolveRealtimeStreamClient.server", () => ({
-  resolveRealtimeStreamClient: () => ({
+vi.mock("~/services/realtime/nativeRealtimeClientInstance.server", () => ({
+  getNativeRealtimeClient: () => ({
     streamBatch: async () => new Response("stream", { status: 200 }),
   }),
 }));

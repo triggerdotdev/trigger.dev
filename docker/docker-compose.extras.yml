@@ -6,7 +6,6 @@
 # volume namespace. Tear down with `pnpm run docker:full:stop`.
 #
 # Includes:
-#   - electric-shard-1:   second Electric instance for multi-shard testing
 #   - ch-ui:              ClickHouse browser UI
 #   - toxiproxy:          chaos / flake testing
 #   - nginx-h2:           HTTP/2 reverse proxy
@@ -23,21 +22,6 @@ networks:
     external: false
 
 services:
-  electric-shard-1:
-    container_name: ${CONTAINER_PREFIX:-}electric-shard-1
-    image: electricsql/electric:1.2.4@sha256:20da3d0b0e74926c5623392db67fd56698b9e374c4aeb6cb5cadeb8fea171c36
-    restart: always
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@database:5432/postgres?sslmode=disable
-      ELECTRIC_INSECURE: true
-      ELECTRIC_REPLICATION_STREAM_ID: "triggershard1"
-    networks:
-      - app_network
-    ports:
-      - "${ELECTRIC_SHARD_1_HOST_PORT:-3061}:3000"
-    depends_on:
-      - database
-
   ch-ui:
     image: ghcr.io/caioricciuti/ch-ui:latest@sha256:288abf7103d6e0f45527ee835ee79bd1e0bfb82d55dc514fb3cf43816306b538
     restart: always

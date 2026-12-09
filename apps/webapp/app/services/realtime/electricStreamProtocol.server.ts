@@ -5,14 +5,7 @@
  * `up-to-date` is the only control message that makes the client emit, and re-sending a full row is idempotent.
  */
 
-export type ElectricColumnType =
-  | "text"
-  | "timestamp"
-  | "int4"
-  | "int8"
-  | "float8"
-  | "bool"
-  | "jsonb";
+type ElectricColumnType = "text" | "timestamp" | "int4" | "int8" | "float8" | "bool" | "jsonb";
 
 type ElectricColumn = {
   name: string;
@@ -23,8 +16,8 @@ type ElectricColumn = {
   emptyArrayAsNull?: boolean;
 };
 
-/** Columns the realtime run feed exposes; keep in sync with `DEFAULT_ELECTRIC_COLUMNS`. `type`/`dims` drive the schema header and value encoding. */
-export const RUN_ELECTRIC_COLUMNS: ReadonlyArray<ElectricColumn> = [
+/** Columns the realtime run feed exposes. `type`/`dims` drive the schema header and value encoding. */
+const RUN_ELECTRIC_COLUMNS: ReadonlyArray<ElectricColumn> = [
   { name: "id", type: "text" },
   { name: "taskIdentifier", type: "text" },
   { name: "createdAt", type: "timestamp" },

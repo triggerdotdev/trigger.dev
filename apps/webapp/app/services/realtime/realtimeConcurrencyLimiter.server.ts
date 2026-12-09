@@ -12,8 +12,7 @@ export type RealtimeConcurrencyLimiterOptions = {
 };
 
 /**
- * Per-environment concurrent-connection limiter for realtime long-polls; a standalone copy of the limiter in
- * `realtimeClient.server.ts` (identical Lua + key shape, different key prefix) so the native backend tracks independently.
+ * Per-environment concurrent-connection limiter for realtime long-polls.
  */
 export class RealtimeConcurrencyLimiter {
   private redis: RedisClient;

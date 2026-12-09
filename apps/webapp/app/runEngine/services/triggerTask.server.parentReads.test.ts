@@ -728,7 +728,6 @@ describe("RunEngineTriggerTaskService children of MemoryDB runs", () => {
           waitpointStoreEnabled: true,
           checkpointStoreEnabled: true,
           clickhouseFeedEnabled: true,
-          realtimeNativeOnly: true,
           idempotencyStoreEnabled: true,
           batchStoreEnabled: true,
           archiveStoreEnabled: true,

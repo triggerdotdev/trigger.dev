@@ -4,7 +4,6 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   computeSplitEnabled,
   assertShardsRequireSplit,
-  assertSplitRealtimeInterlock,
 } from "~/v3/runOpsMigration/splitMode.server";
 import { probeDistinctDatabases } from "~/v3/runOpsMigration/distinctDbSentinel.server";
 
@@ -130,29 +129,6 @@ describe("computeSplitEnabled shard targets", () => {
       { probe }
     );
     expect(probe).not.toHaveBeenCalled();
-  });
-});
-
-describe("assertSplitRealtimeInterlock (pure)", () => {
-  it("throws when split is on but the native realtime backend is off", () => {
-    expect(() =>
-      assertSplitRealtimeInterlock({ splitEnabled: true, nativeRealtimeEnabled: false })
-    ).toThrowError(/native realtime backend|REALTIME_BACKEND_NATIVE_ENABLED/i);
-  });
-
-  it("does not throw when split is on and the native realtime backend is on", () => {
-    expect(() =>
-      assertSplitRealtimeInterlock({ splitEnabled: true, nativeRealtimeEnabled: true })
-    ).not.toThrow();
-  });
-
-  it("does not throw when split is off, regardless of the native realtime backend", () => {
-    expect(() =>
-      assertSplitRealtimeInterlock({ splitEnabled: false, nativeRealtimeEnabled: false })
-    ).not.toThrow();
-    expect(() =>
-      assertSplitRealtimeInterlock({ splitEnabled: false, nativeRealtimeEnabled: true })
-    ).not.toThrow();
   });
 });
 

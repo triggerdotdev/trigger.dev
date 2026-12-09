@@ -363,8 +363,6 @@ type RuleDeps = Parameters<typeof createRunResidencyAllowedResolver>[0];
 const ENROLLED_ENV: RuleDeps["env"] = {
   RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL: "redis://127.0.0.1:7101",
   RUN_ENGINE_WAITPOINT_STORE_REDIS_URL: "redis://127.0.0.1:7101",
-  REALTIME_BACKEND_NATIVE_ENABLED: "1",
-  REALTIME_BACKEND_DEFAULT: "native",
   TRIGGER_MOLLIFIER_ENABLED: "1",
 };
 
@@ -569,50 +567,9 @@ describe("createRunResidencyAllowedResolver", () => {
     ["activeRunStoreEnabled removed", {}, { activeRunStoreEnabled: undefined }],
     ["checkpointStoreEnabled removed", {}, { checkpointStoreEnabled: undefined }],
     ["clickhouseFeedEnabled removed", {}, { clickhouseFeedEnabled: undefined }],
-    ['REALTIME_BACKEND_NATIVE_ENABLED "0"', { env: { REALTIME_BACKEND_NATIVE_ENABLED: "0" } }, {}],
-    [
-      'REALTIME_BACKEND_NATIVE_ENABLED "true"',
-      { env: { REALTIME_BACKEND_NATIVE_ENABLED: "true" } },
-      {},
-    ],
-    ['REALTIME_BACKEND_DEFAULT "electric"', { env: { REALTIME_BACKEND_DEFAULT: "electric" } }, {}],
-    ['REALTIME_BACKEND_DEFAULT "shadow"', { env: { REALTIME_BACKEND_DEFAULT: "shadow" } }, {}],
     ["mollifierEnabled: true", {}, { mollifierEnabled: true }],
   ])("refuses with %s", async (_name, deps, flags) => {
     expect(await enrolledRule(deps).rule(enrolledFlags(flags))).toBe(false);
-  });
-
-  const realtimeChanges: [string, Parameters<typeof enrolledRule>[0], Record<string, unknown>][] = [
-    ["native disabled", { env: { REALTIME_BACKEND_NATIVE_ENABLED: "0" } }, {}],
-    ['"electric"', { env: { REALTIME_BACKEND_DEFAULT: "electric" } }, {}],
-    ['"shadow"', { env: { REALTIME_BACKEND_DEFAULT: "shadow" } }, {}],
-  ];
-
-  // Catches: realtimeNativeOnly read as "and" with the backend, or coerced from a string.
-  it.each(
-    realtimeChanges.flatMap(([name, deps, flags]) =>
-      (
-        [
-          [true, true],
-          [false, false],
-          ["true", false],
-        ] as const
-      ).map(
-        ([nativeOnly, expected]) =>
-          [
-            `${name}, realtimeNativeOnly ${JSON.stringify(nativeOnly)}`,
-            deps,
-            flags,
-            nativeOnly,
-            expected,
-          ] as const
-      )
-    )
-  )("realtime %s", async (_name, deps, flags, nativeOnly, expected) => {
-    const result = await enrolledRule(deps).rule(
-      enrolledFlags({ ...flags, realtimeNativeOnly: nativeOnly })
-    );
-    expect(result).toBe(expected);
   });
 
   // Catches: the mollifier condition reading the global value or ignoring the process switch.

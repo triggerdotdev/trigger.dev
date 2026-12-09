@@ -44,7 +44,6 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8030}
       LOGIN_ORIGIN: ${LOGIN_ORIGIN:-http://localhost:8030}
       API_ORIGIN: ${API_ORIGIN:-http://localhost:8030}
-      ELECTRIC_ORIGIN: http://electric:3000
       # Realtime streams v2, backed by the bundled s2-lite service. This powers
       # AI-agent token streaming and run streams. Point the endpoint at a hosted
       # S2 (https://s2.dev) instead by overriding these and setting an access token.
@@ -140,25 +139,6 @@ services:
       - webapp
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
-  electric:
-    image: electricsql/electric:${ELECTRIC_IMAGE_TAG:-1.2.4}
-    restart: ${RESTART_POLICY:-unless-stopped}
-    logging: *logging-config
-    depends_on:
-      - postgres
-    networks:
-      - webapp
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/main?schema=public&sslmode=disable}
-      ELECTRIC_INSECURE: true
-      ELECTRIC_USAGE_REPORTING: false
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/v1/health"]
       interval: 10s
       timeout: 5s
       retries: 5

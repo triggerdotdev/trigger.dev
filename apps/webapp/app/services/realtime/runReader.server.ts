@@ -14,7 +14,7 @@ import { RESERVED_COLUMNS, type RealtimeRunRow } from "./electricStreamProtocol.
  * `RunListResolver` interface (the tag/list filter -> id-set seam, implemented over ClickHouse).
  */
 
-/** The TaskRun columns the realtime feed projects (mirrors DEFAULT_ELECTRIC_COLUMNS). */
+/** The TaskRun columns the realtime feed projects. */
 const RUN_HYDRATOR_SELECT = {
   id: true,
   taskIdentifier: true,

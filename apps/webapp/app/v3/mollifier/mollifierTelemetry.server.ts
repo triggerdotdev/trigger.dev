@@ -46,7 +46,7 @@ export function recordDecision(outcome: DecisionOutcome, opts: RecordDecisionOpt
 
 // Counts subscriptions hitting `/realtime/v1/runs/<id>` for a run that
 // lives only in the mollifier buffer (no PG row yet). The route opens
-// the Electric stream anyway so the eventual drainer-INSERT propagates
+// the realtime stream anyway so the eventual drainer-INSERT propagates
 // to the client; this counter is the signal of how often customers
 // subscribe inside the buffered window.
 

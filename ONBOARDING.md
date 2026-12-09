@@ -49,7 +49,7 @@ corepack pnpm install
 Four services and the webapp. Run from the repo root.
 
 ```bash
-# 1. Core dev services: Postgres, Redis, Electric, MinIO, ClickHouse, s2-lite
+# 1. Core dev services: Postgres, Redis, MinIO, ClickHouse, s2-lite
 corepack pnpm run docker
 
 # 2. Config
@@ -206,7 +206,7 @@ Follow the repo PR workflow:
 ## 9. Quick reference
 
 - **Webapp:** http://localhost:3030 (port comes from `REMIX_APP_PORT`, falling back to `PORT`/3030).
-- **Default docker services:** Postgres 5432, Redis 6379, ClickHouse HTTP 8123 (`default:password`), MinIO, Electric, s2-lite.
+- **Default docker services:** Postgres 5432, Redis 6379, ClickHouse HTTP 8123 (`default:password`), MinIO, s2-lite.
 - **Feature flag:** `hasWebhooksAccess` (admins bypass).
 - **Seed data:** `corepack pnpm --filter webapp run db:seed:webhooks` (append `-- <n>` for deliveries per endpoint).
 - **Must-set env for data to show:** `WEBHOOK_DELIVERIES_REPLICATION_ENABLED=1` and `WEBHOOK_DELIVERIES_REPLICATION_CLICKHOUSE_URL=http://default:password@localhost:8123`.

@@ -132,8 +132,8 @@ vi.mock("~/services/realtime/s2realtimeStreams.server", () => ({
 vi.mock("~/services/realtime/v1StreamsGlobal.server", () => ({
   getRealtimeStreamInstance: () => new streamMarker.S2Marker(),
 }));
-vi.mock("~/services/realtime/resolveRealtimeStreamClient.server", () => ({
-  resolveRealtimeStreamClient: () => ({
+vi.mock("~/services/realtime/nativeRealtimeClientInstance.server", () => ({
+  getNativeRealtimeClient: () => ({
     streamRun: async () => new Response("marker:streamRun", { status: 200 }),
   }),
 }));

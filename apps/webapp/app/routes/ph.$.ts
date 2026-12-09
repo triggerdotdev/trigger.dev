@@ -7,8 +7,7 @@ import { logger } from "~/services/logger.server";
 // analytics is served first-party and forwarded to PostHog Cloud server-side.
 // Asset requests (recorder script, array bundles) go to the assets host and
 // everything else (ingest, feature flags, session recording) to the ingest
-// host, as PostHog's reverse-proxy docs require. Streaming and header handling
-// mirror the Electric proxy in longPollingFetch.ts.
+// host, as PostHog's reverse-proxy docs require.
 
 const PH_PREFIX = "/ph";
 
@@ -64,7 +63,7 @@ async function proxyToPostHog(request: Request): Promise<Response> {
   try {
     upstream = await fetch(upstreamUrl, init);
 
-    // Strip encoding headers that can misdescribe the proxied body (see longPollingFetch).
+    // Strip encoding headers that can misdescribe the proxied body.
     const responseHeaders = new Headers(upstream.headers);
     responseHeaders.delete("content-encoding");
     responseHeaders.delete("content-length");

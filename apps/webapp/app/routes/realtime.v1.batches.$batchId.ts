@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
-import { resolveRealtimeStreamClient } from "~/services/realtime/resolveRealtimeStreamClient.server";
+import { getNativeRealtimeClient } from "~/services/realtime/nativeRealtimeClientInstance.server";
 import { anyResource, createLoaderApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { resolveBatchTaskRunForRealtime } from "~/v3/realtime/resolveBatchForRealtime.server";
 
@@ -29,7 +29,7 @@ export const loader = createLoaderApiRoute(
   },
   async ({ authentication, request, resource: batchRun, apiVersion }) => {
     // Resolve the native realtime client; it implements streamBatch.
-    const client = resolveRealtimeStreamClient();
+    const client = getNativeRealtimeClient();
 
     return client.streamBatch(
       request.url,

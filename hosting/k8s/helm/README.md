@@ -115,7 +115,7 @@ This chart deploys the following components:
 
 ## Configuration
 
-Realtime run subscriptions use the native backend with the configured Redis, PostgreSQL, and ClickHouse services. Before upgrading, unset the global `realtimeBackend` feature flag and any organization overrides, or set them to `native`. Organization overrides take precedence over the global flag, which takes precedence over the environment default. Values of `electric` or `shadow` select the removed Electric service and break run subscriptions.
+Realtime run subscriptions use the configured Redis, PostgreSQL, and ClickHouse services.
 
 ### Basic Configuration
 

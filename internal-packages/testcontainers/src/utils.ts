@@ -1,5 +1,3 @@
-import { createClient } from "@clickhouse/client";
-import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedRedisContainer } from "@testcontainers/redis";
 import { RedisContainer } from "@testcontainers/redis";
@@ -17,10 +15,13 @@ import {
 import path from "path";
 import { Client } from "pg";
 import { isDebug } from "std-env";
-import type { StartedNetwork, StartedTestContainer } from "testcontainers";
-import { GenericContainer, Wait } from "testcontainers";
+import {
+  type GenericContainer,
+  type StartedNetwork,
+  type StartedTestContainer,
+  Wait,
+} from "testcontainers";
 import type { TestContext } from "vitest";
-import { ClickHouseContainer, runClickhouseMigrations } from "./clickhouse";
 import { getContainerMetadata, getTaskMetadata, logCleanup, logSetup } from "./logs";
 
 async function tryCatch<T, E = Error>(promise: Promise<T>): Promise<[E, null] | [null, T]> {
@@ -241,28 +242,6 @@ export async function createStandalonePostgresContainer() {
   return { url: container.getConnectionUri(), container };
 }
 
-export async function createClickHouseContainer(network: StartedNetwork) {
-  const container = await withCiResourceLimits(new ClickHouseContainer())
-    .withNetwork(network)
-    .start();
-
-  const client = createClient({
-    url: container.getConnectionUrl(),
-  });
-
-  await client.ping();
-
-  const migrationsPath = path.resolve(__dirname, "../../clickhouse/schema");
-
-  await runClickhouseMigrations(client, migrationsPath);
-
-  return {
-    url: container.getConnectionUrl(),
-    container,
-    network,
-  };
-}
-
 export async function createRedisContainer({
   port,
   network,
@@ -335,33 +314,6 @@ async function verifyRedisConnection(container: StartedRedisContainer) {
   } finally {
     await redis.quit();
   }
-}
-
-export async function createElectricContainer(
-  postgresContainer: StartedPostgreSqlContainer,
-  network: StartedNetwork
-) {
-  const databaseUrl = `postgresql://${postgresContainer.getUsername()}:${postgresContainer.getPassword()}@${postgresContainer.getIpAddress(
-    network.getName()
-  )}:5432/${postgresContainer.getDatabase()}?sslmode=disable`;
-
-  const container = await withCiResourceLimits(
-    new GenericContainer(
-      "electricsql/electric:1.2.4@sha256:20da3d0b0e74926c5623392db67fd56698b9e374c4aeb6cb5cadeb8fea171c36"
-    )
-  )
-    .withExposedPorts(3000)
-    .withNetwork(network)
-    .withEnvironment({
-      DATABASE_URL: databaseUrl,
-      ELECTRIC_INSECURE: "true",
-    })
-    .start();
-
-  return {
-    container,
-    origin: `http://${container.getHost()}:${container.getMappedPort(3000)}`,
-  };
 }
 
 export function assertNonNullable<T>(value: T): asserts value is NonNullable<T> {

@@ -1,4 +1,3 @@
-import { env } from "~/env.server";
 import { engine } from "~/v3/runEngine.server";
 import { logger } from "../logger.server";
 import { publishChangeRecord } from "./runChangeNotifierInstance.server";
@@ -7,14 +6,10 @@ import { publishChangeRecord } from "./runChangeNotifierInstance.server";
  * Builds and publishes a self-describing `ChangeRecord` for the lifecycle events whose engine-bus payload
  * already carries env + tags + batchId. Terminal transitions, runAttemptFailed, and runMetadataUpdated publish
  * from `runEngineHandlers.server.ts` instead. Coverage isn't exhaustive — a dropped transition only adds latency
- * because the consumer has a periodic backstop full-resolve. The env master switch is `REALTIME_BACKEND_NATIVE_ENABLED`.
+ * because the consumer has a periodic backstop full-resolve.
  */
 export function registerRunChangeNotifierHandlers() {
-  // Return truthy in every path so singleton() caches this factory and never re-runs it (re-running would attach duplicate engine-bus listeners on dev reload).
-  if (env.REALTIME_BACKEND_NATIVE_ENABLED !== "1") {
-    return true;
-  }
-
+  // Return truthy so singleton() caches this factory and never re-runs it (re-running would attach duplicate engine-bus listeners on dev reload).
   // Run created: the first signal for a brand-new run (born QUEUED with no status transition), so it surfaces before ClickHouse ingests it.
   engine.eventBus.on("runCreated", ({ run, environment }) => {
     publishChangeRecord({

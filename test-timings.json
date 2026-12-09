@@ -341,7 +341,6 @@
   "apps/webapp/test/realtime/runChangeNotifier.test.ts": 3207,
   "apps/webapp/test/realtime/runReaderProjection.test.ts": 3,
   "apps/webapp/test/realtime/runReaderReadThrough.test.ts": 8141,
-  "apps/webapp/test/realtime/shadowCompare.test.ts": 4,
   "apps/webapp/test/realtime/streamRegistrationRouting.test.ts": 5721,
   "apps/webapp/test/realtimeClient.test.ts": 1,
   "apps/webapp/test/realtimeServices.replicaLag.test.ts": 4498,

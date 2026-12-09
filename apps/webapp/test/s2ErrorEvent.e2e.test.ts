@@ -44,8 +44,6 @@ beforeAll(async () => {
   server = await startSessionStreamTestServer({
     extraEnv: {
       REALTIME_STREAMS_S2_ENDPOINT: proxyEndpoint,
-      REALTIME_BACKEND_NATIVE_ENABLED: "1",
-      REALTIME_BACKEND_DEFAULT: "native",
     },
   });
   proxy.setTarget(server.s2.endpoint);

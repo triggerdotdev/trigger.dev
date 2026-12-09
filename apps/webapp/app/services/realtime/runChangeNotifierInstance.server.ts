@@ -6,9 +6,8 @@ import { RunChangeNotifier, type ChangeRecordInput } from "./runChangeNotifier.s
 
 /**
  * Process-singleton wiring for the RunChangeNotifier plus the gated convenience functions write sites
- * delegate to. The notifier is constructed lazily, so `REALTIME_BACKEND_NATIVE_ENABLED=0` (default) opens no Redis connections.
+ * delegate to. The notifier is constructed lazily, on the first publish or subscribe.
  */
-const nativeBackendEnabled = env.REALTIME_BACKEND_NATIVE_ENABLED === "1";
 
 function initializeRunChangeNotifier(): RunChangeNotifier {
   const clusterMode = env.REALTIME_BACKEND_NATIVE_PUBSUB_REDIS_CLUSTER_MODE_ENABLED === "1";
@@ -65,12 +64,8 @@ export function getRunChangeNotifier(): RunChangeNotifier {
   return singleton("runChangeNotifier", initializeRunChangeNotifier);
 }
 
-/** Fire-and-forget publish of a run-changed record. No-op (and no notifier construction)
- * when disabled, so publish sites can call it unconditionally. */
+/** Fire-and-forget publish of a run-changed record. */
 export function publishChangeRecord(input: ChangeRecordInput): void {
-  if (!nativeBackendEnabled) {
-    return;
-  }
   // Publish runs on the run-engine event bus / metadata flush loop; lazy init + encoding happen
   // before the notifier's own try/catch, so guard the whole call — it must never throw at its caller.
   try {

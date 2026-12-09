@@ -15,7 +15,6 @@ type ReadGlobalFlags = () => Partial<FeatureFlagCatalog> | undefined;
 export const OTHER_PROJECT_FLAGS = {
   activeRunStoreEnabled: "activeRunStoreEnabled",
   clickhouseFeedEnabled: "clickhouseFeedEnabled",
-  realtimeNativeOnly: "realtimeNativeOnly",
   archiveStoreEnabled: "archiveStoreEnabled",
   archiveReadPathEnabled: "archiveReadPathEnabled",
 } as const;
@@ -79,8 +78,6 @@ type RunResidencyAllowedDeps = {
     typeof env,
     | "RUN_ENGINE_SNAPSHOT_STORE_REDIS_URL"
     | "RUN_ENGINE_WAITPOINT_STORE_REDIS_URL"
-    | "REALTIME_BACKEND_NATIVE_ENABLED"
-    | "REALTIME_BACKEND_DEFAULT"
     | "TRIGGER_MOLLIFIER_ENABLED"
   >;
   isSplitEnabled: () => Promise<boolean>;
@@ -117,9 +114,6 @@ export function createRunResidencyAllowedResolver(deps: RunResidencyAllowedDeps)
         read(OTHER_PROJECT_FLAGS.activeRunStoreEnabled) &&
         readGraced(FEATURE_FLAG.checkpointStoreEnabled) &&
         read(OTHER_PROJECT_FLAGS.clickhouseFeedEnabled) &&
-        (read(OTHER_PROJECT_FLAGS.realtimeNativeOnly) ||
-          (deps.env.REALTIME_BACKEND_NATIVE_ENABLED === "1" &&
-            deps.env.REALTIME_BACKEND_DEFAULT === "native")) &&
         // Only the process switch and the organisation override, as the mollifier gate reads them.
         !(
           deps.env.TRIGGER_MOLLIFIER_ENABLED === "1" &&

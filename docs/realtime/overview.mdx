@@ -17,7 +17,7 @@ Both use the same `@trigger.dev/react-hooks` package and the same authentication
 | **Use case** | Progress bars, status badges, dashboards | AI chat output, live logs, file processing |
 | **React hook** | [`useRealtimeRun`](/realtime/react-hooks/subscribe) | [`useRealtimeStream`](/realtime/react-hooks/streams) |
 | **Setup in task code?** | No, automatic | Yes, using `streams.define()` |
-| **Infrastructure** | [Electric SQL](/realtime/how-it-works) (PostgreSQL sync) | Streams transport |
+| **Infrastructure** | [HTTP long-polling](/realtime/how-it-works) | Streams transport |
 
 You can use both at the same time. Subscribe to a run's status (to show a progress bar) while also streaming AI output (to display tokens as they arrive).
 
@@ -56,7 +56,7 @@ Define a stream in your task with `streams.define()`, pipe your AI SDK response 
 
 ### Do I need WebSockets or polling?
 
-No. Run updates are powered by [Electric SQL](/realtime/how-it-works) (HTTP-based PostgreSQL syncing). Streams use their own transport. The hooks handle connections automatically.
+No. Run updates use [HTTP long-polling](/realtime/how-it-works). Streams use their own transport. The hooks handle connections automatically.
 
 ### Can I use both run updates and streaming together?
 
