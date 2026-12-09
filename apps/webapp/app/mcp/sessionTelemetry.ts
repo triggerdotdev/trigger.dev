@@ -1,6 +1,6 @@
 import { CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
-import type { QueryConcurrencyWait } from "~/services/queryService.server";
+import type { QueryConcurrencyLane, QueryConcurrencyWait } from "~/services/queryService.server";
 import type { McpErrorKind, McpFoundBy, McpRefusalKind } from "./gate/types";
 
 const SESSION_PATTERN = /^mcps_[0-9a-f-]{36}$/;
@@ -156,6 +156,7 @@ export function toolCalledProperties(input: {
   refusalKind?: McpRefusalKind;
   errorKind?: McpErrorKind;
   concurrencyWait?: QueryConcurrencyWait;
+  concurrencyLane?: QueryConcurrencyLane;
   resultChars?: number;
   foundBy?: McpFoundBy;
   approvalDecision?: string;
@@ -194,6 +195,7 @@ export function toolCalledProperties(input: {
           concurrency_wait_attempts: input.concurrencyWait.attempts,
         }
       : {}),
+    ...(input.concurrencyLane ? { concurrency_lane: input.concurrencyLane } : {}),
     resultChars: input.resultChars,
     foundBy: input.foundBy,
     approvalDecision: input.approvalDecision,

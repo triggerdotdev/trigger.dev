@@ -117,6 +117,7 @@ describe("query service errors tables", () => {
       const run = (query: string) =>
         executeQuery({
           name: "errors-query",
+          consumer: "dashboard_query",
           query,
           schema: z.record(z.string(), z.any()),
           scope: "environment",
@@ -176,6 +177,7 @@ describe("query service errors tables", () => {
 
     const result = await executeQuery({
       name: "errors-cap-query",
+      consumer: "dashboard_query",
       query: `SELECT error_fingerprint FROM errors GROUP BY error_fingerprint ORDER BY error_fingerprint`,
       schema: z.record(z.string(), z.any()),
       scope: "environment",

@@ -96,6 +96,7 @@ function run(
 ) {
   return executeQuery({
     name: "wait-test",
+    consumer: "remote_mcp",
     query,
     scope: "environment",
     ...TENANT,

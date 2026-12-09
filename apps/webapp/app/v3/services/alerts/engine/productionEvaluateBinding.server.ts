@@ -40,6 +40,7 @@ export function createQueryRowRunner(
     const rowSchema = z.record(z.string(), z.unknown());
     const result = await executeQuery<typeof rowSchema>({
       name: "alerts.queryEvaluator",
+      consumer: "alert",
       query,
       scope: "environment",
       organizationId: context.organizationId,

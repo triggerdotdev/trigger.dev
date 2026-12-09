@@ -238,6 +238,7 @@ async function seedModelsAndErrors() {
 async function rows(query: string, period = "90d") {
   const result = await executeQuery({
     name: "period-limit",
+    consumer: "dashboard_query",
     query,
     schema: z.record(z.string(), z.any()),
     scope: "environment",

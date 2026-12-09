@@ -67,6 +67,7 @@ const { action, loader } = createActionApiRoute(
 
     const queryResult = await executeQuery({
       name: "api-query",
+      consumer: "public_api",
       query,
       userAuthoredQuery: true,
       scope: resolvedScope.scope,

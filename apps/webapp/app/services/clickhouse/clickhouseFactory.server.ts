@@ -13,9 +13,10 @@ import type { ParsedDataStore } from "~/services/dataStores/organizationDataStor
 import { type IEventRepository } from "~/v3/eventRepository/eventRepository.types";
 import { effectiveEventStore } from "~/v3/eventRepository/effectiveEventStore";
 import { requestFeatureQueryObserver } from "~/services/requestFeature.server";
+import { withQueryLabelAttributes } from "~/services/queryLabels.server";
 
 // Labels and totals ClickHouse queries made inside a feature-labelled request.
-setQueryObserver(requestFeatureQueryObserver);
+setQueryObserver(withQueryLabelAttributes(requestFeatureQueryObserver));
 
 // Declared before the singletons below, which initialize clients at module load.
 const LOGS_LIST_REQUEST_TIMEOUT_MARGIN_SECONDS = 5;

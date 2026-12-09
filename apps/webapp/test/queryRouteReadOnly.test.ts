@@ -85,6 +85,7 @@ vi.mock("@internal/run-engine", () => ({ EngineServiceValidationError: class ext
 
 import { action } from "~/routes/api.v1.query";
 import { executeQuery } from "~/services/queryService.server";
+import { logger } from "~/services/logger.server";
 
 /** The claims the env-JWT exchange mints (api.v1.projects.$projectRef.$env.jwt.ts). */
 function mintEnvJwt(scopes: string[]) {
@@ -154,6 +155,10 @@ describe("the query API route", () => {
 
     expect(result.status).toBe(429);
     expect(result.body.error).toContain("try again later");
+    expect(logger.info).toHaveBeenCalledWith(
+      "Query concurrency slot refused",
+      expect.objectContaining({ consumer: "public_api" })
+    );
   });
 });
 
@@ -167,6 +172,7 @@ describe("the query service", () => {
   it("keeps ClickHouse read-only when a caller overrides the settings", async () => {
     await executeQuery({
       name: "test-query",
+      consumer: "public_api",
       query: "SELECT count() FROM runs",
       scope: "environment",
       organizationId: "org_1",

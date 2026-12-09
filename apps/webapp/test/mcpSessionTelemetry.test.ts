@@ -94,10 +94,13 @@ describe("toolCalledProperties concurrency wait", () => {
   it("reports the wait on a successful call", () => {
     const wait = { outcome: "waited", waitMs: 420, attempts: 3 } as const;
 
-    expect(toolCalledProperties({ ...base, concurrencyWait: wait })).toMatchObject({
+    expect(
+      toolCalledProperties({ ...base, concurrencyWait: wait, concurrencyLane: "mcp" })
+    ).toMatchObject({
       concurrency_wait_outcome: "waited",
       concurrency_wait_ms: 420,
       concurrency_wait_attempts: 3,
+      concurrency_lane: "mcp",
     });
   });
 

@@ -8,7 +8,7 @@ import {
   withActionAliases,
 } from "@trigger.dev/rbac";
 import { logger } from "~/services/logger.server";
-import type { QueryConcurrencyWait } from "~/services/queryService.server";
+import type { QueryConcurrencyLane, QueryConcurrencyWait } from "~/services/queryService.server";
 import { resolveAndRecheckUserActorClaims } from "~/services/personalAccessToken.server";
 import { MCP_SCOPES, mcpResource } from "~/services/oauth/metadata.server";
 import { rbac } from "~/services/rbac.server";
@@ -146,6 +146,15 @@ export const markErrorKind = (result: McpToolResult, kind: McpErrorKind): McpToo
 };
 
 const concurrencyWaits = new WeakMap<McpToolResult, QueryConcurrencyWait>();
+const concurrencyLanes = new WeakMap<McpToolResult, QueryConcurrencyLane>();
+
+export const markConcurrencyLane = (
+  result: McpToolResult,
+  lane: QueryConcurrencyLane
+): McpToolResult => {
+  concurrencyLanes.set(result, lane);
+  return result;
+};
 
 export const markConcurrencyWait = (
   result: McpToolResult,
@@ -600,6 +609,7 @@ export function withMcpToolAuth<TArgs>(
     let refusalKind: McpRefusalKind | undefined;
     let errorKind: McpErrorKind | undefined;
     let concurrencyWait: QueryConcurrencyWait | undefined;
+    let concurrencyLane: QueryConcurrencyLane | undefined;
     let foundBy: McpFoundBy | undefined;
     let resultChars = 0;
     const answer = (result: McpToolResult, kind?: McpRefusalKind, error?: McpErrorKind) => {
@@ -832,6 +842,7 @@ export function withMcpToolAuth<TArgs>(
               ? "skipped"
               : "ok";
       concurrencyWait = concurrencyWaits.get(handled);
+      concurrencyLane = concurrencyLanes.get(handled);
       return answer(result, refusalKinds.get(handled), errorKinds.get(handled));
     } catch (error) {
       if (error instanceof UrlElicitationRequiredError) throw error;
@@ -858,6 +869,7 @@ export function withMcpToolAuth<TArgs>(
           refusalKind,
           errorKind,
           concurrencyWait,
+          concurrencyLane,
           resultChars,
           foundBy,
           approvalDecision,
@@ -887,6 +899,7 @@ export function withMcpToolAuth<TArgs>(
         concurrencyWaitOutcome: concurrencyWait?.outcome,
         concurrencyWaitMs: concurrencyWait?.waitMs,
         concurrencyWaitAttempts: concurrencyWait?.attempts,
+        concurrencyLane,
         resultChars,
         foundBy,
         confirmationId,

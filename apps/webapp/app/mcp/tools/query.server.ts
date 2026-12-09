@@ -4,6 +4,7 @@ import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
 import {
   executeQuery,
   isQueryConcurrencyRejection,
+  type QueryConcurrencyLane,
   type QueryConcurrencyWait,
 } from "~/services/queryService.server";
 import { env } from "~/env.server";
@@ -11,6 +12,7 @@ import { resolveQueryScope, type QueryScopeCeiling } from "~/v3/queryScope";
 import { fenceUntrusted } from "../gate/fence.server";
 import type { McpErrorKind } from "../gate/types";
 import {
+  markConcurrencyLane,
   markConcurrencyWait,
   markErrorKind,
   type McpToolContext,
@@ -43,7 +45,7 @@ export async function runScopedQuery(
   (
     | { ok: true; rows: Record<string, unknown>[] }
     | { ok: false; error: string; kind: McpErrorKind; invalidQuery?: true }
-  ) & { concurrencyWait?: QueryConcurrencyWait }
+  ) & { concurrencyWait?: QueryConcurrencyWait; concurrencyLane?: QueryConcurrencyLane }
 > {
   const resolvedScope = resolveQueryScope({
     ceiling: MCP_QUERY_SCOPE_CEILING,
@@ -65,6 +67,7 @@ export async function runScopedQuery(
 
   const queryResult = await executeQuery({
     name: "api-query",
+    consumer: "remote_mcp",
     query: options.query,
     userAuthoredQuery: true,
     scope: resolvedScope.scope,
@@ -75,10 +78,13 @@ export async function runScopedQuery(
     from: options.from,
     to: options.to,
     history: { source: "API" },
-    concurrency: wait ? { lane: "user", wait } : undefined,
+    concurrency: { lane: env.QUERY_MCP_CONCURRENCY_LIMIT > 0 ? "mcp" : "user", wait },
   });
   const concurrencyWait = queryResult.concurrencyWait;
-  const withWait = concurrencyWait ? { concurrencyWait } : {};
+  const withWait = {
+    concurrencyLane: queryResult.concurrencyLane,
+    ...(concurrencyWait ? { concurrencyWait } : {}),
+  };
 
   if (!queryResult.success) {
     if (concurrencyWait?.outcome === "aborted") {
@@ -139,9 +145,11 @@ function concurrencyWaitText(
 
 export function withQueryWait(
   result: McpToolResult,
-  wait: QueryConcurrencyWait | undefined
+  query: { concurrencyWait?: QueryConcurrencyWait; concurrencyLane?: QueryConcurrencyLane }
 ): McpToolResult {
-  return wait ? markConcurrencyWait(result, wait) : result;
+  if (query.concurrencyWait) markConcurrencyWait(result, query.concurrencyWait);
+  if (query.concurrencyLane) markConcurrencyLane(result, query.concurrencyLane);
+  return result;
 }
 
 export function queryResultText(
@@ -198,7 +206,7 @@ export const queryTools: McpToolDefinition[] = [
             ),
             result.kind
           ),
-          result.concurrencyWait
+          result
         );
       }
 
@@ -209,7 +217,7 @@ export const queryTools: McpToolDefinition[] = [
           [`## Query Results (${rowCount} row${rowCount === 1 ? "" : "s"})`, ""],
           "query"
         ),
-        result.concurrencyWait
+        result
       );
     },
   }),

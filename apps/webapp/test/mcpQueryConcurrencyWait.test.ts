@@ -21,6 +21,7 @@ const limiter = vi.hoisted(() => ({
     attempts: 3,
   } as unknown,
   calls: [] as Record<string, unknown>[],
+  acquireCalls: [] as Record<string, unknown>[],
 }));
 
 vi.mock("~/db.server", () => {
@@ -36,7 +37,10 @@ vi.mock("~/services/clickhouse/clickhouseFactoryInstance.server", () => ({
 vi.mock("~/services/platform.v3.server", () => ({ getLimit: async () => 30 }));
 vi.mock("~/services/queryConcurrencyLimiter.server", () => ({
   queryConcurrencyLimiter: {
-    acquire: async () => ({ success: false, reason: "key_limit" }),
+    acquire: async (options: Record<string, unknown>) => {
+      limiter.acquireCalls.push(options);
+      return { success: false, reason: "key_limit" };
+    },
     acquireWithin: async (options: Record<string, unknown>) => {
       limiter.calls.push(options);
       return limiter.within;
@@ -78,7 +82,13 @@ describe("runScopedQuery concurrency wait", () => {
 
     const result = await runScopedQuery(environment, QUERY);
 
-    expect(result).toEqual({ ok: false, kind, error: text, concurrencyWait: expect.anything() });
+    expect(result).toEqual({
+      ok: false,
+      kind,
+      error: text,
+      concurrencyWait: expect.anything(),
+      concurrencyLane: "mcp",
+    });
     expect(result.concurrencyWait).toMatchObject({ outcome, waitMs: 5_000, attempts: 3 });
     expect(limiter.calls[0]).toMatchObject({ maxWaitMs: 5_000, maxWaiters: 5 });
     expect(limiter.calls[0].signal).toBeInstanceOf(AbortSignal);
@@ -125,11 +135,55 @@ describe("runScopedQuery concurrency wait", () => {
         ok: false,
         kind: "concurrency_limit",
         error:
-          "You've exceeded your query concurrency of 10 for this project. Please try again later.",
+          "You've exceeded your query concurrency of 3 for this project. Please try again later.",
+        concurrencyLane: "mcp",
       });
       expect(limiter.calls).toEqual([]);
     } finally {
       env[name] = before;
     }
   });
+
+  // Catches: the mcp lane used although its limit is 0, with or without waiting.
+  it.each([
+    [3, 5_000, "acquireWithin", "mcp:project_kind", 3, TIMEOUT_TEXT],
+    [0, 5_000, "acquireWithin", "project_kind", 10, TIMEOUT_TEXT],
+    [
+      0,
+      0,
+      "acquire",
+      "project_kind",
+      10,
+      "You've exceeded your query concurrency of 10 for this project. Please try again later.",
+    ],
+  ] as const)(
+    "QUERY_MCP_CONCURRENCY_LIMIT %i with a %ims wait calls %s on %s",
+    async (limit, maxWaitMs, method, key, keyLimit, error) => {
+      const before = {
+        limit: env.QUERY_MCP_CONCURRENCY_LIMIT,
+        wait: env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS,
+      };
+      env.QUERY_MCP_CONCURRENCY_LIMIT = limit;
+      env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS = maxWaitMs;
+      limiter.calls = [];
+      limiter.acquireCalls = [];
+      limiter.within = {
+        success: false,
+        reason: "key_limit",
+        outcome: "wait_timeout",
+        waitMs: 5_000,
+        attempts: 3,
+      };
+      try {
+        const result = await runScopedQuery(environment, QUERY);
+
+        const calls = method === "acquire" ? limiter.acquireCalls : limiter.calls;
+        expect(calls).toEqual([expect.objectContaining({ key, keyLimit })]);
+        expect((result as { error: string }).error).toBe(error);
+      } finally {
+        env.QUERY_MCP_CONCURRENCY_LIMIT = before.limit;
+        env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS = before.wait;
+      }
+    }
+  );
 });

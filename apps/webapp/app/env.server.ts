@@ -2862,6 +2862,8 @@ const EnvironmentSchema = z
     // Query page concurrency limits
     QUERY_DEFAULT_ORG_CONCURRENCY_LIMIT: z.coerce.number().int().default(3),
     QUERY_GLOBAL_CONCURRENCY_LIMIT: z.coerce.number().int().default(100),
+    // 0 sends MCP queries to the shared per-project lane
+    QUERY_MCP_CONCURRENCY_LIMIT: z.coerce.number().int().min(0).default(3),
     // 0 turns waiting for a slot off for MCP queries
     QUERY_MCP_CONCURRENCY_MAX_WAIT_MS: z.coerce.number().int().min(0).default(5000),
     QUERY_MCP_CONCURRENCY_MAX_WAITERS: z.coerce.number().int().min(0).default(5),

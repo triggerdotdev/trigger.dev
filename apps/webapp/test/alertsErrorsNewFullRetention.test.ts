@@ -169,6 +169,7 @@ describe("errors.new reads full retention", () => {
     const run = (explain: boolean) =>
       executeQuery({
         name: "errors-plan-bound",
+        consumer: "alert",
         query: "SELECT error_fingerprint FROM errors GROUP BY error_fingerprint",
         schema: z.record(z.string(), z.any()),
         scope: "environment",

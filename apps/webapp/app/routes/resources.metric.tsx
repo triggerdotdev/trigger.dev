@@ -115,6 +115,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   const queryResult = await executeQuery({
     name: "query-page",
+    consumer: "dashboard_widget",
     query,
     scope,
     organizationId,

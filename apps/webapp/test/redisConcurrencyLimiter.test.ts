@@ -487,6 +487,44 @@ describe("RedisConcurrencyLimiter.acquireWithin", () => {
     }
   );
 
+  redisTest("a failed waiter cleanup after a won slot is logged once", async ({ redisOptions }) => {
+    const { make, redis } = setup(redisOptions);
+    const { limiter, client } = make();
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => {});
+    onTestFinished(() => {
+      logged.mockRestore();
+    });
+    await limiter.acquire({ ...BASE, requestId: "holder" });
+    const original = client.zrem;
+    client.zrem = function (this: unknown, ...args: unknown[]) {
+      if (args[0] === waitersKey) return Promise.reject(new Error("connection lost"));
+      return original.apply(this, args);
+    };
+
+    const pending = limiter.acquireWithin({
+      ...BASE,
+      requestId: "w1",
+      maxWaitMs: 2_000,
+      maxWaiters: 5,
+    });
+    await waitFor(async () => (await redis.zcard(waitersKey)) === 1, "waiter registration");
+    await limiter.release({ key: KEY, requestId: "holder" });
+
+    expect(await pending).toMatchObject({ success: true, outcome: "waited" });
+    expect(logged.mock.calls).toEqual([
+      [
+        "Concurrency waiter cleanup failed",
+        {
+          keyPrefix: PREFIX,
+          key: KEY,
+          requestId: "w1",
+          command: "zrem waiters",
+          error: "connection lost",
+        },
+      ],
+    ]);
+  });
+
   redisTest.for([
     { failure: "a command error in the reply", command: "zrem key", rejects: false },
     { failure: "a thrown pipeline error", command: "pipeline", rejects: true },

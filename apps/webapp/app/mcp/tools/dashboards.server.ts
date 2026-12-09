@@ -148,7 +148,7 @@ export const dashboardsTools: McpToolDefinition[] = [
             ),
             result.kind
           ),
-          result.concurrencyWait
+          result
         );
       }
 
@@ -164,7 +164,7 @@ export const dashboardsTools: McpToolDefinition[] = [
           ],
           "dashboard"
         ),
-        result.concurrencyWait
+        result
       );
     },
   }),

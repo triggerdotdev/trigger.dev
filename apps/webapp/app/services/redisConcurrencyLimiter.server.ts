@@ -164,6 +164,16 @@ export class RedisConcurrencyLimiter {
       attempts++;
       return this.acquire({ key, requestId, keyLimit, globalLimit });
     };
+    const dropWaiter = () =>
+      this.redis.zrem(waitersKey, requestId).catch((error) =>
+        logger.error("Concurrency waiter cleanup failed", {
+          keyPrefix: this.keyPrefix,
+          key,
+          requestId,
+          command: "zrem waiters",
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
 
     if (signal?.aborted) return aborted();
 
@@ -227,7 +237,7 @@ export class RedisConcurrencyLimiter {
         }
         if (result.success) {
           registered = false;
-          await this.redis.zrem(waitersKey, requestId).catch(() => {});
+          await dropWaiter();
           if (signal?.aborted) {
             await this.release({ key, requestId });
             return aborted();
@@ -243,17 +253,11 @@ export class RedisConcurrencyLimiter {
         }
       }
     } catch (error) {
-      await this.release({ key, requestId }).catch((releaseError) =>
-        logger.error("Concurrency slot release after a failed wait failed", {
-          keyPrefix: this.keyPrefix,
-          key,
-          requestId,
-          error: releaseError instanceof Error ? releaseError.message : String(releaseError),
-        })
-      );
+      // release logs its own failure
+      await this.release({ key, requestId }).catch(() => {});
       throw error;
     } finally {
-      if (registered) await this.redis.zrem(waitersKey, requestId).catch(() => {});
+      if (registered) await dropWaiter();
     }
   }
 

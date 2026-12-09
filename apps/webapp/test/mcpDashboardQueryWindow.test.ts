@@ -28,7 +28,8 @@ const mocks = vi.hoisted(() => {
     rbac: undefined as unknown as Record<string, (...args: any[]) => any>,
     ch: undefined as unknown,
     within: { success: true, outcome: "immediate", waitMs: 0, attempts: 1 } as unknown,
-    limiterCalls: [] as { signal?: AbortSignal }[],
+    acquired: { success: true } as unknown,
+    limiterCalls: [] as { signal?: AbortSignal; key?: string }[],
     reports: [] as { properties: Record<string, unknown> }[],
   };
 });
@@ -56,8 +57,8 @@ vi.mock("~/services/clickhouse/clickhouseFactoryInstance.server", () => ({
 }));
 vi.mock("~/services/queryConcurrencyLimiter.server", () => ({
   queryConcurrencyLimiter: {
-    acquire: async () => ({ success: true }),
-    acquireWithin: async (options: { signal?: AbortSignal }) => {
+    acquire: async () => mocks.acquired,
+    acquireWithin: async (options: { signal?: AbortSignal; key?: string }) => {
       mocks.limiterCalls.push(options);
       return mocks.within;
     },
@@ -75,6 +76,8 @@ vi.mock("~/mcp/gate/reportToolCall.server", async (importOriginal) => ({
 import type { McpIdentity } from "~/mcp/types";
 import { dashboardsTools } from "~/mcp/tools/dashboards.server";
 import { queryTools } from "~/mcp/tools/query.server";
+import { env } from "~/env.server";
+import { logger } from "~/services/logger.server";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -206,12 +209,16 @@ async function seed(prisma: PrismaClient, clickhouseUrl: string) {
       request,
       { signal, requestId: "r1" }
     )) as { content: { text: string }[] };
+    const properties = mocks.reports[mocks.reports.length - 1]?.properties;
     return {
-      outcome: mocks.reports[mocks.reports.length - 1]?.properties.concurrency_wait_outcome,
+      properties,
+      outcome: properties?.concurrency_wait_outcome,
+      lane: properties?.concurrency_lane,
+      key: mocks.limiterCalls[mocks.limiterCalls.length - 1]?.key,
       text: result.content.map((c) => c.text).join("\n"),
     };
   };
-  return { run, call, now };
+  return { run, call, now, projectId: a.project.id };
 }
 
 containerTestWithClickhouse(
@@ -270,7 +277,7 @@ containerTestWithClickhouse(
 containerTestWithClickhouse(
   "query and run_dashboard_query report the slot wait and pass the call's signal",
   async ({ prisma, clickhouseContainer }) => {
-    const { call } = await seed(prisma, clickhouseContainer.getConnectionUrl());
+    const { call, projectId } = await seed(prisma, clickhouseContainer.getConnectionUrl());
     const results = [
       { success: true, outcome: "waited" },
       { success: false, reason: "key_limit", outcome: "wait_timeout" },
@@ -280,12 +287,14 @@ containerTestWithClickhouse(
     ];
 
     const reported: Record<string, unknown> = {};
+    const lanes: Record<string, unknown> = {};
     const texts: Record<string, string> = {};
     for (const name of ["query", "run_dashboard_query"] as const) {
       for (const within of results) {
         mocks.within = { ...within, waitMs: 700, attempts: 4 };
-        const { outcome, text } = await call(name);
+        const { outcome, lane, key, text } = await call(name);
         reported[`${name} ${within.outcome}`] = outcome;
+        if (within.outcome === "waited") lanes[name] = [lane, key];
         if (!within.success) texts[`${name} ${within.outcome}`] = text;
       }
     }
@@ -316,7 +325,32 @@ containerTestWithClickhouse(
       )
     );
     expect(Object.values(texts).filter((text) => /queue/i.test(text))).toEqual([]);
+    expect(lanes).toEqual({
+      query: ["mcp", `mcp:${projectId}`],
+      run_dashboard_query: ["mcp", `mcp:${projectId}`],
+    });
     expect(mocks.limiterCalls.map((c) => c.signal?.aborted)).toEqual([true]);
+
+    const waitBefore = env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS;
+    env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS = 0;
+    mocks.acquired = { success: false, reason: "key_limit" };
+    const info = vi.spyOn(logger, "info");
+    try {
+      const { properties } = await call("query");
+
+      expect(properties?.concurrency_lane).toBe("mcp");
+      expect(info).toHaveBeenCalledWith(
+        "mcp.tool",
+        expect.objectContaining({ concurrencyLane: "mcp" })
+      );
+      expect(Object.keys(properties ?? {}).filter((k) => k.startsWith("concurrency_wait"))).toEqual(
+        []
+      );
+    } finally {
+      info.mockRestore();
+      env.QUERY_MCP_CONCURRENCY_MAX_WAIT_MS = waitBefore;
+      mocks.acquired = { success: true };
+    }
   }
 );
 

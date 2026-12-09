@@ -29,10 +29,12 @@ import {
 } from "./queryConcurrencyLimiter.server";
 import type { AcquireWithinResult } from "./redisConcurrencyLimiter.server";
 import { getLimit } from "./platform.v3.server";
+import { logger } from "./logger.server";
 import { timeFilters, timeFilterFromTo } from "~/components/runs/v3/SharedFilters";
 import parse from "parse-duration";
 import { querySchemas, type QueryScope } from "~/v3/querySchemas";
 import { detectQueryTables } from "~/v3/detectQueryTables";
+import { withQueryLabels } from "./queryLabels.server";
 export type { TSQLQueryResult, QueryScope };
 
 const scopeToEnum = {
@@ -114,6 +116,8 @@ export type ExecuteQueryOptions<TOut extends z.ZodSchema> = Omit<
   customOrgConcurrencyLimit?: number;
   /** Alert evaluations run on their own per-project lane so they never block user queries. */
   concurrency?: { lane: QueryConcurrencyLane; wait?: QueryConcurrencyWaitOptions };
+  /** Who sent the query. A log label only: it never changes the slot key, limit or lane. */
+  consumer: QueryConsumer;
   /**
    * Set when the caller wrote `query` themselves, as on the public query API and
    * the query editor. ClickHouse rejecting their SQL is then their mistake, so it
@@ -126,7 +130,16 @@ export type ExecuteQueryOptions<TOut extends z.ZodSchema> = Omit<
   skipQueryPeriodLimit?: boolean;
 };
 
-export type QueryConcurrencyLane = "user" | "alerts";
+export type QueryConcurrencyLane = "user" | "alerts" | "mcp";
+
+export type QueryConsumer =
+  | "remote_mcp"
+  | "local_mcp"
+  | "dashboard_query"
+  | "public_api"
+  | "dashboard_widget"
+  | "health_report"
+  | "alert";
 
 export type QueryConcurrencyWaitOptions = {
   maxWaitMs: number;
@@ -163,8 +176,14 @@ export type ExecuteQueryResult<T> =
       maxQueryPeriod: number;
       timeRange: { from: Date; to: Date };
       concurrencyWait?: QueryConcurrencyWait;
+      concurrencyLane: QueryConcurrencyLane;
     }
-  | { success: false; error: Error; concurrencyWait?: QueryConcurrencyWait };
+  | {
+      success: false;
+      error: Error;
+      concurrencyWait?: QueryConcurrencyWait;
+      concurrencyLane: QueryConcurrencyLane;
+    };
 
 /** Own-property flag tagged on the transient "query concurrency exceeded" rejection (retryable). */
 const QUERY_CONCURRENCY_REJECTION_FLAG = "__queryConcurrencyRejection";
@@ -333,6 +352,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
     history,
     customOrgConcurrencyLimit,
     concurrency,
+    consumer,
     skipTimeConstraint,
     skipQueryPeriodLimit,
     windowConditions,
@@ -346,11 +366,14 @@ export async function executeQuery<TOut extends z.ZodSchema>(
 
   // Generate unique request ID for concurrency tracking
   const requestId = crypto.randomUUID();
-  const alertsLane = concurrency?.lane === "alerts";
-  const concurrencyKey = alertsLane ? `alerts:${projectId}` : projectId;
-  const orgLimit = alertsLane
-    ? env.ALERTS_QUERY_CONCURRENCY_LIMIT
-    : (customOrgConcurrencyLimit ?? DEFAULT_ORG_CONCURRENCY_LIMIT);
+  const lane = concurrency?.lane ?? "user";
+  const concurrencyKey = lane === "user" ? projectId : `${lane}:${projectId}`;
+  const orgLimit =
+    lane === "alerts"
+      ? env.ALERTS_QUERY_CONCURRENCY_LIMIT
+      : lane === "mcp"
+        ? env.QUERY_MCP_CONCURRENCY_LIMIT
+        : (customOrgConcurrencyLimit ?? DEFAULT_ORG_CONCURRENCY_LIMIT);
 
   // Acquire concurrency slot
   const slot = {
@@ -363,7 +386,10 @@ export async function executeQuery<TOut extends z.ZodSchema>(
     ? await queryConcurrencyLimiter.acquireWithin({ ...slot, ...concurrency.wait })
     : undefined;
   const acquireResult = waited ?? (await queryConcurrencyLimiter.acquire(slot));
-  const withWait = waited ? { concurrencyWait: toConcurrencyWait(waited) } : {};
+  const withWait = {
+    concurrencyLane: lane,
+    ...(waited ? { concurrencyWait: toConcurrencyWait(waited) } : {}),
+  };
 
   if (!acquireResult.success) {
     if (acquireResult.reason === "aborted") {
@@ -372,6 +398,16 @@ export async function executeQuery<TOut extends z.ZodSchema>(
       });
       return { success: false, error, ...withWait };
     }
+    logger.info("Query concurrency slot refused", {
+      lane,
+      consumer,
+      name: options.name,
+      source: history?.source,
+      projectId,
+      reason: acquireResult.reason,
+      waitOutcome: waited?.outcome,
+      waitMs: waited?.waitMs,
+    });
     const errorMessage =
       acquireResult.reason === "key_limit"
         ? `You've exceeded your query concurrency of ${orgLimit} for this project. Please try again later.`
@@ -383,113 +419,116 @@ export async function executeQuery<TOut extends z.ZodSchema>(
     return { success: false, error, ...withWait };
   }
 
-  // Each table schema declares its primary time column via timeConstraint
-  const timeColumn = skipTimeConstraint ? undefined : matchedSchema?.timeConstraint;
-
-  // Build time filter fallback for the table's time column
-  const timeFilter = timeFilters({
-    period: period ?? undefined,
-    from: from ?? undefined,
-    to: to ?? undefined,
-    defaultPeriod,
-  });
-
-  // Align the time bounds so repeated auto-refresh queries produce identical query
-  // params and can share ClickHouse query-cache entries (params are part of the key).
-  const alignSeconds = matchedSchema?.queryCache?.alignSeconds;
-  if (alignSeconds) {
-    if (timeFilter.from) timeFilter.from = floorToSeconds(timeFilter.from, alignSeconds);
-    if (timeFilter.to) timeFilter.to = floorToSeconds(timeFilter.to, alignSeconds);
-  }
-
-  // Calculate the effective "from" date the user is requesting (for period clipping check)
-  // This is null only when the user specifies just a "to" date (rare case)
-  let requestedFromDate: Date | null = null;
-  if (timeFilter.from) {
-    requestedFromDate = new Date(timeFilter.from);
-  } else if (!timeFilter.to) {
-    // Period specified (or default) - calculate from now
-    const periodMs = parse(timeFilter.period ?? defaultPeriod) ?? 7 * 24 * 60 * 60 * 1000;
-    requestedFromDate = new Date(Date.now() - periodMs);
-    if (alignSeconds) {
-      requestedFromDate = floorToSeconds(requestedFromDate, alignSeconds);
-    }
-  }
-
-  // Build the fallback WHERE condition based on what the user specified
-  let timeFallback: WhereClauseCondition;
-  if (timeFilter.from && timeFilter.to) {
-    timeFallback = { op: "between", low: timeFilter.from, high: timeFilter.to };
-  } else if (timeFilter.from) {
-    timeFallback = { op: "gte", value: timeFilter.from };
-  } else if (timeFilter.to) {
-    timeFallback = { op: "lte", value: timeFilter.to };
-  } else {
-    timeFallback = { op: "gte", value: requestedFromDate! };
-  }
-
-  let maxQueryPeriodDate = new Date(
-    skipQueryPeriodLimit ? 0 : Date.now() - maxQueryPeriod * 24 * 60 * 60 * 1000
-  );
-  if (alignSeconds) {
-    maxQueryPeriodDate = floorToSeconds(maxQueryPeriodDate, alignSeconds);
-  }
-
-  // Check if the requested time period exceeds the plan limit
-  const periodClipped = requestedFromDate !== null && requestedFromDate < maxQueryPeriodDate;
-
-  const enforcedTableConditions = skipTimeConstraint
-    ? {}
-    : periodLimitByTable(maxQueryPeriodDate, matchedSchema);
-
-  // Force tenant isolation and time period limits
-  // Global tables (no tenantColumns) skip tenant isolation — they contain anonymized cross-tenant data
-  const isGlobalTable = queriedSchemas.length > 0 && queriedSchemas.every((s) => !s.tenantColumns);
-  const enforcedWhereClause = {
-    ...(isGlobalTable
-      ? {}
-      : {
-          organization_id: { op: "eq", value: organizationId },
-          project_id:
-            scope === "project" || scope === "environment"
-              ? { op: "eq", value: projectId }
-              : undefined,
-          environment_id: scope === "environment" ? { op: "eq", value: environmentId } : undefined,
-        }),
-    // Optional filters for tasks and queues
-    task_identifier:
-      taskIdentifiers && taskIdentifiers.length > 0
-        ? { op: "in", values: taskIdentifiers }
-        : undefined,
-    queue: queues && queues.length > 0 ? { op: "in", values: queues } : undefined,
-    response_model:
-      responseModels && responseModels.length > 0
-        ? { op: "in", values: responseModels }
-        : undefined,
-    prompt_slug:
-      promptSlugs && promptSlugs.length > 0 ? { op: "in", values: promptSlugs } : undefined,
-    prompt_version:
-      promptVersions && promptVersions.length > 0
-        ? { op: "in", values: promptVersions }
-        : undefined,
-    operation_id:
-      operations && operations.length > 0 ? { op: "in", values: operations } : undefined,
-    gen_ai_system: providers && providers.length > 0 ? { op: "in", values: providers } : undefined,
-  } satisfies Record<string, WhereClauseCondition | undefined>;
-
-  // Compute the effective time range for timeBucket() interval calculation
-  const timeRange = timeFilterFromTo({
-    period: period ?? undefined,
-    from: from ?? undefined,
-    to: to ?? undefined,
-    defaultPeriod,
-  });
-  if (alignSeconds) {
-    timeRange.from = floorToSeconds(timeRange.from, alignSeconds);
-    timeRange.to = floorToSeconds(timeRange.to, alignSeconds);
-  }
-
   try {
+    // Each table schema declares its primary time column via timeConstraint
+    const timeColumn = skipTimeConstraint ? undefined : matchedSchema?.timeConstraint;
+
+    // Build time filter fallback for the table's time column
+    const timeFilter = timeFilters({
+      period: period ?? undefined,
+      from: from ?? undefined,
+      to: to ?? undefined,
+      defaultPeriod,
+    });
+
+    // Align the time bounds so repeated auto-refresh queries produce identical query
+    // params and can share ClickHouse query-cache entries (params are part of the key).
+    const alignSeconds = matchedSchema?.queryCache?.alignSeconds;
+    if (alignSeconds) {
+      if (timeFilter.from) timeFilter.from = floorToSeconds(timeFilter.from, alignSeconds);
+      if (timeFilter.to) timeFilter.to = floorToSeconds(timeFilter.to, alignSeconds);
+    }
+
+    // Calculate the effective "from" date the user is requesting (for period clipping check)
+    // This is null only when the user specifies just a "to" date (rare case)
+    let requestedFromDate: Date | null = null;
+    if (timeFilter.from) {
+      requestedFromDate = new Date(timeFilter.from);
+    } else if (!timeFilter.to) {
+      // Period specified (or default) - calculate from now
+      const periodMs = parse(timeFilter.period ?? defaultPeriod) ?? 7 * 24 * 60 * 60 * 1000;
+      requestedFromDate = new Date(Date.now() - periodMs);
+      if (alignSeconds) {
+        requestedFromDate = floorToSeconds(requestedFromDate, alignSeconds);
+      }
+    }
+
+    // Build the fallback WHERE condition based on what the user specified
+    let timeFallback: WhereClauseCondition;
+    if (timeFilter.from && timeFilter.to) {
+      timeFallback = { op: "between", low: timeFilter.from, high: timeFilter.to };
+    } else if (timeFilter.from) {
+      timeFallback = { op: "gte", value: timeFilter.from };
+    } else if (timeFilter.to) {
+      timeFallback = { op: "lte", value: timeFilter.to };
+    } else {
+      timeFallback = { op: "gte", value: requestedFromDate! };
+    }
+
+    let maxQueryPeriodDate = new Date(
+      skipQueryPeriodLimit ? 0 : Date.now() - maxQueryPeriod * 24 * 60 * 60 * 1000
+    );
+    if (alignSeconds) {
+      maxQueryPeriodDate = floorToSeconds(maxQueryPeriodDate, alignSeconds);
+    }
+
+    // Check if the requested time period exceeds the plan limit
+    const periodClipped = requestedFromDate !== null && requestedFromDate < maxQueryPeriodDate;
+
+    const enforcedTableConditions = skipTimeConstraint
+      ? {}
+      : periodLimitByTable(maxQueryPeriodDate, matchedSchema);
+
+    // Force tenant isolation and time period limits
+    // Global tables (no tenantColumns) skip tenant isolation — they contain anonymized cross-tenant data
+    const isGlobalTable =
+      queriedSchemas.length > 0 && queriedSchemas.every((s) => !s.tenantColumns);
+    const enforcedWhereClause = {
+      ...(isGlobalTable
+        ? {}
+        : {
+            organization_id: { op: "eq", value: organizationId },
+            project_id:
+              scope === "project" || scope === "environment"
+                ? { op: "eq", value: projectId }
+                : undefined,
+            environment_id:
+              scope === "environment" ? { op: "eq", value: environmentId } : undefined,
+          }),
+      // Optional filters for tasks and queues
+      task_identifier:
+        taskIdentifiers && taskIdentifiers.length > 0
+          ? { op: "in", values: taskIdentifiers }
+          : undefined,
+      queue: queues && queues.length > 0 ? { op: "in", values: queues } : undefined,
+      response_model:
+        responseModels && responseModels.length > 0
+          ? { op: "in", values: responseModels }
+          : undefined,
+      prompt_slug:
+        promptSlugs && promptSlugs.length > 0 ? { op: "in", values: promptSlugs } : undefined,
+      prompt_version:
+        promptVersions && promptVersions.length > 0
+          ? { op: "in", values: promptVersions }
+          : undefined,
+      operation_id:
+        operations && operations.length > 0 ? { op: "in", values: operations } : undefined,
+      gen_ai_system:
+        providers && providers.length > 0 ? { op: "in", values: providers } : undefined,
+    } satisfies Record<string, WhereClauseCondition | undefined>;
+
+    // Compute the effective time range for timeBucket() interval calculation
+    const timeRange = timeFilterFromTo({
+      period: period ?? undefined,
+      from: from ?? undefined,
+      to: to ?? undefined,
+      defaultPeriod,
+    });
+    if (alignSeconds) {
+      timeRange.from = floorToSeconds(timeRange.from, alignSeconds);
+      timeRange.to = floorToSeconds(timeRange.to, alignSeconds);
+    }
+
     // Build field mappings for project_ref → project_id and environment_id → slug translation
     const projects = await prisma.project.findMany({
       where: { organizationId },
@@ -521,32 +560,34 @@ export async function executeQuery<TOut extends z.ZodSchema>(
       ? { use_query_cache: 1, query_cache_ttl: matchedSchema.queryCache.ttlSeconds }
       : {};
 
-    const result = await executeTSQL(queryClickhouse.reader, {
-      ...baseOptions,
-      schema: z.record(z.string(), z.any()) as unknown as TOut,
-      tableSchema: effectiveSchemas,
-      transformValues: true,
-      enforcedWhereClause,
-      enforcedTableConditions,
-      fieldMappings,
-      whereClauseFallback: timeColumn && !windowConditions ? { [timeColumn]: timeFallback } : {},
-      windowConditions: windowConditions?.map((window) =>
-        !skipTimeConstraint && window.from < maxQueryPeriodDate
-          ? { ...window, from: maxQueryPeriodDate }
-          : window
-      ),
-      timeRange,
-      clickhouseSettings: {
-        ...getDefaultClickhouseSettings(),
-        ...queryCacheSettings,
-        ...baseOptions.clickhouseSettings, // Allow caller overrides if needed
-        readonly: "1", // Not overridable: every query through here is read-only.
-      },
-      querySettings: {
-        maxRows: env.QUERY_CLICKHOUSE_MAX_RETURNED_ROWS,
-        ...baseOptions.querySettings, // Allow caller overrides if needed
-      },
-    });
+    const result = await withQueryLabels({ consumer, lane }, () =>
+      executeTSQL(queryClickhouse.reader, {
+        ...baseOptions,
+        schema: z.record(z.string(), z.any()) as unknown as TOut,
+        tableSchema: effectiveSchemas,
+        transformValues: true,
+        enforcedWhereClause,
+        enforcedTableConditions,
+        fieldMappings,
+        whereClauseFallback: timeColumn && !windowConditions ? { [timeColumn]: timeFallback } : {},
+        windowConditions: windowConditions?.map((window) =>
+          !skipTimeConstraint && window.from < maxQueryPeriodDate
+            ? { ...window, from: maxQueryPeriodDate }
+            : window
+        ),
+        timeRange,
+        clickhouseSettings: {
+          ...getDefaultClickhouseSettings(),
+          ...queryCacheSettings,
+          ...baseOptions.clickhouseSettings, // Allow caller overrides if needed
+          readonly: "1", // Not overridable: every query through here is read-only.
+        },
+        querySettings: {
+          maxRows: env.QUERY_CLICKHOUSE_MAX_RETURNED_ROWS,
+          ...baseOptions.querySettings, // Allow caller overrides if needed
+        },
+      })
+    );
 
     // If query failed, return early with no queryId
     if (result[0] !== null) {

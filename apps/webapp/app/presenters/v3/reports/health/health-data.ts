@@ -134,6 +134,7 @@ async function executeReportQuery(
   for (let attempt = 0; ; attempt++) {
     const result = await executeQuery({
       name: "report-health",
+      consumer: "health_report",
       query,
       scope: "environment",
       organizationId: env.organization.id,
