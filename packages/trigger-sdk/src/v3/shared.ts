@@ -264,6 +264,15 @@ export function concurrencyLimit(options: ConcurrencyLimitOptions): ConcurrencyL
   return options;
 }
 
+const SANDBOX_TASK_SYMBOL = Symbol.for("trigger.dev/sandboxTask");
+
+export function isSandboxTask(task: AnyTask): boolean {
+  return (
+    Boolean((task as unknown as Record<symbol, unknown>)[SANDBOX_TASK_SYMBOL]) ||
+    resourceCatalog.getTask(task.id)?.sandbox !== undefined
+  );
+}
+
 function sandboxTaskMetadata({
   sandbox,
   triggerSource,
@@ -421,6 +430,8 @@ export function createTask<
 
   registerTaskLifecycleHooks(params.id, params);
 
+  const sandboxMetadata = sandboxTaskMetadata(params);
+
   resourceCatalog.registerTaskMetadata({
     id: params.id,
     description: params.description,
@@ -428,7 +439,7 @@ export function createTask<
     concurrency: normalizeTaskConcurrency(params.id, params.concurrency),
     retry: params.retry ? { ...defaultRetryOptions, ...params.retry } : undefined,
     ...taskMachineMetadata(params.id, params.machine),
-    ...sandboxTaskMetadata(params),
+    ...sandboxMetadata,
     agentConfig: params.agentConfig,
     maxDuration: params.maxDuration,
     ttl: params.ttl,
@@ -456,6 +467,10 @@ export function createTask<
 
   // @ts-expect-error
   task[Symbol.for("trigger.dev/task")] = true;
+  if (sandboxMetadata.sandbox) {
+    // @ts-expect-error
+    task[SANDBOX_TASK_SYMBOL] = true;
+  }
 
   return task;
 }
@@ -593,6 +608,8 @@ export function createSchemaTask<
 
   registerTaskLifecycleHooks(params.id, params);
 
+  const sandboxMetadata = sandboxTaskMetadata(params);
+
   resourceCatalog.registerTaskMetadata({
     id: params.id,
     description: params.description,
@@ -600,7 +617,7 @@ export function createSchemaTask<
     concurrency: normalizeTaskConcurrency(params.id, params.concurrency),
     retry: params.retry ? { ...defaultRetryOptions, ...params.retry } : undefined,
     ...taskMachineMetadata(params.id, params.machine),
-    ...sandboxTaskMetadata(params),
+    ...sandboxMetadata,
     agentConfig: params.agentConfig,
     maxDuration: params.maxDuration,
     ttl: params.ttl,
@@ -629,6 +646,10 @@ export function createSchemaTask<
 
   // @ts-expect-error
   task[Symbol.for("trigger.dev/task")] = true;
+  if (sandboxMetadata.sandbox) {
+    // @ts-expect-error
+    task[SANDBOX_TASK_SYMBOL] = true;
+  }
 
   return task;
 }

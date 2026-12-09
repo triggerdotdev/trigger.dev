@@ -196,7 +196,7 @@ import {
   type SessionSubscribeOptions,
   type SessionTriggerConfigInput,
 } from "./sessions.js";
-import { createTask } from "./shared.js";
+import { createTask, isSandboxTask } from "./shared.js";
 import { withJsonToolResults } from "./toolOutputJson.js";
 import { triggerConcurrencyBody } from "./concurrency-shared.js";
 import {
@@ -953,6 +953,20 @@ function createTaskToolExecuteHandler<
     input: unknown,
     toolOpts: ToolCallOptions | undefined
   ): Promise<TOutput> {
+    toolOpts?.abortSignal?.throwIfAborted();
+
+    const tags = toolOpts?.toolCallId ? [`toolCallId:${toolOpts.toolCallId}`] : undefined;
+
+    // Never forward ambient parent chat state or tool context into a sandbox run.
+    if (isSandboxTask(task)) {
+      return await task
+        .triggerAndSubscribe(input as inferSchemaIn<TTaskSchema>, {
+          tags,
+          signal: toolOpts?.abortSignal,
+        })
+        .unwrap();
+    }
+
     const toolMeta: ToolCallExecutionOptions = {
       toolCallId: toolOpts?.toolCallId ?? "",
     };
@@ -1002,7 +1016,7 @@ function createTaskToolExecuteHandler<
         metadata: {
           [METADATA_KEY]: toolMeta as any,
         },
-        tags: toolOpts?.toolCallId ? [`toolCallId:${toolOpts.toolCallId}`] : undefined,
+        tags,
         signal: toolOpts?.abortSignal,
       })
       .unwrap();
@@ -1015,6 +1029,9 @@ function createTaskToolExecuteHandler<
  * (`triggerAndSubscribe`, tool-call metadata, chat context, `chat.local` serialization) without
  * building the tool object. You supply `description`, `inputSchema`, and any AI-SDK-only options
  * (e.g. `experimental_toToolResultContent`) on `tool()` yourself.
+ *
+ * When `task` has `sandbox` enabled, ambient chat context, `clientData`, `chat.local` values, and
+ * tool `context` are omitted from run metadata so parent data is not sent into the sandbox.
  *
  * @example
  * ```ts
