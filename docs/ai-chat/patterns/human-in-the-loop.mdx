@@ -13,6 +13,8 @@ description: "Ask users to choose an option or approve a tool call, then continu
 
 The examples below use AI SDK 6 or later and build on the [Quick start](/ai-chat/quick-start), including its session and token server actions. For approve/deny buttons, see [Approve a tool before execution](#approve-a-tool-before-execution).
 
+This page covers approvals inside a chat. To pause a task or agent outside a chat until a person approves, use [wait tokens](/wait-for-token).
+
 ## How it works
 
 When the model calls a tool without `execute`, `streamText` finishes with a pending tool call. Your frontend renders the question. Calling `addToolOutput` supplies the answer, and `sendAutomaticallyWhen` starts the next turn.

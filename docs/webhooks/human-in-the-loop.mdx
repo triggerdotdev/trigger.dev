@@ -6,6 +6,8 @@ description: "Pause an agent mid-turn to get a human decision from the channel (
 
 **An agent on a [channel](/webhooks/channels) can pause a turn to get a human decision, then resume once someone answers in the thread.** It posts controls into the conversation and picks up where it left off once someone clicks, with the decision merged into the turn. The click arrives as a webhook on the same endpoint as the conversation's messages, and that delivery resumes the paused run. To pause a run until any other webhook arrives, use a [waiter](/webhooks/waiters). This is the channel counterpart of browser [human-in-the-loop](/ai-chat/patterns/human-in-the-loop): the same no-`execute` tool, but the controls live in Slack (or your own surface) instead of a React component. The [`slack()`](/webhooks/slack) connector includes Approve and Deny buttons.
 
+This page covers approvals for chat agents on a channel. To pause any task until a person approves, use [wait tokens](/wait-for-token).
+
 ## How it works
 
 The building block is a tool with no `execute` function. When the model calls it, the turn completes with the tool call still pending instead of resolving it. Over a channel the framework then takes over the round-trip:

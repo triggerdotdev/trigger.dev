@@ -15,6 +15,8 @@ This demo is a full stack example that uses the following:
 - [OpenAI API](https://openai.com/api/) to generate article summaries
 - [ElevenLabs](https://elevenlabs.io/text-to-speech) to convert text to speech
 
+For how waitpoint tokens pause and resume a run, see [Human-in-the-loop approvals with wait tokens](/wait-for-token).
+
 ## GitHub repo
 
 <Card
@@ -54,6 +56,8 @@ Each node in the workflow corresponds to a Trigger.dev task. The idea is to enab
 The waitpoint token is created in [a Next.js server action](https://github.com/triggerdotdev/examples/blob/main/article-summary-workflow/src/app/actions.ts#L26):
 
 ```ts
+import { wait } from "@trigger.dev/sdk";
+
 const reviewWaitpointToken = await wait.createToken({
   tags: [workflowTag],
   timeout: "1h",

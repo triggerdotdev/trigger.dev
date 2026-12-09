@@ -1,7 +1,10 @@
 ---
-title: "Wait for token"
-description: "Wait until a token is completed using waitpoint tokens."
+title: "Human-in-the-loop approvals with wait tokens"
+sidebarTitle: "Wait for token"
+description: "Wait until a token is completed using waitpoint tokens. Add human approval to an AI agent or task with wait.createToken and wait.forToken: the run is checkpointed while it waits and uses no compute."
 ---
+
+**Waitpoint tokens let a task or AI agent pause until a person approves, then resume with their decision.** Create a token with `wait.createToken`, send its ID to a reviewer, and call `wait.forToken` in the run. The run is checkpointed while it waits, so the wait uses no compute.
 
 Waitpoint tokens pause task runs until you complete the token. They're commonly used for approval workflows and other scenarios where you need to wait for external confirmation, such as human-in-the-loop processes.
 
@@ -13,6 +16,100 @@ You can complete a token using the SDK or by making a POST request to the token'
   waitpoint tokens internally but provides a simpler API with full type safety from your stream
   definition.
 </Note>
+
+## Add human approval to an AI agent
+
+This agent drafts a refund decision with an LLM, asks a reviewer in Slack, and waits for the answer before it acts:
+
+```ts /trigger/refund-agent.ts
+import { task, wait } from "@trigger.dev/sdk";
+import { generateText } from "ai";
+import { anthropic } from "@ai-sdk/anthropic";
+
+export type RefundDecision = { approved: boolean; reviewer: string };
+
+export const refundAgent = task({
+  id: "refund-agent",
+  run: async (payload: { ticketId: string; message: string }) => {
+    const { text: proposal } = await generateText({
+      model: anthropic("claude-sonnet-5-5"),
+      prompt: `Propose a refund decision for this support ticket:\n\n${payload.message}`,
+    });
+
+    // One token per proposal, so an approval only applies to the proposal the reviewer saw
+    const token = await wait.createToken({
+      timeout: "7d",
+      tags: [`ticket:${payload.ticketId}`],
+    });
+
+    // Send the proposal and the token ID to the reviewer (Slack, email, or your own app)
+    const response = await fetch(process.env.SLACK_WEBHOOK_URL!, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: `Refund for ticket ${payload.ticketId}:\n${proposal}\nToken: ${token.id}`,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to send the approval request: ${response.status}`);
+    }
+
+    // The run is checkpointed here and uses no compute until the token is completed
+    const result = await wait.forToken<RefundDecision>(token);
+
+    if (!result.ok) {
+      return { status: "timed_out" as const };
+    }
+
+    if (!result.output.approved) {
+      return { status: "rejected" as const, reviewer: result.output.reviewer };
+    }
+
+    // Issue the refund here
+    return { status: "approved" as const, reviewer: result.output.reviewer, proposal };
+  },
+});
+```
+
+Complete the token from the place where the reviewer decides, such as an API route behind your app's auth:
+
+```ts app/api/refund-approval/route.ts
+import { wait } from "@trigger.dev/sdk";
+import type { RefundDecision } from "@/trigger/refund-agent";
+
+export async function POST(request: Request) {
+  // Check that the signed-in user is allowed to approve refunds, and take `reviewer` from their session
+  const { tokenId, approved, reviewer } = await request.json();
+
+  if (typeof tokenId !== "string" || typeof approved !== "boolean" || typeof reviewer !== "string") {
+    return Response.json({ error: "Invalid request" }, { status: 400 });
+  }
+
+  await wait.completeToken<RefundDecision>(tokenId, { approved, reviewer });
+
+  return Response.json({ ok: true });
+}
+```
+
+The run resumes with `{ approved, reviewer }` as `result.output`. To let the reviewer approve from the browser without your backend, see [Completing from the browser](#completing-from-the-browser).
+
+### What happens while the run waits
+
+- **No compute is used.** The run is checkpointed, and time spent in `wait.forToken` doesn't count towards compute usage or [`maxDuration`](/runs/max-duration). See [Wait](/wait) for how waits affect concurrency.
+- **Deploys don't interrupt the run.** A run is [locked to the version](/versioning#version-locking) it started on, so it resumes on that code even if you deploy in the meantime.
+- **A timeout ends the wait.** If the token isn't completed before its `timeout`, `result.ok` is `false` and the run continues.
+
+### Other ways to add human approval
+
+| Where the human answers | Use |
+| :--- | :--- |
+| In a chat UI, approving or answering an agent's tool call | [Chat agent human-in-the-loop](/ai-chat/patterns/human-in-the-loop) |
+| In Slack or another channel, with Approve and Deny buttons | [Human-in-the-loop over a channel](/webhooks/human-in-the-loop) |
+| In a React component, with a Public Access Token | [`useWaitToken`](/realtime/react-hooks/use-wait-token) |
+| In another system that sends a webhook when it's done | [Waiting for a webhook](/webhooks/waiters) |
+
+For a full app, see the [human-in-the-loop workflow example](/guides/example-projects/human-in-the-loop-workflow), which reviews AI summaries in a ReactFlow UI.
 
 ## Usage
 
