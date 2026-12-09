@@ -262,3 +262,31 @@ figure.shiki code {
 [data-toc-popover] {
   --color-fd-primary: var(--color-indigo-500);
 }
+
+/* The agent setup prompt on the quick start and introduction (docs/snippets/agent-setup-prompt.mdx):
+   a brand-green box with a label so it reads as the main way to get set up. */
+.prose .setup-prompt {
+  border: 1.5px solid var(--color-fd-primary);
+  border-radius: 1rem;
+  padding: 0.875rem 1rem;
+  margin: 1.25rem 0;
+}
+.prose .setup-prompt .setup-prompt-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0 0 0.625rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--color-fd-primary);
+}
+.prose .setup-prompt figure.shiki {
+  margin: 0;
+}
+/* Wrap the prompt instead of scrolling it sideways on a phone, clear of the copy button. */
+.prose .setup-prompt figure.shiki pre {
+  width: auto; /* fumadocs sizes the block to its longest line (w-max) */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-inline-end: 2.75rem;
+}
