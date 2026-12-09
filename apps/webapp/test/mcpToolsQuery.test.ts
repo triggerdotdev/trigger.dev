@@ -331,7 +331,7 @@ describe("MCP read tools", () => {
   it("the MCP query ceiling refuses a wider scope", async () => {
     const result = await runScopedQuery({} as never, { query: "SELECT 1", scope: "project" });
 
-    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ ok: false, kind: "scope_refused" });
   });
 
   postgresTest("query tools report a fixed error kind through the gate", async ({ prisma }) => {
@@ -356,12 +356,6 @@ describe("MCP read tools", () => {
       };
     };
     const cases: Array<[unknown, string, unknown, string, (() => () => void)?]> = [
-      [
-        queryTools,
-        "query",
-        { ...base(a.project.externalRef), query: "SELECT 1", scope: "organization" },
-        "scope_refused",
-      ],
       [dashboardsTools, "run_dashboard_query", { ...dashboard, dashboardKey: "nope" }, "not_found"],
       [
         dashboardsTools,
