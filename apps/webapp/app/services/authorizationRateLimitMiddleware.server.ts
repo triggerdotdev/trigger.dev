@@ -94,7 +94,8 @@ type RateLimitOverride = {
 };
 
 type LimitConfigOverrideFunction = (
-  authorizationValue: string
+  authorizationValue: string,
+  scopeHeaders: Record<string, string | undefined>
 ) => Promise<RateLimitOverride | undefined>;
 
 type Options = {
@@ -111,6 +112,11 @@ type Options = {
   bypass?: (req: ExpressRequest) => Promise<boolean>;
   defaultLimiter: RateLimiterConfig;
   limiterConfigOverride?: LimitConfigOverrideFunction;
+  /**
+   * Request headers the override may read besides the Authorization header, such as the target
+   * environment of a token that can reach several. Their values are part of the cache key.
+   */
+  scopeHeaders?: string[];
   limiterCache?: {
     fresh: number;
     stale: number;
@@ -138,6 +144,7 @@ type ResolvedRateLimit = {
 
 async function resolveRateLimit(
   authorizationValue: string,
+  scopeHeaders: Record<string, string | undefined>,
   hashedAuthorizationValue: string,
   defaultLimiter: RateLimiterConfig,
   cache: UnkeyCache<{ limiter: ResolvedRateLimit }>,
@@ -155,8 +162,13 @@ async function resolveRateLimit(
     });
   }
 
-  const cacheResult = await cache.limiter.swr(hashedAuthorizationValue, async (key) => {
-    const override = await limiterConfigOverride(authorizationValue);
+  const scope = Object.values(scopeHeaders).filter((value) => value !== undefined);
+  const cacheKey = scope.length
+    ? `${hashedAuthorizationValue}:${createHash("sha256").update(JSON.stringify(scopeHeaders)).digest("hex")}`
+    : hashedAuthorizationValue;
+
+  const cacheResult = await cache.limiter.swr(cacheKey, async () => {
+    const override = await limiterConfigOverride(authorizationValue, scopeHeaders);
 
     if (!override) {
       if (logsEnabled) {
@@ -262,6 +274,7 @@ export function authorizationRateLimitMiddleware({
   },
   limiterCache,
   limiterConfigOverride,
+  scopeHeaders = [],
   onResult,
 }: Options) {
   const ctx = new DefaultStatefulContext();
@@ -377,6 +390,7 @@ export function authorizationRateLimitMiddleware({
 
     const resolved = await resolveRateLimit(
       normalizedAuthorizationValue,
+      Object.fromEntries(scopeHeaders.map((name) => [name, req.get(name)])),
       hashedAuthorizationValue,
       defaultLimiter,
       cache,

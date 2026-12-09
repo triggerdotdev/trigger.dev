@@ -39,7 +39,7 @@ async function runsGetCommand(options: unknown) {
 async function getRun(options: RunsGetCommandOptions) {
   intro(`Getting run ${options.runId}`);
 
-  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options, "direct");
+  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options);
 
   const run = await apiClient.retrieveRun(options.runId);
 

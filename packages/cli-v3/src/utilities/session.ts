@@ -1,4 +1,4 @@
-import { ApiClient, type GitMeta } from "@trigger.dev/core/v3";
+import type { GitMeta } from "@trigger.dev/core/v3";
 import { isValidGitBranchName, sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
 import { CliApiClient } from "../apiClient.js";
 import { environmentFromApiKey } from "../deploy/environment.js";
@@ -151,21 +151,6 @@ export async function getProjectClient(options: GetEnvOptions) {
     defaultRuntime: projectEnv.data.defaultRuntime,
     client,
   };
-}
-
-/** A core `ApiClient` scoped to the project environment's secret key, for the environment-keyed APIs (runs, etc). */
-export async function getProjectEnvApiClient(options: GetEnvOptions) {
-  const projectClient = await getProjectClient(options);
-
-  if (!projectClient?.client.accessToken) {
-    return;
-  }
-
-  return new ApiClient(
-    projectClient.client.apiURL,
-    projectClient.client.accessToken,
-    options.branch
-  );
 }
 
 /** Credentials for commands whose platform routes accept a PAT or OAT directly. */

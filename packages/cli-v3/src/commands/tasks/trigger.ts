@@ -1,6 +1,7 @@
 import { intro, log, outro } from "@clack/prompts";
-import type { ApiClient, RetrieveRunResponse } from "@trigger.dev/core/v3";
-import { MachinePresetName } from "@trigger.dev/core/v3";
+import type { ApiClient, RetrieveRunResponse, TriggerTaskRequestBody } from "@trigger.dev/core/v3";
+import { encodeTaskIdForPath, MachinePresetName, TriggerTaskResponse } from "@trigger.dev/core/v3";
+import { wrapZodFetch } from "@trigger.dev/core/v3/zodfetch";
 import type { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
@@ -114,17 +115,33 @@ async function triggerTask(options: TasksTriggerCommandOptions) {
     });
   }
 
-  const result = await apiClient.triggerTask(options.taskId, {
-    payload,
-    options: {
-      tags: options.tag,
-      idempotencyKey: options.idempotencyKey,
-      delay: options.delay,
-      ttl: options.ttl,
-      queue: options.queue ? { name: options.queue } : undefined,
-      machine: options.machine,
-    },
-  });
+  // apiClient.triggerTask would mint a public token when the response has none, which a login
+  // token doesn't get and doesn't need: waiting reads the run with the same credential.
+  const triggered = await wrapZodFetch(
+    TriggerTaskResponse,
+    `${apiClient.baseUrl}/api/v1/tasks/${encodeTaskIdForPath(options.taskId)}/trigger`,
+    {
+      method: "POST",
+      headers: apiClient.getHeaders("triggerTask"),
+      body: JSON.stringify({
+        payload,
+        options: {
+          tags: options.tag,
+          idempotencyKey: options.idempotencyKey,
+          delay: options.delay,
+          ttl: options.ttl,
+          queue: options.queue ? { name: options.queue } : undefined,
+          machine: options.machine,
+        },
+      } satisfies TriggerTaskRequestBody),
+    }
+  );
+
+  if (!triggered.success) {
+    throw new Error(`Failed to trigger ${options.taskId}: ${triggered.error}`);
+  }
+
+  const result = triggered.data;
 
   const runUrl = `${login.dashboardUrl}/projects/v3/${projectRef}/runs/${result.id}`;
 

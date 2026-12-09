@@ -14,6 +14,7 @@ const { action, loader } = createActionApiRoute(
     body: SetWebhookEndpointSecretRequestBody,
     method: "PUT",
     allowJWT: true,
+    allowAccessTokens: true,
     corsStrategy: "all",
     authorization: { action: "write", resource: () => ({ type: "webhooks" }) },
   },

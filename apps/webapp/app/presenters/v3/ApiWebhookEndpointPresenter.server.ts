@@ -106,7 +106,7 @@ class ApiWebhookEndpointPresenter extends BasePresenter {
 }
 
 export function findWebhookEndpointResource(
-  authentication: ApiAuthenticationResultSuccess,
+  authentication: Pick<ApiAuthenticationResultSuccess, "environment">,
   endpointId: string,
   field?: WebhookSetupPromptField
 ): Promise<WebhookEndpointDetailObject | undefined> {

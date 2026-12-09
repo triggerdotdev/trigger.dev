@@ -39,7 +39,7 @@ async function runsReplayCommand(options: unknown) {
 async function replayRun(options: RunsReplayCommandOptions) {
   intro(`Replaying run ${options.runId}`);
 
-  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options, "direct");
+  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options);
 
   const replayed = await apiClient.replayRun(options.runId);
 

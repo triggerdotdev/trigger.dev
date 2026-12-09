@@ -32,6 +32,7 @@ import { runStore } from "~/v3/runStore.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 import { OutOfEntitlementError, TriggerTaskService } from "~/v3/services/triggerTask.server";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
+import type { ProjectAccessTokenAuthentication } from "~/services/projectAccessToken.server";
 import { inheritedSourceTokenClaim } from "~/services/publicAccessTokenResponse.server";
 
 const ParamsSchema = z.object({
@@ -62,6 +63,7 @@ const { action, loader } = createActionApiRoute(
     params: ParamsSchema,
     body: z.compile(TriggerTaskRequestBody),
     allowJWT: true,
+    allowAccessTokens: true,
     maxContentLength: env.TASK_PAYLOAD_MAXIMUM_SIZE,
     authorization: {
       action: "trigger",
@@ -70,7 +72,11 @@ const { action, loader } = createActionApiRoute(
     corsStrategy: "all",
   },
   async ({ body, headers, params, authentication, subject, ability }) => {
-    const allowStoredPayload = storedPayloadPointerPolicy(subject, authentication.environment);
+    // Access tokens can't upload packets, so there is no stored payload of theirs to point at.
+    const allowStoredPayload =
+      isProjectAccessToken(authentication) || !subject
+        ? () => false
+        : storedPayloadPointerPolicy(subject, authentication.environment);
     if (body.options?.payloadType === "application/store" && !allowStoredPayload(body.payload)) {
       return json({ error: STORED_PAYLOAD_FORBIDDEN_ERROR }, { status: 403 });
     }
@@ -140,7 +146,9 @@ const { action, loader } = createActionApiRoute(
         ? { traceparent, tracestate }
         : { external: { traceparent, tracestate } };
 
-      const oneTimeUseToken = await getOneTimeUseToken(authentication);
+      const oneTimeUseToken = isProjectAccessToken(authentication)
+        ? undefined
+        : await getOneTimeUseToken(authentication);
 
       const idempotencyKeyExpiresAt = resolveIdempotencyKeyTTL(idempotencyKeyTTL);
 
@@ -221,10 +229,19 @@ const { action, loader } = createActionApiRoute(
   }
 );
 
+function isProjectAccessToken(
+  authentication: ApiAuthenticationResultSuccess | ProjectAccessTokenAuthentication
+): authentication is ProjectAccessTokenAuthentication {
+  return authentication.type === "PAT" || authentication.type === "OAT";
+}
+
 async function responseHeaders(
   run: Pick<TaskRun, "friendlyId">,
-  authentication: ApiAuthenticationResultSuccess
+  authentication: ApiAuthenticationResultSuccess | ProjectAccessTokenAuthentication
 ): Promise<Record<string, string>> {
+  // A login token reads the run with its own permissions, so it gets no run token.
+  if (isProjectAccessToken(authentication)) return {};
+
   const { environment, realtime } = authentication;
 
   const claims = {

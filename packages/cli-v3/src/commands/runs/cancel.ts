@@ -46,7 +46,7 @@ async function runsCancelCommand(options: unknown) {
 async function cancelRun(options: RunsCancelCommandOptions) {
   intro(`Cancelling run ${options.runId}`);
 
-  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options, "direct");
+  const { apiClient, projectRef, env, branch } = await resolveRunsClient(options);
   const run = await apiClient.retrieveRun(options.runId);
 
   if (!options.yes) {

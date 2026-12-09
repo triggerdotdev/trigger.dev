@@ -11,6 +11,7 @@ export const loader = createLoaderApiRoute(
   {
     params: ParamsSchema,
     allowJWT: true,
+    allowAccessTokens: true,
     corsStrategy: "all",
     findResource: async (params, authentication) =>
       findWebhookEndpointResource(authentication, params.endpointId),

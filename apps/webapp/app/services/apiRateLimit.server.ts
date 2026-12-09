@@ -58,7 +58,8 @@ export function readApiRateLimitMetricsFlag(featureFlags: unknown): boolean {
 // (a delegated JWT keys on env+acting-user, everything else keeps its prior key) is
 // testable without standing up the middleware and its Redis.
 export async function resolveApiRateLimitOverride(
-  authorizationValue: string
+  authorizationValue: string,
+  scopeHeaders: Record<string, string | undefined> = {}
 ): Promise<
   | { config?: unknown; identifier?: string; tenant?: RateLimitTenant; allowedIpRanges?: string[] }
   | undefined
@@ -68,6 +69,10 @@ export async function resolveApiRateLimitOverride(
   if (isUserActorToken(rawApiKey)) {
     const identifier = await userActorRateLimitIdentifier(rawApiKey);
     return identifier ? { identifier } : undefined;
+  }
+
+  if (rawApiKey.startsWith("tr_pat_") || rawApiKey.startsWith("tr_oat_")) {
+    return await projectAccessTokenRateLimitOverride(authorizationValue, scopeHeaders);
   }
 
   if (rawApiKey.startsWith("tr_")) {
@@ -151,6 +156,50 @@ export async function resolveApiRateLimitOverride(
   };
 }
 
+// The headers a PAT or OAT names its target environment with.
+const PROJECT_ACCESS_TOKEN_SCOPE_HEADERS = [
+  "x-trigger-project-ref",
+  "x-trigger-environment",
+  "x-trigger-branch",
+];
+
+/**
+ * A PAT or OAT that targets an environment it can reach spends that environment's budget, at the
+ * organization's limit, like the environment's own keys. Otherwise it keeps its own default bucket:
+ * the target is checked first, so naming another tenant's project can't drain its budget.
+ */
+async function projectAccessTokenRateLimitOverride(
+  authorizationValue: string,
+  scopeHeaders: Record<string, string | undefined>
+) {
+  const headers = new Headers({ Authorization: authorizationValue });
+  for (const [name, value] of Object.entries(scopeHeaders)) {
+    if (value !== undefined) headers.set(name, value);
+  }
+  // Loaded on first use: it brings in the database clients and the RBAC controller.
+  const { authenticateProjectAccessToken } = await import("./projectAccessToken.server");
+  const [error, result] = await tryCatch(
+    authenticateProjectAccessToken(new Request("http://rate-limit.local", { headers }), {
+      recordAccess: false,
+    })
+  );
+  if (error || !result) return;
+
+  const { environment } = result.authentication;
+  // A branch shares its parent environment's budget, as the parent's keys do.
+  const environmentId = environment.parentEnvironmentId ?? environment.id;
+  return {
+    config: environment.organization.apiRateLimiterConfig,
+    identifier: environmentId,
+    tenant: {
+      organizationId: environment.organizationId,
+      projectId: environment.projectId,
+      environmentId,
+      metricsEnabled: readApiRateLimitMetricsFlag(environment.organization.featureFlags),
+    },
+  };
+}
+
 const apiRateLimiterBaseOptions = {
   redis: {
     port: env.RATE_LIMIT_REDIS_PORT,
@@ -173,6 +222,7 @@ const apiRateLimiterBaseOptions = {
     maxItems: 1000,
   },
   limiterConfigOverride: resolveApiRateLimitOverride,
+  scopeHeaders: PROJECT_ACCESS_TOKEN_SCOPE_HEADERS,
   onResult: recordApiRateLimitObservation,
   log: {
     rejections: env.API_RATE_LIMIT_REJECTION_LOGS_ENABLED === "1",

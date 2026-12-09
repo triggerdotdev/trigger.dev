@@ -36,8 +36,15 @@ const ENV_TYPES = {
 // OATs have no role or scope beyond their organization.
 const organizationTokenAbility: RbacAbility = { can: () => true, canSuper: () => false };
 
-/** Authenticate PATs/OATs only. A recognized access token never falls back to env-key auth. */
-export async function authenticateProjectAccessToken(request: Request) {
+/**
+ * Authenticate PATs/OATs only. A recognized access token never falls back to env-key auth.
+ * `recordAccess: false` skips the audit identity and the PAT's last-used update, for callers that
+ * only need to know which environment the token reaches.
+ */
+export async function authenticateProjectAccessToken(
+  request: Request,
+  { recordAccess = true }: { recordAccess?: boolean } = {}
+) {
   const token = request.headers
     .get("Authorization")
     ?.replace(/^Bearer /, "")
@@ -79,7 +86,7 @@ export async function authenticateProjectAccessToken(request: Request) {
       { status: 403 }
     );
   }
-  if (oat) noteOrganizationAccessTokenAuthentication(request, oat);
+  if (oat && recordAccess) noteOrganizationAccessTokenAuthentication(request, oat);
 
   const project = await $replica.project.findFirst({
     where: {
@@ -98,7 +105,7 @@ export async function authenticateProjectAccessToken(request: Request) {
     : undefined;
   if (pat && !pat.ok) throw json(personalAccessTokenAuthFailureBody(pat), { status: pat.status });
   if (!project) throw json({ error: "Project not found" }, { status: 404 });
-  if (pat) {
+  if (pat && recordAccess) {
     notePersonalAccessTokenAuthentication(request, pat);
     await updateLastAccessedAtIfStale(pat.tokenId, pat.lastAccessedAt);
   }

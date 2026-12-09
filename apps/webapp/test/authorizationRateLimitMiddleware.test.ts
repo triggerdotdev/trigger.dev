@@ -225,6 +225,36 @@ describe.skipIf(process.env.GITHUB_ACTIONS)("authorizationRateLimitMiddleware", 
     }
   );
 
+  // Catches: a token that targets several environments being charged to whichever it named first.
+  redisTest(
+    "resolves the bucket per scope header value, not just per token",
+    async ({ redisOptions }) => {
+      const rateLimitMiddleware = authorizationRateLimitMiddleware({
+        redis: { ...redisOptions, tlsDisabled: true },
+        keyPrefix: "test-scope-headers",
+        defaultLimiter: { type: "tokenBucket", refillRate: 1, interval: "1m", maxTokens: 1 },
+        pathMatchers: [/^\/api/],
+        scopeHeaders: ["x-trigger-environment"],
+        limiterConfigOverride: async (_, scope) => ({
+          identifier: `env_${scope["x-trigger-environment"]}`,
+        }),
+      });
+
+      app.use(rateLimitMiddleware);
+      app.get("/api/test", (req, res) => res.status(200).json({ message: "Success" }));
+
+      const call = (env: string) =>
+        request(app)
+          .get("/api/test")
+          .set("Authorization", "Bearer tr_pat_scoped")
+          .set("x-trigger-environment", env);
+
+      expect((await call("dev")).status).toBe(200);
+      expect((await call("dev")).status).toBe(429);
+      expect((await call("prod")).status).toBe(200);
+    }
+  );
+
   redisTest("should key per token when no identifier is supplied", async ({ redisOptions }) => {
     const rateLimitMiddleware = authorizationRateLimitMiddleware({
       redis: { ...redisOptions, tlsDisabled: true },

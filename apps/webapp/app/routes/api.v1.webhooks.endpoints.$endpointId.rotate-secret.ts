@@ -16,6 +16,7 @@ const { action, loader } = createActionApiRoute(
     params: ParamsSchema,
     method: "POST",
     allowJWT: true,
+    allowAccessTokens: true,
     corsStrategy: "all",
     authorization: { action: "write", resource: () => ({ type: "webhooks" }) },
   },
