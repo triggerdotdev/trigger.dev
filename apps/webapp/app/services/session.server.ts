@@ -319,6 +319,7 @@ export async function requireUser(request: Request) {
     dashboardPreferences: user.dashboardPreferences,
     confirmedBasicDetails: user.confirmedBasicDetails,
     mfaEnabledAt: user.mfaEnabledAt,
+    mfaOnboardingSkippedAt: user.mfaOnboardingSkippedAt,
     isImpersonating,
     isViewingAsUser,
   };

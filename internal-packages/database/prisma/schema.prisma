@@ -50,11 +50,14 @@ model User {
   orgMemberships OrgMember[]
   sentInvites    OrgMemberInvite[]
 
-  mfaEnabledAt         DateTime?
-  mfaSecretReference   SecretReference? @relation(fields: [mfaSecretReferenceId], references: [id])
-  mfaSecretReferenceId String?
+  mfaEnabledAt           DateTime?
+  mfaSecretReference     SecretReference? @relation(fields: [mfaSecretReferenceId], references: [id])
+  mfaSecretReferenceId   String?
   /// Hash of the last used code to prevent replay attacks
-  mfaLastUsedCode      String?
+  mfaLastUsedCode        String?
+  /// Set when the user dismisses the optional "secure your account" onboarding
+  /// step without setting MFA up. Keeps that step from reappearing on later visits.
+  mfaOnboardingSkippedAt DateTime?
 
   /// Maximum session lifetime in seconds for this user. Default = 1 year (Gregorian).
   /// May be further restricted by Organization.maxSessionDuration on any of the user's orgs.

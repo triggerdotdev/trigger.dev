@@ -174,6 +174,10 @@ export function confirmBasicDetailsPath() {
   return `/confirm-basic-details`;
 }
 
+export function secureYourAccountPath() {
+  return `/secure-your-account`;
+}
+
 export function acceptInvitePath(token: string) {
   return `/invite-accept?token=${token}`;
 }

@@ -127,8 +127,8 @@ describe("Dashboard", () => {
   // The request hits the route's own loader directly via Remix's `?_data`, which
   // is the exact exploit shape: a plain document GET 404s at the org layout
   // (membership) and never reaches this leaf, so it wouldn't test the leaf floor.
-  // Both users have confirmedBasicDetails set so the `_app` onboarding redirect
-  // can't stand in for the deny.
+  // Both users have confirmedBasicDetails set, and the optional MFA onboarding step marked
+  // skipped, so the `_app` onboarding redirects can't stand in for the deny.
   describe("Org settings — cross-tenant tenant floor (settings/roles)", () => {
     const ROLES_ROUTE_ID = "routes/_app.orgs.$organizationSlug.settings.roles";
     const rolesData = (slug: string) =>
@@ -136,7 +136,10 @@ describe("Dashboard", () => {
 
     async function seedConfirmedUser(prisma: PrismaClient) {
       const user = await seedTestUser(prisma);
-      await prisma.user.update({ where: { id: user.id }, data: { confirmedBasicDetails: true } });
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { confirmedBasicDetails: true, mfaOnboardingSkippedAt: new Date() },
+      });
       return user;
     }
 

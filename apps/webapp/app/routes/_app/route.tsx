@@ -3,11 +3,12 @@ import type { LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { redirect, typedjson } from "remix-typedjson";
 import { RouteErrorDisplay } from "~/components/ErrorDisplay";
 import { AppContainer, MainCenteredContainer } from "~/components/layout/AppLayout";
+import { shouldShowMfaOnboardingStep } from "~/services/mfa/mfaOnboarding.server";
 import { clearRedirectTo, commitSession } from "~/services/redirectTo.server";
 import { requireUser } from "~/services/session.server";
 import { tenantContext } from "~/services/tenantContext.server";
 import { onlyDetailTabChanged } from "~/utils/detailTabRevalidation";
-import { confirmBasicDetailsPath } from "~/utils/pathBuilder";
+import { confirmBasicDetailsPath, secureYourAccountPath } from "~/utils/pathBuilder";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
@@ -16,6 +17,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   //you have to confirm basic details before you can do anything
   if (!user.confirmedBasicDetails) {
     return redirect(confirmBasicDetailsPath());
+  }
+
+  // Optional, skippable nudge to set MFA up. Setting it up or skipping it settles this for good.
+  if (shouldShowMfaOnboardingStep(user)) {
+    return redirect(secureYourAccountPath());
   }
 
   return typedjson(
