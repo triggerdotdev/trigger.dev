@@ -93,6 +93,9 @@ if (env.METRICS_COLLECT_DEFAULTS) {
   collectDefaultMetrics({ register });
 }
 
+/** A slower read refuses the suspend or the wake, which is safe and retried. */
+const LATEST_EXECUTION_TIMEOUT_MS = 2_000;
+
 const workloadCreateDuration = new Histogram({
   name: "workload_create_duration_seconds",
   help: "Duration of workload manager create calls. A create may include backend-internal retries, so one observation can span multiple attempts.",
@@ -805,10 +808,12 @@ class ManagedSupervisor {
               return result.data.snapshots;
             },
             latestExecution: async (caller) => {
+              // Read while the run's binding or a wake delivery waits on it, so it doesn't retry.
               const result = await this.workerSession.httpClient.getLatestSnapshot(
                 caller.runId,
                 caller.runnerId,
-                caller.claims?.environment_id
+                caller.claims?.environment_id,
+                LATEST_EXECUTION_TIMEOUT_MS
               );
               if (!result.success) throw new Error("Run execution unavailable");
               return result.data.execution;

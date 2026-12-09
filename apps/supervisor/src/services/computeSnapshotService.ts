@@ -61,7 +61,8 @@ export interface RunnerSnapshotter {
 
 export type ComputeSnapshotServiceOptions = {
   runnerSnapshotter: RunnerSnapshotter;
-  beforeSuspend?: (runFriendlyId: string, snapshotFriendlyId: string) => Promise<void>;
+  /** False means the execution already moved on; no capture or outcome is needed. */
+  beforeSuspend?: (request: RunnerSuspendRequest) => Promise<boolean>;
   /** The platform's answer to a delivered suspend: whether it took the snapshot. */
   suspendSettled?: (runFriendlyId: string, snapshotFriendlyId: string, accepted: boolean) => void;
   workerClient: SupervisorHttpClient;
@@ -371,6 +372,7 @@ export class ComputeSnapshotService {
           snapshotFriendlyId: snapshot.snapshotFriendlyId,
         };
         const key = suspendKey(target);
+        if (this.suspendsInFlight.has(key)) return;
         this.suspendsInFlight.add(key);
         try {
           const environmentId = snapshot.environmentId;
@@ -400,12 +402,13 @@ export class ComputeSnapshotService {
             if (!owner.ok) return owner;
             const earlier = await this.#deliverEarlierSuspend(runnerSnapshotter, target);
             if (!earlier.ok) return earlier;
-            await this.beforeSuspend?.(snapshot.runFriendlyId, snapshot.snapshotFriendlyId);
+            if (this.beforeSuspend && !(await this.beforeSuspend(request))) return;
             return runnerSnapshotter.requestSuspend(request);
           }).catch((error: unknown) => ({
             ok: false as const,
             error: `Suspend request failed: ${error instanceof Error ? error.message : String(error)}`,
           }));
+          if (!requested) return;
           if (!requested.ok) {
             setExtra(fromContext(), "snapshot.error", requested.error);
             // Nothing was written to the Runner, so there is nothing to mark.

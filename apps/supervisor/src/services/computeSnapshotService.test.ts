@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   ComputeSnapshotService,
+  type ComputeSnapshotServiceOptions,
   type PublishedSuspend,
   type RunnerSuspendRequest,
   type RunnerSuspendResult,
@@ -25,7 +26,7 @@ function createRunnerService(
   outcome: { ok: true; location: string } | { ok: false; error: string },
   requested: { ok: true } | { ok: false; error: string } = { ok: true },
   published: PublishedSuspend[] = [],
-  beforeSuspend?: (runFriendlyId: string) => Promise<void>
+  beforeSuspend?: ComputeSnapshotServiceOptions["beforeSuspend"]
 ) {
   const requestSuspend = vi.fn(async (_opts: RunnerSuspendRequest) => requested);
   const awaitSuspend = vi.fn(
@@ -272,6 +273,22 @@ describe("ComputeSnapshotService with a runner snapshotter", () => {
       });
       expect(requestSuspend).not.toHaveBeenCalled();
       expect(submitSuspendCompletion.mock.calls[0]).toMatchObject([{ body: { success: false } }]);
+    } finally {
+      service.stop();
+    }
+  });
+
+  it("drops a suspend the run already moved past without capturing or reporting it", async () => {
+    const beforeSuspend = vi.fn(async () => false);
+    const { service, requestSuspend, submitSuspendCompletion, markSuspendSubmitted } =
+      createRunnerService({ ok: true, location: "snap-1" }, { ok: true }, [], beforeSuspend);
+    try {
+      service.schedule("run_1", delayedSnapshot());
+      await vi.waitFor(() => expect(beforeSuspend).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+      await sleep(SETTLE_MS);
+      expect(requestSuspend).not.toHaveBeenCalled();
+      expect(submitSuspendCompletion).not.toHaveBeenCalled();
+      expect(markSuspendSubmitted).not.toHaveBeenCalled();
     } finally {
       service.stop();
     }

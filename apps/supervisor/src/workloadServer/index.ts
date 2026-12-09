@@ -314,8 +314,8 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
         workerClient: opts.workerClient,
         wideEventOpts: this.wideEventOpts,
         beforeSuspend: secretProxy
-          ? (runFriendlyId, snapshotFriendlyId) =>
-              secretProxy.revokeSuspending(runFriendlyId, snapshotFriendlyId)
+          ? ({ runFriendlyId, snapshotFriendlyId, runnerId }) =>
+              secretProxy.revokeSuspending(runFriendlyId, snapshotFriendlyId, runnerId)
           : undefined,
         suspendSettled: secretProxy
           ? (runFriendlyId, snapshotFriendlyId, accepted) =>
@@ -1021,7 +1021,9 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   const response = await this.workerClient.heartbeatRun(
                     params.runFriendlyId,
                     params.snapshotFriendlyId,
-                    body,
+                    proxy?.needsRunToken(params.runFriendlyId)
+                      ? { ...body, needsRunToken: true }
+                      : body,
                     runnerId,
                     auth.environmentId,
                     auth.sandboxRunId,
@@ -1356,10 +1358,11 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   reply.empty(auth.status ?? 401);
                   return;
                 }
+                const runnerId = await this.runnerIdFromRequest(req, false);
                 const sinceSnapshotResponse = await this.workerClient.getSnapshotsSince(
                   params.runFriendlyId,
                   params.snapshotFriendlyId,
-                  await this.runnerIdFromRequest(req, false),
+                  runnerId,
                   auth.environmentId,
                   auth.workloadToken
                 );
@@ -1373,8 +1376,30 @@ export class WorkloadServer extends EventEmitter<WorkloadServerEvents> {
                   return;
                 }
 
+                const { snapshots } = sinceSnapshotResponse.data;
+                const latest = snapshots.at(-1);
+                const proxy = this.secretProxyFor(auth.workloadNetwork);
+                if (
+                  proxy &&
+                  latest?.snapshot.executionStatus === "EXECUTING" &&
+                  latest.completedWaitpoints.length > 0 &&
+                  !snapshots.some(
+                    ({ snapshot }) =>
+                      snapshot.executionStatus === "SUSPENDED" ||
+                      snapshot.executionStatus === "QUEUED"
+                  ) &&
+                  !(await proxy.prepareInProcessWake({
+                    runId: params.runFriendlyId,
+                    runnerId,
+                    sourceIp: req.socket.remoteAddress,
+                    claims: auth.claims,
+                  }))
+                ) {
+                  reply.empty(503);
+                  return;
+                }
                 reply.json({
-                  snapshots: sinceSnapshotResponse.data.snapshots.map(legacifyCheckpointType),
+                  snapshots: snapshots.map(legacifyCheckpointType),
                 } satisfies WorkloadRunSnapshotsSinceResponseBody);
               },
               { highFrequency: true }

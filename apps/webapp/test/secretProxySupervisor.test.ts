@@ -91,6 +91,18 @@ async function engineBoundary(
 ) {
   const server = createServer((req, res) => {
     void (async () => {
+      const since = req.url?.match(/\/runs\/([^/]+)\/snapshots\/since\/([^/]+)$/);
+      if (req.method === "GET" && since) {
+        const snapshots = await engine.getSnapshotsSince({
+          runId: RunId.fromFriendlyId(since[1]!),
+          snapshotId: SnapshotId.fromFriendlyId(since[2]!),
+          environmentId,
+        });
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ snapshots }));
+        return;
+      }
       const match = req.url?.match(/\/runs\/([^/]+)\/snapshots\/([^/]+)\/(.+)$/);
       if (!match) {
         res.writeHead(404).end();
@@ -156,12 +168,29 @@ async function engineBoundary(
   });
 }
 
-function bindings() {
+function bindings(engine?: RunEngine) {
   const value = new SecretProxyBindings({
     k8s: { core: fixture.core, custom: fixture.custom },
     namespace: fixture.namespace,
     nodeName: fixture.nodeName,
     socketPath: fixture.socketPath,
+    ...(engine && {
+      snapshotsSince: async (caller, since) => {
+        const snapshots = await engine.getSnapshotsSince({
+          runId: RunId.fromFriendlyId(caller.runId),
+          snapshotId: SnapshotId.fromFriendlyId(since),
+        });
+        assertNonNullable(snapshots);
+        return snapshots;
+      },
+      latestExecution: async (caller) => {
+        const execution = await engine.getRunExecutionData({
+          runId: RunId.fromFriendlyId(caller.runId),
+        });
+        assertNonNullable(execution);
+        return execution;
+      },
+    }),
   });
   onTestFinished(() => value.stop());
   return value;
@@ -339,7 +368,7 @@ async function setupProxyRun(
     deployment_version: deployment.version,
     workload_network: "proxy" as const,
   };
-  const proxy = bindings();
+  const proxy = bindings(engine);
   await proxy.start();
   const callers = await fixture.placements(
     [
@@ -394,6 +423,88 @@ async function currentBindingId(caller: SecretProxyCaller): Promise<string> {
     req.end();
   });
 }
+
+engineTest(
+  "delivers the wake with usable source TLS even when the capture has not reported back",
+  async ({ prisma, engine }) => {
+    const f = await setupProxyRun(prisma, engine, { singleUse: true });
+    const caller = f.callers[0]!;
+    const token = await mintDeploymentToken(f.claims);
+    assertNonNullable(token);
+    const portReservation = createServer();
+    const port = await listen(portReservation);
+    await close(portReservation);
+    const supervisor = new WorkloadServer({
+      port,
+      host: "127.0.0.1",
+      workerClient: await engineBoundary(engine, f.environment.id),
+      secretProxy: f.proxy,
+      wideEventOpts: { service: "supervisor", env: { nodeId: "test" }, enabled: false },
+      wideEventsNoisyRoutes: false,
+    });
+    await supervisor.start();
+    try {
+      await f.start(caller, f.dequeued.snapshot.id);
+      const { waitpoint } = await engine.createManualWaitpoint({
+        environmentId: f.environment.id,
+        projectId: f.environment.projectId,
+      });
+      const waiting = await engine.blockRunWithWaitpoint({
+        runId: f.run.id,
+        waitpoints: waitpoint.id,
+        projectId: f.environment.projectId,
+        organizationId: f.environment.organizationId,
+      });
+      const snapshotId = SnapshotId.toFriendlyId(waiting.id);
+      await expect(
+        f.proxy.revokeSuspending(caller.runId, snapshotId, caller.runnerId!)
+      ).resolves.toBe(true);
+      expect(await fixture.acceptsTls(caller)).toBe(false);
+      await engine.completeWaitpoint({ id: waitpoint.id });
+      await expect
+        .poll(
+          async () =>
+            (await engine.getRunExecutionData({ runId: f.run.id }))?.snapshot.executionStatus,
+          { timeout: 5_000, message: "waitpoint did not unblock the source" }
+        )
+        .toBe("EXECUTING");
+
+      const workload = new WorkloadHttpClient({
+        workerApiUrl: `http://127.0.0.1:${port}`,
+        runnerId: caller.runnerId!,
+        deploymentId: token,
+        deploymentVersion: f.claims.deployment_version,
+        projectRef: "test",
+      });
+      const wake = await workload.getSnapshotsSince(caller.runId, snapshotId);
+      expect(wake).toMatchObject({
+        success: true,
+        data: {
+          snapshots: [
+            expect.objectContaining({
+              snapshot: expect.objectContaining({ executionStatus: "EXECUTING" }),
+              completedWaitpoints: [expect.objectContaining({ id: waitpoint.id })],
+            }),
+          ],
+        },
+      });
+      expect(await fixture.acceptsTls(caller)).toBe(true);
+
+      const capture = await engine.createCheckpoint({
+        runId: f.run.id,
+        snapshotId: waiting.id,
+        checkpoint: { type: "COMPUTE", location: "node/snapshot" },
+      });
+      expect(capture.ok).toBe(false);
+      await expect(
+        f.proxy.revokeSuspending(caller.runId, snapshotId, caller.runnerId!)
+      ).resolves.toBe(false);
+      expect(await fixture.acceptsTls(caller)).toBe(true);
+    } finally {
+      await supervisor.stop();
+    }
+  }
+);
 
 engineTest(
   "a second placement cannot bind an already executing run",

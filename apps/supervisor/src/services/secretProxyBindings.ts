@@ -51,12 +51,40 @@ for (const operation of ["reset", "lookup", "bind", "revoke"]) {
 
 const continuedBindings = new Counter({
   name: "supervisor_secret_proxy_continued_bindings_total",
-  help: "Executions that lost their binding mid-attempt (a failed continue bind or a suspend that was not accepted), by whether a later heartbeat bound them again",
-  labelNames: ["trigger", "outcome"],
+  help: "Executions that lost their binding mid-attempt (a failed continue bind or a suspend that was not accepted), by whether they were bound again, and by the wake delivery or heartbeat that did it",
+  labelNames: ["trigger", "outcome", "path"],
   registers: [register],
 });
 for (const trigger of ["continue", "suspend"]) {
-  for (const outcome of ["bound", "lost"]) continuedBindings.inc({ trigger, outcome }, 0);
+  for (const path of ["wake", "heartbeat"])
+    continuedBindings.inc({ trigger, outcome: "bound", path }, 0);
+  continuedBindings.inc({ trigger, outcome: "lost", path: "none" }, 0);
+}
+
+const SUSPEND_REVOCATION_OUTCOMES = ["revoked", "stale", "refused"] as const;
+type SuspendRevocationOutcome = (typeof SUSPEND_REVOCATION_OUTCOMES)[number];
+
+const suspendRevocations = new Counter({
+  name: "supervisor_secret_proxy_suspend_revocations_total",
+  help: "Revocations before a protected suspend's capture, by outcome. stale: the run moved on, so the suspend was skipped; refused: the capture was refused",
+  labelNames: ["outcome"],
+  registers: [register],
+});
+for (const outcome of SUSPEND_REVOCATION_OUTCOMES) suspendRevocations.inc({ outcome }, 0);
+
+const WAKE_OUTCOMES = ["bound", "refused"] as const;
+
+const inProcessWakes = new Counter({
+  name: "supervisor_secret_proxy_in_process_wakes_total",
+  help: "In-process wakes that found the source VM unbound: bound before delivery, or refused for the runner to retry",
+  labelNames: ["outcome"],
+  registers: [register],
+});
+for (const outcome of WAKE_OUTCOMES) inProcessWakes.inc({ outcome }, 0);
+
+function suspendRevocation(outcome: SuspendRevocationOutcome): void {
+  suspendRevocations.inc({ outcome });
+  setExtra(fromContext(), "secret_proxy.suspend_revocation", outcome);
 }
 
 const PLACEMENT_MISS_REASONS = [
@@ -232,6 +260,7 @@ export type RunExecution = {
 
 /** An execution in these states stays in process; any other may have moved to another VM. */
 const IN_PROCESS_STATUSES = new Set(["EXECUTING", "EXECUTING_WITH_WAITPOINTS"]);
+const SUSPENDABLE_STATUSES = new Set(["EXECUTING_WITH_WAITPOINTS", "QUEUED_EXECUTING"]);
 /** The platform returns at most this many executions since a snapshot; a full page is unproven. */
 const MAX_SNAPSHOTS_SINCE = 50;
 
@@ -242,6 +271,7 @@ type PendingRebind = {
   /** The execution snapshot the VM last held authority at. */
   since: string;
   runnerId: string;
+  allocationId: string;
   attempt: number;
   proxy: SecretProxyExecution;
   runToken?: string;
@@ -579,6 +609,7 @@ export class SecretProxyBindings {
   private readonly recoverable = new Map<string, Set<string>>();
   private readonly pendingRevocations = new Map<string, Set<string>>();
   private readonly rebinds = new Map<string, PendingRebind>();
+  private readonly suspending = new Map<string, Promise<boolean>>();
   private discovery?: Promise<void>;
   private readonly lookups = pLimit(MAX_IN_FLIGHT);
   private controlling = 0;
@@ -1263,51 +1294,95 @@ export class SecretProxyBindings {
     return this.completeBinding(binding, operation);
   }
 
-  async revokeSuspending(runId: string, snapshotFriendlyId: string): Promise<void> {
-    if (this.stopped) return denied();
-    const rebind = this.rebinds.get(runId);
-    if (rebind?.busy) return denied();
-    // An unbound VM keeps its original cursor, so a later suspend cannot skip the history since.
-    if (rebind) {
-      rebind.ready = false;
-      rebind.suspend = snapshotFriendlyId;
-    }
-    await this.finishRevocations(runId);
-    const guests = this.recoverable.get(runId);
-    for (const guestId of guests ?? []) {
-      const allocation = await lookupAllocation(this.opts.socketPath, encodeURIComponent(guestId));
-      if (allocation.binding?.runId === runId) await this.control(allocation.bindingId);
-      guests!.delete(guestId);
-    }
-    if (guests?.size === 0) this.recoverable.delete(runId);
-    const binding = this.bindings.get(runId);
-    if (!binding) return;
-    if (binding.busy) return denied();
-    if (binding.proxy)
-      this.rebinds.set(runId, {
-        trigger: "suspend",
-        suspend: snapshotFriendlyId,
-        since: snapshotFriendlyId,
-        runnerId: binding.runnerId,
-        attempt: binding.attempt,
-        proxy: { ...binding.proxy, expiresAtMs: binding.expiresAtMs },
-        runToken: binding.runToken,
-        ready: false,
-        busy: false,
-      });
-    binding.busy = true;
+  async revokeSuspending(
+    runId: string,
+    snapshotFriendlyId: string,
+    runnerId: string
+  ): Promise<boolean> {
+    let outcome: SuspendRevocationOutcome = "refused";
     try {
-      await this.closeBinding(binding);
-    } catch (error) {
-      const pending = this.pendingRevocations.get(runId) ?? new Set<string>();
-      pending.add(binding.bindingId);
-      this.pendingRevocations.set(runId, pending);
-      const cached = this.placements.get(binding.podUid);
-      if (cached?.bindingId === binding.bindingId) cached.bindingId = undefined;
-      throw error;
+      const revoked = await this.revokeSuspendingBinding(runId, snapshotFriendlyId, runnerId);
+      outcome = revoked ? "revoked" : "stale";
+      return revoked;
     } finally {
-      binding.busy = false;
-      if (this.bindings.get(runId) === binding) this.bindings.delete(runId);
+      suspendRevocation(outcome);
+    }
+  }
+
+  private async revokeSuspendingBinding(
+    runId: string,
+    snapshotFriendlyId: string,
+    runnerId: string
+  ): Promise<boolean> {
+    if (
+      this.stopped ||
+      this.suspending.has(runId) ||
+      this.rebinds.has(runId) ||
+      this.recoverable.has(runId)
+    )
+      return denied();
+    const binding = this.bindings.get(runId);
+    if (!binding) {
+      await this.finishRevocations(runId);
+      return true;
+    }
+
+    const revoke = this.exclusive(
+      runId,
+      async () => {
+        // The ownership preflight doesn't prove the wait is still current. Do this read while
+        // wake delivery is fenced, so an already-delivered wake cannot lose its binding here.
+        const latest = await this.opts.latestExecution?.({ runId, runnerId });
+        if (
+          !latest ||
+          latest.snapshot.friendlyId !== snapshotFriendlyId ||
+          !SUSPENDABLE_STATUSES.has(latest.snapshot.executionStatus) ||
+          latest.run.attemptNumber !== binding.attempt
+        )
+          return false;
+        // A binding adopted after a supervisor restart has no token until a heartbeat brings one
+        // (`needsRunToken`). Without it the source VM could not be bound again if the wake wins.
+        if (
+          !binding.proxy ||
+          !binding.runToken ||
+          this.bindings.get(runId) !== binding ||
+          binding.completed
+        )
+          return denied();
+        this.rebinds.set(runId, {
+          trigger: "suspend",
+          suspend: snapshotFriendlyId,
+          since: snapshotFriendlyId,
+          runnerId,
+          allocationId: binding.allocationId,
+          attempt: binding.attempt,
+          proxy: { ...binding.proxy, expiresAtMs: binding.expiresAtMs },
+          runToken: binding.runToken,
+          ready: false,
+          busy: false,
+        });
+        try {
+          await this.closeBinding(binding);
+          return true;
+        } catch (error) {
+          const pending = this.pendingRevocations.get(runId) ?? new Set<string>();
+          pending.add(binding.bindingId);
+          this.pendingRevocations.set(runId, pending);
+          const cached = this.placements.get(binding.podUid);
+          if (cached?.bindingId === binding.bindingId) cached.bindingId = undefined;
+          throw error;
+        } finally {
+          if (this.bindings.get(runId) === binding) this.bindings.delete(runId);
+        }
+      },
+      runnerId
+    );
+
+    this.suspending.set(runId, revoke);
+    try {
+      return await revoke;
+    } finally {
+      this.suspending.delete(runId);
     }
   }
 
@@ -1327,6 +1402,7 @@ export class SecretProxyBindings {
           trigger: "continue",
           since: response.snapshot.friendlyId,
           runnerId: caller.runnerId,
+          allocationId: placement.allocationId,
           attempt,
           proxy: secretProxy,
           runToken,
@@ -1349,20 +1425,42 @@ export class SecretProxyBindings {
     pending.ready = true;
   }
 
-  /**
-   * Call after a successful platform heartbeat from the VM. Binds only if, since the VM last held
-   * authority, the attempt never left the process: no checkpoint and no state it could resume
-   * elsewhere from. Never throws.
-   */
-  async rebindContinued(caller: SecretProxyCaller, heartbeatToken?: string): Promise<void> {
+  /** Called before giving an in-process runner its completed waitpoints. */
+  async prepareInProcessWake(caller: SecretProxyCaller): Promise<boolean> {
+    await this.suspending.get(caller.runId)?.catch(() => {});
     const pending = this.rebinds.get(caller.runId);
-    if (!pending?.ready || pending.busy || pending.runnerId !== caller.runnerId) return;
+    // Another runner's pending rebind is not this runner's binding to restore.
+    if (!pending || pending.runnerId !== caller.runnerId) return true;
+    const bound = await this.rebindContinued(caller, undefined, "wake");
+    inProcessWakes.inc({ outcome: bound ? "bound" : "refused" });
+    setExtra(fromContext(), "secret_proxy.wake", bound ? "bound" : "refused");
+    return bound;
+  }
+
+  /** The supervisor holds this run's binding without a token, so it can't rebind it after a revoke. */
+  needsRunToken(runId: string): boolean {
+    const binding = this.bindings.get(runId);
+    return !!binding?.proxy && !binding.runToken && !binding.completed;
+  }
+
+  /** Rebind only if the attempt has not moved off the original process. */
+  async rebindContinued(
+    caller: SecretProxyCaller,
+    heartbeatToken?: string,
+    trigger: "heartbeat" | "wake" = "heartbeat"
+  ): Promise<boolean> {
+    const pending = this.rebinds.get(caller.runId);
     if (
-      !(heartbeatToken ?? pending.runToken) ||
+      !pending ||
+      (!pending.ready && trigger === "heartbeat") ||
+      pending.busy ||
+      this.suspending.has(caller.runId) ||
+      pending.runnerId !== caller.runnerId ||
+      (!heartbeatToken && (!pending.runToken || pending.proxy.expiresAtMs <= Date.now())) ||
       !this.opts.snapshotsSince ||
       !this.opts.latestExecution
     )
-      return;
+      return false;
     pending.busy = true;
     try {
       const executions = await this.opts.snapshotsSince(caller, pending.since);
@@ -1374,10 +1472,19 @@ export class SecretProxyBindings {
         executions.some(
           (execution) => execution.snapshot.friendlyId === latest.snapshot.friendlyId
         );
-      if (!complete) return;
+      if (!complete) return false;
+      // An in-process wake can beat capture. Once the platform has moved past the suspend's
+      // snapshot without leaving this process, that capture can no longer be accepted. After the
+      // platform refuses the capture, the wait stays on that snapshot and the source may rebind.
+      if (
+        pending.trigger === "suspend" &&
+        !pending.ready &&
+        latest.snapshot.friendlyId === pending.since
+      )
+        return false;
       if (
         executions.length >= MAX_SNAPSHOTS_SINCE ||
-        executions.some(
+        [...executions, latest].some(
           (execution) =>
             execution.checkpoint ||
             execution.run.attemptNumber !== pending.attempt ||
@@ -1385,7 +1492,7 @@ export class SecretProxyBindings {
         )
       ) {
         this.dropRebind(caller.runId);
-        return;
+        return false;
       }
       if (heartbeatToken) {
         const expiresAtMs = platformTokenExpiry(heartbeatToken, {
@@ -1399,7 +1506,11 @@ export class SecretProxyBindings {
       }
       await this.finishRevocations(caller.runId);
       const placement = await this.prepareStart(caller, { continuing: true });
-      if (!placement) return;
+      if (
+        placement?.allocationId !== pending.allocationId ||
+        this.rebinds.get(caller.runId) !== pending
+      )
+        return false;
       const cached = this.placements.get(placement.podUid);
       if (cached?.pinned) cached.boundAttempt ??= pending.attempt;
       await this.bindContinued(
@@ -1409,9 +1520,11 @@ export class SecretProxyBindings {
         pending.runToken!,
         pending.proxy
       );
-      continuedBindings.inc({ trigger: pending.trigger, outcome: "bound" });
+      continuedBindings.inc({ trigger: pending.trigger, outcome: "bound", path: trigger });
+      return true;
     } catch {
-      // Retried on the next heartbeat until the authority expires.
+      // Retry on the next wake delivery or heartbeat until the authority expires.
+      return false;
     } finally {
       pending.busy = false;
     }
@@ -1421,7 +1534,8 @@ export class SecretProxyBindings {
     const pending = this.rebinds.get(runId);
     if (!pending) return;
     this.rebinds.delete(runId);
-    if (pending.ready) continuedBindings.inc({ trigger: pending.trigger, outcome: "lost" });
+    if (pending.ready)
+      continuedBindings.inc({ trigger: pending.trigger, outcome: "lost", path: "none" });
   }
 
   private async bindContinued(

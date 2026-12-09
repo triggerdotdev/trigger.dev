@@ -41,6 +41,7 @@ export const action = createActionWorkerApiRoute(
         sandboxRunId,
         tokenEnvironmentId,
         runTokenReport: body.runToken,
+        needsRunToken: body.needsRunToken,
         usageJwtReport: body.usageJwt,
       });
     } catch (error) {

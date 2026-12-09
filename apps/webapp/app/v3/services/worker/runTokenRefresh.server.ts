@@ -85,37 +85,42 @@ export type RunTokenRefreshRequest = {
   environmentId?: string;
   /** Run claim of a verified sandbox token, when the supervisor forwarded one. */
   sandboxRunId?: string;
+  /** The supervisor holds the run's binding without a token, e.g. after it restarted. */
+  needsRunToken?: boolean;
   findRun: FindRunForRefresh;
   replica: PrismaClientOrTransaction;
   now?: Date;
 };
 
 /**
- * Records the runner's installed-token telemetry and, only when its token is due, mints a
- * replacement. Identity comes from the run's server-side state, never from the runner's token.
+ * Records the runner's installed-token telemetry and, only when its token is due or the supervisor
+ * needs one, mints a replacement. Identity comes from the run's server-side state, never from the
+ * runner's token.
  */
 export async function refreshRunTokenOnHeartbeat(
   request: RunTokenRefreshRequest
 ): Promise<string | undefined> {
   const { report } = request;
-  if (!report) return undefined;
+  let due = false;
+  if (report) {
+    const remainingSeconds = report.expiresAt - (request.now ?? new Date()).getTime() / 1_000;
+    // OTel JS drops negative histogram values; zero stands for expired.
+    telemetry.remainingLifetime.record(Math.max(0, remainingSeconds), { trigger: report.trigger });
 
-  const { trigger } = report;
-  const remainingSeconds = report.expiresAt - (request.now ?? new Date()).getTime() / 1_000;
-  // OTel JS drops negative histogram values; zero stands for expired.
-  telemetry.remainingLifetime.record(Math.max(0, remainingSeconds), { trigger });
-
-  if (report.installation) {
-    const { installation } = report;
-    telemetry.installations.add(1, {
-      trigger: installation.trigger,
-      result: installation.result,
-      reason: installation.result === "success" ? "none" : installation.reason,
-    });
+    if (report.installation) {
+      const { installation } = report;
+      telemetry.installations.add(1, {
+        trigger: installation.trigger,
+        result: installation.result,
+        reason: installation.result === "success" ? "none" : installation.reason,
+      });
+    }
+    due = remainingSeconds <= RUN_TOKEN_REFRESH_BEFORE_EXPIRY_SECONDS;
   }
 
-  if (remainingSeconds > RUN_TOKEN_REFRESH_BEFORE_EXPIRY_SECONDS) return undefined;
+  if (!due && !request.needsRunToken) return undefined;
 
+  const trigger = report?.trigger ?? "heartbeat";
   const outcome = await issue(request, trigger);
   telemetry.issued.add(1, { trigger, result: outcome.result, reason: outcome.reason });
   return outcome.result === "success" ? outcome.token : undefined;

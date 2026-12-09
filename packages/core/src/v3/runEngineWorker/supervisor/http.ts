@@ -252,7 +252,13 @@ export class SupervisorHttpClient {
     );
   }
 
-  async getLatestSnapshot(runId: string, runnerId?: string, environmentId?: string) {
+  /** With `timeoutMs`, a single attempt that gives up after that long instead of retrying. */
+  async getLatestSnapshot(
+    runId: string,
+    runnerId?: string,
+    environmentId?: string,
+    timeoutMs?: number
+  ) {
     return this.request(
       "get_latest_snapshot",
       WorkerApiRunLatestSnapshotResponseBody,
@@ -264,7 +270,9 @@ export class SupervisorHttpClient {
           ...this.runnerIdHeader(runnerId),
           ...this.environmentIdHeader(environmentId),
         },
-      }
+        ...(timeoutMs !== undefined && { signal: AbortSignal.timeout(timeoutMs) }),
+      },
+      timeoutMs !== undefined ? { retry: { maxAttempts: 1 } } : undefined
     );
   }
 

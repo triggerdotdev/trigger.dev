@@ -137,6 +137,8 @@ export const WorkerApiRunHeartbeatRequestBody = z.object({
     .object({ expiresAt: z.number().finite(), attemptNumber: z.number().int().positive() })
     .optional()
     .catch(undefined),
+  /** Set by the supervisor, not the runner, when it holds the run's binding without a run token. */
+  needsRunToken: z.boolean().optional().catch(undefined),
 });
 export type WorkerApiRunHeartbeatRequestBody = z.infer<typeof WorkerApiRunHeartbeatRequestBody>;
 

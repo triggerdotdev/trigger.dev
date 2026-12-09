@@ -162,6 +162,30 @@ describe("refreshRunTokenOnHeartbeat", () => {
     ).resolves.toBeUndefined();
   });
 
+  // Catches: a supervisor that restarted holding a binding without a token, unable to suspend
+  // the run until the runner's own token is due.
+  it("issues a token when the supervisor needs one, whatever the runner reports", async () => {
+    const seeded = await seedExecutingRun();
+
+    for (const report of [
+      undefined,
+      {
+        expiresAt: Math.floor(Date.now() / 1_000) + ONE_HOUR_SECONDS,
+        trigger: "heartbeat" as const,
+      },
+    ]) {
+      const token = await refresh.refreshRunTokenOnHeartbeat(
+        request(seeded, 0, { report, needsRunToken: true })
+      );
+      expect(decodeJwt(token!)).toMatchObject({ run_id: seeded.runFriendlyId, attempt: 2 });
+    }
+    await expect(
+      refresh.refreshRunTokenOnHeartbeat(
+        request(seeded, 0, { needsRunToken: true, snapshotFriendlyId: "snapshot_old" })
+      )
+    ).resolves.toBeUndefined();
+  });
+
   it("refuses unscoped refreshes without reading or signing for the named run", async () => {
     const seeded = await seedExecutingRun();
     const before = await issuedCount({ result: "skipped", reason: "identity_mismatch" });

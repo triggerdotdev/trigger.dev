@@ -13,7 +13,9 @@ import {
   WorkerApiRunSnapshotsSinceResponseBody,
 } from "../supervisor/schemas.js";
 
-export const WorkloadHeartbeatRequestBody = WorkerApiRunHeartbeatRequestBody;
+export const WorkloadHeartbeatRequestBody = WorkerApiRunHeartbeatRequestBody.omit({
+  needsRunToken: true,
+});
 export type WorkloadHeartbeatRequestBody = z.infer<typeof WorkloadHeartbeatRequestBody>;
 
 export const WorkloadHeartbeatResponseBody = WorkerApiRunHeartbeatResponseBody;

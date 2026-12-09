@@ -85,6 +85,7 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
   // The platform's answers for the run's executions since a snapshot, and its latest.
   let executionsSince: RunExecution[] = [];
   let latestExecution: RunExecution | undefined;
+  let latestExecutionRead: Promise<RunExecution> | undefined;
 
   function registrar(completionGraceMs?: number) {
     return new SecretProxyBindings({
@@ -95,7 +96,10 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
       completionGraceMs,
       snapshotsSince: async () => executionsSince,
       latestExecution: async () =>
-        latestExecution ?? executionsSince[0] ?? execution("snap_unchanged", "EXECUTING"),
+        latestExecutionRead ??
+        latestExecution ??
+        executionsSince[0] ??
+        execution("snap_unchanged", "EXECUTING"),
     });
   }
   beforeAll(async () => {
@@ -112,6 +116,7 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
   beforeEach(async () => {
     executionsSince = [];
     latestExecution = undefined;
+    latestExecutionRead = undefined;
     bindings = registrar();
     await fixture.resetAllocations();
     await bindings.start();
@@ -134,6 +139,15 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
     await target.withStart(placement!, () => target.activateStart(caller, placement!, response));
     return response;
   }
+  async function revoke(caller: SecretProxyCaller, snapshotId: string, attempt = 1) {
+    latestExecution = execution(snapshotId, "EXECUTING_WITH_WAITPOINTS", attempt);
+    try {
+      return await bindings.revokeSuspending(caller.runId, snapshotId, caller.runnerId!);
+    } finally {
+      latestExecution = undefined;
+    }
+  }
+
   async function finish(caller: SecretProxyCaller, snapshotId: string) {
     const response = acknowledged(caller, snapshotId);
     expect(await bindings.complete(caller, async () => response)).toEqual(response);
@@ -585,10 +599,15 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
     const first = await start(sandbox);
 
     await chmod(fixture.socketPath, 0o644);
-    await expect(bindings.revokeSuspending(sandbox.runId, "snap_failed")).rejects.toThrow();
-    await chmod(fixture.socketPath, 0o600);
-    await bindings.authorize(sandbox);
-    await bindings.revokeSuspending(sandbox.runId, "snap_revoked");
+    try {
+      await expect(revoke(sandbox, "snap_failed")).rejects.toThrow();
+    } finally {
+      await chmod(fixture.socketPath, 0o600);
+    }
+    executionsSince = [execution("snap_wake_after_failed_revoke", "EXECUTING")];
+    await expect(bindings.prepareInProcessWake(sandbox)).resolves.toBe(true);
+    expect(await fixture.acceptsTls(sandbox)).toBe(true);
+    await revoke(sandbox, "snap_revoked");
     expect(await fixture.acceptsTls(sandbox)).toBe(false);
 
     await expect(bindings.prepareStart(sandbox)).rejects.toBeInstanceOf(
@@ -622,7 +641,7 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
   it("binds a continue that arrives while the interceptor is restarting", async () => {
     const caller = { ...callers[0]!, runId: "run_continue_restart" };
     const first = await start(caller);
-    await bindings.revokeSuspending(caller.runId, "snap_restart_suspend");
+    await revoke(caller, "snap_restart_suspend");
     bindings.suspendSettled(caller.runId, "snap_restart_suspend", true);
     const placement = await bindings.prepareStart(caller, { continuing: true });
     expect(placement).toBeDefined();
@@ -640,7 +659,7 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
   it("binds a retried continue after the first bind failed", async () => {
     const caller = { ...callers[0]!, runId: "run_continue_retry" };
     const first = await start(caller);
-    await bindings.revokeSuspending(caller.runId, "snap_retry_suspend");
+    await revoke(caller, "snap_retry_suspend");
     bindings.suspendSettled(caller.runId, "snap_retry_suspend", true);
 
     const placement = await bindings.prepareStart(caller, { continuing: true });
@@ -690,11 +709,66 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
     await finish(restored, first.snapshot.friendlyId);
   }, 60_000);
 
-  it("rebinds the source VM on its next heartbeat when the platform discards its suspend", async () => {
+  it("binds before delivering an in-process wake that races with suspend dispatch", async () => {
+    const caller = { ...callers[0]!, runId: "run_wakethensuspend" };
+    await start(caller);
+    const waiting = execution("snap_waiting", "EXECUTING_WITH_WAITPOINTS");
+    let finishPreflight!: (snapshot: RunExecution) => void;
+    latestExecutionRead = new Promise((resolve) => {
+      finishPreflight = resolve;
+    });
+    const suspending = bindings.revokeSuspending(
+      caller.runId,
+      waiting.snapshot.friendlyId,
+      caller.runnerId!
+    );
+
+    // The first read saw the old snapshot. The wake reaches the source before the revoke finishes.
+    latestExecutionRead = undefined;
+    executionsSince = [execution("snap_awake", "EXECUTING")];
+    const waking = bindings.prepareInProcessWake(caller);
+    finishPreflight(waiting);
+    await expect(suspending).resolves.toBe(true);
+    await expect(waking).resolves.toBe(true);
+    expect(await fixture.acceptsTls(caller)).toBe(true);
+
+    // Neither the late discard nor another delayed dispatch of the old snapshot kills the new binding.
+    bindings.suspendSettled(caller.runId, waiting.snapshot.friendlyId, false);
+    await expect(
+      bindings.revokeSuspending(caller.runId, waiting.snapshot.friendlyId, caller.runnerId!)
+    ).resolves.toBe(false);
+    expect(await fixture.acceptsTls(caller)).toBe(true);
+  });
+
+  it("refuses a wake it cannot bind for, then delivers it bound on retry", async () => {
+    const caller = { ...callers[0]!, runId: "run_wakeretry" };
+    const response = await start(caller);
+    await revoke(caller, "snap_wake_retry");
+    executionsSince = [execution("snap_woken", "EXECUTING")];
+
+    // The platform is unreachable for the history read: the runner gets a retryable refusal.
+    latestExecutionRead = Promise.reject(new Error("platform unavailable"));
+    latestExecutionRead.catch(() => {});
+    await expect(bindings.prepareInProcessWake(caller)).resolves.toBe(false);
+    expect(await fixture.acceptsTls(caller)).toBe(false);
+
+    // Another runner holding the same run is not held back by this runner's pending rebind.
+    await expect(
+      bindings.prepareInProcessWake({ ...callers[1]!, runId: caller.runId })
+    ).resolves.toBe(true);
+    expect(await fixture.acceptsTls(caller)).toBe(false);
+
+    latestExecutionRead = undefined;
+    await expect(bindings.prepareInProcessWake(caller)).resolves.toBe(true);
+    expect(await fixture.acceptsTls(caller)).toBe(true);
+    await finish(caller, response.snapshot.friendlyId);
+  });
+
+  it("rebinds on a heartbeat if a discarded suspend was not recovered by wake delivery", async () => {
     const caller = { ...callers[0]!, runId: "run_discardedsuspend" };
     const response = await start(caller);
     expect(await fixture.acceptsTls(caller)).toBe(true);
-    await bindings.revokeSuspending(caller.runId, "snap_discarded");
+    await revoke(caller, "snap_discarded");
     expect(await fixture.acceptsTls(caller)).toBe(false);
 
     // Not rebound before the platform answers that suspend, nor for another VM.
@@ -720,6 +794,28 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
     expect(await fixture.acceptsTls(caller)).toBe(false);
   });
 
+  it("rebinds on a renewed heartbeat after a failed capture leaves the wait unchanged", async () => {
+    const caller = { ...callers[0]!, runId: "run_failedcapture" };
+    const shortLivedSeconds = 3;
+    const response = await start(caller, {
+      expiresAt: Math.floor(Date.now() / 1000) + shortLivedSeconds,
+    });
+    await revoke(caller, "snap_failed_capture");
+    bindings.suspendSettled(caller.runId, "snap_failed_capture", false);
+
+    // The refused capture leaves the run waiting on the same snapshot.
+    latestExecution = execution("snap_failed_capture", "EXECUTING_WITH_WAITPOINTS");
+    await expect(bindings.rebindContinued(caller, executionInput(caller).runToken)).resolves.toBe(
+      true
+    );
+    expect(await fixture.acceptsTls(caller)).toBe(true);
+
+    // The binding follows the renewed token, not the original one.
+    await sleep((shortLivedSeconds + 1) * 1_000);
+    expect(await fixture.acceptsTls(caller)).toBe(true);
+    await finish(caller, response.snapshot.friendlyId);
+  }, 30_000);
+
   it("does not rebind a source VM once its attempt may run elsewhere", async () => {
     const moved: RunExecution[][] = [
       [execution("snap_checkpointed", "SUSPENDED", 1, {})],
@@ -729,11 +825,12 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
     for (const [index, since] of moved.entries()) {
       const caller = { ...callers[0]!, runId: `run_moved${index}` };
       const response = await start(caller);
-      await bindings.revokeSuspending(caller.runId, "snap_lost_ack");
-      // A later suspend from the unbound VM must not move the cursor past that history.
-      await bindings.revokeSuspending(caller.runId, "snap_later");
-      bindings.suspendSettled(caller.runId, "snap_later", false);
+      await revoke(caller, "snap_lost_ack");
+      // A later suspend cannot move the cursor past the history the source VM must prove.
+      await expect(revoke(caller, "snap_later")).rejects.toThrow();
       executionsSince = since;
+      await expect(bindings.prepareInProcessWake(caller)).resolves.toBe(false);
+      bindings.suspendSettled(caller.runId, "snap_lost_ack", false);
       await bindings.rebindContinued(caller, executionInput(caller).runToken);
       expect(await fixture.acceptsTls(caller)).toBe(false);
       executionsSince = [];
@@ -746,7 +843,7 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
   it("leaves the source VM unbound when the platform accepts its suspend", async () => {
     const caller = { ...callers[0]!, runId: "run_acceptedsuspend" };
     const response = await start(caller);
-    await bindings.revokeSuspending(caller.runId, "snap_accepted");
+    await revoke(caller, "snap_accepted");
     bindings.suspendSettled(caller.runId, "snap_accepted", true);
     await bindings.rebindContinued(caller, executionInput(caller).runToken);
     expect(await fixture.acceptsTls(caller)).toBe(false);
@@ -773,7 +870,15 @@ describe("SecretProxyBindings with real k3s and native interceptor UDS", () => {
     bindings = registrar();
     await bindings.start();
     await bindings.authorize(restored);
-    await bindings.revokeSuspending(restored.runId, "snap_restored_suspend");
+    // After restart the interceptor still has credentials, but the supervisor cannot rebind
+    // until it gets a fresh token. Don't revoke credentials that it cannot recover.
+    expect(bindings.needsRunToken(restored.runId)).toBe(true);
+    await expect(revoke(restored, "snap_restored_suspend", 2)).rejects.toThrow();
+    expect(await fixture.acceptsTls(restored)).toBe(true);
+    // The next heartbeat asks for a token and brings it.
+    await bindings.refresh(restored.runId, first.envVars.TRIGGER_RUN_TOKEN);
+    expect(bindings.needsRunToken(restored.runId)).toBe(false);
+    await revoke(restored, "snap_restored_suspend", 2);
     expect(await fixture.acceptsTls(restored)).toBe(false);
 
     const retry = await bindings.prepareStart(restored, { continuing: true });

@@ -680,6 +680,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     sandboxRunId,
     tokenEnvironmentId,
     runTokenReport,
+    needsRunToken,
     usageJwtReport,
   }: {
     runFriendlyId: string;
@@ -689,6 +690,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
     sandboxRunId?: string;
     tokenEnvironmentId?: string;
     runTokenReport?: RunTokenHeartbeatReport;
+    needsRunToken?: boolean;
     usageJwtReport?: WorkerApiRunHeartbeatRequestBody["usageJwt"];
   }): Promise<{ runToken?: string; usageJwt?: string; usageJwtError?: "refresh_failed" }> {
     const heartbeat = await this._engine.heartbeatRun({
@@ -701,6 +703,7 @@ export class AuthenticatedWorkerInstance extends WithRunEngine {
 
     const runToken = await refreshRunTokenOnHeartbeat({
       report: runTokenReport,
+      needsRunToken,
       heartbeat,
       snapshotFriendlyId,
       environmentId,
