@@ -3,11 +3,16 @@ import { NO_STEERS, PendingSteers } from "./chat-pending-steers.js";
 import { byteLength, serializeInputChunk, type SessionPorts } from "./chat-session-ports.js";
 import {
   closedStream,
+  isSendStopArmed,
   linkSignals,
   once,
+  sendCursor,
+  sendSnapshotOf,
   subscribeToSessionStream,
   type LocatedTurnStart,
+  type SendSnapshot,
   type SessionStreamHost,
+  type TurnFields,
 } from "./chat-session-stream.js";
 import { hasUnreadSend, searchTurnStart, type CursorlessTailBoundary } from "./chat-turn-reader.js";
 import type {
@@ -247,7 +252,7 @@ export function stopIsCurrentFor(
 /** What the turn-start lookup reads from the client that runs it. */
 type TurnStartLookupHost = Pick<
   SessionStreamHost,
-  "outRecordsPages" | "renewSessionToken" | "sessionState" | "notifySessionChange"
+  "outRecordsPages" | "renewSessionToken" | "sessionState" | "notifySessionChange" | "streams"
 >;
 
 /** The rule a client's turn-start lookup follows, where the transport and `AgentChat` differ. */
@@ -258,6 +263,13 @@ export type TurnStartRule = {
 
 /** The transport's: a window's unexplained last boundary is the send's own. */
 export const TRANSPORT_TURN_START: TurnStartRule = { cursorlessTail: "own" };
+
+/**
+ * The send a turn-start lookup runs for, where streams run in parallel: its stream, the turn
+ * fields it wrote, and the cursor and stop gate it registered with (`sendTurn`). The transport
+ * passes none.
+ */
+type LookupSend = { stream: AbortController; turn: TurnFields; snapshot: SendSnapshot };
 
 /**
  * A send, action or reconnect with no `.out` cursor reads from the oldest
@@ -271,7 +283,9 @@ export const TRANSPORT_TURN_START: TurnStartRule = { cursorlessTail: "own" };
  * The lookup is one bounded `GET .../out/records` per cursorless send, with the
  * session's own token and `fetch` override, and never per chunk. `async` with the
  * search's own await, so a wrapper that returns this promise keeps the caller's
- * microtask turns.
+ * microtask turns. Where streams run in parallel the session's cursor and resume point are
+ * the latest stream's (`StreamSlots.owns`): a cursor found for a `send` another has displaced
+ * is its stream's alone (`startCursor`), and one it writes is the send's own write.
  */
 export async function locateTurnStart(
   host: TurnStartLookupHost,
@@ -280,7 +294,8 @@ export async function locateTurnStart(
   chatId: string,
   state: ChatSessionState,
   inSeq: number | undefined,
-  abortSignal: AbortSignal | undefined
+  abortSignal: AbortSignal | undefined,
+  send?: LookupSend
 ): Promise<LocatedTurnStart> {
   // A function, so the check after the lookup isn't narrowed by the one before it.
   const isAborted = () => abortSignal?.aborted === true;
@@ -292,7 +307,8 @@ export async function locateTurnStart(
     chatId,
     state,
     inSeq,
-    abortSignal
+    abortSignal,
+    send
   );
   return { ...found, abortedWhileLocating: !abortedBefore && isAborted() };
 }
@@ -301,7 +317,10 @@ export async function locateTurnStart(
  * `startCursor` is where a stream that holds starts reading. It is not the
  * session's cursor: that is persisted, and a reload restoring a cursor skips
  * the lookup and so the hold, delivering an earlier message's unmarked answer.
- * The state catches up once the held chunks are placed.
+ * The state catches up once the held chunks are placed. It is also where the
+ * stream of a send another has displaced starts (`locateTurnStart`). A `send` reads the
+ * cursor and stop gate of its snapshot (`SendSnapshot`), never the session's live ones, and
+ * a cursor its lookup writes is its stream's `startCursor` too.
  */
 async function findTurnStart(
   host: TurnStartLookupHost,
@@ -310,13 +329,16 @@ async function findTurnStart(
   chatId: string,
   state: ChatSessionState,
   inSeq: number | undefined,
-  abortSignal: AbortSignal | undefined
+  abortSignal: AbortSignal | undefined,
+  send: LookupSend | undefined
 ): Promise<{ holdUntilBoundary: boolean; startCursor: string | undefined }> {
   const noCursor = (holdUntilBoundary: boolean) => ({
     holdUntilBoundary,
     startCursor: undefined,
   });
-  if (inSeq === undefined || state.lastEventId !== undefined) return noCursor(false);
+  const cursor = sendCursor(state, send?.snapshot);
+  const isStopOutstanding = () => isSendStopArmed(state, send?.snapshot);
+  if (inSeq === undefined || cursor !== undefined) return noCursor(false);
   // The session was created by this client's own start and this is its first send: nothing
   // earlier exists. A later send with no cursor (made before the first reply was read)
   // cannot tell the first turn's unmarked reply from its own, so it looks.
@@ -324,7 +346,7 @@ async function findTurnStart(
   // A stop is outstanding: the stream skips records up to the stopped turn's
   // boundary, which is only right when it reads from before that boundary. A
   // cursor past it would have the gate swallow this turn instead.
-  if (state.skipToTurnComplete) return noCursor(true);
+  if (isStopOutstanding()) return noCursor(true);
 
   // The client's rule (`TurnStartRule.cursorlessTail`) says whose a window ending on a
   // boundary no cursor or marker places is. The transport takes it as the turn's own: a
@@ -343,8 +365,9 @@ async function findTurnStart(
     rule.cursorlessTail
   );
   // A stop can land while the lookup is in flight; a caller abort is the same,
-  // the stream posts the stop for it.
-  if (state.skipToTurnComplete || abortSignal?.aborted) return noCursor(true);
+  // the stream posts the stop for it. A `send`'s stop gate is its snapshot's, so a stop a
+  // newer send arms meanwhile is that send's, and only this send's own abort counts.
+  if (isStopOutstanding() || abortSignal?.aborted) return noCursor(true);
   if (found.kind === "unsupported") {
     outRecordsUnsupported.warnOnce();
     return noCursor(true);
@@ -353,20 +376,29 @@ async function findTurnStart(
   if (found.hold) {
     return { holdUntilBoundary: true, startCursor: found.cursor?.toString() };
   }
-  if (found.cursor !== undefined) {
-    state.lastEventId = String(found.cursor);
-    // The turn's resume point moves with it: a reload mid-turn starts here, not
-    // from the window start.
-    if (state.turnStart) state.turnStart = { lastEventId: state.lastEventId };
-    host.notifySessionChange(chatId, state);
+  if (found.cursor === undefined) return noCursor(false);
+  // A newer send's stream holds the session, and may have read further: this send's stream
+  // starts at its turn alone.
+  if (send && !host.streams.owns(chatId, send.stream)) {
+    return { holdUntilBoundary: false, startCursor: String(found.cursor) };
   }
-  return noCursor(false);
+  state.lastEventId = String(found.cursor);
+  // The turn's resume point moves with it: a reload mid-turn starts here, not
+  // from the window start.
+  if (state.turnStart) {
+    state.turnStart = { lastEventId: state.lastEventId };
+    if (send) send.turn.turnStart = state.turnStart;
+  }
+  host.notifySessionChange(chatId, state);
+  // A `send`'s snapshot predates this cursor, so its stream is told to start here.
+  return { holdUntilBoundary: false, startCursor: send ? state.lastEventId : undefined };
 }
 
 /**
  * A turn send's question to its host, once its append lands: has a newer send's stream
- * overtaken it? The send itself decides by asking again just before it takes the stream,
- * since an abort or a newer stream can land after the host asked.
+ * overtaken it? The send itself decides by asking again just before it takes the stream
+ * (and, where streams run in parallel, again before it reads its reply), since an abort or a
+ * newer stream can land after the host asked.
  */
 type SendOvertaking = {
   /** Whether this send, aborted, ends because a newer send's stream holds the chat's. */
@@ -401,14 +433,16 @@ export type SessionCommandHost = SessionStreamHost & {
   ): Promise<T>;
   /**
    * Finds where the turn a send opened starts on `.out`, when the session has no cursor.
-   * `earlierSendUnread` is `hasUnreadSend`, read before the send recorded its own `.in` seq.
+   * `earlierSendUnread` is `hasUnreadSend`, read before the send recorded its own `.in` seq;
+   * `send` as `locateTurnStart`'s.
    */
   locateTurnStart(
     chatId: string,
     state: ChatSessionState,
     inSeq: number | undefined,
     abortSignal: AbortSignal | undefined,
-    earlierSendUnread: boolean
+    earlierSendUnread: boolean,
+    send?: LookupSend
   ): Promise<LocatedTurnStart>;
   /**
    * Whether a send aborted before its stream listens, during its append included, writes its
@@ -766,6 +800,9 @@ export class ChatSessionClient<H extends ClientCommandHost = ClientCommandHost> 
    * Clear the supersede gate armed by a stop. Call this when the stopped
    * turn died without ever writing its `trigger:turn-complete` boundary,
    * otherwise the next turn stays gated forever.
+   *
+   * Where streams run in parallel each keeps the gate it began under, so this frees only
+   * the streams that start after it.
    */
   clearStopGate(): void {
     const state = this.current;
@@ -817,7 +854,7 @@ export class ChatSessionClient<H extends ClientCommandHost = ClientCommandHost> 
 
   /**
    * What the caller's own close does to the client once its record has landed on `state`:
-   * the agent leaves its loop, so the stream open now ends, and so does a send whose
+   * the agent leaves its loop, so every stream open now ends, and so does a send whose
    * append is in flight (`callerCloses`); nothing is streaming, and no steer stays listed
    * for a turn that will not come. The session is not marked closed: the server keeps it
    * open, and a later send carries on. (A close the session learns of, from a refused
@@ -836,10 +873,11 @@ export class ChatSessionClient<H extends ClientCommandHost = ClientCommandHost> 
 
   /**
    * Flips a session to closed, terminally, and tells the subscribers and the tab
-   * coordinator once; a session closed already changes nothing. It aborts no stream:
-   * `applySessionClosed` stops the reconnect loop, and the turn that carries the close
-   * settles on its own record. `state` is the caller's own, so a send or a stream that
-   * outlives a `hydrate` closes the one it was using.
+   * coordinator once; a session closed already changes nothing. It aborts no stream.
+   * Outside watch mode, the transport's one stream stops reconnecting, since
+   * `applySessionClosed` clears its streaming flag. A parallel stream with its own turn open reconnects to read that
+   * turn's tail and end, which is where the close settles. `state` is the caller's own,
+   * so a send or a stream that outlives a `hydrate` closes the one it was using.
    * @internal
    */
   markClosed(
@@ -958,7 +996,7 @@ export async function sendTurn(
       host.ports.endpoint.appendInput({ chatId, token, body, partId });
     const callerClosesAtSend = state.callerCloses ?? 0;
     // Read live each time: the host asks when the append lands, to know whose message the
-    // reply's events name, and the guard below asks again at its own point.
+    // reply's events name, and the guards below ask again at their own points.
     const isOvertaken = () =>
       Boolean(
         host.stopsEarlyAbort &&
@@ -981,16 +1019,26 @@ export async function sendTurn(
     // answers it, as it does for a turn already running. A transport never counts one.
     if ((state.callerCloses ?? 0) !== callerClosesAtSend) return endedWithoutStream();
 
-    // Aborted during the append, and a newer send's stream already holds the chat's stream:
-    // this spares the newer send's reader and turn. Taking the stream would end its reader,
-    // and this send's stop (`stopsEarlyAbort`) would cancel whichever turn is running, which
-    // can be the newer one. The cost: when this send's record landed first, its own turn now
-    // runs to its end unstopped. This send ends with neither. A newer send that has only
-    // started, failed, or is a steer holds no stream, so this send's turn is still the one
-    // running and its stop is still owed. The streams are the host's, so a `hydrate` since
-    // does not hide the newer send. An abort, or the newer send's stream, can land after the
-    // host named this send's message on the reply's events (from a `message-sent` handler,
-    // say): the reply is the newer send's, so its message is named again.
+    // Where streams run in parallel this send's events are credited to this send, not to the
+    // latest one by the time they fire. Taken before anything else can run: a newer send's
+    // append can land while this one resumes. An action produces no turn of its own to credit.
+    const ownSend =
+      host.streams.parallel && isTurnProducingSource(request.source)
+        ? { messageId: eventExtras.messageId, at: Date.now() }
+        : undefined;
+
+    // Aborted during the append, and a newer send's stream already holds the chat's stream
+    // (or, where streams run in parallel, has one open): this spares the newer send's reader
+    // and turn. Taking the stream would end its reader, and this send's stop
+    // (`stopsEarlyAbort`) would cancel whichever turn is running, which can be the newer one;
+    // a parallel stream's stop reaches that turn too. The cost: when this send's record
+    // landed first, its own turn now runs to its end unstopped. This send ends with neither.
+    // A newer send that has only started, failed, or is a steer holds no stream, so this
+    // send's turn is still the one running and its stop is still owed. The streams are the
+    // host's, so a `hydrate` since does not hide the newer send. An abort, or the newer
+    // send's stream, can land after the host named this send's message on the reply's events
+    // (from a `message-sent` handler, say): the reply is the newer send's, so its message is
+    // named again.
     if (isOvertaken()) {
       undoAttribution?.();
       return endedWithoutStream();
@@ -999,46 +1047,129 @@ export async function sendTurn(
     // The new turn supersedes any in-flight reader, and registers its own controller
     // now: two concurrent readers both write `state.lastEventId` and the slower one can
     // regress the cursor, and the lookup below can take seconds, so a stop or a
-    // reconnect in that window must find this turn, not an empty slot.
-    const turnAbort = host.streams.supersede(chatId, sendNumber);
+    // reconnect in that window must find this turn, not an empty slot. Where streams run in
+    // parallel the stream it displaces reads on, and keeps the turn fields written below.
+    const turnAbort = host.streams.supersede(
+      chatId,
+      sendNumber,
+      host.streams.parallel ? turnFieldsOf(state) : undefined
+    );
 
     // Read before `activeInputSeq` is overwritten below. Mark streaming + persist so a
     // reload mid-turn resumes (reconnectToStream no-ops when the persisted session says
-    // isStreaming: false).
+    // isStreaming: false). Where streams run in parallel the send keeps the fields it wrote,
+    // as one object, for a withdraw to compare (`withdrawSendStream`); the transport keeps
+    // none.
     const replacesUnfinished = replacesUnfinishedTurn(state, inSeq);
     const earlierSendUnread = hasUnreadSend(state);
     state.activeInputSeq = inSeq;
     state.isStreaming = true;
     state.turnStart = sendTurnStart(state, replacesUnfinished);
     state.outstandingTurnAbandoned = false;
-    host.notifySessionChange(chatId, state);
-
-    const lookup = linkSignals(request.abortSignal, turnAbort.signal);
-    let located: LocatedTurnStart;
+    const ownTurn = host.streams.parallel ? turnFieldsOf(state) : undefined;
+    // Taken as the send registers, before any await: its lookup and its stream read these.
+    const snapshot = host.streams.parallel ? sendSnapshotOf(state) : undefined;
     try {
-      located = await host.locateTurnStart(chatId, state, inSeq, lookup.signal, earlierSendUnread);
-    } finally {
-      lookup.dispose();
-    }
-    // A stop, or a newer send, ended this turn's stream during the lookup. The
-    // stream was unregistered then, and the new owner holds the entry and the tab
-    // claim: subscribing would take them back.
-    if (turnAbort.signal.aborted) return endedWithoutStream();
+      host.notifySessionChange(chatId, state);
 
-    // Owning turn: aborting this send stops the turn the user drives.
-    return subscribeToSessionStream(host, state, request.abortSignal, chatId, {
-      streamAbort: turnAbort,
-      sinceInSeq: inSeq,
-      sendStopOnAbort: true,
-      onSettled: request.onSettled,
-      onEnd: onSendEnd,
-      ...located,
-      holdUntilBoundary: located.holdUntilBoundary || replacesUnfinished,
-    });
+      const lookup = linkSignals(request.abortSignal, turnAbort.signal);
+      let located: LocatedTurnStart;
+      try {
+        located = await host.locateTurnStart(
+          chatId,
+          state,
+          inSeq,
+          lookup.signal,
+          earlierSendUnread,
+          ownTurn && snapshot && { stream: turnAbort, turn: ownTurn, snapshot }
+        );
+      } finally {
+        lookup.dispose();
+      }
+      // A stop, or a newer send, ended this turn's stream during the lookup. The
+      // stream was unregistered then, and the new owner holds the entry and the tab
+      // claim: subscribing would take them back.
+      if (turnAbort.signal.aborted) return endedWithoutStream();
+      // Where streams run in parallel a newer send leaves this one registered, so the rule
+      // above is read again: a newer send's stream may have opened during the lookup, and this
+      // aborted send's stop would reach its turn. On a chat's one slot that newer send ended
+      // this stream, caught just above. The newer send's message stays named, as above.
+      if (isOvertaken()) {
+        undoAttribution?.();
+        withdrawSendStream(host, chatId, state, turnAbort, ownTurn);
+        return endedWithoutStream();
+      }
+
+      // Owning turn: aborting this send stops the turn the user drives.
+      return subscribeToSessionStream(host, state, request.abortSignal, chatId, {
+        streamAbort: turnAbort,
+        sinceInSeq: inSeq,
+        attribution: ownSend && (() => turnAttributionOf(ownSend)),
+        sendStopOnAbort: true,
+        onSettled: request.onSettled,
+        onEnd: onSendEnd,
+        ...located,
+        holdUntilBoundary: located.holdUntilBoundary || replacesUnfinished,
+        snapshot,
+      });
+    } catch (error) {
+      // No stream will read for this send, and nothing else frees what it registered. A
+      // chat's one slot is replaced by the next send; where streams run in parallel the open
+      // set would hold this one until a stop or a close, once per failed send, and a stream
+      // it displaced would read its turn without writing the session. A throw from the
+      // hand-back's own notify still reaches the `catch` below, which ends the send.
+      if (host.streams.parallel) withdrawSendStream(host, chatId, state, turnAbort, ownTurn);
+      throw error;
+    }
   } catch (error) {
     onSendEnd?.();
     throw error;
   }
+}
+
+/**
+ * The session's turn fields as one object, every one of them (`satisfies`, so a field added
+ * to `TurnFields` is a compile error here): those a send is about to write over
+ * (`StreamSlots.supersede`), and those it wrote, for a withdraw to compare.
+ */
+function turnFieldsOf(state: ChatSessionState): TurnFields {
+  return {
+    activeInputSeq: state.activeInputSeq,
+    isStreaming: state.isStreaming,
+    turnStart: state.turnStart,
+    outstandingTurnAbandoned: state.outstandingTurnAbandoned,
+  } satisfies Record<keyof TurnFields, unknown>;
+}
+
+/**
+ * Takes out the stream of a send that gave way before it read. Where streams run in parallel
+ * the stream it displaced can be the latest again (`StreamSlots.withdraw`), and gets back its
+ * turn fields, so it writes its own turn's end. Only while each of them still holds what this
+ * send wrote: anything that wrote over them since (a close the client learned of, a
+ * `clearStopGate`, a stop) is newer than both turns, and putting the displaced turn back
+ * would undo it. That stream is the latest either way, and its own boundary ends its turn.
+ * A session closed before this send wrote is not skipped: the displaced fields are the ones
+ * the close cleared, where this send's would leave a closed session streaming. `ownTurn` is
+ * what this send wrote (`turnFieldsOf`), a start its lookup moved included.
+ */
+function withdrawSendStream(
+  host: SessionCommandHost,
+  chatId: string,
+  state: ChatSessionState,
+  stream: AbortController,
+  ownTurn: TurnFields | undefined
+): void {
+  if (!host.streams.withdraw || !ownTurn) {
+    host.streams.releaseIfOwner(chatId, stream);
+    return;
+  }
+  const displacedTurn = host.streams.withdraw(chatId, stream);
+  const isOwnWrite = (Object.keys(ownTurn) as Array<keyof TurnFields>).every(
+    (field) => state[field] === ownTurn[field]
+  );
+  if (!displacedTurn || !isOwnWrite) return;
+  Object.assign(state, displacedTurn);
+  host.notifySessionChange(chatId, state);
 }
 
 /**

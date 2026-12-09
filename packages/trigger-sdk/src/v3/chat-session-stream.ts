@@ -123,13 +123,53 @@ export class ActiveStreams {
 }
 
 /**
+ * What a send, a stop and the `.out` read loop ask of a chat's stream slots: `ActiveStreams`
+ * (one stream per chat, a newer send ends the one before) or a host's own, where earlier
+ * streams go on reading (`parallel`). `owns` is the chat's latest stream in both: the only
+ * one that writes the session's cursor and turn flags.
+ */
+export type StreamSlots = Pick<
+  ActiveStreams,
+  "owns" | "startSend" | "heldByLaterSend" | "releaseIfOwner" | "abortAndForget" | "abortAll"
+> & {
+  /**
+   * `ActiveStreams.supersede`. Where streams run in parallel, `displacedTurn` is the session's
+   * turn fields as the send found them, which belong to the stream it displaces: `withdraw`
+   * hands them back with its place. `ActiveStreams` takes none.
+   */
+  supersede(chatId: string, sendNumber: number, displacedTurn?: TurnFields): AbortController;
+  /**
+   * Earlier streams outlive a newer send, so each stream keeps its own stop gate and its
+   * own read position (see `subscribeToSessionStream`). Unset on `ActiveStreams`.
+   */
+  readonly parallel?: true;
+  /**
+   * Takes out the stream of a send that gave way before it read, handing the latest place
+   * back to the stream it displaced when that one is still reading, and returns that stream's
+   * turn fields (`supersede`'s `displacedTurn`). Where streams run in parallel only: on
+   * `ActiveStreams` a newer send ends the stream it displaces.
+   */
+  withdraw?(chatId: string, controller: AbortController): TurnFields | undefined;
+};
+
+/**
+ * The session's turn fields, which a send writes as it takes the session. Where streams run in
+ * parallel the send keeps those it wrote over for the stream it displaces
+ * (`StreamSlots.withdraw`), and those it wrote, to tell whether the session still holds them.
+ */
+export type TurnFields = Pick<
+  ChatSessionState,
+  "activeInputSeq" | "isStreaming" | "turnStart" | "outstandingTurnAbandoned"
+>;
+
+/**
  * What the `.out` read loop reads from the transport that owns it. The functions are
  * read live, on each call; `extraHeaders`, `streamTimeoutSeconds` and `watchMode` are
  * fixed when the transport is built.
  */
 export type SessionStreamHost = {
   ports: Pick<SessionPorts, "endpoint" | "wake" | "tabs">;
-  streams: ActiveStreams;
+  streams: StreamSlots;
   extraHeaders: Record<string, string>;
   streamTimeoutSeconds: number;
   watchMode: boolean;
@@ -194,6 +234,105 @@ export type SessionStreamHost = {
    */
   deliversHeldAtBudget?: boolean;
 };
+
+/**
+ * The stop gate one stream reads: while it is armed the stream skips the stopped turn's
+ * records, up to that turn's boundary. On a chat's one shared slot (`ActiveStreams`) it is
+ * the session's own flag, read live. Where streams run in parallel it is the stop that was
+ * outstanding when this stream began, kept by the stream (as `AgentChat`'s
+ * `skipStaleBoundary` keeps it): a stop armed later is for the streams that begin after
+ * it, and one stream passing its boundary releases no other. A `clearStopGate` frees only
+ * the streams that begin after it. A send's stream begins when the send registers, before
+ * its turn-start lookup (`SendSnapshot`).
+ */
+class StopGate {
+  private captured: SendSnapshot["stopGate"];
+
+  constructor(
+    private readonly state: ChatSessionState,
+    private readonly perStream: boolean,
+    snapshot: SendSnapshot | undefined
+  ) {
+    this.captured =
+      perStream && isSendStopArmed(state, snapshot)
+        ? { supersededInputSeq: sendSupersededInputSeq(state, snapshot) }
+        : null;
+  }
+
+  get armed(): boolean {
+    return this.perStream ? this.captured !== null : this.state.skipToTurnComplete === true;
+  }
+
+  /** The `.in` seq of the turn the gate supersedes. */
+  get supersededInputSeq(): number | undefined {
+    return this.perStream ? this.captured?.supersededInputSeq : this.state.supersededInputSeq;
+  }
+
+  /**
+   * The stream read the stopped turn's boundary. The session's record of the stop is
+   * cleared by the stream that owns the session, or by the only stream there is.
+   */
+  pass(ownsSession: boolean): void {
+    this.captured = null;
+    if (this.perStream && !ownsSession) return;
+    this.state.skipToTurnComplete = false;
+    this.state.supersededInputSeq = undefined;
+  }
+}
+
+/**
+ * What a send's stream reads from where streams run in parallel, fixed when the send
+ * registers: the session's cursor and the stop outstanding at that moment. Its turn-start
+ * lookup and its subscription read only these, never the session's live cursor or stop gate,
+ * which a newer send's stream can move past this send's reply or arm for its own turn while
+ * this send's lookup is in flight. The transport's one stream per chat takes none and reads
+ * the live values.
+ */
+export type SendSnapshot = {
+  /** Where the send's stream starts unless its lookup places its turn; unset: the log's start. */
+  cursor: string | undefined;
+  /** The stop outstanding when the send registered, if any. */
+  stopGate: { supersededInputSeq: number | undefined } | null;
+};
+
+/** The session's cursor and stop gate as they are now. */
+export function sendSnapshotOf(state: ChatSessionState): SendSnapshot {
+  return {
+    cursor: state.lastEventId,
+    stopGate: state.skipToTurnComplete ? { supersededInputSeq: state.supersededInputSeq } : null,
+  };
+}
+
+/*
+ * The cursor and stop gate a send reads: from its snapshot where it took one, else from the
+ * session as it is at this call. Called at each read, so a reader with no snapshot (the
+ * transport's) sees the live values after an await. They return values rather than a
+ * snapshot-shaped object, so that reader allocates nothing per send.
+ */
+
+/** The cursor a send's stream starts from unless its lookup places its turn. */
+export function sendCursor(
+  state: ChatSessionState,
+  snapshot: SendSnapshot | undefined
+): string | undefined {
+  return snapshot ? snapshot.cursor : state.lastEventId;
+}
+
+/** Whether a stop is outstanding for a send. */
+export function isSendStopArmed(
+  state: ChatSessionState,
+  snapshot: SendSnapshot | undefined
+): boolean {
+  return snapshot ? snapshot.stopGate !== null : state.skipToTurnComplete === true;
+}
+
+/** The `.in` seq of the turn a send's outstanding stop supersedes. */
+function sendSupersededInputSeq(
+  state: ChatSessionState,
+  snapshot: SendSnapshot | undefined
+): number | undefined {
+  return snapshot ? snapshot.stopGate?.supersededInputSeq : state.supersededInputSeq;
+}
 
 /** Where a send's turn starts on `.out`, as found by the lookup that precedes its subscription. */
 export type LocatedTurnStart = {
@@ -289,6 +428,12 @@ export function subscribeToSessionStream(
     resumed?: boolean;
     /** `.in` seq of the send that opened this stream; skip turn-completes below it (earlier turns). */
     sinceInSeq?: number;
+    /**
+     * The attribution of the send that opened this stream, fixed when it was sent. Where
+     * streams run in parallel the host's live attribution is the latest send's, which is
+     * not this stream's once a newer one began. Unset: the host's, read live.
+     */
+    attribution?: () => { messageId?: string; sinceSendMs?: number };
     onSettled?: ChatActionOptions["onSettled"];
     /**
      * Hold chunks until a turn-complete says whose they are (see
@@ -297,8 +442,13 @@ export function subscribeToSessionStream(
      * are delivered or dropped.
      */
     holdUntilBoundary?: boolean;
-    /** Where a holding stream starts reading, in place of the session's cursor. */
+    /** Where the turn-start lookup placed this stream's start, in place of the session's cursor. */
     startCursor?: string;
+    /**
+     * A send's cursor and stop gate as it registered (`SendSnapshot`), read in place of the
+     * session's live ones; `startCursor` still wins where the lookup placed the turn.
+     */
+    snapshot?: SendSnapshot;
     /**
      * `abortSignal` may have fired while the turn's start was being located,
      * before this listener existed; the turn is already on `.in`, so act on it.
@@ -310,14 +460,22 @@ export function subscribeToSessionStream(
 ): ReadableStream<UIMessageChunk> {
   const internalAbort = options.streamAbort;
   // Never register, replace or release what isn't ours: a stop or a newer send
-  // took the entry (and the tab claim) while this stream was being set up.
-  if (!host.streams.owns(chatId, internalAbort)) {
+  // took the entry (and the tab claim) while this stream was being set up. Ended,
+  // not latest: with parallel streams a newer send leaves this one reading.
+  if (internalAbort.signal.aborted) {
     options.onEnd?.();
     return closedStream();
   }
   const ended = once(options.onEnd);
+  const parallel = host.streams.parallel === true;
+  const stopGate = new StopGate(state, parallel, options.snapshot);
   let didSettle = false;
   let stoppedTurn = false;
+  // Where streams run in parallel, whether this stream's own turn is outstanding: from its
+  // send until its own boundary, for the EOF resubscribe (`turnOutstanding`). The session's
+  // streaming flag and `.in` seq are the latest stream's, and the latest turn's end clears
+  // them while this one's tail is still to come.
+  let ownTurnOpen = true;
   const combinedSignal = abortSignal
     ? AbortSignal.any([abortSignal, internalAbort.signal])
     : internalAbort.signal;
@@ -327,14 +485,32 @@ export function subscribeToSessionStream(
   if (abortSignal) {
     onAbort = () => {
       // A late abort (unmount, or the consumer dropping a drained stream)
-      // has no turn to stop: don't gate the next one, don't write a stop.
+      // has no turn to stop: don't gate the next one, don't write a stop. The session's
+      // flags are the latest stream's turn, and only the latest stream reaches the stop
+      // below where several run; a close the client learns of clears them, so an abort
+      // after it arms no gate on the closed session.
       const outstanding =
         !state.outstandingTurnAbandoned &&
         (state.isStreaming || state.activeInputSeq !== undefined);
-      if (options?.sendStopOnAbort !== false && outstanding && !internalAbort.signal.aborted) {
+      // A stop names no turn: the agent's stop listener aborts whatever turn runs. Where
+      // streams run in parallel, a stream a newer send registered after (and did not hand
+      // the latest place back to) writes none, since the turn running can be the newer
+      // one; its own turn then runs to its end unread, as a transport's newer send leaves it
+      // (that send aborts the earlier stream, so its abort writes no stop either).
+      const isLatest = host.streams.owns(chatId, internalAbort);
+      if (
+        options?.sendStopOnAbort !== false &&
+        outstanding &&
+        !internalAbort.signal.aborted &&
+        (isLatest || !parallel)
+      ) {
         stoppedTurn = true;
-        state.skipToTurnComplete = true;
-        state.supersededInputSeq = state.activeInputSeq;
+        // `activeInputSeq` is the latest turn's: only the latest stream arms the session's
+        // gate with it.
+        if (isLatest) {
+          state.skipToTurnComplete = true;
+          state.supersededInputSeq = state.activeInputSeq;
+        }
         // Through the auth retry, as `stopGeneration` sends it, so an expired
         // token doesn't lose it. One part id for every attempt: a refused
         // append writes nothing, so a retry can't write the stop twice.
@@ -408,7 +584,7 @@ export function subscribeToSessionStream(
         sinceInSeq,
         holdUntilBoundary
       );
-      let readCursor = options.startCursor ?? state.lastEventId;
+      let readCursor = options.startCursor ?? sendCursor(state, options.snapshot);
 
       const deliverChunk = (chunk: UIMessageChunk, id: string | undefined) => {
         if (!sawFirstChunk) {
@@ -419,11 +595,18 @@ export function subscribeToSessionStream(
             timestamp: Date.now(),
             chunkType: (chunk as { type?: string }).type,
             lastEventId: id,
-            ...host.turnAttribution(chatId),
+            ...(options.attribution?.() ?? host.turnAttribution(chatId)),
           });
         }
         controller.enqueue(chunk);
       };
+
+      // Whether this stream is the chat's latest: the only one that writes the session's
+      // cursor and turn flags (`StreamSlots.owns`). Read before anything that calls into
+      // app code, as a defensive ordering, and again after the one await a
+      // record holds, never after: the writes that follow are the ones this stream owed
+      // when it read the record. With one stream per chat it is always true.
+      let isLatest = false;
 
       // Release (`deliver`) or discard what was held, and catch the state's
       // cursor up to everything read.
@@ -431,7 +614,7 @@ export function subscribeToSessionStream(
         if (!holdUntilBoundary) return;
         const held = ownership.takeHeld();
         if (deliver) for (const { chunk, id } of held) deliverChunk(chunk, id);
-        state.lastEventId = readCursor;
+        if (isLatest) state.lastEventId = readCursor;
       };
 
       // This stream ends without its turn's boundary (stopped, or the turn is
@@ -495,7 +678,9 @@ export function subscribeToSessionStream(
           },
           signal: combinedSignal,
           timeoutInSeconds: host.streamTimeoutSeconds,
-          lastEventId: holdUntilBoundary ? readCursor : state.lastEventId,
+          // A stream that is not the only one resumes from its own position: the
+          // session's cursor belongs to the latest.
+          lastEventId: holdUntilBoundary || parallel ? readCursor : state.lastEventId,
           // Reconnect if no decoded record arrives for 60 seconds.
           stallTimeoutMs: 60_000,
           // Bound connected silence while preserving recovery from network failures.
@@ -539,12 +724,16 @@ export function subscribeToSessionStream(
       let eofResubscribes = 0;
       let deliveredHeldAtBudget = false;
 
+      // Whether the turn this stream reads is still to end: the session's streaming flag on
+      // a chat's one stream, this stream's own turn where several run (`ownTurnOpen`).
+      const turnOutstanding = () => (parallel ? ownTurnOpen : state.isStreaming === true);
+
       const resumeAfterEof = async () => {
         // Watch mode is a standing subscription: it outlives turn-complete
         // (which clears `isStreaming`) and idle windows EOF by design, so the
         // give-up budget doesn't apply. Only abort or a settled session ends it.
         while (
-          (host.watchMode || (state.isStreaming && eofResubscribes < MAX_EOF_RESUBSCRIBES)) &&
+          (host.watchMode || (turnOutstanding() && eofResubscribes < MAX_EOF_RESUBSCRIBES)) &&
           !currentSubscription?.sessionSettled &&
           !combinedSignal.aborted
         ) {
@@ -559,10 +748,12 @@ export function subscribeToSessionStream(
         // resubscribe budget while the turn is still streaming means it was cut
         // off — surface an error so the UI doesn't read a truncated reply as
         // complete. The caller's catch emits stream-error and errors the stream.
-        if (state.isStreaming && !currentSubscription?.sessionSettled && !combinedSignal.aborted) {
+        if (turnOutstanding() && !currentSubscription?.sessionSettled && !combinedSignal.aborted) {
           // What was held is the turn's partial reply: a host that opts in delivers it
           // ahead of the error, as it would have streamed live.
           if (host.deliversHeldAtBudget && ownership.holding) {
+            // Read again: a newer send can have taken the session over during the waits.
+            isLatest = host.streams.owns(chatId, internalAbort);
             settleHeld(true);
             deliveredHeldAtBudget = true;
           }
@@ -617,8 +808,13 @@ export function subscribeToSessionStream(
           chatId,
           timestamp: Date.now(),
           resumed: options?.resumed ?? false,
-          lastEventId: state.lastEventId,
-          messageId: host.lastSentMessageId(chatId),
+          // An earlier stream began from its own position: the session's cursor is the
+          // latest stream's, and has moved on by the time this one's first record arrives.
+          lastEventId:
+            parallel && !host.streams.owns(chatId, internalAbort) ? readCursor : state.lastEventId,
+          messageId: options.attribution
+            ? options.attribution().messageId
+            : host.lastSentMessageId(chatId),
         });
 
         while (true) {
@@ -638,7 +834,10 @@ export function subscribeToSessionStream(
               if (resumed === null) {
                 // No boundary came to say whose they are; a consumer that is
                 // still there gets them, as it would have before they were held.
-                if (!combinedSignal.aborted) settleHeld(true);
+                if (!combinedSignal.aborted) {
+                  isLatest = host.streams.owns(chatId, internalAbort);
+                  settleHeld(true);
+                }
                 try {
                   controller.close();
                 } catch {
@@ -668,10 +867,11 @@ export function subscribeToSessionStream(
           // whose read-back is still to come (see the turn's own boundary below).
           // Not the saved cursor: a holding stream's start is kept out of it.
           const cursorBeforeRecord = readCursor;
+          isLatest = host.streams.owns(chatId, internalAbort);
           if (value.id) {
-            state.turnStart ??= { lastEventId: state.lastEventId };
+            if (isLatest) state.turnStart ??= { lastEventId: state.lastEventId };
             readCursor = value.id;
-            if (!holdUntilBoundary) state.lastEventId = value.id;
+            if (!holdUntilBoundary && isLatest) state.lastEventId = value.id;
           }
           // Any record — including the first of a resumed connection, which
           // arrives via `primed` — re-earns the resubscribe budget, so a long
@@ -720,7 +920,7 @@ export function subscribeToSessionStream(
           }
 
           if (
-            state.skipToTurnComplete &&
+            stopGate.armed &&
             controlValue !== TRIGGER_CONTROL_SUBTYPE.SESSION_CLOSED &&
             controlValue !== TRIGGER_CONTROL_SUBTYPE.PENDING_VERSION
           ) {
@@ -732,15 +932,14 @@ export function subscribeToSessionStream(
             // A boundary older than the superseded turn is not its boundary —
             // keep gating. A header-less boundary (legacy wire) still clears.
             const gateCursor = boundaryInCursor(value.headers);
-            if (isBoundaryBeforeSend(value.headers, state.supersededInputSeq)) {
+            if (isBoundaryBeforeSend(value.headers, stopGate.supersededInputSeq)) {
               continue;
             }
-            state.skipToTurnComplete = false;
-            state.supersededInputSeq = undefined;
+            stopGate.pass(isLatest);
             // The stopped turn ends here: start the turn after its boundary so
             // a rewind or reload doesn't replay the tail the gate dropped. The
             // read position, not the state's cursor: a hold-mode reader's lags it.
-            if (value.id) {
+            if (value.id && isLatest) {
               state.turnStart = { lastEventId: readCursor };
               host.notifySessionChange(chatId, state);
             }
@@ -760,10 +959,12 @@ export function subscribeToSessionStream(
               // Whatever a hold-mode reader holds is not this turn's: drop it and
               // let the saved cursor pass the records already read.
               settleHeld(false);
-              state.activeInputSeq = undefined;
-              state.isStreaming = false;
-              state.turnStart = undefined;
-              host.notifySessionChange(chatId, state);
+              if (isLatest) {
+                state.activeInputSeq = undefined;
+                state.isStreaming = false;
+                state.turnStart = undefined;
+                host.notifySessionChange(chatId, state);
+              }
               throw new Error("The previous turn's output was lost. Try again.");
             }
           }
@@ -829,6 +1030,7 @@ export function subscribeToSessionStream(
                 settleHeld(false);
                 const closedThrough = boundaryInCursor(value.headers);
                 if (
+                  isLatest &&
                   state.turnStart &&
                   sinceInSeq !== undefined &&
                   closedThrough !== undefined &&
@@ -854,7 +1056,7 @@ export function subscribeToSessionStream(
               // is safe to save, unlike a holding lookup's start; it is also the
               // one a stopped retry must read from, so that older completions in
               // the window can't settle it.
-              state.lastEventId = cursorBeforeRecord;
+              if (isLatest) state.lastEventId = cursorBeforeRecord;
               const readBack = await readTurnBack(
                 readBackFrom,
                 Number(value.id),
@@ -873,8 +1075,11 @@ export function subscribeToSessionStream(
                 }
                 return;
               }
+              // A newer send may have taken the session during the read: decided here,
+              // before the chunks reach app code, and for the turn's end below.
+              isLatest = host.streams.owns(chatId, internalAbort);
               for (const chunk of readBack) deliverChunk(chunk, undefined);
-              state.lastEventId = readCursor;
+              if (isLatest) state.lastEventId = readCursor;
             }
             // Later turns on a standing (watch) subscription stream live.
             holdUntilBoundary = false;
@@ -893,20 +1098,25 @@ export function subscribeToSessionStream(
               type: "turn-completed",
               chatId,
               timestamp: Date.now(),
-              lastEventId: state.lastEventId,
+              // The session's cursor is the latest stream's: an earlier stream reports
+              // the boundary it just read.
+              lastEventId: parallel && !isLatest ? readCursor : state.lastEventId,
               sessionInEventId: headerValue(value.headers, SESSION_IN_EVENT_ID_HEADER),
-              ...host.turnAttribution(chatId),
+              ...(options.attribution?.() ?? host.turnAttribution(chatId)),
             });
-            state.activeInputSeq = undefined;
+            ownTurnOpen = false;
             sinceInSeq = undefined;
             ownership = new TurnOwnership(undefined, false);
-            state.isStreaming = false;
-            state.turnStart = undefined;
-            host.notifySessionChange(chatId, state);
-            host.ports.tabs.release(chatId);
-            host.ports.tabs.broadcastSession(chatId, {
-              lastEventId: state.lastEventId,
-            });
+            if (isLatest) {
+              state.activeInputSeq = undefined;
+              state.isStreaming = false;
+              state.turnStart = undefined;
+              host.notifySessionChange(chatId, state);
+              host.ports.tabs.release(chatId);
+              host.ports.tabs.broadcastSession(chatId, {
+                lastEventId: state.lastEventId,
+              });
+            }
 
             // Use this subscription's original append, never mutable session state.
             const inputSeq = options?.sinceInSeq;
@@ -914,7 +1124,6 @@ export function subscribeToSessionStream(
             if (
               !didSettle &&
               !combinedSignal.aborted &&
-              host.streams.owns(chatId, internalAbort) &&
               inputSeq !== undefined &&
               Number.isSafeInteger(inputSeq) &&
               inputSeq >= 0 &&
@@ -954,7 +1163,7 @@ export function subscribeToSessionStream(
             deliverChunk(value.chunk as UIMessageChunk, value.id || undefined);
             // Delivered live in hold mode (a marker made the turn this send's):
             // nothing held is behind it, so the saved cursor can pass it.
-            if (holdUntilBoundary) state.lastEventId = readCursor;
+            if (holdUntilBoundary && isLatest) state.lastEventId = readCursor;
           }
         }
       } catch (error) {

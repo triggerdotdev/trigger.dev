@@ -33,7 +33,13 @@ import {
   type SessionPorts,
   type StartedSession,
 } from "./chat-session-ports.js";
-import { ActiveStreams, inEventSeq, linkSignals } from "./chat-session-stream.js";
+import {
+  inEventSeq,
+  linkSignals,
+  sendCursor,
+  type TurnFields,
+  type StreamSlots,
+} from "./chat-session-stream.js";
 import {
   AGENTCHAT_CURSORLESS_TAIL,
   boundaryProofAt,
@@ -98,6 +104,159 @@ export type ChatSessionClientOptions = {
   onEvent?: (event: ChatTransportEvent) => void;
 };
 
+/** The latest stream a newer one displaced, with its turn fields as that send found them. */
+type Displaced = { stream: AbortController; turn: TurnFields | undefined };
+
+/**
+ * The `.out` streams a server client has open, several per chat: a newer send leaves the
+ * earlier ones reading their own replies, as `AgentChat` does. The transport's
+ * `ActiveStreams` (one per chat) is untouched.
+ *
+ * Design. Each stream keeps what is its own: its read position, its turn's ownership state
+ * and the stop gate it began under (`subscribeToSessionStream`, `parallel`), so a stop
+ * armed for one turn never gates another stream, as `AgentChat`'s `stoppedStreamId` and
+ * `skipStaleBoundary` keep it. What the session shares (`lastEventId`, `turnStart`,
+ * `isStreaming`, `activeInputSeq` and the armed stop) is written by one stream only: the
+ * latest registered one (`owns`). A stream reads that once per record, before it calls
+ * into app code, and again after the one await in a record (the read-back), so a send that
+ * lands during the read-back cannot change who wrote what (a close or a stop aborts the
+ * stream first). When the latest
+ * ends, no stream owns the session until the next send, so an earlier one never moves the
+ * cursor back. A send that registers and then gives way before it reads (`withdraw`) hands
+ * the latest place back to the stream it took it from, when that one is still reading, with
+ * the turn fields that send wrote over; `sendTurn` puts them back only over its own write.
+ * A stop or a close aborts every open stream. A stream is dropped from the set when it
+ * ends, and a stop clears the chat's set, so the set holds only open streams.
+ */
+export class ParallelStreams implements StreamSlots {
+  readonly parallel = true as const;
+  /**
+   * Per chat: its latest stream, and each open stream with the latest one it displaced and
+   * that one's turn fields (`supersede`'s `displacedTurn`), which only `withdraw` hands back.
+   */
+  private readonly chats = new Map<
+    string,
+    {
+      latest: AbortController | undefined;
+      open: Map<AbortController, Displaced | undefined>;
+    }
+  >();
+  /** The number `startSend` gave the send a controller was registered for (`supersede`). */
+  private readonly sendNumbers = new WeakMap<AbortController, number>();
+  private sendsStarted = 0;
+  private readonly tabs: Pick<SessionPorts["tabs"], "release">;
+
+  constructor(tabs: Pick<SessionPorts["tabs"], "release">) {
+    this.tabs = tabs;
+  }
+
+  /**
+   * Whether the chat has a stream open. It exists so a test can observe the open set (the
+   * leak test): nothing in the client reads it.
+   */
+  has(chatId: string): boolean {
+    return this.chats.has(chatId);
+  }
+
+  owns(chatId: string, controller: AbortController): boolean {
+    return this.chats.get(chatId)?.latest === controller;
+  }
+
+  /** Numbers a turn send as it starts, before its append: a later send gets a higher number. */
+  startSend(): number {
+    return ++this.sendsStarted;
+  }
+
+  /**
+   * Whether one of the chat's open streams is a send's numbered after `sendNumber`, the
+   * latest or not: an earlier send can take the latest place after a newer send's stream
+   * opened, and that stream still reads its turn. A scan of the open set, which holds the
+   * chat's concurrent sends.
+   */
+  heldByLaterSend(chatId: string, sendNumber: number): boolean {
+    const open = this.chats.get(chatId)?.open.keys() ?? [];
+    for (const controller of open) {
+      if ((this.sendNumbers.get(controller) ?? 0) > sendNumber) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Makes a new controller the chat's latest stream, for the send `startSend` numbered
+   * `sendNumber`, leaving the earlier ones open. `displacedTurn` is kept for the stream it
+   * displaces, unread.
+   */
+  supersede(chatId: string, sendNumber: number, displacedTurn?: TurnFields): AbortController {
+    const controller = new AbortController();
+    this.sendNumbers.set(controller, sendNumber);
+    const chat = this.chats.get(chatId);
+    if (chat) {
+      chat.open.set(controller, chat.latest && { stream: chat.latest, turn: displacedTurn });
+      chat.latest = controller;
+    } else {
+      this.chats.set(chatId, { latest: controller, open: new Map([[controller, undefined]]) });
+    }
+    return controller;
+  }
+
+  /**
+   * Takes out a send's stream that gave way before it read anything, as though it had never
+   * registered: the stream it displaced is the latest again while it is still reading, and
+   * the method returns that stream's turn fields, which the send wrote over. Otherwise it is
+   * `releaseIfOwner`. A stream that ends after reading never hands its place back: its turn
+   * came after the displaced one's, so that one would move the cursor back.
+   */
+  withdraw(chatId: string, controller: AbortController): TurnFields | undefined {
+    const chat = this.chats.get(chatId);
+    if (!chat) return undefined;
+    const displaced = chat.open.get(controller);
+    // A stream that displaced this one displaced what this one did, so a later withdraw finds
+    // the stream still reading, with its own turn: the turn this one kept is that stream's,
+    // not the one it wrote over. A scan of the open set, on a withdraw only.
+    for (const [open, before] of chat.open) {
+      if (before?.stream === controller) chat.open.set(open, displaced);
+    }
+    const handsBack =
+      chat.latest === controller &&
+      displaced !== undefined &&
+      chat.open.has(displaced.stream) &&
+      !displaced.stream.signal.aborted;
+    if (!handsBack) {
+      this.releaseIfOwner(chatId, controller);
+      return undefined;
+    }
+    chat.open.delete(controller);
+    chat.latest = displaced.stream;
+    return displaced.turn;
+  }
+
+  /** Takes an ended stream out of the set, and frees the tab claim when it was the latest. */
+  releaseIfOwner(chatId: string, controller: AbortController): void {
+    const chat = this.chats.get(chatId);
+    if (!chat) return;
+    chat.open.delete(controller);
+    if (chat.latest === controller) {
+      chat.latest = undefined;
+      this.tabs.release(chatId);
+    }
+    if (chat.open.size === 0) this.chats.delete(chatId);
+  }
+
+  /** Aborts every stream of the chat and forgets them, leaving the tab claim to the caller. */
+  abortAndForget(chatId: string): void {
+    const chat = this.chats.get(chatId);
+    if (!chat) return;
+    this.chats.delete(chatId);
+    for (const controller of chat.open.keys()) controller.abort();
+  }
+
+  abortAll(): void {
+    const chats = [...this.chats.values()];
+    this.chats.clear();
+    for (const chat of chats) for (const controller of chat.open.keys()) controller.abort();
+  }
+}
+
 /** What a server client's commands, start, sends and `.out` reads ask of its host. */
 type ServerCommandHost = SessionCommandHost & StartableHost;
 
@@ -116,10 +275,9 @@ function boundaryProofOf(
  * the base URL is what `AgentChat` resolves (`apiClientManager.baseURL`: `TRIGGER_API_URL` or
  * `configure()`, else the cloud host), read once when the client is built so the key and the
  * host always agree. It holds no state another client reads, and it renews nothing: a 401
- * or 403 is an error for the caller, from the request that was refused. A send ends the
- * stream of the one before it, as the transport's does, and ends it with no error: the
- * earlier caller cannot tell that from a finished reply. Parallel streams come in their
- * own change. The session create goes through `ApiClient`, whose `getHeaders` reads
+ * or 403 is an error for the caller, from the request that was refused. Sends run in
+ * parallel, each reading its own reply from its own stream (`ParallelStreams`); `stop` and
+ * `close` end them all. The session create goes through `ApiClient`, whose `getHeaders` reads
  * `TRIGGER_V2_REALTIME_STREAMS` and, inside a run, adds the worker's headers, and it
  * uses the global `fetch` (not `options.fetch`), as `AgentChat` does.
  *
@@ -201,7 +359,7 @@ export function createChatSessionClient(
 
   const host: ServerCommandHost = {
     ports,
-    streams: new ActiveStreams(ports.tabs),
+    streams: new ParallelStreams(ports.tabs),
     extraHeaders: {},
     streamTimeoutSeconds: DEFAULT_STREAM_TIMEOUT_SECONDS,
     watchMode: false,
@@ -271,12 +429,14 @@ export function createChatSessionClient(
     // found: that send's reply can still be ahead of this one. And any abort that came before
     // the stream listens is acted on, one during the append included: the record is on `.in`
     // either way, so the stream writes its stop.
-    async locateTurnStart(id, state, inSeq, abortSignal, earlierSendUnread) {
-      // Read before the lookup, which can place a cursor on a state that had none.
+    async locateTurnStart(id, state, inSeq, abortSignal, earlierSendUnread, send) {
+      // Read before the lookup, which can place a cursor on a state that had none. A send's
+      // cursor is the one it registered with (`SendSnapshot`).
+      const cursor = sendCursor(state, send?.snapshot);
       const unproven =
         inSeq !== undefined &&
-        state.lastEventId !== undefined &&
-        !provesTurnStart(boundaryProof, state.lastEventId, inSeq);
+        cursor !== undefined &&
+        !provesTurnStart(boundaryProof, cursor, inSeq);
       const located = await locateTurnStart(
         host,
         turnStartRule,
@@ -284,7 +444,8 @@ export function createChatSessionClient(
         id,
         state,
         inSeq,
-        abortSignal
+        abortSignal,
+        send
       );
       return {
         ...located,
@@ -378,7 +539,8 @@ export class ServerChatSessionClient extends ChatSessionClient<ServerCommandHost
 
   /**
    * Asks the agent to leave its loop: appends a `close` record to `.in`, as `AgentChat.close`
-   * does, then ends this client's streams (`endForCallerClose`). The session stays open on the
+   * does, then ends every stream this client has open (`endForCallerClose`), each parallel
+   * send's included, and a send whose append is in flight. The session stays open on the
    * server, and the next send starts it again, answered by a new run. Resolves to false,
    * changing nothing, before the client has a session or when the append fails; closing the
    * session itself is `sessions.close`.

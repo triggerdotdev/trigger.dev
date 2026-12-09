@@ -15,21 +15,25 @@ import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { chat } from "../src/v3/ai.js";
 import { AgentChat } from "../src/v3/chat-client.js";
-import {
-  ChatSessionClient,
-  startSession,
-  type ChatSessionState,
-  type SendTurnRequest,
-} from "../src/v3/chat-session.js";
+import { ChatSessionClient, startSession, type ChatSessionState } from "../src/v3/chat-session.js";
 import { createChatSessionClient } from "../src/v3/chat-session-server.js";
-import {
-  TriggerChatTransport,
-  type ChatFetchOverride,
-  type ChatTransportEvent,
-} from "../src/v3/chat.js";
+import { TriggerChatTransport, type ChatTransportEvent } from "../src/v3/chat.js";
 import { __setSessionStartImplForTests } from "../src/v3/sessions.js";
 import { chainRuns } from "./helpers/chained-runs.js";
 import { lastUserText, USAGE } from "./helpers/mock-model.js";
+import {
+  afterQueuedWork,
+  boundary,
+  cursorlessBoundary,
+  deltaRecord,
+  nextDelta,
+  scriptedServer,
+  sessionResponse,
+  textDeltas,
+  turn,
+  userMessage,
+  type WireRecord,
+} from "./helpers/scripted-out-server.js";
 import { loopback } from "./helpers/session-loopback.js";
 import { threePartAgent } from "./helpers/three-part-agent.js";
 import { toolGatedAgent } from "./helpers/tool-gated-agent.js";
@@ -41,70 +45,9 @@ import { toolGatedAgent } from "./helpers/tool-gated-agent.js";
  * network boundary, not the code under test).
  */
 
-const userMessage = (text: string) => ({
-  id: `u-${text}`,
-  role: "user" as const,
-  parts: [{ type: "text" as const, text }],
-});
-
-const turn = (chatId: string, text: string, abortSignal?: AbortSignal): SendTurnRequest => {
-  const message = userMessage(text);
-  return {
-    source: "submit-message",
-    content: () => ({
-      wirePayload: {
-        message,
-        chatId,
-        trigger: "submit-message",
-        messageId: undefined,
-        metadata: undefined,
-      },
-      eventExtras: { messageId: message.id },
-    }),
-    abortSignal,
-  };
-};
-
-const sessionResponse = (overrides: Record<string, unknown> = {}) =>
-  Response.json({
-    id: "session_scripted",
-    externalId: null,
-    type: "chat.agent",
-    taskIdentifier: "test-agent",
-    tags: [],
-    metadata: null,
-    closedAt: null,
-    closedReason: null,
-    expiresAt: null,
-    createdAt: new Date(1700000000000).toISOString(),
-    updatedAt: new Date(1700000000000).toISOString(),
-    runId: "run_scripted",
-    publicAccessToken: "pat_scripted",
-    isCached: false,
-    ...overrides,
-  });
-
 /** The request line with its host dropped and the chat id made a placeholder, so two chats compare. */
 const requestLine = (chatId: string, request: { method: string; url: string }) =>
   `${request.method} ${new URL(request.url).pathname.replace(chatId, ":chat")}`;
-
-const textDeltas = async (stream: ReadableStream<UIMessageChunk>) => {
-  const deltas: string[] = [];
-  const reader = stream.getReader();
-  for (let r = await reader.read(); !r.done; r = await reader.read()) {
-    if (r.value.type === "text-delta") deltas.push(r.value.delta);
-  }
-  return deltas;
-};
-
-/** Reads to the next text delta of a stream the test is stepping through. */
-async function nextDelta(reader: ReadableStreamDefaultReader<UIMessageChunk>): Promise<string> {
-  for (;;) {
-    const r = await reader.read();
-    if (r.done) throw new Error("the stream ended before another text delta");
-    if (r.value.type === "text-delta") return r.value.delta;
-  }
-}
 
 /** Reads until `isTarget` matches a chunk, returning every chunk read. */
 async function readUntil(
@@ -135,208 +78,22 @@ async function remainingDeltas(reader: ReadableStreamDefaultReader<UIMessageChun
   return deltas;
 }
 
-type WireRecord = {
-  body: string;
-  seq_num: number;
-  timestamp: number;
-  headers: Array<[string, string]>;
-};
-
-const deltaRecord = (seq: number, delta: string): WireRecord => ({
-  body: JSON.stringify({ data: { type: "text-delta", id: "t1", delta }, id: `p-${seq}` }),
-  seq_num: seq,
-  timestamp: 1700000000000 + seq,
-  headers: [],
-});
-
-const boundary = (seq: number, inSeq: number, extra: Array<[string, string]> = []): WireRecord => ({
-  body: "",
-  seq_num: seq,
-  timestamp: 1700000000000 + seq,
-  headers: [
-    ["trigger-control", "turn-complete"],
-    [SESSION_IN_EVENT_ID_HEADER, String(inSeq)],
-    ...extra,
-  ],
-});
-
-/** A turn boundary from an agent that writes no `.in` cursor on its boundaries. */
-const cursorlessBoundary = (seq: number): WireRecord => ({
-  ...boundary(seq, 0),
-  headers: [["trigger-control", "turn-complete"]],
-});
-
-/** A retained text delta, as the `.out/records` route serves it. */
-const retainedDelta = (seq: number, delta: string) => ({
-  data: { type: "text-delta", id: "t1", delta },
-  id: String(seq),
-  seqNum: seq,
-});
-
-/** A retained turn boundary as the records route serves it, with the `.in` cursor it carries, if any. */
-const retainedBoundary = (seq: number, inSeq?: number) => ({
-  data: "",
-  id: String(seq),
-  seqNum: seq,
-  headers: [
-    ["trigger-control", "turn-complete"],
-    ...(inSeq === undefined ? [] : [[SESSION_IN_EVENT_ID_HEADER, String(inSeq)]]),
-  ],
-});
-
 /**
- * Resolves once everything queued behind the current turn has run. The stop written for an
- * aborted send is fire-and-forget (nobody awaits it, and it emits no event), so this is how
- * a test lets its refusal be handled before it looks: it waits for no time, only for the
- * microtasks the refusal's handling is made of.
+ * A server whose run wrote `written` on the chat's `.out`, then is gone mid-turn: each
+ * connection ends once it has read the log, and every later one ends with nothing.
  */
-const afterQueuedWork = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-type OutConnection = {
-  headers: Headers;
-  signal: AbortSignal | undefined;
-  push(records: WireRecord[]): void;
-  end(): void;
-};
-
-/**
- * A `fetch` override that plays the server: an append gets the next `.in` seq (or the
- * response `onAppend` gives), a records read is empty, and each `.out` subscription is a
- * stream the test pushes records into when it chooses.
- */
-function scriptedServer(
-  options: {
-    onAppend?: (body: {
-      kind: string;
-      payload?: { trigger?: string };
-    }) => Response | undefined | Promise<Response | undefined>;
-    /** The `.in` seq the first append gets. */
-    firstSeq?: number;
-    /** What a `.out/records` read answers, in the wire form of the records route. */
-    records?: unknown[];
-    /** The status a `.out/records` read answers with instead of the records (a proxy that serves none). */
-    recordsStatus?: number;
-    /**
-     * Each `.out` connection serves these records, by its index, and ends at once, instead of
-     * waiting for the test to push.
-     */
-    script?: (index: number) => WireRecord[];
-  } = {}
-) {
-  const connections: OutConnection[] = [];
-  const arrivals: Array<(connection: OutConnection) => void> = [];
-  const requests: Array<{ endpoint: string; url: string; authorization: string | null }> = [];
-  let nextSeq = options.firstSeq ?? 1;
-  const encoder = new TextEncoder();
-
-  // A server client starts its session on its first send, through `ApiClient` and the global
-  // `fetch` (never the override), so the create is answered there, for this test only. The
-  // session was there already, as for a client that joins a chat: its sends look for where
-  // their turn starts, as they do on any session this client did not create.
-  // What answers the session's requests that reach the global `fetch` (`serveGlobally`).
-  let globalHandler: ChatFetchOverride | undefined;
-  const globalFetch = global.fetch;
-  global.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = input instanceof Request ? input.url : String(input);
-    if (url.endsWith("/api/v1/sessions") && init?.method === "POST") {
-      return sessionResponse({ isCached: true });
-    }
-    if (globalHandler && url.includes("/realtime/v1/sessions/")) {
-      const endpoint = url.includes("/in/append") ? "in" : "out";
-      return globalHandler(
-        url,
-        { method: input instanceof Request ? input.method : undefined, ...init },
-        {
-          endpoint,
-          chatId: "",
-        }
-      );
-    }
-    return globalFetch(input, init);
-  }) as typeof globalThis.fetch;
-  onTestFinished(() => {
-    global.fetch = globalFetch;
-  });
-  let outConnections = 0;
-
-  const fetch: ChatFetchOverride = async (url, init, ctx) => {
-    const headers = new Headers(init?.headers);
-    requests.push({ endpoint: ctx.endpoint, url, authorization: headers.get("Authorization") });
-    if (ctx.endpoint === "in") {
-      const scripted = await options.onAppend?.(JSON.parse(String(init?.body)));
-      return scripted ?? Response.json({ ok: true, seq: nextSeq++ });
-    }
-    if (url.includes("/out/records")) {
-      if (options.recordsStatus !== undefined) {
-        return new Response("Not found", { status: options.recordsStatus });
-      }
-      const after = Number(new URL(url).searchParams.get("afterEventId") ?? 0);
-      const served = (options.records ?? []) as Array<{ seqNum: number }>;
-      return Response.json({ records: served.filter((r) => r.seqNum > after) });
-    }
-
-    const scripted = options.script?.(outConnections++);
-    let controller!: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({
-      start(c) {
-        controller = c;
-        if (!scripted) return;
-        if (scripted.length) {
-          c.enqueue(
-            encoder.encode(`event: batch\ndata: ${JSON.stringify({ records: scripted })}\n\n`)
-          );
-        }
-        c.close();
-      },
-    });
-    init?.signal?.addEventListener(
-      "abort",
-      () => {
-        const error = new Error("aborted");
-        error.name = "AbortError";
-        try {
-          controller.error(error);
-        } catch {
-          /* already closed */
-        }
-      },
-      { once: true }
-    );
-    const connection: OutConnection = {
-      headers,
-      signal: init?.signal ?? undefined,
-      push: (records) =>
-        controller.enqueue(
-          encoder.encode(`event: batch\ndata: ${JSON.stringify({ records })}\n\n`)
-        ),
-      end: () => controller.close(),
-    };
-    connections.push(connection);
-    arrivals.shift()?.(connection);
-    return new Response(body, {
-      status: 200,
-      headers: { "content-type": "text/event-stream", "X-Stream-Version": "v2" },
-    });
-  };
-
-  return {
-    fetch,
-    requests,
-    connections,
-    /**
-     * Plays the server behind the global `fetch` too, through `handler` (this server, or a
-     * test's wrapper of it), for a client built with no override: its turn-start lookup and
-     * its subscriptions reach this server there.
-     */
-    serveGlobally: (handler: ChatFetchOverride = fetch) => {
-      globalHandler = handler;
+function runGoneMidTurn(chatId: string, written: WireRecord[]) {
+  let connects = 0;
+  const server = scriptedServer({
+    firstSeq: 3,
+    onConnect: (connection) => {
+      if (connects++ > 0) connection.lag();
+      // After the connection has read the log, which it does once this returns.
+      queueMicrotask(() => connection.end());
     },
-    /** The next `.out` connection the client opens, as soon as it does. */
-    nextConnection: () =>
-      new Promise<OutConnection>((resolve) => {
-        arrivals.push(resolve);
-      }),
-  };
+  });
+  server.append(chatId, written);
+  return server;
 }
 
 describe("a server client's start, send and close", () => {
@@ -651,10 +408,9 @@ describe("a server client's start, send and close", () => {
     // Catches: the turn start the lookup found not becoming the session's cursor and the
     // turn's resume point, which a reload mid-turn would otherwise resume from the window start.
     it("takes the cursor the lookup finds as the session's and the turn's resume point", async () => {
-      scriptedServer({
-        firstSeq: 2,
-        records: [retainedDelta(1, "earlier"), retainedBoundary(2, 1)],
-      }).serveGlobally();
+      const server = scriptedServer({ firstSeq: 2 });
+      server.append("chat-found", [deltaRecord(1, "earlier"), boundary(2, 1)]);
+      server.serveGlobally();
       const client = clientFor("chat-found");
 
       const stream = await client.send(turn("chat-found", "two"));
@@ -669,32 +425,21 @@ describe("a server client's start, send and close", () => {
     // back the previous turn's reply. `AgentChat` reads it as an earlier turn's, and the
     // documented contract is that a send's stream carries exactly that send's reply.
     it("reads only its own turn from an agent that writes no cursor at all", async () => {
-      const server = scriptedServer({
-        firstSeq: 1,
-        records: [
-          retainedDelta(1, "one"),
-          retainedBoundary(2),
-          retainedDelta(3, "prev"),
-          retainedBoundary(4),
-        ],
-      });
+      const server = scriptedServer({ firstSeq: 1 });
+      server.append("chat-no-cursor", [
+        deltaRecord(1, "one"),
+        cursorlessBoundary(2),
+        deltaRecord(3, "prev"),
+        cursorlessBoundary(4),
+      ]);
       server.serveGlobally();
       const client = clientFor("chat-no-cursor");
       const connection = server.nextConnection();
 
       const stream = await client.send(turn("chat-no-cursor", "three"));
-      const opened = await connection;
+      await connection;
       // The agent answers after the send's lookup has run.
-      opened.push(
-        [
-          deltaRecord(1, "one"),
-          cursorlessBoundary(2),
-          deltaRecord(3, "prev"),
-          cursorlessBoundary(4),
-          deltaRecord(5, "answer"),
-          cursorlessBoundary(6),
-        ].filter((record) => record.seq_num > Number(opened.headers.get("Last-Event-ID") ?? 0))
-      );
+      server.append("chat-no-cursor", [deltaRecord(5, "answer"), cursorlessBoundary(6)]);
 
       expect(await textDeltas(stream)).toEqual(["answer"]);
       expect(server.requests.some((r) => r.url.includes("/out/records"))).toBe(true);
@@ -714,13 +459,14 @@ describe("a server client's start, send and close", () => {
       const first = await client.send(turn("chat-earlier-unread", "one"));
       await firstConnection;
       const second = await client.send(turn("chat-earlier-unread", "two"));
-      const opened = await secondConnection;
+      await secondConnection;
       await first.cancel();
-      opened.push(
-        [deltaRecord(1, "one"), boundary(2, 1), deltaRecord(3, "two"), boundary(4, 2)].filter(
-          (record) => record.seq_num > Number(opened.headers.get("Last-Event-ID") ?? 0)
-        )
-      );
+      server.append("chat-earlier-unread", [
+        deltaRecord(1, "one"),
+        boundary(2, 1),
+        deltaRecord(3, "two"),
+        boundary(4, 2),
+      ]);
 
       expect(await textDeltas(second)).toEqual(["two"]);
     });
@@ -860,7 +606,8 @@ describe("a server client's start, send and close", () => {
       });
       const connection = server.nextConnection();
       const stream = await client.send(turn("chat-restored-idle", "three"));
-      (await connection).push([
+      await connection;
+      server.append("chat-restored-idle", [
         deltaRecord(11, "older"),
         boundary(12, 2),
         deltaRecord(13, "mine"),
@@ -885,11 +632,7 @@ describe("a server client's start, send and close", () => {
         onTestFinished(() => {
           vi.useRealTimers();
         });
-        // The run writes part of its reply, then is gone: every later connection ends empty.
-        const server = scriptedServer({
-          firstSeq: 3,
-          script: (index) => (index === 0 ? [deltaRecord(11, "part one")] : []),
-        });
+        const server = runGoneMidTurn("chat-budget-held", [deltaRecord(11, "part one")]);
         let failed!: () => void;
         const streamFailed = new Promise<void>((resolve) => (failed = resolve));
         const client = clientFor("chat-budget-held", {
@@ -934,11 +677,10 @@ describe("a server client's start, send and close", () => {
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      const server = scriptedServer({
-        firstSeq: 3,
-        script: (index) =>
-          index === 0 ? [deltaRecord(11, "part one"), deltaRecord(12, " part two")] : [],
-      });
+      const server = runGoneMidTurn("chat-budget-abort", [
+        deltaRecord(11, "part one"),
+        deltaRecord(12, " part two"),
+      ]);
       let failed!: () => void;
       const streamFailed = new Promise<void>((resolve) => (failed = resolve));
       const caller = new AbortController();
@@ -986,16 +728,17 @@ describe("a server client's start, send and close", () => {
       });
       const firstConnection = server.nextConnection();
       const first = await client.send(turn("chat-proven", "three"));
-      (await firstConnection).push([deltaRecord(11, "one"), boundary(12, 3)]);
+      await firstConnection;
+      server.append("chat-proven", [deltaRecord(11, "one"), boundary(12, 3)]);
       expect(await textDeltas(first)).toEqual(["one"]);
 
       const secondConnection = server.nextConnection();
       const reader = (await client.send(turn("chat-proven", "four"))).getReader();
-      const second = await secondConnection;
-      second.push([deltaRecord(13, "two")]);
+      await secondConnection;
+      server.append("chat-proven", [deltaRecord(13, "two")]);
 
       expect(await nextDelta(reader)).toBe("two");
-      second.push([boundary(14, 4)]);
+      server.append("chat-proven", [boundary(14, 4)]);
       expect(await remainingDeltas(reader)).toEqual([]);
     });
 
@@ -1009,7 +752,8 @@ describe("a server client's start, send and close", () => {
       });
       const firstConnection = server.nextConnection();
       const first = await client.send(turn("chat-unreadable-proof", "three"));
-      (await firstConnection).push([
+      await firstConnection;
+      server.append("chat-unreadable-proof", [
         deltaRecord(11, "one"),
         {
           ...boundary(12, 3),
@@ -1023,7 +767,8 @@ describe("a server client's start, send and close", () => {
 
       const secondConnection = server.nextConnection();
       const second = await client.send(turn("chat-unreadable-proof", "four"));
-      (await secondConnection).push([
+      await secondConnection;
+      server.append("chat-unreadable-proof", [
         deltaRecord(13, "older"),
         boundary(14, 3),
         deltaRecord(15, "mine"),
@@ -1399,68 +1144,18 @@ describe("a server client's start, send and close", () => {
         const second = await client.send(turn(served.chatId, "two"));
 
         expect(served.state.recordReads).toBeGreaterThan(0);
-        // The second send ended the first's stream, so only its own reply is read.
+        // The first stream stays open beside the second; cancel it and read only the second's reply.
         await first.cancel();
         expect(await textDeltas(second)).toEqual(["a:two", "b:two", "c:two"]);
       });
     });
   });
 
-  describe("a newer send", () => {
-    // Catches: a newer send leaving the earlier send's stream open, which would have it
-    // go on reading (and writing) the session beside the newer one, as the transport's
-    // one stream per chat never does. Parallel streams are a separate change.
-    it("ends the earlier send's stream, as the transport does, and the newer reads its own reply", async () => {
-      const { agent, gate } = threePartAgent("srv-supersede");
-      const openOne = gate("one");
-      const openTwo = gate("two");
-      const { chatId } = serve(agent);
-      const client = clientFor(chatId);
-      await client.start();
-
-      const first = (await client.send(turn(chatId, "one"))).getReader();
-      expect(await nextDelta(first)).toBe("a:one");
-      const second = await client.send(turn(chatId, "two"));
-      openOne();
-      openTwo();
-
-      expect((await first.read()).done).toBe(true);
-      expect(await textDeltas(second)).toEqual(["a:two", "b:two", "c:two"]);
-    });
-
-    // Catches: a stop or a close leaving the open stream reading, which would hold its
-    // connection open and write the session after the client was told to end.
-    it.each([
-      ["stop", (client: ReturnType<typeof clientFor>) => client.stop()],
-      ["close", (client: ReturnType<typeof clientFor>) => client.close()],
-    ])("aborts the open stream on %s", async (_name, end) => {
-      const server = scriptedServer();
-      const client = clientFor("chat-end", { fetch: server.fetch });
-      const connection = server.nextConnection();
-      const stream = await client.send(turn("chat-end", "one"));
-      const one = await connection;
-      one.push([deltaRecord(1, "a")]);
-      expect(one.signal?.aborted).toBe(false);
-
-      await end(client);
-
-      expect(one.signal?.aborted).toBe(true);
-      await textDeltas(stream);
-    });
-
-    // Catches: a stream's own end leaving it in the slot, to be aborted again after it
-    // is gone, or to be treated as live by a later send.
-    it("leaves no open connection once every turn has ended", async () => {
-      const { agent } = threePartAgent("srv-ended");
-      const { chatId, state } = serve(agent);
-      const client = clientFor(chatId);
-
-      await textDeltas(await client.send(turn(chatId, "one")));
-      await textDeltas(await client.send(turn(chatId, "two")));
-
-      expect(state.openOuts).toBe(0);
-    });
-  });
+  // The cases for a newer send (it ended the earlier send's stream, as the transport does; a stop
+  // or close aborted the one open stream; no connection stayed open) moved to
+  // `chat-session-server-parallel.test.ts`, where a newer send leaves the earlier stream
+  // reading: the first two pinned the one-stream behaviour this change replaces, and the
+  // stop, close and open-connection cases are there for several streams.
 
   describe("close", () => {
     // Catches: a close that writes nothing, so the agent stays in its loop until its idle
@@ -1896,9 +1591,10 @@ describe("a server client's start, send and close", () => {
       await vi.waitFor(() => expect(appended).toEqual(["submit-message", "stop"]));
     });
 
-    // Catches: a send aborted during its append writing its stop after a newer send took the
-    // turn during its lookup. The agent's stop listener aborts whatever turn is running, so
-    // that stop would end the newer send's reply; the superseded send owns nothing to stop.
+    // Catches: a send aborted during its append writing its stop after a newer send's stream
+    // opened during its lookup. The agent's stop listener aborts whatever turn is running, so
+    // that stop would end the newer send's reply. Streams run in parallel, so the newer send
+    // leaves this one registered: the send reads the guard again once its lookup is over.
     it("is not written for a send aborted during its append once a newer send superseded it during its lookup", async () => {
       const controller = new AbortController();
       const appended: string[] = [];
@@ -2110,11 +1806,11 @@ describe("a server client's start, send and close", () => {
       );
     });
 
-    // characterization: a send nobody aborted takes the chat's stream when its append is
-    // acknowledged, even after a newer send's stream opened, and reads its reply with no
-    // stop written. The guard for aborted sends leaves it as it was, and the reply's events
-    // name the message whose append landed last, not the newer send's.
-    it("is not written for a send not aborted, which takes the stream from a newer send that opened first", async () => {
+    // characterization: a send nobody aborted opens its stream when its append is
+    // acknowledged, even after a newer send's stream opened (beside it: streams run in
+    // parallel), and reads its reply with no stop written. The guard for aborted sends
+    // leaves it as it was, and its reply's events name its own message, not the newer send's.
+    it("is not written for a send not aborted, which opens its stream after a newer send's opened", async () => {
       const { agent, gate } = threePartAgent("srv-not-aborted-late");
       const openOne = gate("one");
       onTestFinished(openOne);
@@ -2185,7 +1881,8 @@ describe("a server client's start, send and close", () => {
       const abort = new AbortController();
       const firstConnection = server.nextConnection();
       const first = await client.send(turn("chat-stale", "one", abort.signal));
-      (await firstConnection).push([deltaRecord(1, "a")]);
+      await firstConnection;
+      server.append("chat-stale", [deltaRecord(1, "a")]);
 
       abort.abort();
       const second = await client.send(turn("chat-stale", "two"));
@@ -2210,7 +1907,8 @@ describe("a server client's start, send and close", () => {
       const abort = new AbortController();
       const connection = server.nextConnection();
       const first = await client.send(turn("chat-current", "one", abort.signal));
-      (await connection).push([deltaRecord(1, "a")]);
+      await connection;
+      server.append("chat-current", [deltaRecord(1, "a")]);
 
       abort.abort();
       await afterQueuedWork();
@@ -2255,13 +1953,13 @@ describe("a server client's start, send and close", () => {
       const connection = server.nextConnection();
       const reader = (await client.send(turn("chat-decided", "one"))).getReader();
       const one = await connection;
-      one.push([deltaRecord(1, "a")]);
+      server.append("chat-decided", [deltaRecord(1, "a")]);
       expect(await nextDelta(reader)).toBe("a");
 
       await refused(client);
       expect(client.state).toMatchObject({ closed: true, closedReason: "x" });
       expect(one.signal?.aborted).toBe(false);
-      one.push([
+      server.append("chat-decided", [
         deltaRecord(2, "b"),
         boundary(3, 1, [
           [SESSION_CLOSED_HEADER, "true"],
@@ -2291,7 +1989,8 @@ describe("a server client's start, send and close", () => {
         ...turn("chat-announced", "one"),
         onSettled: (info) => settled.push(info),
       });
-      (await connection).push([
+      await connection;
+      server.append("chat-announced", [
         deltaRecord(1, "a"),
         boundary(2, 1, [
           [SESSION_CLOSED_HEADER, "true"],
@@ -2487,11 +2186,11 @@ describe("a server client's start, send and close", () => {
       const first = server.nextConnection();
       const stream = await client.send(turn("chat-network", "one"));
       const one = await first;
-      one.push([deltaRecord(1, "a")]);
+      server.append("chat-network", [deltaRecord(1, "a")]);
       const second = server.nextConnection();
       one.end();
       const two = await second;
-      two.push([deltaRecord(2, "b"), boundary(3, 1)]);
+      server.append("chat-network", [deltaRecord(2, "b"), boundary(3, 1)]);
 
       expect(await textDeltas(stream)).toEqual(["a", "b"]);
 
@@ -2571,7 +2270,8 @@ describe("a server client's start, send and close", () => {
       client.subscribe(() => persisted.push(client.getSnapshot().persisted.publicAccessToken));
       const connection = server.nextConnection();
       const stream = await client.send(turn("chat-token", "one"));
-      (await connection).push([
+      await connection;
+      server.append("chat-token", [
         deltaRecord(1, "a"),
         boundary(2, 1, [["public-access-token", "streamed-token"]]),
       ]);
@@ -2579,7 +2279,8 @@ describe("a server client's start, send and close", () => {
       await textDeltas(stream);
       const next = server.nextConnection();
       const following = await client.send(turn("chat-token", "two"));
-      (await next).push([deltaRecord(3, "b"), boundary(4, 2)]);
+      await next;
+      server.append("chat-token", [deltaRecord(3, "b"), boundary(4, 2)]);
       await textDeltas(following);
 
       // The record was handled, so the checks below are not vacuous.
@@ -2680,7 +2381,8 @@ describe("the browser ports' credentials", () => {
       messages: [userMessage("one")],
       abortSignal: undefined,
     });
-    (await connection).push([deltaRecord(1, "a"), boundary(2, 1)]);
+    await connection;
+    server.append("chat-browser", [deltaRecord(1, "a"), boundary(2, 1)]);
 
     await textDeltas(stream as ReadableStream<UIMessageChunk>);
 
