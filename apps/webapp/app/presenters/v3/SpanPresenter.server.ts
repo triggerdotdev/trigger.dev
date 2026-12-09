@@ -122,6 +122,31 @@ type FindRunResult = NonNullable<
 // Run-ops TaskRun reads (parent run in `call`, hydrate in `findRun`, children in
 // `#getSpan`) go through the `runStore` seam; split routing is the RoutingRunStore's
 // job below it. Control-plane reads stay on `this._replica`/`this._prisma`.
+export function parseSessionStreamEntityId(entityId: string): {
+  sessionId: string;
+  channel: string | undefined;
+  io: "in" | "out";
+} | null {
+  const parts = entityId.split(":");
+  if (parts.length < 3) {
+    return null;
+  }
+
+  const io = parts.at(-1);
+  const channel = parts.at(-2) ?? "";
+  const sessionId = parts.slice(0, -2).join(":");
+
+  if (!sessionId || (io !== "out" && io !== "in")) {
+    return null;
+  }
+
+  return {
+    sessionId,
+    channel: channel.length > 0 ? channel : undefined,
+    io,
+  };
+}
+
 export class SpanPresenter extends BasePresenter {
   public async call({
     userId,
@@ -984,12 +1009,9 @@ export class SpanPresenter extends BasePresenter {
           return { ...data, entity: null };
         }
 
-        const parts = span.entity.id.split(":");
-        const io = parts.at(-1);
-        const channel = parts.at(-2) ?? "";
-        const sessionId = parts.at(-3);
+        const parsed = parseSessionStreamEntityId(span.entity.id);
 
-        if (!sessionId || (io !== "out" && io !== "in")) {
+        if (!parsed) {
           logger.error(`SpanPresenter: Invalid session stream id`, {
             spanId,
             sessionStreamId: span.entity.id,
@@ -1006,9 +1028,9 @@ export class SpanPresenter extends BasePresenter {
           entity: {
             type: "session-stream" as const,
             object: {
-              sessionId,
-              channel: channel.length > 0 ? channel : undefined,
-              io,
+              sessionId: parsed.sessionId,
+              channel: parsed.channel,
+              io: parsed.io,
               metadata,
             },
           },
