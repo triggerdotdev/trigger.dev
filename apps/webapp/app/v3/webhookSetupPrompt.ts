@@ -131,16 +131,26 @@ export function renderWebhookSetupPrompt(
     }
   }
 
+  // A source that sends its own secret does so the moment the webhook is created, and a set secret
+  // refuses it, so clearing has to come before registering a new one.
+  const registerStep = (approvalText: string) =>
+    capturesSecret && endpoint.hasSigningSecret
+      ? `This endpoint already has a signing secret, and ${source} sends a new verification token as soon as a webhook is created. ${approvalText}If you're creating a new ${source} webhook (not just checking an existing one)${clearApproval ? `: ${clearApproval}Then ask` : ", first ask"} the user to select Clear signing secret in the Connect section of the endpoint page above. Then register the webhook URL with ${source}, following the ${source} instructions below.`
+      : `${approvalText}Register the webhook URL with ${source}, following the ${source} instructions below.`;
+  const storeStep = secretStep(endpoint, source, asymmetric, capturesSecret);
+  // A public key exists before the webhook does, and some key-pair sources send a signed
+  // verification request as soon as the URL is saved, so store the key first. The go-ahead for the
+  // provider steps always opens step 1.
+  const [firstStep, secondStep] = asymmetric
+    ? [`${approval}${storeStep} Do this before registering the URL.`, registerStep("")]
+    : [registerStep(approval), storeStep];
+
   lines.push(
     "",
     "## Steps",
     "",
-    // A source that sends its own secret does so the moment the webhook is created, and a set secret
-    // refuses it, so clearing has to come before registering a new one.
-    capturesSecret && endpoint.hasSigningSecret
-      ? `1. This endpoint already has a signing secret, and ${source} sends a new verification token as soon as a webhook is created. ${approval}If you're creating a new ${source} webhook (not just checking an existing one)${clearApproval ? `: ${clearApproval}Then ask` : ", first ask"} the user to select Clear signing secret in the Connect section of the endpoint page above. Then register the webhook URL with ${source}, following the ${source} instructions below.`
-      : `1. ${approval}Register the webhook URL with ${source}, following the ${source} instructions below.`,
-    `2. ${secretStep(endpoint, source, asymmetric, capturesSecret)}`,
+    `1. ${firstStep}`,
+    `2. ${secondStep}`,
     `3. Call \`get_webhook_endpoint_details\` and check that \`secretSet\` is true. If ${source} can send a test event, send one and confirm it shows up on the dashboard page above.`,
     "",
     "Treat the signing secret as a credential: pass it straight to the tool or API, and never print it, log it, write it to a file or commit it.",
