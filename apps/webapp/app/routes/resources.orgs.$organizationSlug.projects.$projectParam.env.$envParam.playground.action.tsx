@@ -7,6 +7,7 @@ import {
   reservedPrismaJsonKeyMessage,
 } from "@trigger.dev/database";
 import { SessionId } from "@trigger.dev/core/v3/isomorphic";
+import { DASHBOARD_CALLER } from "~/services/publicJwtSigning.server";
 import { prisma } from "~/db.server";
 import { deletePlaygroundConversation } from "~/models/playgroundConversation.server";
 import { findProjectBySlug } from "~/models/project.server";
@@ -251,7 +252,9 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         },
       });
 
-      const publicAccessToken = await mintSessionToken(environment, chatId);
+      const publicAccessToken = await mintSessionToken(environment, chatId, {
+        source: DASHBOARD_CALLER,
+      });
 
       return json({
         runId: run.friendlyId,

@@ -8,7 +8,7 @@ import { engine as defaultEngine } from "~/v3/runEngine.server";
 import { isWaitpointOutputTimeout, prettyPrintPacket } from "@trigger.dev/core/v3";
 import { type PrismaClientOrTransaction } from "~/db.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
-import { generateHttpCallbackUrl } from "~/services/httpCallback.server";
+import { generateHttpCallbackUrl, httpCallbackKey } from "~/services/httpCallback.server";
 import { logger } from "~/services/logger.server";
 import { controlPlaneResolver as defaultControlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import { runStore as defaultRunStore } from "~/v3/runStore.server";
@@ -208,10 +208,16 @@ export class WaitpointPresenter extends BasePresenter {
       url: storeDateTime
         ? generateHttpCallbackUrl(
             waitpoint.id,
-            environment.parentEnvironment?.apiKey ?? environment.apiKey,
+            await httpCallbackKey(
+              environment,
+              environment.parentEnvironment?.apiKey ?? environment.apiKey
+            ),
             { environmentId }
           )
-        : generateHttpCallbackUrl(waitpoint.id, environment.apiKey),
+        : generateHttpCallbackUrl(
+            waitpoint.id,
+            await httpCallbackKey(environment, environment.apiKey)
+          ),
       status: waitpointStatusToApiStatus(waitpoint.status, waitpoint.outputIsError),
       idempotencyKey: waitpoint.idempotencyKey,
       userProvidedIdempotencyKey: waitpoint.userProvidedIdempotencyKey,

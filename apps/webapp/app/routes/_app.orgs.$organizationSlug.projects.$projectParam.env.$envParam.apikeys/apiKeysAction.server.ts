@@ -32,6 +32,7 @@ import { getImpersonationState } from "~/services/impersonation.server";
 import { logger } from "~/services/logger.server";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { rbac } from "~/services/rbac.server";
+import { rotatePublicJwtKey } from "~/services/serverSigningKeys.server";
 import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import { ApiKeyNoteField } from "~/utils/apiKeyNote";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
@@ -86,6 +87,7 @@ const ApiKeyActionSchema = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("revoke"), apiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("revoke-previous-root-key"), revokedApiKeyId: z.string().min(1) }),
+  z.object({ action: z.literal("revoke-public-tokens") }),
   z.object({ action: z.literal("update-access"), apiKeyId: z.string().min(1), ...AccessFields }),
   z.object({
     action: z.literal("update-description"),
@@ -356,6 +358,22 @@ export const apiKeysAction = dashboardAction(
           return revoked
             ? redirectWithSuccessMessage(returnPath, request, "Previous secret key revoked")
             : redirectWithErrorMessage(returnPath, request, "That key had already stopped working");
+        }
+        case "revoke-public-tokens": {
+          // Branches sign with their parent's keys, so this revokes the whole family's tokens.
+          const revoked = await rotatePublicJwtKey(environment);
+          if (revoked) {
+            auditLogs.record({
+              category: "credentials",
+              action: "public_tokens.revoked",
+              organizationId: environment.organizationId,
+              projectId: project.id,
+              environmentId: keyEnvironmentId,
+              environmentType: environment.type,
+              target: { type: "environment", id: keyEnvironmentId, name: environment.slug },
+            });
+          }
+          return redirectWithSuccessMessage(returnPath, request, "Public access tokens revoked");
         }
         case "update-description": {
           const note = await updateEnvironmentApiKeyDescription({

@@ -1,6 +1,9 @@
-import { generateJWT } from "@trigger.dev/core/v3";
 import type { RbacSubject } from "@trigger.dev/plugins";
-import { resolveJwtSigningKey } from "@trigger.dev/rbac";
+import {
+  signPublicJwt,
+  type PublicJwtCaller,
+  type PublicJwtEnvironment,
+} from "~/services/publicJwtSigning.server";
 import { publicTokenSubject, sourceApiKeys } from "~/services/publicTokenSubject.server";
 
 /**
@@ -8,7 +11,7 @@ import { publicTokenSubject, sourceApiKeys } from "~/services/publicTokenSubject
  * (`ApiAuthenticationResultSuccess["actor"]`) and the organization access token
  * (`ApiAuthenticationResultSuccess["sourceOat"]`), both sealed.
  */
-export type RequestSource = { actor?: { pat?: string }; sourceOat?: string };
+export type RequestSource = { actor?: { pat?: string }; sourceOat?: string } & PublicJwtCaller;
 
 /**
  * The `act` claim for a public token minted on behalf of a request. When the request was
@@ -33,11 +36,7 @@ export function sourceApiKeyClaimFor(subject: RbacSubject | undefined): { key?: 
   return subject?.type === "apiKey" ? { key: sourceApiKeys.encode(subject.apiKeyId) } : {};
 }
 
-export type PublicAccessTokenEnvironment = {
-  id: string;
-  apiKey: string;
-  parentEnvironment?: { apiKey: string } | null;
-};
+export type PublicAccessTokenEnvironment = PublicJwtEnvironment;
 
 export async function publicAccessTokenResponseHeaders({
   environment,
@@ -50,16 +49,19 @@ export async function publicAccessTokenResponseHeaders({
   expirationTime: string;
   source?: RequestSource;
 }): Promise<Record<string, string>> {
-  const jwt = await generateJWT({
-    secretKey: resolveJwtSigningKey(environment),
-    payload: {
-      sub: publicTokenSubject(environment.id),
-      pub: true,
-      scopes,
-      ...inheritedSourceTokenClaim(source),
+  const jwt = await signPublicJwt(
+    environment,
+    {
+      payload: {
+        sub: publicTokenSubject(environment.id),
+        pub: true,
+        scopes,
+        ...inheritedSourceTokenClaim(source),
+      },
+      expirationTime,
     },
-    expirationTime,
-  });
+    source
+  );
 
   return {
     "x-trigger-jwt-claims": JSON.stringify({ sub: publicTokenSubject(environment.id), pub: true }),

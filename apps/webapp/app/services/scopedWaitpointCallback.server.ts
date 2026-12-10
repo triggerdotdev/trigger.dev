@@ -3,8 +3,10 @@ import { readHttpCallbackScope, verifyScopedHttpCallbackHash } from "./httpCallb
 
 type CallbackEnvironment = {
   id: string;
+  projectId: string;
+  parentEnvironmentId?: string | null;
   apiKey: string;
-  parentEnvironment?: { apiKey: string } | null;
+  parentEnvironment?: { id: string; apiKey: string } | null;
   project: { id: string };
   organization: { id: string };
 };
@@ -16,6 +18,8 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
   deps: {
     isWaitpointStoreEnabled: (organizationId: string) => Promise<boolean>;
     resolveEnvironment: (environmentId: string) => Promise<T | null>;
+    /** The environment's callback secret, tried before its root API keys. */
+    serverCallbackKey?: (environment: T) => Promise<string | undefined>;
     getWaitpoint: (scope: {
       waitpointId: string;
       environmentId: string;
@@ -30,7 +34,14 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
   }
   const environment = await deps.resolveEnvironment(scope.environmentId);
   if (!environment) return { error: "Waitpoint not found", status: 404 };
+  const verifiesWithServerKey = async () => {
+    const key = await deps.serverCallbackKey?.(environment);
+    return (
+      key !== undefined && verifyScopedHttpCallbackHash(waitpointId, environment.id, hash, key)
+    );
+  };
   if (
+    // URLs signed with the root key, checked first because it needs no decryption.
     !verifyScopedHttpCallbackHash(
       waitpointId,
       environment.id,
@@ -41,7 +52,8 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
     !(
       environment.parentEnvironment &&
       verifyScopedHttpCallbackHash(waitpointId, environment.id, hash, environment.apiKey)
-    )
+    ) &&
+    !(await verifiesWithServerKey())
   ) {
     return { error: "Invalid URL, hash doesn't match", status: 401 };
   }

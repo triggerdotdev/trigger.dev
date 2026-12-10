@@ -43,6 +43,7 @@ vi.mock("~/services/logger.server", () => ({
 }));
 vi.mock("~/services/httpCallback.server", () => ({
   generateHttpCallbackUrl: () => "https://api.trigger.dev/http-callback",
+  httpCallbackKey: () => "callback-key",
 }));
 // ApiWaitpointPresenter imports ServiceValidationError from baseService.server, which itself drags the
 // run-engine singleton at import; stub to a light Error subclass so the import graph stays cheap.

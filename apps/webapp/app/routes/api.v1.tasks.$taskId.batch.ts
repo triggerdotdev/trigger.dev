@@ -2,6 +2,7 @@ import { json } from "@remix-run/server-runtime";
 import type { BatchTriggerTaskV2RequestBody } from "@trigger.dev/core/v3";
 import { BatchTriggerTaskRequestBody } from "@trigger.dev/core/v3";
 import { z } from "zod";
+import { ensureServerSigningKeys } from "~/services/publicJwtSigning.server";
 import { MAX_BATCH_TRIGGER_ITEMS } from "~/consts";
 import { canWriteParentRun } from "~/utils/parentRunAuthorization.server";
 import { clientSafeErrorMessage } from "~/utils/prismaErrors";
@@ -104,6 +105,9 @@ const { action } = createActionApiRoute(
 
     const v3Body = convertV1BodyToV2Body(body, taskId);
 
+    // Before anything is created, so a missing key answers 503 instead of orphaning the result.
+    await ensureServerSigningKeys(authentication.environment, authentication);
+
     try {
       const result = await service.call(authentication.environment, v3Body, {
         idempotencyKey: idempotencyKey ?? undefined,
@@ -124,6 +128,7 @@ const { action } = createActionApiRoute(
         environment: authentication.environment,
         scopes: [`read:batch:${result.id}`],
         expirationTime: "1h",
+        source: authentication,
       });
 
       return json(

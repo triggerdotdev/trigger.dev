@@ -2,6 +2,38 @@ import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import nodeCrypto from "node:crypto";
 import { env } from "~/env.server";
 import { generateScopedHttpCallbackHash } from "./httpCallbackHash.server";
+import { serverSigningEnabled } from "./publicJwtSigning.server";
+import {
+  existingServerSigningKeys,
+  serverSigningKeys,
+  type SigningEnvironment,
+} from "./serverSigningKeys.server";
+
+type CallbackEnvironment = SigningEnvironment & { organization?: { featureFlags: unknown } };
+
+/**
+ * The key that signs new callback URLs: the environment's callback secret with the
+ * `signWithoutRootKeys` flag on, so the URLs outlive root key rotation. Otherwise the given root
+ * API key, as before.
+ */
+export async function httpCallbackKey(
+  environment: CallbackEnvironment,
+  rootApiKey: string
+): Promise<string> {
+  if (!serverSigningEnabled(environment)) return rootApiKey;
+  return (await serverSigningKeys(environment)).callbackSecret;
+}
+
+/**
+ * The environment's callback secret, if it has one, for verifying callback URLs. Throws
+ * `EnvironmentKeyUnavailableError` when it can't be decrypted, so callers can answer a retryable
+ * error instead of rejecting a valid URL.
+ */
+export async function serverHttpCallbackKey(
+  environment: SigningEnvironment
+): Promise<string | undefined> {
+  return (await existingServerSigningKeys(environment))?.callbackSecret;
+}
 
 export function generateHttpCallbackUrl(
   waitpointId: string,

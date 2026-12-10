@@ -1,0 +1,343 @@
+// Public JWTs and waitpoint callbacks signed with an environment's server keys instead of its root
+// API key: minted through the real signer, with the real environment encryption and both host JWT
+// verifiers, against a real Postgres.
+import { postgresTest } from "@internal/testcontainers";
+import { generateJWT } from "@trigger.dev/core/v3/jwt";
+import { expect, onTestFinished, vi } from "vitest";
+import {
+  createRuntimeEnvironment,
+  createTestOrgProjectWithMember,
+} from "./fixtures/environmentVariablesFixtures";
+
+vi.setConfig({ testTimeout: 60_000 });
+
+// The module singletons outlive a test's database, so they read through the current one.
+const db = vi.hoisted(() => ({ client: null as any }));
+vi.mock("~/db.server", async (original) => {
+  const actual = await original<Record<string, unknown>>();
+  const client = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        const value = db.client[prop];
+        return typeof value === "function" ? value.bind(db.client) : value;
+      },
+    }
+  );
+  return {
+    ...actual,
+    prisma: client,
+    $replica: client,
+    $transaction: (_db: unknown, _name: string, fn: (tx: unknown) => Promise<unknown>) =>
+      db.client.$transaction(fn),
+  };
+});
+
+const ON = { featureFlags: { signWithoutRootKeys: true } };
+
+async function setup(prisma: any, postgresContainer: { getConnectionUri(): string }) {
+  db.client = prisma;
+  const url = postgresContainer.getConnectionUri();
+  vi.stubEnv("DATABASE_URL", url);
+  vi.stubEnv("DIRECT_URL", url);
+  vi.stubEnv("DATABASE_READ_REPLICA_URL", undefined);
+  vi.stubEnv("ENVIRONMENT_ENCRYPTION_ENABLED", "true");
+  vi.stubEnv("RBAC_FORCE_FALLBACK", "true");
+  onTestFinished(() => vi.unstubAllEnvs());
+
+  const { organization, project } = await createTestOrgProjectWithMember(prisma);
+  const row = await createRuntimeEnvironment(prisma, {
+    projectId: project.id,
+    organizationId: organization.id,
+    type: "PRODUCTION",
+  });
+  const environment = { ...row, organization: ON };
+  const { signPublicJwt } = await import("~/services/publicJwtSigning.server");
+  const { publicTokenSubject } = await import("~/services/publicTokenSubject.server");
+  const { validatePublicJwtKey } = await import("~/services/realtime/jwtAuth.server");
+  const { rbac } = await import("~/services/rbac.server");
+
+  const payload = { sub: publicTokenSubject(environment.id), pub: true, scopes: ["read:runs"] };
+  const mint = (caller: Parameters<typeof signPublicJwt>[2]) =>
+    signPublicJwt(environment, { payload, expirationTime: "1h" }, caller);
+  const accepted = async (jwt: string) => {
+    const routeBuilder = await rbac.authenticateBearer(
+      new Request("https://api.example.test/api/v1/runs", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      { allowJWT: true }
+    );
+    return { routeBuilder: routeBuilder.ok, realtime: (await validatePublicJwtKey(jwt)).ok };
+  };
+  return { environment, payload, mint, accepted };
+}
+
+function headerOf(jwt: string): { alg: string; kid?: string } {
+  return JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString());
+}
+
+const BOTH = { routeBuilder: true, realtime: true };
+const NEITHER = { routeBuilder: false, realtime: false };
+
+/** Catches: non-root callers still getting root-signed tokens, or the server key not verifying. */
+postgresTest(
+  "signs a PAT caller's token with the server key, and a root key caller's with the root key",
+  async ({ prisma, postgresContainer }) => {
+    const { mint, accepted } = await setup(prisma, postgresContainer);
+
+    const patToken = await mint({ type: "PAT" });
+    expect(headerOf(patToken)).toMatchObject({ alg: "ES256" });
+    expect(await accepted(patToken)).toEqual(BOTH);
+    // The keys are created once.
+    expect(headerOf(await mint({ type: "PAT" })).kid).toBe(headerOf(patToken).kid);
+
+    const rootToken = await mint(undefined);
+    expect(headerOf(rootToken)).toEqual({ alg: "HS256" });
+    expect(await accepted(rootToken)).toEqual(BOTH);
+  }
+);
+
+/** Catches: an ES256 token naming the server key's `kid` accepted without that key's signature. */
+postgresTest(
+  "rejects an ES256 token with the server key's kid signed by another key",
+  async ({ prisma, postgresContainer }) => {
+    const { payload, mint, accepted } = await setup(prisma, postgresContainer);
+    const { kid } = headerOf(await mint({ type: "PAT" }));
+
+    const { generateKeyPair, SignJWT } = await import("jose");
+    const { privateKey } = await generateKeyPair("ES256");
+    const forged = await new SignJWT(payload)
+      .setProtectedHeader({ alg: "ES256", kid })
+      .setIssuer("https://id.trigger.dev")
+      .setAudience("https://api.trigger.dev")
+      .setExpirationTime("1h")
+      .sign(privateKey);
+
+    expect(await accepted(forged)).toEqual(NEITHER);
+  }
+);
+
+/**
+ * Catches: server-signed tokens depending on the root key. Rotating the root key with an immediate
+ * revocation ends root-signed tokens and leaves server-signed ones working.
+ */
+postgresTest(
+  "root key rotation ends root-signed tokens but not server-signed ones",
+  async ({ prisma, postgresContainer }) => {
+    const { environment, mint, accepted } = await setup(prisma, postgresContainer);
+    const serverSigned = await mint({ type: "PAT" });
+    const rootSigned = await mint(undefined);
+
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: { apiKey: `${environment.apiKey}_rotated` },
+    });
+
+    expect(await accepted(rootSigned)).toEqual(NEITHER);
+    expect(await accepted(serverSigned)).toEqual(BOTH);
+  }
+);
+
+/** Catches: replacing a leaked server key not ending the tokens it signed. */
+postgresTest(
+  "replacing the server keys ends the tokens they signed",
+  async ({ prisma, postgresContainer }) => {
+    const { environment, mint, accepted } = await setup(prisma, postgresContainer);
+    const before = await mint({ type: "PAT" });
+
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: { publicJwtVerificationKey: { kty: "EC", crv: "P-256", kid: "replaced" } },
+    });
+
+    expect(await accepted(before)).toEqual(NEITHER);
+  }
+);
+
+/** Catches: a callback URL signed with the callback secret failing to verify. */
+postgresTest(
+  "signs callback URLs with the callback secret, not the root key",
+  async ({ prisma, postgresContainer }) => {
+    const { environment } = await setup(prisma, postgresContainer);
+    const { httpCallbackKey, serverHttpCallbackKey } =
+      await import("~/services/httpCallback.server");
+
+    const key = await httpCallbackKey(environment, environment.apiKey);
+
+    expect(key).not.toBe(environment.apiKey);
+    expect(await serverHttpCallbackKey(environment)).toBe(key);
+  }
+);
+
+/** Catches: verifying waiting on keys a replica doesn't have yet, or creating keys on verify. */
+postgresTest(
+  "doesn't create keys when verifying a callback",
+  async ({ prisma, postgresContainer }) => {
+    const { environment } = await setup(prisma, postgresContainer);
+    const { serverHttpCallbackKey } = await import("~/services/httpCallback.server");
+
+    expect(await serverHttpCallbackKey(environment)).toBeUndefined();
+    const row = await prisma.runtimeEnvironment.findFirst({
+      where: { id: environment.id },
+      select: { serverSigningSecrets: true },
+    });
+    expect(row?.serverSigningSecrets).toBeNull();
+  }
+);
+
+/** Catches: an unauthenticated forged token of any kind being accepted. */
+postgresTest(
+  "rejects a token signed with an unrelated key",
+  async ({ prisma, postgresContainer }) => {
+    const { payload, accepted } = await setup(prisma, postgresContainer);
+    const forged = await generateJWT({ secretKey: "not-a-key", payload });
+    expect(await accepted(forged)).toEqual(NEITHER);
+  }
+);
+
+/**
+ * Catches: a root-signed response token coming back server-signed when the scoped-key claim is
+ * added, so rotating the root key no longer ends it.
+ */
+postgresTest(
+  "adding the scoped-key claim keeps a token's signing family",
+  async ({ prisma, postgresContainer }) => {
+    const { environment, mint } = await setup(prisma, postgresContainer);
+    const { withSourceApiKeyPublicToken } =
+      await import("~/services/routeBuilders/apiBuilder.server");
+    const subject = { type: "apiKey", apiKeyId: "key_1" } as any;
+    const reSigned = async (token: string) => {
+      const response = await withSourceApiKeyPublicToken(
+        subject,
+        new Request("https://api.example.test"),
+        environment,
+        new Response(null, { headers: { "x-trigger-jwt": token } })
+      );
+      return headerOf(response.headers.get("x-trigger-jwt")!).alg;
+    };
+
+    expect(await reSigned(await mint(undefined))).toBe("HS256");
+    expect(await reSigned(await mint({ type: "PAT" }))).toBe("ES256");
+  }
+);
+
+/**
+ * Catches: revoking public access tokens leaving old server-signed tokens working, breaking new
+ * ones, or changing the callback secret so outstanding callback URLs fail.
+ */
+postgresTest(
+  "revoking public access tokens ends server-signed tokens and keeps callback URLs",
+  async ({ prisma, postgresContainer }) => {
+    const { environment, mint, accepted } = await setup(prisma, postgresContainer);
+    const { rotatePublicJwtKey } = await import("~/services/serverSigningKeys.server");
+    const { httpCallbackKey } = await import("~/services/httpCallback.server");
+    const before = await mint({ type: "PAT" });
+    const rootSigned = await mint(undefined);
+    const callbackKey = await httpCallbackKey(environment, environment.apiKey);
+
+    expect(await rotatePublicJwtKey(environment)).toBe(true);
+
+    expect(await accepted(before)).toEqual(NEITHER);
+    expect(await accepted(rootSigned)).toEqual(BOTH);
+    const after = await mint({ type: "PAT" });
+    expect(headerOf(after).kid).not.toBe(headerOf(before).kid);
+    expect(await accepted(after)).toEqual(BOTH);
+    expect(await httpCallbackKey(environment, environment.apiKey)).toBe(callbackKey);
+  }
+);
+
+/**
+ * Catches: a process that cached the keys before another one revoked them going on signing with the
+ * revoked key, so the tokens it returns fail.
+ */
+postgresTest(
+  "signing picks up keys revoked by another process within the check interval",
+  async ({ prisma, postgresContainer }) => {
+    const { environment, mint, accepted } = await setup(prisma, postgresContainer);
+    const { rotatePublicJwtKey } = await import("~/services/serverSigningKeys.server");
+    const before = await mint({ type: "PAT" });
+    const cachedRow = await prisma.runtimeEnvironment.findFirstOrThrow({
+      where: { id: environment.id },
+      select: { serverSigningSecrets: true, publicJwtVerificationKey: true },
+    });
+    // Revoke, then put this process's cache back to the old keys, as if another process revoked.
+    await rotatePublicJwtKey(environment);
+    const revoked = await prisma.runtimeEnvironment.findFirstOrThrow({
+      where: { id: environment.id },
+      select: { serverSigningSecrets: true, publicJwtVerificationKey: true },
+    });
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: cachedRow as any,
+    });
+    await mint({ type: "PAT" });
+    await prisma.runtimeEnvironment.update({ where: { id: environment.id }, data: revoked as any });
+
+    // Within the interval this process still holds the old key; past it, it reloads.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 31_000);
+      const after = await mint({ type: "PAT" });
+      expect(headerOf(after).kid).not.toBe(headerOf(before).kid);
+      expect(await accepted(after)).toEqual(BOTH);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+/**
+ * Catches: a failing revocation check failing the signing too, so a trigger answers 500 after the
+ * run was created.
+ */
+postgresTest(
+  "keeps signing with cached keys when the revocation check fails",
+  async ({ prisma, postgresContainer }) => {
+    const { mint, accepted } = await setup(prisma, postgresContainer);
+    const before = await mint({ type: "PAT" });
+    const findFirst = vi
+      .spyOn(db.client.runtimeEnvironment, "findFirst")
+      .mockRejectedValue(new Error("replica unavailable"));
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let after: string;
+    try {
+      vi.setSystemTime(Date.now() + 31_000);
+      after = await mint({ type: "PAT" });
+    } finally {
+      vi.useRealTimers();
+      findFirst.mockRestore();
+    }
+
+    expect(headerOf(after).kid).toBe(headerOf(before).kid);
+    expect(await accepted(after)).toEqual(BOTH);
+  }
+);
+
+/**
+ * Catches: a request whose response needs the server keys creating its run or waitpoint before
+ * finding the keys unavailable, so the caller gets a 500 without the id.
+ */
+postgresTest(
+  "answers 503 before writing when the server keys can't be loaded",
+  async ({ prisma, postgresContainer }) => {
+    const { environment } = await setup(prisma, postgresContainer);
+    const { ensureServerSigningKeys } = await import("~/services/publicJwtSigning.server");
+    const reads = vi
+      .spyOn(db.client.runtimeEnvironment, "findFirst")
+      .mockRejectedValue(new Error("database unavailable"));
+    let thrown: unknown;
+    try {
+      await ensureServerSigningKeys(environment, { type: "PAT" });
+    } catch (error) {
+      thrown = error;
+    } finally {
+      reads.mockRestore();
+    }
+
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).status).toBe(503);
+    // A root key caller's response is root-signed, so it doesn't need the server keys.
+    await expect(ensureServerSigningKeys(environment, undefined)).resolves.toBeUndefined();
+  }
+);

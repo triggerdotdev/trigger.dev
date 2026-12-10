@@ -1,6 +1,7 @@
 import { json } from "@remix-run/server-runtime";
 import type { CreateBatchResponse } from "@trigger.dev/core/v3";
-import { CreateBatchRequestBody, generateJWT } from "@trigger.dev/core/v3";
+import { CreateBatchRequestBody } from "@trigger.dev/core/v3";
+import { ensureServerSigningKeys, signPublicJwt } from "~/services/publicJwtSigning.server";
 import { env } from "~/env.server";
 import { BatchRateLimitExceededError } from "~/runEngine/concerns/batchLimits.server";
 import { CreateBatchService } from "~/runEngine/services/createBatch.server";
@@ -8,7 +9,6 @@ import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import type { RbacAbility } from "@trigger.dev/rbac";
 import { getOneTimeUseToken } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
-import { extractJwtSigningSecretKey } from "~/services/realtime/jwtAuth.server";
 import { determineRealtimeStreamsVersion } from "~/services/realtime/v1StreamsGlobal.server";
 import {
   anyResource,
@@ -160,6 +160,8 @@ const { action, loader } = createActionApiRoute(
       ? { traceparent, tracestate }
       : { external: { traceparent, tracestate } };
 
+    // Before anything is created, so a missing key answers 503 instead of orphaning the result.
+    await ensureServerSigningKeys(authentication.environment, authentication);
     const service = new CreateBatchService();
 
     service.onBatchTaskRunCreated.attachOnce(async (batch) => {
@@ -266,16 +268,19 @@ async function responseHeaders(
   // and must continue to authorize each streamed item with their private key.
   const scopes = batchPublicAccessScopes(batch.id, ability, triggerClient === "browser");
 
-  const jwt = await generateJWT({
-    secretKey: extractJwtSigningSecretKey(environment),
-    payload: {
-      sub: publicTokenSubject(environment.id),
-      pub: true,
-      scopes,
-      ...inheritedSourceTokenClaim(source),
+  const jwt = await signPublicJwt(
+    environment,
+    {
+      payload: {
+        sub: publicTokenSubject(environment.id),
+        pub: true,
+        scopes,
+        ...inheritedSourceTokenClaim(source),
+      },
+      expirationTime: "1h",
     },
-    expirationTime: "1h",
-  });
+    source
+  );
 
   return {
     "x-trigger-jwt-claims": JSON.stringify({ sub: publicTokenSubject(environment.id), pub: true }),

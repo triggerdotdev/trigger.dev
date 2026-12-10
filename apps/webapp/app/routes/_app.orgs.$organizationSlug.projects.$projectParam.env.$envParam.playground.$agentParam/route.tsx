@@ -4,10 +4,11 @@ import { BoltIcon, CheckIcon, StopIcon } from "@heroicons/react/20/solid";
 import { ClipboardIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { Link, useFetcher, useNavigate, useRouteLoaderData } from "@remix-run/react";
 import { type LoaderFunctionArgs } from "@remix-run/server-runtime";
-import { generateJWT as internal_generateJWT, MachinePresetName } from "@trigger.dev/core/v3";
+import { MachinePresetName } from "@trigger.dev/core/v3";
 import { TriggerChatTransport } from "@trigger.dev/sdk/chat";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { typedjson, useTypedLoaderData } from "remix-typedjson";
+import { DASHBOARD_CALLER, signPublicJwt } from "~/services/publicJwtSigning.server";
 import { CubeSparkleIcon } from "~/assets/icons/CubeSparkleIcon";
 import { PlusIcon } from "~/assets/icons/PlusIcon";
 import { RunsIcon } from "~/assets/icons/RunsIcon";
@@ -54,7 +55,6 @@ import type { PlaygroundConversation } from "~/presenters/v3/PlaygroundPresenter
 import { playgroundPresenter } from "~/presenters/v3/PlaygroundPresenter.server";
 import { AIPayloadTabContent } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.test.tasks.$taskParam/AIPayloadTabContent";
 import { SchemaTabContent } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.test.tasks.$taskParam/SchemaTabContent";
-import { extractJwtSigningSecretKey } from "~/services/realtime/jwtAuth.server";
 import { requireUserId } from "~/services/session.server";
 import { cn } from "~/utils/cn";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
@@ -125,15 +125,21 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     if (conv) {
       let jwt: string | null = null;
       if (conv.isActive && conv.runFriendlyId) {
-        jwt = await internal_generateJWT({
-          secretKey: extractJwtSigningSecretKey(environment),
-          payload: {
-            sub: publicTokenSubject(environment.id),
-            pub: true,
-            scopes: [`read:runs:${conv.runFriendlyId}`, `write:inputStreams:${conv.runFriendlyId}`],
+        jwt = await signPublicJwt(
+          environment,
+          {
+            payload: {
+              sub: publicTokenSubject(environment.id),
+              pub: true,
+              scopes: [
+                `read:runs:${conv.runFriendlyId}`,
+                `write:inputStreams:${conv.runFriendlyId}`,
+              ],
+            },
+            expirationTime: "1h",
           },
-          expirationTime: "1h",
-        });
+          DASHBOARD_CALLER
+        );
       }
 
       activeConversation = {

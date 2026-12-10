@@ -15,9 +15,9 @@ export const JWT_ALGORITHM = "HS256";
 export const JWT_ISSUER = "https://id.trigger.dev";
 export const JWT_AUDIENCE = "https://api.trigger.dev";
 
-function decodeJWTPayload(token: string): unknown {
+function decodeJWTPart(token: string, index: 0 | 1): unknown {
   const parts = token.split(".");
-  const encodedPayload = parts[1];
+  const encodedPayload = parts[index];
   if (parts.length !== 3 || !encodedPayload) return;
 
   try {
@@ -30,6 +30,21 @@ function decodeJWTPayload(token: string): unknown {
   } catch {
     return;
   }
+}
+
+function decodeJWTPayload(token: string): unknown {
+  return decodeJWTPart(token, 1);
+}
+
+/** The unverified `alg` and `kid` headers. */
+export function extractJWTHeader(token: string): { alg?: string; kid?: string } {
+  const header = decodeJWTPart(token, 0);
+  if (header === null || typeof header !== "object") return {};
+  const { alg, kid } = header as Record<string, unknown>;
+  return {
+    alg: typeof alg === "string" ? alg : undefined,
+    kid: typeof kid === "string" ? kid : undefined,
+  };
 }
 
 export function isPublicJWT(token: string): boolean {
@@ -77,6 +92,41 @@ export type ValidationResult =
       error: string;
       code: string;
     };
+
+/** Imports a public ES256 JWK for `validateES256JWT`. */
+export async function importES256PublicKey(jwk: Record<string, unknown>): Promise<unknown> {
+  const { importJWK } = await import("jose");
+  return importJWK(jwk, "ES256");
+}
+
+/** Verifies an ES256-signed JWT against a key from `importES256PublicKey`. */
+export async function validateES256JWT(token: string, key: unknown): Promise<ValidationResult> {
+  const { jwtVerify } = await import("jose");
+  return verifyWith(async () => {
+    const { payload } = await jwtVerify(token, key as Parameters<typeof jwtVerify>[1], {
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE,
+      algorithms: ["ES256"],
+    });
+    return payload;
+  });
+}
+
+async function verifyWith(verify: () => Promise<JWTPayload>): Promise<ValidationResult> {
+  const { errors } = await import("jose");
+  try {
+    return { ok: true, payload: await verify() };
+  } catch (error) {
+    if (error instanceof errors.JOSEError) {
+      return { ok: false, error: error.message, code: error.code };
+    }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Unknown error",
+      code: "ERR_UNKNOWN",
+    };
+  }
+}
 
 export async function validateJWT(
   token: string,

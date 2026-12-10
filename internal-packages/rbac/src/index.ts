@@ -68,6 +68,7 @@ export {
 } from "@trigger.dev/plugins";
 export type { ApiKeyCapabilityUsage, ApiKeyScopeUsage } from "@trigger.dev/plugins";
 export { resolveJwtSigningKey } from "./bearerCredentials.js";
+export { PUBLIC_JWT_SIGNING_ALGORITHM, verifyPublicJwt } from "./publicJwtVerification.js";
 export { clientIpFromHeaders, isIpAllowed } from "./ipAllowlist.js";
 export { MAX_API_KEY_IP_RANGES, parseIpRanges, type ParseIpRangesResult } from "./ipRanges.js";
 export {

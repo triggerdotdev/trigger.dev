@@ -91,6 +91,7 @@ import { EditApiKeyAccessDialog, type EditableApiKey } from "./EditApiKeyAccessD
 import { NewApiKeyDialog } from "./NewApiKeyDialog";
 import { $replica } from "~/db.server";
 import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
+import { RevokePublicTokensDialog } from "./RevokePublicTokensDialog";
 import { RootKeyInjectionBanner } from "./RootKeyInjectionBanner";
 
 export type { ApiKeyActionData } from "./apiKeysAction.server";
@@ -242,6 +243,7 @@ export default function Page() {
     rootApiKey,
     rootKeyInjection,
     runTokensConfigured,
+    canRevokePublicTokens,
     quarantinedRootApiKeys,
     apiKeys,
     hasCreatedApiKey,
@@ -434,6 +436,13 @@ export default function Page() {
                           canWrite={canWriteApiKeys}
                           onCreateApiKey={openCreateApiKey}
                         />
+                        {canRevokePublicTokens ? (
+                          <RevokePublicTokensDialog
+                            canWrite={canWriteApiKeys}
+                            actionPath={`${listPath}${location.search}`}
+                            environment={apiKeyEnvironmentLabel}
+                          />
+                        ) : null}
                         <RevokedFilter checked={showRevoked} />
                         {showCreateApiKeyPrompt ? null : (
                           <NewApiKeyButton canWrite={canWriteApiKeys} variant="primary/small" />

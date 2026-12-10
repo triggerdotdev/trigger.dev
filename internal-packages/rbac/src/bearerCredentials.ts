@@ -1,5 +1,5 @@
 import { DEV_WORKER_SESSION_PRESET, isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
-import { extractJWTSub, isPublicJWT, validateJWT } from "@trigger.dev/core/v3/jwt";
+import { extractJWTSub, isPublicJWT } from "@trigger.dev/core/v3/jwt";
 import { isDefaultDevBranch, sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
 import type { Prisma, PrismaClient } from "@trigger.dev/database";
 import {
@@ -27,6 +27,7 @@ import {
   type SealedIdCodec,
 } from "./publicTokenSubject.js";
 import { isSourceApiKeyActive, sourceApiKeyClaim } from "./sourceApiKey.js";
+import { verifyPublicJwt, type PublicJwtSigner } from "./publicJwtVerification.js";
 import { recordingApiKeyAbility, type ApiKeyScopeRecorder } from "./scopeUsage.js";
 
 export type BearerCredentialClients = {
@@ -60,11 +61,11 @@ export type BearerResolution = {
   // Telemetry: bounded values only.
   credentialKind: BearerCredentialKind;
   lookupPath: BearerLookupPath;
-  // Attribution for a verified public JWT: the environment whose root key signed it (a branch's
-  // parent) and the last 4 characters of the key that verified it, which may be a rotated key
-  // still in its grace window. Never the key itself: `hash()` returns its SHA-256 hex on demand,
-  // so callers that don't need it pay nothing.
-  jwtSigningKey?: { environmentId: string; last4: string; hash(): string };
+  // Attribution for a verified public JWT: the environment whose key signed it (a branch's parent).
+  // For a root key, also the last 4 characters of the key that verified it, which may be a rotated
+  // key still in its grace window. Never the key itself: `hash()` returns its SHA-256 hex on
+  // demand, so callers that don't need it pay nothing.
+  jwtSigningKey?: PublicJwtSigner;
   // Who issued a resolved additional key: `SYSTEM` for keys the platform mints for itself, such as
   // a build's deploy key; `USER` for keys a member created.
   apiKeyIssuedBy?: "USER" | "SYSTEM";
@@ -75,8 +76,7 @@ export type BearerCredentialResult = BearerAuthResult & {
   resolution: BearerResolution;
 };
 
-// In the future if we remove the root env.apiKey for a dedicated JWT signing
-// key, this is the only function that needs to change to resolve that
+/** The root API key that signs public JWTs minted without an environment signing secret. */
 export function resolveJwtSigningKey(env: {
   apiKey: string;
   parentEnvironment?: { apiKey: string } | null;
@@ -169,7 +169,7 @@ export class BearerCredentialResolver {
             },
           },
           parentEnvironment: {
-            select: { id: true, apiKey: true },
+            select: { id: true, apiKey: true, publicJwtVerificationKey: true },
           },
         },
       });
@@ -182,44 +182,21 @@ export class BearerCredentialResolver {
         };
       }
 
-      let lookupPath: BearerLookupPath = subject.legacy ? "jwt_legacy_subject" : "jwt_current";
-      let signingKey = resolveJwtSigningKey(env);
-      let result = await validateJWT(rawToken, signingKey);
-
-      // Root-key rotation grace window, mirroring the bearer path below: a
-      // rotated key keeps authenticating until its `RevokedApiKey` row expires,
-      // so tokens *signed* with that key have to keep verifying for just as
-      // long. Otherwise rotating a root key silently invalidates every
-      // outstanding public access token in the environment.
-      //
-      // Only retried on a signature mismatch — an expired or malformed token
-      // fails for a reason no other signing key can fix, and this runs on every
-      // rejected public token.
-      if (!result.ok && result.code === "ERR_JWS_SIGNATURE_VERIFICATION_FAILED") {
-        // `resolveJwtSigningKey` signs a branch with its parent's key, so the
-        // grace-window rows to consult belong to whichever env owns that key.
-        const signingEnvironmentId = env.parentEnvironment?.id ?? env.id;
-        const revoked = await this.replica.revokedApiKey.findMany({
-          where: {
-            runtimeEnvironmentId: signingEnvironmentId,
-            expiresAt: { gt: new Date() },
-            // A quarantined key is known to be leaked, so tokens it signs prove nothing.
-            quarantinedAt: null,
-          },
-          select: { apiKey: true },
-        });
-
-        if (revoked.length > 0 && !subject.legacy) lookupPath = "jwt_rotated";
-
-        for (const candidate of revoked) {
-          const retried = await validateJWT(rawToken, candidate.apiKey);
-          if (retried.ok) {
-            result = retried;
-            signingKey = candidate.apiKey;
-            break;
-          }
-        }
-      }
+      const signingEnvironment = env.parentEnvironment ?? env;
+      const { result, signer, rotated } = await verifyPublicJwt(
+        rawToken,
+        {
+          id: signingEnvironment.id,
+          apiKey: signingEnvironment.apiKey,
+          publicJwtVerificationKey: signingEnvironment.publicJwtVerificationKey,
+        },
+        this.replica
+      );
+      const lookupPath: BearerLookupPath = subject.legacy
+        ? "jwt_legacy_subject"
+        : rotated
+          ? "jwt_rotated"
+          : "jwt_current";
 
       if (!result.ok) {
         return {
@@ -320,11 +297,7 @@ export class BearerCredentialResolver {
         resolution: {
           credentialKind: "public_jwt",
           lookupPath,
-          jwtSigningKey: {
-            environmentId: env.parentEnvironment?.id ?? env.id,
-            last4: signingKey.slice(-4),
-            hash: () => createHash("sha256").update(signingKey, "utf8").digest("hex"),
-          },
+          jwtSigningKey: signer,
         },
       };
     }

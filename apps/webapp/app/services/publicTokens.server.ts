@@ -1,6 +1,6 @@
 import { generateJWT } from "@trigger.dev/core/v3/jwt";
 import type { RoleBaseAccessController } from "@trigger.dev/rbac";
-import { resolveJwtSigningKey, scopesWithinAbility } from "@trigger.dev/rbac";
+import { scopesWithinAbility } from "@trigger.dev/rbac";
 import { json } from "@remix-run/server-runtime";
 import { z } from "zod";
 import { presentedBearerToken } from "~/services/apiKeyGraceWindow.server";
@@ -9,6 +9,7 @@ import { rbac } from "~/services/rbac.server";
 import { authenticateBearerWithTelemetry } from "~/services/authTelemetry.server";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
 import { sourceApiKeyClaimFor } from "~/services/publicAccessTokenResponse.server";
+import { signPublicJwt } from "~/services/publicJwtSigning.server";
 import { quarantinedSubjectRefusal } from "~/services/quarantinedApiKey.server";
 
 // Public access tokens may be valid for at most 30 days.
@@ -73,13 +74,8 @@ export async function handlePublicTokenRequest(
     return json({ error: authResult.error }, { status: authResult.status });
   }
 
-  // Root callers sign with the authenticated key, never its replacement, so tokens minted
-  // during rotation stop authenticating when that key's grace period ends.
-  const signingKey =
-    authResult.subject.type === "user"
-      ? presentedApiKey
-      : resolveJwtSigningKey(authResult.environment);
-  if (!signingKey) {
+  const isRootCaller = authResult.subject.type === "user";
+  if (isRootCaller && !presentedApiKey) {
     telemetryRecorder.recordPublicTokenMint("rejected");
     return json({ error: "Invalid API key" }, { status: 401 });
   }
@@ -153,8 +149,7 @@ export async function handlePublicTokenRequest(
 
   let token: string;
   try {
-    token = await generateJWT({
-      secretKey: signingKey,
+    const tokenOptions = {
       payload: {
         sub: publicTokenSubject(authResult.environment.id),
         pub: true,
@@ -168,7 +163,15 @@ export async function handlePublicTokenRequest(
       // the 30-day cap enforced against a different computation than the one
       // that actually sets the claim.
       expirationTime: expiresAt,
-    });
+    };
+    // A root key signs with itself, never its replacement, so tokens minted during rotation stop
+    // authenticating when that key's grace period ends.
+    token = isRootCaller
+      ? await generateJWT({ ...tokenOptions, secretKey: presentedApiKey! })
+      : await signPublicJwt(authResult.environment, tokenOptions, {
+          credentialKind:
+            authResult.subject.type === "runToken" ? "run_token" : "additional_api_key",
+        });
   } catch (error) {
     telemetryRecorder.recordPublicTokenMint("error", "signing_failed");
     throw error;

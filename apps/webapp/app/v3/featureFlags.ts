@@ -75,6 +75,7 @@ export const FEATURE_FLAG = {
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
   supportAccessSettingsEnabled: "supportAccessSettingsEnabled",
   rootKeyInjectionSettings: "rootKeyInjectionSettings",
+  signWithoutRootKeys: "signWithoutRootKeys",
   sandboxTasks: "sandboxTasks",
   namedMachines: "namedMachines",
   bufferedTasks: "bufferedTasks",
@@ -288,6 +289,9 @@ export const FeatureFlagCatalog = {
   // the org override wins over the global value.
   [FEATURE_FLAG.supportAccessSettingsEnabled]: z.boolean(),
   [FEATURE_FLAG.rootKeyInjectionSettings]: z.boolean(),
+  // Signs new public JWTs and waitpoint callback URLs with server-held keys instead of root API keys.
+  // Org override wins over the global value; off by default.
+  [FEATURE_FLAG.signWithoutRootKeys]: z.boolean(),
   // Lets tasks be sandboxes. Org override wins over the global value; off by default.
   [FEATURE_FLAG.sandboxTasks]: z.boolean(),
   // Lets tasks run on named machines. Org override wins over the global value; off by default.

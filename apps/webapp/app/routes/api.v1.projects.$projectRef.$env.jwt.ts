@@ -1,5 +1,4 @@
 import { type ActionFunctionArgs, json } from "@remix-run/node";
-import { generateJWT as internal_generateJWT } from "@trigger.dev/core/v3";
 import {
   buildJwtAbility,
   CAPLESS_USER_ACTOR_SCOPES,
@@ -15,6 +14,7 @@ import {
   branchNameFromRequest,
   type AuthenticationResult,
 } from "~/services/apiAuth.server";
+import { signPublicJwt } from "~/services/publicJwtSigning.server";
 import { env as appEnv } from "~/env.server";
 import {
   assertSourcePatActive,
@@ -265,11 +265,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
           : {}),
     };
 
-    const jwt = await internal_generateJWT({
-      secretKey: runtimeEnv.apiKey,
-      payload: claims,
-      expirationTime,
-    });
+    // Exchanged from a PAT, UAT or organization access token, which the token names and ends with.
+    const jwt = await signPublicJwt(
+      runtimeEnv,
+      {
+        payload: claims,
+        expirationTime,
+      },
+      { type: "PAT" }
+    );
 
     return json({ token: jwt, environmentId: runtimeEnv.id });
   } catch (error) {

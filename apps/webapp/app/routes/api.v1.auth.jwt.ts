@@ -1,8 +1,8 @@
 import type { LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { json } from "@remix-run/server-runtime";
-import { generateJWT as internal_generateJWT } from "@trigger.dev/core/v3";
-import { resolveJwtSigningKey, scopesWithinAbility } from "@trigger.dev/rbac";
+import { scopesWithinAbility } from "@trigger.dev/rbac";
 import { z } from "zod";
+import { signPublicJwt } from "~/services/publicJwtSigning.server";
 import { authenticateBearerWithTelemetry } from "~/services/authTelemetry.server";
 import { isApiKeyInGraceWindow, presentedBearerToken } from "~/services/apiKeyGraceWindow.server";
 import { validateJwtExpiration } from "~/services/jwtExpiration.server";
@@ -105,11 +105,14 @@ export async function action({ request }: LoaderFunctionArgs) {
     // env's key for branches), so JWTs validate through jwtAuth.server.ts.
     // Pass the absolute, capped `exp` — not the original caller string — so
     // the cap above is enforced against the same value that sets the claim.
-    const jwt = await internal_generateJWT({
-      secretKey: resolveJwtSigningKey(authenticationResult.environment),
-      payload: claims,
-      expirationTime: expiry.expirationTime,
-    });
+    const jwt = await signPublicJwt(
+      authenticationResult.environment,
+      {
+        payload: claims,
+        expirationTime: expiry.expirationTime,
+      },
+      authenticationResult.resolution
+    );
 
     return json({ token: jwt });
   } catch (error) {

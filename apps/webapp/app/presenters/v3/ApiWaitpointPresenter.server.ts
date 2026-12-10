@@ -6,7 +6,7 @@ import { type RunEngineVersion } from "@trigger.dev/database";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 import { BasePresenter } from "./basePresenter.server";
 import { waitpointStatusToApiStatus } from "./WaitpointListPresenter.server";
-import { generateHttpCallbackUrl } from "~/services/httpCallback.server";
+import { generateHttpCallbackUrl, httpCallbackKey } from "~/services/httpCallback.server";
 import type { PrismaClientOrTransaction, PrismaReplicaClient } from "~/db.server";
 import { runStore as defaultRunStore } from "~/v3/runStore.server";
 
@@ -44,7 +44,10 @@ export class ApiWaitpointPresenter extends BasePresenter {
         engine: RunEngineVersion;
       };
       apiKey: string;
+      projectId: string;
+      parentEnvironmentId?: string | null;
       organizationId?: string;
+      organization?: { featureFlags: unknown };
     },
     waitpointId: string
   ) {
@@ -128,7 +131,7 @@ export class ApiWaitpointPresenter extends BasePresenter {
         type: waitpoint.type,
         url: generateHttpCallbackUrl(
           waitpoint.id,
-          environment.apiKey,
+          await httpCallbackKey(environment, environment.apiKey),
           parsed &&
             parsed.format !== "legacy" &&
             (parsed.type === "DATETIME" || parsed.type === "MANUAL")

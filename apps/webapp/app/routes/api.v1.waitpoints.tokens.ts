@@ -4,6 +4,7 @@ import {
   type CreateWaitpointTokenResponseBody,
 } from "@trigger.dev/core/v3";
 import { WaitpointId } from "@trigger.dev/core/v3/isomorphic";
+import { ensureServerSigningKeys } from "~/services/publicJwtSigning.server";
 import { createWaitpointTag, MAX_TAGS_PER_WAITPOINT } from "~/models/waitpointTag.server";
 import {
   ApiWaitpointListPresenter,
@@ -18,7 +19,7 @@ import {
 import { resolveRunIdMintKind } from "~/v3/engineVersion.server";
 import { resolveMintShard } from "~/v3/runOpsMigration/runOpsMintShard.server";
 import { logger } from "~/services/logger.server";
-import { generateHttpCallbackUrl } from "~/services/httpCallback.server";
+import { generateHttpCallbackUrl, httpCallbackKey } from "~/services/httpCallback.server";
 import { publicAccessTokenResponseHeaders } from "~/services/publicAccessTokenResponse.server";
 import {
   createActionApiRoute,
@@ -68,6 +69,10 @@ const { action } = createActionApiRoute(
     },
   },
   async ({ authentication, body }) => {
+    // Before anything is created, so a missing key answers 503 instead of orphaning the waitpoint.
+    await ensureServerSigningKeys(authentication.environment, authentication, {
+      callbackUrl: true,
+    });
     try {
       const idempotencyKeyExpiresAt = body.idempotencyKeyTTL
         ? resolveIdempotencyKeyTTL(body.idempotencyKeyTTL)
@@ -143,6 +148,7 @@ const { action } = createActionApiRoute(
         environment: authentication.environment,
         scopes: [`write:waitpoints:${waitpointId}`],
         expirationTime: "24h",
+        source: authentication,
       });
 
       return json<CreateWaitpointTokenResponseBody>(
@@ -151,7 +157,7 @@ const { action } = createActionApiRoute(
           isCached: result.isCached,
           url: generateHttpCallbackUrl(
             result.waitpoint.id,
-            authentication.environment.apiKey,
+            await httpCallbackKey(authentication.environment, authentication.environment.apiKey),
             (await engine.waitpointSystem.isWaitpointStoreEnabled(
               authentication.environment.organization.id
             ))

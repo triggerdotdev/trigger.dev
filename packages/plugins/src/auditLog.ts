@@ -8,6 +8,7 @@ type AuditLogActionsByCategory = {
     | "api_key.revoked"
     | "api_key.root_visibility_disabled"
     | "api_key.root_injection_changed"
+    | "public_tokens.revoked"
     | "api_key.ip_ranges_updated"
     | "api_key.grace_extended"
     | "api_key.quarantined"

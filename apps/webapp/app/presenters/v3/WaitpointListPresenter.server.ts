@@ -14,7 +14,7 @@ import { BasePresenter } from "./basePresenter.server";
 import { type WaitpointSearchParams } from "~/components/runs/v3/WaitpointTokenFilters";
 import { determineEngineVersion } from "~/v3/engineVersion.server";
 import { type WaitpointTokenStatus, type WaitpointTokenItem } from "@trigger.dev/core/v3";
-import { generateHttpCallbackUrl } from "~/services/httpCallback.server";
+import { generateHttpCallbackUrl, httpCallbackKey } from "~/services/httpCallback.server";
 import { runStore as defaultRunStore } from "~/v3/runStore.server";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { waitpointStoreStandaloneTokensEnabled } from "~/v3/utils/waitpointStoreEnabled.server";
@@ -53,6 +53,8 @@ export type WaitpointListOptions = {
       engine: RunEngineVersion;
     };
     apiKey: string;
+    projectId: string;
+    parentEnvironmentId?: string | null;
     organizationId?: string;
     organization?: { featureFlags: unknown };
   };
@@ -365,16 +367,17 @@ export class WaitpointListPresenter extends BasePresenter {
       }
     }
 
+    const callbackKey = await httpCallbackKey(environment, environment.apiKey);
     return {
       success: true,
       tokens: tokensToReturn.map((token) => ({
         id: token.friendlyId,
         url:
           nativeScope && parseWaitpointId(token.id).format === "b32hexW"
-            ? generateHttpCallbackUrl(token.id, environment.apiKey, {
+            ? generateHttpCallbackUrl(token.id, callbackKey, {
                 environmentId: environment.id,
               })
-            : generateHttpCallbackUrl(token.id, environment.apiKey),
+            : generateHttpCallbackUrl(token.id, callbackKey),
         status: waitpointStatusToApiStatus(token.status, token.outputIsError),
         completedAt: token.completedAt ?? undefined,
         timeoutAt: token.completedAfter ?? undefined,

@@ -538,6 +538,11 @@ model RuntimeEnvironment {
   rootApiKeyHiddenAt         DateTime?
   /// Non-null disables automatic root key injection into new deployed attempts.
   rootKeyInjectionDisabledAt DateTime?
+  /// Public ES256 JWK that verifies the environment's server-signed public JWTs.
+  publicJwtVerificationKey   Json?
+  /// The matching private key and the waitpoint callback secret, encrypted with the environment
+  /// key. Created on first use together with `publicJwtVerificationKey`.
+  serverSigningSecrets       Json?
 
   /// @deprecated was for v2
   pkApiKey String @unique

@@ -13,6 +13,7 @@ import {
   hasReservedPrismaJsonKey,
   reservedPrismaJsonKeyMessage,
 } from "@trigger.dev/database";
+import { ensureServerSigningKeys } from "~/services/publicJwtSigning.server";
 import { $replica, prisma, type PrismaClient } from "~/db.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
 import { logger } from "~/services/logger.server";
@@ -176,6 +177,8 @@ const { action } = createActionApiRoute(
     corsStrategy: "all",
   },
   async ({ authentication, body, ability, subject, request }) => {
+    // Before anything is created, so a missing key answers 503 instead of orphaning the result.
+    await ensureServerSigningKeys(authentication.environment, authentication);
     try {
       if (body.externalId && !isSafeSessionExternalId(body.externalId)) {
         return json({ error: SESSION_EXTERNAL_ID_FOLD_ERROR }, { status: 422 });

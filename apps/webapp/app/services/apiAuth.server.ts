@@ -119,6 +119,8 @@ export type ApiAuthenticationResultSuccess = {
   // SHA-256 hex, computed on demand. Never the key itself.
   jwtSigningKeyLast4?: string;
   jwtSigningKeyHash?: () => string;
+  // For a public JWT: whether a root key signed it, so tokens minted with it are signed the same way.
+  rootKeySigned?: boolean;
 };
 
 type ApiAuthenticationResultFailure = {
@@ -275,6 +277,7 @@ export async function authenticateApiKey(
           : undefined,
         jwtSigningKeyLast4: validationResults.signingKeyLast4,
         jwtSigningKeyHash: validationResults.signingKeyHash,
+        rootKeySigned: validationResults.signingKeyLast4 !== undefined,
       };
     }
   }
@@ -388,6 +391,7 @@ async function authenticateApiKeyWithFailure(
           : undefined,
         jwtSigningKeyLast4: validationResults.signingKeyLast4,
         jwtSigningKeyHash: validationResults.signingKeyHash,
+        rootKeySigned: validationResults.signingKeyLast4 !== undefined,
       };
     }
   }

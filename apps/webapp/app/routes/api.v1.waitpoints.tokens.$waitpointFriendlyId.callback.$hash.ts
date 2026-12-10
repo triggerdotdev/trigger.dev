@@ -8,7 +8,8 @@ import { jsonBodyPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import { processWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import type { Waitpoint } from "@trigger.dev/database";
 import { resolveScopedWaitpointCallback } from "~/services/scopedWaitpointCallback.server";
-import { verifyHttpCallbackHash } from "~/services/httpCallback.server";
+import { serverHttpCallbackKey, verifyHttpCallbackHash } from "~/services/httpCallback.server";
+import { EnvironmentKeyUnavailableError } from "~/services/environmentEncryption/wrapping.server";
 import { logger } from "~/services/logger.server";
 import { unroutableIdResponse } from "~/services/routeBuilders/unroutableId.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
@@ -49,6 +50,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         isWaitpointStoreEnabled: (organizationId) =>
           engine.waitpointSystem.isWaitpointStoreEnabled(organizationId),
         resolveEnvironment: (id) => controlPlaneResolver.resolveAuthenticatedEnv(id),
+        serverCallbackKey: serverHttpCallbackKey,
         getWaitpoint: (scope) => engine.getStoreDateTimeWaitpoint(scope),
       });
       if ("error" in resolved) return json({ error: resolved.error }, { status: resolved.status });
@@ -84,6 +86,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       }
 
       if (
+        // URLs signed with the root key, checked first because it needs no decryption.
         !verifyHttpCallbackHash(
           waitpoint.id,
           hash,
@@ -93,7 +96,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
         !(
           environment.parentEnvironment &&
           verifyHttpCallbackHash(waitpoint.id, hash, environment.apiKey)
-        )
+        ) &&
+        !(await verifiesWithServerKey(environment, (key) =>
+          verifyHttpCallbackHash(waitpoint!.id, hash, key)
+        ))
       ) {
         return json({ error: "Invalid URL, hash doesn't match" }, { status: 401 });
       }
@@ -137,6 +143,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     );
   } catch (error) {
     if (error instanceof Response) return error;
+    // The URL may be valid: the sender should retry once the key can be read.
+    if (error instanceof EnvironmentKeyUnavailableError) {
+      return json({ error: error.message }, { status: 503 });
+    }
 
     // Same as the complete route: the waitpoint id comes off the URL, so an unconfigured shard
     // key is caller-supplied input and must answer 404 rather than 500. This route is a bare
@@ -154,4 +164,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     logger.error("Failed to complete HTTP callback", { error });
     throw json({ error: "Failed to complete HTTP callback" }, { status: 500 });
   }
+}
+
+async function verifiesWithServerKey(
+  environment: Parameters<typeof serverHttpCallbackKey>[0],
+  verify: (key: string) => boolean
+): Promise<boolean> {
+  const key = await serverHttpCallbackKey(environment);
+  return key !== undefined && verify(key);
 }

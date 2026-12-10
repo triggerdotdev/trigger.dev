@@ -14,6 +14,7 @@ import { type User } from "~/models/user.server";
 import { rbac } from "~/services/rbac.server";
 import { isChecksummedApiKey } from "@trigger.dev/core/v3/apiKeys";
 import { obfuscateApiKey } from "~/utils/apiKeys";
+import { serverSigningEnabled } from "~/services/publicJwtSigning.server";
 import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 
 type ApiKeyPolicyPresenter = Pick<
@@ -197,6 +198,8 @@ export class ApiKeysPresenter {
           }
         : null,
       availableTasks: taskIdentifiers.map((task) => task.slug),
+      // Only server-signed public tokens can be revoked without regenerating the root key.
+      canRevokePublicTokens: serverSigningEnabled(environment),
       rootApiKey,
       quarantinedRootApiKeys,
       hasCreatedApiKey: keyEnvironment.apiKeys.length > 0 || revokedUserKey !== null,

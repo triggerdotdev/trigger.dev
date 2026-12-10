@@ -1,21 +1,15 @@
-import {
-  extractJWTSub,
-  isPublicJWT,
-  validateJWT,
-  type ValidationResult,
-} from "@trigger.dev/core/v3/jwt";
+import { extractJWTSub, isPublicJWT } from "@trigger.dev/core/v3/jwt";
 import {
   isSourceApiKeyActive,
   isSourceOrganizationAccessTokenActive,
-  resolveJwtSigningKey,
   resolvePublicTokenSubject,
   sourceApiKeyClaim,
   sourcePersonalAccessTokenCheck,
   sourcePersonalAccessTokenClaim,
+  verifyPublicJwt,
 } from "@trigger.dev/rbac";
 import { $replica, prisma } from "~/db.server";
-import { hashApiKey } from "~/utils/apiKeys";
-import { findEnvironmentById } from "~/models/runtimeEnvironment.server";
+import { authIncludeWithParent, toAuthenticated } from "~/models/runtimeEnvironment.server";
 import {
   publicTokenSubjects,
   sourceApiKeys,
@@ -29,9 +23,9 @@ type ValidatePublicJwtKeySuccess = {
   environment: AuthenticatedEnvironment;
   claims: Record<string, unknown>;
   /** Last 4 characters of the root key that verified the token, for attribution. */
-  signingKeyLast4: string;
+  signingKeyLast4?: string;
   /** SHA-256 hex of that key, computed on demand, for attribution. */
-  signingKeyHash: () => string;
+  signingKeyHash?: () => string;
 };
 
 type ValidatePublicJwtKeyError = {
@@ -44,7 +38,7 @@ export type ValidatePublicJwtKeyResult = ValidatePublicJwtKeySuccess | ValidateP
 export async function validatePublicJwtKey(token: string): Promise<ValidatePublicJwtKeyResult> {
   // Get the sub claim from the token
   // Use the sub claim to find the environment
-  // Validate the token against the environment.apiKey
+  // Validate the token against the environment's signing secret or root key
   // Once that's done, return the environment and the claims
   const sub = extractJWTSub(token);
 
@@ -58,32 +52,30 @@ export async function validatePublicJwtKey(token: string): Promise<ValidatePubli
     return { ok: false, error: "Invalid Public Access Token, environment not found." };
   }
 
-  const environment = await findEnvironmentById(subject.environmentId);
+  // One read for the environment and the secret that signs for it.
+  const row = await $replica.runtimeEnvironment.findFirst({
+    where: { id: subject.environmentId },
+    include: {
+      ...authIncludeWithParent,
+      parentEnvironment: { select: { id: true, apiKey: true, publicJwtVerificationKey: true } },
+    },
+  });
 
-  if (!environment) {
+  if (!row || row.project.deletedAt !== null) {
     return { ok: false, error: "Invalid Public Access Token, environment not found." };
   }
+  const environment = toAuthenticated(row);
 
-  // A disabled root key does not invalidate public JWTs: disabling rotates
-  // the stored apiKey (killing tokens signed with the old value), and the
-  // rotated value keeps signing server-issued tokens so Realtime still works.
-  let signingKey = resolveJwtSigningKey(environment);
-  let result = await validateJWT(token, signingKey);
-
-  // PATs are signed with the env's apiKey at mint time. If the env's apiKey
-  // has since been rotated, signature verification fails against the current
-  // key — fall back to any RevokedApiKey rows still in their grace window.
-  // Only run this query on the failure path so the success path is unchanged.
-  if (!result.ok) {
-    const fallback = await validateAgainstRevokedApiKeys(
-      token,
-      environment.parentEnvironment?.id ?? environment.id
-    );
-    if (fallback) {
-      result = fallback.result;
-      signingKey = fallback.signingKey;
-    }
-  }
+  const signingEnvironment = row.parentEnvironment ?? row;
+  const { result, signer } = await verifyPublicJwt(
+    token,
+    {
+      id: signingEnvironment.id,
+      apiKey: signingEnvironment.apiKey,
+      publicJwtVerificationKey: signingEnvironment.publicJwtVerificationKey,
+    },
+    $replica
+  );
 
   if (!result.ok) {
     switch (result.code) {
@@ -145,37 +137,9 @@ export async function validatePublicJwtKey(token: string): Promise<ValidatePubli
     ok: true,
     environment,
     claims: result.payload,
-    signingKeyLast4: signingKey.slice(-4),
-    signingKeyHash: () => hashApiKey(signingKey),
+    signingKeyLast4: signer.last4 ?? undefined,
+    signingKeyHash: signer.hash,
   };
 }
 
-async function validateAgainstRevokedApiKeys(
-  token: string,
-  signingEnvironmentId: string
-): Promise<{ result: ValidationResult; signingKey: string } | undefined> {
-  const revokedApiKeys = await $replica.revokedApiKey.findMany({
-    where: {
-      runtimeEnvironmentId: signingEnvironmentId,
-      expiresAt: { gt: new Date() },
-      // A quarantined key is known to be leaked, so tokens it signs prove nothing.
-      quarantinedAt: null,
-    },
-    select: { apiKey: true },
-  });
-
-  for (const { apiKey } of revokedApiKeys) {
-    const fallbackResult = await validateJWT(token, apiKey);
-    if (fallbackResult.ok) {
-      return { result: fallbackResult, signingKey: apiKey };
-    }
-  }
-
-  return undefined;
-}
-
 export { isPublicJWT };
-
-export function extractJwtSigningSecretKey(environment: AuthenticatedEnvironment) {
-  return resolveJwtSigningKey(environment);
-}

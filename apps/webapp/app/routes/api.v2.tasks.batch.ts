@@ -1,7 +1,8 @@
 import { json } from "@remix-run/server-runtime";
 import { z } from "zod";
 import type { BatchTriggerTaskV3Response } from "@trigger.dev/core/v3";
-import { BatchTriggerTaskV3RequestBody, generateJWT } from "@trigger.dev/core/v3";
+import { BatchTriggerTaskV3RequestBody } from "@trigger.dev/core/v3";
+import { ensureServerSigningKeys, signPublicJwt } from "~/services/publicJwtSigning.server";
 import { env } from "~/env.server";
 import { runStore } from "~/v3/runStore.server";
 import { RunEngineBatchTriggerService } from "~/runEngine/services/batchTrigger.server";
@@ -30,7 +31,6 @@ import { sanitizeTriggerSource } from "~/utils/triggerSource";
 import { clientSafeErrorMessage } from "~/utils/prismaErrors";
 import { HeadersSchema } from "./api.v1.tasks.$taskId.trigger";
 import { determineRealtimeStreamsVersion } from "~/services/realtime/v1StreamsGlobal.server";
-import { extractJwtSigningSecretKey } from "~/services/realtime/jwtAuth.server";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
 
 const { action, loader } = createActionApiRoute(
@@ -150,6 +150,8 @@ const { action, loader } = createActionApiRoute(
 
     // Note: SDK v4.3+ uses the 2-phase batch API (POST /api/v3/batches + streaming items)
     // This endpoint is for backwards compatibility with older SDK versions
+    // Before anything is created, so a missing key answers 503 instead of orphaning the result.
+    await ensureServerSigningKeys(authentication.environment, authentication);
     const service = new RunEngineBatchTriggerService(batchProcessingStrategy ?? undefined);
 
     service.onBatchTaskRunCreated.attachOnce(async (batch) => {
@@ -231,11 +233,14 @@ async function responseHeaders(
     ...inheritedSourceTokenClaim(source),
   };
 
-  const jwt = await generateJWT({
-    secretKey: extractJwtSigningSecretKey(environment),
-    payload: claims,
-    expirationTime: "1h",
-  });
+  const jwt = await signPublicJwt(
+    environment,
+    {
+      payload: claims,
+      expirationTime: "1h",
+    },
+    source
+  );
 
   return {
     "x-trigger-jwt-claims": JSON.stringify({ sub: publicTokenSubject(environment.id), pub: true }),

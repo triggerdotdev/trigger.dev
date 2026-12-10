@@ -51,7 +51,7 @@ export function parseStoredEnvironmentValue(
 
 export type ObjectContext = {
   environmentId: string;
-  purpose: "environment-variable" | "build-env-vars";
+  purpose: "environment-variable" | "build-env-vars" | "server-signing-keys";
   objectId: string;
 };
 

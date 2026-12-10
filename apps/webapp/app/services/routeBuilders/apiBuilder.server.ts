@@ -19,8 +19,7 @@ import {
 } from "~/services/projectAccessToken.server";
 import type { RbacAbility, RbacResource } from "@trigger.dev/rbac";
 import type { RbacSubject } from "@trigger.dev/plugins";
-import { isUserActorToken, resolveJwtSigningKey } from "@trigger.dev/rbac";
-import { generateJWT } from "@trigger.dev/core/v3";
+import { isUserActorToken } from "@trigger.dev/rbac";
 import { decodeJwt } from "jose";
 import {
   personalAccessTokenAuthFailureBody,
@@ -29,6 +28,12 @@ import {
 } from "../personalAccessToken.server";
 import { assertTokenOrganizationClaim, assertUserActorScope } from "../userActorEnvironment.server";
 import { safeJsonParse } from "~/utils/json";
+import {
+  callerOfToken,
+  SCOPED_API_KEY_CALLER,
+  signPublicJwt,
+  type PublicJwtEnvironment,
+} from "~/services/publicJwtSigning.server";
 import { sanitizeHttpUrl } from "~/utils/sanitizeHttpUrl";
 import type { AuthenticatedWorkerInstance } from "~/v3/services/worker/workerGroupTokenService.server";
 import { WorkerGroupTokenService } from "~/v3/services/worker/workerGroupTokenService.server";
@@ -168,6 +173,10 @@ async function authenticateRequestForApiBuilder(
     // attribute writes to the acting user.
     actor: bearerPublicJwtActor(publicTokenSecret(), result.environment.id, result.jwt),
     sourceOat: result.jwt?.oat,
+    rootKeySigned:
+      result.subject.type === "publicJWT"
+        ? result.resolution.jwtSigningKey?.last4 != null
+        : undefined,
   };
 
   return {
@@ -230,7 +239,7 @@ export function requestSourceApiKeyClaim(
 export async function withSourceApiKeyPublicToken(
   subject: RbacSubject | undefined,
   request: Request,
-  environment: { apiKey: string; parentEnvironment?: { apiKey: string } | null },
+  environment: PublicJwtEnvironment,
   response: Response
 ): Promise<Response> {
   const token = response.headers.get("x-trigger-jwt");
@@ -246,11 +255,12 @@ export async function withSourceApiKeyPublicToken(
     return response;
   }
   const { exp, iat: _iat, ...claims } = payload;
-  const jwt = await generateJWT({
-    secretKey: resolveJwtSigningKey(environment),
-    payload: { ...claims, key },
-    expirationTime: typeof exp === "number" ? exp : "1h",
-  });
+  // Signed as the token it replaces was, so a root-signed one still ends with the root key.
+  const jwt = await signPublicJwt(
+    environment,
+    { payload: { ...claims, key }, expirationTime: typeof exp === "number" ? exp : "1h" },
+    callerOfToken(token)
+  );
 
   const headers = new Headers(response.headers);
   headers.set("x-trigger-jwt", jwt);
@@ -273,7 +283,7 @@ const DEFAULT_PUBLIC_TOKEN_TTL_MS = 60 * 60 * 1000;
  */
 export async function withQuarantinedPublicToken(
   subject: RbacSubject | undefined,
-  environment: { id: string; apiKey: string; parentEnvironment?: { apiKey: string } | null },
+  environment: PublicJwtEnvironment,
   response: Response,
   now: Date = new Date()
 ): Promise<Response> {
@@ -291,11 +301,11 @@ export async function withQuarantinedPublicToken(
   expiresAtMs = Math.min(expiresAtMs, subject.quarantineExpiresAt.getTime());
 
   const claims = { sub: publicTokenSubject(environment.id), pub: true, scopes: [] as string[] };
-  const jwt = await generateJWT({
-    secretKey: resolveJwtSigningKey(environment),
-    payload: claims,
-    expirationTime: Math.floor(expiresAtMs / 1000),
-  });
+  const jwt = await signPublicJwt(
+    environment,
+    { payload: claims, expirationTime: Math.floor(expiresAtMs / 1000) },
+    SCOPED_API_KEY_CALLER
+  );
 
   const headers = new Headers(response.headers);
   headers.set("x-trigger-jwt", jwt);

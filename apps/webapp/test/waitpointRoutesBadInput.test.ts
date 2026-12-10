@@ -44,6 +44,8 @@ vi.mock("~/v3/runOpsMigration/controlPlaneResolver.server", () => ({
 vi.mock("~/services/httpCallback.server", () => ({
   verifyHttpCallbackHash: () => true,
   generateHttpCallbackUrl: () => "http://localhost/callback",
+  httpCallbackKey: () => "callback-key",
+  serverHttpCallbackKey: () => "callback-key",
 }));
 
 vi.mock("~/v3/runEngine.server", () => ({

@@ -1,18 +1,14 @@
 import { EngineServiceValidationError } from "@internal/run-engine";
 import { json } from "@remix-run/server-runtime";
-import {
-  generateJWT as internal_generateJWT,
-  RunEngineVersionSchema,
-  TriggerTaskRequestBody,
-} from "@trigger.dev/core/v3";
+import { RunEngineVersionSchema, TriggerTaskRequestBody } from "@trigger.dev/core/v3";
 import type { TaskRun } from "@trigger.dev/database";
 import { z } from "zod";
+import { ensureServerSigningKeys, signPublicJwt } from "~/services/publicJwtSigning.server";
 import { prisma } from "~/db.server";
 import { env } from "~/env.server";
 import type { ApiAuthenticationResultSuccess } from "~/services/apiAuth.server";
 import { getOneTimeUseToken } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
-import { extractJwtSigningSecretKey } from "~/services/realtime/jwtAuth.server";
 import { determineRealtimeStreamsVersion } from "~/services/realtime/v1StreamsGlobal.server";
 import {
   STORED_PAYLOAD_FORBIDDEN_ERROR,
@@ -139,6 +135,10 @@ const { action, loader } = createActionApiRoute(
       return cachedResponse;
     }
 
+    if (!isProjectAccessToken(authentication)) {
+      // Before anything is created, so a missing key answers 503 instead of orphaning the run.
+      await ensureServerSigningKeys(authentication.environment, authentication);
+    }
     const service = new TriggerTaskService();
 
     try {
@@ -251,11 +251,11 @@ async function responseHeaders(
     realtime,
   };
 
-  const jwt = await internal_generateJWT({
-    secretKey: extractJwtSigningSecretKey(environment),
-    payload: { ...claims, ...inheritedSourceTokenClaim(authentication) },
-    expirationTime: "1h",
-  });
+  const jwt = await signPublicJwt(
+    environment,
+    { payload: { ...claims, ...inheritedSourceTokenClaim(authentication) }, expirationTime: "1h" },
+    authentication
+  );
 
   return {
     "x-trigger-jwt-claims": JSON.stringify(claims),

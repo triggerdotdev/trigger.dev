@@ -1,12 +1,11 @@
-import { generateJWT as internal_generateJWT } from "@trigger.dev/core/v3";
-import { extractJwtSigningSecretKey } from "./jwtAuth.server";
+import { signPublicJwt, type PublicJwtEnvironment } from "~/services/publicJwtSigning.server";
 import { publicTokenSubject } from "~/services/publicTokenSubject.server";
 import {
   inheritedSourceTokenClaim,
   type RequestSource,
 } from "~/services/publicAccessTokenResponse.server";
 
-type Environment = Parameters<typeof extractJwtSigningSecretKey>[0];
+type Environment = PublicJwtEnvironment;
 
 export type MintSessionTokenOptions = {
   /** Token expiration. Defaults to "1h". */
@@ -37,15 +36,18 @@ export async function mintSessionToken(
     `write:sessions:${sessionAddressingKey}`,
   ];
 
-  return internal_generateJWT({
-    secretKey: extractJwtSigningSecretKey(environment),
-    payload: {
-      sub: publicTokenSubject(environment.id),
-      pub: true,
-      scopes,
-      ...inheritedSourceTokenClaim(options.source),
-      ...(options.sourceApiKey ? { key: options.sourceApiKey } : {}),
+  return signPublicJwt(
+    environment,
+    {
+      payload: {
+        sub: publicTokenSubject(environment.id),
+        pub: true,
+        scopes,
+        ...inheritedSourceTokenClaim(options.source),
+        ...(options.sourceApiKey ? { key: options.sourceApiKey } : {}),
+      },
+      expirationTime: options.expirationTime ?? "1h",
     },
-    expirationTime: options.expirationTime ?? "1h",
-  });
+    options.source
+  );
 }

@@ -1,5 +1,6 @@
 import { json } from "@remix-run/server-runtime";
 import { BatchTriggerTaskV2RequestBody } from "@trigger.dev/core/v3";
+import { ensureServerSigningKeys } from "~/services/publicJwtSigning.server";
 import { env } from "~/env.server";
 import { getOneTimeUseToken } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
@@ -119,6 +120,8 @@ const { action, loader } = createActionApiRoute(
       resolveIdempotencyKeyTTL(idempotencyKeyTTL) ??
       new Date(Date.now() + 24 * 60 * 60 * 1000 * 30);
 
+    // Before anything is created, so a missing key answers 503 instead of orphaning the result.
+    await ensureServerSigningKeys(authentication.environment, authentication);
     const service = new BatchTriggerV3Service(batchProcessingStrategy ?? undefined);
 
     try {
