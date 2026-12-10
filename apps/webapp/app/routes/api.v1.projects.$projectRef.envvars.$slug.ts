@@ -144,6 +144,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
       name: variable.key,
       value: variable.value,
       isSecret: variable.isSecret,
+      ...(variable.isSecretProxy && { isSecretProxy: true }),
     }))
   );
 }

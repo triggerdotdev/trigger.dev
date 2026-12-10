@@ -169,6 +169,7 @@ export type EnvironmentVariable = {
 
 export type EnvironmentVariableWithSecret = EnvironmentVariable & {
   isSecret: boolean;
+  isSecretProxy?: boolean;
 };
 
 export interface Repository {
@@ -189,7 +190,8 @@ export interface Repository {
     items: Array<{ environmentId: string; key: string }>
   ): Promise<Map<string, string>>;
   /**
-   * Get the environment variables for a given environment, it does NOT return values for secret variables
+   * Get the environment variables for a given environment. Secret and Secret Proxy values are
+   * redacted and never decrypted.
    */
   getEnvironmentWithRedactedSecrets(
     projectId: string,

@@ -1268,9 +1268,34 @@ describe("secret proxy integration", () => {
       expect(await repository.getEnvironmentVariables(f.project.id, f.environment.id)).toEqual([
         { key: "PLAIN", value: "normal-value" },
       ]);
+      // Listed by name, without decrypting Secret Proxy or secret values.
+      const secret = await f.variable("SECRET", "secret-value");
+      await prisma.environmentVariableValue.update({
+        where: { id: secret.record.id },
+        data: { isSecret: true },
+      });
+      await prisma.secretStore.update({
+        where: { key: secret.secretKey },
+        data: { value: { invalid: "ciphertext" } },
+      });
       expect(
         await repository.getEnvironmentWithRedactedSecrets(f.project.id, f.environment.id)
-      ).toEqual([{ key: "PLAIN", value: "normal-value", isSecret: false }]);
+      ).toEqual([
+        { key: "API_TOKEN", value: "<redacted>", isSecret: true, isSecretProxy: true },
+        { key: "PLAIN", value: "normal-value", isSecret: false },
+        { key: "SECRET", value: "<redacted>", isSecret: true },
+      ]);
+      expect(
+        await repository.getEnvironmentWithRedactedSecrets(f.project.id, child.id, f.environment.id)
+      ).toEqual([
+        { key: "API_TOKEN", value: "<redacted>", isSecret: true, isSecretProxy: true },
+        { key: "PLAIN", value: "normal-value", isSecret: false },
+        { key: "SECRET", value: "<redacted>", isSecret: true },
+      ]);
+      await prisma.environmentVariableValue.delete({ where: { id: secret.record.id } });
+      await prisma.environmentVariable.delete({ where: { id: secret.variable.id } });
+      await prisma.secretStore.delete({ where: { key: secret.secretKey } });
+      await prisma.secretReference.delete({ where: { key: secret.secretKey } });
       expect((await repository.getProject(f.project.id)).map((variable) => variable.key)).toEqual([
         "PLAIN",
       ]);

@@ -122,6 +122,8 @@ function parseSecretKey(key: string) {
 
 const SecretValue = z.object({ secret: z.string() });
 
+const REDACTED_VALUE = "<redacted>";
+
 /** A committed change to one variable in one environment. Never carries the value. */
 type EnvironmentVariableChange = {
   action: "envvar.created" | "envvar.updated" | "envvar.value_updated" | "envvar.deleted";
@@ -1847,37 +1849,76 @@ export class EnvironmentVariablesRepository implements Repository {
     environmentId: string,
     parentEnvironmentId?: string
   ): Promise<EnvironmentVariableWithSecret[]> {
-    const variables = await this.getEnvironment(projectId, environmentId, parentEnvironmentId);
-
-    // Get the keys of all secret variables
-    const secretValues = await this.replicaClient.environmentVariableValue.findMany({
-      where: {
-        environmentId: parentEnvironmentId
-          ? { in: [environmentId, parentEnvironmentId] }
-          : environmentId,
-        isSecret: true,
-      },
-      select: {
-        variable: {
-          select: {
-            key: true,
-          },
-        },
-      },
+    const project = await this.prismaClient.project.findFirst({
+      where: { id: projectId, deletedAt: null, environments: { some: { id: environmentId } } },
+      select: { id: true },
     });
-    const secretVarKeys = secretValues.map((r) => r.variable.key);
+    if (!project) {
+      return [];
+    }
 
-    // Filter out secret variables
-    return variables.map((v) => {
-      if (secretVarKeys.includes(v.key)) {
+    const environmentIds = parentEnvironmentId
+      ? [parentEnvironmentId, environmentId]
+      : [environmentId];
+    // Settings and ciphertext from one snapshot, so a value made secret or moved into Secret Proxy
+    // meanwhile is never decrypted. Decryption can wait on KMS, so it runs after.
+    const snapshot = await $transaction(
+      this.prismaClient,
+      "getEnvironmentWithRedactedSecrets",
+      async (tx) => {
+        const values = await effectiveEnvironmentVariables(
+          tx,
+          projectId,
+          environmentId,
+          parentEnvironmentId
+        );
+        // A key is secret if its value in either environment is, as a branch value can be
+        // ordinary under a secret parent value.
+        const secretValues = await tx.environmentVariableValue.findMany({
+          where: { environmentId: { in: boundedIn(environmentIds) }, isSecret: true },
+          select: { variable: { select: { key: true } } },
+        });
+        const secretKeys = new Set(secretValues.map((r) => r.variable.key));
+        const listed = values.filter((value) => !isBlacklistedVariable(value.key));
+        // Only readable values are decrypted. Secret and Secret Proxy values are listed from
+        // their metadata, and the store refuses to decrypt Secret Proxy values anyway.
+        const readableKeys = listed
+          .filter((value) => !value.isProxyOnly && !secretKeys.has(value.key))
+          .map((value) => value.secretKey);
         return {
-          key: v.key,
-          value: "<redacted>",
-          isSecret: true,
+          listed,
+          secretKeys,
+          rows: readableKeys.length
+            ? await tx.secretStore.findMany({ where: { key: { in: boundedIn(readableKeys) } } })
+            : [],
+          protectedKeys: await protectedSecretKeys(tx, projectId, environmentIds),
         };
-      }
+      },
+      { isolationLevel: "RepeatableRead" }
+    );
+    if (!snapshot) throw new Error("Failed to read environment variables");
+    const { listed, secretKeys } = snapshot;
 
-      return { key: v.key, value: v.value, isSecret: false };
+    const decrypted = await this.#secretStore(
+      this.prismaClient,
+      projectId,
+      environmentIds,
+      undefined,
+      snapshot.protectedKeys
+    ).parseSecrets(SecretValue, snapshot.rows);
+    const readableValues = new Map(decrypted.map((secret) => [secret.key, secret.value.secret]));
+
+    return listed.flatMap((value): EnvironmentVariableWithSecret[] => {
+      if (value.isProxyOnly) {
+        return [{ key: value.key, value: REDACTED_VALUE, isSecret: true, isSecretProxy: true }];
+      }
+      if (secretKeys.has(value.key)) {
+        return [{ key: value.key, value: REDACTED_VALUE, isSecret: true }];
+      }
+      const readableValue = readableValues.get(value.secretKey);
+      return readableValue === undefined
+        ? []
+        : [{ key: value.key, value: readableValue, isSecret: false }];
     });
   }
 

@@ -1944,6 +1944,8 @@ export const EnvironmentVariableWithSecret = z.object({
    * For a secret env var, the value will be redacted.
    */
   isSecret: z.boolean(),
+  /** Whether the env var is in Secret Proxy. Its value is always redacted. */
+  isSecretProxy: z.boolean().optional(),
 });
 export type EnvironmentVariableWithSecret = z.infer<typeof EnvironmentVariableWithSecret>;
 

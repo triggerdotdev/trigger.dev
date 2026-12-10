@@ -198,6 +198,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
       name: environmentVariable.key,
       value: environmentVariable.value,
       isSecret: environmentVariable.isSecret,
+      ...(environmentVariable.isSecretProxy && { isSecretProxy: true }),
     });
   } catch (error) {
     if (error instanceof Response) throw error;
