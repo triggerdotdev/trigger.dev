@@ -325,6 +325,7 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     // the store half converges (or no-ops) and the legacy delete is retried, so a legacy failure after a
     // successful store terminalization can never strand the Postgres edges. Never concurrent — a store
     // success + legacy failure under Promise.all cleared the block and dropped the legacy retry.
+    // A successful completion (keepPostgresEdges) skips the legacy delete, as with the store off.
     const storeResult = await this.#store!.releaseRunBlockers(params);
     const legacyResult = await this.#legacy.releaseRunBlockers(params);
     return { count: legacyResult.count + storeResult.count };

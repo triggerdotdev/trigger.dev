@@ -689,6 +689,13 @@ export class DelegatingRunStore implements RunStore {
     return this.delegate.findBatchTaskRunById(id, args, client);
   }
 
+  findBatchTaskRunOptionsById(
+    id: string,
+    client?: ReadClient
+  ): Promise<Pick<BatchTaskRun, "options"> | null> {
+    return this.delegate.findBatchTaskRunOptionsById(id, client);
+  }
+
   findBatchTaskRunByFriendlyId<T extends Prisma.BatchTaskRunInclude = {}>(
     friendlyId: string,
     environmentId: string,

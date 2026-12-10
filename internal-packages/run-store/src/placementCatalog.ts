@@ -242,6 +242,7 @@ export const READ_ONLY_METHODS: readonly string[] = [
   "findManyTaskRunWaitpoints",
   "findTaskRunAttempt",
   "findBatchTaskRunById",
+  "findBatchTaskRunOptionsById",
   "findBatchTaskRunByFriendlyId",
   "findBatchTaskRunByIdempotencyKey",
   "countBatchTaskRunItems",

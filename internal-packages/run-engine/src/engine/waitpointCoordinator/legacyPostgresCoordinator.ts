@@ -71,6 +71,12 @@ export class LegacyPostgresWaitpointCoordinator implements WaitpointCoordinator 
     this.logger = options.logger;
   }
 
+  // Under a key claim the caller already read the key on this transaction, after taking the
+  // key's advisory lock, and rotated an expired row. Reading it again returns the same answer.
+  get #keyAlreadyRead(): boolean {
+    return this.runStore instanceof KeyClaimRunStore;
+  }
+
   /** Enabled key arbitration only: reuse the original legacy creators on the owning transaction. */
   withKeyClaim(claim: NonNullable<CreateDateTimeWaitpointParams["keyClaim"]>) {
     const store = new KeyClaimRunStore(claim.store, claim.tx);
@@ -200,6 +206,8 @@ export class LegacyPostgresWaitpointCoordinator implements WaitpointCoordinator 
 
   // No terminal-fence to install for Postgres: deleting the edge rows is the cancel/terminal cleanup.
   async releaseRunBlockers(params: ReleaseRunBlockersParams): Promise<{ count: number }> {
+    // A successful completion deletes no edges, as with the store off: unblocking deletes them.
+    if (params.keepPostgresEdges) return { count: 0 };
     return this.clearRunBlockState({ runId: params.runId, tx: params.tx });
   }
 
@@ -334,18 +342,19 @@ export class LegacyPostgresWaitpointCoordinator implements WaitpointCoordinator 
     // a cross-DB NEW-then-LEGACY scan and the upsert routes by id-shape. Always routed through the
     // run store (never a caller tx) so it can never bypass residency onto the wrong DB.
     const colocate = runId ? { coLocateWithRunId: runId } : undefined;
-    const existingWaitpoint = idempotencyKey
-      ? await this.runStore.findWaitpoint(
-          {
-            where: {
-              environmentId,
-              idempotencyKey,
+    const existingWaitpoint =
+      idempotencyKey && !this.#keyAlreadyRead
+        ? await this.runStore.findWaitpoint(
+            {
+              where: {
+                environmentId,
+                idempotencyKey,
+              },
             },
-          },
-          undefined,
-          colocate
-        )
-      : undefined;
+            undefined,
+            colocate
+          )
+        : undefined;
 
     if (existingWaitpoint) {
       if (
@@ -427,18 +436,19 @@ export class LegacyPostgresWaitpointCoordinator implements WaitpointCoordinator 
         : standaloneResidency
           ? { residency: standaloneResidency }
           : undefined;
-    const existingWaitpoint = idempotencyKey
-      ? await this.runStore.findWaitpoint(
-          {
-            where: {
-              environmentId,
-              idempotencyKey,
+    const existingWaitpoint =
+      idempotencyKey && !this.#keyAlreadyRead
+        ? await this.runStore.findWaitpoint(
+            {
+              where: {
+                environmentId,
+                idempotencyKey,
+              },
             },
-          },
-          undefined,
-          colocate
-        )
-      : undefined;
+            undefined,
+            colocate
+          )
+        : undefined;
 
     if (existingWaitpoint) {
       if (

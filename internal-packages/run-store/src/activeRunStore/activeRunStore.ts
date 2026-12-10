@@ -123,6 +123,7 @@ export class ActiveRunStore implements RunStore, ActiveRunFeedReader, ActiveRunO
   declare readonly createBatchTaskRun: RunStore["createBatchTaskRun"];
   declare readonly updateBatchTaskRun: RunStore["updateBatchTaskRun"];
   declare readonly findBatchTaskRunById: RunStore["findBatchTaskRunById"];
+  declare readonly findBatchTaskRunOptionsById: RunStore["findBatchTaskRunOptionsById"];
   declare readonly findBatchTaskRunByFriendlyId: RunStore["findBatchTaskRunByFriendlyId"];
   declare readonly findBatchTaskRunByIdempotencyKey: RunStore["findBatchTaskRunByIdempotencyKey"];
   declare readonly updateManyBatchTaskRun: RunStore["updateManyBatchTaskRun"];

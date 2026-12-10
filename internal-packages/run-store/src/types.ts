@@ -518,6 +518,13 @@ export type LatestExecutionSnapshotReadOptions = {
    * `completedWaitpointOrder` is still returned.
    */
   skipCompletedWaitpoints?: boolean;
+  /**
+   * Skip loading the checkpoint row, which a redis-primary head reads from Postgres
+   * (`TaskRunCheckpoint`) on every read of a checkpointed run. `checkpoint` is then null, but
+   * `checkpointId` is still returned. Set it only when the caller never reads `checkpoint`, e.g. a
+   * caller that needs only the status or the wait-cycle anchor. Restore paths must not set it.
+   */
+  skipCheckpoint?: boolean;
 };
 
 /** The checkpoint data `createStateHeldCheckpoint` writes, as `createTaskRunCheckpoint` takes it. */
@@ -1078,6 +1085,11 @@ export interface RunStore {
     args?: { include?: T },
     client?: ReadClient
   ): Promise<Prisma.BatchTaskRunGetPayload<{ include: T }> | null>;
+  /** `findBatchTaskRunById` narrowed to the options column, without the payload and run ids. */
+  findBatchTaskRunOptionsById(
+    id: string,
+    client?: ReadClient
+  ): Promise<Pick<BatchTaskRun, "options"> | null>;
 
   // --- BatchTaskRun (run-ops) — batch residency additions ---
   // The idempotency probe is keyed by (environmentId, idempotencyKey) — no classifiable

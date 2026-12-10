@@ -427,15 +427,19 @@ export class RoutingRunStore implements RunStore {
   // byte-identical to before: the second leg is never queried when the first answers. Above two,
   // a sequential walk would cost N round trips, so every leg is issued in parallel and the winner
   // comes from #precedence. `isLast` marks the leg that owns the canonical not-found throw.
+  // `throwOnMiss` is for a caller whose `isLast` arm throws: a full parallel miss then asks the
+  // LEGACY leg again with that arm. Any other caller gets the LEGACY leg's own answer.
   async #probeFirst<R>(
     stores: Legs,
     fn: (store: RunStore, key: ShardKey, isLast: boolean) => Promise<R>,
-    opts?: { alarmOnDuplicate?: boolean }
+    opts?: { alarmOnDuplicate?: boolean; throwOnMiss?: boolean; parallel?: boolean }
   ): Promise<R> {
     const legs = this.#orderedLegs(stores, this.#probeOrder);
     const lastIndex = legs.length - 1;
 
-    if (legs.length <= 2) {
+    // `parallel` keeps the N-store semantics (rejections held, highest precedence wins) for a
+    // caller that already removed a leg from an N-store probe.
+    if (legs.length <= 2 && !opts?.parallel) {
       for (let i = 0; i < lastIndex; i++) {
         const { store, key } = legs[i]!;
         const found = await fn(store, key, false);
@@ -493,7 +497,12 @@ export class RoutingRunStore implements RunStore {
       throw firstRejection;
     }
     // Nothing found anywhere. The LEGACY leg owns the canonical not-found throw, so give it the
-    // throwing arm. One extra query, on the miss path only.
+    // throwing arm. One extra query, on the miss path only, and only for a caller that throws.
+    // Every other caller already has the LEGACY leg's answer: asking again would repeat the query.
+    const legacyIndex = legs.findIndex(({ key }) => key === LEGACY_SHARD);
+    if (!opts?.throwOnMiss && legacyIndex !== -1) {
+      return (settled[legacyIndex] as PromiseFulfilledResult<Awaited<R>>).value;
+    }
     const legacy = this.#shardStore(LEGACY_SHARD);
     return fn(legacy, LEGACY_SHARD, true);
   }
@@ -1342,15 +1351,18 @@ export class RoutingRunStore implements RunStore {
     const probe = onPrimary ? "findRunOnPrimary" : "findRun";
     const stores = this.#hasMemoryDb ? await this.#gatedStores(where) : this.#distinctStores;
     // The last probe leg owns the canonical not-found throw when every shard misses.
-    return this.#probeFirst(stores, (store, _key, isLast) =>
-      isLast
-        ? // The client goes second when there is no field list: the Postgres store reads it from there.
-          (store.findRunOrThrow as (...rest: unknown[]) => Promise<unknown>)(
-            where,
-            ...(args === undefined ? [] : [args]),
-            onPrimary ? store.primaryReadClient : undefined
-          )
-        : (store[probe] as (...rest: unknown[]) => Promise<unknown>)(where, args)
+    return this.#probeFirst(
+      stores,
+      (store, _key, isLast) =>
+        isLast
+          ? // The client goes second when there is no field list: the Postgres store reads it from there.
+            (store.findRunOrThrow as (...rest: unknown[]) => Promise<unknown>)(
+              where,
+              ...(args === undefined ? [] : [args]),
+              onPrimary ? store.primaryReadClient : undefined
+            )
+          : (store[probe] as (...rest: unknown[]) => Promise<unknown>)(where, args),
+      { throwOnMiss: true }
     );
   }
 
@@ -2239,14 +2251,89 @@ export class RoutingRunStore implements RunStore {
   ): Promise<Prisma.BatchTaskRunGetPayload<{ include: T }> | null> {
     // Never forward the caller's client verbatim (a cross-DB probe with one shared client can
     // only reach one DB); its presence resolves each leg to that store's OWN primary.
-    const stores = this.#hasMemoryDb
+    const read = (store: RunStore) =>
+      store.findBatchTaskRunById(id, args, RoutingRunStore.#ownPrimary(store, client));
+
+    // Above two stores the probe is parallel, so every by-id read (one per batch item on the
+    // trigger path) hit every primary. A run-ops or gen-2 id names its home, and every create path
+    // writes the batch there, so ask the home first and probe the rest only on a miss. The home is
+    // also the highest-precedence store that can hold such an id, so a dual-resident batch resolves
+    // to the same row the parallel probe picked. A cuid can live on NEW (window batches), so it and
+    // a MemoryDB id keep the full probe, as does an id whose shard is not configured.
+    return this.#findBatchHomeFirst(id, read);
+  }
+
+  /** `findBatchTaskRunById` narrowed to the options column, with the same home-first probe. */
+  async findBatchTaskRunOptionsById(
+    id: string,
+    client?: ReadClient
+  ): Promise<Pick<BatchTaskRun, "options"> | null> {
+    return this.#findBatchHomeFirst(id, (store: RunStore) =>
+      store.findBatchTaskRunOptionsById(id, RoutingRunStore.#ownPrimary(store, client))
+    );
+  }
+
+  // Read a batch by id: the home store first, the rest only on a miss (see findBatchTaskRunById).
+  async #findBatchHomeFirst<R>(
+    id: string,
+    read: (store: RunStore) => Promise<R | null>
+  ): Promise<R | null> {
+    const home = this.#batchHomeLeg(id);
+    let homeFailed = false;
+    let homeError: unknown;
+    if (home !== undefined) {
+      try {
+        const found = await read(home.store);
+        if (found != null) return found;
+      } catch (error) {
+        // As in the parallel probe, a failed leg must not hide a row another store holds: keep the
+        // error and surface it only when no other store returns the batch.
+        homeFailed = true;
+        homeError = error;
+      }
+    }
+    const gated = this.#hasMemoryDb
       ? await this.#gatedStores(undefined, [id])
       : this.#distinctStores;
-    return this.#probeFirst(
-      stores,
-      (store) => store.findBatchTaskRunById(id, args, RoutingRunStore.#ownPrimary(store, client)),
-      { alarmOnDuplicate: false }
-    );
+    // Filter by the home's canonical key, not by store object: an alias is a separate object over
+    // its target's database.
+    const stores = home === undefined ? gated : gated.filter((leg) => leg.key !== home.key);
+    if (stores.length === 0) {
+      if (homeFailed) throw homeError;
+      return null;
+    }
+    let found: R | null;
+    try {
+      // The rest of an N-store probe stays parallel even when only two legs remain, so a failed
+      // leg cannot end the probe before a later hit and precedence still picks the winner.
+      found = await this.#probeFirst(stores, read, {
+        alarmOnDuplicate: false,
+        parallel: home !== undefined,
+      });
+    } catch (error) {
+      throw homeFailed ? homeError : error;
+    }
+    if (found == null && homeFailed) throw homeError;
+    return found;
+  }
+
+  // The leg a by-id batch read asks first, keyed by its canonical (alias-resolved) shard key, or
+  // undefined when the id does not name one: a cuid (LEGACY), a MemoryDB id, an unconfigured
+  // shard, or the two-store topology, whose sequential probe already asks NEW first and stops on a
+  // hit.
+  #batchHomeLeg(id: string): { key: ShardKey; store: RunStore } | undefined {
+    if (this.#distinctStores.length <= 2) return undefined;
+    const key = this.#shardKeyOfSafe(id);
+    if (key === LEGACY_SHARD || key === MEMORYDB_SHARD_KEY || !this.#shards.has(key)) {
+      return undefined;
+    }
+    const canonical =
+      this.#waitpointKeyAliasShards.find((shard) => shard.key === key)?.aliasOf ?? key;
+    // An alias of LEGACY is read like a direct LEGACY id, with the full probe: the probe's miss
+    // path answers from its LEGACY leg, so removing that leg would read LEGACY a second time.
+    if (canonical === MEMORYDB_SHARD_KEY || canonical === LEGACY_SHARD) return undefined;
+    this.#shardStoreRoutedById(key);
+    return { key: canonical, store: this.#shardStore(canonical) };
   }
 
   // Env-scoped friendlyId probe; no id-routing because cuid-on-NEW window batches exist.

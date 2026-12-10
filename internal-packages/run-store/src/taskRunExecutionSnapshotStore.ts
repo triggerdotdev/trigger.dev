@@ -1037,7 +1037,8 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
         head,
         client,
         environmentId,
-        !options?.skipCompletedWaitpoints
+        !options?.skipCompletedWaitpoints,
+        !options?.skipCheckpoint
       );
     }
     // A pod still at `off` can advance a mirrored run's Postgres history, so an older MemoryDB head
@@ -1591,7 +1592,8 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
     head: SnapshotRead,
     client?: ReadClient,
     environmentId?: string,
-    resolveWaitpoints = true
+    resolveWaitpoints = true,
+    loadCheckpoint = true
   ): Promise<LatestExecutionSnapshotRead | null> {
     const runId = head.entry.runId as string;
     // The stored entry is untyped JSON. The return is a read DTO, not a Prisma row, so it needs no
@@ -1655,7 +1657,9 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       }
     }
 
-    const checkpoint = await this.#loadCheckpoint(entry, runId, client);
+    // A Postgres-held checkpoint costs a TaskRunCheckpoint read, so only a caller that reads the
+    // checkpoint pays for it. `checkpointId` is returned either way.
+    const checkpoint = loadCheckpoint ? await this.#loadCheckpoint(entry, runId, client) : null;
 
     const createdAt = new Date(entry.createdAt);
     return {

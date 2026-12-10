@@ -259,21 +259,27 @@ export function snapshotOperations(
 
   // Every read sends its commands on this store's own client, whatever client it is given, as the
   // snapshot store reads every MemoryDB-only run from the primaries. The organisation is not read.
-  // `options.skipCompletedWaitpoints` leaves the completed waitpoints unresolved, for a caller that
-  // reads only the snapshot's own fields.
+  // `options.skipCompletedWaitpoints` leaves the completed waitpoints unresolved, and
+  // `options.skipCheckpoint` the checkpoint unread, for a caller that reads only the snapshot's own
+  // fields.
   async function findLatestExecutionSnapshot(
     runId: string,
     _client?: unknown,
     environmentId?: string,
     _organizationId?: unknown,
-    options?: { skipCompletedWaitpoints?: boolean }
+    options?: { skipCompletedWaitpoints?: boolean; skipCheckpoint?: boolean }
   ): Promise<LatestExecutionSnapshotRead | null> {
     const head = await snapshotRead(runId, "getLatest", () =>
       context.snapshotReader.getLatest(runId, environmentId ? { environmentId } : undefined)
     );
     if (head === null)
       return whenNotFound(runId, "findLatestExecutionSnapshot", null, "redis-primary head missing");
-    return reproduceActiveRunSnapshot(context, head, !options?.skipCompletedWaitpoints);
+    return reproduceActiveRunSnapshot(
+      context,
+      head,
+      !options?.skipCompletedWaitpoints,
+      !options?.skipCheckpoint
+    );
   }
 
   // The full row by id, `select` ignored, as the decorator's narrow contract, except that the

@@ -3714,4 +3714,73 @@ describe("native batch and run-bound manual lifecycle", () => {
       }
     }
   );
+
+  // The header's store id is set once, so batch items must not each read the BatchTaskRun row.
+  containerTest(
+    "batch items under a native header do not each read the BatchTaskRun row",
+    async ({ prisma, redisOptions }) => {
+      await prisma.$executeRawUnsafe(
+        'ALTER TABLE "_completedWaitpoints" DROP CONSTRAINT IF EXISTS "_completedWaitpoints_B_fkey"'
+      );
+      const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60000 });
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      const engine = makeEngine(prisma, redisOptions, {
+        store,
+        snapshotStore,
+        resolveDial: () => "redis-only",
+        recoveryDelayMs: 60000,
+        isWaitpointStoreEnabled: () => true,
+      });
+      try {
+        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        await setupBackgroundWorker(engine, env, ["parent", "child"]);
+        const parent = await triggerRun(engine, env, prisma, {
+          friendlyId: RunId.generate().friendlyId,
+          taskIdentifier: "parent",
+        });
+        await dequeueAndStart(engine, "batch-reads-parent");
+        const batch = await prisma.batchTaskRun.create({
+          data: {
+            friendlyId: "batch_reads",
+            runtimeEnvironmentId: env.id,
+            runCount: 5,
+            expectedCount: 5,
+            sealed: true,
+            status: "PENDING",
+          },
+        });
+        // A miss is not remembered: the header is marked after this read.
+        expect(await engine.waitpointSystem.nativeBatchWaitpointId(batch.id)).toBeUndefined();
+        const wp = await engine.blockRunWithCreatedBatch({
+          runId: parent.id,
+          batchId: batch.id,
+          environmentId: env.id,
+          projectId: env.project.id,
+          organizationId: env.organization.id,
+        });
+        expect(wp?.id).toBe(deriveBatchWaitpointId(batch.id));
+
+        const reads = vi.spyOn(engine.runStore, "findBatchTaskRunById");
+        expect(await engine.waitpointSystem.nativeBatchWaitpointId(batch.id)).toBe(wp!.id);
+        for (let index = 0; index < 5; index++) {
+          const child = await triggerRun(engine, env, prisma, {
+            friendlyId: RunId.generate().friendlyId,
+            taskIdentifier: "child",
+            parentTaskRunId: parent.id,
+            resumeParentOnCompletion: true,
+            batch: { id: batch.id, index },
+          });
+          // Still a native child: no Postgres RUN waitpoint.
+          expect(await prisma.waitpoint.count({ where: { completedByTaskRunId: child.id } })).toBe(
+            0
+          );
+        }
+        expect(reads.mock.calls.filter(([id]) => id === batch.id)).toHaveLength(0);
+      } finally {
+        await engine.quit();
+        await store.quit();
+        await snapshotStore.quit();
+      }
+    }
+  );
 });

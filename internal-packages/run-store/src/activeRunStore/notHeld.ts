@@ -26,6 +26,7 @@ export function notHeldOperations(
   | "createBatchTaskRun"
   | "updateBatchTaskRun"
   | "findBatchTaskRunById"
+  | "findBatchTaskRunOptionsById"
   | "findBatchTaskRunByFriendlyId"
   | "findBatchTaskRunByIdempotencyKey"
   | "updateManyBatchTaskRun"
@@ -42,6 +43,7 @@ export function notHeldOperations(
     findTaskRunAttempt: none,
     findTaskRunCheckpointById: none,
     findBatchTaskRunById: none,
+    findBatchTaskRunOptionsById: none,
     findBatchTaskRunByFriendlyId: none,
     findBatchTaskRunByIdempotencyKey: none,
     findManyWaitpoints: empty,

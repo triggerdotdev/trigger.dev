@@ -576,6 +576,16 @@ export class RunLocker {
     return this.asyncLocalStorage.getStore()?.resources;
   }
 
+  /**
+   * The current lock acquisition if it covers `resource`, else undefined. The object is the same for
+   * the whole acquisition, including nested calls on the same resources, and a new acquisition gets a
+   * new one, so a value keyed by it can't outlive the lock.
+   */
+  heldLockFor(resource: string): object | undefined {
+    const context = this.asyncLocalStorage.getStore();
+    return context?.resources.split(",").includes(resource) ? context : undefined;
+  }
+
   getRetryConfig(): Readonly<Required<LockRetryConfig>> {
     return { ...this.retryConfig };
   }

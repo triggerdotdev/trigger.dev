@@ -140,6 +140,9 @@ type RecoverDateTimeWaitpoint = z.infer<typeof workerCatalog.recoverDateTimeWait
 
 const DEFAULT_COMPLETION_GUARD_DELAY_MS = 30_000;
 
+// Bound on the in-process set of runs known to carry the waitpoint store marker.
+const KNOWN_STORE_MARKED_RUNS_LIMIT = 50_000;
+
 export const RUN_WAITPOINT_RECOVERY_COMMIT_WINDOW_MS = 15 * 60_000;
 
 // Delay before the worker retries failed registration or lifecycle cleanup under the run lock.
@@ -204,6 +207,8 @@ export type WaitpointContinuationResult =
       waitpoints: Array<WaitpointContinuationWaitpoint>;
     };
 
+const NATIVE_BATCH_WAITPOINT_ID_CACHE_SIZE = 10_000;
+
 export class WaitpointSystem {
   private readonly $: SystemResources;
   private readonly executionSnapshotSystem: ExecutionSnapshotSystem;
@@ -234,6 +239,19 @@ export class WaitpointSystem {
   // association discovery short-circuit to legacy WITHOUT resolving the parent's residency or making any
   // MemoryDB call, so the dark production path keeps its exact current cost.
   readonly #storeWired: boolean;
+  // Batch id -> the header's store waitpoint id. markBatchWaitpointOnStore sets that id at most
+  // once and nothing clears it, so a hit never goes stale. A miss is not kept: the parent can mark
+  // the header after a child's first read. Without this, every batch item's trigger read the header.
+  readonly #nativeBatchWaitpointIds = new Map<string, string>();
+  // Runs whose waitpoint store marker is known to be committed, oldest first.
+  readonly #knownStoreMarkedRuns = new Map<string, true>();
+  // Runs a primary read proved unmarked while the reader holds the run's lock. Only a marker write
+  // under that lock can change the answer, and a store blocker is written only after the marker
+  // commits, so the entry is valid until the holder releases it.
+  readonly #runsUnmarkedUnderLock = new Set<string>();
+  // Runs a marker read proved unmarked, keyed by the run lock acquisition the read was taken under.
+  // The same invariant as #runsUnmarkedUnderLock; the entry goes away with the acquisition.
+  readonly #runsUnmarkedInLock = new WeakMap<object, Set<string>>();
 
   constructor(private readonly options: WaitpointSystemOptions) {
     this.$ = options.resources;
@@ -267,29 +285,94 @@ export class WaitpointSystem {
             isCapabilityReady:
               options.waitpointRouting?.mintPolicy?.isCapabilityReady ?? (() => false),
           },
-          markStoreWaitpoints: (runId, organizationId) =>
-            this.$.runLock.lock("markRunWaitpointsOnStore", [runId], async () => {
+          markStoreWaitpoints: async (runId, organizationId) => {
+            // Only runs that use the store are marked: a store RUN child in its INSERT, any other run
+            // here at its first store wait. A run this process already knows is marked (at mint, or by
+            // an earlier mark or primary read) skips the UPDATE: the marker is sticky. The flag refusal
+            // stays. A process that has not seen the run issues the UPDATE; most runs reaching here are
+            // unmarked, so reading the marker first would add a statement for nearly all of them.
+            if (this.#knownStoreMarkedRuns.has(runId)) {
+              if (!(await this.isWaitpointStoreEnabled(organizationId))) {
+                throw new Error("Waitpoint store was disabled before marking the run");
+              }
+              return;
+            }
+            await this.$.runLock.lock("markRunWaitpointsOnStore", [runId], async () => {
               // Reuse the run lock for registration and association creation.
               // Child marking also takes the start-attempt lock, even if the flag changes.
               if (!(await this.isWaitpointStoreEnabled(organizationId))) {
                 throw new Error("Waitpoint store was disabled before marking the run");
               }
               await this.$.runStore.markRunWaitpointsOnStore(runId);
-            }),
+            });
+            this.#runsUnmarkedUnderLock.delete(runId);
+            const heldLock = this.$.runLock.heldLockFor(runId);
+            if (heldLock) this.#runsUnmarkedInLock.get(heldLock)?.delete(runId);
+            this.rememberStoreMarkedRun(runId);
+          },
           withLegacyRegistrationLock: (runId, operation) =>
             this.$.runLock.lockQueued("registerLegacyWaitpoint", runId, operation),
           mightHaveStoreBlockers:
             options.waitpointRouting?.mightHaveStoreBlockers ??
             (async ({ runId }) => {
+              // A known-marked run needs no read: the marker is never removed.
+              if (this.#knownStoreMarkedRuns.has(runId)) return true;
+              // Proven unmarked by a primary read taken under the run lock that is still held.
+              if (this.#runsUnmarkedUnderLock.has(runId)) return false;
+              const heldLock = this.$.runLock.heldLockFor(runId);
+              if (heldLock && this.#runsUnmarkedInLock.get(heldLock)?.has(runId)) return false;
               const run = await this.$.runStore.findRunOnPrimary(
                 { id: runId },
                 { select: { annotations: true } }
               );
               // Missing runs stay conservative for delayed cleanup; never use a replica here.
-              return run ? hasStoreWaitpoints(run.annotations) : true;
+              if (!run) return true;
+              // A positive answer is remembered. An unmarked run can become marked later, so a negative
+              // one is kept only for the rest of the run lock this read was taken under.
+              const marked = this.observeRunAnnotations(runId, run.annotations);
+              if (!marked && heldLock) {
+                const unmarked = this.#runsUnmarkedInLock.get(heldLock) ?? new Set<string>();
+                unmarked.add(runId);
+                this.#runsUnmarkedInLock.set(heldLock, unmarked);
+              }
+              return marked;
             }),
         })
       : legacyCoordinator;
+  }
+
+  /**
+   * Remember a run whose `waitpointsOnStore` marker is durably committed. The marker is sticky (no
+   * path removes it), so a remembered run skips both the marker read and the redundant marker
+   * UPDATE. Only call this after the write or read that proves the marker has committed.
+   */
+  public rememberStoreMarkedRun(runId: string): void {
+    if (!this.#storeWired) return;
+    const known = this.#knownStoreMarkedRuns;
+    known.delete(runId);
+    known.set(runId, true);
+    if (known.size > KNOWN_STORE_MARKED_RUNS_LIMIT) {
+      known.delete(known.keys().next().value!);
+    }
+  }
+
+  /** Read the marker from annotations a caller already loaded on the primary; remember a set one. */
+  public observeRunAnnotations(runId: string, annotations: unknown): boolean {
+    const marked = hasStoreWaitpoints(annotations);
+    if (marked) this.rememberStoreMarkedRun(runId);
+    return marked;
+  }
+
+  /**
+   * {@link observeRunAnnotations} for a caller holding the run's lock. An unmarked run is held as
+   * unmarked until the returned release is called, which must happen when the lock is released.
+   */
+  public observeRunAnnotationsUnderLock(runId: string, annotations: unknown): () => void {
+    if (this.observeRunAnnotations(runId, annotations) || !this.#storeWired) return () => {};
+    this.#runsUnmarkedUnderLock.add(runId);
+    return () => {
+      this.#runsUnmarkedUnderLock.delete(runId);
+    };
   }
 
   public get isStoreRoutingWired(): boolean {
@@ -334,10 +417,13 @@ export class WaitpointSystem {
     runId,
     organizationId,
     outcome,
+    succeeded,
   }: {
     runId: string;
     organizationId?: string;
     outcome: "retry" | "cancelled" | "terminal";
+    /** The run completed successfully: keep its Postgres edges, as with the store off. */
+    succeeded?: boolean;
   }): Promise<number> {
     if (outcome === "retry") {
       const abandoned = await this.coordinator.abandonRunBlockers({ runId, organizationId });
@@ -347,6 +433,7 @@ export class WaitpointSystem {
       runId,
       reason: outcome,
       organizationId,
+      ...(succeeded && outcome === "terminal" ? { keepPostgresEdges: true } : {}),
     });
     return released.count;
   }
@@ -442,17 +529,24 @@ export class WaitpointSystem {
     runId,
     organizationId,
     outcome,
+    succeeded,
   }: {
     obligation: BlockerCleanupObligation;
     runId: string;
     organizationId?: string;
     outcome: "retry" | "cancelled" | "terminal";
+    succeeded?: boolean;
   }): Promise<number> {
     // No store obligation means preparation already cleared the legacy edges before the transition.
     // Do not add a second Postgres delete (or a new failure point) after the outcome has committed.
     if (!obligation) return 0;
 
-    const count = await this.cleanupBlockersAfterAttemptFailure({ runId, organizationId, outcome });
+    const count = await this.cleanupBlockersAfterAttemptFailure({
+      runId,
+      organizationId,
+      outcome,
+      succeeded,
+    });
     await this.$.worker.ack(
       this.#blockerCleanupObligationId(runId, obligation.blockId, obligation.transitionId)
     );
@@ -508,6 +602,8 @@ export class WaitpointSystem {
           reason: "terminal",
           organizationId,
           blockId,
+          // A successful completion keeps its Postgres edges, as with the store off.
+          ...(snapshot.runStatus === "COMPLETED_SUCCESSFULLY" ? { keepPostgresEdges: true } : {}),
         });
         return;
       }
@@ -1025,6 +1121,10 @@ export class WaitpointSystem {
     const owner = this.#keyClaimOwner(params);
     // Preserve standalone token's existing cross-DB cached PG lookup, without holding a
     // connection while another primary read may need the same bounded connection pool.
+    // It stays on every placement's primary. A replica's lagging miss would let a second token take
+    // the key. Nor can it skip the other placements: a key with no TTL never expires, a TTL can run
+    // to year 9999, and an env's placement also moves on mint kind and shard flips, so there is no
+    // age after which a key made under another placement is known to be gone.
     if (!params.runId && params.standaloneResidency) {
       const cached = await this.$.runStore.findWaitpoint(
         { where: { environmentId: params.environmentId, idempotencyKey: key } },
@@ -1300,13 +1400,14 @@ export class WaitpointSystem {
       ))
     )
       return undefined;
+    // Only the cycle anchor is read, so neither the completed waitpoints nor the checkpoint row.
     const snapshot = await getLatestExecutionSnapshot(
       this.$.prisma,
       params.runId,
       this.$.runStore,
       params.environmentId,
       params.organizationId,
-      { skipCompletedWaitpoints: true }
+      { skipCompletedWaitpoints: true, skipCheckpoint: true }
     );
     const payload = { ...params, cycleAnchor: cycleAnchorSnapshotId(snapshot) };
     await this.$.worker.enqueueOnce({
@@ -1318,6 +1419,8 @@ export class WaitpointSystem {
     if (!(await this.isStoreRoutingEnabled(params.organizationId)))
       throw new Error("Native batch publication is disabled");
     await this.$.runStore.markBatchWaitpointOnStore(params.batchId, id);
+    // The mark succeeded, so the header holds `id` from now on.
+    this.#rememberNativeBatchWaitpointId(params.batchId, id);
     const result = await this.#publishNativeBatch(payload);
     await this.$.worker.ack(`recoverBatchWaitpoint:${params.batchId}`);
     return result;
@@ -1410,8 +1513,23 @@ export class WaitpointSystem {
   }
 
   async nativeBatchWaitpointId(batchId: string): Promise<string | undefined> {
-    const batch = await this.$.runStore.findBatchTaskRunById(batchId);
-    return batchStoreWaitpointId(batch?.options);
+    const known = this.#nativeBatchWaitpointIds.get(batchId);
+    if (known !== undefined) return known;
+    // Only the options column: a full row carries the payload and up to 1,000 run ids, and a header
+    // with no store waitpoint (a Postgres batch) is read again by every child.
+    const batch = await this.$.runStore.findBatchTaskRunOptionsById(batchId);
+    const id = batchStoreWaitpointId(batch?.options);
+    if (id !== undefined) this.#rememberNativeBatchWaitpointId(batchId, id);
+    return id;
+  }
+
+  #rememberNativeBatchWaitpointId(batchId: string, waitpointId: string): void {
+    if (this.#nativeBatchWaitpointIds.size >= NATIVE_BATCH_WAITPOINT_ID_CACHE_SIZE) {
+      // Insertion order: drop the oldest batch, whose items are most likely all triggered.
+      const oldest = this.#nativeBatchWaitpointIds.keys().next().value;
+      if (oldest !== undefined) this.#nativeBatchWaitpointIds.delete(oldest);
+    }
+    this.#nativeBatchWaitpointIds.set(batchId, waitpointId);
   }
 
   async blockBatchChild(params: {
@@ -1424,13 +1542,14 @@ export class WaitpointSystem {
     runnerId?: string;
     ownerWaitpointId?: string;
   }): Promise<boolean> {
+    // Only the cycle anchor is read. A suspended parent's checkpoint row is not needed here.
     const snapshot = await getLatestExecutionSnapshot(
       this.$.prisma,
       params.runId,
       this.$.runStore,
       undefined,
       params.organizationId,
-      { skipCompletedWaitpoints: true }
+      { skipCompletedWaitpoints: true, skipCheckpoint: true }
     );
     const owner = params.ownerWaitpointId ?? (await this.nativeBatchWaitpointId(params.batch.id));
     try {
@@ -1691,13 +1810,15 @@ export class WaitpointSystem {
     return await this.$.runLock.lock("blockRunWithWaitpoint", [runId], async () => {
       // Scoped to expectedEnvironmentId when the caller supplied one: a foreign run has no snapshot in
       // that env, so this throws before registerBlocks and no cross-org edge is written.
+      // Registration reads the status, cycle anchor and route, never the checkpoint row, so a
+      // checkpointed parent does not re-read it for every child that joins its wait.
       let snapshot: TaskRunExecutionSnapshot = await getLatestExecutionSnapshot(
         prisma,
         runId,
         this.$.runStore,
         expectedEnvironmentId,
         organizationId,
-        { skipCompletedWaitpoints: true }
+        { skipCompletedWaitpoints: true, skipCheckpoint: true }
       );
 
       const storeRoutingEnabled =
@@ -3123,13 +3244,15 @@ export class WaitpointSystem {
   }): Promise<{ id: string; absorptionId: string; cycleAnchor: string } | undefined> {
     if (!(await this.isStoreRoutingEnabled(params.organizationId))) return undefined;
     if (classifyWaitpointCoordinator(params.waitpointId) !== "store") return undefined;
+    // Pass the org so the snapshot store resolves its dial instead of first probing Postgres for a
+    // TaskRunExecutionSnapshot row, which a redis-primary run never has. Only the anchor is read.
     const snapshot = await getLatestExecutionSnapshot(
       this.$.prisma,
       params.runId,
       this.$.runStore,
       undefined,
-      undefined,
-      { skipCompletedWaitpoints: true }
+      params.organizationId,
+      { skipCompletedWaitpoints: true, skipCheckpoint: true }
     );
     const cycleAnchor = cycleAnchorSnapshotId(snapshot);
     const id = `block:${params.runId}:${cycleAnchor}`;

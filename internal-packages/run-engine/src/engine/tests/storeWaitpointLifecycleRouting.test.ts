@@ -2121,12 +2121,15 @@ describe.skipIf(!hasLocalRedisServer())(
           expect(
             (await prisma.waitpoint.findUnique({ where: { id: runWaitpoint.id } }))?.status
           ).toBe("COMPLETED");
-          // The edge filter sees bound ids: the Postgres run's own edge clean-up names it.
-          expect(
+          // Its successful completion deletes no edges, as with the store off. A delete of the
+          // Postgres run's edges shows the edge filter sees bound ids.
+          const namesPostgresRun = () =>
             h.queries.some(
               ({ query, params }) => EDGE_WRITE.test(query) && params.includes(postgresRun.id)
-            )
-          ).toBe(true);
+            );
+          expect(namesPostgresRun()).toBe(false);
+          await legacy.clearRunBlockState({ runId: postgresRun.id });
+          expect(namesPostgresRun()).toBe(true);
         } finally {
           await h.quit();
         }

@@ -131,6 +131,7 @@ const ACTIVE_RUN_STORE_METHODS: Record<ActiveRunStoreMethod, true> = {
   createBatchTaskRun: true,
   updateBatchTaskRun: true,
   findBatchTaskRunById: true,
+  findBatchTaskRunOptionsById: true,
   findBatchTaskRunByFriendlyId: true,
   findBatchTaskRunByIdempotencyKey: true,
   updateManyBatchTaskRun: true,

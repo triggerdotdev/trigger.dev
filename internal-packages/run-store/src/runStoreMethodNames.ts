@@ -77,6 +77,7 @@ export const RUN_STORE_METHOD_NAMES = [
   "createBatchTaskRun",
   "updateBatchTaskRun",
   "findBatchTaskRunById",
+  "findBatchTaskRunOptionsById",
   "findBatchTaskRunByFriendlyId",
   "findBatchTaskRunByIdempotencyKey",
   "updateManyBatchTaskRun",

@@ -213,7 +213,8 @@ function stripDedicatedRelations(
     const select: Record<string, unknown> = { ...args.select };
     for (const key of Object.keys(spec)) {
       if (key in select) {
-        requested[key] = select[key] as SubProjection;
+        // Prisma reads `false` (or undefined) as "not selected": drop it without hydrating.
+        if (select[key]) requested[key] = select[key] as SubProjection;
         delete select[key];
       }
     }
@@ -226,7 +227,7 @@ function stripDedicatedRelations(
     const include: Record<string, unknown> = { ...args.include };
     for (const key of Object.keys(spec)) {
       if (key in include) {
-        requested[key] = include[key] as SubProjection;
+        if (include[key]) requested[key] = include[key] as SubProjection;
         delete include[key];
       }
     }
@@ -1805,20 +1806,36 @@ export class PostgresRunStore implements RunStore {
     const prisma = client ?? this.readOnlyPrisma;
     const where = { runId, isValid: true, ...(environmentId ? { environmentId } : {}) };
     const skipCompletedWaitpoints = options?.skipCompletedWaitpoints === true;
+    const skipCheckpoint = options?.skipCheckpoint === true;
 
     if (this.schemaVariant === "dedicated" || skipCompletedWaitpoints) {
-      const snapshot = await prisma.taskRunExecutionSnapshot.findFirst({
-        where,
-        include: { checkpoint: true },
-        orderBy: { createdAt: "desc" },
-      });
+      const snapshot = skipCheckpoint
+        ? await prisma.taskRunExecutionSnapshot.findFirst({ where, orderBy: { createdAt: "desc" } })
+        : await prisma.taskRunExecutionSnapshot.findFirst({
+            where,
+            include: { checkpoint: true },
+            orderBy: { createdAt: "desc" },
+          });
       if (!snapshot) {
         return null;
       }
       const completedWaitpoints = skipCompletedWaitpoints
         ? []
         : await this.#hydrateCompletedWaitpoints(prisma, snapshot.id);
-      return { ...snapshot, completedWaitpoints };
+      return {
+        ...snapshot,
+        checkpoint: "checkpoint" in snapshot ? snapshot.checkpoint : null,
+        completedWaitpoints,
+      };
+    }
+
+    if (skipCheckpoint) {
+      const snapshot = await prisma.taskRunExecutionSnapshot.findFirst({
+        where,
+        include: { completedWaitpoints: true },
+        orderBy: { createdAt: "desc" },
+      });
+      return snapshot ? { ...snapshot, checkpoint: null } : null;
     }
 
     return prisma.taskRunExecutionSnapshot.findFirst({
@@ -2680,6 +2697,14 @@ export class PostgresRunStore implements RunStore {
       where: { id },
       ...(args?.include ? { include: args.include } : {}),
     }) as Promise<Prisma.BatchTaskRunGetPayload<{ include: T }> | null>;
+  }
+
+  async findBatchTaskRunOptionsById(
+    id: string,
+    client?: ReadClient
+  ): Promise<Pick<BatchTaskRun, "options"> | null> {
+    const prisma = client ?? this.prisma;
+    return prisma.batchTaskRun.findFirst({ where: { id }, select: { options: true } });
   }
 
   async findBatchTaskRunByFriendlyId<T extends Prisma.BatchTaskRunInclude = {}>(

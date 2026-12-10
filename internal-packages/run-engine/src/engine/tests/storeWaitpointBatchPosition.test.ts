@@ -1,4 +1,5 @@
 import { containerTestWithIsolatedRedis as containerTest } from "@internal/testcontainers";
+import { hasStoreWaitpoints } from "@internal/run-store";
 import { RunId } from "@trigger.dev/core/v3/isomorphic";
 import { setTimeout } from "node:timers/promises";
 import type { TaskRun } from "@trigger.dev/database";
@@ -1191,6 +1192,36 @@ describe("store batch positions with the waitpoint store disabled", () => {
         await attachCachedRun(h, h.producer, b, 2, cached);
         expect(h.faults.commands, "store commands issued while the store was disabled").toBe(0);
         expect(await positionFields(h, b.parent.id)).toEqual(positionsBefore);
+      } finally {
+        await h.close();
+      }
+    }
+  );
+
+  // Catches: a standalone run minted while the store is on carrying the store marker although it
+  // never used the store. After rollback, getOrCreateRunWaitpoint refuses a marked run without an
+  // association a Postgres one, so an idempotent or debounced triggerAndWait reusing it would fail.
+  containerTest(
+    "an idempotent run minted while enabled can still be attached by a waiter after rollback",
+    async ({ prisma, redisOptions }) => {
+      const h = await storeBatchHarness(prisma, redisOptions);
+      try {
+        const b = await setupBatchParent(h, count);
+        const cached = await triggerRun(h.engine, h.env, prisma, {
+          friendlyId: newFriendlyId(),
+          taskIdentifier: "child-task",
+          idempotencyKey: `cached-${b.batchId}`,
+        });
+        const row = await prisma.taskRun.findUniqueOrThrow({ where: { id: cached.id } });
+        expect(hasStoreWaitpoints(row.annotations), "a run that never waited is unmarked").toBe(
+          false
+        );
+        h.setStoreEnabled(false);
+        await attachCachedRun(h, h.engine, b, 2, cached);
+        const waitpoint = await prisma.waitpoint.findFirstOrThrow({
+          where: { completedByTaskRunId: cached.id },
+        });
+        expect(waitpoint.status).toBe("PENDING");
       } finally {
         await h.close();
       }

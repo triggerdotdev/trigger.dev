@@ -394,6 +394,12 @@ export type ReleaseRunBlockersParams = {
    * transition commits. Legacy joins it.
    */
   tx?: PrismaClientOrTransaction;
+  /**
+   * A successful completion. As on the flag-off path, it deletes none of the run's Postgres edges:
+   * those are deleted when the run is unblocked, and only failure and cancellation delete them all.
+   * The store release is unchanged.
+   */
+  keepPostgresEdges?: boolean;
 };
 
 export type AbsorbBlockersResult = {

@@ -11,7 +11,7 @@ import {
   mintWaitpointIdFor,
   RunId,
 } from "@trigger.dev/core/v3/isomorphic";
-import { createRedisClient, type Redis } from "@internal/redis";
+import { createRedisClient } from "@internal/redis";
 import { describe, expect, vi } from "vitest";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
 import { runResultKey, waitpointKeys } from "../waitpointCoordinator/keys.js";
@@ -35,23 +35,34 @@ describe("storeWaitpointSharedResultRetention", () => {
           `ALTER TABLE "_completedWaitpoints" DROP CONSTRAINT IF EXISTS "_completedWaitpoints_B_fkey"`
         );
         const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
-        const store = new WaitpointStoreCoordinator({ redisOptions });
+        // The child's INSERT carries its marker, so the commit gap is now between that commit and
+        // the store publication of its association. Once armed, the first store command issued
+        // after the child row exists pauses there (or fails, as a producer that died).
+        let pauseFor: string | undefined;
+        let paused = false;
+        let unlock!: () => void;
+        const releasePause = new Promise<void>((resolve) => {
+          unlock = resolve;
+        });
+        const store = new WaitpointStoreCoordinator({
+          redisOptions,
+          beforeCommand: async () => {
+            if (!pauseFor) return;
+            const child = await prisma.taskRun.findFirst({
+              where: { id: pauseFor },
+              select: { id: true },
+            });
+            if (!child || !pauseFor) return;
+            pauseFor = undefined;
+            paused = true;
+            await releasePause;
+            if (crash) throw new Error("producer terminated before publication");
+          },
+        });
         let dial: SnapshotStoreDial = "redis-only";
         const runStore = makeRedisRunStore(prisma, snapshotStore, () => dial);
         let engine = makeEngine(prisma, redisOptions, { store, snapshotStore, runStore });
-        let unlock!: () => void;
-        const releaseLock = new Promise<void>((resolve) => {
-          unlock = resolve;
-        });
-        let lockReady = false;
-        let lockOwner: Promise<unknown> | undefined;
         let eagerOutcome: Promise<string> | undefined;
-        let monitorClient: Redis | undefined;
-        let monitor: Redis | undefined;
-        const waiters = () => prisma.$queryRaw<Array<{ pid: number }>>`
-          SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-          AND objid = 777001 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        `;
         try {
           const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
           await setupBackgroundWorker(engine, env, ["parent-task", "racy-child"]);
@@ -76,32 +87,7 @@ describe("storeWaitpointSharedResultRetention", () => {
             organizationId: env.organization.id,
           });
           const key = `racy-key-${generateRunOpsId()}`;
-          // A BEFORE STATEMENT trigger waits before the marker update takes row locks.
-          // The child insert has committed, so a second real caller can plan from its immutable home.
-          await prisma.$executeRawUnsafe(`CREATE FUNCTION test_pause_association() RETURNS trigger
-            LANGUAGE plpgsql AS $$ BEGIN
-              IF current_query() LIKE '%"waitpointsOnStore"%' THEN
-                PERFORM pg_advisory_xact_lock(777001);
-              END IF;
-              RETURN NULL;
-            END $$`);
-          await prisma.$executeRawUnsafe(`CREATE TRIGGER test_pause_association
-            BEFORE UPDATE ON "TaskRun" FOR EACH STATEMENT EXECUTE FUNCTION test_pause_association()`);
-          lockOwner = prisma.$transaction(
-            async (tx) => {
-              await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(777001)`;
-              lockReady = true;
-              await releaseLock;
-            },
-            { timeout: 10_000 }
-          );
-          await expect
-            .poll(() => lockReady, {
-              timeout: 5000,
-              interval: 10,
-              message: "real association advisory lock was never acquired",
-            })
-            .toBe(true);
+          pauseFor = childId;
           const eager = triggerRun(engine, env, prisma, {
             friendlyId,
             taskIdentifier: "racy-child",
@@ -114,12 +100,12 @@ describe("storeWaitpointSharedResultRetention", () => {
             (error: Error) => error.message
           );
           await expect
-            .poll(waiters, {
+            .poll(() => paused, {
               timeout: 5000,
               interval: 10,
-              message: "eager producer never reached its real marker update",
+              message: "eager producer never reached its association publication",
             })
-            .toHaveLength(1);
+            .toBe(true);
           const cached = await prisma.taskRun.findFirstOrThrow({
             where: {
               runtimeEnvironmentId: env.id,
@@ -130,30 +116,16 @@ describe("storeWaitpointSharedResultRetention", () => {
           });
           expect(cached.id).toBe(childId);
           expect(cached.associatedWaitpoint).toBeNull();
-          expect(hasStoreWaitpoints(cached.annotations)).toBe(false);
+          expect(hasStoreWaitpoints(cached.annotations), "marked by its INSERT").toBe(true);
           expect(await store.probeWaitpointPresence(waitpointId)).toBe("absent");
           if (crash) {
-            const [producer] = await waiters();
-            await prisma.$queryRaw`SELECT pg_terminate_backend(${producer!.pid}::int)`;
             unlock();
-            await lockOwner;
-            expect(await eagerOutcome).toMatch(/terminated|closed|connection/i);
+            expect(await eagerOutcome).toMatch(/terminated/i);
             await engine.quit();
-            // The killed producer used this real pool; reconnect it before the new process reads.
-            await prisma.$disconnect();
-            await prisma.$connect();
             engine = makeEngine(prisma, redisOptions, { store, snapshotStore });
           }
-          // MONITOR sees each real attempt on the child's lifecycle lock key: only redlock's acquire
-          // script runs EXISTS on it, and a granted attempt stops retrying.
-          let lockAttempts = 0;
-          if (!crash) {
-            monitorClient = createRedisClient(redisOptions);
-            monitor = await monitorClient.monitor();
-            monitor.on("monitor", (_time: string, args: string[]) => {
-              if (args[0] === "exists" && args[1]?.endsWith(`runlock:${childId}`)) lockAttempts++;
-            });
-          }
+          // While the eager producer is still paused before publishing, the late caller must
+          // reach the same store home, never a Postgres replacement.
           const lateAssociation = engine.getOrCreateRunWaitpoint({
             runId: cached.id,
             projectId: env.project.id,
@@ -163,19 +135,8 @@ describe("storeWaitpointSharedResultRetention", () => {
             blockingViaBatch: true,
           });
           if (!crash) {
-            // Annotation marking now shares the child's lifecycle lock with this late caller.
-            // It must wait at that lock rather than issue a competing SQL marker update.
-            // Catches: the eager producer writing the annotations marker outside the child's run lock.
-            await expect
-              .poll(() => lockAttempts, {
-                timeout: 5000,
-                interval: 10,
-                message: "late caller never retried the child's run lock",
-              })
-              .toBeGreaterThanOrEqual(2);
-            expect(await waiters()).toHaveLength(1);
+            expect((await lateAssociation).id).toBe(waitpointId);
             unlock();
-            await lockOwner;
           }
           const association = await lateAssociation;
           expect(association.id).toBe(waitpointId);
@@ -253,10 +214,7 @@ describe("storeWaitpointSharedResultRetention", () => {
           );
         } finally {
           unlock?.();
-          await lockOwner?.catch(() => {});
           await eagerOutcome?.catch(() => {});
-          monitor?.disconnect();
-          monitorClient?.disconnect();
           await engine.quit();
           await store.quit();
           await snapshotStore.quit();

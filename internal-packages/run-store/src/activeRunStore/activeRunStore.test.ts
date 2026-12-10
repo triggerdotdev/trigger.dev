@@ -190,6 +190,7 @@ const READ_ARGUMENTS: ReadonlySet<string> = new Set([
   "findTaskRunAttempt",
   "findTaskRunCheckpointById",
   "findBatchTaskRunById",
+  "findBatchTaskRunOptionsById",
   "findBatchTaskRunByFriendlyId",
   "findBatchTaskRunByIdempotencyKey",
   "findManyWaitpoints",

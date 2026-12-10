@@ -1578,7 +1578,12 @@ export class RunEngine {
                   createdAt: new Date(),
                 }
               : undefined,
-            annotations,
+            // A store RUN waitpoint is decided before this create, so the child's sticky
+            // waitpoint-store marker is written in the INSERT rather than by a later UPDATE.
+            annotations:
+              runWaitpointPlan?.plan.residency === "store"
+                ? { ...annotations, waitpointsOnStore: true }
+                : annotations,
           },
           snapshot: {
             id: initialSnapshotId,
@@ -1672,6 +1677,8 @@ export class RunEngine {
               // won before publication. Parent registration must not accept a pending source for a child
               // whose cancellation already finished without finding an association.
               if (runWaitpointPlan?.plan.residency === "store") {
+                // The child committed with its marker; association skips the marker UPDATE.
+                this.waitpointSystem.rememberStoreMarkedRun(taskRunId);
                 await this.waitpointSystem.createAssociatedWaitpointRecord({
                   runId: taskRunId,
                   data: runWaitpointPlan.plan.data,
@@ -1819,6 +1826,8 @@ export class RunEngine {
             // won before publication. Parent registration must not accept a pending source for a child
             // whose cancellation already finished without finding an association.
             if (runWaitpointPlan?.plan.residency === "store") {
+              // The child committed with its marker; association skips the marker UPDATE.
+              this.waitpointSystem.rememberStoreMarkedRun(taskRunId);
               await this.waitpointSystem.createAssociatedWaitpointRecord({
                 runId: taskRunId,
                 data: runWaitpointPlan.plan.data,
@@ -2214,6 +2223,10 @@ export class RunEngine {
             resumeParentOnCompletion,
             taskEventStore,
             runTags: tags && tags.length > 0 ? tags : undefined,
+            // Mint-time marker, as in trigger(): no post-create UPDATE for a store RUN waitpoint.
+            ...(runWaitpointPlan?.plan.residency === "store"
+              ? { annotations: { waitpointsOnStore: true } }
+              : {}),
           },
           associatedWaitpoint:
             runWaitpointPlan?.plan.residency === "store" ? undefined : waitpointData,
@@ -2243,6 +2256,8 @@ export class RunEngine {
             if (resumeParentOnCompletion && parentTaskRunId && waitpointData) {
               const waitpointId = waitpointData.id;
               if (runWaitpointPlan?.plan.residency === "store") {
+                // The child committed with its marker; association skips the marker UPDATE.
+                this.waitpointSystem.rememberStoreMarkedRun(taskRunId);
                 await this.waitpointSystem.createAssociatedWaitpointRecord({
                   runId: taskRunId,
                   data: runWaitpointPlan.plan.data,
@@ -2301,6 +2316,8 @@ export class RunEngine {
           if (resumeParentOnCompletion && parentTaskRunId && waitpointData) {
             const waitpointId = waitpointData.id;
             if (runWaitpointPlan?.plan.residency === "store") {
+              // The child committed with its marker; association skips the marker UPDATE.
+              this.waitpointSystem.rememberStoreMarkedRun(taskRunId);
               await this.waitpointSystem.createAssociatedWaitpointRecord({
                 runId: taskRunId,
                 data: runWaitpointPlan.plan.data,

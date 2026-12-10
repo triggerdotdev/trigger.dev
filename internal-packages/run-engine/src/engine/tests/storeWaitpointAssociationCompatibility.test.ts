@@ -509,6 +509,9 @@ describe("storeWaitpointAssociationCompatibility", () => {
         const engine = makeEngine(prisma, redisOptions, { store, snapshotStore });
         const routingReads = vi.spyOn(engine.waitpointSystem, "isStoreRoutingEnabled");
         const batchReads = vi.spyOn(engine.waitpointSystem, "nativeBatchWaitpointId");
+        // Catches: each child of an older batch reading the whole header row (payload, run ids).
+        const fullHeaderReads = vi.spyOn(engine.runStore, "findBatchTaskRunById");
+        const optionsReads = vi.spyOn(engine.runStore, "findBatchTaskRunOptionsById");
         try {
           const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
           const orgId = env.organization.id;
@@ -534,6 +537,8 @@ describe("storeWaitpointAssociationCompatibility", () => {
             });
             routingReads.mockClear();
             batchReads.mockClear();
+            fullHeaderReads.mockClear();
+            optionsReads.mockClear();
             const waitpoint = await engine.getOrCreateRunWaitpoint({
               runId: child.id,
               projectId: env.project.id,
@@ -548,6 +553,11 @@ describe("storeWaitpointAssociationCompatibility", () => {
               [routingReads.mock.calls.length, batchReads.mock.calls.length],
               friendlyId
             ).toEqual([1, 1]);
+            // The header has no store waitpoint, so nothing is cached: each child reads it, options only.
+            expect(
+              [fullHeaderReads.mock.calls.length, optionsReads.mock.calls.length],
+              friendlyId
+            ).toEqual([0, 1]);
             expect(parseWaitpointId(waitpoint.id).format, friendlyId).toBe("legacy");
             expect(
               await prisma.waitpoint.count({ where: { completedByTaskRunId: child.id } }),

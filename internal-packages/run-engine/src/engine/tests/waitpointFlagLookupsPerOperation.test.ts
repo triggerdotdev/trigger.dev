@@ -5,7 +5,7 @@ import { containerTest } from "@internal/testcontainers";
 import { trace } from "@internal/tracing";
 import type { PrismaClient } from "@trigger.dev/database";
 import { setTimeout } from "node:timers/promises";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { RunEngine } from "../index.js";
 import type { RunEngineOptions } from "../types.js";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
@@ -205,7 +205,8 @@ describe("waitpoint flag lookups per operation", () => {
   );
 
   // Catches: the reused disabled decision leaking into an enabled org's terminal cleanup. An enabled
-  // org's finalization releases the run's remaining blockers; a flag-off org's leaves them.
+  // org's finalization runs the terminal cleanup; a flag-off org's does not. Either way a successful
+  // completion leaves the run's Postgres edges: unblocking deletes them.
   containerTest.for([true, false])(
     "a successful completion still runs the enabled terminal cleanup (org enabled=%s)",
     async (orgEnabled, { prisma, postgresContainer, redisOptions }) => {
@@ -216,15 +217,15 @@ describe("waitpoint flag lookups per operation", () => {
       });
       try {
         const { run, blocked } = await blockedRun(engine, env, prisma);
+        const cleanup = vi.spyOn(engine.waitpointSystem, "cleanupBlockersAfterAttemptFailure");
         const completed = await engine.completeRunAttempt({
           runId: run.id,
           snapshotId: blocked.id,
           completion: { id: run.id, ok: true, output: '{"ok":1}', outputType: "application/json" },
         });
         expect(completed.snapshot.executionStatus).toBe("FINISHED");
-        expect(await prisma.taskRunWaitpoint.count({ where: { taskRunId: run.id } })).toBe(
-          orgEnabled ? 0 : 1
-        );
+        expect(cleanup.mock.calls.length > 0, "terminal cleanup ran").toBe(orgEnabled);
+        expect(await prisma.taskRunWaitpoint.count({ where: { taskRunId: run.id } })).toBe(1);
       } finally {
         await engine.quit();
         await counter.client.$disconnect();

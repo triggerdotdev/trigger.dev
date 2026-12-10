@@ -837,253 +837,313 @@ export class RunAttemptSystem {
       this.$.tracer,
       "#completeRunAttemptSuccess",
       async (span) => {
-        return this.$.runLock.lock("attemptSucceeded", [runId], async () => {
-          const latestSnapshot = await getLatestExecutionSnapshot(
-            prisma,
-            runId,
-            this.$.runStore,
-            environmentId,
-            undefined,
-            { skipCompletedWaitpoints: true }
-          );
-
-          if (attemptNumber !== undefined && attemptNumber !== latestSnapshot.attemptNumber) {
-            throw new ServiceValidationError("Completion attempt does not match snapshot", 400);
-          }
-
-          if (latestSnapshot.id !== snapshotId) {
-            return this.#settleOrRefuseStaleCompletion({
+        // Set from this completion's primary run read: a run this read proves unmarked skips the
+        // separate marker reads of its cleanup, association lookup and terminal release.
+        let releaseMarkerObservation: (() => void) | undefined;
+        try {
+          return await this.$.runLock.lock("attemptSucceeded", [runId], async () => {
+            const latestSnapshot = await getLatestExecutionSnapshot(
+              prisma,
               runId,
-              snapshotId,
-              latestSnapshot,
-              completion,
-              workerId,
-              runnerId,
+              this.$.runStore,
               environmentId,
-              tx: prisma,
-            });
-          }
+              undefined,
+              { skipCompletedWaitpoints: true }
+            );
 
-          if (latestSnapshot.executionStatus === "FINISHED") {
-            throw new ServiceValidationError("Run is already finished", 400);
-          }
-
-          await this.#notifyMetadataUpdated(runId, completion);
-
-          span.setAttribute("completionStatus", completion.ok);
-          span.setAttribute("runId", runId);
-
-          const completedAt = new Date();
-
-          // Read current usage totals on the owning primary (read-your-writes; a replica lags)
-          const currentRun = await this.$.runStore.findRunOnPrimary(
-            { id: runId },
-            {
-              select: {
-                usageDurationMs: true,
-                costInCents: true,
-                machinePreset: true,
-              },
+            if (attemptNumber !== undefined && attemptNumber !== latestSnapshot.attemptNumber) {
+              throw new ServiceValidationError("Completion attempt does not match snapshot", 400);
             }
-          );
 
-          if (!currentRun) {
-            throw new ServiceValidationError("Run not found", 404);
-          }
-
-          // Calculate new usage totals
-          const updatedUsage = this.#calculateUpdatedUsage({
-            runId,
-            currentUsageDurationMs: currentRun.usageDurationMs,
-            currentCostInCents: currentRun.costInCents,
-            attemptDurationMs: completion.usage?.durationMs ?? 0,
-            machinePresetName: currentRun.machinePreset,
-            environmentType: latestSnapshot.environmentType,
-          });
-
-          await this.#scheduleFinalizationGuard(runId);
-
-          // A run can reach successful completion while a store block and its watchers are still installed
-          // (a completion racing an in-flight block). FINISHED is terminal for that block, but store
-          // watcher keys have no TTL, so without an explicit release the block leaks forever. Arm a
-          // write-ahead cleanup obligation for the EXACT observed block BEFORE the terminal transition, so a
-          // crash after FINISHED commits but before the inline release still converges. Dark by
-          // construction: a never-enabled org resolves no block and a run with no store block arms nothing,
-          // adding no MemoryDB read or new Postgres cleanup while disabled. Enabled successful completions
-          // may release legacy edges as part of the terminal cleanup.
-          const waitpointStoreEnabledAtSuccess = await this.waitpointSystem.isWaitpointStoreEnabled(
-            latestSnapshot.organizationId
-          );
-          const successCleanupObligation = waitpointStoreEnabledAtSuccess
-            ? await this.waitpointSystem.armBlockerCleanupObligation({
+            if (latestSnapshot.id !== snapshotId) {
+              return this.#settleOrRefuseStaleCompletion({
                 runId,
-                organizationId: latestSnapshot.organizationId,
-                transitionId: SnapshotId.generate().id,
-              })
-            : undefined;
-
-          const run = await this.$.runStore.completeAttemptSuccess(
-            runId,
-            {
-              completedAt,
-              output: completion.output,
-              outputType: completion.outputType,
-              usageDurationMs: updatedUsage.usageDurationMs,
-              costInCents: updatedUsage.costInCents,
-              snapshot: {
-                ...this.executionSnapshotSystem.nextSnapshotIdentity(latestSnapshot, runId),
-                executionStatus: "FINISHED",
-                description: "Task completed successfully",
-                snapshotRoute: snapshotRouteFromSnapshot(latestSnapshot),
-                runStatus: "COMPLETED_SUCCESSFULLY",
-                attemptNumber: latestSnapshot.attemptNumber,
-                environmentId: latestSnapshot.environmentId,
-                environmentType: latestSnapshot.environmentType,
-                projectId: latestSnapshot.projectId,
-                organizationId: latestSnapshot.organizationId,
+                snapshotId,
+                latestSnapshot,
+                completion,
                 workerId,
                 runnerId,
-              },
-            },
-            {
-              select: {
-                id: true,
-                friendlyId: true,
-                status: true,
-                attemptNumber: true,
-                spanId: true,
-                updatedAt: true,
-                associatedWaitpoint: {
-                  select: {
-                    id: true,
-                  },
+                environmentId,
+                tx: prisma,
+              });
+            }
+
+            if (latestSnapshot.executionStatus === "FINISHED") {
+              throw new ServiceValidationError("Run is already finished", 400);
+            }
+
+            await this.#notifyMetadataUpdated(runId, completion);
+
+            span.setAttribute("completionStatus", completion.ok);
+            span.setAttribute("runId", runId);
+
+            const completedAt = new Date();
+
+            // Read current usage totals on the owning primary (read-your-writes; a replica lags)
+            const currentRun = await this.$.runStore.findRunOnPrimary(
+              { id: runId },
+              {
+                select: {
+                  usageDurationMs: true,
+                  costInCents: true,
+                  machinePreset: true,
+                  annotations: true,
                 },
-                batchId: true,
-                createdAt: true,
-                completedAt: true,
-                taskEventStore: true,
-                parentTaskRunId: true,
-                usageDurationMs: true,
-                costInCents: true,
-                runtimeEnvironmentId: true,
-                projectId: true,
-              },
-            },
-            prisma
-          );
+              }
+            );
 
-          const env = await this.$.controlPlaneResolver.resolveEnv(run.runtimeEnvironmentId);
-
-          if (!env) {
-            throw new ServiceValidationError("Task run environment not found", 404);
-          }
-
-          const newSnapshot = await getLatestExecutionSnapshot(
-            prisma,
-            runId,
-            this.$.runStore,
-            undefined,
-            latestSnapshot.organizationId
-          );
-
-          await this.$.runQueue.acknowledgeMessage(env.organizationId, runId);
-
-          // We need to manually emit this as we created the final snapshot as part of the task run update
-          this.$.eventBus.emit("executionSnapshotCreated", {
-            time: newSnapshot.createdAt,
-            run: {
-              id: newSnapshot.runId,
-            },
-            snapshot: {
-              ...newSnapshot,
-              completedWaitpointIds: newSnapshot.completedWaitpoints.map((wp) => wp.id),
-            },
-          });
-
-          // Complete the waitpoint if it exists (runs without waiting parents have no waitpoint). A store
-          // RUN waitpoint has no Postgres row, so resolve the id from the run anchor via the shared
-          // association-discovery helper; the completion then routes to the owning store by id shape.
-          const associatedWaitpointId =
-            run.associatedWaitpoint?.id ??
-            (this.waitpointSystem.isStoreRoutingWired &&
-            // Reuse only the disabled decision; enabled work must recheck after the terminal write.
-            waitpointStoreEnabledAtSuccess &&
-            (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
-              ? await this.waitpointSystem.resolveAssociatedRunWaitpointId({
-                  runId,
-                  organizationId: env.organizationId,
-                })
-              : undefined);
-          if (associatedWaitpointId) {
-            await this.waitpointSystem.completeWaitpoint({
-              id: associatedWaitpointId,
-              // Store replay fingerprints the output, so an empty string must match the durable run.
-              // Keep the existing truthiness behavior for legacy waitpoints.
-              output: (
-                classifyWaitpointCoordinator(associatedWaitpointId) === "store" &&
-                this.waitpointSystem.isStoreRoutingWired &&
-                (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
-                  ? completion.output != null
-                  : completion.output
-              )
-                ? { value: completion.output!, type: completion.outputType, isError: false }
-                : undefined,
-              organizationId: env.organizationId,
-            });
-          }
-
-          this.$.eventBus.emit("runSucceeded", {
-            time: completedAt,
-            run: {
-              id: runId,
-              status: run.status,
-              spanId: run.spanId,
-              output: completion.output,
-              outputType: completion.outputType,
-              createdAt: run.createdAt,
-              completedAt: run.completedAt,
-              taskEventStore: run.taskEventStore,
-              usageDurationMs: run.usageDurationMs,
-              costInCents: run.costInCents,
-              updatedAt: run.updatedAt,
-              attemptNumber: run.attemptNumber ?? 1,
-            },
-            organization: {
-              id: env.organizationId,
-            },
-            project: {
-              id: run.projectId,
-            },
-            environment: {
-              id: run.runtimeEnvironmentId,
-            },
-          });
-
-          await this.#finalizeRun(
-            run,
-            latestSnapshot.organizationId,
-            waitpointStoreEnabledAtSuccess
-          );
-
-          // Release the store block terminal-first AFTER the durable FINISHED transition and every success
-          // side effect, and only if the pre-commit arm observed a block. Gated on the obligation so a
-          // legacy/never-enabled/no-block run makes no store call and gains no cleanup. A throw here leaves
-          // the run finalized and the armed obligation to re-drive the release (idempotent, fenced).
-          if (successCleanupObligation) {
-            await this.waitpointSystem.settleBlockerCleanupAfterAttemptFailure({
-              obligation: successCleanupObligation,
+            if (!currentRun) {
+              throw new ServiceValidationError("Run not found", 404);
+            }
+            // This primary read already carries the waitpoint store marker. A marked run is remembered;
+            // an unmarked one is held as unmarked until the lock is released, since only a marker write
+            // under this run's lock can change it.
+            releaseMarkerObservation = this.waitpointSystem.observeRunAnnotationsUnderLock(
               runId,
-              organizationId: latestSnapshot.organizationId,
-              outcome: "terminal",
-            });
-          }
+              currentRun.annotations
+            );
 
-          return {
-            attemptStatus: "RUN_FINISHED",
-            snapshot: newSnapshot,
-            run,
-          };
-        });
+            // Calculate new usage totals
+            const updatedUsage = this.#calculateUpdatedUsage({
+              runId,
+              currentUsageDurationMs: currentRun.usageDurationMs,
+              currentCostInCents: currentRun.costInCents,
+              attemptDurationMs: completion.usage?.durationMs ?? 0,
+              machinePresetName: currentRun.machinePreset,
+              environmentType: latestSnapshot.environmentType,
+            });
+
+            await this.#scheduleFinalizationGuard(runId);
+
+            // A run can reach successful completion while a store block and its watchers are still installed
+            // (a completion racing an in-flight block). FINISHED is terminal for that block, but store
+            // watcher keys have no TTL, so without an explicit release the block leaks forever. Arm a
+            // write-ahead cleanup obligation for the EXACT observed block BEFORE the terminal transition, so a
+            // crash after FINISHED commits but before the inline release still converges. Dark by
+            // construction: a never-enabled org resolves no block and a run with no store block arms nothing,
+            // adding no MemoryDB read or new Postgres cleanup while disabled. Enabled successful completions
+            // may release legacy edges as part of the terminal cleanup.
+            const waitpointStoreEnabledAtSuccess =
+              await this.waitpointSystem.isWaitpointStoreEnabled(latestSnapshot.organizationId);
+            const successCleanupObligation = waitpointStoreEnabledAtSuccess
+              ? await this.waitpointSystem.armBlockerCleanupObligation({
+                  runId,
+                  organizationId: latestSnapshot.organizationId,
+                  transitionId: SnapshotId.generate().id,
+                })
+              : undefined;
+
+            // A run has one RUN waitpoint, in Postgres or in the store, and its association can't change
+            // while this run's lock is held. When the store holds it, the Postgres association read on the
+            // terminal write would always miss, so it is left out of the select. The lookup is the same gated
+            // store discovery the completion would otherwise make after the write.
+            // A failed lookup isn't fatal here: the run keeps the Postgres association in the select and
+            // the store is asked after the terminal write, where the finalization guard can replay it.
+            let storeAssociationLookedUp = false;
+            let storeAssociatedWaitpointId: string | undefined;
+            try {
+              if (
+                this.waitpointSystem.isStoreRoutingWired &&
+                waitpointStoreEnabledAtSuccess &&
+                (await this.waitpointSystem.isStoreRoutingEnabled(latestSnapshot.organizationId))
+              ) {
+                storeAssociatedWaitpointId =
+                  await this.waitpointSystem.resolveAssociatedRunWaitpointId({
+                    runId,
+                    organizationId: latestSnapshot.organizationId,
+                  });
+                storeAssociationLookedUp = true;
+              }
+            } catch (error) {
+              storeAssociatedWaitpointId = undefined;
+              this.$.logger.warn(
+                "attemptSucceeded: store association lookup failed before the write",
+                {
+                  runId,
+                  error,
+                }
+              );
+            }
+
+            const run = await this.$.runStore.completeAttemptSuccess(
+              runId,
+              {
+                completedAt,
+                output: completion.output,
+                outputType: completion.outputType,
+                usageDurationMs: updatedUsage.usageDurationMs,
+                costInCents: updatedUsage.costInCents,
+                snapshot: {
+                  ...this.executionSnapshotSystem.nextSnapshotIdentity(latestSnapshot, runId),
+                  executionStatus: "FINISHED",
+                  description: "Task completed successfully",
+                  snapshotRoute: snapshotRouteFromSnapshot(latestSnapshot),
+                  runStatus: "COMPLETED_SUCCESSFULLY",
+                  attemptNumber: latestSnapshot.attemptNumber,
+                  environmentId: latestSnapshot.environmentId,
+                  environmentType: latestSnapshot.environmentType,
+                  projectId: latestSnapshot.projectId,
+                  organizationId: latestSnapshot.organizationId,
+                  workerId,
+                  runnerId,
+                },
+              },
+              {
+                select: {
+                  id: true,
+                  friendlyId: true,
+                  status: true,
+                  attemptNumber: true,
+                  spanId: true,
+                  updatedAt: true,
+                  associatedWaitpoint: storeAssociatedWaitpointId
+                    ? false
+                    : {
+                        select: {
+                          id: true,
+                        },
+                      },
+                  batchId: true,
+                  createdAt: true,
+                  completedAt: true,
+                  taskEventStore: true,
+                  parentTaskRunId: true,
+                  usageDurationMs: true,
+                  costInCents: true,
+                  runtimeEnvironmentId: true,
+                  projectId: true,
+                },
+              },
+              prisma
+            );
+
+            const env = await this.$.controlPlaneResolver.resolveEnv(run.runtimeEnvironmentId);
+
+            if (!env) {
+              throw new ServiceValidationError("Task run environment not found", 404);
+            }
+
+            const newSnapshot = await getLatestExecutionSnapshot(
+              prisma,
+              runId,
+              this.$.runStore,
+              undefined,
+              latestSnapshot.organizationId
+            );
+
+            await this.$.runQueue.acknowledgeMessage(env.organizationId, runId);
+
+            // We need to manually emit this as we created the final snapshot as part of the task run update
+            this.$.eventBus.emit("executionSnapshotCreated", {
+              time: newSnapshot.createdAt,
+              run: {
+                id: newSnapshot.runId,
+              },
+              snapshot: {
+                ...newSnapshot,
+                completedWaitpointIds: newSnapshot.completedWaitpoints.map((wp) => wp.id),
+              },
+            });
+
+            // Complete the waitpoint if it exists (runs without waiting parents have no waitpoint). A store
+            // RUN waitpoint has no Postgres row, so resolve the id from the run anchor via the shared
+            // association-discovery helper; the completion then routes to the owning store by id shape.
+            let associatedWaitpointId = run.associatedWaitpoint?.id;
+            if (!associatedWaitpointId && storeAssociationLookedUp) {
+              // Found before the write; routing is still rechecked after it.
+              associatedWaitpointId =
+                storeAssociatedWaitpointId &&
+                (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
+                  ? storeAssociatedWaitpointId
+                  : undefined;
+            } else if (
+              !associatedWaitpointId &&
+              this.waitpointSystem.isStoreRoutingWired &&
+              // Reuse only the disabled decision; enabled work must recheck after the terminal write.
+              waitpointStoreEnabledAtSuccess &&
+              (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
+            ) {
+              associatedWaitpointId = await this.waitpointSystem.resolveAssociatedRunWaitpointId({
+                runId,
+                organizationId: env.organizationId,
+              });
+            }
+            if (associatedWaitpointId) {
+              await this.waitpointSystem.completeWaitpoint({
+                id: associatedWaitpointId,
+                // Store replay fingerprints the output, so an empty string must match the durable run.
+                // Keep the existing truthiness behavior for legacy waitpoints.
+                output: (
+                  classifyWaitpointCoordinator(associatedWaitpointId) === "store" &&
+                  this.waitpointSystem.isStoreRoutingWired &&
+                  (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
+                    ? completion.output != null
+                    : completion.output
+                )
+                  ? { value: completion.output!, type: completion.outputType, isError: false }
+                  : undefined,
+                organizationId: env.organizationId,
+              });
+            }
+
+            this.$.eventBus.emit("runSucceeded", {
+              time: completedAt,
+              run: {
+                id: runId,
+                status: run.status,
+                spanId: run.spanId,
+                output: completion.output,
+                outputType: completion.outputType,
+                createdAt: run.createdAt,
+                completedAt: run.completedAt,
+                taskEventStore: run.taskEventStore,
+                usageDurationMs: run.usageDurationMs,
+                costInCents: run.costInCents,
+                updatedAt: run.updatedAt,
+                attemptNumber: run.attemptNumber ?? 1,
+              },
+              organization: {
+                id: env.organizationId,
+              },
+              project: {
+                id: run.projectId,
+              },
+              environment: {
+                id: run.runtimeEnvironmentId,
+              },
+            });
+
+            await this.#finalizeRun(
+              run,
+              latestSnapshot.organizationId,
+              waitpointStoreEnabledAtSuccess,
+              true
+            );
+
+            // Release the store block terminal-first AFTER the durable FINISHED transition and every success
+            // side effect, and only if the pre-commit arm observed a block. Gated on the obligation so a
+            // legacy/never-enabled/no-block run makes no store call and gains no cleanup. A throw here leaves
+            // the run finalized and the armed obligation to re-drive the release (idempotent, fenced).
+            if (successCleanupObligation) {
+              await this.waitpointSystem.settleBlockerCleanupAfterAttemptFailure({
+                obligation: successCleanupObligation,
+                runId,
+                organizationId: latestSnapshot.organizationId,
+                outcome: "terminal",
+                succeeded: true,
+              });
+            }
+
+            return {
+              attemptStatus: "RUN_FINISHED",
+              snapshot: newSnapshot,
+              run,
+            };
+          });
+        } finally {
+          // The unmarked observation is only valid while this completion holds the run lock.
+          releaseMarkerObservation?.();
+        }
       },
       {
         attributes: { runId, snapshotId },
@@ -2807,7 +2867,9 @@ export class RunAttemptSystem {
     // The caller's flag decision, made earlier under this run's lock. Only a disabled decision is
     // reused: the run is already terminal and no store blocker can attach under that lock. An enabled
     // decision is rechecked after the terminal write.
-    waitpointStoreEnabled?: boolean
+    waitpointStoreEnabled?: boolean,
+    // The run completed successfully: its Postgres edges stay, as with the store off.
+    succeeded = false
   ) {
     // Finish mutations return a narrow projection; use the tenant context already loaded by the caller.
     organizationId = trustedOrganizationId;
@@ -2825,18 +2887,23 @@ export class RunAttemptSystem {
       waitpointStoreEnabled !== false &&
       (await this.waitpointSystem.isWaitpointStoreEnabled(organizationId))
     ) {
-      await this.#cleanupTerminalWaitpointResults({ id, organizationId });
+      await this.#cleanupTerminalWaitpointResults({ id, organizationId, succeeded });
     }
     await this.$.worker.ack(`ensureRunFinalized:${id}`);
   }
 
   // Callers gate before allocating cleanup input. The existing finalization guard owns replay if
   // terminal result cleanup fails after FINISHED, including older PG parents with shared store children.
-  async #cleanupTerminalWaitpointResults(run: { id: string; organizationId?: string | null }) {
+  async #cleanupTerminalWaitpointResults(run: {
+    id: string;
+    organizationId?: string | null;
+    succeeded?: boolean;
+  }) {
     await this.waitpointSystem.cleanupBlockersAfterAttemptFailure({
       runId: run.id,
       organizationId: run.organizationId ?? undefined,
       outcome: "terminal",
+      succeeded: run.succeeded,
     });
   }
 
@@ -3033,6 +3100,7 @@ export class RunAttemptSystem {
         await this.#cleanupTerminalWaitpointResults({
           id: run.id,
           organizationId: env?.organizationId,
+          succeeded: run.status === "COMPLETED_SUCCESSFULLY",
         });
       }
 

@@ -650,6 +650,33 @@ describe("RoutingRunStore probe at N", () => {
     await expect(router.findRunOrThrow({ spanId: "span_x" })).rejects.toThrow("no run on legacy");
   });
 
+  // Catches: a nullable id-less look-up that asks the legacy store a second time on a full miss.
+  it("asks each store once when every leg of a nullable look-up misses", async () => {
+    const { router, log } = buildNShardRouter(["a"]);
+    await expect(
+      router.findWaitpoint({ where: { environmentId: "env_1", idempotencyKey: "k" } })
+    ).resolves.toBeNull();
+    expect(trace(log).sort()).toEqual([
+      "a:findWaitpoint",
+      "legacy:findWaitpoint",
+      "new:findWaitpoint",
+    ]);
+
+    log.length = 0;
+    await expect(router.findRun({ spanId: "span_x" })).resolves.toBeNull();
+    expect(trace(log).sort()).toEqual(["a:findRun", "legacy:findRun", "new:findRun"]);
+
+    // Only the throwing look-up asks the legacy store again, for its canonical throw.
+    log.length = 0;
+    await expect(router.findRunOrThrow({ spanId: "span_x" })).rejects.toThrow("no run on legacy");
+    expect(trace(log).sort()).toEqual([
+      "a:findRun",
+      "legacy:findRun",
+      "legacy:findRunOrThrow",
+      "new:findRun",
+    ]);
+  });
+
   it("tolerates a failing leg when another leg wins", async () => {
     const log: Call[] = [];
     const broken = fakeStore("a", log);
@@ -1243,6 +1270,169 @@ describe("RoutingRunStore id-less read/route defaults hold at N (never a gen-2 s
       } as never);
       expect(trace(log)).toEqual(["legacy:upsertWaitpoint", "new:updateBatchTaskRun"]);
     }
+  });
+});
+
+describe("RoutingRunStore findBatchTaskRunById asks the id's home store first", () => {
+  // One by-id read per batch item: at three stores the parallel probe sent each to every primary.
+  const threeStores = (
+    log: Call[],
+    batches: Partial<Record<"new" | "legacy" | "a", Record<string, unknown>>> = {}
+  ) =>
+    new RoutingRunStore({
+      new: fakeStore("new", log, { batch: batches.new ?? null }),
+      legacy: fakeStore("legacy", log, { batch: batches.legacy ?? null }),
+      shards: [{ key: "a", store: fakeStore("a", log, { batch: batches.a ?? null }) }],
+      resolveShard: (id: string) => id.split(":")[0]!,
+    });
+
+  it("reads only the shard a gen-2 id names when the batch is there", async () => {
+    const log: Call[] = [];
+    const router = threeStores(log, { a: { id: "a:batch", from: "a" } });
+    const batch = (await router.findBatchTaskRunById("a:batch", undefined, {} as never)) as {
+      from: string;
+    } | null;
+    expect(batch?.from).toBe("a");
+    expect(trace(log)).toEqual(["a:findBatchTaskRunById"]);
+  });
+
+  it("reads only NEW for a run-ops id when the batch is there", async () => {
+    const log: Call[] = [];
+    const router = threeStores(log, { new: { id: "new:batch", from: "new" } });
+    expect(((await router.findBatchTaskRunById("new:batch")) as { from: string })?.from).toBe(
+      "new"
+    );
+    expect(trace(log)).toEqual(["new:findBatchTaskRunById"]);
+  });
+
+  it("probes the other stores when the home store misses", async () => {
+    const log: Call[] = [];
+    const router = threeStores(log, { legacy: { id: "a:stray", from: "legacy" } });
+    const batch = (await router.findBatchTaskRunById("a:stray")) as { from: string } | null;
+    expect(batch?.from).toBe("legacy");
+    expect(log[0]).toEqual({ slot: "a", method: "findBatchTaskRunById" });
+    expect(trace(log.slice(1)).sort()).toEqual([
+      "legacy:findBatchTaskRunById",
+      "new:findBatchTaskRunById",
+    ]);
+  });
+
+  it("returns null after asking every store once when no store has the batch", async () => {
+    const log: Call[] = [];
+    const router = threeStores(log);
+    expect(await router.findBatchTaskRunById("a:missing")).toBeNull();
+    expect(trace(log).sort()).toEqual([
+      "a:findBatchTaskRunById",
+      "legacy:findBatchTaskRunById",
+      "new:findBatchTaskRunById",
+    ]);
+  });
+
+  it("keeps the full probe for a LEGACY-shaped id, which can live on NEW", async () => {
+    const log: Call[] = [];
+    const router = threeStores(log, { new: { id: "legacy:window", from: "new" } });
+    const batch = (await router.findBatchTaskRunById("legacy:window")) as { from: string } | null;
+    expect(batch?.from).toBe("new");
+    expect(trace(log).sort()).toEqual([
+      "a:findBatchTaskRunById",
+      "legacy:findBatchTaskRunById",
+      "new:findBatchTaskRunById",
+    ]);
+  });
+
+  // Catches: a failed home read ending the look-up before another store's copy is read.
+  it("reads the other stores when the home read fails, and returns their copy", async () => {
+    const log: Call[] = [];
+    const broken = fakeStore("a", log);
+    (broken as { findBatchTaskRunById: unknown }).findBatchTaskRunById = () =>
+      Promise.reject(new Error("shard a is down"));
+    const router = new RoutingRunStore({
+      new: fakeStore("new", log),
+      legacy: fakeStore("legacy", log, { batch: { id: "a:dual", from: "legacy" } }),
+      shards: [{ key: "a", store: broken }],
+      resolveShard: (id: string) => id.split(":")[0]!,
+    });
+    const batch = (await router.findBatchTaskRunById("a:dual")) as { from: string } | null;
+    expect(batch?.from).toBe("legacy");
+  });
+
+  // Catches: a failed home read reported as "no batch" instead of as the failure.
+  it("surfaces the home read's failure when no other store has the batch", async () => {
+    const log: Call[] = [];
+    const broken = fakeStore("a", log);
+    (broken as { findBatchTaskRunById: unknown }).findBatchTaskRunById = () =>
+      Promise.reject(new Error("shard a is down"));
+    const router = new RoutingRunStore({
+      new: fakeStore("new", log),
+      legacy: fakeStore("legacy", log),
+      shards: [{ key: "a", store: broken }],
+      resolveShard: (id: string) => id.split(":")[0]!,
+    });
+    await expect(router.findBatchTaskRunById("a:missing")).rejects.toThrow("shard a is down");
+  });
+
+  // Catches: the two legs left after the home miss walked sequentially, so a failing first leg
+  // ends the look-up before the second leg's row is read.
+  it("keeps the remaining legs parallel after a home miss", async () => {
+    const log: Call[] = [];
+    const brokenNew = fakeStore("new", log);
+    (brokenNew as { findBatchTaskRunById: unknown }).findBatchTaskRunById = () =>
+      Promise.reject(new Error("new is down"));
+    const router = new RoutingRunStore({
+      new: brokenNew,
+      legacy: fakeStore("legacy", log, { batch: { id: "a:stray", from: "legacy" } }),
+      shards: [{ key: "a", store: fakeStore("a", log) }],
+      resolveShard: (id: string) => id.split(":")[0]!,
+    });
+    const batch = (await router.findBatchTaskRunById("a:stray")) as { from: string } | null;
+    expect(batch?.from).toBe("legacy");
+  });
+
+  // Catches: an aliased shard whose home miss probes its target database a second time.
+  it("does not ask an aliased shard's target database twice on a miss", async () => {
+    const log: Call[] = [];
+    const router = new RoutingRunStore({
+      new: fakeStore("new", log),
+      legacy: fakeStore("legacy", log),
+      shards: [
+        { key: "a", store: fakeStore("a", log) },
+        { key: "b", store: fakeStore("new", log), aliasOf: "new" },
+      ],
+      resolveShard: (id: string) => id.split(":")[0]!,
+    });
+    expect(await router.findBatchTaskRunById("b:missing")).toBeNull();
+    expect(trace(log).sort()).toEqual([
+      "a:findBatchTaskRunById",
+      "legacy:findBatchTaskRunById",
+      "new:findBatchTaskRunById",
+    ]);
+  });
+
+  // Catches: a shard aliased to LEGACY reading the legacy primary twice on a full miss.
+  it("asks a LEGACY-aliased shard's database once on a miss", async () => {
+    const log: Call[] = [];
+    const router = new RoutingRunStore({
+      new: fakeStore("new", log),
+      legacy: fakeStore("legacy", log),
+      shards: [
+        { key: "a", store: fakeStore("a", log) },
+        { key: "c", store: fakeStore("legacy", log), aliasOf: "legacy" },
+      ],
+      resolveShard: (id: string) => id.split(":")[0]!,
+    });
+    expect(await router.findBatchTaskRunById("c:missing")).toBeNull();
+    expect(trace(log).sort()).toEqual([
+      "a:findBatchTaskRunById",
+      "legacy:findBatchTaskRunById",
+      "new:findBatchTaskRunById",
+    ]);
+  });
+
+  it("keeps the full probe for an id naming an unconfigured shard", async () => {
+    const log: Call[] = [];
+    const router = threeStores(log, { a: { id: "z:batch", from: "a" } });
+    expect(((await router.findBatchTaskRunById("z:batch")) as { from: string })?.from).toBe("a");
+    expect(log).toHaveLength(3);
   });
 });
 
