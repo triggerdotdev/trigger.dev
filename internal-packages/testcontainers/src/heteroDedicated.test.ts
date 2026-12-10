@@ -230,18 +230,35 @@ runArchivePostgresTest(
   120_000
 );
 
-// Catches: the archive migration creating any other relation (table, sequence, view, composite
-// type) or enum type, or an enum whose values differ from today's.
+// Catches: the archive migrations creating any other relation (table, sequence, view, composite
+// type), enum type or routine, an enum whose values differ from today's, or the upsert function
+// losing its owner's rights, its fixed search path or the revoke of execute from PUBLIC.
 runArchivePostgresTest(
-  "archive schema holds only TaskRunArchive and the three enum types its run columns use",
+  "archive schema holds only TaskRunArchive, the three enum types its run columns use and the upsert function",
   async ({ archiveUri }) => {
-    const { tables, enums } = await withClient(archiveUri, async (client) => {
+    const { tables, enums, routines } = await withClient(archiveUri, async (client) => {
       const result = await client.query<{ relname: string }>(
         `SELECT c.relname::text AS relname FROM pg_class c
            JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind NOT IN ('i', 'I')`
       );
-      return { tables: result.rows.map((r) => r.relname), enums: await enumLabels(client) };
+      const routines = await client.query(
+        `SELECT p.proname::text AS name, pg_get_function_identity_arguments(p.oid) AS args,
+                p.prokind::text AS kind, l.lanname::text AS language, p.provolatile::text AS volatility,
+                p.prosecdef AS "securityDefiner", p.proconfig AS config,
+                p.proowner = t.relowner AS "ownedByTableOwner", p.proacl IS NOT NULL AS "hasAcl",
+                EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS "publicEntry"
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+           JOIN pg_language l ON l.oid = p.prolang
+           JOIN pg_class t ON t.oid = '"public"."TaskRunArchive"'::regclass
+          WHERE n.nspname = 'public'`
+      );
+      return {
+        tables: result.rows.map((r) => r.relname),
+        enums: await enumLabels(client),
+        routines: routines.rows,
+      };
     });
     let runOpsEnums: Record<string, string[]> = {};
     await withClonedDatabase(getSharedRunOpsPostgres17(), "archiveCompare", async (runOpsUri) => {
@@ -249,6 +266,20 @@ runArchivePostgresTest(
     });
 
     expect(tables).toEqual(["TaskRunArchive"]);
+    expect(routines).toEqual([
+      {
+        name: "archiveUpsert",
+        args: "inputs jsonb, retention_ms bigint",
+        kind: "f",
+        language: "plpgsql",
+        volatility: "v",
+        securityDefiner: true,
+        config: ["search_path=public, pg_temp"],
+        ownedByTableOwner: true,
+        hasAcl: true,
+        publicEntry: false,
+      },
+    ]);
     expect(Object.keys(enums).sort()).toEqual([
       "RunEngineVersion",
       "RuntimeEnvironmentType",

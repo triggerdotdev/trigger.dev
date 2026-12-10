@@ -20,6 +20,7 @@ export * from "./waitpointKeyTransactionLane.js";
 export * from "./waitpointAnnotations.js";
 export * from "./organizationContext.js";
 export * from "./outflowArchive.js";
+export * from "./archiveSetUpsert.js";
 export * from "./outflowStream.js";
 export * from "./outflowPass.js";
 export * from "./outflowWorker.js";
