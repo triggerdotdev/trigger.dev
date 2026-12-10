@@ -602,8 +602,8 @@ export const webhookSetupPrompts: Partial<Record<WebhookPresetId | WebhookProvid
   ].join("\n"),
   composio: [
     "Composio issues the signing secret. It is in the response when the webhook subscription is created or its secret is rotated, and GET on an existing subscription returns it too; read it from there and store it on Trigger.dev. Don't rotate an existing subscription's secret just to read it.",
-    "Create the subscription in the Composio dashboard or with its API, with the webhook URL as the destination and the trigger events the subscribers need.",
-    "Subscribers' filters compare `event.type`.",
+    "A Composio project has one webhook subscription, so creating a second one fails. List the project's subscriptions first. The enabled events must include `composio.trigger.message` (every trigger event), plus any lifecycle event type the subscribers filter on, such as `composio.connected_account.expired`. If there is no subscription, create one in the Composio dashboard or with its API, with the webhook URL as the destination, payload version V3 and those enabled events. If one exists and already has the webhook URL, payload version V3 and those events, leave it as it is. Otherwise tell the user where it delivers now and, once they agree, update it to the webhook URL and payload version V3, adding the needed event types to its enabled events and keeping the ones it already has.",
+    "For trigger events, subscribers' filters compare `event.metadata.trigger_slug`, for example `GITHUB_COMMIT_EVENT`: with payload version V3, `event.type` is `composio.trigger.message` for every trigger event, so it can't tell triggers apart. For lifecycle events, which have no trigger slug, filters compare `event.type`, for example `composio.connected_account.expired`.",
   ].join("\n"),
   notion: [
     "These settings are in the Notion connection's settings (https://app.notion.com/developers/connections); tell the user each step.",
