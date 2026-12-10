@@ -35,6 +35,8 @@ export const CreateEnvironmentVariables = z.object({
   availability: EnvironmentVariableAvailabilitySchema.optional(),
   variables: z.array(z.object({ key: EnvironmentVariableKey, value: z.string() })),
   lastUpdatedBy: EnvironmentVariableUpdaterSchema.optional(),
+  /** Skips names that exist and builds cannot read, instead of writing them. */
+  fromBuild: z.boolean().optional(),
 });
 
 export type CreateEnvironmentVariables = z.infer<typeof CreateEnvironmentVariables>;
@@ -59,6 +61,8 @@ type Failure = {
 export type CreateResult =
   | {
       success: true;
+      skippedKeys?: string[];
+      writtenKeys?: string[];
     }
   | (Failure & {
       variableErrors?: { key: string; error: string }[];

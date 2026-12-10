@@ -1882,6 +1882,13 @@ export const ImportEnvironmentVariablesRequestBody = z.object({
     z.object({ type: z.literal("user"), userId: z.string() }),
     z.object({ type: z.literal("integration"), integration: z.string() }),
   ]).optional(),
+  /** Set by a deploy. The server then skips existing names that builds cannot read. */
+  fromBuild: z
+    .object({
+      /** The deployment's id, to record the skipped names on it. */
+      deploymentId: z.string().optional(),
+    })
+    .optional(),
 });
 
 export type ImportEnvironmentVariablesRequestBody = z.infer<
@@ -1902,6 +1909,10 @@ export type SetSecretProxyVariableRequestBody = z.infer<typeof SetSecretProxyVar
 
 export const EnvironmentVariableResponseBody = z.object({
   success: z.boolean(),
+  /** For an import from a build: how many names it skipped because builds cannot read them. */
+  skippedCount: z.number().int().optional(),
+  /** For an import that sent parent variables: whether the parent import ran without error. Skipped names count as success. */
+  parentSucceeded: z.boolean().optional(),
 });
 
 export type EnvironmentVariableResponseBody = z.infer<typeof EnvironmentVariableResponseBody>;

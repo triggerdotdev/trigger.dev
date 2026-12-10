@@ -1,3 +1,4 @@
+import cuid from "cuid";
 import { EnvironmentKeyUnavailableError } from "~/services/environmentEncryption/wrapping.server";
 import {
   EMPTY_ENV_VALUES_DISABLED,
@@ -156,6 +157,28 @@ function recordEnvironmentVariableChanges(
       changes: change.changes ?? null,
     });
   }
+}
+
+async function keysHiddenFromBuilds(
+  db: PrismaClientOrTransaction,
+  projectId: string,
+  environmentIds: string[],
+  keys: string[]
+) {
+  const hidden = new Set<string>();
+  for (const environmentId of environmentIds) {
+    const values = await effectiveEnvironmentVariables(
+      db,
+      projectId,
+      environmentId,
+      undefined,
+      keys
+    );
+    for (const value of values) {
+      if (!value.availability.builds) hidden.add(value.key);
+    }
+  }
+  return hidden;
 }
 
 /** Key of a stored value read for the audit log: one variable in one environment. */
@@ -417,6 +440,9 @@ function overlongKeyFailure(keys: string[]): CreateResult {
   };
 }
 
+const CHANGED_MEANWHILE_ERROR =
+  "This environment variable was changed by someone else while your change was being saved. Try again.";
+
 function writeFailure(error: unknown, operation: string, projectId: string) {
   if (!(error instanceof Error) || !error.name.startsWith("PrismaClient")) {
     return {
@@ -439,7 +465,7 @@ function writeFailure(error: unknown, operation: string, projectId: string) {
       conflict: true as const,
       error:
         code === "P2002"
-          ? "This environment variable was changed by someone else while your change was being saved. Try again."
+          ? CHANGED_MEANWHILE_ERROR
           : "This environment variable was deleted while your change was being saved. Try again.",
     };
   }
@@ -880,6 +906,26 @@ export class EnvironmentVariablesRepository implements Repository {
 
     //get rid of variables with an empty key (an empty value is a valid value)
     values = values.filter((v) => v.key.trim() !== "");
+
+    // Before value checks and the override check: a skip never fails, and never names the variable.
+    const skippedKeys: string[] = [];
+    const succeeded = () => ({
+      success: true as const,
+      ...(skippedKeys.length > 0 ? { skippedKeys } : {}),
+      ...(options.fromBuild
+        ? { writtenKeys: values.map((v) => v.key).filter((key) => !skippedKeys.includes(key)) }
+        : {}),
+    });
+    if (options.fromBuild) {
+      const hidden = await keysHiddenFromBuilds(
+        this.prismaClient,
+        projectId,
+        options.environmentIds,
+        values.map((v) => v.key)
+      );
+      skippedKeys.push(...values.filter((v) => hidden.has(v.key)).map((v) => v.key));
+      values = values.filter((v) => !hidden.has(v.key));
+    }
     if (
       values.some((v) => v.value.trim() === "") &&
       // Resolve the existing flag first, preserving its reads and failure behavior.
@@ -897,7 +943,7 @@ export class EnvironmentVariablesRepository implements Repository {
         options.lastUpdatedBy?.type === "integration" &&
         !removedBlacklisted
       ) {
-        return { success: true as const };
+        return succeeded();
       }
     }
     // Vercel sync preserves upstream keys. Only the server can set `via`.
@@ -911,6 +957,7 @@ export class EnvironmentVariablesRepository implements Repository {
       }
     }
     if (values.length === 0) {
+      if (skippedKeys.length > 0) return succeeded();
       return {
         success: false as const,
         error: `You must set at least one valid variable.${
@@ -1007,6 +1054,32 @@ export class EnvironmentVariablesRepository implements Repository {
             return null;
           }
           await this.encryption.assertWrite(tx, [...prepared.values()]);
+          if (options.fromBuild) {
+            // A name created since the lock above is checked under its own lock.
+            let createdMeanwhile = false;
+            if (locked.length === 0) {
+              const inserted =
+                await tx.$executeRaw`INSERT INTO "EnvironmentVariable" (id, "friendlyId", key, "projectId", "updatedAt") VALUES (${cuid()}, ${generateFriendlyId("envvar")}, ${variable.key}, ${projectId}, now()) ON CONFLICT ("projectId", key) DO NOTHING`;
+              createdMeanwhile = inserted === 0;
+              await lockVariableKeys(tx, projectId, [variable.key]);
+            }
+            const hidden = await keysHiddenFromBuilds(tx, projectId, options.environmentIds, [
+              variable.key,
+            ]);
+            if (hidden.has(variable.key)) return "skipped" as const;
+            if (
+              createdMeanwhile &&
+              !options.override &&
+              (await tx.environmentVariableValue.count({
+                where: {
+                  variable: { projectId, key: variable.key },
+                  environmentId: { in: boundedIn(options.environmentIds) },
+                },
+              })) > 0
+            ) {
+              return "conflict" as const;
+            }
+          }
           return this.#writeVariable(tx, projectId, {
             key: variable.key,
             value: variable.value,
@@ -1034,6 +1107,17 @@ export class EnvironmentVariablesRepository implements Repository {
         });
 
         if (committed === null) return overlongKeyFailure([variable.key]);
+        if (committed === "conflict") {
+          return {
+            success: false as const,
+            conflict: true as const,
+            error: CHANGED_MEANWHILE_ERROR,
+          };
+        }
+        if (committed === "skipped") {
+          skippedKeys.push(variable.key);
+          continue;
+        }
 
         // Each variable commits on its own, so a later failure keeps these.
         if (committed) {
@@ -1070,9 +1154,7 @@ export class EnvironmentVariablesRepository implements Repository {
         }
       }
 
-      return {
-        success: true as const,
-      };
+      return succeeded();
     } catch (error) {
       return writeFailure(error, "create", projectId);
     }

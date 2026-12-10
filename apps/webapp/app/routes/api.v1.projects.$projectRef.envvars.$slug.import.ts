@@ -3,6 +3,7 @@ import { json } from "@remix-run/server-runtime";
 import { ImportEnvironmentVariablesRequestBody } from "@trigger.dev/core/v3";
 import { parse } from "dotenv";
 import { z } from "zod";
+import { prisma } from "~/db.server";
 import {
   authenticatedEnvironmentForAuthentication,
   branchNameFromRequest,
@@ -10,9 +11,12 @@ import {
 import {
   authenticateEnvVarApiRequest,
   authorizeEnvVarApiRequest,
+  authorizePatEnvironmentAccess,
 } from "~/services/environmentVariableApiAccess.server";
 import { ENVIRONMENT_VARIABLE_KEY_TOO_LONG_ERROR } from "~/v3/environmentVariableRules.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
+import type { CreateResult } from "~/v3/environmentVariables/repository";
+import { syncSkippedNames } from "~/v3/environmentVariables/syncSkipped";
 
 const ParamsSchema = z.object({
   projectRef: z.string(),
@@ -39,13 +43,14 @@ export async function action({ params, request }: ActionFunctionArgs) {
     branchNameFromRequest(request)
   );
 
+  const ability =
+    authenticationResult.type === "apiKey" && authenticationResult.result.ok
+      ? authenticationResult.result.ability
+      : undefined;
   const denied = await authorizeEnvVarApiRequest({
     request,
     authType: authenticationResult.type,
-    ability:
-      authenticationResult.type === "apiKey" && authenticationResult.result.ok
-        ? authenticationResult.result.ability
-        : undefined,
+    ability,
     organizationId: environment.organizationId,
     projectId: environment.project.id,
     envType: environment.type,
@@ -66,6 +71,46 @@ export async function action({ params, request }: ActionFunctionArgs) {
     return json({ error: "Run tokens cannot write parent environment variables" }, { status: 403 });
   }
 
+  const envType = environment.type;
+  const fromBuild =
+    body.fromBuild !== undefined ||
+    (!!ability?.can("read", { type: "buildEnvVars", envType }) &&
+      !ability.can("read", { type: "envvars", envType }));
+
+  let deploymentRowId: string | undefined;
+  if (body.fromBuild?.deploymentId) {
+    const cannotWriteDeployments = await authorizePatEnvironmentAccess({
+      request,
+      authType: authenticationResult.type,
+      ability,
+      organizationId: environment.organizationId,
+      projectId: environment.project.id,
+      envType: environment.type,
+      resource: "deployments",
+      action: "write",
+    });
+    if (cannotWriteDeployments) return cannotWriteDeployments;
+    const deployment = await prisma.workerDeployment.findFirst({
+      where: { friendlyId: body.fromBuild.deploymentId, environmentId: environment.id },
+      select: { id: true },
+    });
+    if (!deployment) return json({ error: "Deployment not found" }, { status: 404 });
+    deploymentRowId = deployment.id;
+  }
+  const succeeded = async (result: CreateResult, parentResult?: CreateResult) => ({
+    ...(fromBuild
+      ? await recordSkipped(
+          syncSkippedNames({
+            skipped: skippedKeys(result),
+            parentSkipped: skippedKeys(parentResult),
+            writtenForBuilds: result.success ? (result.writtenKeys ?? []) : [],
+          }),
+          deploymentRowId
+        )
+      : { success: true }),
+    ...(body.parentVariables ? { parentSucceeded: parentResult?.success ?? false } : {}),
+  });
+
   const result = await repository.create(
     environment.project.id,
     {
@@ -79,6 +124,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
         value,
       })),
       lastUpdatedBy: body.source,
+      fromBuild,
     },
     { imported: true }
   );
@@ -96,6 +142,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
           value,
         })),
         lastUpdatedBy: body.source,
+        fromBuild,
       },
       { imported: true }
     );
@@ -114,7 +161,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
     }
 
     if (result.success || parentResult.success) {
-      return json({ success: true });
+      return json(await succeeded(result, parentResult));
     } else {
       return json(
         {
@@ -127,13 +174,29 @@ export async function action({ params, request }: ActionFunctionArgs) {
   }
 
   if (result.success) {
-    return json({ success: true });
+    return json(await succeeded(result));
   } else {
     return json(
       { error: result.error, variableErrors: result.variableErrors },
       { status: result.conflict ? 409 : 400 }
     );
   }
+}
+
+function skippedKeys(result: CreateResult | undefined) {
+  return result?.success ? (result.skippedKeys ?? []) : [];
+}
+
+async function recordSkipped(skippedKeys: string[], deploymentId: string | undefined) {
+  if (deploymentId && skippedKeys.length > 0) {
+    await prisma.$executeRaw`
+      UPDATE "WorkerDeployment"
+      SET "syncSkippedEnvVars" = ARRAY(
+        SELECT DISTINCT unnest("syncSkippedEnvVars" || ${skippedKeys}::text[]) ORDER BY 1
+      )
+      WHERE id = ${deploymentId}`;
+  }
+  return { success: true, skippedCount: skippedKeys.length };
 }
 
 async function parseImportBody(request: Request): Promise<ImportEnvironmentVariablesRequestBody> {

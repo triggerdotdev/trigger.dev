@@ -18,7 +18,8 @@ export async function effectiveEnvironmentVariables(
   db: PrismaClientOrTransaction,
   projectId: string,
   environmentId: string,
-  parentEnvironmentId?: string
+  parentEnvironmentId?: string,
+  keys?: string[]
 ) {
   const environment = await db.runtimeEnvironment.findFirst({
     where: { id: environmentId, projectId },
@@ -35,7 +36,7 @@ export async function effectiveEnvironmentVariables(
     orderBy: { id: "asc" },
     where: {
       environmentId: { in: boundedIn(parentId ? [parentId, environmentId] : [environmentId]) },
-      variable: { projectId },
+      variable: { projectId, ...(keys ? { key: { in: boundedIn(keys) } } : {}) },
       environment: { projectId },
     },
     select: {

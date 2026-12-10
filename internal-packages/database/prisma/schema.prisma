@@ -2832,6 +2832,8 @@ model WorkerDeployment {
   /// Encrypted build-time env vars for pre-bundled (fromBundle) deploys, as an
   /// EncryptedSecretValue envelope. Kept for the redeploy window, then cleared by a sweep.
   buildEnvVars        Json?
+  /// Names a variable sync in this deploy did not write, because builds cannot read them
+  syncSkippedEnvVars  String[] @default([])
 
   status WorkerDeploymentStatus @default(PENDING)
   type   WorkerDeploymentType   @default(V1)
