@@ -1,5 +1,14 @@
 # internal-platform
 
+## 4.9.6
+
+### Patch Changes
+
+- The Composio webhook setup prompt now tells coding agents to choose payload version V3, checks for the project's existing webhook subscription and updates it (with the user's OK) instead of creating a second one, and filters on `event.metadata.trigger_slug` instead of `event.type`, which is the same for every V3 trigger event. ([`362fe0b2351d826f8b468a46c07d27bdcf349376`](https://github.com/triggerdotdev/trigger.dev/commit/362fe0b2351d826f8b468a46c07d27bdcf349376))
+- `sandbox` options accept readonly arrays, so a sandbox config shared between tasks can be declared `as const`. ([`8346618cfb5bc886b8bc08b7b2102bbc684d97ac`](https://github.com/triggerdotdev/trigger.dev/commit/8346618cfb5bc886b8bc08b7b2102bbc684d97ac))
+- Realtime stream readers no longer skip records when a connection drops partway through a batch. This affected `streams.read()`, session `.out` readers and chat transports: after the automatic reconnect, the reader resumed past records it had received but not yet delivered. ([`b3926d77d5b4ae92a67486572140d1be2bf5c1da`](https://github.com/triggerdotdev/trigger.dev/commit/b3926d77d5b4ae92a67486572140d1be2bf5c1da))
+- Webhook setup prompts now match each provider's current setup. Stripe webhooks can be set up from the Dashboard by revealing the signing secret there, Discord endpoints verify on the first try because the public key is stored before the Endpoint URL is saved, and Autumn webhooks can be added self-serve without contacting support. ([`3bff272a6929cd0d81da48c5ea4c2c2c73d0da5a`](https://github.com/triggerdotdev/trigger.dev/commit/3bff272a6929cd0d81da48c5ea4c2c2c73d0da5a))
+
 ## 4.9.5
 
 ### Patch Changes

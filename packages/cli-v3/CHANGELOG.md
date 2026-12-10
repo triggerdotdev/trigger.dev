@@ -1,5 +1,20 @@
 # trigger.dev
 
+## 4.9.6
+
+### Patch Changes
+
+- `trigger deploy` no longer fetches the environment's secret key when you are logged in or use a personal or organization access token. It now gets a deploy-only key for the target environment or Preview branch that expires within two hours, and uses it for the whole deploy. Deploys with an environment API key in `TRIGGER_ACCESS_TOKEN` are unchanged. Needs a server that supports deploy keys. ([`a2bf1790d7ad744e0e474afc09a178e4c2d72723`](https://github.com/triggerdotdev/trigger.dev/commit/a2bf1790d7ad744e0e474afc09a178e4c2d72723))
+- The CLI MCP server's anonymous usage analytics now tell apart invalid, rate limited, busy and server failed calls to the query tools. ([`cdba106aa2f9ec89531c08002a35625b712989a4`](https://github.com/triggerdotdev/trigger.dev/commit/cdba106aa2f9ec89531c08002a35625b712989a4))
+- Deployed tasks on `node-22`, `node-24` and `node-26` run on Node.js 22.24.0, 24.24.0 and 26.15.0, the December 2026 security releases. The default `node` runtime moves to 24.24.0. ([`c9e2b9dc6e659a83b6d71880dce70cf247f4658a`](https://github.com/triggerdotdev/trigger.dev/commit/c9e2b9dc6e659a83b6d71880dce70cf247f4658a))
+- The `runs`, `report`, and `promote` commands now use your login token directly instead of fetching an environment secret key. The API checks permissions for the selected environment and branch. ([`e5608cb141dc9254bc73362b97ad9e7343cba599`](https://github.com/triggerdotdev/trigger.dev/commit/e5608cb141dc9254bc73362b97ad9e7343cba599))
+- The `tasks trigger`, `webhooks set-secret`, and `webhooks generate-secret` commands now use your login token directly instead of fetching an environment secret key. The API checks the task, webhook, and run permissions for the selected environment and branch. ([`c91c42be862350f5095939df319cf0bb00d461c8`](https://github.com/triggerdotdev/trigger.dev/commit/c91c42be862350f5095939df319cf0bb00d461c8))
+- Deploys built from a local bundle keep working on servers that do not have the renamed build arguments endpoint yet. ([`81981b16d5751784640347095b805633c7e24625`](https://github.com/triggerdotdev/trigger.dev/commit/81981b16d5751784640347095b805633c7e24625))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.6`
+  - `@trigger.dev/build@4.9.6`
+  - `@trigger.dev/schema-to-json@4.9.6`
+
 ## 4.9.5
 
 ### Patch Changes
