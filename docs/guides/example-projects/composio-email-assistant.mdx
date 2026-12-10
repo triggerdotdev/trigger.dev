@@ -1,0 +1,274 @@
+---
+title: "Reply to Gmail with a Composio agent that waits for your approval"
+sidebarTitle: "Composio email assistant"
+description: "Use Composio's Gmail trigger to start a Trigger.dev AI agent that drafts a reply and a meeting invite for each new email, then waits for your approval before sending."
+---
+
+<iframe
+  width="100%"
+  height="315"
+  src="https://www.youtube.com/embed/kXW9z6r9a18"
+  title="Reply to Gmail with a Composio agent that waits for your approval"
+  allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+  referrerPolicy="strict-origin-when-cross-origin"
+  allowFullScreen
+/>
+
+Build an email assistant that drafts a reply and a meeting invite when a new Gmail message arrives, then waits for you to approve them. Composio sends the new-message event to a Trigger.dev webhook endpoint, which starts a task (a function Trigger.dev runs for you, where each execution is a run). The agent reads the thread, your calendar and your company docs, and nothing is sent until you click Approve.
+
+The full project, built by Shrijal Acharya, is in [executive-assistant-triggerdev-composio](https://github.com/shricodev/executive-assistant-triggerdev-composio). It is a Next.js dashboard with Postgres, the AI SDK and Claude. This guide gets it running in your own accounts.
+
+![A new Gmail message goes through a Composio Gmail trigger to a Trigger.dev webhook endpoint, the composio-events task and the process-email agent, which suspends on a wait token until you approve in the dashboard, then creates the calendar event and sends the reply](/images/composio-email-assistant-diagram.png)
+
+## Prerequisites
+
+- Node.js 22, pnpm and Docker
+- A [Trigger.dev](https://cloud.trigger.dev/) project
+- An Anthropic API key
+- A new, empty [Composio](https://platform.composio.dev/) project. A Composio project has one webhook subscription, and this guide points it at Trigger.dev.
+- A test Gmail inbox
+
+## Set up the project
+
+**1. Clone and install**
+
+```bash
+git clone https://github.com/shricodev/executive-assistant-triggerdev-composio
+cd executive-assistant-triggerdev-composio
+pnpm install
+
+cp .env.example .env.local
+docker compose up -d   # Postgres on localhost:5434
+pnpm db:migrate
+
+npx trigger.dev@latest login
+```
+
+**2. Fill in `.env.local`**
+
+Fill in the empty values in `.env.local`:
+
+```bash .env.local
+DATABASE_URL=postgres://assistant:assistant@localhost:5434/assistant
+APP_URL=http://localhost:3000
+
+BETTER_AUTH_SECRET=        # openssl rand -base64 32
+ALLOWED_EMAILS=you@example.com
+
+TRIGGER_SECRET_KEY=        # tr_dev_... from the API keys page
+TRIGGER_PROJECT_REF=       # proj_... from the project settings
+
+COMPOSIO_API_KEY=
+ANTHROPIC_API_KEY=
+AI_MODEL=claude-sonnet-5-5
+
+APPROVAL_TTL_HOURS=48
+```
+
+`ALLOWED_EMAILS` lists the addresses that can create a dashboard account, separated by commas. Use the development secret key, because the key decides which environment the tasks and the webhook setup talk to.
+
+## Connect Composio
+
+Trigger.dev hosts the endpoint, so the Next.js app has no webhook route. The endpoint and the task that handles its events are in `src/trigger/composio.ts` (trimmed here, see the [full file](https://github.com/shricodev/executive-assistant-triggerdev-composio/blob/main/src/trigger/composio.ts)):
+
+```ts src/trigger/composio.ts
+import { webhook, webhooks } from "@trigger.dev/sdk";
+import { intakeEvent } from "@/lib/events/intake";
+import {
+  composioTriggerEventSchema,
+  type ComposioTriggerEvent,
+} from "@/lib/events/payload";
+import { processEmail } from "./process-email";
+
+/**
+ * The URL Composio delivers to. Trigger.dev hosts it, verifies Composio's
+ * signature with the secret stored on the endpoint, dedupes retries on the
+ * `webhook-id` header and records every delivery.
+ */
+export const composioEndpoint = webhooks.endpoint.define({
+  id: "composio",
+  source: webhooks.composio<ComposioTriggerEvent>(),
+  description: "Composio trigger events for connected Gmail accounts",
+});
+
+export const composioEvents = webhook({
+  id: "composio-events",
+  endpoint: composioEndpoint,
+  // Evaluated by Trigger.dev before a run starts. Everything else Composio
+  // sends is recorded as a FILTERED delivery and costs nothing.
+  filter:
+    "event.type == 'composio.trigger.message' && event.metadata.trigger_slug == 'GMAIL_NEW_GMAIL_MESSAGE'",
+  retry: { maxAttempts: 5 },
+  onEvent: async ({ event, ctx }) => {
+    // The source's event type is a compile-time annotation only.
+    const parsed = composioTriggerEventSchema.safeParse(event);
+    if (!parsed.success) return;
+
+    const result = await intakeEvent(parsed.data, ctx.run.id);
+    if (result.outcome !== "accepted") return;
+
+    // The key makes a retried attempt of this run reuse the workflow run the
+    // first attempt started instead of starting a second one.
+    await processEmail.trigger(
+      { requestId: result.requestId },
+      {
+        idempotencyKey: `process-email:${result.requestId}`,
+        tags: [`request:${result.requestId}`, `user:${result.userId}`],
+      },
+    );
+  },
+});
+```
+
+`intakeEvent()` drops mail the inbox sent itself, promotions, `no-reply@` senders and messages it has already seen. Accepted mail goes to a second task, `process-email`, because that run can wait two days for a decision.
+
+**1. Start Trigger.dev**
+
+Start the dev server and leave it running. The first start registers the `composio` endpoint in your dev environment.
+
+```bash
+pnpm trigger:dev
+```
+
+**2. Connect Composio to the endpoint**
+
+In a second terminal, run the setup script:
+
+```bash
+pnpm webhooks:setup
+```
+
+The script sets the endpoint URL as the Composio webhook with payload version V3 and stores Composio's signing secret on the endpoint, so the secret never goes into `.env`. When it finishes, the endpoint's signing secret shows as Ready on the Webhooks page.
+
+If the project already delivers somewhere else, the script stops unless you pass `--force`. To set it up by hand, see [Connect a provider](/webhooks/connect).
+
+![The Composio project's webhook settings, with the Trigger.dev endpoint URL, payload version V3 and the composio.trigger.message event](/images/composio-email-assistant-composio-webhook.png)
+
+![The Webhooks page in Trigger.dev, with the composio endpoint active and its signing secret Ready](/images/composio-email-assistant-endpoint.png)
+
+## Connect Gmail and Google Calendar
+
+**1. Start the dashboard**
+
+Start the dashboard in a third terminal:
+
+```bash
+pnpm dev   # http://localhost:3000
+```
+
+**2. Connect your accounts**
+
+Create an account with an address from `ALLOWED_EMAILS`, open Settings, and click Connect for Gmail and then for Google Calendar. Use a test inbox.
+
+Connect from this page, not from the Composio dashboard. The app creates the `GMAIL_NEW_GMAIL_MESSAGE` trigger for the account, and connections made in the Composio dashboard belong to a different user ID, so the app would not find them.
+
+Settings then shows whether Composio made the trigger realtime or polling. A new account uses UTC and 9 to 5 working hours, so set your timezone on the same page before you test. The agent only proposes meetings inside those hours.
+
+## Limit the agent and wait for approval
+
+The model gets two read-only Composio tools, set in `src/lib/composio/client.ts`. It has no tool that sends mail or creates events.
+
+```ts src/lib/composio/client.ts
+// The model may only ever be handed these. Everything that writes to Gmail or
+// Calendar is called from code after an approval, never exposed as a tool.
+export const AGENT_TOOLS = {
+  gmail: ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"],
+  googlecalendar: ["GOOGLECALENDAR_FREE_BUSY_QUERY"],
+} as const;
+```
+
+It also gets `getCompanyContext`, which reads the markdown files in `demo-data/`. They describe a made-up company, so replace them with your own pricing and policies.
+
+When a proposal is ready, `src/trigger/process-email.ts` creates a wait token and a Gmail draft, then suspends the run on the token. A wait token pauses a run until something completes it or the timeout passes.
+
+```ts src/trigger/process-email.ts
+const expiresAt = new Date(Date.now() + env().APPROVAL_TTL_HOURS * 3_600_000);
+
+// Keyed so a retried attempt gets the same token instead of a second one.
+const token = await wait.createToken({
+  timeout: expiresAt,
+  idempotencyKey: `approval:${request.id}:${version}`,
+  tags: [`request:${request.id}`],
+});
+
+// ...
+
+const result = await wait.forToken<DecisionPayload>(approval.waitTokenId);
+```
+
+The Approve and Reject buttons call a server action in `src/app/(dashboard)/approvals/actions.ts`. It saves the decision to the database, then completes the token. Editing the reply first saves a new version with its own Gmail draft, and that version reuses the same token. The `version` in the token's idempotency key counts the agent's proposals, not your edits.
+
+```ts src/app/(dashboard)/approvals/actions.ts
+const result = await decide({ ...parsed.data, userId: user.id });
+
+// ...
+
+await wait.completeToken<DecisionPayload>(tokenId, { decision: parsed.data.decision });
+```
+
+The run reads the decision from the database and checks the calendar again. If the slot was taken during the wait, nothing is sent and the agent proposes a new time. Otherwise the run creates the event and sends the draft. If nobody decides within `APPROVAL_TTL_HOURS`, the proposal expires and the draft is deleted.
+
+![A proposal in the dashboard's Approvals page, with the original email, the proposed reply and the Approve and send and Reject buttons](/images/composio-email-assistant-approval.png)
+
+## Send a test email
+
+**1. Check that unsigned requests are rejected**
+
+Send an unsigned request to the endpoint first, using the Webhook URL from the endpoint's page. Trigger.dev returns a `400`, and no delivery or run is created.
+
+```bash
+curl --include --request POST "https://webhooks.trigger.dev/webhooks/v1/ingest/<id>" \
+  --header "Content-Type: application/json" \
+  --data '{}'
+```
+
+**2. Send an email**
+
+With `pnpm trigger:dev` and `pnpm dev` both running, send this from a second account to the connected inbox:
+
+```txt
+Hey, could you share pricing for a 20-person team? Are you free for a call next week?
+```
+
+**3. Watch the runs and approve**
+
+In Trigger.dev, open Webhooks and select `composio`. With a realtime trigger the delivery shows up about 40 seconds after the email, and a polling trigger takes longer. The delivery links to the `composio-events` run it started.
+
+![A succeeded delivery on the composio endpoint, with the Composio event payload and a link to the run it started](/images/composio-email-assistant-delivery.png)
+
+From that run, open the `process-email` run. The trace shows the model and tool calls and the Gmail draft, and the run is waiting on the token. Open the proposal under Approvals in the dashboard and click Approve and send.
+
+![The process-email run trace, with the Claude calls, getCompanyContext and GOOGLECALENDAR_FREE_BUSY_QUERY tool calls, the Gmail draft, the wait for the token, and the calendar recheck, event and reply after approval](/images/composio-email-assistant-trace.png)
+
+<Note>
+  Keep `pnpm trigger:dev` running until you approve. Locally, the waiting run lives in that process,
+  and stopping it ends the run, so the Approve button has nothing to resume.
+</Note>
+
+The run resumes. The reply appears in the Gmail thread and the event on the calendar.
+
+![The approved reply in the Gmail thread and the meeting on Google Calendar](/images/composio-email-assistant-result.png)
+
+If nothing happens, check these:
+
+- The email came from the connected inbox. Its own mail is ignored so the assistant's replies do not start new runs.
+- The email went to Spam. The trigger only watches the inbox, and moving the message out of Spam afterwards does not start a run, so send a new one.
+- The delivery is `FILTERED`. Confirm that the Composio subscription uses payload version V3.
+- There is no delivery at all. Check that Settings shows Gmail as connected, then run `pnpm webhooks:setup` again.
+
+Prompts and replies are recorded on the trace in development. Set `AI_TRACE_CONTENT=false` to keep prompts and replies out of the AI spans. The original email still appears in the webhook delivery and in the `composio-events` run payload.
+
+A waiting run resumes on the code version it started with, so send a new email after you change `process-email`.
+
+## Deploy to production
+
+Each Trigger.dev environment has its own endpoint URL and signing secret. Use a second Composio project for production, because the development one already delivers to your dev endpoint.
+
+1. Create a Postgres database that the dashboard and the tasks can both reach, then run `DATABASE_URL=... pnpm db:migrate`.
+2. Add `DATABASE_URL`, `APP_URL`, `COMPOSIO_API_KEY` and `ANTHROPIC_API_KEY` to the Trigger.dev production environment, then run `pnpm trigger:deploy`.
+3. Deploy the Next.js app with every variable from `.env.example`, using the production `TRIGGER_SECRET_KEY`.
+4. Run `TRIGGER_SECRET_KEY=tr_prod_... COMPOSIO_API_KEY=... pnpm webhooks:setup` to connect the production Composio project to the production endpoint.
+5. Set `APP_URL` to the dashboard's public URL. If you only get that URL after the first deploy, set it and deploy the dashboard again. Connecting accounts sends you back to `APP_URL`.
+6. Sign in to the deployed dashboard and connect Gmail and Google Calendar in Settings. Connecting Gmail creates the `GMAIL_NEW_GMAIL_MESSAGE` trigger in the production Composio project.
+
+See the [webhooks overview](/webhooks/overview), [webhook verification](/webhooks/verification) and [wait tokens](/wait-for-token) for more on each part.
