@@ -1,6 +1,7 @@
 import type {
   BillingAddOns,
   BillingController,
+  BillingCreditBalance,
   BillingCustomer,
   BillingCustomerError,
   BillingMonthlyUsage,
@@ -43,6 +44,10 @@ class BillingFallbackController implements BillingController {
   }
 
   getAddOns(): ResultAsync<BillingAddOns, BillingUsageError> {
+    return errAsync("feature_disabled");
+  }
+
+  getCreditBalance(): ResultAsync<BillingCreditBalance, BillingUsageError> {
     return errAsync("feature_disabled");
   }
 

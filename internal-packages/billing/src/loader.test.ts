@@ -74,6 +74,14 @@ function makeStubController(overrides: Partial<BillingController> = {}): Billing
     forgetUsageFrom() {
       return okAsync(undefined);
     },
+    getCreditBalance(organizationId) {
+      return okAsync({
+        organizationId,
+        fetchedAt: "2026-10-14T00:00:00.000Z",
+        granted: 500,
+        remaining: 500,
+      });
+    },
     ...overrides,
   };
   return stub;

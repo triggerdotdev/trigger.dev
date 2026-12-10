@@ -90,6 +90,14 @@ export type BillingUsageWindow = {
   lineItems: BillingInvoiceLineItem[];
 };
 
+/** The credit an org can spend now (its plan's monthly credit plus any extra credit), in the credit type's units. */
+export type BillingCreditBalance = {
+  organizationId: string;
+  fetchedAt: string;
+  granted: number;
+  remaining: number;
+};
+
 export type BillingUsageMonthParams = {
   organizationId: string;
   month: string;
@@ -230,6 +238,8 @@ export interface BillingController {
   ): ResultAsync<BillingProjectUsage, BillingUsageError>;
 
   getAddOns(params: BillingUsageMonthParams): ResultAsync<BillingAddOns, BillingUsageError>;
+
+  getCreditBalance(organizationId: string): ResultAsync<BillingCreditBalance, BillingUsageError>;
 
   /** Drops the org's cached usage for the current month, e.g. after a plan change. Never fails. */
   clearCurrentMonthUsage(organizationId: string): ResultAsync<void, never>;

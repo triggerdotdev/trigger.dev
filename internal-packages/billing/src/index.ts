@@ -1,6 +1,7 @@
 import type {
   BillingAddOns,
   BillingController,
+  BillingCreditBalance,
   BillingCustomer,
   BillingCustomerError,
   BillingMonthlyUsage,
@@ -22,6 +23,7 @@ export type {
   BillingAddOnLine,
   BillingAddOns,
   BillingController,
+  BillingCreditBalance,
   BillingCreditType,
   BillingCurrency,
   BillingCustomer,
@@ -160,6 +162,10 @@ export class LazyController implements BillingController {
 
   getAddOns(params: BillingUsageMonthParams): ResultAsync<BillingAddOns, BillingUsageError> {
     return this.call((c) => c.getAddOns(params));
+  }
+
+  getCreditBalance(organizationId: string): ResultAsync<BillingCreditBalance, BillingUsageError> {
+    return this.call((c) => c.getCreditBalance(organizationId));
   }
 
   clearCurrentMonthUsage(organizationId: string): ResultAsync<void, never> {

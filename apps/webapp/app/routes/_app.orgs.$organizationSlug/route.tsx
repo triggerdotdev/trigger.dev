@@ -9,11 +9,14 @@ import { useTypedMatchesData } from "~/hooks/useTypedMatchData";
 import { OrganizationsPresenter } from "~/presenters/OrganizationsPresenter.server";
 import { RegionsPresenter, type Region } from "~/presenters/v3/RegionsPresenter.server";
 import { isUsingAuditLogPlugin } from "~/services/auditLogs/auditLogs.server";
+import { getCreditBalance } from "~/services/freeCreditBalance.server";
+import { freeUsageFromBalance } from "~/services/freeCreditBalance";
 import { getImpersonationId } from "~/services/impersonation.server";
 import {
   getCachedUsage,
   getBillingLimit,
   getCurrentPlan,
+  getEntitlement,
   getUnpaidInvoices,
 } from "~/services/platform.v3.server";
 import { rbac } from "~/services/rbac.server";
@@ -150,6 +153,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 
   const shouldLoadRegions = !!projectParam && !!environment && environment.type !== "DEVELOPMENT";
 
+  const planRead = getCurrentPlan(organization.id);
   const [
     sessionAuth,
     plan,
@@ -162,6 +166,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     usingCouponsPlugin,
     usingAuditLogPlugin,
     unpaidInvoices,
+    freeCredit,
   ] = await Promise.all([
     rbac
       .authenticateSession(request, {
@@ -169,7 +174,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         organizationId: organization.id,
       })
       .catch(() => ({ ok: false as const, reason: "unauthorized" as const })),
-    getCurrentPlan(organization.id),
+    planRead,
     getCachedUsage(organization.id, { from: firstDayOfMonth, to: firstDayOfNextMonth }),
     getBillingLimit(organization.id),
     prisma.metricsDashboard.findMany({
@@ -194,6 +199,18 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     isUsingCouponsPlugin(),
     isUsingAuditLogPlugin(),
     getUnpaidInvoices(organization.id),
+    planRead.then((current) =>
+      current?.v3Subscription && !current.v3Subscription.isPaying
+        ? Promise.all([
+            getCreditBalance(organization.id),
+            getEntitlement(organization.id),
+            prisma.organization.findFirst({
+              where: { id: organization.id },
+              select: { runsEnabled: true },
+            }),
+          ])
+        : undefined
+    ),
   ]);
   const userCanManageBillingLimits = sessionAuth.ok
     ? canManageBillingLimits(sessionAuth.ability)
@@ -215,6 +232,14 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   if (plan?.v3Subscription && !plan.v3Subscription.isPaying && plan.v3Subscription.plan && usage) {
     hasExceededFreeTier = usage.cents > plan.v3Subscription.plan.limits.includedUsage;
     usagePercentage = usage.cents / plan.v3Subscription.plan.limits.includedUsage;
+  }
+  const metronome = freeUsageFromBalance(freeCredit?.[0], {
+    runAccessDenied: freeCredit?.[1]?.hasAccess === false,
+    runsDisabled: freeCredit?.[2]?.runsEnabled === false,
+  });
+  if (metronome) {
+    hasExceededFreeTier = metronome.hasExceededFreeTier;
+    usagePercentage = metronome.usagePercentage;
   }
 
   // Derive metric dashboard limit from plan, fallback to 3

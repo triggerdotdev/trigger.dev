@@ -235,6 +235,7 @@ export type {
   BillingProjectUsageDay,
   BillingProjectUsageLine,
   BillingProjectUsage,
+  BillingCreditBalance,
 } from "./billing.js";
 
 export type {
