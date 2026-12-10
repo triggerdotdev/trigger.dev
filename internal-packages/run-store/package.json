@@ -20,6 +20,7 @@
     "pg": "8.15.6"
   },
   "devDependencies": {
+    "@internal/replication": "workspace:*",
     "@internal/run-archive-database": "workspace:*",
     "@internal/run-ops-database": "workspace:*",
     "@internal/testcontainers": "workspace:*",

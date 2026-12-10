@@ -705,6 +705,23 @@ export const heteroRunOpsWithRedisTest = test.extend<HeteroRunOpsWithRedisContex
   redisOptions,
 });
 
+type RunArchiveWithRunOpsAndRedisContext = HeteroRunOpsWithRedisContext &
+  RunArchivePostgresTestContext;
+
+// heteroRunOpsWithRedisTest plus a per-test clone of the archive database.
+export const runArchiveWithRunOpsAndRedisTest = test.extend<RunArchiveWithRunOpsAndRedisContext>({
+  ...heteroRunOpsFixtures,
+  archivePostgresContainer: async ({}, use) => {
+    await use((await getSharedRunArchivePostgres17()).container);
+  },
+  archiveUri: async ({}, use) => {
+    await withClonedDatabase(getSharedRunArchivePostgres17(), "runArchive", use);
+  },
+  redisContainer: [bootWorkerRedis, { scope: "worker" }],
+  resetRedis: [flushRedis, { auto: true }],
+  redisOptions,
+});
+
 type RedisTestContext = {
   redisContainer: StartedRedisContainer;
   resetRedis: void;
