@@ -443,7 +443,8 @@ export async function authenticateApiKeyRequest(
  */
 export type ApiKeyScopeAuthorization = {
   action: string;
-  resource: RbacResource;
+  /** Several resources: any one of them authorizes the request. */
+  resource: RbacResource | RbacResource[];
   allowJWT?: boolean;
   allowPreviewParent?: boolean;
   allowRunToken?: boolean;
@@ -454,9 +455,14 @@ export type ApiKeyScopeAuthorization = {
 // environment's variables: deployed runs receive the current root key, so
 // either would let the old key recover its replacement. It also can't read
 // variables, which may hold secrets updated after the rotation.
-function isDeniedDuringGraceWindow(action: string, resource: RbacResource): boolean {
-  if (resource.type === "envvars") return true;
-  return resource.type === "deployments" && action !== "read";
+function isDeniedDuringGraceWindow(
+  action: string,
+  resource: RbacResource | RbacResource[]
+): boolean {
+  return [resource].flat().some((candidate) => {
+    if (candidate.type === "envvars" || candidate.type === "buildEnvVars") return true;
+    return candidate.type === "deployments" && action !== "read";
+  });
 }
 
 export async function authenticateApiKeyWithScope(

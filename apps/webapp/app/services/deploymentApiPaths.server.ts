@@ -6,6 +6,7 @@ export const deploymentApiPaths: (RegExp | string)[] = [
   /^\/api\/v1\/projects\/[^/]+\/(dev|staging|prod|preview)$/,
   /^\/api\/v1\/projects\/[^/]+\/(dev|staging|prod|preview)\/deploy-settings$/,
   /^\/api\/v1\/projects\/[^/]+\/envvars$/,
+  /^\/api\/v1\/projects\/[^/]+\/build-envvars$/,
   /^\/api\/v1\/projects\/[^/]+\/envvars\/[^/]+\/import$/,
   /^\/api\/v1\/projects\/[^/]+\/branches$/,
   /^\/api\/v1\/projects\/[^/]+\/branches\/archive$/,

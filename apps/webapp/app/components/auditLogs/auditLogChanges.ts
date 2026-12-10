@@ -39,6 +39,7 @@ const FIELDS: Record<string, { label: string; format: Format; none?: string }> =
   copiedFromEnvironmentId: { label: "", format: "hidden" },
   reason: { label: "Reason", format: "text" },
   archivedBranchKeysRotated: { label: "Archived branch keys rotated", format: "text" },
+  buildVariablesOnly: { label: "Build variables only", format: "yesNo" },
 };
 
 type Recorded = string | number | boolean | null;

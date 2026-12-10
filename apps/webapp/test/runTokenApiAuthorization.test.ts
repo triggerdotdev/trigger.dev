@@ -317,6 +317,7 @@ describe("run-token API authorization", () => {
     const { environment, project } = await seedDeployedEnvironment();
     const token = await tokenFor(environment);
     const envvars = await import("~/routes/api.v1.projects.$projectRef.envvars");
+    const buildEnvvars = await import("~/routes/api.v1.projects.$projectRef.build-envvars");
     const deployments = await import("~/routes/api.v1.deployments");
     const registry =
       await import("~/routes/api.v1.deployments.$deploymentId.generate-registry-credentials");
@@ -329,6 +330,15 @@ describe("run-token API authorization", () => {
     expect(
       (
         await envvars.loader({
+          request: request(),
+          params: { projectRef: project.externalRef },
+          context: {},
+        })
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await buildEnvvars.loader({
           request: request(),
           params: { projectRef: project.externalRef },
           context: {},

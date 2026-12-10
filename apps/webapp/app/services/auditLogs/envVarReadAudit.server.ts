@@ -29,6 +29,8 @@ export type EnvironmentVariableReadInput = {
   environmentType: AuditLogEnvironmentType;
   /** `environment` for a listing, `environment_variable` (id, key name) for one key. */
   target: AuditLogTarget;
+  /** The read returned only the values available in builds. */
+  buildVariablesOnly?: boolean;
 };
 
 export type ReadRollup = {
@@ -100,6 +102,7 @@ function rollupKey(
     input.action,
     input.target.type,
     input.target.id,
+    input.buildVariablesOnly === true,
     identity?.actor?.type,
     identity?.actor?.id,
     identity?.credential?.kind,
@@ -148,6 +151,7 @@ function recordRead(input: EnvironmentVariableReadInput, shouldRecord: () => boo
       environmentId: input.environmentId,
       environmentType: input.environmentType,
       target: input.target,
+      ...(input.buildVariablesOnly ? { changes: { buildVariablesOnly: true } } : {}),
     });
   } catch (error) {
     // Auditing must never fail a read.

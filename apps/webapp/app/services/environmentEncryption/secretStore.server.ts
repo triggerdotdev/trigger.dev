@@ -166,6 +166,14 @@ export class EnvironmentSecretStore {
     return this.#parse(schema, rows);
   }
 
+  /** Decrypts rows read elsewhere, e.g. in a transaction that must not wait on KMS. */
+  async parseSecrets<T>(
+    schema: z.Schema<T>,
+    rows: Array<{ key: string; value: unknown; version: string }>
+  ) {
+    return this.#parse(schema, rows);
+  }
+
   async getSecretsByKeys<T>(schema: z.Schema<T>, keys: string[]) {
     if (!keys.length) return [];
     keys.forEach((key) => this.#context(key));

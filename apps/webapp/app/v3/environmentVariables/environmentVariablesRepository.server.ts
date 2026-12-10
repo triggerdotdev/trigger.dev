@@ -44,6 +44,7 @@ import {
 import { environmentEncryption } from "~/services/environmentEncryption/instance.server";
 import {
   EnvironmentSecretStore,
+  protectedSecretKeys,
   secretKeyPolicies,
 } from "~/services/environmentEncryption/secretStore.server";
 import type {
@@ -1885,6 +1886,56 @@ export class EnvironmentVariablesRepository implements Repository {
     };
   }
 
+  /** The values whose effective setting makes them available in builds. Never a Vault value. */
+  async resolveBuildEnvironmentVariables(
+    projectId: string,
+    environmentId: string,
+    parentEnvironmentId?: string
+  ) {
+    const environmentIds = parentEnvironmentId
+      ? [parentEnvironmentId, environmentId]
+      : [environmentId];
+    // Settings and secrets from one snapshot; decryption can wait on KMS, so it runs after.
+    const snapshot = await $transaction(
+      this.prismaClient,
+      "resolveBuildEnvironmentVariables",
+      async (tx) => {
+        const values = await effectiveEnvironmentVariables(
+          tx,
+          projectId,
+          environmentId,
+          parentEnvironmentId
+        );
+        const keys = values
+          .filter((value) => value.availability.builds)
+          .map((value) => value.secretKey);
+        return {
+          rows: keys.length
+            ? await tx.secretStore.findMany({ where: { key: { in: boundedIn(keys) } } })
+            : [],
+          protectedKeys: await protectedSecretKeys(tx, projectId, environmentIds),
+        };
+      },
+      { isolationLevel: "RepeatableRead" }
+    );
+    if (!snapshot) throw new Error("Failed to read build environment variables");
+    const secrets = await this.#secretStore(
+      this.prismaClient,
+      projectId,
+      environmentIds,
+      undefined,
+      snapshot.protectedKeys
+    ).parseSecrets(SecretValue, snapshot.rows);
+    // Branch values last, so a branch value wins when a rename maps two keys to one name.
+    const branchPrefix = secretKeyEnvironmentPrefix(projectId, environmentId);
+    secrets.sort(
+      (a, b) => Number(a.key.startsWith(branchPrefix)) - Number(b.key.startsWith(branchPrefix))
+    );
+    return removeBlacklistedVariables(
+      secrets.map((secret) => ({ key: parseSecretKey(secret.key).key, value: secret.value.secret }))
+    );
+  }
+
   async getEnvironmentVariables(
     projectId: string,
     environmentId: string,
@@ -2365,23 +2416,45 @@ export async function resolveVariablesForEnvironment(
     .variables;
 }
 
+export async function resolveBuildVariablesForEnvironment(
+  runtimeEnvironment: RuntimeEnvironmentForEnvRepo,
+  parentEnvironment?: RuntimeEnvironmentForEnvRepo
+) {
+  return (
+    await prepareVariablesForEnvironment(runtimeEnvironment, parentEnvironment, {
+      buildsOnly: true,
+    })
+  ).variables;
+}
+
 export async function prepareVariablesForEnvironment(
   runtimeEnvironment: RuntimeEnvironmentForEnvRepo,
   parentEnvironment?: RuntimeEnvironmentForEnvRepo,
-  options?: { grant?: EnvVarGrant; forRuns?: boolean }
+  options?: { grant?: EnvVarGrant; forRuns?: boolean; buildsOnly?: boolean }
 ) {
-  const resolved = await environmentVariablesRepository.resolveEnvironmentVariables(
-    runtimeEnvironment.projectId,
-    runtimeEnvironment.id,
+  const parentEnvironmentId =
     (runtimeEnvironment.type === "DEVELOPMENT"
       ? runtimeEnvironment.parentEnvironmentId
-      : parentEnvironment?.id) ?? undefined,
-    {
-      readFromReplica: env.CONTROL_PLANE_DEQUEUE_READS_FROM_REPLICA === "1",
-      grant: options?.grant,
-      forRuns: options?.forRuns,
-    }
-  );
+      : parentEnvironment?.id) ?? undefined;
+  const resolved = options?.buildsOnly
+    ? {
+        variables: await environmentVariablesRepository.resolveBuildEnvironmentVariables(
+          runtimeEnvironment.projectId,
+          runtimeEnvironment.id,
+          parentEnvironmentId
+        ),
+        proxyValues: [],
+      }
+    : await environmentVariablesRepository.resolveEnvironmentVariables(
+        runtimeEnvironment.projectId,
+        runtimeEnvironment.id,
+        parentEnvironmentId,
+        {
+          readFromReplica: env.CONTROL_PLANE_DEQUEUE_READS_FROM_REPLICA === "1",
+          grant: options?.grant,
+          forRuns: options?.forRuns,
+        }
+      );
 
   const renames = { OTEL_RESOURCE_ATTRIBUTES: "CUSTOM_OTEL_RESOURCE_ATTRIBUTES" };
   const projectSecrets = renameVariables(resolved.variables, renames);

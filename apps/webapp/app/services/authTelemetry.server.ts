@@ -169,7 +169,7 @@ function bearerToken(request: Request): string | undefined {
 
 export async function authenticateAuthorizeBearerWithTelemetry(
   request: Request,
-  check: { action: string; resource: RbacResource },
+  check: { action: string; resource: RbacResource | RbacResource[] },
   options: BearerAuthOptions
 ) {
   // Keep authentication telemetry consistent with apiBuilder: a valid

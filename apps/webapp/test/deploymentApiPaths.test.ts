@@ -26,6 +26,7 @@ describe("deploymentApiPaths", () => {
       "/api/v1/projects/proj_abc123/prod",
       "/api/v1/projects/proj_abc123/preview",
       "/api/v1/projects/proj_abc123/envvars",
+      "/api/v1/projects/proj_abc123/build-envvars",
       "/api/v1/projects/proj_abc123/envvars/prod/import",
       "/api/v1/projects/proj_abc123/branches",
       "/api/v1/projects/proj_abc123/branches/archive",
@@ -58,6 +59,7 @@ describe("deploymentApiPaths", () => {
       "/api/v1/projects/proj_abc123/prod/jwt",
       "/api/v1/projects/proj_abc123/envvars/prod",
       "/api/v1/projects/proj_abc123/envvars/prod/MY_VAR",
+      "/api/v1/projects/proj_abc123/build-envvars/prod",
       "/api/v1/schedules",
       "/api/v1/queues/queue_123",
     ];
