@@ -99,6 +99,7 @@ The run resumes with `{ approved, reviewer }` as `result.output`. To let the rev
 - **No compute is used.** The run is checkpointed, and time spent in `wait.forToken` doesn't count towards compute usage or [`maxDuration`](/runs/max-duration). See [Wait](/wait) for how waits affect concurrency.
 - **Deploys don't interrupt the run.** A run is [locked to the version](/versioning#version-locking) it started on, so it resumes on that code even if you deploy in the meantime.
 - **A timeout ends the wait.** If the token isn't completed before its `timeout`, `result.ok` is `false` and the run continues.
+- **Open connections are closed if the run is checkpointed.** A deployed run that keeps waiting is checkpointed, and the checkpoint closes the run's network connections, such as the connections in a database pool. Memory is restored on resume, so your client objects still exist, but they have to reconnect. A wait that finishes quickly can resume before a checkpoint happens, and runs in `trigger dev` aren't checkpointed, so their connections can stay open. See [Database connections](/database-connections#release-connections-at-a-wait) for how to set up a pool for this.
 
 ### Other ways to add human approval
 
@@ -202,7 +203,7 @@ The `publicAccessToken` returned by `wait.createToken()` is scoped to that speci
   browser](#completing-from-the-browser) pattern instead.
 </Warning>
 
-Or you can make an HTTP POST request to the `url` it returns. This is an HTTP callback:
+Or you can make an HTTP POST request to the `url` it returns. This is an HTTP callback. A POST to a token that is already completed returns `200` and doesn't change its output.
 
 ```ts
 import { wait } from "@trigger.dev/sdk";
@@ -238,8 +239,9 @@ The `createToken` function accepts an object with the following properties:
 </ParamField>
 
 <ParamField query="idempotencyKey" type="string" optional>
-  An idempotency key for the token. If provided, the token will be completed with the same payload
-  if the same idempotency key is used again.
+  An idempotency key for the token. If you call `createToken` again with the same key before it
+  expires, you get the existing token back, with the same `id`, and `isCached` is `true`. If that
+  token is already completed, `wait.forToken` returns its output straight away.
 </ParamField>
 
 <ParamField query="idempotencyKeyTTL" type="string" optional>
@@ -308,6 +310,8 @@ The `completeToken` function returns an object with the following properties:
 <ParamField query="success" type="boolean">
   Whether the token was completed successfully.
 </ParamField>
+
+Completing a token that is already completed or timed out does nothing. The call still returns `{ success: true }`, and the token keeps its first output.
 
 ### Example
 

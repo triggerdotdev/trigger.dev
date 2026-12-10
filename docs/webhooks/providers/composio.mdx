@@ -1,0 +1,50 @@
+---
+title: "Composio webhooks"
+sidebarTitle: "Composio"
+description: "Receive and verify Composio trigger events with Trigger.dev. Check the Standard Webhooks signature and run a task for each Composio trigger, filtered on event.metadata.trigger_slug."
+---
+
+**`webhooks.composio()` verifies the Standard Webhooks signature Composio sends in the `webhook-*` headers on every request.**
+
+<Note>
+  Use `@trigger.dev/sdk` 4.8.6 or later. Earlier versions base64-decode the signing secret, but
+  Composio signs with the secret's raw text, so every delivery fails verification. Redeploy
+  existing Composio endpoints with 4.8.6 or later.
+</Note>
+
+```ts /trigger/composio.ts
+import { webhook, webhooks } from "@trigger.dev/sdk";
+
+export const composio = webhooks.endpoint.define({
+  id: "composio",
+  source: webhooks.composio(),
+});
+
+export const composioEvents = webhook({
+  id: "composio-events",
+  endpoint: composio,
+  filter: "event.metadata.trigger_slug == 'GITHUB_COMMIT_EVENT'",
+  onEvent: async ({ event }) => {
+    console.log(event);
+  },
+});
+```
+
+| Setting | Value |
+| --- | --- |
+| Source | `webhooks.composio()` |
+| Verification | Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), keyed with the secret's raw text |
+| Credential | Signing secret issued by Composio |
+| Event type | `event.metadata.trigger_slug` (payload version V3) |
+| Composio docs | [Composio docs on receiving trigger events](https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events) |
+
+## Set up Composio
+
+1. Start `trigger dev` or deploy, then copy the endpoint's **Webhook URL** from the **Webhooks** page.
+2. Set the webhook URL as your Composio project's webhook subscription, in the Composio dashboard or with `composio.webhooks.subscriptions.set()`, and choose payload version V3. A Composio project has one webhook subscription, so this replaces the URL already set for the project.
+3. Composio returns the signing secret when the subscription is created or its secret is rotated, and a GET on the subscription returns it too. Choose **Set signing secret** on the Trigger.dev endpoint and paste it. Don't rotate the secret just to read it, because the old secret stops working.
+4. Fire one of your Composio triggers, or send a V3-shaped body from the endpoint's **Test** tab, such as `{ "type": "composio.trigger.message", "metadata": { "trigger_slug": "GITHUB_COMMIT_EVENT" }, "data": {} }`, so the example filter matches. The default test body has no `metadata`, so the example subscriber skips it. Then check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+
+## Filtering on the trigger
+
+With payload version V3, `event.type` is `composio.trigger.message` for every trigger event, `event.metadata.trigger_slug` names the trigger (for example `GITHUB_COMMIT_EVENT`), and the trigger's own fields are in `event.data`. V1 and V2 payloads have no `metadata` object, so a filter on `event.metadata.trigger_slug` never matches them.

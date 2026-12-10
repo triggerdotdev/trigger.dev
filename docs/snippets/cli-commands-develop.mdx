@@ -30,6 +30,20 @@ It is worth noting that each task runs in a separate Node process. This means th
 
 When a build fails, the dev command keeps watching your files and rebuilds as soon as you fix the errors. Until then, new runs use the last version that built successfully.
 
+## Authenticating with an API key
+
+By default, the dev command uses your CLI login. To run it without logging in, set the `TRIGGER_ACCESS_TOKEN` environment variable to your Development environment's API key. It starts with `tr_dev_`. You can find it on the [API keys](https://cloud.trigger.dev/_/apikeys) page with the Development environment selected.
+
+```bash
+TRIGGER_ACCESS_TOKEN=tr_dev_... npx trigger.dev@latest dev
+```
+
+- This needs CLI version 4.9.2 or later.
+- If you use `--branch`, use a key with no restrictions.
+- `TRIGGER_ACCESS_TOKEN` also accepts a Personal Access Token, which starts with `tr_pat_`.
+- An API key isn't a CLI login, so the [7-day login expiry](/cli-login-commands#login-expiry) doesn't apply to it.
+- If you self-host, also set `TRIGGER_API_URL`.
+
 ## Running dev from a coding agent
 
 The dev command detects when a coding agent such as Claude Code, Codex or Gemini CLI is running it, and changes its output so the agent can act on it:

@@ -14,27 +14,19 @@ Everything shows up inline in the run trace you already use to debug runs. There
 
 ## Turn it on
 
-Set `experimental_telemetry: { isEnabled: true }` on the AI SDK call. There is nothing to configure on the Trigger.dev side.
+There is nothing to configure on the Trigger.dev side. What you add to your code depends on your AI SDK version.
 
-<Note>
-  **AI SDK 7** moved span emission out of `ai` core into the `@ai-sdk/otel` adapter. In a task, install `@ai-sdk/otel` and register it once yourself, for example at the top of your task file:
+### AI SDK 7
 
-  ```ts /trigger/summarize.ts
-  import { registerTelemetry } from "ai";
-  import { OpenTelemetry } from "@ai-sdk/otel";
-
-  registerTelemetry(new OpenTelemetry());
-  ```
-
-  Register it the same way in projects with [`chat.agent()`](/ai-chat/overview) runs too: the static import is what includes `@ai-sdk/otel` in your deployed bundle. `chat.agent()` detects the existing registration and won't add a second one.
-
-  Once the adapter is registered, AI SDK 7 traces every call by default, so the per-call flag is optional. To leave a call out, pass `telemetry: { isEnabled: false }` (`telemetry` is the non-deprecated name for `experimental_telemetry`). On AI SDK 5 and 6, `ai` core emits spans directly and no adapter is needed.
-</Note>
+AI SDK 7 moved span emission out of `ai` core into the `@ai-sdk/otel` adapter. In a task, install `@ai-sdk/otel` and register it once yourself with `registerTelemetry()`, for example at the top of your task file. Then set `telemetry: { isEnabled: true }` on the AI SDK call.
 
 ```ts /trigger/summarize.ts
 import { task } from "@trigger.dev/sdk";
-import { generateText } from "ai";
+import { generateText, registerTelemetry } from "ai";
+import { OpenTelemetry } from "@ai-sdk/otel";
 import { openai } from "@ai-sdk/openai";
+
+registerTelemetry(new OpenTelemetry());
 
 export const summarize = task({
   id: "summarize",
@@ -42,7 +34,7 @@ export const summarize = task({
     const result = await generateText({
       model: openai("gpt-6-luna"),
       prompt: `Summarize the following text:\n\n${payload.text}`,
-      experimental_telemetry: { isEnabled: true },
+      telemetry: { isEnabled: true },
     });
 
     return { summary: result.text };
@@ -50,7 +42,17 @@ export const summarize = task({
 });
 ```
 
-Trigger the task and open the run. The `generateText` call appears as a span in the trace. `streamText` and `generateObject` work the same way: add the same `experimental_telemetry` flag to each call you want captured.
+Once the adapter is registered, AI SDK 7 traces every call by default, so the per-call flag is optional. To leave a call out, pass `telemetry: { isEnabled: false }`. `telemetry` is the non-deprecated name for `experimental_telemetry`, which AI SDK 7 still accepts.
+
+Register the adapter the same way in projects with [`chat.agent()`](/ai-chat/overview) runs too: the static import is what includes `@ai-sdk/otel` in your deployed bundle. `chat.agent()` detects the existing registration and won't add a second one.
+
+### AI SDK 5 and 6
+
+On AI SDK 5 and 6, `ai` core emits spans directly and no adapter is needed. Set `experimental_telemetry: { isEnabled: true }` on the call instead. These versions don't have the `telemetry` option.
+
+### See the span
+
+Trigger the task and open the run. The `generateText` call appears as a span in the trace. `streamText` and `generateObject` work the same way. On AI SDK 5 and 6, add the same `experimental_telemetry` flag to each call you want captured.
 
 ## What each span shows
 
