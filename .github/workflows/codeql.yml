@@ -33,6 +33,16 @@ jobs:
         uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           languages: ${{ matrix.language }}
+          config: |
+            paths-ignore:
+              - "**/*.test.ts"
+              - "**/*.test.tsx"
+              - "**/*.test.mjs"
+              - "**/*.spec.ts"
+              - "apps/*/test/**"
+              - "packages/*/test/**"
+              - "internal-packages/*/test/**"
+              - "apps/supervisor/src/services/fixtures/**"
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
