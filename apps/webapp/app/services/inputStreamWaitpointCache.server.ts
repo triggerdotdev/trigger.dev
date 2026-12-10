@@ -79,19 +79,27 @@ export async function getInputStreamWaitpoint(
   }
 }
 
+const DELETE_IF_MATCHES_SCRIPT = `
+  if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+  end
+  return 0
+`;
+
 /**
- * Delete the cache entry for an input stream waitpoint.
- * Called when a waitpoint is completed or timed out.
+ * Delete the cache entry if it still points at `waitpointId`. A plain delete could
+ * remove the mapping for the run's next `.wait()`, registered after this waitpoint completed.
  */
 export async function deleteInputStreamWaitpoint(
   runFriendlyId: string,
-  streamId: string
+  streamId: string,
+  waitpointId: string
 ): Promise<void> {
   if (!redis) return;
 
   try {
     const key = buildKey(runFriendlyId, streamId);
-    await redis.del(key);
+    await redis.eval(DELETE_IF_MATCHES_SCRIPT, 1, key, waitpointId);
   } catch (error) {
     logger.error("Failed to delete input stream waitpoint cache", {
       runFriendlyId,

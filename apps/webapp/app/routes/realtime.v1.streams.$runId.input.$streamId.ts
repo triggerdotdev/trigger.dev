@@ -149,7 +149,7 @@ const { action } = createActionApiRoute(
       };
       if (storeToken) completionInput.onlyIfPending = true;
       await engine.completeWaitpoint(completionInput);
-      await deleteInputStreamWaitpoint(params.runId, params.streamId);
+      await deleteInputStreamWaitpoint(params.runId, params.streamId, waitpointId);
     }
 
     return json({ ok: true });

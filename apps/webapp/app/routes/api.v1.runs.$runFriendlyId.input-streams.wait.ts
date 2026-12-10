@@ -182,7 +182,7 @@ const { action, loader } = createActionApiRoute(
             await engine.completeWaitpoint(completionInput);
 
             // Clean up the Redis cache since we completed it ourselves
-            await deleteInputStreamWaitpoint(run.friendlyId, body.streamId);
+            await deleteInputStreamWaitpoint(run.friendlyId, body.streamId, result.waitpoint.id);
           }
         } catch (error) {
           // Non-fatal: if the S2 check fails, the waitpoint is still PENDING.
