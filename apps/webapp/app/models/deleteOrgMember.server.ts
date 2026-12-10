@@ -109,8 +109,9 @@ export async function deleteOrgMember(
     const apiKeys = credentials.rotatedRootApiKeys.map((rotated) => rotated.apiKey);
 
     // unnest pairs each environment with its own new key, so one UPDATE rotates them all. Dropping
-    // the server signing keys ends the member's server-signed public tokens and callback URLs too;
-    // new keys are created on next use.
+    // the server signing keys ends the member's server-signed public tokens and callback URLs too.
+    // Nothing should sign for them once the member is gone; anything that does gets a 503 until
+    // the backfill gives them new keys.
     await tx.$executeRaw`
       UPDATE "RuntimeEnvironment" e
       SET "apiKey" = rotation.api_key, "serverSigningSecrets" = NULL,

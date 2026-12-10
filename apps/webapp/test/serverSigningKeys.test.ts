@@ -35,7 +35,11 @@ vi.mock("~/db.server", async (original) => {
 
 const ON = { featureFlags: { signWithoutRootKeys: true } };
 
-async function setup(prisma: any, postgresContainer: { getConnectionUri(): string }) {
+async function setup(
+  prisma: any,
+  postgresContainer: { getConnectionUri(): string },
+  { withKeys = true } = {}
+) {
   db.client = prisma;
   const url = postgresContainer.getConnectionUri();
   vi.stubEnv("DATABASE_URL", url);
@@ -52,6 +56,10 @@ async function setup(prisma: any, postgresContainer: { getConnectionUri(): strin
     type: "PRODUCTION",
   });
   const environment = { ...row, organization: ON };
+  if (withKeys) {
+    const { createServerSigningKeys } = await import("~/services/serverSigningKeys.server");
+    await createServerSigningKeys(environment.id, environment.projectId);
+  }
   const { signPublicJwt } = await import("~/services/publicJwtSigning.server");
   const { publicTokenSubject } = await import("~/services/publicTokenSubject.server");
   const { validatePublicJwtKey } = await import("~/services/realtime/jwtAuth.server");
@@ -169,11 +177,11 @@ postgresTest(
   }
 );
 
-/** Catches: verifying waiting on keys a replica doesn't have yet, or creating keys on verify. */
+/** Catches: a callback for an environment without keys failing instead of falling back to root keys. */
 postgresTest(
-  "doesn't create keys when verifying a callback",
+  "verifies callbacks for an environment without keys against its root keys only",
   async ({ prisma, postgresContainer }) => {
-    const { environment } = await setup(prisma, postgresContainer);
+    const { environment } = await setup(prisma, postgresContainer, { withKeys: false });
     const { serverHttpCallbackKey } = await import("~/services/httpCallback.server");
 
     expect(await serverHttpCallbackKey(environment)).toBeUndefined();

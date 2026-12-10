@@ -106,39 +106,35 @@ async function dropIfReplaced(environment: SigningEnvironment): Promise<void> {
   }
   const storedKid = (row?.publicJwtVerificationKey as { kid?: unknown } | null)?.kid;
   const keys = await cached.catch(() => undefined);
-  // Only when the replica has a different key: no key yet means it hasn't caught up.
-  if (typeof storedKid === "string" && keys && storedKid !== keys.kid) {
-    cache.delete(environmentId);
-  }
+  if (keys && storedKid !== keys.kid) cache.delete(environmentId);
 }
 
-/** The environment's keys, created on first use. */
+/**
+ * The environment's keys, for signing. Read from the primary, so the process that revoked them
+ * reloads the new ones. Throws `NoServerSigningKeys` if it has none: keys are created with the
+ * environment, or by the backfill.
+ */
 export function serverSigningKeys(environment: SigningEnvironment): Promise<ServerSigningKeys> {
   return cachedKeys(environment, (environmentId) =>
-    loadOrCreate(environmentId, environment.projectId)
+    loadKeys(prisma, environmentId, environment.projectId)
   );
 }
 
-/** The environment's keys if it has any, read from a replica; never creates them. For verifying. */
+/** The environment's keys if it has any, read from a replica. For verifying. */
 export async function existingServerSigningKeys(
   environment: SigningEnvironment
 ): Promise<ServerSigningKeys | undefined> {
   try {
-    return await cachedKeys(environment, async (environmentId) => {
-      const row = await $replica.runtimeEnvironment.findFirst({
-        where: { id: environmentId },
-        select: { serverSigningSecrets: true },
-      });
-      if (!row?.serverSigningSecrets) throw new NoKeysYet();
-      return open(row.serverSigningSecrets, environmentId, environment.projectId);
-    });
+    return await cachedKeys(environment, (environmentId) =>
+      loadKeys($replica, environmentId, environment.projectId)
+    );
   } catch (error) {
-    if (error instanceof NoKeysYet) return undefined;
+    if (error instanceof NoServerSigningKeys) return undefined;
     throw error;
   }
 }
 
-class NoKeysYet extends Error {}
+class NoServerSigningKeys extends Error {}
 
 function cachedKeys(
   environment: SigningEnvironment,
@@ -148,27 +144,26 @@ function cachedKeys(
   let keys = cache.get(environmentId);
   if (!keys) {
     keys = load(environmentId);
-    // A failure, or no keys yet, isn't kept, so the next request reads again.
+    // A failure, or no keys, isn't kept, so the next request reads again.
     keys.catch(() => cache.delete(environmentId));
     cache.set(environmentId, keys);
   }
   return keys;
 }
 
-async function loadOrCreate(environmentId: string, projectId: string): Promise<ServerSigningKeys> {
-  // The primary, so keys are never created twice because the replica lags.
-  const row = await prisma.runtimeEnvironment.findFirst({
+async function loadKeys(
+  db: typeof prisma | typeof $replica,
+  environmentId: string,
+  projectId: string
+): Promise<ServerSigningKeys> {
+  const row = await db.runtimeEnvironment.findFirst({
     where: { id: environmentId },
     select: { serverSigningSecrets: true },
   });
-  if (row?.serverSigningSecrets) return open(row.serverSigningSecrets, environmentId, projectId);
-
-  await createServerSigningKeys(environmentId, projectId);
-  const winner = await prisma.runtimeEnvironment.findFirstOrThrow({
-    where: { id: environmentId },
-    select: { serverSigningSecrets: true },
-  });
-  return open(winner.serverSigningSecrets, environmentId, projectId);
+  if (!row?.serverSigningSecrets) {
+    throw new NoServerSigningKeys(`Environment ${environmentId} has no server signing keys`);
+  }
+  return open(row.serverSigningSecrets, environmentId, projectId);
 }
 
 /**
@@ -183,7 +178,7 @@ export async function createServerSigningKeys(
     randomBytes(CALLBACK_SECRET_BYTES).toString("hex")
   );
   const sealed = await seal(secrets, environmentId, projectId);
-  // Only fills empty columns, so concurrent creators agree on one set of keys.
+  // Only fills empty columns, so the backfill and environment creation agree on one set of keys.
   const created = await prisma.$executeRaw`
     UPDATE "RuntimeEnvironment"
     SET "serverSigningSecrets" = ${sealed}::jsonb,
