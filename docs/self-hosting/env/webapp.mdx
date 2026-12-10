@@ -244,6 +244,16 @@ mode: "wide"
 | `WEBHOOK_DATABASE_URL`                           | No       | `DATABASE_URL`        | A separate PostgreSQL database for webhook endpoints and deliveries. |
 | `WEBHOOK_DELIVERY_RETENTION_DAYS`                | No       | 30                    | How many days of deliveries the dashboard and API show. It doesn't delete anything: deliveries are kept for `WEBHOOK_DELIVERY_STORAGE_DAYS`, or longer when this is higher. |
 | `WEBHOOK_DELIVERY_STORAGE_DAYS`                  | No       | 30                    | How long deliveries are stored before they're deleted. Must be one of `3`, `7`, `30`, `90`, `180` or `365`; any other value stops the webapp from starting. |
+| **Query concurrency**                            |          |                       |                                                                                                                    |
+| `QUERY_DEFAULT_ORG_CONCURRENCY_LIMIT`            | No       | 3                     | Concurrent queries per project on the Query page and the query API. |
+| `QUERY_GLOBAL_CONCURRENCY_LIMIT`                 | No       | 100                   | Concurrent queries across all projects and all lanes. |
+| `QUERY_MCP_CONCURRENCY_LIMIT`                    | No       | 3                     | Concurrent MCP queries per project. `0` sends MCP queries to the Query page lane. |
+| `QUERY_MCP_CONCURRENCY_MAX_WAIT_MS`              | No       | 5000                  | How long (ms) an MCP query waits for a free slot when its project's MCP limit is reached, before it is refused. Hitting the global limit is refused at once. `0` turns waiting off. |
+| `QUERY_MCP_CONCURRENCY_MAX_WAITERS`              | No       | 5                     | How many MCP queries per project can wait for a slot at once. Further queries are refused at once. `0` turns waiting off. |
+| `QUERY_LOCAL_MCP_LANE_ENABLED`                   | No       | false                 | Lets `query` calls from the local MCP server (the one the CLI starts) use the MCP lane and its wait, sharing the per-project MCP limit with the hosted MCP server. Needs `QUERY_MCP_CONCURRENCY_LIMIT` above `0`. |
+| `METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT`    | No       | 30                    | Concurrent dashboard widget queries per project. |
+| `QUERY_WIDGETS_CONCURRENCY_LIMIT`                | No       | `METRIC_WIDGET_DEFAULT_ORG_CONCURRENCY_LIMIT` | Concurrent dashboard widget queries per project in the widgets lane. Unset uses the widget limit above. `0` returns widgets to the Query page lane. |
+| `ALERTS_QUERY_CONCURRENCY_LIMIT`                 | No       | 2                     | Concurrent alert evaluation queries per project. Minimum `1`. |
 | **Misc**                                         |          |                       |                                                                                                                    |
 | `TRIGGER_TELEMETRY_DISABLED`                     | No       | —                     | Disable telemetry.                                                                                                 |
 | `NODE_MAX_OLD_SPACE_SIZE`                        | No       | 8192                  | Maximum memory allocation for Node.js heap in MiB (e.g. "4096" for 4GB).                                           |
@@ -253,6 +263,12 @@ mode: "wide"
 | `ADMIN_EMAILS`                                   | No       | —                     | Regex of user emails to automatically promote to admin on signup. Does not apply to existing users.                |
 | `ADMIN_DASHBOARD_ENABLED`                        | No       | 1                     | Set to anything other than `1` or `true` to disable the admin dashboard and user impersonation on this instance.   |
 | `EVENT_LOOP_MONITOR_ENABLED`                     | No       | 1                     | Node.js event loop lag monitor.                                                                                    |
+
+## Query concurrency
+
+A query takes a slot for its project in one of four lanes: the Query page and API, MCP, dashboard widgets, and alerts. Each lane has its own per-project limit, and all lanes share one global limit. A query that finds no free slot is refused, except MCP queries, which wait up to `QUERY_MCP_CONCURRENCY_MAX_WAIT_MS` for a slot and are then refused. The wait only covers a project's MCP limit: a query that hits the global limit is refused at once, in every lane, including during a wait.
+
+Widget queries use the widgets lane unless the limit that applies to it is `0` (`QUERY_WIDGETS_CONCURRENCY_LIMIT`, or the widget limit when that is unset). They then share the Query page lane, and the widget limit applies there.
 
 ## Webhooks
 
