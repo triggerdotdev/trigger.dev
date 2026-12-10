@@ -21,7 +21,3 @@ What dev does differently from the built site:
 - `pnpm --filter docs-site build:sdk` once, then `pnpm --filter docs-site build && pnpm --filter docs-site check`: everything CI checks
 
 What a failure means and how to fix it: `AGENTS.md`, "Checks on a docs PR".
-
-## Mintlify (until the switch)
-
-Until the switch, the live site still deploys from Mintlify, which renders neither `<DashboardFigure>` nor `<SdkType>`. `pnpm run dev --filter docs` runs the Mintlify preview at http://localhost:3050.

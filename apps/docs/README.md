@@ -54,7 +54,7 @@ Exit codes: 0 report printed, 1 an API failed, 2 keys missing, 3 no docs events 
 
 ## Deployment
 
-Built and deployed from GitHub Actions only (the host's Git integration is off in `vercel.json`): a workflow outside this repository publishes the docs (docs-only commits on merge, everything else with a `docs-release-*` tag, the rules in `.github/scripts/publish-docs.sh`) and deploys each new publish, checking it with `check-urls`, `check-mcp` and `check-headers` before it takes the production domain. This repository holds no deploy secrets; its `publish-docs.yml` only feeds the previous docs host until the switch. A production build stops if any setting marked "production" below is unset. Preview deployments send `X-Robots-Tag: noindex` (`next.config.mjs`).
+Built and deployed from GitHub Actions only (the host's Git integration is off in `vercel.json`): a workflow outside this repository publishes the docs (docs-only commits on merge, everything else with a `docs-release-*` tag) and deploys each new publish, checking it with `check-urls`, `check-mcp` and `check-headers` before it takes the production domain. This repository holds no deploy secrets. A production build stops if any setting marked "production" below is unset. Preview deployments send `X-Robots-Tag: noindex` (`next.config.mjs`).
 
 ## Settings
 

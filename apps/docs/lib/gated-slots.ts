@@ -49,7 +49,7 @@ export function gatedSlots(src: string): { ids: string[]; errors: string[] } {
       (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") &&
       node.name === "Gated"
     ) {
-      // Exactly the form the docs publisher (.github/scripts/publish-docs.sh) finds slots by.
+      // Exactly the form the docs publisher finds slots by.
       const text = body.slice(node.position?.start.offset, node.position?.end.offset);
       const id = SLOT.exec(text)?.[1];
       if (id !== undefined) ids.push(id);

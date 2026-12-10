@@ -15,6 +15,8 @@ export default {
         "docker/runner/*.cjs",
         "vitest.internal.config.ts",
         "vitest.internal-reports.config.mjs",
+        // Docs snippets the MDX pages import; the docs app loads them, not a module.
+        "docs/snippets/**/*.jsx",
       ],
       // Analyze the shared hook config, not generated hooks that vary between checkouts.
       lefthook: { config: ["lefthook.yml"] },
@@ -129,11 +131,6 @@ export default {
     "packages/trigger-sdk": {
       ignoreFiles: ["src/**/*-cjs.cts", "src/v3/index-browser.mts"],
       ignoreDependencies: ["@ai-sdk/react-v4", "ai-v7", "stripe"],
-    },
-    docs: {
-      entry: ["snippets/**/*.jsx"],
-      // Pages are content the docs app loads, not modules; their code samples aren't this repo's imports.
-      ignoreFiles: ["style.css", "**/*.mdx"],
     },
   },
 } satisfies KnipConfig;
