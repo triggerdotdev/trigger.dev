@@ -56,7 +56,12 @@ type Failure = {
   success: false;
   error: string;
   conflict?: true;
+  /** Refused with `fromBuild` because builds cannot read the value. */
+  hiddenFromBuilds?: true;
 };
+
+export const HIDDEN_FROM_BUILDS_ERROR =
+  "This variable is not available in builds, so a key that can only read build variables cannot change it.";
 
 export type CreateResult =
   | {
@@ -79,6 +84,8 @@ export const EditEnvironmentVariable = z.object({
   ),
   availability: EnvironmentVariableAvailabilitySchema.optional(),
   lastUpdatedBy: EnvironmentVariableUpdaterSchema.optional(),
+  /** Refuses the edit when builds cannot read the value. */
+  fromBuild: z.boolean().optional(),
 });
 export type EditEnvironmentVariable = z.infer<typeof EditEnvironmentVariable>;
 
@@ -210,10 +217,15 @@ export interface Repository {
     parentEnvironmentId?: string,
     options?: { readFromReplica?: boolean }
   ): Promise<EnvironmentVariable[]>;
-  deleteValue(projectId: string, options: DeleteEnvironmentVariableValue): Promise<Result>;
+  deleteValue(
+    projectId: string,
+    options: DeleteEnvironmentVariableValue,
+    deleteOptions?: { fromBuild?: boolean }
+  ): Promise<Result>;
   deleteValues(
     projectId: string,
-    values: DeleteEnvironmentVariableValue[]
+    values: DeleteEnvironmentVariableValue[],
+    deleteOptions?: { fromBuild?: boolean }
   ): Promise<DeleteValuesResult>;
   copyValues(projectId: string, options: CopyEnvironmentVariableValues): Promise<CopyValuesResult>;
 }

@@ -76,6 +76,7 @@ import {
   type EnvironmentVariable,
   type EnvironmentVariableWithSecret,
   type ProjectEnvironmentVariable,
+  HIDDEN_FROM_BUILDS_ERROR,
   type Repository,
   type Result,
 } from "./repository";
@@ -268,6 +269,12 @@ function copiedAvailability(
 }
 
 const AVAILABLE_NOWHERE_ERROR = "A value must be available in runs, in builds or in both.";
+
+const hiddenFromBuildsFailure = {
+  success: false as const,
+  error: HIDDEN_FROM_BUILDS_ERROR,
+  hiddenFromBuilds: true as const,
+};
 
 function nowhereAvailable(availability: EnvironmentVariableAvailability | undefined) {
   return availability !== undefined && !availability.runs && !availability.builds;
@@ -1243,6 +1250,15 @@ export class EnvironmentVariablesRepository implements Repository {
       const committed = await $transaction(this.prismaClient, "edit env var", async (tx) => {
         const changes: EnvironmentVariableChange[] = [];
         await lockVariableKeys(tx, projectId, [environmentVariable.key]);
+        if (options.fromBuild) {
+          const hidden = await keysHiddenFromBuilds(
+            tx,
+            projectId,
+            values.map((value) => value.environmentId),
+            [environmentVariable.key]
+          );
+          if (hidden.has(environmentVariable.key)) return "hidden" as const;
+        }
         for (const value of values) {
           if (await isInVault(tx, projectId, environmentVariable.id, [value.environmentId])) {
             assertVaultValueSize(value.value);
@@ -1356,6 +1372,7 @@ export class EnvironmentVariablesRepository implements Repository {
 
         return changes;
       });
+      if (committed === "hidden") return hiddenFromBuildsFailure;
       if (recordsEvents) recordEnvironmentVariableChanges(projectId, project, committed ?? []);
 
       return {
@@ -2070,7 +2087,11 @@ export class EnvironmentVariablesRepository implements Repository {
     ).variables;
   }
 
-  async deleteValue(projectId: string, options: DeleteEnvironmentVariableValue): Promise<Result> {
+  async deleteValue(
+    projectId: string,
+    options: DeleteEnvironmentVariableValue,
+    { fromBuild = false }: { fromBuild?: boolean } = {}
+  ): Promise<Result> {
     const project = await this.prismaClient.project.findFirst({
       where: {
         id: projectId,
@@ -2087,7 +2108,7 @@ export class EnvironmentVariablesRepository implements Repository {
 
     // Through the batch path, which locks the variable: whether this is its last value is
     // decided inside the transaction, so a value being added meanwhile keeps its variable.
-    const result = await this.deleteValues(projectId, [options]);
+    const result = await this.deleteValues(projectId, [options], { fromBuild });
     if (!result.success) {
       return result;
     }
@@ -2115,7 +2136,8 @@ export class EnvironmentVariablesRepository implements Repository {
    */
   async deleteValues(
     projectId: string,
-    values: DeleteEnvironmentVariableValue[]
+    values: DeleteEnvironmentVariableValue[],
+    { fromBuild = false }: { fromBuild?: boolean } = {}
   ): Promise<DeleteValuesResult> {
     const requested = new Set(values.map((value) => `${value.id}:${value.environmentId}`));
     const variableIds = [...new Set(values.map((value) => value.id))];
@@ -2157,6 +2179,17 @@ export class EnvironmentVariablesRepository implements Repository {
         );
         if (found.length === 0) {
           return [];
+        }
+        if (fromBuild) {
+          for (const { variable, value } of found) {
+            const hidden = await keysHiddenFromBuilds(
+              tx,
+              projectId,
+              [value.environmentId],
+              [variable.key]
+            );
+            if (hidden.size > 0) return "hidden" as const;
+          }
         }
 
         const vaultEnvironmentIds = await keepBranchVaultPolicies(
@@ -2213,6 +2246,7 @@ export class EnvironmentVariablesRepository implements Repository {
       if (!deleted) {
         return { success: false as const, error: "Something went wrong" };
       }
+      if (deleted === "hidden") return hiddenFromBuildsFailure;
 
       if (auditedProject) {
         recordEnvironmentVariableChanges(

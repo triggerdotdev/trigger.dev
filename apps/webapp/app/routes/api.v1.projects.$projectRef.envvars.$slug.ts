@@ -13,8 +13,10 @@ import {
 import {
   authenticateEnvVarApiRequest,
   authorizeEnvVarApiRequest,
+  isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
+import { HIDDEN_FROM_BUILDS_ERROR } from "~/v3/environmentVariables/repository";
 
 const ParamsSchema = z.object({
   projectRef: z.string(),
@@ -76,8 +78,12 @@ export async function action({ params, request }: ActionFunctionArgs) {
         value: body.data.value,
       },
     ],
+    fromBuild: isBuildScopedKey(authenticationResult, environment.type),
   });
 
+  if (result.success && result.skippedKeys?.length) {
+    return json({ error: HIDDEN_FROM_BUILDS_ERROR }, { status: 403 });
+  }
   if (result.success) {
     return json({ success: true });
   } else {

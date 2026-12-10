@@ -12,6 +12,7 @@ import {
   authenticateEnvVarApiRequest,
   authorizeEnvVarApiRequest,
   authorizePatEnvironmentAccess,
+  isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
 import { ENVIRONMENT_VARIABLE_KEY_TOO_LONG_ERROR } from "~/v3/environmentVariableRules.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
@@ -71,11 +72,8 @@ export async function action({ params, request }: ActionFunctionArgs) {
     return json({ error: "Run tokens cannot write parent environment variables" }, { status: 403 });
   }
 
-  const envType = environment.type;
   const fromBuild =
-    body.fromBuild !== undefined ||
-    (!!ability?.can("read", { type: "buildEnvVars", envType }) &&
-      !ability.can("read", { type: "envvars", envType }));
+    body.fromBuild !== undefined || isBuildScopedKey(authenticationResult, environment.type);
 
   let deploymentRowId: string | undefined;
   if (body.fromBuild?.deploymentId) {

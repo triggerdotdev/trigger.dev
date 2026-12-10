@@ -15,6 +15,7 @@ import { logger } from "~/services/logger.server";
 import {
   authenticateEnvVarApiRequest,
   authorizeEnvVarApiRequest,
+  isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
 
@@ -72,18 +73,20 @@ export async function action({ params, request }: ActionFunctionArgs) {
     }
 
     const repository = new EnvironmentVariablesRepository();
+    const fromBuild = isBuildScopedKey(authenticationResult, environment.type);
 
     switch (request.method.toUpperCase()) {
       case "DELETE": {
-        const result = await repository.deleteValue(environment.project.id, {
-          id: variable.id,
-          environmentId: environment.id,
-        });
+        const result = await repository.deleteValue(
+          environment.project.id,
+          { id: variable.id, environmentId: environment.id },
+          { fromBuild }
+        );
 
         if (result.success) {
           return json({ success: true });
         } else {
-          return json({ error: result.error }, { status: result.conflict ? 409 : 400 });
+          return json({ error: result.error }, { status: failureStatus(result) });
         }
       }
       case "PUT":
@@ -108,12 +111,13 @@ export async function action({ params, request }: ActionFunctionArgs) {
             },
           ],
           id: variable.id,
+          fromBuild,
         });
 
         if (result.success) {
           return json({ success: true });
         } else {
-          return json({ error: result.error }, { status: result.conflict ? 409 : 400 });
+          return json({ error: result.error }, { status: failureStatus(result) });
         }
       }
     }
@@ -122,6 +126,10 @@ export async function action({ params, request }: ActionFunctionArgs) {
     logger.error("Failed to update environment variable", { error, projectRef: params.projectRef });
     return json({ error: "Internal Server Error" }, { status: 500 });
   }
+}
+
+function failureStatus(failure: { conflict?: true; hiddenFromBuilds?: true }) {
+  return failure.hiddenFromBuilds ? 403 : failure.conflict ? 409 : 400;
 }
 
 export async function loader({ params, request }: LoaderFunctionArgs) {

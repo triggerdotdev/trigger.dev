@@ -113,6 +113,18 @@ export function authenticateEnvVarApiRequest(
   return authenticateEnvironmentScopedApiRequest(request, action, "envvars", dependencies);
 }
 
+export function isBuildScopedKey(
+  authentication: AuthenticationResult,
+  envType: RuntimeEnvironmentType
+): boolean {
+  if (authentication.type !== "apiKey" || !authentication.result.ok) return false;
+  const { ability } = authentication.result;
+  return (
+    !!ability?.can("read", { type: "buildEnvVars", envType }) &&
+    !ability.can("read", { type: "envvars", envType })
+  );
+}
+
 const RESOURCE_LABELS: Record<EnvironmentScopedResource, string> = {
   envvars: "environment variables",
   apiKeys: "API keys",

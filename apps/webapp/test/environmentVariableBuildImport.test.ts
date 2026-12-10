@@ -6,8 +6,11 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as Database from "~/db.server";
 import type * as Route from "~/routes/api.v1.projects.$projectRef.envvars.$slug.import";
+import type * as CreateRoute from "~/routes/api.v1.projects.$projectRef.envvars.$slug";
+import type * as ValueRoute from "~/routes/api.v1.projects.$projectRef.envvars.$slug.$name";
 import type { EnvironmentVariableAvailability } from "~/v3/environmentVariables/availability";
 import type * as Repository from "~/v3/environmentVariables/environmentVariablesRepository.server";
+import { HIDDEN_FROM_BUILDS_ERROR } from "~/v3/environmentVariables/repository";
 import type * as EnvironmentEncryption from "~/services/environmentEncryption/service.server";
 import { resolveEncryptionKeyring } from "~/utils/encryptionKeyring.server";
 import {
@@ -29,6 +32,8 @@ let database: typeof Database;
 let repositoryModule: typeof Repository;
 let route: typeof Route;
 let environmentEncryption: typeof EnvironmentEncryption;
+let createRoute: typeof CreateRoute;
+let valueRoute: typeof ValueRoute;
 
 beforeAll(async () => {
   container = await createStandalonePostgresContainer();
@@ -44,6 +49,8 @@ beforeAll(async () => {
     await import("~/v3/environmentVariables/environmentVariablesRepository.server");
   route = await import("~/routes/api.v1.projects.$projectRef.envvars.$slug.import");
   environmentEncryption = await import("~/services/environmentEncryption/service.server");
+  createRoute = await import("~/routes/api.v1.projects.$projectRef.envvars.$slug");
+  valueRoute = await import("~/routes/api.v1.projects.$projectRef.envvars.$slug.$name");
 }, 120_000);
 
 afterAll(async () => {
@@ -174,6 +181,34 @@ async function setup() {
     return { status: response.status, text, body: JSON.parse(text) };
   }
 
+  async function write(
+    key: string,
+    method: "POST" | "PUT" | "DELETE",
+    name: string,
+    value?: string,
+    target: { slug: string; branch?: string } = { slug: "prod" }
+  ) {
+    const request = new Request("https://api.example.com/envvars", {
+      method,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        ...(target.branch ? { "x-trigger-branch": target.branch } : {}),
+      },
+      body:
+        method === "DELETE"
+          ? undefined
+          : JSON.stringify(method === "POST" ? { name, value } : { value }),
+    });
+    const params = { projectRef: project.externalRef, slug: target.slug };
+    const response =
+      method === "POST"
+        ? await createRoute.action({ request, params, context: {} })
+        : await valueRoute.action({ request, params: { ...params, name }, context: {} });
+    if (!response) throw new Error(`no response for ${method}`);
+    return { status: response.status, body: await response.json() };
+  }
+
   return {
     project,
     prod,
@@ -187,6 +222,7 @@ async function setup() {
     deployment,
     skippedOn,
     importVars,
+    write,
   };
 }
 
@@ -556,6 +592,68 @@ describe("an import from a build", () => {
     } finally {
       await rival.end();
     }
+  });
+});
+
+describe("single-variable writes with a build-scoped key", () => {
+  const refused = { status: 403, body: { error: HIDDEN_FROM_BUILDS_ERROR } };
+  const ok = { status: 200, body: { success: true } };
+
+  // Catches: a build-scoped key changing or deleting a value it cannot read through the routes
+  // that write one variable.
+  it("refuses Runs only and Vault targets and allows the rest", async () => {
+    const f = await setup();
+    await f.set(f.prod.id, "RUNS_ONLY", "runtime-secret", RUNS_ONLY);
+    await f.set(f.prod.id, "IN_VAULT", "vault-secret");
+    await f.toVault(f.prod.id, "IN_VAULT");
+    await f.set(f.prod.id, "BUILD_VISIBLE", "old");
+    await f.set(f.prod.id, "DELETE_ME", "old");
+    const vaultBefore = await f.stored(f.prod.id, "IN_VAULT");
+    const key = await f.keyFor(f.prod.id, BUILD_KEY);
+
+    expect(
+      await Promise.all([
+        f.write(key, "POST", "RUNS_ONLY", "x"),
+        f.write(key, "PUT", "RUNS_ONLY", "x"),
+        f.write(key, "DELETE", "RUNS_ONLY"),
+        f.write(key, "POST", "IN_VAULT", "x"),
+        f.write(key, "PUT", "IN_VAULT", "x"),
+        f.write(key, "DELETE", "IN_VAULT"),
+      ])
+    ).toEqual(Array(6).fill(refused));
+    expect(await f.values(f.prod.id)).toMatchObject({ RUNS_ONLY: "runtime-secret" });
+    expect(await f.stored(f.prod.id, "IN_VAULT")).toEqual(vaultBefore);
+
+    expect(await f.write(key, "POST", "NEW_NAME", "new")).toEqual(ok);
+    expect(await f.write(key, "PUT", "BUILD_VISIBLE", "updated")).toEqual(ok);
+    expect(await f.write(key, "DELETE", "DELETE_ME")).toEqual(ok);
+    expect(await f.values(f.prod.id)).toMatchObject({ NEW_NAME: "new", BUILD_VISIBLE: "updated" });
+    expect(await f.stored(f.prod.id, "DELETE_ME")).toBeNull();
+  });
+
+  // Catches: a branch name that inherits a Runs only Preview value being written through the branch.
+  it("refuses a branch name whose Preview value is Runs only", async () => {
+    const f = await setup();
+    await f.set(f.preview.id, "PARENT_RUNS_ONLY", "parent-secret", RUNS_ONLY);
+    const key = await f.keyFor(f.preview.id, BUILD_KEY);
+    const branch = { slug: "preview", branch: "feature-x" };
+
+    expect(await f.write(key, "POST", "PARENT_RUNS_ONLY", "x", branch)).toEqual(refused);
+    expect(await f.write(key, "PUT", "PARENT_RUNS_ONLY", "x", branch)).toEqual(refused);
+    expect(await f.stored(f.branch.id, "PARENT_RUNS_ONLY")).toBeNull();
+  });
+
+  // Catches: the refusal reaching keys that can read every variable.
+  it("leaves keys that read every variable unchanged", async () => {
+    const f = await setup();
+    await f.set(f.prod.id, "RUNS_ONLY", "runtime-secret", RUNS_ONLY);
+    await f.set(f.prod.id, "RUNS_ONLY_TO_DELETE", "runtime-secret", RUNS_ONLY);
+    const key = await f.keyFor(f.prod.id, FULL_KEY);
+
+    expect(await f.write(key, "PUT", "RUNS_ONLY", "changed")).toEqual(ok);
+    expect(await f.write(key, "DELETE", "RUNS_ONLY_TO_DELETE")).toEqual(ok);
+    expect(await f.values(f.prod.id)).toMatchObject({ RUNS_ONLY: "changed" });
+    expect(await f.stored(f.prod.id, "RUNS_ONLY_TO_DELETE")).toBeNull();
   });
 });
 
