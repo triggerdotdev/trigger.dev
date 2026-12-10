@@ -1448,6 +1448,50 @@ describe("requestBuilds", () => {
       }
     }
   );
+  // Catches: each named machine getting a fresh builder timeout, so a wait-mode deploy waits
+  // that timeout once per machine and can outlast the deploy's own timeout
+  postgresTest(
+    "waits for the image and its named machines within one builder timeout",
+    async ({ prisma }) => {
+      const timeoutMs = 400;
+      const machineImage = `${IMAGE}.coding-box@${DIGEST}`;
+      const server = await builder((req, body, res) => {
+        setTimeout(() => reply(201, { template_id: TEMPLATE_KEY })(req, body, res), 300);
+      });
+      try {
+        const project = await createProject(prisma, {
+          workloadType: "MICROVM",
+          orgFlags: { [FEATURE_FLAG.computeTemplatePrebuildWait]: true },
+        });
+        const row = await createDeployment(prisma, project);
+        const machineImages = [{ machineId: "coding-box", imageReference: machineImage }];
+        await prisma.workerDeploymentMachine.createMany({
+          data: machineImages.map((machine) => ({ ...machine, deploymentId: row.id })),
+        });
+        const workerId = await createWorker(prisma, row, [
+          { machineConfig: { preset: "medium-1x", name: "coding-box" }, retryConfig: null },
+        ]);
+        const service = new TemplatePrebuildService(prisma, config({ url: server.url, timeoutMs }));
+
+        const startedAt = performance.now();
+        const result = await service.prebuild({
+          projectId: project.id,
+          deploymentId: row.id,
+          deploymentFriendlyId: row.friendlyId,
+          imageReference: IMAGE,
+          imageDigest: DIGEST,
+          workerId,
+          machineImages,
+        });
+
+        expect(performance.now() - startedAt).toBeLessThan(timeoutMs + 200);
+        expect(result).toMatchObject({ mode: "wait", outcome: "timeout" });
+        expect(await storedTemplateKey(prisma, row.id)).toBe(TEMPLATE_KEY);
+      } finally {
+        await server.close();
+      }
+    }
+  );
 });
 
 type QueuedRetry = {

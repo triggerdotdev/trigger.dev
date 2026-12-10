@@ -379,10 +379,19 @@ export class TemplatePrebuildService {
         warmupCommand: warmupCommandFromMetadata(options.workerMetadata),
       };
       const startedAt = performance.now();
+      // One budget for the deployment's image and its named machines, so a wait-mode deploy
+      // waits at most the builder timeout rather than that once per machine.
+      const deadline = startedAt + this.config.timeoutMs;
       const build = this.build(image, mode, deployment);
       // After the deployment's own build, which holds fcrun's node-wide lock while it runs.
       const machineBuilds = build.then(() =>
-        this.buildMachineImages(mode, deployment, options.workerId, options.machineImages)
+        this.buildMachineImages(
+          mode,
+          deployment,
+          options.workerId,
+          options.machineImages,
+          deadline - performance.now()
+        )
       );
       void machineBuilds.then(() => this.buildTaskPresets(image, deployment, options.workerId));
       // Not awaited in either mode: queueing the retry must never hold the deploy.
