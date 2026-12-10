@@ -1,5 +1,9 @@
 import { env } from "~/env.server";
-import { cliVersionPolicyFor, parseCliVersionPolicy } from "./cliVersionPolicy.server";
+import {
+  cliVersionPolicyFor,
+  parseCliVersionPolicy,
+  parseEnvvarAvailabilityCliVersion,
+} from "./cliVersionPolicy.server";
 
 const globalPolicy = parseCliVersionPolicy({
   minimum: env.DEPLOY_MIN_CLI_VERSION,
@@ -9,3 +13,7 @@ const globalPolicy = parseCliVersionPolicy({
 export function deployCliVersionPolicy(org: { featureFlags: unknown }) {
   return cliVersionPolicyFor(org, globalPolicy);
 }
+
+export const envvarAvailabilityCliVersion = parseEnvvarAvailabilityCliVersion(
+  env.ENVVAR_AVAILABILITY_CLI_VERSION
+);

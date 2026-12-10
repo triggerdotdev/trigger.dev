@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   cliVersionPolicyFor,
   evaluateCliVersion,
+  DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION,
   parseCliVersionPolicy,
+  parseEnvvarAvailabilityCliVersion,
 } from "~/v3/cliVersionPolicy.server";
+import { cliVersionLabel } from "~/v3/environmentVariables/cliVersionLabel";
 
 const enforcedFrom = new Date("2027-01-15T00:00:00.000Z");
 const policy = { minimum: "4.5.20", enforcedFrom };
@@ -55,5 +58,32 @@ describe("cliVersionPolicyFor", () => {
     });
     expect(cliVersionPolicyFor(org("2026-12-01T00:00:00Z"), policy)).toEqual(policy);
     expect(cliVersionPolicyFor(org("soon"), policy)).toEqual(policy);
+  });
+});
+
+describe("parseEnvvarAvailabilityCliVersion", () => {
+  it("uses 4.10.0 when unset or blank", () => {
+    expect(DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION).toBe("4.10.0");
+    expect(parseEnvvarAvailabilityCliVersion(undefined)).toBe("4.10.0");
+    expect(parseEnvvarAvailabilityCliVersion("")).toBe("4.10.0");
+    expect(parseEnvvarAvailabilityCliVersion("   ")).toBe("4.10.0");
+  });
+
+  // Catches: an override being ignored, or "v4.10.1" rendering as "CLI vv4.10.1".
+  it("coerces an override to the full version", () => {
+    expect(parseEnvvarAvailabilityCliVersion("4.10")).toBe("4.10.0");
+    expect(parseEnvvarAvailabilityCliVersion(" v4.10.1 ")).toBe("4.10.1");
+    expect(cliVersionLabel(parseEnvvarAvailabilityCliVersion("v4.10.1"))).toBe("CLI v4.10.1");
+  });
+
+  // Catches: a prerelease override losing its suffix.
+  it("keeps a full version as written", () => {
+    expect(parseEnvvarAvailabilityCliVersion("v4.10.1-rc.2")).toBe("4.10.1-rc.2");
+  });
+
+  // Catches: a typo stopping the webapp from booting, or being coerced to another version such as 4.0.0.
+  it("falls back to 4.10.0 for a value that isn't a version", () => {
+    expect(parseEnvvarAvailabilityCliVersion("latest")).toBe("4.10.0");
+    expect(parseEnvvarAvailabilityCliVersion("4.l0.0")).toBe("4.10.0");
   });
 });

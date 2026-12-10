@@ -98,3 +98,20 @@ export function checkCliVersion(
     rejection: `trigger.dev v${semver.clean(version) ?? version} is no longer supported for new deploys. Please upgrade to v${policy.minimum} or higher by running \`npx trigger.dev@latest update\`.`,
   };
 }
+
+export const DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION = "4.10.0";
+
+export function parseEnvvarAvailabilityCliVersion(raw: string | undefined): string {
+  const value = raw?.trim();
+  if (!value) return DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION;
+
+  const version =
+    semver.valid(value) ?? (/^v?\d+(\.\d+)?$/.test(value) ? semver.coerce(value)?.version : null);
+  if (version) return version;
+
+  logger.error("Ignoring ENVVAR_AVAILABILITY_CLI_VERSION: it is not a semver version", {
+    value: raw,
+    using: DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION,
+  });
+  return DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION;
+}

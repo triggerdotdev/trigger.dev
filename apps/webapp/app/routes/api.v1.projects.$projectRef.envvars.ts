@@ -1,19 +1,46 @@
 import { type LoaderFunctionArgs, json } from "@remix-run/server-runtime";
+import { tryCatch } from "@trigger.dev/core/v3";
+import { isAdditionalApiKey } from "@trigger.dev/core/v3/apiKeys";
+import { buildJwtAbility } from "@trigger.dev/rbac";
 import { z } from "zod";
 import { emptyEnvironmentVariableValuesEnabled } from "~/v3/environmentVariables/emptyValuesFlag.server";
-import { prisma } from "~/db.server";
+import { $replica, prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { authenticateApiKeyWithScope } from "~/services/apiAuth.server";
+import { logger } from "~/services/logger.server";
+import { hashApiKey } from "~/utils/apiKeys";
 import {
   environmentReadTarget,
   recordRolledUpEnvironmentVariableRead,
 } from "~/services/auditLogs/envVarReadAudit.server";
+import { envvarAvailabilityCliVersion } from "~/v3/cliVersionPolicyInstance.server";
+import { cliVersionLabel } from "~/v3/environmentVariables/cliVersionLabel";
 import { environmentVariablesForApiKeyResponse } from "~/v3/environmentVariables/environmentVariablesForApiKeyResponse.server";
 import { resolveVariablesForEnvironment } from "~/v3/environmentVariables/environmentVariablesRepository.server";
 
 const ParamsSchema = z.object({
   projectRef: z.string(),
 });
+
+const BUILD_ENVVARS_ONLY_ERROR = "This API key can only read build variables.";
+
+async function buildEnvVarsOnlyError(request: Request): Promise<string | undefined> {
+  const apiKey = request.headers
+    .get("Authorization")
+    ?.replace(/^Bearer /, "")
+    .trim();
+  if (!apiKey || !isAdditionalApiKey(apiKey)) return;
+  const [error, key] = await tryCatch(
+    $replica.apiKey.findFirst({ where: { keyHash: hashApiKey(apiKey) }, select: { scopes: true } })
+  );
+  if (error) logger.warn("Couldn't read the refused API key's scopes", { error });
+  if (!key) return;
+  const ability = buildJwtAbility(key.scopes);
+  if (!ability.can("read", { type: "buildEnvVars" })) return;
+  return ability.can("write", { type: "deployments" })
+    ? `${BUILD_ENVVARS_ONLY_ERROR} To deploy with it, use trigger.dev ${cliVersionLabel(envvarAvailabilityCliVersion)} or later.`
+    : BUILD_ENVVARS_ONLY_ERROR;
+}
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const parsedParams = ParamsSchema.safeParse(params);
@@ -29,6 +56,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     resource: { type: "envvars" },
   });
   if (!authResult.ok) {
+    const buildOnlyError =
+      authResult.status === 403 ? await buildEnvVarsOnlyError(request) : undefined;
+    if (buildOnlyError) {
+      return json({ error: buildOnlyError }, { status: 403 });
+    }
     return json({ error: authResult.error }, { status: authResult.status });
   }
   const authenticationResult = authResult.authentication;
