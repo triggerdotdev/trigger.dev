@@ -2,6 +2,7 @@
 import {
   type ApiKeyAccessOptions,
   type ApiKeyCapability,
+  apiKeyRequirementOptionsMet,
   CUSTOM_API_KEY_PRESET_ID,
   isSavedApiKeyPresetId,
 } from "@trigger.dev/plugins";
@@ -60,7 +61,10 @@ export function docsKeyAccess(
   }
 
   const custom = options.catalogue.available
-    ? capabilitiesFor(needed, options.catalogue.capabilities)
+    ? capabilitiesFor(
+        needed,
+        options.catalogue.capabilities.filter((capability) => !capability.hidden)
+      )
     : undefined;
   if (custom) return { presetId: CUSTOM_API_KEY_PRESET_ID, ...custom };
 
@@ -103,7 +107,7 @@ function capabilitiesFor(needed: string[], catalogue: ApiKeyCapability[]) {
     capabilities[capability.id] = level.id;
     // A level may need another capability (e.g. operating runs needs reading them).
     for (const req of level.requires ?? []) {
-      if (req.levelIds.includes(capabilities[req.capabilityId] ?? "")) continue;
+      if (apiKeyRequirementOptionsMet(req, capabilities).length > 0) continue;
       const other = catalogue.find((c) => c.id === req.capabilityId);
       if (!other || !choose(other, [], req.levelIds)) return false;
     }

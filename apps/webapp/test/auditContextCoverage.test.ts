@@ -112,6 +112,10 @@ const CONTEXT_ENTRY_POINTS: Record<string, { module: string; calls: string[] }> 
     module: ENV_VAR_ACCESS,
     calls: ["authenticateEnvironmentScopedApiRequest"],
   },
+  authenticateEnvVarWriteRequest: {
+    module: ENV_VAR_ACCESS,
+    calls: ["authenticateEnvironmentScopedApiRequest"],
+  },
   authenticateEnvironmentScopedApiRequest: {
     module: ENV_VAR_ACCESS,
     calls: ["authenticateRequestWithScopedApiKey"],

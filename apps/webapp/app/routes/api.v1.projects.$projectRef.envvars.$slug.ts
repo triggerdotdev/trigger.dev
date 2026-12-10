@@ -12,7 +12,9 @@ import {
 } from "~/services/auditLogs/envVarReadAudit.server";
 import {
   authenticateEnvVarApiRequest,
+  authenticateEnvVarWriteRequest,
   authorizeEnvVarApiRequest,
+  authorizeEnvVarWriteRequest,
   isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
@@ -30,7 +32,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
     return json({ error: "Invalid params" }, { status: 400 });
   }
 
-  const authResult = await authenticateEnvVarApiRequest(request, "write");
+  const authResult = await authenticateEnvVarWriteRequest(request);
   if (!authResult.ok) {
     return json({ error: authResult.error }, { status: authResult.status });
   }
@@ -43,7 +45,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
     branchNameFromRequest(request)
   );
 
-  const denied = await authorizeEnvVarApiRequest({
+  const denied = await authorizeEnvVarWriteRequest({
     request,
     authType: authenticationResult.type,
     ability:
@@ -53,7 +55,6 @@ export async function action({ params, request }: ActionFunctionArgs) {
     organizationId: environment.organizationId,
     projectId: environment.project.id,
     envType: environment.type,
-    action: "write",
   });
   if (denied) return denied;
 

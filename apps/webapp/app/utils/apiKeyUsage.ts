@@ -7,6 +7,7 @@ import {
   apiKeyCapabilitiesEqual,
   NO_ACCESS_LEVEL_ID,
 } from "@trigger.dev/plugins";
+import { shownCapabilities } from "./apiKeyAccess";
 
 export const API_KEY_USAGE_WINDOW_DAYS = 30;
 
@@ -131,7 +132,7 @@ export function narrowToUsage(params: {
 
 export function fullAccessCapabilities(catalogue: ApiKeyCapabilityCatalogue): ApiKeyCapabilityMap {
   return Object.fromEntries(
-    catalogue.capabilities.flatMap((capability) => {
+    shownCapabilities(catalogue).flatMap((capability) => {
       const top = capability.levels[capability.levels.length - 1];
       return top && top.id !== NO_ACCESS_LEVEL_ID ? [[capability.id, top.id]] : [];
     })

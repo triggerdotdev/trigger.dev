@@ -11,10 +11,16 @@ export function isSavedApiKeyPresetId(presetId: string): boolean {
 
 export const NO_ACCESS_LEVEL_ID = "none";
 
+export const BUILD_ENV_VARS_CAPABILITY_ID = "buildEnvVars";
+export const READ_BUILD_ENV_VARS_SCOPE = "read:buildEnvVars";
+export const WRITE_BUILD_ENV_VARS_SCOPE = "write:buildEnvVars";
+
 export type ApiKeyCapabilityRequirement = {
   capabilityId: string;
   levelIds: string[];
   note: string;
+  // Also met by any of these. Raised only when the catalogue has no acceptable level for capabilityId.
+  alternatives?: { capabilityId: string; levelIds: string[] }[];
 };
 
 export type ApiKeyCapabilityLevel = {
@@ -32,6 +38,8 @@ export type ApiKeyCapability = {
   hint?: string;
   levels: ApiKeyCapabilityLevel[];
   taskSelection?: ApiKeyCapabilityTaskSelection;
+  // Shown only for a key that already has access to it.
+  hidden?: boolean;
 };
 
 export type ApiKeyCapabilityMap = Record<string, string>;
@@ -99,8 +107,26 @@ export function applyApiKeyCapabilityRequirements(
     for (const capability of catalogue) {
       const level = levelOf(capability, capabilities[capability.id]);
       for (const requirement of level?.requires ?? []) {
-        const target = catalogue.find((candidate) => candidate.id === requirement.capabilityId);
-        if (!target) continue;
+        const met = apiKeyRequirementOptionsMet(requirement, capabilities);
+        if (met.length > 1) continue;
+        if (met.length === 1) {
+          requirements.push({
+            capabilityId: met[0]!.capabilityId,
+            requiredBy: capability.id,
+            note: requirement.note,
+          });
+          continue;
+        }
+        const option = [requirement, ...(requirement.alternatives ?? [])]
+          .map((candidate) => {
+            const target = catalogue.find((c) => c.id === candidate.capabilityId);
+            const acceptable =
+              target?.levels.filter((l) => candidate.levelIds.includes(l.id)) ?? [];
+            return { target, levelIds: candidate.levelIds, acceptable };
+          })
+          .find((candidate) => candidate.acceptable.length > 0);
+        if (!option?.target) continue;
+        const { target, acceptable } = option;
         requirements.push({
           capabilityId: target.id,
           requiredBy: capability.id,
@@ -108,11 +134,6 @@ export function applyApiKeyCapabilityRequirements(
         });
 
         const current = capabilities[target.id] ?? NO_ACCESS_LEVEL_ID;
-        if (requirement.levelIds.includes(current)) continue;
-
-        const acceptable = target.levels.filter((candidate) =>
-          requirement.levelIds.includes(candidate.id)
-        );
         const next =
           smallestLevelCovering(
             target,
@@ -130,6 +151,16 @@ export function applyApiKeyCapabilityRequirements(
   }
 
   return { capabilities: compact(capabilities), requirements };
+}
+
+/** The requirement and its alternatives that `capabilities` already meets, requirement first. */
+export function apiKeyRequirementOptionsMet(
+  requirement: ApiKeyCapabilityRequirement,
+  capabilities: ApiKeyCapabilityMap
+): { capabilityId: string; levelIds: string[] }[] {
+  return [requirement, ...(requirement.alternatives ?? [])].filter((option) =>
+    option.levelIds.includes(capabilities[option.capabilityId] ?? NO_ACCESS_LEVEL_ID)
+  );
 }
 
 const TASK_RESOURCE = "tasks";

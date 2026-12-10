@@ -1,6 +1,7 @@
 import { type ActionFunctionArgs, json } from "@remix-run/server-runtime";
 import { BuildRuntime, type GetProjectEnvResponse } from "@trigger.dev/core/v3";
 import cuid from "cuid";
+import * as semver from "semver";
 import { z } from "zod";
 import { prisma } from "~/db.server";
 import { env as processEnv } from "~/env.server";
@@ -14,16 +15,23 @@ import { authorizePatEnvironmentAccess } from "~/services/environmentVariableApi
 import { logger } from "~/services/logger.server";
 import { personalAccessTokenUnauthorizedResponse } from "~/services/personalAccessToken.server";
 import { generateAdditionalApiKey } from "~/utils/apiKeys";
+import { apiKeyPresetOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
 
 // Covers a slow deploy's queue, build and indexing timeouts back to back.
 const DEPLOY_KEY_TTL_MS = 2 * 60 * 60_000;
-// The grants of the DEPLOY_ONLY API key preset, the same ones build deploy keys get.
+// The first CLI whose deploys and image indexing read /build-envvars; older ones need read:envvars.
+const BUILD_ENVVARS_CLI_VERSION = "4.10.0";
+const readsBuildEnvVars = (cliVersion: string | null) => {
+  const parsed = cliVersion ? semver.parse(cliVersion) : null;
+  return !!parsed && semver.gte(parsed, BUILD_ENVVARS_CLI_VERSION);
+};
 const DEPLOY_ONLY_PRESET_ID = "DEPLOY_ONLY";
-const DEPLOY_ONLY_SCOPES = [
+// The grants of the DEPLOY_ONLY API key preset, before and from the org's build env vars cutoff.
+const deployOnlyScopes = (variables: "envvars" | "buildEnvVars") => [
   "read:deployments",
   "write:deployments",
-  "read:envvars",
-  "write:envvars",
+  `read:${variables}`,
+  `write:${variables}`,
   "write:branches",
 ];
 
@@ -90,6 +98,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     // Branch keys live on the Preview parent and select the branch with the x-trigger-branch
     // header, like every other Preview key.
     const keyEnvironmentId = environment.parentEnvironmentId ?? environment.id;
+    const { deployReadsBuildEnvVarsOnly } = await apiKeyPresetOptions(
+      environment.organizationId,
+      environment.type
+    );
     const { apiKey, keyHash, lastFour } = generateAdditionalApiKey(environment.type);
     const id = cuid();
     const name = "CLI deploy";
@@ -118,7 +130,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
         createdByUserId: isPat ? authentication.result.userId : null,
         issuedBy: "SYSTEM",
         presetId: DEPLOY_ONLY_PRESET_ID,
-        scopes: DEPLOY_ONLY_SCOPES,
+        scopes: deployOnlyScopes(
+          deployReadsBuildEnvVarsOnly &&
+            readsBuildEnvVars(request.headers.get("x-trigger-cli-version"))
+            ? "buildEnvVars"
+            : "envvars"
+        ),
       },
     });
 

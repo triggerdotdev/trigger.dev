@@ -9,8 +9,8 @@ import {
   branchNameFromRequest,
 } from "~/services/apiAuth.server";
 import {
-  authenticateEnvVarApiRequest,
-  authorizeEnvVarApiRequest,
+  authenticateEnvVarWriteRequest,
+  authorizeEnvVarWriteRequest,
   authorizePatEnvironmentAccess,
   isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
@@ -31,7 +31,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
     return json({ error: "Invalid params" }, { status: 400 });
   }
 
-  const authResult = await authenticateEnvVarApiRequest(request, "write");
+  const authResult = await authenticateEnvVarWriteRequest(request);
   if (!authResult.ok) {
     return json({ error: authResult.error }, { status: authResult.status });
   }
@@ -48,14 +48,13 @@ export async function action({ params, request }: ActionFunctionArgs) {
     authenticationResult.type === "apiKey" && authenticationResult.result.ok
       ? authenticationResult.result.ability
       : undefined;
-  const denied = await authorizeEnvVarApiRequest({
+  const denied = await authorizeEnvVarWriteRequest({
     request,
     authType: authenticationResult.type,
     ability,
     organizationId: environment.organizationId,
     projectId: environment.project.id,
     envType: environment.type,
-    action: "write",
   });
   if (denied) return denied;
 

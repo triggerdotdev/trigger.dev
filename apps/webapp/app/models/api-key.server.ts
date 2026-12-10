@@ -37,6 +37,7 @@ import {
   API_KEY_NOTE_TOO_LONG_MESSAGE,
   normalizeApiKeyNote,
 } from "~/utils/apiKeyNote";
+import { apiKeyPresetOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 
 const apiKeyId = customAlphabet(
@@ -400,11 +401,13 @@ export async function createEnvironmentApiKey(
     prismaClient = prisma,
     rbacController = rbac,
     telemetryRecorder = apiKeyTelemetry,
+    buildEnvVarsCutoff,
     allowPrivateIpRanges = env.API_KEY_ALLOW_PRIVATE_IP_RANGES,
   }: {
     prismaClient?: PrismaClient;
     rbacController?: Pick<HostRbacController, "prepareApiKeyPolicy">;
     telemetryRecorder?: ApiKeyTelemetry;
+    buildEnvVarsCutoff?: Date;
     allowPrivateIpRanges?: boolean;
   } = {}
 ) {
@@ -445,7 +448,7 @@ export async function createEnvironmentApiKey(
       taskIdentifiers,
       capabilities,
     },
-    { prismaClient, rbacController, telemetryRecorder }
+    { prismaClient, rbacController, telemetryRecorder, buildEnvVarsCutoff }
   );
 
   const generated = generateAdditionalApiKey(environment.type);
@@ -539,7 +542,7 @@ async function prepareEnvironmentApiKeyPolicy(
     taskIdentifiers,
     capabilities,
   }: {
-    environment: { id: string; organizationId: string };
+    environment: { id: string; organizationId: string; type: keyof typeof RuntimeEnvironmentType };
     taskEnvironmentId: string;
     presetId: string;
     taskIdentifiers?: string[];
@@ -549,10 +552,12 @@ async function prepareEnvironmentApiKeyPolicy(
     prismaClient,
     rbacController,
     telemetryRecorder,
+    buildEnvVarsCutoff,
   }: {
     prismaClient: PrismaClient;
     rbacController: Pick<HostRbacController, "prepareApiKeyPolicy">;
     telemetryRecorder: ApiKeyTelemetry;
+    buildEnvVarsCutoff?: Date;
   }
 ) {
   const selectedTasks = [...new Set(taskIdentifiers?.map((task) => task.trim()).filter(Boolean))];
@@ -576,6 +581,10 @@ async function prepareEnvironmentApiKeyPolicy(
     }
   }
 
+  const presetOptions = await apiKeyPresetOptions(environment.organizationId, environment.type, {
+    prismaClient,
+    cutoff: buildEnvVarsCutoff,
+  });
   let prepared: Awaited<ReturnType<typeof rbacController.prepareApiKeyPolicy>>;
   try {
     prepared = await rbacController.prepareApiKeyPolicy({
@@ -583,6 +592,7 @@ async function prepareEnvironmentApiKeyPolicy(
       presetId,
       taskIdentifiers: selectedTasks.length > 0 ? selectedTasks : undefined,
       capabilities,
+      presetOptions,
     });
   } catch (error) {
     telemetryRecorder.recordOperation("prepare_policy", "error", "policy_error");
@@ -620,10 +630,12 @@ export async function updateEnvironmentApiKeyAccess(
     prismaClient = prisma,
     rbacController = rbac,
     telemetryRecorder = apiKeyTelemetry,
+    buildEnvVarsCutoff,
   }: {
     prismaClient?: PrismaClient;
     rbacController?: Pick<HostRbacController, "prepareApiKeyPolicy">;
     telemetryRecorder?: ApiKeyTelemetry;
+    buildEnvVarsCutoff?: Date;
   } = {}
 ) {
   const environment = await prismaClient.runtimeEnvironment.findFirst({
@@ -664,7 +676,7 @@ export async function updateEnvironmentApiKeyAccess(
 
   const prepared = await prepareEnvironmentApiKeyPolicy(
     { environment, taskEnvironmentId, presetId, taskIdentifiers, capabilities },
-    { prismaClient, rbacController, telemetryRecorder }
+    { prismaClient, rbacController, telemetryRecorder, buildEnvVarsCutoff }
   );
 
   const result = await (async () => {

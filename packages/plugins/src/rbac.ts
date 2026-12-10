@@ -54,6 +54,11 @@ export type ApiKeyPolicy = {
   scopes: string[];
 };
 
+// From the build variables cutoff, deploy presets read build variables only.
+export type ApiKeyPresetOptions = {
+  deployReadsBuildEnvVarsOnly?: boolean;
+};
+
 export type PrepareApiKeyPolicyResult =
   | { ok: true; policy: ApiKeyPolicy }
   | { ok: false; error: string };
@@ -241,6 +246,7 @@ export type RbacScopeResourceType =
   | "queues"
   | "deployments"
   | "envvars"
+  | "buildEnvVars"
   | "apiKeys"
   | "branches"
   | "sessions"
@@ -824,7 +830,10 @@ export interface RoleBaseAccessController {
   //   - describeApiKeyPolicy -> {} (presentation only)
   // LazyController applies these defaults, so host callers going through
   // `rbac` see a total surface and cannot forget the guard.
-  apiKeyAccessOptions?(organizationId: string): Promise<ApiKeyAccessOptions | null>;
+  apiKeyAccessOptions?(
+    organizationId: string,
+    presetOptions?: ApiKeyPresetOptions
+  ): Promise<ApiKeyAccessOptions | null>;
   // `presetId` is deliberately required: an authorization function must not
   // have an implicit default, least of all a full-access one. A caller that
   // omits the field should fail to compile rather than silently mint an admin
@@ -834,6 +843,7 @@ export interface RoleBaseAccessController {
     presetId: string;
     taskIdentifiers?: string[];
     capabilities?: ApiKeyCapabilityMap;
+    presetOptions?: ApiKeyPresetOptions;
   }): Promise<PrepareApiKeyPolicyResult>;
   describeApiKeyPolicy?(policy: ApiKeyPolicy): Promise<ApiKeyPolicyDescription>;
   createApiKeyPreset?(params: {

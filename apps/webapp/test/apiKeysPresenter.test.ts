@@ -286,7 +286,9 @@ containerTest(
       presetId: null,
       scopes: ["admin"],
     });
-    expect(apiKeyAccessOptions).toHaveBeenCalledWith(organization.id);
+    expect(apiKeyAccessOptions).toHaveBeenCalledWith(organization.id, {
+      deployReadsBuildEnvVarsOnly: false,
+    });
     expect(result.presets).toEqual([
       {
         id: "RESTRICTED_TEST_PRESET",
@@ -525,6 +527,7 @@ containerTest("marks only keys missing access their preset grants today", async 
     ["Extended operator", "OPERATOR", ["read:tasks", "trigger:tasks", "read:deployments"]],
     ["Custom", "CUSTOM", ["read:tasks"]],
     ["Deleted preset", "apikeypreset_gone", ["read:tasks"]],
+    ["Build-scoped operator", "OPERATOR", ["read:tasks", "trigger:tasks", "read:buildEnvVars"]],
   ];
   for (const [name, presetId, scopes] of keys) {
     await prisma.apiKey.create({
@@ -563,6 +566,23 @@ containerTest("marks only keys missing access their preset grants today", async 
           { id: "read", label: "Read", scopes: ["read:deployments"] },
         ],
       },
+      {
+        id: "envvars",
+        label: "Env vars",
+        levels: [
+          { id: "none", label: "None", scopes: [] },
+          { id: "read", label: "Read", scopes: ["read:envvars"] },
+        ],
+      },
+      {
+        id: "buildEnvVars",
+        label: "Build env vars",
+        hidden: true,
+        levels: [
+          { id: "none", label: "None", scopes: [] },
+          { id: "read", label: "Read", scopes: ["read:buildEnvVars"] },
+        ],
+      },
     ],
   };
   const presenter = new ApiKeysPresenter(prisma, {
@@ -572,10 +592,10 @@ containerTest("marks only keys missing access their preset grants today", async 
           id: "OPERATOR",
           label: "Operator",
           description: "",
-          scopes: ["read:tasks", "trigger:tasks"],
+          scopes: ["read:tasks", "trigger:tasks", "read:envvars"],
           usesTaskSelection: false,
           available: true,
-          capabilities: { tasks: "readTrigger" },
+          capabilities: { tasks: "readTrigger", envvars: "read" },
         },
       ],
       catalogue,
@@ -584,6 +604,7 @@ containerTest("marks only keys missing access their preset grants today", async 
       capabilities: {
         tasks: scopes.includes("trigger:tasks") ? "readTrigger" : "read",
         ...(scopes.includes("read:deployments") ? { deployments: "read" } : {}),
+        ...(scopes.includes("read:buildEnvVars") ? { buildEnvVars: "read" } : { envvars: "read" }),
       },
       unmatchedScopes: [],
     }),
@@ -611,6 +632,7 @@ containerTest("marks only keys missing access their preset grants today", async 
       matchesPreset: false,
     },
     Operator: { label: "Operator", drift: [], matchesPreset: true },
+    "Build-scoped operator": { label: "Operator", drift: [], matchesPreset: false },
     "Extended operator": { label: "Operator", drift: [], matchesPreset: false },
     Custom: { label: "Custom", drift: [], matchesPreset: false },
     "Deleted preset": { label: "Custom", drift: [], matchesPreset: false },

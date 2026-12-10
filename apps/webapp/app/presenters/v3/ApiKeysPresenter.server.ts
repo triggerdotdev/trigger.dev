@@ -13,8 +13,10 @@ import { type Project } from "~/models/project.server";
 import { type User } from "~/models/user.server";
 import { rbac } from "~/services/rbac.server";
 import { isChecksummedApiKey } from "@trigger.dev/core/v3/apiKeys";
+import { isGranted } from "~/utils/apiKeyAccess";
 import { obfuscateApiKey } from "~/utils/apiKeys";
 import { serverSigningEnabled } from "~/services/publicJwtSigning.server";
+import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
 import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 
 type ApiKeyPolicyPresenter = Pick<
@@ -137,7 +139,10 @@ export class ApiKeysPresenter {
     ]);
 
     const [accessOptions, policyDescriptions, revokedUserKey] = await Promise.all([
-      this.#rbac.apiKeyAccessOptions(environment.organizationId),
+      organizationApiKeyAccessOptions(environment.organizationId, environment.type, {
+        prismaClient: this.#prismaClient,
+        rbacController: this.#rbac,
+      }),
       Promise.all(
         keyEnvironment.apiKeys.map((apiKey) =>
           this.#rbac.describeApiKeyPolicy({
@@ -241,7 +246,9 @@ export class ApiKeysPresenter {
             unmatchedScopes: description.unmatchedScopes,
             usesTaskSelection:
               preset?.usesTaskSelection ?? description.taskIdentifiers !== undefined,
-            drift: differences.filter((difference) => difference.gains),
+            drift: holdsHiddenArea(capabilityCatalogue, description.capabilities)
+              ? []
+              : differences.filter((difference) => difference.gains),
             matchesPreset,
           },
           obfuscated: obfuscateApiKey(keyEnvironment.type, apiKey.lastFour, "additional"),
@@ -256,6 +263,19 @@ export class ApiKeysPresenter {
       hasVercelIntegration: vercelIntegration !== null,
     };
   }
+}
+
+// A key with an area new keys can't get predates a rollback; following the preset would widen it.
+function holdsHiddenArea(
+  catalogue: ApiKeyCapabilityCatalogue | null,
+  capabilities: ApiKeyCapabilityMap | undefined
+): boolean {
+  return (
+    !!capabilities &&
+    !!catalogue?.capabilities.some(
+      (capability) => capability.hidden && isGranted(capabilities, capability.id)
+    )
+  );
 }
 
 function presetDifferences(

@@ -73,6 +73,7 @@ export const FEATURE_FLAG = {
   enqueueFastPathRollout: "enqueueFastPathRollout",
   enqueueFastPathEnabled: "enqueueFastPathEnabled",
   deployCliVersionEnforcedFrom: "deployCliVersionEnforcedFrom",
+  deployKeysBuildEnvVarsOnlyFrom: "deployKeysBuildEnvVarsOnlyFrom",
   deployNowEnabled: "deployNowEnabled",
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
   supportAccessSettingsEnabled: "supportAccessSettingsEnabled",
@@ -297,6 +298,8 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.enqueueFastPathEnabled]: z.boolean(),
   // Moves DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM later for one org; an earlier date is ignored.
   [FEATURE_FLAG.deployCliVersionEnforcedFrom]: z.string().datetime({ offset: true }),
+  // Moves DEPLOY_KEYS_BUILD_ENVVARS_ONLY_FROM later for one org; an earlier date is ignored.
+  [FEATURE_FLAG.deployKeysBuildEnvVarsOnlyFrom]: z.string().datetime({ offset: true }),
   // Strict z.boolean() (not z.coerce.boolean()): coercion reads the string
   // "false" as true, which would enable an off-by-default gate.
   [FEATURE_FLAG.deployNowEnabled]: z.boolean(),
@@ -362,6 +365,7 @@ export const GLOBAL_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.checkpointStoreEnabledPrev,
   FEATURE_FLAG.checkpointStoreEnabledFlippedAt,
   FEATURE_FLAG.deployCliVersionEnforcedFrom,
+  FEATURE_FLAG.deployKeysBuildEnvVarsOnlyFrom,
   FEATURE_FLAG.computeOnly,
   // Per org only: the resolver never reads a global value.
   FEATURE_FLAG.enqueueFastPathEnabled,

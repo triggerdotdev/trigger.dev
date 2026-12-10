@@ -46,7 +46,12 @@ vi.mock("~/services/environmentVariableApiAccess.server", async (importOriginal)
     ok: true,
     authentication: { type: "personalAccessToken", result: { userId: "user_1" } },
   }),
+  authenticateEnvVarWriteRequest: async () => ({
+    ok: true,
+    authentication: { type: "personalAccessToken", result: { userId: "user_1" } },
+  }),
   authorizeEnvVarApiRequest: async () => undefined,
+  authorizeEnvVarWriteRequest: async () => undefined,
   authorizePatEnvironmentAccess: async () => undefined,
 }));
 vi.mock("~/models/schedules.server", async (importOriginal) => ({

@@ -50,6 +50,102 @@ describe("docsKeyAccess", () => {
     }
   });
 
+  // Catches: a deploy docs key that reads build env vars also given every variable, or one left
+  // with no variable read.
+  it("raises a requirement only when no alternative already meets it", () => {
+    const envvars = {
+      id: "envvars",
+      label: "Env vars",
+      levels: [
+        { id: "none", label: "None", scopes: [] },
+        { id: "read", label: "Read", scopes: ["read:envvars"] },
+      ],
+    };
+    const buildEnvVars = {
+      id: "buildEnvVars",
+      label: "Build env vars",
+      levels: [
+        { id: "none", label: "None", scopes: [] },
+        { id: "read", label: "Read", scopes: ["read:buildEnvVars"] },
+      ],
+    };
+    const deployments = {
+      id: "deployments",
+      label: "Deployments",
+      levels: [
+        { id: "none", label: "None", scopes: [] },
+        {
+          id: "readWrite",
+          label: "Read & write",
+          scopes: ["read:deployments", "write:deployments"],
+          requires: [
+            {
+              capabilityId: "envvars",
+              levelIds: ["read"],
+              note: "",
+              alternatives: [{ capabilityId: "buildEnvVars", levelIds: ["read"] }],
+            },
+          ],
+        },
+      ],
+    };
+    const deploy = {
+      presets: [],
+      catalogue: { available: true, capabilities: [envvars, buildEnvVars, deployments] },
+    } as unknown as Parameters<typeof docsKeyAccess>[1];
+
+    expect(docsKeyAccess(["write:deployments"], deploy).capabilities).toEqual({
+      deployments: "readWrite",
+      envvars: "read",
+    });
+    expect(docsKeyAccess(["read:buildEnvVars", "write:deployments"], deploy).capabilities).toEqual({
+      deployments: "readWrite",
+      buildEnvVars: "read",
+    });
+
+    const beforeCutoff = {
+      ...deploy,
+      catalogue: {
+        available: true,
+        capabilities: [envvars, { ...buildEnvVars, hidden: true }, deployments],
+      },
+    } as unknown as Parameters<typeof docsKeyAccess>[1];
+    expect(docsKeyAccess(["read:buildEnvVars"], beforeCutoff)).toBeNull();
+
+    const fromCutoff = {
+      ...deploy,
+      catalogue: {
+        available: true,
+        capabilities: [
+          envvars,
+          buildEnvVars,
+          {
+            ...deployments,
+            levels: deployments.levels.map((level) =>
+              level.id === "readWrite"
+                ? {
+                    ...level,
+                    requires: [
+                      {
+                        capabilityId: "buildEnvVars",
+                        levelIds: ["read"],
+                        note: "",
+                        alternatives: [{ capabilityId: "envvars", levelIds: ["read"] }],
+                      },
+                    ],
+                  }
+                : level
+            ),
+          },
+        ],
+      },
+    } as unknown as Parameters<typeof docsKeyAccess>[1];
+    expect(docsKeyAccess(["write:deployments"], fromCutoff).capabilities).toEqual({
+      deployments: "readWrite",
+      buildEnvVars: "read",
+    });
+  });
+
   // Catches: the docs creating a full-access key when nothing narrower covers the operation.
   it("returns null rather than full access", () => {
     const fullOnly = {

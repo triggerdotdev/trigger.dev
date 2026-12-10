@@ -124,6 +124,16 @@ export function isGranted(capabilities: ApiKeyCapabilityMap, id: string) {
   return (capabilities[id] ?? NO_ACCESS_LEVEL_ID) !== NO_ACCESS_LEVEL_ID;
 }
 
+/** The areas to list: a hidden area only when one of `maps` grants it. */
+export function shownCapabilities(
+  catalogue: ApiKeyCapabilityCatalogue,
+  ...maps: ApiKeyCapabilityMap[]
+): ApiKeyCapability[] {
+  return catalogue.capabilities.filter(
+    (capability) => !capability.hidden || maps.some((map) => isGranted(map, capability.id))
+  );
+}
+
 export function capabilityLabel(
   capability: ApiKeyCapability,
   taskIdentifiers?: string[],
@@ -404,7 +414,8 @@ export function driftLine(
 
 /**
  * One sentence naming the level that locks an area, e.g. "Input streams: Read and write needs
- * Runs: Read and write." When several levels would do, it names the smallest and adds "or more".
+ * Runs: Read and write." When several levels would do, it names the smallest and adds "or more";
+ * a shown alternative area follows with "or".
  */
 export function requirementReason(
   catalogue: ApiKeyCapability[],
@@ -414,12 +425,23 @@ export function requirementReason(
 ): string {
   const requiredBy = catalogue.find((capability) => capability.id === requiredById);
   const level = requiredBy?.levels.find((l) => l.id === capabilities[requiredById]);
-  const levelIds =
-    level?.requires?.find((requirement) => requirement.capabilityId === target.id)?.levelIds ?? [];
-  const acceptable = target.levels.filter((l) => levelIds.includes(l.id));
+  const options =
+    level?.requires
+      ?.map((requirement) => [requirement, ...(requirement.alternatives ?? [])])
+      .find((candidates) => candidates.some((option) => option.capabilityId === target.id)) ?? [];
   const cause = requiredBy && level ? `${requiredBy.label}: ${level.label}` : requiredById;
-  const needed = acceptable[0]
-    ? `${target.label}: ${acceptable[0].label}${acceptable.length > 1 ? " or more" : ""}`
-    : target.label;
+  const named = (area: ApiKeyCapability, levelIds: string[]) => {
+    const acceptable = area.levels.filter((l) => levelIds.includes(l.id));
+    return acceptable[0]
+      ? `${area.label}: ${acceptable[0].label}${acceptable.length > 1 ? " or more" : ""}`
+      : area.label;
+  };
+  const needed = [
+    named(target, options.find((option) => option.capabilityId === target.id)?.levelIds ?? []),
+    ...options.flatMap((option) => {
+      const area = catalogue.find((capability) => capability.id === option.capabilityId);
+      return area && area.id !== target.id && !area.hidden ? [named(area, option.levelIds)] : [];
+    }),
+  ].join(", or ");
   return `${cause} needs ${needed}.`;
 }

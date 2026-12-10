@@ -16,7 +16,12 @@ import {
 import { notePersonalAccessTokenAuthentication } from "~/services/auditLogs/auditContext.server";
 import { rbac } from "~/services/rbac.server";
 
-type EnvironmentScopedResource = "envvars" | "apiKeys" | "deployments" | "branches";
+type EnvironmentScopedResource =
+  | "envvars"
+  | "buildEnvVars"
+  | "apiKeys"
+  | "deployments"
+  | "branches";
 
 type EnvironmentScopedAuthentication =
   | { ok: true; authentication: AuthenticationResult }
@@ -56,7 +61,7 @@ type BootstrapAuthenticationDependencies = {
 async function authenticateEnvironmentScopedApiRequest(
   request: Request,
   action: "read" | "write",
-  resource: EnvironmentScopedResource,
+  resource: EnvironmentScopedResource | EnvironmentScopedResource[],
   dependencies?: AuthenticationDependencies
 ): Promise<EnvironmentScopedAuthentication> {
   return authenticateRequestWithScopedApiKey(
@@ -64,7 +69,11 @@ async function authenticateEnvironmentScopedApiRequest(
     {
       personalAccessToken: true,
       organizationAccessToken: true,
-      apiKey: { action, resource: { type: resource }, allowRunToken: resource === "envvars" },
+      apiKey: {
+        action,
+        resource: Array.isArray(resource) ? resource.map((type) => ({ type })) : { type: resource },
+        allowRunToken: [resource].flat().includes("envvars"),
+      },
     },
     dependencies
   );
@@ -113,20 +122,38 @@ export function authenticateEnvVarApiRequest(
   return authenticateEnvironmentScopedApiRequest(request, action, "envvars", dependencies);
 }
 
+/** Env var writes that also take `write:buildEnvVars`. Every other env var route refuses it. */
+export function authenticateEnvVarWriteRequest(
+  request: Request,
+  dependencies?: AuthenticationDependencies
+): Promise<EnvironmentScopedAuthentication> {
+  return authenticateEnvironmentScopedApiRequest(
+    request,
+    "write",
+    ["envvars", "buildEnvVars"],
+    dependencies
+  );
+}
+
+/** Lacks full read or full write access to variables, so it may write only what builds can read. */
 export function isBuildScopedKey(
   authentication: AuthenticationResult,
   envType: RuntimeEnvironmentType
 ): boolean {
   if (authentication.type !== "apiKey" || !authentication.result.ok) return false;
   const { ability } = authentication.result;
+  if (!ability) return false;
+  // Each `can` that passes is recorded as scope use, so full access is checked before build access.
+  if (!ability.can("write", { type: "envvars", envType })) return true;
   return (
-    !!ability?.can("read", { type: "buildEnvVars", envType }) &&
-    !ability.can("read", { type: "envvars", envType })
+    !ability.can("read", { type: "envvars", envType }) &&
+    ability.can("read", { type: "buildEnvVars", envType })
   );
 }
 
 const RESOURCE_LABELS: Record<EnvironmentScopedResource, string> = {
   envvars: "environment variables",
+  buildEnvVars: "environment variables",
   apiKeys: "API keys",
   deployments: "deployments",
   branches: "branches",
@@ -230,15 +257,30 @@ export async function authorizePatEnvironmentAccess({
   return undefined;
 }
 
-/** Env-tier env var access for the env var API routes. */
-export function authorizeEnvVarApiRequest(opts: {
+type EnvVarApiAuthorization = {
   request: Request;
   authType: "personalAccessToken" | "organizationAccessToken" | "apiKey";
   organizationId: string;
   projectId: string;
   envType: RuntimeEnvironmentType;
-  action: "read" | "write";
   ability?: RbacAbility;
-}): Promise<Response | undefined> {
+};
+
+/** Env-tier env var access for the env var API routes. */
+export function authorizeEnvVarApiRequest(
+  opts: EnvVarApiAuthorization & { action: "read" | "write" }
+): Promise<Response | undefined> {
   return authorizePatEnvironmentAccess({ ...opts, resource: "envvars" });
+}
+
+/** Env-tier access for routes using `authenticateEnvVarWriteRequest`. */
+export function authorizeEnvVarWriteRequest(
+  opts: EnvVarApiAuthorization
+): Promise<Response | undefined> {
+  return authorizePatEnvironmentAccess({
+    ...opts,
+    action: "write",
+    // Only a key's scopes can grant build variables; a user's role is checked for envvars alone.
+    resource: opts.authType === "apiKey" ? ["envvars", "buildEnvVars"] : "envvars",
+  });
 }

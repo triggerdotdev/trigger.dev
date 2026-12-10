@@ -3,6 +3,7 @@ import {
   apiKeyForProjectEnvironmentBootstrap,
   authenticateEnvironmentBootstrapRequest,
   authenticateEnvVarApiRequest,
+  authenticateEnvVarWriteRequest,
   presentedApiKeyFromAuthentication,
 } from "~/services/environmentVariableApiAccess.server";
 
@@ -119,6 +120,19 @@ describe("authenticateEnvVarApiRequest", () => {
       expect.any(Request),
       expect.objectContaining({ action: "write", resource: { type: "envvars" } })
     );
+  });
+
+  // Catches: the write routes refusing write:buildEnvVars, or run tokens losing access to them.
+  it("accepts either variable write scope on the write routes", async () => {
+    authenticateRequest.mockResolvedValueOnce(undefined);
+    authenticateApiKeyWithScope.mockResolvedValueOnce({ ok: true, authentication: {} });
+
+    await authenticateEnvVarWriteRequest(new Request("https://example.com"), dependencies);
+    expect(authenticateApiKeyWithScope).toHaveBeenCalledWith(expect.any(Request), {
+      action: "write",
+      resource: [{ type: "envvars" }, { type: "buildEnvVars" }],
+      allowRunToken: true,
+    });
   });
 
   it("preserves scoped API-key failures", async () => {

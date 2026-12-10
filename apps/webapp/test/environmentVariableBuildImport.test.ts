@@ -26,6 +26,15 @@ const RUNS_ONLY = { runs: true, builds: false };
 const BUILDS_ONLY = { runs: false, builds: true };
 const FULL_KEY = ["read:envvars", "write:envvars"];
 const BUILD_KEY = ["read:deployments", "write:deployments", "read:buildEnvVars", "write:envvars"];
+const BUILD_SCOPED_KEYS: [string, string[]][] = [
+  ["read:buildEnvVars with write:envvars", BUILD_KEY],
+  [
+    "a Deploy only key from the cutoff",
+    ["read:deployments", "write:deployments", "read:buildEnvVars", "write:buildEnvVars"],
+  ],
+  ["write:buildEnvVars alone", ["write:buildEnvVars"]],
+  ["read:envvars with write:buildEnvVars", ["read:envvars", "write:buildEnvVars"]],
+];
 
 let container: Awaited<ReturnType<typeof createStandalonePostgresContainer>>;
 let database: typeof Database;
@@ -599,49 +608,58 @@ describe("single-variable writes with a build-scoped key", () => {
   const refused = { status: 403, body: { error: HIDDEN_FROM_BUILDS_ERROR } };
   const ok = { status: 200, body: { success: true } };
 
-  // Catches: a build-scoped key changing or deleting a value it cannot read through the routes
-  // that write one variable.
-  it("refuses Runs only and Vault targets and allows the rest", async () => {
-    const f = await setup();
-    await f.set(f.prod.id, "RUNS_ONLY", "runtime-secret", RUNS_ONLY);
-    await f.set(f.prod.id, "IN_VAULT", "vault-secret");
-    await f.toVault(f.prod.id, "IN_VAULT");
-    await f.set(f.prod.id, "BUILD_VISIBLE", "old");
-    await f.set(f.prod.id, "DELETE_ME", "old");
-    const vaultBefore = await f.stored(f.prod.id, "IN_VAULT");
-    const key = await f.keyFor(f.prod.id, BUILD_KEY);
+  // Catches: a build-scoped key changing or deleting a value it cannot read through the routes that
+  // write one variable, or refused a value builds can read.
+  it.each(BUILD_SCOPED_KEYS)(
+    "with %s, refuses Runs only and Vault targets and allows the rest",
+    async (_, scopes) => {
+      const f = await setup();
+      await f.set(f.prod.id, "RUNS_ONLY", "runtime-secret", RUNS_ONLY);
+      await f.set(f.prod.id, "IN_VAULT", "vault-secret");
+      await f.toVault(f.prod.id, "IN_VAULT");
+      await f.set(f.prod.id, "BUILD_VISIBLE", "old");
+      await f.set(f.prod.id, "DELETE_ME", "old");
+      const vaultBefore = await f.stored(f.prod.id, "IN_VAULT");
+      const key = await f.keyFor(f.prod.id, scopes);
 
-    expect(
-      await Promise.all([
-        f.write(key, "POST", "RUNS_ONLY", "x"),
-        f.write(key, "PUT", "RUNS_ONLY", "x"),
-        f.write(key, "DELETE", "RUNS_ONLY"),
-        f.write(key, "POST", "IN_VAULT", "x"),
-        f.write(key, "PUT", "IN_VAULT", "x"),
-        f.write(key, "DELETE", "IN_VAULT"),
-      ])
-    ).toEqual(Array(6).fill(refused));
-    expect(await f.values(f.prod.id)).toMatchObject({ RUNS_ONLY: "runtime-secret" });
-    expect(await f.stored(f.prod.id, "IN_VAULT")).toEqual(vaultBefore);
+      expect(
+        await Promise.all([
+          f.write(key, "POST", "RUNS_ONLY", "x"),
+          f.write(key, "PUT", "RUNS_ONLY", "x"),
+          f.write(key, "DELETE", "RUNS_ONLY"),
+          f.write(key, "POST", "IN_VAULT", "x"),
+          f.write(key, "PUT", "IN_VAULT", "x"),
+          f.write(key, "DELETE", "IN_VAULT"),
+        ])
+      ).toEqual(Array(6).fill(refused));
+      expect(await f.values(f.prod.id)).toMatchObject({ RUNS_ONLY: "runtime-secret" });
+      expect(await f.stored(f.prod.id, "IN_VAULT")).toEqual(vaultBefore);
 
-    expect(await f.write(key, "POST", "NEW_NAME", "new")).toEqual(ok);
-    expect(await f.write(key, "PUT", "BUILD_VISIBLE", "updated")).toEqual(ok);
-    expect(await f.write(key, "DELETE", "DELETE_ME")).toEqual(ok);
-    expect(await f.values(f.prod.id)).toMatchObject({ NEW_NAME: "new", BUILD_VISIBLE: "updated" });
-    expect(await f.stored(f.prod.id, "DELETE_ME")).toBeNull();
-  });
+      expect(await f.write(key, "POST", "NEW_NAME", "new")).toEqual(ok);
+      expect(await f.write(key, "PUT", "BUILD_VISIBLE", "updated")).toEqual(ok);
+      expect(await f.write(key, "DELETE", "DELETE_ME")).toEqual(ok);
+      expect(await f.values(f.prod.id)).toMatchObject({
+        NEW_NAME: "new",
+        BUILD_VISIBLE: "updated",
+      });
+      expect(await f.stored(f.prod.id, "DELETE_ME")).toBeNull();
+    }
+  );
 
   // Catches: a branch name that inherits a Runs only Preview value being written through the branch.
-  it("refuses a branch name whose Preview value is Runs only", async () => {
-    const f = await setup();
-    await f.set(f.preview.id, "PARENT_RUNS_ONLY", "parent-secret", RUNS_ONLY);
-    const key = await f.keyFor(f.preview.id, BUILD_KEY);
-    const branch = { slug: "preview", branch: "feature-x" };
+  it.each(BUILD_SCOPED_KEYS)(
+    "with %s, refuses a branch name whose Preview value is Runs only",
+    async (_, scopes) => {
+      const f = await setup();
+      await f.set(f.preview.id, "PARENT_RUNS_ONLY", "parent-secret", RUNS_ONLY);
+      const key = await f.keyFor(f.preview.id, scopes);
+      const branch = { slug: "preview", branch: "feature-x" };
 
-    expect(await f.write(key, "POST", "PARENT_RUNS_ONLY", "x", branch)).toEqual(refused);
-    expect(await f.write(key, "PUT", "PARENT_RUNS_ONLY", "x", branch)).toEqual(refused);
-    expect(await f.stored(f.branch.id, "PARENT_RUNS_ONLY")).toBeNull();
-  });
+      expect(await f.write(key, "POST", "PARENT_RUNS_ONLY", "x", branch)).toEqual(refused);
+      expect(await f.write(key, "PUT", "PARENT_RUNS_ONLY", "x", branch)).toEqual(refused);
+      expect(await f.stored(f.branch.id, "PARENT_RUNS_ONLY")).toBeNull();
+    }
+  );
 
   // Catches: the refusal reaching keys that can read every variable.
   it("leaves keys that read every variable unchanged", async () => {
@@ -654,6 +672,82 @@ describe("single-variable writes with a build-scoped key", () => {
     expect(await f.write(key, "DELETE", "RUNS_ONLY_TO_DELETE")).toEqual(ok);
     expect(await f.values(f.prod.id)).toMatchObject({ RUNS_ONLY: "changed" });
     expect(await f.stored(f.prod.id, "RUNS_ONLY_TO_DELETE")).toBeNull();
+  });
+});
+
+describe("an import with a build-scoped key", () => {
+  // Catches: an import from a key with write:buildEnvVars refused, or overwriting a value builds
+  // cannot read.
+  it.each(BUILD_SCOPED_KEYS)(
+    "with %s, writes names builds can read and skips the rest",
+    async (_, scopes) => {
+      const f = await setup();
+      await f.set(f.prod.id, "RUNS_ONLY", "runtime-secret", RUNS_ONLY);
+      await f.set(f.prod.id, "IN_VAULT", "vault-secret");
+      await f.toVault(f.prod.id, "IN_VAULT");
+      const vaultBefore = await f.stored(f.prod.id, "IN_VAULT");
+
+      const response = await f.importVars(await f.keyFor(f.prod.id, scopes), {
+        variables: { RUNS_ONLY: "x", IN_VAULT: "x", SYNCED: "value" },
+        override: true,
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, skippedCount: 2 });
+      expect(await f.values(f.prod.id)).toMatchObject({
+        RUNS_ONLY: "runtime-secret",
+        SYNCED: "value",
+      });
+      expect(await f.stored(f.prod.id, "IN_VAULT")).toEqual(vaultBefore);
+    }
+  );
+});
+
+describe("write:buildEnvVars on routes that don't accept it", () => {
+  // Catches: a route that checks only write:envvars or read:envvars letting a build-scoped key in.
+  it.each([
+    ["a Secret Proxy write", "PUT", "secretProxy"],
+    ["the variable list", "GET", "list"],
+    ["an environment's variables", "GET", "environment"],
+    ["one variable's value", "GET", "value"],
+  ] as const)("refuses it on %s", async (_, method, routeName) => {
+    const f = await setup();
+    await f.set(f.prod.id, "BUILD_VISIBLE", "value");
+    const before = await f.stored(f.prod.id, "BUILD_VISIBLE");
+    const key = await f.keyFor(f.prod.id, ["write:buildEnvVars"]);
+    const params = { projectRef: f.project.externalRef, slug: "prod" };
+    const request = new Request("https://api.example.com/envvars", {
+      method,
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body:
+        method === "PUT"
+          ? JSON.stringify({ value: "x", policy: { allowedHosts: ["api.example.com"] } })
+          : undefined,
+    });
+    const call = {
+      secretProxy: async () =>
+        (
+          await import("~/routes/api.v1.projects.$projectRef.envvars.$slug.$name.secret-proxy")
+        ).action({ request, params: { ...params, name: "BUILD_VISIBLE" }, context: {} }),
+      list: async () =>
+        (await import("~/routes/api.v1.projects.$projectRef.envvars")).loader({
+          request,
+          params,
+          context: {},
+        }),
+      environment: () => createRoute.loader({ request, params, context: {} }),
+      value: () =>
+        valueRoute.loader({ request, params: { ...params, name: "BUILD_VISIBLE" }, context: {} }),
+    }[routeName];
+
+    const response = await call().catch((thrown: unknown) => {
+      if (thrown instanceof Response) return thrown;
+      throw thrown;
+    });
+    expect(response?.status).toBe(403);
+    // Refused by its scope check, before Secret Proxy turns away every key.
+    expect(await response?.text()).not.toContain("personal login");
+    expect(await f.stored(f.prod.id, "BUILD_VISIBLE")).toEqual(before);
   });
 });
 

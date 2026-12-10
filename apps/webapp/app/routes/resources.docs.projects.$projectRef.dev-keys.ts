@@ -20,6 +20,7 @@ import {
 } from "~/services/docsReader.server";
 import { logger } from "~/services/logger.server";
 import { rbac } from "~/services/rbac.server";
+import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
 
 const ParamsSchema = z.object({ projectRef: z.string() });
 
@@ -92,7 +93,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
   });
   if (!environment) return docsJson(request, { error: "No dev environment" }, 404);
 
-  const accessOptions = await rbac.apiKeyAccessOptions(project.organizationId);
+  const accessOptions = await organizationApiKeyAccessOptions(
+    project.organizationId,
+    "DEVELOPMENT"
+  );
   const keyAccess = docsKeyAccess(needed, accessOptions);
   // The docs never create a full-access key. The docs show the API keys page link next to this.
   if (!keyAccess) {

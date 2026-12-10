@@ -57,10 +57,12 @@ function accessPairs(source) {
     /authenticateApiKeyWithScope\(\s*\w+,\s*\{\s*action:\s*"(\w+)",\s*resource:\s*\{\s*type:\s*"(\w+)"/g,
     // authenticateEnvVarApiRequest(request, "read")
     /authenticateEnvVarApiRequest\(\s*\w+,\s*"(\w+)"\s*\)()/g,
+    // authenticateEnvVarWriteRequest(request): also takes write:buildEnvVars, documented as write:envvars
+    /authenticateEnvVarWriteRequest\(\s*\w+\s*\)()()/g,
   ];
   for (const re of patterns) {
     for (const m of source.matchAll(re)) {
-      pairs.push({ index: m.index, scope: `${m[1]}:${m[2] || "envvars"}` });
+      pairs.push({ index: m.index, scope: `${m[1] || "write"}:${m[2] || "envvars"}` });
     }
   }
   return pairs.sort((a, b) => a.index - b.index).map((p) => p.scope);

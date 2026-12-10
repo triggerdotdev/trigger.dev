@@ -1,7 +1,8 @@
-import type {
-  ApiKeyCapability,
-  ApiKeyCapabilityCatalogue,
-  ApiKeyCapabilityMap,
+import {
+  type ApiKeyCapability,
+  type ApiKeyCapabilityCatalogue,
+  type ApiKeyCapabilityMap,
+  apiKeyCapabilityDifferences,
 } from "@trigger.dev/plugins";
 import { describe, expect, it } from "vitest";
 import {
@@ -17,6 +18,7 @@ import {
   requirementReason,
   resolvePresetSelection,
   scopesLostOnSave,
+  shownCapabilities,
   summarizeCapabilities,
   taskAccessAfterPreset,
   taskSelectionChange,
@@ -283,6 +285,126 @@ describe("customCapabilitiesAfterChange", () => {
     expect(customCapabilitiesAfterChange(sessionsCatalogue, { sessions: "read" }, "all")).toEqual({
       sessions: "read",
       tasks: "trigger",
+    });
+  });
+});
+
+describe("Build env vars row", () => {
+  const envCatalogue = (hidden: boolean): ApiKeyCapabilityCatalogue => ({
+    available: true,
+    capabilities: [
+      {
+        id: "deployments",
+        label: "Deployments",
+        levels: [
+          none,
+          {
+            id: "readWrite",
+            label: "Read & write",
+            scopes: ["read:deployments", "write:deployments"],
+            requires: [
+              {
+                capabilityId: "envvars",
+                levelIds: ["read"],
+                note: "",
+                alternatives: [{ capabilityId: "buildEnvVars", levelIds: ["read"] }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "envvars",
+        label: "Env vars",
+        levels: [
+          none,
+          { id: "read", label: "Read", scopes: ["read:envvars"] },
+          { id: "readWrite", label: "Read & write", scopes: ["read:envvars", "write:envvars"] },
+        ],
+      },
+      {
+        id: "buildEnvVars",
+        label: "Build env vars",
+        ...(hidden ? { hidden } : {}),
+        levels: [
+          none,
+          { id: "read", label: "Read", scopes: ["read:buildEnvVars"] },
+          {
+            id: "readWrite",
+            label: "Read & write",
+            scopes: ["read:buildEnvVars", "write:buildEnvVars"],
+          },
+        ],
+      },
+    ],
+  });
+  const ids = (list: ApiKeyCapability[]) => list.map((capability) => capability.id);
+
+  // Catches: the row offered before the org's cutoff, or missing for a key that already has it.
+  it("lists Build env vars from the cutoff, or for a key that already has it", () => {
+    expect(ids(shownCapabilities(envCatalogue(false), {}))).toEqual([
+      "deployments",
+      "envvars",
+      "buildEnvVars",
+    ]);
+    expect(ids(shownCapabilities(envCatalogue(true), {}))).toEqual(["deployments", "envvars"]);
+    expect(ids(shownCapabilities(envCatalogue(true), { buildEnvVars: "read" }))).toEqual([
+      "deployments",
+      "envvars",
+      "buildEnvVars",
+    ]);
+  });
+
+  // Catches: a lock that names only Env vars when Build env vars would do, or names a row the org
+  // can't see yet.
+  it("names the other row that meets a deploy requirement, when it's shown", () => {
+    const reason = (hidden: boolean, map: ApiKeyCapabilityMap, targetId: string) => {
+      const catalogue = envCatalogue(hidden).capabilities;
+      const target = catalogue.find((capability) => capability.id === targetId)!;
+      return requirementReason(catalogue, map, "deployments", target);
+    };
+
+    expect(reason(false, { deployments: "readWrite", envvars: "read" }, "envvars")).toBe(
+      "Deployments: Read & write needs Env vars: Read, or Build env vars: Read."
+    );
+    expect(reason(false, { deployments: "readWrite", buildEnvVars: "read" }, "buildEnvVars")).toBe(
+      "Deployments: Read & write needs Build env vars: Read, or Env vars: Read."
+    );
+    expect(reason(true, { deployments: "readWrite", envvars: "read" }, "envvars")).toBe(
+      "Deployments: Read & write needs Env vars: Read."
+    );
+  });
+
+  // Catches: lowering Env vars on a key with Build env vars Read & write hidden as no loss, as if
+  // the build row kept write access to every variable.
+  it("reports losing Env vars write even when Build env vars keeps Read & write", () => {
+    const catalogue = envCatalogue(false).capabilities;
+    const key = { envvars: "readWrite", buildEnvVars: "readWrite" };
+    const changes = (next: ApiKeyCapabilityMap) =>
+      apiKeyCapabilityDifferences(catalogue, key, next);
+
+    expect(changes({ envvars: "read", buildEnvVars: "readWrite" })).toEqual([
+      { capabilityId: "envvars", from: "readWrite", to: "read", gains: false, loses: true },
+    ]);
+  });
+
+  // Catches: a deploy key switched to build env vars forced back to reading every variable.
+  it("lets a deploy key read build env vars instead of every variable", () => {
+    const change = (next: ApiKeyCapabilityMap) =>
+      customCapabilitiesAfterChange(envCatalogue(false), next, "all");
+
+    expect(change({ deployments: "readWrite" })).toEqual({
+      deployments: "readWrite",
+      envvars: "read",
+    });
+    expect(change({ deployments: "readWrite", buildEnvVars: "read" })).toEqual({
+      deployments: "readWrite",
+      buildEnvVars: "read",
+    });
+    expect(change({ deployments: "readWrite", envvars: "read", buildEnvVars: "read" })).toEqual({
+      deployments: "readWrite",
+      envvars: "read",
+      buildEnvVars: "read",
     });
   });
 });

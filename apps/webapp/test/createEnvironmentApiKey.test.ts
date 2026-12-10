@@ -213,6 +213,7 @@ containerTest("persists trusted full-access and restricted cloud policies", asyn
     organizationId: organization.id,
     presetId: "FULL_ACCESS",
     taskIdentifiers: undefined,
+    presetOptions: { deployReadsBuildEnvVarsOnly: false },
   });
 });
 
@@ -368,6 +369,7 @@ containerTest(
       organizationId: organization.id,
       presetId: "TRIGGER_ONLY",
       taskIdentifiers: ["send-email", "sync-data"],
+      presetOptions: { deployReadsBuildEnvVarsOnly: false },
     });
     expect(result.apiKey).toMatchObject({ presetId: "TRIGGER_ONLY", scopes: trustedScopes });
   }
@@ -411,6 +413,7 @@ containerTest("updates a key's access in place and keeps its secret", async ({ p
     presetId: "CUSTOM",
     taskIdentifiers: undefined,
     capabilities: { tasks: "readTrigger", deployments: "readWrite" },
+    presetOptions: { deployReadsBuildEnvVarsOnly: false },
   });
   expect(telemetry.recordOperation).toHaveBeenCalledWith("update_access", "success");
   expect(info).toHaveBeenCalledWith("API key access updated", {

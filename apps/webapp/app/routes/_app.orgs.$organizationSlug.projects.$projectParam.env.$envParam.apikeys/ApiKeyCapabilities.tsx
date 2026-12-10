@@ -2,6 +2,7 @@ import {
   type ApiKeyCapability,
   type ApiKeyCapabilityCatalogue,
   type ApiKeyCapabilityMap,
+  apiKeyRequirementOptionsMet,
   applyApiKeyCapabilityRequirements,
   mergeApiKeyCapabilities,
   NO_ACCESS_LEVEL_ID,
@@ -35,6 +36,7 @@ import {
   OTHER_SCOPES_NOTE,
   type Presets,
   requirementReason,
+  shownCapabilities,
   taskAccessAfterPreset,
   type TaskScope,
 } from "~/utils/apiKeyAccess";
@@ -83,7 +85,7 @@ export function CapabilityList({
   allTasks?: boolean;
   notes?: Record<string, ReactNode>;
 }) {
-  const rows = catalogue.capabilities
+  const rows = shownCapabilities(catalogue, fullAccess ? {} : capabilities)
     .map((capability) => {
       const levelId = fullAccess ? undefined : capabilities[capability.id];
       const level = capability.levels.find((candidate) => candidate.id === levelId);
@@ -174,7 +176,8 @@ const DISABLED_RADIO = {
 
 /**
  * The levels an area is limited to because of other areas' current levels, e.g. Deployments read
- * and write needs Env vars read. Areas with no such limit are absent.
+ * and write needs Env vars read. Areas with no such limit are absent, as are requirements that two
+ * areas meet at once (e.g. Env vars and Build env vars both readable).
  */
 function requiredLevels(
   catalogue: ApiKeyCapability[],
@@ -184,10 +187,13 @@ function requiredLevels(
   for (const capability of catalogue) {
     const level = capability.levels.find((l) => l.id === capabilities[capability.id]);
     for (const requirement of level?.requires ?? []) {
-      const current = allowed.get(requirement.capabilityId);
+      const met = apiKeyRequirementOptionsMet(requirement, capabilities);
+      if (met.length > 1) continue;
+      const option = met[0] ?? requirement;
+      const current = allowed.get(option.capabilityId);
       allowed.set(
-        requirement.capabilityId,
-        new Set(requirement.levelIds.filter((id) => !current || current.has(id)))
+        option.capabilityId,
+        new Set(option.levelIds.filter((id) => !current || current.has(id)))
       );
     }
   }
@@ -240,10 +246,11 @@ export function CustomCapabilityEditor({
   const hasAnyAccess = Object.values(capabilities).some(
     (levelId) => levelId !== NO_ACCESS_LEVEL_ID
   );
-  const tableCapabilities = catalogue.capabilities.filter(fitsAccessTable);
-  const otherCapabilities = catalogue.capabilities.filter(
-    (capability) => !fitsAccessTable(capability)
-  );
+  // A held hidden row stays while editing, so picking None can be undone.
+  const [initialCapabilities] = useState(capabilities);
+  const shown = shownCapabilities(catalogue, initialCapabilities, capabilities);
+  const tableCapabilities = shown.filter(fitsAccessTable);
+  const otherCapabilities = shown.filter((capability) => !fitsAccessTable(capability));
   const columns = TABLE_LEVEL_IDS.flatMap((id) => {
     const level = tableCapabilities
       .flatMap((capability) => capability.levels)

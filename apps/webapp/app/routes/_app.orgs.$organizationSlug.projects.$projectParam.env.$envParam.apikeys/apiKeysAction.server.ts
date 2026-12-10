@@ -1,3 +1,4 @@
+import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import { CUSTOM_API_KEY_PRESET_ID } from "@trigger.dev/plugins";
 import { typedjson } from "remix-typedjson";
 import { z } from "zod";
@@ -37,6 +38,7 @@ import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import { ApiKeyNoteField } from "~/utils/apiKeyNote";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { splitIpRangesInput } from "~/utils/ipRangeEntries";
+import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
 import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 
 const CapabilitiesField = z
@@ -131,11 +133,15 @@ export async function canManageOrganizationPresets(
   return auth.ok && canManageApiKeyPresets(auth.ability);
 }
 
-async function presetsToValidate(organizationId: string, presetId: string | undefined) {
+async function presetsToValidate(
+  organizationId: string,
+  envType: RuntimeEnvironmentType,
+  presetId: string | undefined
+) {
   if (presetId === CUSTOM_API_KEY_PRESET_ID) {
     return (await rbac.isUsingPlugin()) ? [] : null;
   }
-  return (await rbac.apiKeyAccessOptions(organizationId))?.presets ?? null;
+  return (await organizationApiKeyAccessOptions(organizationId, envType))?.presets ?? null;
 }
 
 export const apiKeysAction = dashboardAction(
@@ -249,7 +255,11 @@ export const apiKeysAction = dashboardAction(
         }
         case "create": {
           const access = validateApiKeyAccess({
-            presets: await presetsToValidate(project.organizationId, submission.data.presetId),
+            presets: await presetsToValidate(
+              project.organizationId,
+              environment.type,
+              submission.data.presetId
+            ),
             ...submission.data,
             hasTaskParameters,
           });
@@ -276,7 +286,11 @@ export const apiKeysAction = dashboardAction(
         }
         case "update-access": {
           const access = validateApiKeyAccess({
-            presets: await presetsToValidate(project.organizationId, submission.data.presetId),
+            presets: await presetsToValidate(
+              project.organizationId,
+              environment.type,
+              submission.data.presetId
+            ),
             ...submission.data,
             hasTaskParameters,
           });
