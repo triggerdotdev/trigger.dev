@@ -19,6 +19,11 @@ on:
         type: string
         required: false
         default: ""
+      ref:
+        description: The commit to build. Defaults to the commit that triggered the run.
+        type: string
+        required: false
+        default: ""
     outputs:
       version:
         description: The published image tag
@@ -59,6 +64,7 @@ jobs:
       - name: ⬇️ Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           submodules: recursive
           persist-credentials: false
 
@@ -71,7 +77,7 @@ jobs:
       - name: 🔢 Get the commit hash
         id: get_commit
         run: |
-          echo "sha_short=$(echo "${GITHUB_SHA}" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+          echo "sha_short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: 📛 Set the tags
         id: set_tags
@@ -95,7 +101,7 @@ jobs:
           # when pushing the mutable main tag, also push an immutable-by-convention
           # full-commit-sha tag so a commit can be resolved to a specific digest
           if [[ "${STEPS_GET_TAG_OUTPUTS_TAG}" == "main" ]]; then
-            image_tags=$image_tags,$REF_WITHOUT_TAG:${GITHUB_SHA}
+            image_tags=$image_tags,$REF_WITHOUT_TAG:$(git rev-parse HEAD)
           fi
 
           # The Alpine variant is published under every one of these tags with
@@ -121,7 +127,7 @@ jobs:
             if [[ "${STEPS_GET_TAG_OUTPUTS_IS_SEMVER}" == true ]]; then
               echo "BUILD_APP_VERSION=${tag}"
             fi
-            echo "BUILD_GIT_SHA=${GITHUB_SHA}"
+            echo "BUILD_GIT_SHA=$(git rev-parse HEAD)"
             echo "BUILD_GIT_REF_NAME=${GITHUB_REF_NAME}"
             echo "BUILD_TIMESTAMP_SECONDS=$(date +%s)"
             echo "BUILD_TIMESTAMP_RFC3339=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -141,6 +147,8 @@ jobs:
         id: build_push
         uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
+          # With a ref, build that commit; otherwise Depot's default Git context (the triggering commit).
+          context: ${{ inputs.ref && format('{0}/{1}.git#{2}', github.server_url, github.repository, inputs.ref) || '' }}
           file: ./docker/Dockerfile
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.set_tags.outputs.image_tags }}
@@ -186,6 +194,7 @@ jobs:
       - name: ⬇️ Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           submodules: recursive
           persist-credentials: false
 
@@ -200,6 +209,8 @@ jobs:
         id: build_push
         uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
+          # With a ref, build that commit; otherwise Depot's default Git context (the triggering commit).
+          context: ${{ inputs.ref && format('{0}/{1}.git#{2}', github.server_url, github.repository, inputs.ref) || '' }}
           file: ./docker/Dockerfile
           platforms: linux/amd64,linux/arm64
           tags: ${{ needs.publish.outputs.alpine_tags }}

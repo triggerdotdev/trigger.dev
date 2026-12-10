@@ -10,6 +10,11 @@ on:
         description: "Chart version to release"
         required: true
         type: string
+      ref:
+        description: The commit to build. Defaults to the commit that triggered the run.
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       chart_version:
@@ -30,6 +35,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Set up Helm
@@ -73,6 +79,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Set up Helm

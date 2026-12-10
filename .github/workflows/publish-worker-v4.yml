@@ -13,6 +13,11 @@ on:
         type: string
         required: false
         default: ""
+      ref:
+        description: The commit to build. Defaults to the commit that triggered the run.
+        type: string
+        required: false
+        default: ""
     outputs:
       version:
         description: The published image tag
@@ -59,6 +64,7 @@ jobs:
       - name: ⬇️ Checkout git repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: 📦 Get image repo
@@ -95,7 +101,7 @@ jobs:
           # when pushing the mutable main tag, also push an immutable-by-convention
           # full-commit-sha tag so a commit can be resolved to a specific digest
           if [[ "${STEPS_GET_TAG_OUTPUTS_TAG}" == "main" ]]; then
-            image_tags=$image_tags,$ref_without_tag:${GITHUB_SHA}
+            image_tags=$image_tags,$ref_without_tag:$(git rev-parse HEAD)
           fi
 
           echo "image_tags=${image_tags}" >> "$GITHUB_OUTPUT"
@@ -121,6 +127,8 @@ jobs:
       - name: 🐳 Build image and push to GitHub Container Registry
         uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
+          # With a ref, build that commit; otherwise Depot's default Git context (the triggering commit).
+          context: ${{ inputs.ref && format('{0}/{1}.git#{2}', github.server_url, github.repository, inputs.ref) || '' }}
           file: ./apps/${{ matrix.package }}/Containerfile
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.set_tags.outputs.image_tags }}

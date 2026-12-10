@@ -58,19 +58,28 @@ jobs:
       github.repository == 'triggerdotdev/trigger.dev' &&
       (
         (github.event_name == 'workflow_dispatch' && github.event.inputs.type == 'release') ||
-        (github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'changeset-release/main')
+        (github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository)
       )
     outputs:
       published: ${{ steps.changesets.outputs.published }}
       published_packages: ${{ steps.changesets.outputs.published-packages }}
       published_package_version: ${{ steps.get_version.outputs.package_version }}
       is_prerelease: ${{ steps.get_version.outputs.is_prerelease }}
+      source_sha: ${{ steps.source.outputs.sha }}
     steps:
+      # Publish the release PR's own head commit, not the merge commit. The merge commit
+      # also holds anything that landed on main after the release PR was last refreshed:
+      # that code has no version bump or release notes here, and its pending changesets
+      # would switch changesets/action to version mode. It ships in the next release PR.
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] needs persisted git creds for tag push; no artifact upload here so no leak path
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || github.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || github.event.pull_request.head.sha }}
+
+      - name: Record source commit
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Verify ref is on main
         if: github.event_name == 'workflow_dispatch'
@@ -100,6 +109,31 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # The release PR head should be exactly the output of `changeset version`, so running
+      # it again must change nothing. If it does, the release PR was edited after it was
+      # versioned: stop rather than publish that code under the old version. Any changeset
+      # still left names only ignored or private packages, which changesets never removes;
+      # left in place it would switch changesets/action to version mode, so drop it. Manual
+      # runs skip this: their ref can hold real pending changesets.
+      - name: Check the release PR is fully versioned
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Same exclusions as the changesets reader.
+          pending() { find .changeset -maxdepth 1 -type f -name '*.md' ! -iname README.md ! -name AGENTS.md ! -name CLAUDE.md ! -name GEMINI.md "$@"; }
+          if [ -z "$(pending)" ]; then
+            echo "No changesets left on the release PR"
+            exit 0
+          fi
+          pnpm exec changeset version
+          if [ -n "$(git status --porcelain -- . ':(exclude).changeset')" ]; then
+            git status --short
+            echo "::error::changeset version still had changesets to apply, so the release PR changed after it was versioned. Nothing was published. The next release PR will include them."
+            exit 1
+          fi
+          pending -print -delete
 
       - name: Generate Prisma client
         run: pnpm run generate
@@ -141,6 +175,7 @@ jobs:
           RELEASE_PR_BODY: ${{ github.event.pull_request.body }}
           STEPS_GET_VERSION_OUTPUTS_PACKAGE_VERSION: ${{ steps.get_version.outputs.package_version }}
           STEPS_GET_VERSION_OUTPUTS_IS_PRERELEASE: ${{ steps.get_version.outputs.is_prerelease }}
+          STEPS_SOURCE_OUTPUTS_SHA: ${{ steps.source.outputs.sha }}
         run: |
           VERSION="${STEPS_GET_VERSION_OUTPUTS_PACKAGE_VERSION}"
 
@@ -166,7 +201,7 @@ jobs:
           gh release create "v${VERSION}" \
             --title "trigger.dev v${VERSION}" \
             --notes-file /tmp/release-body.md \
-            --target main \
+            --target "${STEPS_SOURCE_OUTPUTS_SHA}" \
             $PRERELEASE_FLAG
 
       - name: Create and push Docker tag
@@ -205,6 +240,7 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     with:
       image_tag: v${{ needs.release.outputs.published_package_version }}
+      ref: ${{ needs.release.outputs.source_sha }}
 
   # Trigger Helm chart release directly via workflow_call (same GITHUB_TOKEN
   # limitation as the Docker path). Runs after Docker images are published so
@@ -219,6 +255,7 @@ jobs:
     uses: ./.github/workflows/release-helm.yml
     with:
       chart_version: ${{ needs.release.outputs.published_package_version }}
+      ref: ${{ needs.release.outputs.source_sha }}
 
   # After Docker images are published, update the GitHub release with the exact GHCR tag URL.
   # The GHCR package version ID is only known after the image is pushed, so we query for it here.

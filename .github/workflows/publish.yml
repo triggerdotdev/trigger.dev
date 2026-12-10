@@ -8,6 +8,11 @@ on:
         description: The image tag to publish
         required: true
         type: string
+      ref:
+        description: The commit to build. Defaults to the commit that triggered the run.
+        type: string
+        required: false
+        default: ""
     secrets:
       DOCKERHUB_USERNAME:
         required: false
@@ -85,6 +90,7 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     with:
       image_tag: ${{ inputs.image_tag }}
+      ref: ${{ inputs.ref }}
       # Target registry namespace. Defaults to ghcr.io/<owner> so a fork publishes
       # to its own namespace; set the IMAGE_REGISTRY repository variable to override.
       image_registry: ${{ vars.IMAGE_REGISTRY || format('ghcr.io/{0}', github.repository_owner) }}
@@ -98,6 +104,7 @@ jobs:
     uses: ./.github/workflows/publish-worker-v4.yml
     with:
       image_tag: ${{ inputs.image_tag }}
+      ref: ${{ inputs.ref }}
       image_registry: ${{ vars.IMAGE_REGISTRY || format('ghcr.io/{0}', github.repository_owner) }}
 
   # OS-level CVE scan of the image just published above. Report-only (writes to
