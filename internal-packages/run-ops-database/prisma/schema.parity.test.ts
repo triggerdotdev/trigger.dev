@@ -262,3 +262,49 @@ describe("dedicated run-ops schema parity", () => {
     expect(attempt).toMatch(/taskRun\s+TaskRun\s+@relation/);
   });
 });
+
+describe("archive schema parity with the control-plane run model", () => {
+  // The differences partitioning forces: the partition key, and the change sequence the upsert keeps.
+  const ARCHIVE_ONLY_FIELDS = ["changeSequence", "deleteAt"];
+
+  const archive = parseSchema(readSchema("../../run-archive-database/prisma/schema.prisma"));
+
+  // Catches: an archive field line the parser cannot read, which would drop out of the diff.
+  it("has no unparsed line", () => {
+    expect(archive.unparsed).toEqual([]);
+  });
+
+  // Catches: a scalar field added to or changed on today's run model and not on the archive.
+  it("matches every scalar field of TaskRun both ways, except the archive-only fields", () => {
+    const controlFields = controlPlane.models.get("TaskRun")!;
+    const archiveFields = archive.models.get("TaskRun");
+    expect(archiveFields, "TaskRun missing from the archive schema").toBeDefined();
+
+    const mismatches: string[] = [];
+    const fieldNames = new Set([
+      ...controlFields.keys(),
+      ...archiveFields!.keys(),
+      ...ARCHIVE_ONLY_FIELDS,
+    ]);
+    for (const fieldName of fieldNames) {
+      const controlField = controlFields.get(fieldName);
+      const archiveField = archiveFields!.get(fieldName);
+      if (ARCHIVE_ONLY_FIELDS.includes(fieldName)) {
+        if (controlField || !archiveField) {
+          mismatches.push(`TaskRun.${fieldName}: must exist only in the archive`);
+        }
+        continue;
+      }
+      // describeField carries type, array-ness, optionality and default, and "<missing>" if absent.
+      if (describeField(controlField) !== describeField(archiveField)) {
+        mismatches.push(
+          `TaskRun.${fieldName}: control-plane=${describeField(
+            controlField
+          )} archive=${describeField(archiveField)}`
+        );
+      }
+    }
+
+    expect(mismatches).toEqual([]);
+  });
+});

@@ -25,6 +25,7 @@ import {
   validatePartialFeatureFlags,
 } from "~/v3/featureFlags";
 import { flags, makeFlag, makeSetFlag } from "~/v3/featureFlags.server";
+import { createArchiveStoreEnabledResolver } from "~/v3/utils/archiveStoreEnabled.server";
 import { createOutflowDecision } from "~/v3/utils/outflowEnabled.server";
 import {
   createRunResidencyAllowedResolver,
@@ -1584,11 +1585,17 @@ describe("createOutflowDecision", () => {
 
 /**
  * A TCP proxy to Postgres that, once silenced, keeps every connection open and passes no byte, until
- * cut closes them all.
+ * cut closes them all. `heldRequest` resolves when a client first sends bytes while silenced, before
+ * any cut, so a test can cut a connection with a query in flight rather than an idle one.
  */
 async function startSilentProxy(targetUri: string) {
   const target = new URL(targetUri);
   let silent = false;
+  let wasCut = false;
+  let requestHeld!: () => void;
+  const heldRequest = new Promise<void>((resolve) => {
+    requestHeld = resolve;
+  });
   const sockets = new Set<net.Socket>();
   const server = net.createServer((downstream) => {
     const upstream = net.connect(Number(target.port), target.hostname);
@@ -1599,6 +1606,7 @@ async function startSilentProxy(targetUri: string) {
       sockets.add(from);
       from.on("data", (chunk) => {
         if (!silent) to.write(chunk);
+        else if (from === downstream && !wasCut) requestHeld();
       });
       from.on("error", () => {});
       from.on("close", () => to.destroy());
@@ -1613,7 +1621,9 @@ async function startSilentProxy(targetUri: string) {
     silence: () => {
       silent = true;
     },
+    heldRequest,
     cut: () => {
+      wasCut = true;
       for (const socket of sockets) socket.destroy();
     },
     async close() {
@@ -1622,3 +1632,214 @@ async function startSilentProxy(targetUri: string) {
     },
   };
 }
+
+describe("archiveStoreEnabled flag", () => {
+  // Catches: the key missing from the catalogue, or a coercing schema that reads "true" or "false" as on.
+  it("is in the catalogue as a strict boolean, editable as a boolean", () => {
+    expect(FEATURE_FLAG.archiveStoreEnabled).toBe("archiveStoreEnabled");
+    const schema = FeatureFlagCatalog[FEATURE_FLAG.archiveStoreEnabled];
+    expect(schema.safeParse(true)).toEqual({ success: true, data: true });
+    expect(schema.safeParse(false)).toEqual({ success: true, data: false });
+    for (const value of ["true", "false", 1, 0, null]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+
+    const partial = validatePartialFeatureFlags({ archiveStoreEnabled: true });
+    expect(partial.success).toBe(true);
+    expect(partial.data).toEqual({ archiveStoreEnabled: true });
+
+    expect(getAllFlagControlTypes().archiveStoreEnabled).toEqual({ type: "boolean" });
+  });
+
+  // Catches: an org override stored as an unknown key, or a string "true" accepted as on.
+  it("keeps an org override only as a real boolean", () => {
+    expect(parseStoredOrgFlags({ archiveStoreEnabled: false })).toEqual({
+      valid: { archiveStoreEnabled: false },
+      invalid: {},
+      unknownKeys: {},
+    });
+    expect(parseStoredOrgFlags({ archiveStoreEnabled: "true" })).toEqual({
+      valid: {},
+      invalid: { archiveStoreEnabled: "true" },
+      unknownKeys: {},
+    });
+
+    expect(mergeReplacedOrgFlags({ archiveStoreEnabled: true }, {})).toEqual({
+      success: true,
+      flags: { archiveStoreEnabled: true },
+    });
+    expect(mergeReplacedOrgFlags({ archiveStoreEnabled: "true" }, {})).toEqual({
+      success: false,
+      rejectedKeys: ["archiveStoreEnabled"],
+    });
+  });
+
+  // Catches: the global value beating the override, an unparseable override read as on, a missing
+  // global value read as on, a lookup when the flags are passed, one org's value read for another, a
+  // cached override, or a failed lookup swallowed.
+  postgresTest(
+    "the resolver answers the org override, then the global value, then off, reading the org only when its flags are not passed",
+    async ({ prisma, postgresContainer }) => {
+      const lookups = { count: 0 };
+      // Counts every lookup and sends it to the client in use, the test database unless a step
+      // swaps in a client whose connection fails.
+      let lookupClient: Pick<PrismaClient, "organization"> = prisma;
+      const client = {
+        organization: {
+          findFirst: (args: unknown) => {
+            lookups.count++;
+            return (lookupClient.organization.findFirst as (a: unknown) => unknown)(args);
+          },
+        },
+      } as unknown as Pick<PrismaClient, "organization">;
+      let global: { archiveStoreEnabled?: boolean } | undefined;
+      const enabled = createArchiveStoreEnabledResolver(() => global, client);
+
+      // `stored` absent: a new organization whose flags were never set. `passed` absent: the
+      // resolver is called with the id alone. `missingOrg`: an id no organization has.
+      type Row = {
+        name: string;
+        stored?: unknown;
+        passed?: unknown;
+        missingOrg?: true;
+        global: boolean | undefined;
+        answer: boolean;
+        queries: number;
+      };
+      const rows: Row[] = [
+        { name: "nothing anywhere", global: undefined, answer: false, queries: 1 },
+        { name: "global on", global: true, answer: true, queries: 1 },
+        { name: "override on, global off", stored: true, global: false, answer: true, queries: 1 },
+        { name: "override off, global on", stored: false, global: true, answer: false, queries: 1 },
+        {
+          name: "string override, global on",
+          stored: "true",
+          global: true,
+          answer: true,
+          queries: 1,
+        },
+        {
+          name: "string override, no global",
+          stored: "true",
+          global: undefined,
+          answer: false,
+          queries: 1,
+        },
+        {
+          name: "passed flags win over stored",
+          stored: true,
+          passed: {},
+          global: false,
+          answer: false,
+          queries: 0,
+        },
+        {
+          name: "passed override on",
+          passed: { archiveStoreEnabled: true },
+          global: false,
+          answer: true,
+          queries: 0,
+        },
+        { name: "passed null", passed: null, global: true, answer: true, queries: 0 },
+        { name: "unknown organization", missingOrg: true, global: true, answer: true, queries: 1 },
+      ];
+
+      async function createOrg(stored: { value: unknown } | undefined) {
+        const slug = `org-${Math.random().toString(36).slice(2, 10)}`;
+        const org = await prisma.organization.create({ data: { title: slug, slug } });
+        if (stored) {
+          await prisma.organization.update({
+            where: { id: org.id },
+            data: { featureFlags: { archiveStoreEnabled: stored.value as boolean | string } },
+          });
+        }
+        return org.id;
+      }
+
+      async function expectUntouched(id: string, stored: { value: unknown } | undefined) {
+        expect(await prisma.featureFlag.count()).toBe(0);
+        const row = await prisma.organization.findFirstOrThrow({ where: { id } });
+        expect(row.featureFlags).toEqual(stored ? { archiveStoreEnabled: stored.value } : null);
+      }
+
+      for (const row of rows) {
+        const stored = "stored" in row ? { value: row.stored } : undefined;
+        const id = row.missingOrg ? "no-such-organization" : await createOrg(stored);
+        global = row.global === undefined ? undefined : { archiveStoreEnabled: row.global };
+        lookups.count = 0;
+        const answer = "passed" in row ? await enabled(id, row.passed) : await enabled(id);
+        expect(answer, row.name).toBe(row.answer);
+        expect(lookups.count, row.name).toBe(row.queries);
+        if (row.missingOrg) {
+          expect(await prisma.featureFlag.count()).toBe(0);
+        } else {
+          await expectUntouched(id, stored);
+        }
+      }
+
+      // Turning it on for one organization affects no other.
+      const onOrg = await createOrg({ value: true });
+      const otherOrg = await createOrg(undefined);
+      global = undefined;
+      lookups.count = 0;
+      expect(await enabled(onOrg)).toBe(true);
+      expect(await enabled(otherOrg)).toBe(false);
+      expect(lookups.count).toBe(2);
+      await expectUntouched(onOrg, { value: true });
+      await expectUntouched(otherOrg, undefined);
+
+      // Nothing is cached: a changed override is read on the next call, one lookup per call.
+      const changing = await createOrg({ value: true });
+      global = { archiveStoreEnabled: false };
+      lookups.count = 0;
+      expect(await enabled(changing)).toBe(true);
+      await prisma.organization.update({
+        where: { id: changing },
+        data: { featureFlags: { archiveStoreEnabled: false } },
+      });
+      expect(await enabled(changing)).toBe(false);
+      await prisma.organization.update({
+        where: { id: changing },
+        data: { featureFlags: { archiveStoreEnabled: true } },
+      });
+      expect(await enabled(changing)).toBe(true);
+      expect(lookups.count).toBe(3);
+
+      // A failed lookup rejects the call, not an answer from the global value: the lookup goes
+      // over a connection that is cut while the query waits on it.
+      const proxy = await startSilentProxy(postgresContainer.getConnectionUri());
+      const failingClient = new PrismaClient({ datasources: { db: { url: proxy.url } } });
+      try {
+        await failingClient.$queryRaw`SELECT 1`;
+        lookupClient = failingClient;
+        global = { archiveStoreEnabled: true };
+        lookups.count = 0;
+        proxy.silence();
+        const failed = enabled(changing);
+        // Raced with the lookup itself, so a lookup that fails before sending its query fails the
+        // test with its own error rather than going unhandled while the test waits.
+        await expect(
+          Promise.race([
+            proxy.heldRequest.then(() => "in flight" as const),
+            failed.then(() => "answered" as const),
+            setTimeout(5_000, "never sent" as const),
+          ]),
+          "the lookup's query did not reach the database before the cut"
+        ).resolves.toBe("in flight");
+        await expect(
+          Promise.race([failed, setTimeout(0, "waiting" as const)]),
+          "the lookup answered without the database"
+        ).resolves.toBe("waiting");
+        proxy.cut();
+        await expect(failed).rejects.toThrow();
+        expect(lookups.count).toBe(1);
+      } finally {
+        lookupClient = prisma;
+        await proxy.close();
+        await failingClient.$disconnect();
+      }
+      expect(await enabled(changing)).toBe(true);
+      expect(lookups.count).toBe(2);
+    }
+  );
+});

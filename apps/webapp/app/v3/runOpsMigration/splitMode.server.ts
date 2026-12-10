@@ -19,6 +19,8 @@ export type SplitModeConfig = {
   newUrl?: string;
   /** Gen-2 shards that own their own database. Empty (the default) is today's gen-1 pair. */
   shards?: ShardTarget[];
+  /** The archive's writer. Unset (the default) leaves the targets as they are. */
+  archiveUrl?: string;
 };
 
 export type SplitModeDeps = {
@@ -49,6 +51,7 @@ export async function computeSplitEnabled(
     { id: "legacy", url: config.legacyUrl },
     { id: "new", url: config.newUrl },
     ...(config.shards ?? []).map((shard) => ({ id: `shard-${shard.key}`, url: shard.url })),
+    ...(config.archiveUrl ? [{ id: "archive", url: config.archiveUrl }] : []),
   ];
   const result = await probe(targets, { logger: deps.logger });
   return result.distinct === true;
@@ -93,6 +96,7 @@ export function isSplitEnabled(): Promise<boolean> {
         legacyUrl: env.RUN_OPS_LEGACY_DATABASE_URL,
         newUrl: env.RUN_OPS_DATABASE_URL,
         shards: nonAliasedShards(env.RUN_OPS_SHARDS),
+        archiveUrl: env.RUN_ARCHIVE_DATABASE_URL,
       },
       { logger }
     );

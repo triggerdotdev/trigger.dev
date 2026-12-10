@@ -439,6 +439,22 @@ const EnvironmentSchema = z
     RUN_OPS_LEGACY_DATABASE_REPLICA_DRIVER_ADAPTER: z.string().default("0"),
     // Gen-2 shard descriptors as a JSON array. Unset/"" -> [] (today). See runOpsShards.server.ts.
     RUN_OPS_SHARDS: z.string().optional().transform(parseRunOpsShards),
+    // The archive database (completed runs). Unset builds nothing and adds no boot probe.
+    RUN_ARCHIVE_DATABASE_URL: z
+      .string()
+      .refine(isValidDatabaseUrl, "RUN_ARCHIVE_DATABASE_URL is invalid")
+      .optional(),
+    // The archive's read replica. Unset falls back to the writer.
+    RUN_ARCHIVE_DATABASE_READ_REPLICA_URL: z
+      .string()
+      .refine(isValidDatabaseUrl, "RUN_ARCHIVE_DATABASE_READ_REPLICA_URL is invalid")
+      .optional(),
+    // How long an archived run is kept after it completes, in milliseconds; 30 days by default.
+    RUN_ARCHIVE_RETENTION_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(30 * 24 * 60 * 60 * 1_000),
     // Control-plane cache relax knobs. Unset -> defaults (DEFAULT_CP_CACHE_TTL_MS / _MAX_ENTRIES).
     CONTROL_PLANE_CACHE_TTL_MS: z.coerce.number().int().optional(),
     CONTROL_PLANE_CACHE_MAX_ENTRIES: z.coerce.number().int().optional(),

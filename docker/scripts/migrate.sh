@@ -7,11 +7,11 @@
 #   scripts/migrate.sh <package> [deploy|status]    one package's migrations, or their status
 #
 # With no arguments this runs what a container runs at start: the main database, the run-ops
-# database, the legacy run-ops database, the run-ops shards, the dashboard agent and ClickHouse,
-# each only when it is configured and its SKIP_*_MIGRATIONS variable is not "1". The entrypoint
-# calls it that way, and it is also the command for running migrations as a separate job (a
-# one-shot compose service, an init container or a Helm hook) while the webapp containers start
-# with every SKIP_*_MIGRATIONS variable set.
+# database, the legacy run-ops database, the run-ops shards, the archive, the dashboard agent and
+# ClickHouse, each only when it is configured and its SKIP_*_MIGRATIONS variable is not "1" (the
+# archive goes by SKIP_RUN_OPS_MIGRATIONS). The entrypoint calls it that way, and it is also the
+# command for running migrations as a separate job (a one-shot compose service, an init container
+# or a Helm hook) while the webapp containers start with every SKIP_*_MIGRATIONS variable set.
 #
 # The one-package form does what the package's `db:migrate:deploy` or `db:migrate:status` script
 # does. The image's `pnpm` stand-in calls it for the migration commands earlier images ran through
@@ -97,6 +97,12 @@ exec_package() {
       export PATH
       exec node scripts/migrate.mjs "$2"
       ;;
+    @internal/run-archive-database)
+      cd "$root/internal-packages/run-archive-database"
+      PATH="$PWD/node_modules/.bin:$PATH"
+      export PATH
+      exec node scripts/migrate.mjs "$2"
+      ;;
     @internal/dashboard-agent-db)
       cd "$root/internal-packages/dashboard-agent-db"
       if [ "$2" = "status" ]; then
@@ -119,6 +125,7 @@ anything_to_migrate() {
   [ -n "$RUN_OPS_DATABASE_URL" ] && [ "$SKIP_RUN_OPS_MIGRATIONS" != "1" ] && return 0
   [ -n "$RUN_OPS_LEGACY_DIRECT_URL" ] && [ "$SKIP_RUN_OPS_LEGACY_MIGRATIONS" != "1" ] && return 0
   [ -n "$RUN_OPS_SHARDS" ] && [ "$SKIP_RUN_OPS_SHARD_MIGRATIONS" != "1" ] && return 0
+  [ -n "$RUN_ARCHIVE_DATABASE_URL" ] && [ "$SKIP_RUN_OPS_MIGRATIONS" != "1" ] && return 0
   [ "$SKIP_DASHBOARD_AGENT_MIGRATIONS" != "1" ] && return 0
   [ -n "$CLICKHOUSE_URL" ] && [ "$SKIP_CLICKHOUSE_MIGRATIONS" != "1" ] && return 0
   return 1
@@ -205,6 +212,21 @@ migrate_everything() {
     echo "RUN_OPS_SHARDS not set, skipping run-ops shard migrations."
   fi
 
+  # Archive: migrate the archive database (completed runs) only when it is configured. Installs
+  # that never set the URL skip this entirely. It shares the run-ops skip setting.
+  if [ -n "$RUN_ARCHIVE_DATABASE_URL" ]; then
+    if [ "$SKIP_RUN_OPS_MIGRATIONS" != "1" ]; then
+      stop_if_requested
+      echo "Running archive migrations"
+      migrate_package @internal/run-archive-database deploy
+      echo "Archive migrations done"
+    else
+      echo "SKIP_RUN_OPS_MIGRATIONS=1, skipping archive migrations."
+    fi
+  else
+    echo "RUN_ARCHIVE_DATABASE_URL not set, skipping archive migrations."
+  fi
+
   if [ "$SKIP_DASHBOARD_AGENT_MIGRATIONS" != "1" ]; then
     stop_if_requested
     echo "Running dashboard agent migrations"
@@ -272,11 +294,14 @@ case "$package" in
   @internal/run-ops-database)
     lock_url_from=DIRECT_URL,DATABASE_URL,RUN_OPS_DATABASE_URL
     ;;
+  @internal/run-archive-database)
+    lock_url_from=DIRECT_URL,DATABASE_URL,RUN_ARCHIVE_DATABASE_URL
+    ;;
   @internal/dashboard-agent-db)
     lock_url_from=DIRECT_URL,DATABASE_URL,DASHBOARD_AGENT_DIRECT_URL,DASHBOARD_AGENT_DATABASE_URL
     ;;
   *)
-    echo "migrate.sh: unknown package '$package' (expected @trigger.dev/database, @internal/run-ops-database or @internal/dashboard-agent-db)" >&2
+    echo "migrate.sh: unknown package '$package' (expected @trigger.dev/database, @internal/run-ops-database, @internal/run-archive-database or @internal/dashboard-agent-db)" >&2
     exit 2
     ;;
 esac

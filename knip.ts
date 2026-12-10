@@ -53,7 +53,13 @@ export default {
         "vite/node-globals-shim.js",
         "app/v3/otlpTransformWorker.ts",
       ],
-      ignoreDependencies: ["@sentry/cli", "assert", "util"],
+      ignoreDependencies: [
+        "@sentry/cli",
+        "assert",
+        "util",
+        // The image's deploy step needs it; the webapp imports it once the archive store lands.
+        "@internal/run-archive-database",
+      ],
     },
     "internal-packages/dashboard-agent": {
       entry: ["trigger.config.ts", "src/investigation-sweep.ts", "src/maintenance.ts"],
@@ -70,6 +76,9 @@ export default {
       entry: ["harness/**/*.ts", "src/engine/tests/helpers/dequeueOnceProcess.ts"],
     },
     "internal-packages/run-ops-database": {
+      ignoreDependencies: ["@prisma/client", "prisma"],
+    },
+    "internal-packages/run-archive-database": {
       ignoreDependencies: ["@prisma/client", "prisma"],
     },
     "internal-packages/sdk-compat-tests": {

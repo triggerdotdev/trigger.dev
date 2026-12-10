@@ -33,6 +33,7 @@ import {
   getSharedPostgres14,
   getSharedPostgres17,
   getPrivatePostgres14,
+  getSharedRunArchivePostgres17,
   getSharedRunOpsPostgres17,
   type SharedPostgres,
   withClonedDatabase,
@@ -398,6 +399,22 @@ const heteroRunOpsFixtures = {
 
 export const heteroRunOpsPostgresTest = test.extend<HeteroRunOpsPostgresTestContext>({
   ...heteroRunOpsFixtures,
+});
+
+export type RunArchivePostgresTestContext = {
+  // PG17 with the archive schema, built from the archive package's migration files.
+  archivePostgresContainer: StartedPostgreSqlContainer;
+  archiveUri: string;
+};
+
+// The archive database: a per-test clone of the archive template, dropped after the test.
+export const runArchivePostgresTest = test.extend<RunArchivePostgresTestContext>({
+  archivePostgresContainer: async ({}, use) => {
+    await use((await getSharedRunArchivePostgres17()).container);
+  },
+  archiveUri: async ({}, use) => {
+    await withClonedDatabase(getSharedRunArchivePostgres17(), "runArchive", use);
+  },
 });
 
 export type HeteroRunOpsBlipTestContext = {

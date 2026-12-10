@@ -663,6 +663,7 @@ describe("migrate.sh", () => {
       RUN_OPS_DATABASE_URL: unreachable,
       RUN_OPS_LEGACY_DIRECT_URL: unreachable,
       RUN_OPS_SHARDS: "[]",
+      RUN_ARCHIVE_DATABASE_URL: unreachable,
       CLICKHOUSE_URL: "http://127.0.0.1:1",
       SKIP_POSTGRES_MIGRATIONS: "1",
       SKIP_RUN_OPS_MIGRATIONS: "1",

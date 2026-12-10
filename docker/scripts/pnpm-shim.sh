@@ -19,6 +19,12 @@ case "$*" in
   "--filter @internal/run-ops-database db:migrate:status")
     exec "$migrate" @internal/run-ops-database status
     ;;
+  "--filter @internal/run-archive-database db:migrate:deploy")
+    exec "$migrate" @internal/run-archive-database deploy
+    ;;
+  "--filter @internal/run-archive-database db:migrate:status")
+    exec "$migrate" @internal/run-archive-database status
+    ;;
   "--filter @internal/dashboard-agent-db db:migrate:deploy")
     exec "$migrate" @internal/dashboard-agent-db deploy
     ;;

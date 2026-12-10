@@ -1,0 +1,39 @@
+{
+  "name": "@internal/run-archive-database",
+  "private": true,
+  "version": "0.0.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@triggerdotdev/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./prisma/schema.prisma": "./prisma/schema.prisma",
+    "./prisma/*": "./prisma/*",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@prisma/client": "6.14.0",
+    "prisma": "6.14.0"
+  },
+  "devDependencies": {
+    "rimraf": "6.0.1"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "generate": "node ../../scripts/retry-prisma-generate.mjs",
+    "env": "varlock run --inject vars --filter RUN_ARCHIVE_DATABASE_URL --",
+    "env:check": "varlock load --agent --filter RUN_ARCHIVE_DATABASE_URL",
+    "db:migrate:local": "pnpm run env node scripts/migrate.mjs deploy",
+    "db:migrate:status:local": "pnpm run env node scripts/migrate.mjs status",
+    "format:prisma": "prisma format",
+    "db:migrate:deploy": "node scripts/migrate.mjs deploy",
+    "db:migrate:status": "node scripts/migrate.mjs status",
+    "typecheck": "tsrs --fast --noEmit",
+    "build": "pnpm run clean && tsc -p tsconfig.build.json",
+    "dev": "tsc --noEmit false --outDir dist --declaration --watch"
+  }
+}

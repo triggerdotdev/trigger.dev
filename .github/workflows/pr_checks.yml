@@ -83,6 +83,7 @@ jobs:
             migrations:
               - 'internal-packages/database/prisma/migrations/**'
               - 'internal-packages/run-ops-database/prisma/migrations/**'
+              - 'internal-packages/run-archive-database/prisma/migrations/**'
               - 'apps/webapp/scripts/migrationSafetyGuard*.ts'
               - 'apps/webapp/scripts/lib/**'
               - 'apps/webapp/package.json'

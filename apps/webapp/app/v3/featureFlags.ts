@@ -13,6 +13,7 @@ export const FEATURE_FLAG = {
   checkpointStoreEnabledPrev: "checkpointStoreEnabledPrev",
   checkpointStoreEnabledFlippedAt: "checkpointStoreEnabledFlippedAt",
   waitpointStoreStandaloneTokens: "waitpointStoreStandaloneTokens",
+  archiveStoreEnabled: "archiveStoreEnabled",
   snapshotStoreMode: "snapshotStoreMode",
   allowEmptyEnvironmentVariableValues: "allowEmptyEnvironmentVariableValues",
   agentVault: "agentVault",
@@ -136,6 +137,10 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.checkpointStoreEnabledFlippedAt]: z.string().datetime(),
   // Standalone wait tokens go to the waitpoint store only when waitpointStoreEnabled is on too.
   [FEATURE_FLAG.waitpointStoreStandaloneTokens]: z.boolean(),
+  // Whether this org's completed runs born in MemoryDB may be copied to the archive; not nested.
+  // Org override wins over the global value; off by default. Strict z.boolean(): coercion reads the
+  // string "false" as true, which would archive runs for an org meant to be off.
+  [FEATURE_FLAG.archiveStoreEnabled]: z.boolean(),
   // Organization override, then global default, then off.
   [FEATURE_FLAG.snapshotStoreMode]: z.enum(["off", "dual-write", "redis-read", "redis-only"]),
   [FEATURE_FLAG.allowEmptyEnvironmentVariableValues]: z.boolean(),

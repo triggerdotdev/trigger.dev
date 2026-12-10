@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Client } from "pg";
 import {
   getDatabaseSchemaSql,
+  getRunArchiveSchemaSql,
   getRunOpsSchemaSql,
   postgresUriWithDatabase,
   runSql,
@@ -22,6 +23,7 @@ const PG17_INITDB_ARGS = "--locale-provider=icu --icu-locale=en-US --encoding=UT
 let sharedPostgres14: Promise<SharedPostgres> | undefined;
 let sharedPostgres17: Promise<SharedPostgres> | undefined;
 let sharedRunOpsPostgres17: Promise<SharedPostgres> | undefined;
+let sharedRunArchivePostgres17: Promise<SharedPostgres> | undefined;
 let privatePostgres14: Promise<SharedPostgres> | undefined;
 
 /** PG14 with the full @trigger.dev/database schema. */
@@ -45,6 +47,17 @@ export const getSharedRunOpsPostgres17 = () =>
     image: "docker.io/postgres:17",
     initdbArgs: PG17_INITDB_ARGS,
     schemaSql: getRunOpsSchemaSql(),
+  }));
+
+/**
+ * The same PG17 container with the archive schema, built from the archive's migration files (a
+ * template of its own, named by the SQL's hash).
+ */
+export const getSharedRunArchivePostgres17 = () =>
+  (sharedRunArchivePostgres17 ??= startSharedPostgres({
+    image: "docker.io/postgres:17",
+    initdbArgs: PG17_INITDB_ARGS,
+    schemaSql: getRunArchiveSchemaSql(),
   }));
 
 /**

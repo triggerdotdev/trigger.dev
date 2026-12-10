@@ -139,4 +139,71 @@ describe("webapp environment secrets", () => {
       "RUN_ENGINE_SNAPSHOT_STORE_COMPLETED_TTL_MS"
     );
   });
+
+  // Catches: an archive setting that parses unlike the run-ops ones, or a retention default other than 30 days.
+  it.each([
+    {
+      name: "with none set, the URLs are unset and retention is 30 days",
+      set: {},
+      expected: {
+        RUN_ARCHIVE_DATABASE_URL: undefined,
+        RUN_ARCHIVE_DATABASE_READ_REPLICA_URL: undefined,
+        RUN_ARCHIVE_RETENTION_MS: 2_592_000_000,
+      },
+    },
+    {
+      name: "reads the retention from the environment",
+      set: { RUN_ARCHIVE_RETENTION_MS: "3600000" },
+      expected: { RUN_ARCHIVE_RETENTION_MS: 3_600_000 },
+    },
+    {
+      name: "rejects a non-positive retention",
+      set: { RUN_ARCHIVE_RETENTION_MS: "0" },
+      rejects: "RUN_ARCHIVE_RETENTION_MS",
+    },
+    {
+      name: "rejects a fractional retention",
+      set: { RUN_ARCHIVE_RETENTION_MS: "1.5" },
+      rejects: "RUN_ARCHIVE_RETENTION_MS",
+    },
+    {
+      name: "reads the writer URL",
+      set: { RUN_ARCHIVE_DATABASE_URL: "postgresql://test:test@localhost:5432/archive" },
+      expected: { RUN_ARCHIVE_DATABASE_URL: "postgresql://test:test@localhost:5432/archive" },
+    },
+    {
+      name: "rejects an invalid writer URL",
+      set: { RUN_ARCHIVE_DATABASE_URL: "not a url" },
+      rejects: "RUN_ARCHIVE_DATABASE_URL",
+    },
+    {
+      name: "reads the replica URL",
+      set: {
+        RUN_ARCHIVE_DATABASE_READ_REPLICA_URL: "postgresql://test:test@localhost:5432/archive",
+      },
+      expected: {
+        RUN_ARCHIVE_DATABASE_READ_REPLICA_URL: "postgresql://test:test@localhost:5432/archive",
+      },
+    },
+    {
+      name: "rejects an invalid replica URL",
+      set: { RUN_ARCHIVE_DATABASE_READ_REPLICA_URL: "not a url" },
+      rejects: "RUN_ARCHIVE_DATABASE_READ_REPLICA_URL",
+    },
+  ])("archive settings: $name", async ({ set, expected, rejects }) => {
+    process.env = { ...requiredEnv, NODE_ENV: "test" as const, ...set };
+
+    if (rejects) {
+      await expect(import("../app/env.server")).rejects.toThrow(rejects);
+      return;
+    }
+
+    const { env } = await import("../app/env.server");
+
+    expect({
+      RUN_ARCHIVE_DATABASE_URL: env.RUN_ARCHIVE_DATABASE_URL,
+      RUN_ARCHIVE_DATABASE_READ_REPLICA_URL: env.RUN_ARCHIVE_DATABASE_READ_REPLICA_URL,
+      RUN_ARCHIVE_RETENTION_MS: env.RUN_ARCHIVE_RETENTION_MS,
+    }).toMatchObject(expected ?? {});
+  });
 });

@@ -521,6 +521,9 @@ importers:
       '@internal/redis':
         specifier: workspace:*
         version: link:../../internal-packages/redis
+      '@internal/run-archive-database':
+        specifier: workspace:*
+        version: link:../../internal-packages/run-archive-database
       '@internal/run-engine':
         specifier: workspace:*
         version: link:../../internal-packages/run-engine
@@ -1484,6 +1487,19 @@ importers:
         specifier: 6.0.1
         version: 6.0.1
 
+  internal-packages/run-archive-database:
+    dependencies:
+      '@prisma/client':
+        specifier: 6.14.0
+        version: 6.14.0(prisma@6.14.0(magicast@0.3.5)(typescript@7.0.2))(typescript@7.0.2)
+      prisma:
+        specifier: 6.14.0
+        version: 6.14.0(magicast@0.3.5)(typescript@7.0.2)
+    devDependencies:
+      rimraf:
+        specifier: 6.0.1
+        version: 6.0.1
+
   internal-packages/run-engine:
     dependencies:
       '@internal/cache':
@@ -1678,6 +1694,9 @@ importers:
         specifier: 8.15.6
         version: 8.15.6
     devDependencies:
+      '@internal/run-archive-database':
+        specifier: workspace:*
+        version: link:../run-archive-database
       '@internal/run-ops-database':
         specifier: workspace:*
         version: link:../run-ops-database

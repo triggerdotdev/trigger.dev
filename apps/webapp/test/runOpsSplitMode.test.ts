@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // @testcontainers/postgresql resolves because it is declared in apps/webapp/package.json.
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import { Client } from "pg";
 import {
   computeSplitEnabled,
   assertShardsRequireSplit,
@@ -129,6 +130,159 @@ describe("computeSplitEnabled shard targets", () => {
       { probe }
     );
     expect(probe).not.toHaveBeenCalled();
+  });
+});
+
+describe("computeSplitEnabled archive target", () => {
+  const legacy = { id: "legacy", url: "postgres://a" };
+  const next = { id: "new", url: "postgres://b" };
+  const shards = [
+    { key: "a", url: "postgres://shard-a" },
+    { key: "b", url: "postgres://shard-b" },
+  ];
+  const archive = { id: "archive", url: "postgres://archive" };
+
+  // Catches: the archive probed when unconfigured or out of place, or probed with split mode off or a gen-1 URL missing.
+  it.each([
+    {
+      name: "(a) no shard: the gen-1 pair, then the archive",
+      config: {
+        flagEnabled: true,
+        legacyUrl: legacy.url,
+        newUrl: next.url,
+        archiveUrl: archive.url,
+      },
+      targets: [legacy, next, archive],
+    },
+    {
+      name: "(b) two shards: the shards, then the archive, last",
+      config: {
+        flagEnabled: true,
+        legacyUrl: legacy.url,
+        newUrl: next.url,
+        shards,
+        archiveUrl: archive.url,
+      },
+      targets: [
+        legacy,
+        next,
+        { id: "shard-a", url: "postgres://shard-a" },
+        { id: "shard-b", url: "postgres://shard-b" },
+        archive,
+      ],
+    },
+    {
+      name: "(c) split flag off: nothing is probed",
+      config: {
+        flagEnabled: false,
+        legacyUrl: legacy.url,
+        newUrl: next.url,
+        shards,
+        archiveUrl: archive.url,
+      },
+      targets: undefined,
+    },
+    {
+      name: "(d) only the archive URL: nothing is probed",
+      config: { flagEnabled: true, archiveUrl: archive.url },
+      targets: undefined,
+    },
+    {
+      name: "(d) the archive and the legacy URL only: nothing is probed",
+      config: { flagEnabled: true, legacyUrl: legacy.url, archiveUrl: archive.url },
+      targets: undefined,
+    },
+    {
+      name: "(d) the archive and the run-ops URL only: nothing is probed",
+      config: { flagEnabled: true, newUrl: next.url, archiveUrl: archive.url },
+      targets: undefined,
+    },
+  ])("$name", async ({ config, targets }) => {
+    const probe = vi.fn().mockResolvedValue({ distinct: true });
+    const result = await computeSplitEnabled(config, { probe });
+    if (targets) {
+      expect(result).toBe(true);
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(probe).toHaveBeenCalledWith(targets, expect.anything());
+    } else {
+      expect(result).toBe(false);
+      expect(probe).not.toHaveBeenCalled();
+    }
+  });
+
+  describe("with the real probe on one Postgres server", () => {
+    let pg: StartedPostgreSqlContainer;
+    const urls: Record<"legacy" | "runops" | "archive", string> = {
+      legacy: "",
+      runops: "",
+      archive: "",
+    };
+
+    beforeAll(async () => {
+      pg = await new PostgreSqlContainer("docker.io/postgres:17").start();
+      const admin = new Client({ connectionString: pg.getConnectionUri() });
+      await admin.connect();
+      try {
+        for (const name of ["legacy", "runops", "archive"] as const) {
+          await admin.query(`CREATE DATABASE "${name}"`);
+          const url = new URL(pg.getConnectionUri());
+          url.pathname = `/${name}`;
+          urls[name] = url.toString();
+        }
+      } finally {
+        await admin.end();
+      }
+    }, 60_000);
+
+    afterAll(async () => {
+      await pg?.stop();
+    }, 60_000);
+
+    // Catches: an archive pointed at the legacy or run-ops database accepted at boot, or one on its own database refused.
+    it.each([
+      { archiveOn: "archive", expected: true },
+      { archiveOn: "runops", expected: false },
+      { archiveOn: "legacy", expected: false },
+    ] as const)("the archive on $archiveOn gives $expected", async ({ archiveOn, expected }) => {
+      const result = await computeSplitEnabled({
+        flagEnabled: true,
+        legacyUrl: urls.legacy,
+        newUrl: urls.runops,
+        archiveUrl: urls[archiveOn],
+      });
+      expect(result).toBe(expected);
+    });
+
+    // Catches: isSplitEnabled not passing the archive, or reading it from a setting other than RUN_ARCHIVE_DATABASE_URL.
+    it.each([
+      { archiveOn: undefined, expected: true },
+      { archiveOn: "archive", expected: true },
+      { archiveOn: "runops", expected: false },
+    ] as const)(
+      "isSplitEnabled with RUN_ARCHIVE_DATABASE_URL on $archiveOn gives $expected",
+      async ({ archiveOn, expected }) => {
+        const originalEnv = process.env;
+        process.env = {
+          ...originalEnv,
+          RUN_OPS_SPLIT_ENABLED: "1",
+          RUN_OPS_LEGACY_DATABASE_URL: urls.legacy,
+          RUN_OPS_DATABASE_URL: urls.runops,
+        };
+        delete process.env.RUN_OPS_SHARDS;
+        delete process.env.RUN_ARCHIVE_DATABASE_URL;
+        if (archiveOn) {
+          process.env.RUN_ARCHIVE_DATABASE_URL = urls[archiveOn];
+        }
+        vi.resetModules();
+        try {
+          const { isSplitEnabled } = await import("~/v3/runOpsMigration/splitMode.server");
+          expect(await isSplitEnabled()).toBe(expected);
+        } finally {
+          process.env = originalEnv;
+          vi.resetModules();
+        }
+      }
+    );
   });
 });
 

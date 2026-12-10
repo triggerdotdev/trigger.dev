@@ -12,8 +12,8 @@ if [ -n "$DATABASE_HOST" ]; then
 fi
 
 # Every migration step runs in scripts/migrate.sh: the main database, the run-ops database, the
-# legacy run-ops database, the run-ops shards, the dashboard agent and ClickHouse, each with its
-# SKIP_*_MIGRATIONS switch. It holds one lock for the whole run, so containers that start together
+# legacy run-ops database, the run-ops shards, the archive, the dashboard agent and ClickHouse,
+# each with its SKIP_*_MIGRATIONS switch. It holds one lock for the whole run, so containers that start together
 # migrate one after another, and it opens no connection when every step is skipped.
 #
 # The container's stop signal arrives here, at PID 1, where a shell with no trap ignores it. Pass

@@ -1,0 +1,301 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("RUN_ARCHIVE_DATABASE_URL")
+}
+
+generator client {
+  provider        = "prisma-client-js"
+  output          = "../generated/run-archive"
+  binaryTargets   = ["native", "debian-openssl-1.1.x"]
+  previewFeatures = ["metrics", "driverAdapters"]
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Archive database schema.
+//
+// This schema holds one model: today's run row, as archived once the run has
+// completed. The model is named `TaskRun` and mapped to the table
+// `TaskRunArchive`, so the run store's `taskRun` statements work unchanged
+// against it.
+//
+// The model declares today's keys (`id @id`, `friendlyId @unique`), but the
+// table is partitioned by range of `deleteAt`, and Postgres requires every
+// unique key of a partitioned table to include the partition key. So the
+// migration makes them (`id`, `deleteAt`) and (`friendlyId`, `deleteAt`), and
+// Prisma cannot express the partitioning. The database is therefore built only
+// from the migration files, never by `prisma db push` or `prisma migrate diff`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum RuntimeEnvironmentType {
+  PRODUCTION
+  STAGING
+  DEVELOPMENT
+  PREVIEW
+}
+
+enum TaskRunStatus {
+  ///
+  /// NON-FINAL STATUSES
+  ///
+
+  /// Task has been scheduled to run in the future
+  DELAYED
+  /// Task is waiting to be executed by a worker
+  PENDING
+
+  /// The run is pending a version update because it cannot execute without additional information (task, queue, etc.). Replaces WAITING_FOR_DEPLOY
+  PENDING_VERSION
+
+  /// Task hasn't been deployed yet but is waiting to be executed. Deprecated in favor of PENDING_VERSION
+  WAITING_FOR_DEPLOY
+
+  /// Task has been dequeued from the queue but is not yet executing
+  DEQUEUED
+
+  /// Task is currently being executed by a worker
+  EXECUTING
+
+  /// Task has been paused by the system, and will be resumed by the system
+  WAITING_TO_RESUME
+
+  /// Task has failed and is waiting to be retried
+  RETRYING_AFTER_FAILURE
+
+  /// Task has been paused by the user, and can be resumed by the user
+  PAUSED
+
+  ///
+  /// FINAL STATUSES
+  ///
+
+  /// Task has been canceled by the user
+  CANCELED
+
+  /// Task was interrupted during execution, mostly this happens in development environments
+  INTERRUPTED
+
+  /// Task has been completed successfully
+  COMPLETED_SUCCESSFULLY
+
+  /// Task has been completed with errors
+  COMPLETED_WITH_ERRORS
+
+  /// Task has failed to complete, due to an error in the system
+  SYSTEM_FAILURE
+
+  /// Task has crashed and won't be retried, most likely the worker ran out of resources, e.g. memory or storage
+  CRASHED
+
+  /// Task reached the ttl without being executed
+  EXPIRED
+
+  /// Task has been timed out when using maxDuration
+  TIMED_OUT
+}
+
+enum RunEngineVersion {
+  /// The original version that uses marqs v1 and Graphile
+  V1
+  V2
+}
+
+model TaskRun {
+  id String @id @default(cuid())
+
+  number     Int    @default(0)
+  friendlyId String @unique
+
+  engine RunEngineVersion @default(V1)
+
+  status       TaskRunStatus @default(PENDING)
+  statusReason String?
+
+  idempotencyKey          String?
+  idempotencyKeyExpiresAt DateTime?
+  /// Stores the user-provided key and scope: { key: string, scope: "run" | "attempt" | "global" }
+  idempotencyKeyOptions   Json?
+
+  /// Debounce options: { key: string, delay: string, createdAt: Date }
+  debounce Json?
+
+  taskIdentifier String
+
+  isTest Boolean @default(false)
+
+  payload      String
+  payloadType  String @default("application/json")
+  context      Json?
+  traceContext Json?
+
+  traceId String
+  spanId  String
+
+  /// scalar FK (control-plane `runtimeEnvironment` relation)
+  runtimeEnvironmentId String
+
+  environmentType RuntimeEnvironmentType?
+
+  /// scalar FK (control-plane `project` relation)
+  projectId String
+
+  organizationId String?
+
+  // The specific queue this run is in
+  queue         String
+  // The queueId is set when the run is locked to a specific queue
+  lockedQueueId String?
+
+  /// The main queue that this run is part of
+  workerQueue String @default("main") @map("masterQueue")
+
+  /// User-facing geo region, stamped at trigger; workerQueue is where it actually ran.
+  region String?
+
+  /// @deprecated
+  secondaryMasterQueue String?
+
+  /// From engine v2+ this will be defined after a run has been dequeued (starting at 1)
+  attemptNumber Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// Denormized column that holds the raw tags
+  runTags String[]
+
+  /// Denormalized version of the background worker task
+  taskVersion String?
+  sdkVersion  String?
+  cliVersion  String?
+
+  /// startedAt marks the point at which a run is dequeued from MarQS
+  startedAt     DateTime?
+  /// executedAt is set when the first attempt is about to execute
+  executedAt    DateTime?
+  completedAt   DateTime?
+  machinePreset String?
+
+  usageDurationMs Int   @default(0)
+  costInCents     Float @default(0)
+  baseCostInCents Float @default(0)
+
+  lockedAt   DateTime?
+  /// scalar FK (control-plane `lockedBy` relation)
+  lockedById String?
+
+  /// scalar FK (control-plane `lockedToVersion` relation)
+  lockedToVersionId String?
+
+  /// The "priority" of the run. This is just a negative offset in ms for the queue timestamp
+  /// E.g. a value of 60_000 would put the run into the queue 60s ago.
+  priorityMs Int @default(0)
+
+  concurrencyKey String?
+
+  /// Gates for this run: other queues it must also hold a concurrency slot in while
+  /// executing. Shape: [{ queue: string, concurrencyKey?: string }]
+  gates Json?
+
+  delayUntil        DateTime?
+  queuedAt          DateTime?
+  ttl               String?
+  expiredAt         DateTime?
+  maxAttempts       Int?
+  lockedRetryConfig Json?
+
+  /// optional token that can be used to authenticate the task run
+  oneTimeUseToken String?
+
+  /// Where the logs are stored
+  taskEventStore String @default("taskEvent")
+
+  queueTimestamp DateTime?
+
+  scheduleInstanceId String?
+  scheduleId         String?
+
+  bulkActionGroupIds String[] @default([])
+
+  logsDeletedAt DateTime?
+
+  replayedFromTaskRunFriendlyId String?
+
+  /// This represents the original task that was triggered outside of a Trigger.dev task
+  rootTaskRunId String?
+
+  /// The immediate parent run of this task run
+  parentTaskRunId String?
+
+  /// The immediate parent attempt of this task run
+  parentTaskRunAttemptId String?
+
+  /// The batch run that this task run is a part of
+  batchId String?
+
+  /// whether or not the task run was created because of a triggerAndWait for batchTriggerAndWait
+  resumeParentOnCompletion Boolean @default(false)
+
+  /// The depth of this task run in the task run hierarchy
+  depth Int @default(0)
+
+  /// The span ID of the "trigger" span in the parent task run
+  parentSpanId String?
+
+  /// Holds the state of the run chain for deadlock detection
+  runChainState Json?
+
+  /// seed run metadata
+  seedMetadata     String?
+  seedMetadataType String  @default("application/json")
+
+  /// Run metadata
+  metadata        String?
+  metadataType    String  @default("application/json")
+  metadataVersion Int     @default(1)
+
+  /// Structured annotations: triggerSource, triggerAction, rootTriggerSource, rootScheduleId
+  annotations Json?
+
+  /// Whether the latest attempt was a warm start. Null until first attempt starts.
+  isWarmStart Boolean?
+
+  /// Run output
+  output     String?
+  outputType String  @default("application/json")
+
+  /// Run error
+  error Json?
+
+  /// Organization's billing plan type (cached for fallback when billing API fails)
+  planType String?
+
+  maxDurationInSeconds Int?
+
+  /// The version of the realtime streams implementation used by the run
+  realtimeStreamsVersion String   @default("v1")
+  /// Store the stream keys that are being used by the run
+  realtimeStreams        String[] @default([])
+  /// S2 basin where this run's realtime streams live. Stamped at create
+  /// time from `Organization.streamBasinName` so reads can resolve the
+  /// basin without joining org. Null when the org has no per-org basin
+  /// (OSS, or pre-backfill); reads fall back to the global basin.
+  streamBasinName        String?
+
+  /// The partition key: when the row may be dropped. Set by the first copy and never changed.
+  deleteAt       DateTime
+  /// The active run record's change sequence. Changed only by the upsert.
+  changeSequence BigInt
+
+  @@index([runtimeEnvironmentId, taskIdentifier, idempotencyKey])
+  // Finding child runs
+  @@index([parentTaskRunId])
+  // Run page inspector
+  @@index([spanId])
+  @@index([parentSpanId])
+  // Finding runs in a batch
+  @@index([runTags(ops: ArrayOps)], type: Gin)
+  @@index([runtimeEnvironmentId, batchId])
+  @@index([runtimeEnvironmentId, createdAt(sort: Desc)])
+  @@index([createdAt], type: Brin)
+  @@map("TaskRunArchive")
+}

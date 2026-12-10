@@ -70,6 +70,7 @@
     "@internal/redis": "workspace:*",
     "@internal/run-engine": "workspace:*",
     "@internal/run-ops-database": "workspace:*",
+    "@internal/run-archive-database": "workspace:*",
     "@internal/run-store": "workspace:*",
     "@internal/schedule-engine": "workspace:*",
     "@internal/tracing": "workspace:*",

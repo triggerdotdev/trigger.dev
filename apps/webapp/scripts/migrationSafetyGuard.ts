@@ -22,6 +22,7 @@ const REPO_ROOT = findRepoRoot(process.cwd());
 const MIGRATION_DIRS = [
   path.join(REPO_ROOT, "internal-packages", "database", "prisma", "migrations"),
   path.join(REPO_ROOT, "internal-packages", "run-ops-database", "prisma", "migrations"),
+  path.join(REPO_ROOT, "internal-packages", "run-archive-database", "prisma", "migrations"),
 ];
 
 type Args = { cutoff: string | null; all: boolean; files: string[] };

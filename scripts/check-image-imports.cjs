@@ -31,6 +31,8 @@ const roots = [
   "internal-packages/database/dist",
   "internal-packages/run-ops-database/dist",
   "internal-packages/run-ops-database/scripts",
+  "internal-packages/run-archive-database/dist",
+  "internal-packages/run-archive-database/scripts",
   "internal-packages/dashboard-agent-db",
   "packages/core/dist",
   "packages/trigger-sdk/dist",

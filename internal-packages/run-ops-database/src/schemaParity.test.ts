@@ -133,3 +133,42 @@ describe("run-ops schema parity with the control-plane schema", () => {
     ).toEqual({ onlyInControlPlane: [], onlyInRunOps: [] });
   });
 });
+
+describe("archive schema parity with the control-plane run model", () => {
+  // The differences partitioning forces: two archive-only columns and widened unique keys.
+  const ARCHIVE_ONLY_LINES = [
+    "changeSequence BigInt",
+    "deleteAt DateTime",
+    "@@index([runtimeEnvironmentId, taskIdentifier, idempotencyKey])",
+    '@@map("TaskRunArchive")',
+  ];
+  const CONTROL_PLANE_ONLY_LINES = [
+    "@@unique([oneTimeUseToken])",
+    "@@unique([runtimeEnvironmentId, taskIdentifier, idempotencyKey])",
+  ];
+
+  const archive = parseSchema(resolve(packageRoot, "../run-archive-database/prisma/schema.prisma"));
+  const controlPlane = parseSchema(CONTROL_PLANE_SCHEMA);
+
+  // Catches: a second model in the archive schema, or the run model under another name.
+  it("declares exactly one model, TaskRun", () => {
+    expect([...archive.modelNames]).toEqual(["TaskRun"]);
+  });
+
+  // Catches: a run column or index added to today's run model and not to the archive, or the reverse.
+  it("TaskRun differs from the control plane only by what partitioning forces", () => {
+    const archiveShape = physicalLines(archive.models.get("TaskRun")!, archive.modelNames);
+    const controlPlaneShape = physicalLines(
+      controlPlane.models.get("TaskRun")!,
+      controlPlane.modelNames
+    );
+
+    const onlyInControlPlane = [...controlPlaneShape].filter((l) => !archiveShape.has(l)).sort();
+    const onlyInArchive = [...archiveShape].filter((l) => !controlPlaneShape.has(l)).sort();
+
+    expect({ onlyInControlPlane, onlyInArchive }).toEqual({
+      onlyInControlPlane: [...CONTROL_PLANE_ONLY_LINES].sort(),
+      onlyInArchive: [...ARCHIVE_ONLY_LINES].sort(),
+    });
+  });
+});

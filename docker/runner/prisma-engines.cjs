@@ -25,6 +25,7 @@ const SUPPLIED = "/mnt/prisma-engines";
 const CLIENTS = [
   "internal-packages/database/generated/prisma",
   "internal-packages/run-ops-database/generated/run-ops",
+  "internal-packages/run-archive-database/generated/run-archive",
 ];
 
 const enginesDir = fs.realpathSync(path.join(ROOT, "node_modules/@prisma/engines"));

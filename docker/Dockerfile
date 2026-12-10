@@ -57,6 +57,8 @@ COPY --from=pruner --chown=node:node /triggerdotdev/internal-packages/database/p
 RUN pnpx prisma@6.14.0 generate --schema /triggerdotdev/internal-packages/database/prisma/schema.prisma
 COPY --from=pruner --chown=node:node /triggerdotdev/internal-packages/run-ops-database/prisma/schema.prisma /triggerdotdev/internal-packages/run-ops-database/prisma/schema.prisma
 RUN pnpx prisma@6.14.0 generate --schema /triggerdotdev/internal-packages/run-ops-database/prisma/schema.prisma
+COPY --from=pruner --chown=node:node /triggerdotdev/internal-packages/run-archive-database/prisma/schema.prisma /triggerdotdev/internal-packages/run-archive-database/prisma/schema.prisma
+RUN pnpx prisma@6.14.0 generate --schema /triggerdotdev/internal-packages/run-archive-database/prisma/schema.prisma
 
 ## Production deps
 FROM base AS production-deps
@@ -139,10 +141,12 @@ COPY --from=dev-deps --chown=node:node /triggerdotdev/internal-packages/database
 # Run-ops Prisma client (query engine + client). Only constructed when the split is enabled,
 # but the image must carry it so a split-on deployment doesn't hit a missing query engine.
 COPY --from=dev-deps --chown=node:node /triggerdotdev/internal-packages/run-ops-database/generated ./internal-packages/run-ops-database/generated
+COPY --from=dev-deps --chown=node:node /triggerdotdev/internal-packages/run-archive-database/generated ./internal-packages/run-archive-database/generated
 # These workspace packages stay external to the Vite SSR bundle, so their
 # built entry points must ship in the image (core is the sdk's runtime dep).
 COPY --from=builder --chown=node:node /triggerdotdev/internal-packages/database/dist ./internal-packages/database/dist
 COPY --from=builder --chown=node:node /triggerdotdev/internal-packages/run-ops-database/dist ./internal-packages/run-ops-database/dist
+COPY --from=builder --chown=node:node /triggerdotdev/internal-packages/run-archive-database/dist ./internal-packages/run-archive-database/dist
 COPY --from=builder --chown=node:node /triggerdotdev/packages/trigger-sdk/dist ./packages/trigger-sdk/dist
 COPY --from=builder --chown=node:node /triggerdotdev/packages/core/dist ./packages/core/dist
 COPY --from=builder --chown=node:node /triggerdotdev/apps/webapp/build/server.js ./apps/webapp/build/server.js

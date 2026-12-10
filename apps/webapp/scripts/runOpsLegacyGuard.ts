@@ -55,11 +55,15 @@ const BASELINE_PATH = path.join(WEBAPP_DIR, "app", "v3", "runOpsMigration", "tra
 
 // The run-graph schemas (repository-relative). Every model of a listed schema is a run-graph model,
 // and its generated client counts as the run-ops client. A new run-graph store adds its schema here.
-const RUN_GRAPH_SCHEMA_PATHS = ["internal-packages/run-ops-database/prisma/schema.prisma"];
+const RUN_GRAPH_SCHEMA_PATHS = [
+  "internal-packages/run-ops-database/prisma/schema.prisma",
+  "internal-packages/run-archive-database/prisma/schema.prisma",
+];
 const RUN_GRAPH_SCHEMAS = RUN_GRAPH_SCHEMA_PATHS.map((p) => path.join(REPO_ROOT, p));
 
 const CP_PACKAGE_DIR = path.dirname(path.dirname(CP_SCHEMA));
 const RUNOPS_PACKAGE_DIR = path.dirname(path.dirname(RUNOPS_SCHEMA));
+const ARCHIVE_PACKAGE_DIR = path.join(REPO_ROOT, "internal-packages", "run-archive-database");
 const RUN_GRAPH_PACKAGE_DIRS = RUN_GRAPH_SCHEMAS.map((s) => path.dirname(path.dirname(s)));
 
 /** Absolute path of the generated Prisma client for a schema, from its generator `output = "..."`. */
@@ -94,6 +98,7 @@ const CP_DECL_DIRS = [CP_GENERATED_DIR, CP_PACKAGE_DIR].map(realpathIfExists);
 const FORCED_TYPE_RESOLUTIONS = new Map<string, string>([
   ["@trigger.dev/database", path.join(CP_PACKAGE_DIR, "src", "index.ts")],
   ["@internal/run-ops-database", path.join(RUNOPS_PACKAGE_DIR, "src", "index.ts")],
+  ["@internal/run-archive-database", path.join(ARCHIVE_PACKAGE_DIR, "src", "index.ts")],
 ]);
 
 // Scope (repository-relative paths): a file under a covered root, minus the exclusions below.
