@@ -1,5 +1,14 @@
 # @trigger.dev/sdk
 
+## 4.9.6
+
+### Patch Changes
+
+- `sandbox` options accept readonly arrays, so a sandbox config shared between tasks can be declared `as const`. ([`8346618cfb5bc886b8bc08b7b2102bbc684d97ac`](https://github.com/triggerdotdev/trigger.dev/commit/8346618cfb5bc886b8bc08b7b2102bbc684d97ac))
+- `ai.toolExecute()` now omits parent chat metadata (`chatId`, `turn`, `clientData`, `chat.local` values, and tool `context`) when given a task with `sandbox` enabled, so ambient parent state is not sent into a sandboxed microVM. Inside a sandbox tool run, `ai.toolCallId()` still returns the call ID from the run's `toolCallId:<id>` tag, while `ai.chatContext()` returns `undefined` and `chat.local` values are not hydrated. `ai.toolExecute()` also skips triggering a child run when the tool call's `abortSignal` is already aborted. ([`02a98fc39b6ff3c2785e10015f448f218eba3690`](https://github.com/triggerdotdev/trigger.dev/commit/02a98fc39b6ff3c2785e10015f448f218eba3690))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.6`
+
 ## 4.9.5
 
 ### Patch Changes
