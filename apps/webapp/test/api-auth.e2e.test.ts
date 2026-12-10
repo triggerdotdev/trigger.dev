@@ -479,6 +479,36 @@ describe("deployment initialization records how it was started", () => {
   });
 });
 
+describe("deployment build args", () => {
+  // Catches: released CLIs losing the original path, or the new path not serving the stored values.
+  it("serves the stored build args at build-args and build-env-vars", async () => {
+    const { apiKey } = await seedTestEnvironment(server.prisma);
+    const variables = { NPM_TOKEN: "npm_secret" };
+    const init = await server.webapp.fetch("/api/v1/deployments", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contentHash: "hash",
+        type: "MANAGED",
+        isNativeBuild: true,
+        fromBundle: true,
+        skipEnqueue: true,
+        buildEnvVars: variables,
+      }),
+    });
+    expect(init.status).toBe(200);
+    const { id } = (await init.json()) as { id: string };
+
+    for (const path of ["build-args", "build-env-vars"]) {
+      const res = await server.webapp.fetch(`/api/v1/deployments/${id}/${path}`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      expect(res.status, path).toBe(200);
+      expect(await res.json(), path).toEqual({ variables });
+    }
+  });
+});
+
 describe("JWT bearer auth — baseline behavior", () => {
   it("valid JWT on JWT-enabled route: auth passes", async () => {
     const { environment } = await seedTestEnvironment(server.prisma);

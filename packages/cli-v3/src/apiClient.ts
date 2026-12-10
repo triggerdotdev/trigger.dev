@@ -962,18 +962,26 @@ export class CliApiClient {
     );
   }
 
-  async getDeploymentBuildEnvVars(deploymentId: string) {
+  async getDeploymentBuildArgs(deploymentId: string) {
     if (!this.accessToken) {
-      throw new Error("getDeploymentBuildEnvVars: No access token");
+      throw new Error("getDeploymentBuildArgs: No access token");
     }
 
-    return wrapZodFetch(
-      GetDeploymentBuildEnvVarsResponseBody,
-      `${this.apiURL}/api/v1/deployments/${deploymentId}/build-env-vars`,
-      {
-        headers: this.getHeaders(),
-      }
-    );
+    const fetchFrom = (path: string) =>
+      wrapZodFetch(
+        GetDeploymentBuildEnvVarsResponseBody,
+        `${this.apiURL}/api/v1/deployments/${deploymentId}/${path}`,
+        {
+          headers: this.getHeaders(),
+        }
+      );
+
+    const result = await fetchFrom("build-args");
+    // Servers older than the build-args path only serve the original one
+    if (!result.success && result.statusCode === 404) {
+      return fetchFrom("build-env-vars");
+    }
+    return result;
   }
 
   async getCliPlatformNotification(projectRef?: string, signal?: AbortSignal) {

@@ -16,6 +16,7 @@ const AUDITED_ROUTE_PATTERNS: RegExp[] = [
   /envvars/,
   /environment-variables/,
   /build-env-vars/,
+  /build-args/,
   // Credentials: API keys, public tokens, personal access tokens.
   /apikeys/,
   /api-key/,

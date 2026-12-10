@@ -2349,16 +2349,15 @@ async function handleFromBundleDeploy({
   let buildEnvVars: Record<string, string> | undefined;
 
   if (existingDeploymentId) {
-    const buildEnvVarsResult =
-      await projectClient.client.getDeploymentBuildEnvVars(existingDeploymentId);
+    const buildArgsResult = await projectClient.client.getDeploymentBuildArgs(existingDeploymentId);
 
-    if (!buildEnvVarsResult.success) {
+    if (!buildArgsResult.success) {
       throw new Error(
-        `Failed to fetch the build environment variables for deployment ${existingDeploymentId}: ${buildEnvVarsResult.error}`
+        `Failed to fetch the build arguments for deployment ${existingDeploymentId}: ${buildArgsResult.error}`
       );
     }
 
-    buildEnvVars = buildEnvVarsResult.data.variables;
+    buildEnvVars = buildArgsResult.data.variables;
   } else if (bundleManifest.build.env && Object.keys(bundleManifest.build.env).length > 0) {
     // Extensions can set undefined values at runtime despite the manifest type
     buildEnvVars = Object.fromEntries(
