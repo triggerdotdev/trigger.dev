@@ -1,6 +1,9 @@
 import { createStandalonePostgresContainer } from "@internal/testcontainers";
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
+import { createReadableStreamFromReadable } from "@remix-run/node";
 import { createHash, randomBytes } from "node:crypto";
+import http from "node:http";
+import net, { type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as Database from "~/db.server";
 import type * as HttpAsyncStorage from "~/services/httpAsyncStorage.server";
@@ -130,42 +133,94 @@ async function setup() {
   return { project, environment, branchOf, set, toVault, keyWith, deployment, stored };
 }
 
-async function report(
-  deploymentId: string,
-  apiKey: string,
-  body: unknown,
-  options: { branch?: string } = {}
-): Promise<Response> {
+async function callAction(request: Request, deploymentId: string): Promise<Response> {
   const { action } = await import("~/routes/api.v1.deployments.$deploymentId.build-env-var-report");
-  const path = `/api/v1/deployments/${deploymentId}/build-env-var-report`;
   try {
     return await httpAsyncStorage.runWithHttpContext(
       {
         requestId: `req_${randomBytes(4).toString("hex")}`,
-        path,
+        path: new URL(request.url).pathname,
         host: "localhost",
-        method: "POST",
+        method: request.method,
         abortController: new AbortController(),
       },
-      () =>
-        action({
-          request: new Request(`http://localhost${path}`, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              "content-type": "application/json",
-              ...(options.branch ? { "x-trigger-branch": options.branch } : {}),
-            },
-            body: typeof body === "string" ? body : JSON.stringify(body),
-          }),
-          params: { deploymentId },
-          context: {},
-        })
+      () => action({ request, params: { deploymentId }, context: {} })
     );
   } catch (thrown) {
     if (thrown instanceof Response) return thrown;
     throw thrown;
   }
+}
+
+const reportPath = (deploymentId: string) =>
+  `/api/v1/deployments/${deploymentId}/build-env-var-report`;
+
+async function report(
+  deploymentId: string,
+  apiKey: string,
+  body: unknown,
+  options: { branch?: string; headers?: Record<string, string> } = {}
+): Promise<Response> {
+  const request = new Request(`http://localhost${reportPath(deploymentId)}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+      ...(options.branch ? { "x-trigger-branch": options.branch } : {}),
+      ...options.headers,
+    },
+    body: typeof body === "string" || body instanceof ReadableStream ? body : JSON.stringify(body),
+    // @ts-expect-error duplex isn't in the lib types yet but Node requires it for a stream body
+    duplex: "half",
+  });
+  return callAction(request, deploymentId);
+}
+
+async function serveRoute(deploymentId: string) {
+  const server = http.createServer(async (req, res) => {
+    const request = new Request(`http://localhost${req.url}`, {
+      method: req.method,
+      headers: req.headers as Record<string, string>,
+      body: createReadableStreamFromReadable(req),
+      // @ts-expect-error duplex isn't in the lib types yet but Node requires it for a stream body
+      duplex: "half",
+    });
+    const response = await callAction(request, deploymentId);
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return { port, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+function connect(port: number) {
+  const socket = net.connect(port, "127.0.0.1");
+  let received = "";
+  let closed = false;
+  socket.on("data", (data) => (received += data.toString()));
+  socket.on("error", () => {});
+  socket.on("close", () => (closed = true));
+  return {
+    socket,
+    statuses: () => [...received.matchAll(/^HTTP\/1\.1 (\d{3})/gm)].map((m) => m[1]),
+    closed: () => closed,
+  };
+}
+
+function rawReport(deploymentId: string, apiKey: string, framing: string, body: Buffer | string) {
+  const head = `POST ${reportPath(deploymentId)} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${apiKey}\r\n`;
+  if (framing === "chunked") {
+    return Buffer.concat([
+      Buffer.from(`${head}Transfer-Encoding: chunked\r\n\r\n${body.length.toString(16)}\r\n`),
+      Buffer.from(body),
+      Buffer.from("\r\n0\r\n\r\n"),
+    ]);
+  }
+  return Buffer.concat([
+    Buffer.from(`${head}Content-Length: ${body.length}\r\n\r\n`),
+    Buffer.from(body),
+  ]);
 }
 
 describe("POST /api/v1/deployments/:deploymentId/build-env-var-report", () => {
@@ -291,6 +346,85 @@ describe("POST /api/v1/deployments/:deploymentId/build-env-var-report", () => {
     });
     expect(atLimits.status).toBe(200);
     expect((await stored(target.id)).syncSkippedEnvVars).toEqual(["RUNS_ONLY"]);
+  });
+
+  it("refuses a Content-Length over the cap without waiting for the body", async () => {
+    const { environment, deployment } = await setup();
+    const prod = await environment("PRODUCTION", "prod");
+    const target = await deployment(prod.id);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await released;
+        controller.close();
+      },
+    });
+
+    const response = await report(target.friendlyId, prod.apiKey, body, {
+      headers: { "content-length": String(256 * 1024 + 1) },
+    });
+    release();
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: `Request body is over ${256 * 1024} bytes` });
+  });
+
+  it.each([
+    ["content-length", 300_000],
+    ["chunked", 300_000],
+    ["chunked", 1_000_000],
+  ])(
+    "answers an oversized %s body of %i bytes over HTTP with a 413 and keeps the connection usable",
+    async (framing, bytes) => {
+      const { environment, deployment, stored } = await setup();
+      const prod = await environment("PRODUCTION", "prod");
+      const target = await deployment(prod.id);
+      const server = await serveRoute(target.friendlyId);
+      const connection = connect(server.port);
+      try {
+        const oversized = rawReport(
+          target.friendlyId,
+          prod.apiKey,
+          framing,
+          Buffer.alloc(bytes, "x")
+        );
+        const valid = rawReport(
+          target.friendlyId,
+          prod.apiKey,
+          framing,
+          JSON.stringify({ synced: [] })
+        );
+        connection.socket.write(Buffer.concat([oversized, valid]));
+        await expect.poll(connection.statuses, { timeout: 10_000 }).toEqual(["413", "200"]);
+      } finally {
+        connection.socket.destroy();
+        await server.close();
+      }
+      expect((await stored(target.id)).syncSkippedEnvVars).toEqual([]);
+    }
+  );
+
+  it("stops reading an oversized body at the ingress body limit", async () => {
+    const { environment, deployment } = await setup();
+    const prod = await environment("PRODUCTION", "prod");
+    const target = await deployment(prod.id);
+    const server = await serveRoute(target.friendlyId);
+    const connection = connect(server.port);
+    try {
+      const ingressLimitBytes = 1024 * 1024;
+      const oversized = Buffer.alloc(3 * ingressLimitBytes, "x");
+      connection.socket.write(
+        Buffer.concat([
+          rawReport(target.friendlyId, prod.apiKey, "chunked", oversized),
+          rawReport(target.friendlyId, prod.apiKey, "chunked", JSON.stringify({ synced: [] })),
+        ])
+      );
+      await expect.poll(connection.closed, { timeout: 10_000 }).toBe(true);
+      expect(connection.statuses()).not.toContain("200");
+    } finally {
+      connection.socket.destroy();
+      await server.close();
+    }
   });
 
   it("adds a second report for the same deployment to the first", async () => {

@@ -2,9 +2,10 @@ import { type ActionFunctionArgs, json } from "@remix-run/server-runtime";
 import { ReportBuildEnvironmentVariablesRequestBody } from "@trigger.dev/core/v3";
 import { z } from "zod";
 import { prisma } from "~/db.server";
+import { env } from "~/env.server";
 import { authenticateApiKeyWithScope } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
-import { readBodyWithCap } from "~/utils/readBodyWithCap.server";
+import { discardBody, readBodyWithCap } from "~/utils/readBodyWithCap.server";
 import {
   BUILD_ENV_VAR_REPORT_MAX_BODY_BYTES,
   recordBuildEnvVarReport,
@@ -28,13 +29,21 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return json({ error: authResult.error }, { status: authResult.status });
     }
 
-    const raw = await readBodyWithCap(request, BUILD_ENV_VAR_REPORT_MAX_BODY_BYTES);
-    if (raw === null) {
-      return json(
+    const tooLarge = () =>
+      json(
         { error: `Request body is over ${BUILD_ENV_VAR_REPORT_MAX_BODY_BYTES} bytes` },
         { status: 413 }
       );
+    const ingressLimitBytes = env.INGRESS_BODY_SIZE_LIMIT_MB * 1024 * 1024;
+    const contentLength = Number(request.headers.get("content-length") ?? "0");
+    if (Number.isFinite(contentLength) && contentLength > BUILD_ENV_VAR_REPORT_MAX_BODY_BYTES) {
+      discardBody(request, ingressLimitBytes);
+      return tooLarge();
     }
+    const raw = await readBodyWithCap(request, BUILD_ENV_VAR_REPORT_MAX_BODY_BYTES, {
+      discardExcessUpTo: ingressLimitBytes,
+    });
+    if (raw === null) return tooLarge();
     let body: unknown;
     try {
       body = JSON.parse(new TextDecoder().decode(raw));
