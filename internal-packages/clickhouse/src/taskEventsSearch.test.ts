@@ -140,7 +140,12 @@ describe("task events search ClickHouse integration", () => {
       const [settingError] = await enableLocalDeduplication({});
       expect(settingError).toBeNull();
 
-      const row = toTaskEventSearchV2Row(event(), new Date("2026-09-14T10:00:10.000Z"));
+      // A recent timestamp, so the table TTL doesn't drop the row before the read.
+      const insertedAt = new Date();
+      const row = toTaskEventSearchV2Row(
+        event({ start_time: formatNanoseconds(BigInt(insertedAt.getTime()) * 1_000_000n) }),
+        insertedAt
+      );
       const options = {
         params: {
           clickhouse_settings: {
