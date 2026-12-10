@@ -33,6 +33,8 @@ export type DatasourceLabel =
   | "legacy-run-ops-replica"
   | "run-ops-writer"
   | "run-ops-replica"
+  | "archive-writer"
+  | "archive-replica"
   | "webhook-writer"
   | "webhook-partitions"
   | "webhook-replica"

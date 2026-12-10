@@ -24,6 +24,7 @@ export * from "./archiveSetUpsert.js";
 export * from "./outflowStream.js";
 export * from "./outflowPass.js";
 export * from "./outflowWorker.js";
+export * from "./archiveRunStore.js";
 export * from "./activeRunStore/activeRunStore.js";
 export {
   ActiveRunStoreUnsupportedError,

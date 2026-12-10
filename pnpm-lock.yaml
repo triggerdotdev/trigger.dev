@@ -1593,6 +1593,9 @@ importers:
         specifier: 8.15.6
         version: 8.15.6
     devDependencies:
+      '@internal/run-archive-database':
+        specifier: workspace:*
+        version: link:../run-archive-database
       '@internal/run-ops-database':
         specifier: workspace:*
         version: link:../run-ops-database

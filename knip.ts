@@ -55,13 +55,7 @@ export default {
         "vite/node-globals-shim.js",
         "app/v3/otlpTransformWorker.ts",
       ],
-      ignoreDependencies: [
-        "@sentry/cli",
-        "assert",
-        "util",
-        // The image's deploy step needs it; the webapp imports it once the archive store lands.
-        "@internal/run-archive-database",
-      ],
+      ignoreDependencies: ["@sentry/cli", "assert", "util"],
     },
     "internal-packages/dashboard-agent": {
       entry: ["trigger.config.ts", "src/investigation-sweep.ts", "src/maintenance.ts"],

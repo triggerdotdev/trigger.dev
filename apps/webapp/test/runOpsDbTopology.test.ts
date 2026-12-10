@@ -1,5 +1,12 @@
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
-import { describe, expect, it, vi } from "vitest";
+import { context, propagation, trace } from "@opentelemetry/api";
+import { registerInstrumentations } from "@opentelemetry/instrumentation";
+import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { PrismaInstrumentation } from "@prisma/instrumentation";
+import { postgresTest } from "@internal/testcontainers";
+import { isReadReplicaClient } from "@internal/run-store";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildReplicaClient,
   buildWriterClient,
@@ -434,4 +441,269 @@ describe("eagerConnect", () => {
       await pg.stop();
     }
   }, 60_000);
+});
+
+describe("runArchiveClients", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    // The archive's clients and the run-ops topology are process-wide singletons built from the environment.
+    delete (globalThis as { __trigger_singletons?: unknown }).__trigger_singletons;
+  });
+
+  // The fixture's own database, and a separate database `archive` in its container, so an archive
+  // client built or connected shows on that database alone.
+  async function archiveDatabase(
+    prisma: { $executeRawUnsafe: (sql: string) => Promise<number> },
+    uri: string,
+    name = "archive"
+  ) {
+    await prisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await prisma.$executeRawUnsafe(`CREATE DATABASE ${name}`);
+    const archiveUrl = new URL(uri);
+    archiveUrl.pathname = `/${name}`;
+    return archiveUrl.toString();
+  }
+
+  // Records the datasource labels the clients' tagging puts on the active spans.
+  function recordLabels() {
+    trace.disable();
+    context.disable();
+    propagation.disable();
+    const exporter = new InMemorySpanExporter();
+    const provider = new NodeTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    provider.register();
+    const unregister = registerInstrumentations({
+      tracerProvider: provider,
+      instrumentations: [new PrismaInstrumentation()],
+    });
+    const tracer = provider.getTracer("archive-clients-test");
+    return {
+      // The distinct (datasource, client type) pairs set on any span while `fn` runs.
+      async during(fn: () => Promise<unknown>) {
+        exporter.reset();
+        await tracer.startActiveSpan("caller", async (span) => {
+          await fn();
+          span.end();
+        });
+        const pairs = exporter
+          .getFinishedSpans()
+          .filter((s) => s.attributes["db.datasource"] !== undefined)
+          .map((s) => `${s.attributes["db.datasource"]}/${s.attributes["db.client_type"]}`);
+        return [...new Set(pairs)];
+      },
+      async shutdown() {
+        unregister();
+        await provider.shutdown();
+        trace.disable();
+        context.disable();
+        propagation.disable();
+      },
+    };
+  }
+
+  // Imports db.server fresh with the environment set, recording what it prints while it loads.
+  async function load(url: string, env: Record<string, string | undefined>) {
+    vi.stubEnv("DATABASE_URL", url);
+    vi.stubEnv("DIRECT_URL", url);
+    for (const name of [
+      "CONTROL_PLANE_DATABASE_URL",
+      "CONTROL_PLANE_DATABASE_READ_REPLICA_URL",
+      "DATABASE_READ_REPLICA_URL",
+      "RUN_OPS_DATABASE_URL",
+      "RUN_OPS_DATABASE_READ_REPLICA_URL",
+      "RUN_OPS_LEGACY_DATABASE_URL",
+      "RUN_OPS_LEGACY_DATABASE_READ_REPLICA_URL",
+      "RUN_OPS_SHARDS",
+      "RUN_OPS_SPLIT_ENABLED",
+      "RUN_ARCHIVE_DATABASE_URL",
+      "RUN_ARCHIVE_DATABASE_READ_REPLICA_URL",
+    ]) {
+      vi.stubEnv(name, undefined);
+    }
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    const lines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    const db = await import("~/db.server");
+    return { db, lines };
+  }
+
+  const namesArchive = (line: string) => /\/archive(\?|$|\s)/.test(line);
+
+  async function archiveBackends(prisma: {
+    $queryRawUnsafe: <T>(sql: string) => Promise<T>;
+  }): Promise<number> {
+    const [row] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = 'archive'`
+    );
+    return row.n;
+  }
+
+  // Catches: archive clients built while no archive is configured.
+  postgresTest("is undefined with no archive URL", async ({ postgresContainer }) => {
+    const { db } = await load(postgresContainer.getConnectionUri(), {});
+    expect(db.runArchiveClients()).toBeUndefined();
+  });
+
+  // Catches: archive clients built or connected at import, connected before their first query, built more than once, or a replica branded or split off with no replica URL.
+  postgresTest(
+    "builds the pair lazily, once, with the writer as its replica when no replica URL is set",
+    async ({ postgresContainer, prisma }) => {
+      const uri = postgresContainer.getConnectionUri();
+      const archiveUrl = await archiveDatabase(prisma, uri);
+      const { db, lines } = await load(uri, { RUN_ARCHIVE_DATABASE_URL: archiveUrl });
+      expect(lines.filter(namesArchive)).toEqual([]);
+      expect(await archiveBackends(prisma)).toBe(0);
+
+      const clients = db.runArchiveClients();
+      try {
+        expect(clients).toBeDefined();
+        // The positive control: building the pair prints its URL.
+        expect(lines.filter(namesArchive).length).toBeGreaterThan(0);
+        expect(db.runArchiveClients()).toBe(clients);
+        expect(clients!.replica).toBe(clients!.writer);
+        expect(isReadReplicaClient(clients!.writer)).toBe(false);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(await archiveBackends(prisma)).toBe(0);
+
+        await clients!.writer.$queryRawUnsafe("SELECT 1");
+        await expect.poll(() => archiveBackends(prisma), { timeout: 5_000 }).toBe(1);
+      } finally {
+        await clients?.writer.$disconnect();
+      }
+    }
+  );
+
+  // Catches: an archive replica URL ignored or built on the writer's database, its client left unbranded, connected before its first query, labelled as another datasource, or sized with the writer's pool.
+  postgresTest(
+    "builds a separate replica on its own database: branded, lazy, labelled and sized as its own",
+    async ({ postgresContainer, prisma }) => {
+      const uri = postgresContainer.getConnectionUri();
+      const archiveUrl = await archiveDatabase(prisma, uri, "archive");
+      const replicaUrl = await archiveDatabase(prisma, uri, "archive_replica");
+      const { db, lines } = await load(uri, {
+        RUN_ARCHIVE_DATABASE_URL: archiveUrl,
+        RUN_ARCHIVE_DATABASE_READ_REPLICA_URL: replicaUrl,
+        // Distinct sizes, so a client built with the other's pool size shows.
+        DATABASE_CONNECTION_LIMIT: "7",
+        RUN_OPS_DATABASE_READ_REPLICA_CONNECTION_LIMIT: "3",
+      });
+      const clients = db.runArchiveClients()!;
+      const labels = recordLabels();
+      const backends = async (name: string) => {
+        const [row] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = '${name}'`
+        );
+        return row.n;
+      };
+      const currentDatabase = async (client: typeof clients.writer) => {
+        const [row] = await client.$queryRawUnsafe<{ name: string }[]>(
+          "SELECT current_database() AS name"
+        );
+        return row.name;
+      };
+      try {
+        expect(clients.replica).not.toBe(clients.writer);
+        expect(isReadReplicaClient(clients.replica)).toBe(true);
+        expect(isReadReplicaClient(clients.writer)).toBe(false);
+
+        // The URL each client was built with carries its own pool size.
+        const writerLines = lines.filter((l) => l.includes("run-ops prisma client to "));
+        const replicaLines = lines.filter((l) => l.includes("run-ops read replica connection to "));
+        expect(writerLines.filter((l) => /\/archive\?/.test(l))).toHaveLength(1);
+        expect(replicaLines.filter((l) => /\/archive_replica\?/.test(l))).toHaveLength(1);
+        expect(writerLines.find((l) => /\/archive\?/.test(l))).toMatch(
+          /[?&]connection_limit=7(&|$|\s)/
+        );
+        expect(replicaLines.find((l) => /\/archive_replica\?/.test(l))).toMatch(
+          /[?&]connection_limit=3(&|$|\s)/
+        );
+
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(await backends("archive")).toBe(0);
+        expect(await backends("archive_replica")).toBe(0);
+
+        let name = "";
+        expect(
+          await labels.during(async () => {
+            name = await currentDatabase(clients.writer);
+          })
+        ).toEqual(["archive-writer/archive-writer"]);
+        expect(name).toBe("archive");
+        await expect.poll(() => backends("archive"), { timeout: 5_000 }).toBe(1);
+        expect(await backends("archive_replica")).toBe(0);
+
+        expect(
+          await labels.during(async () => {
+            name = await currentDatabase(clients.replica);
+          })
+        ).toEqual(["archive-replica/archive-replica"]);
+        expect(name).toBe("archive_replica");
+        await expect.poll(() => backends("archive_replica"), { timeout: 5_000 }).toBe(1);
+      } finally {
+        await labels.shutdown();
+        await clients.writer.$disconnect();
+        await clients.replica.$disconnect();
+      }
+    }
+  );
+
+  // Catches: an archive client built without the infrastructure-error capture the run-ops clients have.
+  postgresTest(
+    "captures each archive client's infrastructure errors",
+    async ({ postgresContainer }) => {
+      const { db } = await load(postgresContainer.getConnectionUri(), {
+        RUN_ARCHIVE_DATABASE_URL: "postgresql://postgres:postgres@127.0.0.1:1/archive",
+        RUN_ARCHIVE_DATABASE_READ_REPLICA_URL:
+          "postgresql://postgres:postgres@127.0.0.1:1/archive_replica",
+      });
+      // From the same module graph as the clients, so the logged mark is the one they set.
+      const { infraErrorAlreadyLogged } = await import("~/utils/prismaErrors");
+      const clients = db.runArchiveClients()!;
+      try {
+        for (const client of [clients.writer, clients.replica]) {
+          const error = await client.$queryRawUnsafe("SELECT 1").then(
+            () => undefined,
+            (e: unknown) => e
+          );
+          expect(error).toBeDefined();
+          expect(infraErrorAlreadyLogged(error)).toBe(true);
+        }
+      } finally {
+        await clients.writer.$disconnect();
+        await clients.replica.$disconnect();
+      }
+    }
+  );
+
+  // Catches: the run-ops clients built from the archive's client class, or the archive's from the run-ops class.
+  postgresTest(
+    "keeps the run-ops writer on the run-ops client class in split mode",
+    async ({ postgresContainer, prisma }) => {
+      const uri = postgresContainer.getConnectionUri();
+      const archiveUrl = await archiveDatabase(prisma, uri);
+      const { db } = await load(uri, {
+        RUN_OPS_SPLIT_ENABLED: "true",
+        RUN_OPS_DATABASE_URL: uri,
+        RUN_OPS_LEGACY_DATABASE_URL: uri,
+        RUN_ARCHIVE_DATABASE_URL: archiveUrl,
+      });
+      const clients = db.runArchiveClients()!;
+      try {
+        const runOps = db.runOpsNewPrismaClient as unknown as Record<string, unknown>;
+        const archive = clients.writer as unknown as Record<string, unknown>;
+        expect(runOps.taskRunAttempt).toBeDefined();
+        expect(archive.taskRun).toBeDefined();
+        expect(archive.taskRunAttempt).toBeUndefined();
+      } finally {
+        await clients.writer.$disconnect();
+        await db.runOpsNewPrismaClient.$disconnect();
+      }
+    }
+  );
 });

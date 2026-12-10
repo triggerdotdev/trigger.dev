@@ -112,7 +112,12 @@ export default defineConfig(({ isSsrBuild }) => ({
     sourcemap: isSsrBuild ? true : "hidden",
     rollupOptions: {
       // Prisma wrappers and pg have CJS/native pieces Rollup can't inline
-      external: [/^@trigger\.dev\/database$/, /^@internal\/run-ops-database$/, /^pg$/],
+      external: [
+        /^@trigger\.dev\/database$/,
+        /^@internal\/run-ops-database$/,
+        /^@internal\/run-archive-database$/,
+        /^pg$/,
+      ],
       output: {
         // Merge side-effect-free chunks under 20 KB into chunks loaded alongside them. Dashboard
         // pages went from ~260 to ~145 modulepreloads; fewer requests competing with the
@@ -128,7 +133,12 @@ export default defineConfig(({ isSsrBuild }) => ({
       externalConditions: ["@triggerdotdev/source", "node"],
     },
     // CJS Prisma clients and native pg must load through node
-    external: ["@trigger.dev/database", "@internal/run-ops-database", "pg"],
+    external: [
+      "@trigger.dev/database",
+      "@internal/run-ops-database",
+      "@internal/run-archive-database",
+      "pg",
+    ],
     // CJS deps whose named exports node's ESM interop can't detect
     noExternal: [
       /^@radix-ui\//,

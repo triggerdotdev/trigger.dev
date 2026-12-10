@@ -1,9 +1,11 @@
 import {
+  ArchiveRunStore,
   MEMORYDB_SHARD_KEY,
   type MemoryDbGate,
   PostgresRunStore,
   RoutingRunStore,
   type RoutingStoreMetrics,
+  type RunOpsCapableClient,
   type RunStore,
 } from "@internal/run-store";
 import { resolveShard, type ShardKey } from "@trigger.dev/core/v3/isomorphic";
@@ -11,6 +13,7 @@ import { Counter } from "prom-client";
 import { metricsRegister } from "~/metrics.server";
 import type { PrismaClient, PrismaReplicaClient } from "@trigger.dev/database";
 import type { RunOpsPrismaClient } from "@internal/run-ops-database";
+import type { RunArchivePrismaClient } from "@internal/run-archive-database";
 import {
   $replica,
   prisma,
@@ -147,6 +150,21 @@ export function buildRunStore(deps: BuildRunStoreDeps): RunStore {
     resolveShard: deps.resolveShard ?? resolveShard,
     metrics: routingStoreMetrics,
     memoryDbGate: deps.memoryDbGate,
+  });
+}
+
+/**
+ * Pure, as buildRunStore is: the store over the completed-run archive, from the clients
+ * runArchiveClients() builds. The archive's generated client is the run-ops client's shape over one
+ * model, so it is passed as the store's client type.
+ */
+export function buildArchiveRunStore(clients: {
+  writer: RunArchivePrismaClient;
+  replica: RunArchivePrismaClient;
+}): RunStore {
+  return new ArchiveRunStore({
+    writer: clients.writer as unknown as RunOpsCapableClient,
+    replica: clients.replica as unknown as RunOpsCapableClient,
   });
 }
 

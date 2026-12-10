@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ArchiveRunStore,
   MEMORYDB_SHARD_KEY,
   type MemoryDbGate,
   RoutingRunStore,
@@ -11,7 +12,7 @@ import { hasLocalRedisServer, startLocalRedisCluster } from "@internal/testconta
 import { generateRunOpsIdV2 } from "@trigger.dev/core/v3/isomorphic";
 import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { buildRunStore } from "~/v3/runStore.server";
+import { buildArchiveRunStore, buildRunStore } from "~/v3/runStore.server";
 import {
   buildActiveRunCreateInput,
   generation3RunId,
@@ -431,4 +432,129 @@ describe("buildRunStore MemoryDB slot", () => {
       }
     }
   );
+});
+
+describe("buildArchiveRunStore", () => {
+  // A client whose run delegate records "<label>.<method>" for each call and answers a fixed row.
+  function fakeClient(label: string, calls: string[]) {
+    const answers: Record<string, unknown> = {
+      findFirst: { id: "run_1" },
+      findFirstOrThrow: { id: "run_1" },
+      findMany: [{ id: "run_1" }],
+      update: { updatedAt: new Date(0) },
+      updateMany: { count: 1 },
+    };
+    const taskRun = Object.fromEntries(
+      Object.entries(answers).map(([method, answer]) => [
+        method,
+        async () => {
+          calls.push(`${label}.${method}`);
+          return answer;
+        },
+      ])
+    );
+    return { taskRun } as never;
+  }
+
+  function build() {
+    const calls: string[] = [];
+    const store = buildArchiveRunStore({
+      writer: fakeClient("writer", calls),
+      replica: fakeClient("replica", calls),
+    });
+    return { store, calls, tx: fakeClient("tx", calls) };
+  }
+
+  const where = { id: "run_1" };
+  const metadata = {
+    metadata: "{}",
+    metadataVersion: { increment: 1 },
+    updatedAt: new Date(0),
+  };
+  const changes: Record<
+    string,
+    { call: (store: RunStore, tx?: never) => Promise<unknown>; method: string }
+  > = {
+    pushTags: {
+      call: (s, tx) => s.pushTags("run_1", ["a"], { runtimeEnvironmentId: "env_1" }, tx),
+      method: "update",
+    },
+    recordBulkActionMembership: {
+      call: (s, tx) => s.recordBulkActionMembership("run_1", "bulk_1", tx),
+      method: "update",
+    },
+    "updateMetadata with a version": {
+      call: (s, tx) => s.updateMetadata("run_1", metadata, { expectedMetadataVersion: 1 }, tx),
+      method: "updateMany",
+    },
+    "updateMetadata with no version": {
+      call: (s, tx) => s.updateMetadata("run_1", metadata, {}, tx),
+      method: "update",
+    },
+    "clearIdempotencyKey by id": {
+      call: (s, tx) =>
+        s.clearIdempotencyKey({ byId: { runId: "run_1", idempotencyKey: "key_1" } }, tx),
+      method: "updateMany",
+    },
+    "clearIdempotencyKey by predicate": {
+      call: (s, tx) =>
+        s.clearIdempotencyKey(
+          {
+            byPredicate: {
+              idempotencyKey: "key_1",
+              taskIdentifier: "task_1",
+              runtimeEnvironmentId: "env_1",
+            },
+          },
+          tx
+        ),
+      method: "updateMany",
+    },
+    "clearIdempotencyKey by public ids": {
+      call: (s, tx) => s.clearIdempotencyKey({ byFriendlyIds: ["run_1"] }, tx),
+      method: "updateMany",
+    },
+  };
+
+  // Catches: the pair passed in the wrong order, or the builder returning another store.
+  it("builds the archive store, whose reads reach the replica and no other client", async () => {
+    const { store, calls } = build();
+    expect(store).toBeInstanceOf(ArchiveRunStore);
+    await store.findRun(where);
+    await store.findRunOrThrow(where);
+    await store.findRuns({ where });
+    await store.findRunsByIds(["run_1"]);
+    expect(calls).toEqual([
+      "replica.findFirst",
+      "replica.findFirstOrThrow",
+      "replica.findMany",
+      "replica.findMany",
+    ]);
+  });
+
+  // Catches: a primary read, or a read given the store's own primary client, landing on the replica.
+  it("reads on the primary, and with its primaryReadClient, reach the writer only", async () => {
+    const { store, calls } = build();
+    await store.findRunOnPrimary(where);
+    await store.findRun(where, store.primaryReadClient);
+    await store.findRuns({ where }, store.primaryReadClient);
+    expect(calls).toEqual(["writer.findFirst", "writer.findFirst", "writer.findMany"]);
+  });
+
+  for (const [name, change] of Object.entries(changes)) {
+    // Catches: a change sent to the replica, or to the caller's transaction instead of the archive's writer.
+    it(`${name} reaches the writer only, with or without a caller's transaction`, async () => {
+      const { store, calls, tx } = build();
+      await change.call(store);
+      await change.call(store, tx);
+      expect(calls).toEqual([`writer.${change.method}`, `writer.${change.method}`]);
+    });
+  }
+
+  // Catches: an operation the archive does not serve reaching either client.
+  it("createRun reaches neither client", async () => {
+    const { store, calls } = build();
+    await expect(store.createRun({} as never)).rejects.toThrow("createRun");
+    expect(calls).toEqual([]);
+  });
 });

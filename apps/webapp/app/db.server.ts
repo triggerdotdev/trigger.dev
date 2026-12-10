@@ -12,6 +12,7 @@ import {
   type WebhookReplicaDatabase,
 } from "@trigger.dev/database";
 import { RunOpsPrismaClient } from "@internal/run-ops-database";
+import { RunArchivePrismaClient } from "@internal/run-archive-database";
 import {
   markReadReplicaClient,
   wrapRunOpsClientForErrorNormalization,
@@ -746,6 +747,71 @@ for (const handle of runOpsShardHandles) {
   );
 }
 
+// The completed-run archive's writer and replica, built on the first call and never at import, so
+// nothing connects, and no client exists, until a caller asks for them. Undefined when no archive is
+// configured. They take the run-ops pool settings; with no replica URL the replica is the writer,
+// unbranded, as the run-ops replica falls back.
+export function runArchiveClients():
+  | { writer: RunArchivePrismaClient; replica: RunArchivePrismaClient }
+  | undefined {
+  const url = env.RUN_ARCHIVE_DATABASE_URL;
+  if (!url) return undefined;
+  return singleton("runArchiveClients", () => {
+    const knobs = resolveRunOpsPoolKnobs("new");
+    // The archive's generated client is the run-ops client's shape over one model.
+    const clientClass = RunArchivePrismaClient as unknown as typeof RunOpsPrismaClient;
+    const writer = registerTransactionResilience(
+      captureInfraErrorsRunOps(
+        tagDatasourceRunOps(
+          "archive-writer",
+          "archive-writer",
+          buildRunOpsClient({
+            url,
+            clientType: "archive-writer",
+            role: "writer",
+            connectionLimit: knobs.connectionLimit,
+            poolTimeout: knobs.writerPoolTimeout,
+            connectTimeout: knobs.writerConnectionTimeout,
+            useDriverAdapter: knobs.writerDriverAdapter,
+            eagerConnect: false,
+            clientClass,
+          })
+        )
+      ),
+      runOpsTransactionResilience
+    );
+    const replicaUrl = env.RUN_ARCHIVE_DATABASE_READ_REPLICA_URL;
+    const replica = replicaUrl
+      ? markReadReplicaClient(
+          retryRunOpsReplicaRecoveryConflicts(
+            "archive-replica",
+            captureInfraErrorsRunOps(
+              tagDatasourceRunOps(
+                "archive-replica",
+                "archive-replica",
+                buildRunOpsClient({
+                  url: replicaUrl,
+                  clientType: "archive-replica",
+                  role: "replica",
+                  connectionLimit: knobs.replicaConnectionLimit,
+                  poolTimeout: knobs.replicaPoolTimeout,
+                  connectTimeout: knobs.replicaConnectionTimeout,
+                  useDriverAdapter: knobs.replicaDriverAdapter,
+                  eagerConnect: false,
+                  clientClass,
+                })
+              )
+            )
+          )
+        )
+      : writer;
+    return {
+      writer: writer as unknown as RunArchivePrismaClient,
+      replica: replica as unknown as RunArchivePrismaClient,
+    };
+  });
+}
+
 export const runOpsSplitReadEnabled: boolean = computeRunOpsSplitReadEnabled({
   newReplica: runOpsNewReplicaClient,
   controlPlaneWriter: prisma,
@@ -1264,6 +1330,7 @@ function buildRunOpsClient({
   connectTimeout,
   useDriverAdapter = false,
   eagerConnect = true,
+  clientClass = RunOpsPrismaClient,
 }: {
   url: string;
   clientType: string;
@@ -1273,6 +1340,7 @@ function buildRunOpsClient({
   connectTimeout: number;
   useDriverAdapter?: boolean;
   eagerConnect?: boolean;
+  clientClass?: typeof RunOpsPrismaClient;
 }): RunOpsPrismaClient {
   const isWriter = role === "writer";
   const setupLabel = isWriter ? "run-ops prisma client" : "run-ops read replica connection";
@@ -1311,8 +1379,8 @@ function buildRunOpsClient({
     : undefined;
 
   const client = driverPool
-    ? new RunOpsPrismaClient({ adapter: driverPool.adapter, log: [...log] })
-    : new RunOpsPrismaClient({ datasources: { db: { url: connectionUrl.href } }, log: [...log] });
+    ? new clientClass({ adapter: driverPool.adapter, log: [...log] })
+    : new clientClass({ datasources: { db: { url: connectionUrl.href } }, log: [...log] });
 
   registerDatabaseMetricsSource(
     driverPool
