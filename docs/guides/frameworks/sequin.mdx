@@ -36,13 +36,13 @@ Start by creating a new Trigger.dev task that takes in a Sequin change event as 
 
 <Steps titleSize="h3">
   <Step title="Create a `create-embedding-for-post` task">
-  In your `src/trigger/tasks` directory, create a new file called `create-embedding-for-post.ts` and add the following code:
+  In your `src/trigger` directory, create a new file called `create-embedding-for-post.ts` and add the following code:
 
   <CodeGroup>
-```ts trigger/create-embedding-for-post.ts
+```ts src/trigger/create-embedding-for-post.ts
 import { task } from "@trigger.dev/sdk";
 import { OpenAI } from "openai";
-import { upsertEmbedding } from "../util";
+import { upsertEmbedding } from "../utils";
 
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
@@ -87,7 +87,7 @@ export const createEmbeddingForPost = task({
 });
 ````
 
-```ts utils.ts
+```ts src/utils.ts
 import pg from "pg";
 
 export async function upsertEmbedding(embedding: number[], id: number) {

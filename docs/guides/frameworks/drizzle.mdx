@@ -81,18 +81,19 @@ export const addNewUser = task({
 </Step>
 <Step title="Configuring the build">
 
-Next, in your `trigger.config.js` file, add `pg` to the `externals` array. `pg` is a non-blocking PostgreSQL client for Node.js.
+Next, in your `trigger.config.ts` file, add `pg` to the `external` array. `pg` is a non-blocking PostgreSQL client for Node.js.
 
 It is marked as an external to ensure that it is not bundled into the task's bundle, and instead will be installed and loaded from `node_modules` at runtime.
 
-```js /trigger.config.js
+```ts /trigger.config.ts
 import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "<project ref>", // Your project reference
+  maxDuration: 3600, // Maximum run time in seconds
   // Your other config settings...
   build: {
-    externals: ["pg"],
+    external: ["pg"],
   },
 });
 ```

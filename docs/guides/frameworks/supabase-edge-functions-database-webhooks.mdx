@@ -80,8 +80,8 @@ It will do a few things:
 
 1. Log you into the CLI if you're not already logged in.
 2. Create a `trigger.config.ts` file in the root of your project.
-3. Ask where you'd like to create the `/trigger` directory.
-4. Create the `/trigger` directory with an example task, `/trigger/example.[ts/js]`.
+3. Ask where you'd like to create the `trigger` directory (`src/trigger` by default).
+4. Create the `trigger` directory with an example task.
 
 Choose "None" when prompted to install an example task. We will create a new task for this guide.
 
@@ -117,7 +117,7 @@ supabase gen types --lang=typescript --project-id <project-ref> --schema public 
 
 ### Create the transcription task
 
-Create a new task file in your `/trigger` folder. Call it `videoProcessAndUpdate.ts`.
+Create a new task file in your `src/trigger` folder. Call it `videoProcessAndUpdate.ts`.
 
 This task takes a video from a public video url, extracts the audio using FFmpeg and transcribes the audio using Deepgram. The transcription summary will then be updated back to the original row in the `video_transcriptions` table in Supabase.
 
@@ -134,7 +134,7 @@ pnpm install @deepgram/sdk @supabase/supabase-js fluent-ffmpeg
 ```
 
 ```bash yarn
-yarn install @deepgram/sdk @supabase/supabase-js fluent-ffmpeg
+yarn add @deepgram/sdk @supabase/supabase-js fluent-ffmpeg
 ```
 
 </CodeGroup>
@@ -147,9 +147,9 @@ These dependencies will allow you to interact with the Deepgram and Supabase API
   place to prevent this.
 </Warning>
 
-```ts /trigger/videoProcessAndUpdate.ts
+```ts /src/trigger/videoProcessAndUpdate.ts
 // Install any missing dependencies below
-import { createClient as createDeepgramClient } from "@deepgram/sdk";
+import { DeepgramClient } from "@deepgram/sdk";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { logger, task } from "@trigger.dev/sdk";
 import ffmpeg from "fluent-ffmpeg";
@@ -168,7 +168,7 @@ const supabase = createSupabaseClient<Database>(
 );
 
 // Your DEEPGRAM_SECRET_KEY can be found in your Deepgram dashboard
-const deepgram = createDeepgramClient(process.env.DEEPGRAM_SECRET_KEY);
+const deepgram = new DeepgramClient({ apiKey: process.env.DEEPGRAM_SECRET_KEY });
 
 export const videoProcessAndUpdate = task({
   id: "video-process-and-update",
@@ -205,7 +205,7 @@ export const videoProcessAndUpdate = task({
     logger.log(`Audio extracted from video`, { outputPath });
 
     // Transcribe the audio using Deepgram
-    const { result, error } = await deepgram.listen.prerecorded.transcribeFile(
+    const result = await deepgram.listen.v1.media.transcribeFile(
       fs.readFileSync(outputPath),
       {
         model: "nova-2", // Use the Nova 2 model
@@ -214,11 +214,11 @@ export const videoProcessAndUpdate = task({
       }
     );
 
-    if (error) {
-      throw error;
+    if (!("results" in result)) {
+      throw new Error("Deepgram did not return a transcription");
     }
 
-    const transcription = result.results.channels[0].alternatives[0].paragraphs?.transcript;
+    const transcription = result.results.channels[0].alternatives?.[0]?.paragraphs?.transcript;
 
     logger.log(`Transcription: ${transcription}`);
 
@@ -263,6 +263,7 @@ import { defineConfig } from "@trigger.dev/sdk";
 
 export default defineConfig({
   project: "<project ref>", // Replace with your project ref
+  maxDuration: 3600,
   // Your other config settings...
   build: {
     // Add the FFmpeg build extension
