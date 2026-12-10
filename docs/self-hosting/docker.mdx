@@ -231,6 +231,8 @@ curl -X POST \
 
 The response includes a `token` field if the worker group is newly created.
 
+You can also pass `"region"` when you create a worker group. Runs on the group are queued under that region instead of the group's name, so a group named differently from the region it serves still reaches that region's workers. It can only be set at creation, and can't contain whitespace or colons.
+
 ## Registry setup
 
 The registry is used to store and pull deployment images. When testing the stack locally, the settings that `generate-secrets.sh` writes should work out of the box.

@@ -23,6 +23,7 @@ export class WorkerGroupService extends WithRunEngine {
     workloadType,
     cloudProvider,
     location,
+    region,
     staticIPs,
     enableFastPath,
   }: {
@@ -35,6 +36,7 @@ export class WorkerGroupService extends WithRunEngine {
     workloadType?: WorkloadType;
     cloudProvider?: string;
     location?: string;
+    region?: string;
     staticIPs?: string;
     enableFastPath?: boolean;
   }) {
@@ -64,6 +66,7 @@ export class WorkerGroupService extends WithRunEngine {
         workloadType,
         cloudProvider,
         location,
+        region,
         staticIPs,
         enableFastPath,
       },

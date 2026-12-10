@@ -18,6 +18,11 @@ const RequestBodySchema = z.object({
   workloadType: z.nativeEnum(WorkloadType).optional(),
   cloudProvider: z.string().optional(),
   location: z.string().optional(),
+  // Birth routing formats the worker queue from region ?? masterQueue; matches WorkerQueueRegion in core.
+  region: z
+    .string()
+    .regex(/^[^:\s]+$/, "region must be non-empty with no whitespace or colons")
+    .optional(),
   staticIPs: z.string().optional(),
   enableFastPath: z.boolean().optional(),
 });
@@ -48,6 +53,7 @@ async function handleAction({ request }: ActionFunctionArgs) {
       workloadType,
       cloudProvider,
       location,
+      region,
       staticIPs,
       enableFastPath,
     } = RequestBodySchema.parse(rawBody ?? {});
@@ -93,6 +99,7 @@ async function handleAction({ request }: ActionFunctionArgs) {
         workloadType,
         cloudProvider,
         location,
+        region,
         staticIPs,
         enableFastPath,
       });
