@@ -200,7 +200,8 @@
       "@jsonhero/json-infer-types>uuid": "^11.1.1",
       "remix-auth>uuid": "^11.1.1",
       "dockerode>uuid": "^11.1.1",
-      "terser@>=5 <5.51.3": "5.51.3"
+      "terser@>=5 <5.51.3": "5.51.3",
+      "postcss-selector-parser@>=6 <6.1.5": "^6.1.5"
     },
     "onlyBuiltDependencies": [
       "@depot/cli",
