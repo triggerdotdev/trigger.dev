@@ -1011,7 +1011,12 @@ When you trigger a task you can override the concurrency limit. This is really u
 The task:
 
 ```ts /trigger/override-concurrency.ts
-const generatePullRequest = task({
+import { queue, task } from "@trigger.dev/sdk";
+
+//the "main-branch" queue has a concurrency limit of 10
+const mainBranchQueue = queue({ name: "main-branch", concurrencyLimit: 10 });
+
+export const generatePullRequest = task({
   id: "generate-pull-request",
   queue: {
     //normally when triggering this task it will be limited to 1 run at a time
@@ -1034,12 +1039,9 @@ export async function POST(request: Request) {
   if (data.branch === "main") {
     //trigger the task, with a different queue
     const handle = await generatePullRequest.trigger(data, {
-      queue: {
-        //the "main-branch" queue will have a concurrency limit of 10
-        //this triggered run will use that queue
-        name: "main-branch",
-        concurrencyLimit: 10,
-      },
+      //the "main-branch" queue has a concurrency limit of 10
+      //this triggered run will use that queue
+      queue: "main-branch",
     });
 
     return Response.json(handle);
@@ -1057,6 +1059,16 @@ If you're building an application where you want to run tasks for your users, yo
 
 You can do this by using `concurrencyKey`. It creates a separate queue for each value of the key.
 
+Add the queues to the same task file, which already imports `queue`:
+
+```ts /trigger/override-concurrency.ts
+//every free user gets a queue with a concurrency limit of 1
+const freeUsersQueue = queue({ name: "free-users", concurrencyLimit: 1 });
+
+//every paid user gets a queue with a concurrency limit of 10
+const paidUsersQueue = queue({ name: "paid-users", concurrencyLimit: 10 });
+```
+
 Your backend code:
 
 ```ts app/api/pr/route.ts
@@ -1068,11 +1080,8 @@ export async function POST(request: Request) {
   if (data.isFreeUser) {
     //free users can only have 1 PR generated at a time
     const handle = await generatePullRequest.trigger(data, {
-      queue: {
-        //every free user gets a queue with a concurrency limit of 1
-        name: "free-users",
-        concurrencyLimit: 1,
-      },
+      //every free user gets a queue with a concurrency limit of 1
+      queue: "free-users",
       concurrencyKey: data.userId,
     });
 
@@ -1081,11 +1090,8 @@ export async function POST(request: Request) {
   } else {
     //trigger the task, with a different queue
     const handle = await generatePullRequest.trigger(data, {
-      queue: {
-        //every paid user gets a queue with a concurrency limit of 10
-        name: "paid-users",
-        concurrencyLimit: 10,
-      },
+      //every paid user gets a queue with a concurrency limit of 10
+      queue: "paid-users",
       concurrencyKey: data.userId,
     });
 

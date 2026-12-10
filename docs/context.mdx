@@ -6,8 +6,8 @@ description: "Get the context of a task run."
 Context (`ctx`) is a way to get information about a run.
 
 <Note>
-  The context object does not change whilst your code is executing. This means values like
-  `ctx.run.durationMs` will be fixed at the moment the `run()` function is called.
+  The context object does not change whilst your code is executing. For the live cost and duration
+  of a run, use [`usage.getCurrent()`](/run-usage).
 </Note>
 
 <RequestExample>
@@ -46,23 +46,11 @@ export const parentTask = task({
 
 <ResponseField name="attempt" type="object">
   <Expandable title="properties">
-    <ResponseField name="id" type="string">
-      The ID of the execution attempt.
-    </ResponseField>
     <ResponseField name="number" type="number">
       The attempt number.
     </ResponseField>
     <ResponseField name="startedAt" type="date">
       The start time of the attempt.
-    </ResponseField>
-    <ResponseField name="backgroundWorkerId" type="string">
-      The ID of the background worker.
-    </ResponseField>
-    <ResponseField name="backgroundWorkerTaskId" type="string">
-      The ID of the background worker task.
-    </ResponseField>
-    <ResponseField name="status" type="string">
-      The current status of the attempt.
     </ResponseField>
   </Expandable>
 </ResponseField>
@@ -71,9 +59,6 @@ export const parentTask = task({
   <Expandable title="properties">
     <ResponseField name="id" type="string">
       The ID of the task run.
-    </ResponseField>
-    <ResponseField name="context" type="any" optional>
-      The context of the task run.
     </ResponseField>
     <ResponseField name="tags" type="array">
       An array of [tags](/tags) associated with the task run.
@@ -95,14 +80,6 @@ export const parentTask = task({
     </ResponseField>
     <ResponseField name="maxAttempts" type="number" optional>
       The [maximum number of attempts](/triggering#maxattempts) allowed for this task run.
-    </ResponseField>
-    <ResponseField name="durationMs" type="number">
-      The duration of the task run in milliseconds when the `run()` function is called. For live
-      values use the [usage SDK functions](/run-usage).
-    </ResponseField>
-    <ResponseField name="costInCents" type="number">
-      The cost of the task run in cents when the `run()` function is called. For live values use the
-      [usage SDK functions](/run-usage).
     </ResponseField>
     <ResponseField name="baseCostInCents" type="number">
       The base cost of the task run in cents when the `run()` function is called. For live values
