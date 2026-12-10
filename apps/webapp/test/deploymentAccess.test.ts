@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { postgresTest } from "@internal/testcontainers";
+import { postgresTest, redisTest } from "@internal/testcontainers";
 import type { DeploymentAccessController, DeploymentIntegrationAccess } from "@trigger.dev/plugins";
+import { Ratelimit } from "@upstash/ratelimit";
 import { describe, expect, it, vi } from "vitest";
 import type { PrismaClientOrTransaction } from "~/db.server";
+import { RateLimiter } from "~/services/rateLimiterCore.server";
 import {
   checkDeployAccess,
   integrationAccess,
   resolveIntegrationAccess,
+  slidingWindowHitResult,
 } from "~/v3/deploymentAccess.server";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -293,3 +296,43 @@ postgresTest(
     expect(await loaded()).toEqual({ computeOnly: true });
   }
 );
+
+describe("slidingWindowHitResult", () => {
+  const slidingWindow = (redis: { host?: string; port?: number; password?: string }) =>
+    new RateLimiter({
+      redis: { ...redis, tlsDisabled: true },
+      keyPrefix: `deploymentAccess-test-${randomUUID()}`,
+      limiter: Ratelimit.slidingWindow(2, "1 h"),
+      timeoutMs: 1_000,
+      ephemeralCache: false,
+      logFailure: false,
+    });
+
+  // Catches: a fail-open answer counted as a full window, so the plugin refuses a deploy while
+  // Redis is down.
+  it("is unavailable when the limiter could not reach Redis", async () => {
+    const limiter = slidingWindow({ host: "localhost", port: 1 });
+
+    expect(slidingWindowHitResult(await limiter.limit("{org_1}"))).toEqual({
+      status: "unavailable",
+    });
+  });
+
+  // Catches: a real answer taken for an unavailable counter, an emptied window included.
+  redisTest(
+    "counts real answers up to the limit, then reports it limited",
+    async ({ redisOptions }) => {
+      const limiter = slidingWindow(redisOptions);
+      const hits = [];
+      for (let i = 0; i < 3; i++) {
+        hits.push(slidingWindowHitResult(await limiter.limit("{org_1}")));
+      }
+
+      expect(hits).toEqual([
+        { status: "counted", count: 1, limited: false },
+        { status: "counted", count: 2, limited: false },
+        { status: "counted", count: 2, limited: true },
+      ]);
+    }
+  );
+});

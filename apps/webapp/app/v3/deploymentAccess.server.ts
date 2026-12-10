@@ -12,7 +12,12 @@ import { env } from "~/env.server";
 import { type RedisWithClusterOptions } from "~/redis.server";
 import { logger } from "~/services/logger.server";
 import { isCloud } from "~/services/platform.v3.server";
-import { createRedisRateLimitClient, RateLimiter } from "~/services/rateLimiterCore.server";
+import {
+  createRedisRateLimitClient,
+  isRateLimitFailOpen,
+  RateLimiter,
+  type RateLimitResponse,
+} from "~/services/rateLimiterCore.server";
 import { singleton } from "~/utils/singleton";
 import { syncComputeOnlyFlag } from "./computeOnlyFlag.server";
 import { globalFlagsRegistry } from "./globalFlagsRegistry.server";
@@ -259,6 +264,19 @@ function limiterFor(window: "1h" | "1d", limit: number): RateLimiter {
   return limiter;
 }
 
+/**
+ * Reads one sliding-window answer as the count the plugin expects. The limit here is at least 1
+ * (the controller returns before counting when it is 0 or less), so only a fail-open has limit 0.
+ */
+export function slidingWindowHitResult(result: RateLimitResponse): SlidingWindowHitResult {
+  if (isRateLimitFailOpen(result)) return { status: "unavailable" };
+  return {
+    status: "counted",
+    count: result.success ? result.limit - result.remaining : result.limit,
+    limited: !result.success,
+  };
+}
+
 async function slidingWindowHit({
   key,
   limit,
@@ -271,15 +289,7 @@ async function slidingWindowHit({
   try {
     // The hash tag keeps the current and previous bucket keys in one Redis Cluster slot; the
     // library reads both in a single script.
-    const result = await limiterFor(window, limit).limit(`{${key}}`);
-    // Past its timeout the library answers "allowed" with a limit of 0, which a real answer never
-    // has: the limit is at least 1 here.
-    if (result.limit === 0) return { status: "unavailable" };
-    return {
-      status: "counted",
-      count: result.success ? result.limit - result.remaining : result.limit,
-      limited: !result.success,
-    };
+    return slidingWindowHitResult(await limiterFor(window, limit).limit(`{${key}}`));
   } catch (error) {
     logger.warn("Sliding window counter unavailable", {
       window,

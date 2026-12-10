@@ -8,6 +8,7 @@ import {
   type MetricsAggregatorOptions,
   type MetricUpdate,
 } from "./metricsAggregator.server";
+import { isRateLimitFailOpen } from "./rateLimiterCore.server";
 import { parseDuration } from "./realtime/duration.server";
 
 export const API_RATE_LIMIT_METRIC_NAMES = {
@@ -88,14 +89,18 @@ export function createApiRateLimitMetricsAggregator(options: ApiRateLimitMetrics
 export type ApiRateLimitMetricsAggregator = ReturnType<typeof createApiRateLimitMetricsAggregator>;
 
 function observationUpdates(observation: RateLimitObservation): MetricUpdate[] {
+  const decision: MetricUpdate = {
+    name: observation.success
+      ? API_RATE_LIMIT_METRIC_NAMES.allowed
+      : API_RATE_LIMIT_METRIC_NAMES.denied,
+    reducer: "sum",
+    value: 1,
+  };
+  if (isRateLimitFailOpen(observation)) {
+    return [decision];
+  }
   return [
-    {
-      name: observation.success
-        ? API_RATE_LIMIT_METRIC_NAMES.allowed
-        : API_RATE_LIMIT_METRIC_NAMES.denied,
-      reducer: "sum",
-      value: 1,
-    },
+    decision,
     {
       name: API_RATE_LIMIT_METRIC_NAMES.remainingMin,
       reducer: "min",

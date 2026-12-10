@@ -25,6 +25,16 @@ export type Duration = Parameters<typeof Ratelimit.slidingWindow>[1];
 export type RateLimitResponse = Awaited<ReturnType<Ratelimit["limit"]>>;
 export type RateLimiterRedisClient = ConstructorParameters<typeof Ratelimit>[0]["redis"];
 
+/**
+ * Whether an answer is a fail-open (Redis unreachable or past the timeout) rather than a count
+ * from Redis. Both fail-opens allow with limit 0, which a real answer never does: a limiter whose
+ * limit is 0 always refuses, so an allowed answer with limit 0 is a fail-open and its remaining 0
+ * is not a count.
+ */
+export function isRateLimitFailOpen(result: { success: boolean; limit: number }): boolean {
+  return result.success && result.limit === 0;
+}
+
 export class RateLimiter {
   #ratelimit: Ratelimit;
 

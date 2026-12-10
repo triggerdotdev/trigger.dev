@@ -1,6 +1,6 @@
 import type { MetricsV1Input } from "@internal/clickhouse";
 import { redisTest } from "@internal/testcontainers";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWebhookIngressRateLimiter } from "~/services/webhookIngressRateLimit.server";
 import { createWebhookMetricsAggregator } from "~/services/webhookMetricsAggregator.server";
 import {
@@ -107,6 +107,31 @@ describe("webhook ingress metrics", () => {
       ]);
     }
   );
+
+  // Catches: a request let through while the limiter can't reach Redis recorded as remaining 0,
+  // which reads as a fully used endpoint and environment limit.
+  it("a request let through while Redis is unreachable records no remaining", async () => {
+    const { deps, flush } = setup({ host: "localhost", port: 1 });
+
+    const admitted = await admitWebhookIngress(
+      { opaqueId: "wh_c" },
+      new Request("http://localhost/webhooks/v1/ingest/wh_c"),
+      deps
+    );
+    expect(admitted).not.toBeInstanceOf(Response);
+
+    const rows = flush();
+    expect(
+      rows
+        .map((row) => [row.metric_name, row.metric_subject, row.value, row.attributes])
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+    ).toEqual([
+      ["webhook.ingress.allowed", "", 1, {}],
+      ["webhook.ingress.allowed", "wh_c", 1, {}],
+      ["webhook.ingress.limit.tokens", "", 100, { scope: "env" }],
+      ["webhook.ingress.limit.tokens", "wh_c", 2, { scope: "endpoint" }],
+    ]);
+  });
 
   redisTest("a POST counts as allowed only once its body is charged", async ({ redisOptions }) => {
     const { deps, flush } = setup(redisOptions);

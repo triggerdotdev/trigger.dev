@@ -96,6 +96,37 @@ describe("ApiRateLimitMetricsAggregator", () => {
     expect(rows[API_RATE_LIMIT_METRIC_NAMES.remainingMin]!.value).toBe(0);
   });
 
+  // Catches: a fail-open answer (allowed with limit 0) recorded as remaining 0, which reads as a
+  // fully used bucket.
+  it("counts a fail-open answer as allowed but leaves it out of the minimum remaining", () => {
+    const { aggregator, sink } = build();
+    const failOpen = { success: true, limit: 0, remaining: 0 };
+
+    aggregator.record(observation(failOpen));
+    aggregator.flush();
+    const alone = rowsByName(sink.mock.calls[0]![0]);
+    expect(alone[API_RATE_LIMIT_METRIC_NAMES.allowed]!.value).toBe(1);
+    expect(alone[API_RATE_LIMIT_METRIC_NAMES.remainingMin]).toBeUndefined();
+
+    aggregator.record(observation(failOpen));
+    aggregator.record(observation({ success: true, remaining: 42 }));
+    aggregator.flush();
+    const mixed = rowsByName(sink.mock.calls[1]![0]);
+    expect(mixed[API_RATE_LIMIT_METRIC_NAMES.allowed]!.value).toBe(2);
+    expect(mixed[API_RATE_LIMIT_METRIC_NAMES.remainingMin]!.value).toBe(42);
+  });
+
+  // characterization: an allowed request that empties a real bucket still records 0.
+  it("records 0 when an allowed request empties a real bucket", () => {
+    const { aggregator, sink } = build();
+
+    aggregator.record(observation({ success: true, limit: 100, remaining: 0 }));
+
+    aggregator.flush();
+    const rows = rowsByName(sink.mock.calls[0]![0]);
+    expect(rows[API_RATE_LIMIT_METRIC_NAMES.remainingMin]!.value).toBe(0);
+  });
+
   it("clamps negative remaining to 0 before taking the minimum", () => {
     const { aggregator, sink } = build();
 

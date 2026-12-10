@@ -1,6 +1,7 @@
 import { json } from "@remix-run/server-runtime";
 import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
+import { isRateLimitFailOpen } from "~/services/rateLimiterCore.server";
 import { webhookIngressIpRateLimiter } from "~/services/webhookIngressIpRateLimit.server";
 import { withWebhookMetrics } from "~/services/webhookMetrics.server";
 import {
@@ -104,7 +105,7 @@ export async function admitWebhookIngress(
         opaqueId,
         success: rl.success,
         tokens: endpoint.limits.endpointRateLimitTokens,
-        remaining: rl.remaining,
+        remaining: isRateLimitFailOpen(rl) ? undefined : rl.remaining,
       })
     );
   }
@@ -127,7 +128,7 @@ export async function admitWebhookIngress(
       opaqueId,
       success: envLimit.success,
       tokens: environment.limit.tokens,
-      remaining: envLimit.remaining,
+      remaining: isRateLimitFailOpen(envLimit) ? undefined : envLimit.remaining,
     })
   );
   if (!envLimit.success) {
