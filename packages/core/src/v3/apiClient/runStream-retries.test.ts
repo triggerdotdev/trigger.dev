@@ -219,6 +219,61 @@ describe("SSE retry exhaustion", () => {
       expect(lastEventIds).toEqual([undefined, "0"]);
     });
 
+    // Catches: the resume cursor moving when a batch is decoded, before its records are delivered.
+    it("delivers every record of a batch when the connection drops right after it", async () => {
+      const records = (from: number, to: number) =>
+        `event: batch\ndata: ${JSON.stringify({
+          records: Array.from({ length: to - from + 1 }, (_, i) => ({
+            seq_num: from + i,
+            timestamp: 1,
+            body: JSON.stringify({ data: { n: from + i }, id: `r${from + i}` }),
+          })),
+        })}\n\n`;
+      const lastEventIds: Array<string | null> = [];
+      const encoder = new TextEncoder();
+      const fetchClient: typeof fetch = async (_input, init) => {
+        const lastEventId = new Headers(init?.headers).get("Last-Event-ID");
+        lastEventIds.push(lastEventId);
+        let sent = false;
+        const body = new ReadableStream<Uint8Array>({
+          // The first connection delivers one whole batch, then drops on the next read.
+          pull(controller) {
+            if (lastEventId !== null) {
+              const next = Number(lastEventId) + 1;
+              controller.enqueue(encoder.encode(records(next, 100) + "data: [DONE]\n\n"));
+              controller.close();
+            } else if (!sent) {
+              sent = true;
+              controller.enqueue(encoder.encode(records(0, 99)));
+            } else {
+              controller.error(new Error("connection reset"));
+            }
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream", "X-Stream-Version": "v2" },
+        });
+      };
+      subscription = new SSEStreamSubscription("http://stream.invalid", {
+        signal: abort.signal,
+        maxRetries: 2,
+        retryDelayMs: 1,
+        retryJitter: 0,
+        fetchClient,
+      });
+
+      const delivered: number[] = [];
+      for await (const part of (await subscription.subscribe()) as unknown as AsyncIterable<{
+        chunk: { n: number };
+      }>) {
+        delivered.push(part.chunk.n);
+      }
+
+      expect(delivered).toEqual(Array.from({ length: 101 }, (_, i) => i));
+      expect(lastEventIds.length).toBe(2);
+    });
+
     it("fails instead of completing when error events exhaust retries", async () => {
       let completed = false;
       respond = (response) => writeV2(response, s2Error);

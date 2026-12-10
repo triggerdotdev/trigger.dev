@@ -228,11 +228,13 @@ export type SSEStreamPart<TChunk = unknown> = {
   headers?: Array<[string, string]>;
 };
 
+type PartItem = { type: "part"; part: SSEStreamPart };
+
 /**
  * Internal item flowing from the decode transform to the consumer-facing
- * stream.
+ * stream. A `skipped` record is not delivered, but still moves the resume cursor.
  */
-type PumpItem = { type: "part"; part: SSEStreamPart };
+type PumpItem = PartItem | { type: "skipped"; id: string };
 
 // Real implementation for production
 export class SSEStreamSubscription implements StreamSubscription {
@@ -368,7 +370,7 @@ export class SSEStreamSubscription implements StreamSubscription {
     // eslint-disable-next-line no-this-alias
     const self = this;
 
-    const internal = new ReadableStream<PumpItem>({
+    const internal = new ReadableStream<PartItem>({
       async start(controller) {
         await self.connectStream(controller);
       },
@@ -383,7 +385,7 @@ export class SSEStreamSubscription implements StreamSubscription {
     return new ReadableStream<SSEStreamPart>(
       {
         async pull(controller) {
-          let result: ReadableStreamReadResult<PumpItem>;
+          let result: ReadableStreamReadResult<PartItem>;
           try {
             result = await internalReader.read();
           } catch (err) {
@@ -410,7 +412,7 @@ export class SSEStreamSubscription implements StreamSubscription {
   }
 
   private async connectStream(
-    controller: ReadableStreamDefaultController<PumpItem>
+    controller: ReadableStreamDefaultController<PartItem>
   ): Promise<void> {
     // Two abort sources flow through `internalAbort.signal`:
     //   - this.options.signal: caller cancel — bypass retry, exit cleanly.
@@ -520,9 +522,6 @@ export class SSEStreamSubscription implements StreamSubscription {
           new TransformStream<EventSourceMessage, PumpItem>({
             transform: (chunk, chunkController) => {
               if (streamVersion === "v1") {
-                if (chunk.id) {
-                  this.lastEventId = chunk.id;
-                }
                 const timestamp = parseRedisStreamIdTimestamp(chunk.id);
                 chunkController.enqueue({
                   type: "part",
@@ -549,16 +548,15 @@ export class SSEStreamSubscription implements StreamSubscription {
                   if (!data || !Array.isArray(data.records)) return;
 
                   for (const record of data.records) {
-                    // Always advance the resume cursor — even for records we
-                    // skip — so a future Last-Event-ID reconnect lands past
-                    // them.
-                    this.lastEventId = record.seq_num.toString();
+                    const id = record.seq_num.toString();
 
                     // S2 command records (trim, fence) have a single header
                     // with an empty name. They are S2-interpreted directives
                     // that consume a seq_num but are not application data.
-                    // Skip enqueue; consumers shouldn't see them.
+                    // Consumers shouldn't see them, but a reconnect must land
+                    // past them.
                     if (record.headers?.[0]?.[0] === "") {
+                      chunkController.enqueue({ type: "skipped", id });
                       continue;
                     }
 
@@ -572,14 +570,17 @@ export class SSEStreamSubscription implements StreamSubscription {
                       | { data: unknown; id: string }
                       | undefined;
                     if (parsedBody?.id) {
-                      if (seenIds.has(parsedBody.id)) continue;
+                      if (seenIds.has(parsedBody.id)) {
+                        chunkController.enqueue({ type: "skipped", id });
+                        continue;
+                      }
                       rememberSeen(parsedBody.id);
                     }
                     chunkController.enqueue({
                       type: "part",
                       part: {
                         recordId: parsedBody?.id,
-                        id: record.seq_num.toString(),
+                        id,
                         chunk: parsedBody?.data,
                         timestamp: record.timestamp,
                         headers: withoutCredentialHeaders(record.headers),
@@ -611,6 +612,17 @@ export class SSEStreamSubscription implements StreamSubscription {
             this.notifyComplete();
             controller.close();
             return;
+          }
+
+          // The resume cursor moves only here, where a record enters the consumer's queue. That
+          // queue survives a reconnect. Records still in the decode transform do not, so a cursor
+          // moved at decode time would skip them when the connection drops mid-batch.
+          if (value.type === "skipped") {
+            this.lastEventId = value.id;
+            continue;
+          }
+          if (value.part.id && value.part.id !== "unknown") {
+            this.lastEventId = value.part.id;
           }
 
           armStall(); // Each decoded record resets the silence timer.
