@@ -44,7 +44,7 @@ export class TimeoutDeploymentService extends BaseService {
     const errorData = { message: errorMessage, name: "TimeoutError" };
 
     // Guarded: keeps the fromStatus check atomic with the write
-    const { count: updatedCount } = await this._prisma.workerDeployment.updateMany({
+    const [updatedDeployment] = await this._prisma.workerDeployment.updateManyAndReturn({
       where: {
         id: deployment.id,
         status: deployment.status,
@@ -54,9 +54,10 @@ export class TimeoutDeploymentService extends BaseService {
         failedAt,
         errorData,
       },
+      select: { templateKey: true },
     });
 
-    if (updatedCount === 0) {
+    if (!updatedDeployment) {
       logger.warn("Deployment moved out of the expected state concurrently, skipping timeout", {
         id: deployment.id,
         fromStatus,
@@ -66,6 +67,7 @@ export class TimeoutDeploymentService extends BaseService {
 
     const timedOutDeployment = {
       ...deployment,
+      templateKey: updatedDeployment.templateKey,
       status: "TIMED_OUT" as const,
       failedAt,
       errorData,

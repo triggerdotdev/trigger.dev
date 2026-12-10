@@ -167,6 +167,12 @@ type TemplateCreateResponse = {
   error?: string;
 };
 
+// Build calls run up to the builder timeout (330 s in prod), past OTel's default 10 s top bucket.
+const TEMPLATE_BUILD_BUCKETS_MS = [
+  1_000, 2_500, 5_000, 10_000, 20_000, 30_000, 45_000, 60_000, 90_000, 120_000, 180_000, 240_000,
+  330_000, 600_000,
+];
+
 export function templatePrebuildTelemetry(meter: Meter) {
   const retries = meter.createCounter("deploy.template_prebuild.retries", {
     description: "Background retries of a deploy's template build that left it without a key",
@@ -185,8 +191,17 @@ export function templatePrebuildTelemetry(meter: Meter) {
     duration: meter.createHistogram("deploy.template_prebuild.duration_ms", {
       description: "Template builder call duration",
       unit: "ms",
+      advice: { explicitBucketBoundaries: TEMPLATE_BUILD_BUCKETS_MS },
     }),
     retries,
+    busyRetries: meter.createCounter("deploy.template_prebuild.busy_retries", {
+      description: "Template builder POST retries after a 429 or 504 response",
+    }),
+    busyWait: meter.createHistogram("deploy.template_prebuild.busy_wait_ms", {
+      description: "Time spent waiting between busy retries per template builder call",
+      unit: "ms",
+      advice: { explicitBucketBoundaries: TEMPLATE_BUILD_BUCKETS_MS },
+    }),
   };
 }
 
@@ -328,6 +343,8 @@ export class TemplatePrebuildService {
     mode: TemplatePrebuildMode;
     reason?: TemplatePrebuildReason;
     outcome?: TemplateBuildOutcome;
+    durationMs?: number;
+    busyRetries?: number;
   }> {
     try {
       const { mode, reason, diagnostics } = await this.resolve(
@@ -361,6 +378,7 @@ export class TemplatePrebuildService {
         friendlyId: options.deploymentFriendlyId,
         warmupCommand: warmupCommandFromMetadata(options.workerMetadata),
       };
+      const startedAt = performance.now();
       const build = this.build(image, mode, deployment);
       // After the deployment's own build, which holds fcrun's node-wide lock while it runs.
       const machineBuilds = build.then(() =>
@@ -368,14 +386,14 @@ export class TemplatePrebuildService {
       );
       void machineBuilds.then(() => this.buildTaskPresets(image, deployment, options.workerId));
       // Not awaited in either mode: queueing the retry must never hold the deploy.
-      void Promise.all([build, machineBuilds]).then(([result, machineOutcomes]) =>
+      void Promise.all([build, machineBuilds]).then(([result, machines]) =>
         this.queueRetryIfUnbuilt(
           {
             deploymentId: options.deploymentId,
             organizationId: diagnostics.organizationId,
             reason,
           },
-          [result.outcome, ...machineOutcomes]
+          [result.outcome, ...machines.map(({ outcome }) => outcome)]
         )
       );
       if (mode === "shadow") {
@@ -388,8 +406,18 @@ export class TemplatePrebuildService {
         )
         .catch(() => {});
       // The finalizer checks each machine's template, so wait mode waits for them too.
-      await machineBuilds;
-      return { mode, reason, outcome: (await build).outcome };
+      const [result, machines] = await Promise.all([build, machineBuilds]);
+      const builds = [result, ...machines];
+      const failure = builds.find(({ outcome }) => lacksKey(outcome));
+      return {
+        mode,
+        reason,
+        outcome:
+          failure?.outcome ??
+          (builds.some(({ outcome }) => outcome === "built") ? "built" : "already_there"),
+        durationMs: performance.now() - startedAt,
+        busyRetries: builds.reduce((sum, build) => sum + build.busyRetries, 0),
+      };
     } catch (error) {
       logger.error("Template prebuild failed before calling the builder", {
         deploymentId: options.deploymentFriendlyId,
@@ -699,7 +727,7 @@ export class TemplatePrebuildService {
     }
     // One budget for the deployment, the task presets included.
     const deadline = performance.now() + (timeoutMs ?? this.config.timeoutMs);
-    const result = await this.build(
+    const { busyRetries: _busyRetries, ...result } = await this.build(
       image,
       "shadow",
       {
@@ -736,11 +764,9 @@ export class TemplatePrebuildService {
       deadline
     );
     // A machine without a template cannot start on compute, so its failure is the deployment's.
-    const machineFailure = machineOutcomes.find(
-      (outcome) => outcome !== "built" && outcome !== "already_there"
-    );
+    const machineFailure = machineOutcomes.find(({ outcome }) => lacksKey(outcome));
     if (machineFailure && result.outcome !== "failed") {
-      return { ...base, outcome: machineFailure };
+      return { ...base, outcome: machineFailure.outcome };
     }
     return { ...base, ...result };
   }
@@ -802,21 +828,21 @@ export class TemplatePrebuildService {
     workerId: string | undefined,
     machines: MachineImage[] | undefined = [],
     timeoutMs?: number
-  ): Promise<TemplateBuildOutcome[]> {
+  ): Promise<{ outcome: TemplateBuildOutcome; busyRetries: number }[]> {
     if (!workerId || machines.length === 0) {
       return [];
     }
     const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
     const remaining = () => (deadline === undefined ? undefined : deadline - performance.now());
+    const results: { outcome: TemplateBuildOutcome; busyRetries: number }[] = [];
     try {
       const tasks = await this.prisma.backgroundWorkerTask.findMany({
         where: { workerId },
         select: { machineConfig: true, retryConfig: true },
       });
-      const outcomes: TemplateBuildOutcome[] = [];
       for (const { machineId, imageReference } of machines) {
         if ((remaining() ?? 1) <= 0) {
-          outcomes.push("timeout");
+          results.push({ outcome: "timeout", busyRetries: 0 });
           continue;
         }
         const presets = deploymentPresets(
@@ -828,20 +854,20 @@ export class TemplatePrebuildService {
           { ...deployment, presets: presets.length > 0 ? presets : undefined, machineId },
           remaining()
         );
-        outcomes.push(result.outcome);
+        results.push(result);
       }
-      return outcomes;
     } catch (error) {
       logger.warn("Template prebuild of machine images failed", {
         deploymentId: deployment.friendlyId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return machines.map(() => "failed");
+      results.push({ outcome: "failed", busyRetries: 0 });
     }
+    return results;
   }
 
   /**
-   * Call the builder once and store the template key on success. Resolves with
+   * Call the builder, retry when busy and store the template key on success. Resolves with
    * the outcome, which is `failed` when the key was not written; never rejects.
    */
   async build(
@@ -856,7 +882,7 @@ export class TemplatePrebuildService {
       machineId?: string;
     },
     timeoutMs: number = this.config.timeoutMs
-  ): Promise<TemplateBuildResult> {
+  ): Promise<TemplateBuildResult & { busyRetries: number }> {
     const startedAt = performance.now();
     const body = templateCreateRequest(
       image,
@@ -875,6 +901,8 @@ export class TemplatePrebuildService {
     let outcome: TemplateBuildOutcome;
     let reason: TemplateKeyStoreFailure | undefined;
     let templateKey: string | undefined;
+    let busyRetries = 0;
+    let busyWaitMs = 0;
     const remaining = () => timeoutMs - (performance.now() - startedAt);
     try {
       const post = () =>
@@ -897,7 +925,11 @@ export class TemplatePrebuildService {
         if (remaining() <= wait) {
           break;
         }
+        const waitStartedAt = performance.now();
         await sleep(wait);
+        busyWaitMs += performance.now() - waitStartedAt;
+        busyRetries++;
+        this.telemetry.busyRetries.add(1, { mode, status: response.status });
         response = await post();
         text = await response.text();
       }
@@ -911,6 +943,8 @@ export class TemplatePrebuildService {
         logger.info("Template prebuild finished", {
           ...log,
           outcome,
+          busyRetries,
+          busyWaitMs,
           templateId: parsed?.template_id,
           templateSource: parsed?.template_source,
           imagePullMs: parsed?.image_pull_ms,
@@ -947,6 +981,8 @@ export class TemplatePrebuildService {
         outcome = response.status === 429 ? "rate_limited" : "failed";
         logger.error("Template prebuild failed", {
           ...log,
+          busyRetries,
+          busyWaitMs,
           status: response.status,
           error: parsed?.error ?? text.slice(0, 500),
         });
@@ -958,6 +994,8 @@ export class TemplatePrebuildService {
       logger.error("Template prebuild failed", {
         ...log,
         outcome,
+        busyRetries,
+        busyWaitMs,
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -965,10 +1003,11 @@ export class TemplatePrebuildService {
     const attributes = { outcome, mode };
     this.telemetry.calls.add(1, attributes);
     this.telemetry.duration.record(performance.now() - startedAt, attributes);
+    this.telemetry.busyWait.record(busyWaitMs, { mode });
     if (outcome === "failed") {
-      return { outcome, reason };
+      return { outcome, reason, busyRetries };
     }
-    return templateKey ? { outcome, templateKey } : { outcome };
+    return templateKey ? { outcome, templateKey, busyRetries } : { outcome, busyRetries };
   }
 
   // In shadow mode the deployment may already be DEPLOYED; then only store the key

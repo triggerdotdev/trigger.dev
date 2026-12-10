@@ -7,6 +7,7 @@ import {
   DeploymentTelemetryAttributes as ATTRS,
   deriveBuildPath,
   deriveDeploymentDurations,
+  type DeploymentTemplateSummary,
 } from "~/v3/deploymentTelemetry";
 
 type TerminalDeploymentStatus = Extract<
@@ -34,6 +35,7 @@ type FinishedDeployment = Pick<
   | "cliVersion"
   | "triggeredVia"
   | "commitSHA"
+  | "templateKey"
 > & { buildServerMetadata: unknown };
 
 type EnvironmentInfo = {
@@ -59,9 +61,10 @@ export function recordDeploymentFinished(params: {
   deployment: FinishedDeployment;
   environment: EnvironmentInfo;
   reason?: string;
+  template?: DeploymentTemplateSummary;
 }): void {
   try {
-    const { status, deployment, environment, reason } = params;
+    const { status, deployment, environment, reason, template } = params;
     const metadata = BuildServerMetadata.safeParse(deployment.buildServerMetadata);
 
     const isFailure = status === "FAILED" || status === "TIMED_OUT";
@@ -103,6 +106,11 @@ export function recordDeploymentFinished(params: {
           [ATTRS.DURATION_INSTALL_MS]: durations.installMs,
           [ATTRS.DURATION_BUILDING_MS]: durations.buildingMs,
           [ATTRS.DURATION_DEPLOYING_MS]: durations.deployingMs,
+          [ATTRS.TEMPLATE_MODE]: template?.mode,
+          [ATTRS.TEMPLATE_OUTCOME]: template?.outcome,
+          [ATTRS.TEMPLATE_DURATION_MS]: template?.durationMs,
+          [ATTRS.TEMPLATE_BUSY_RETRIES]: template?.busyRetries,
+          [ATTRS.TEMPLATE_KEY_STORED]: Boolean(deployment.templateKey),
         },
       },
       ROOT_CONTEXT

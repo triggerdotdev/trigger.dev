@@ -21,6 +21,7 @@ import {
   type DeploymentGateResult,
 } from "../deploymentChecks.server";
 import { computeOnlyEnabled, loadOrgFeatureFlags } from "~/v3/computeOnlyFlag.server";
+import type { DeploymentTemplateSummary } from "../deploymentTelemetry";
 
 const MISSING_TEMPLATE_MESSAGE =
   "This deploy couldn't be completed. Try deploying again, or contact support if it keeps failing.";
@@ -50,8 +51,7 @@ export class FinalizeDeploymentService extends BaseService {
      * The finalize-time result, when the caller already ran it. Left out, it runs here.
      */
     gated?: DeploymentGateResult,
-    /** The caller's template build ran in require mode, so a deployment without a template fails. */
-    templateRequired = false
+    template: DeploymentTemplateSummary = { mode: "none", outcome: "none" }
   ) {
     const deployment = await this._prisma.workerDeployment.findFirst({
       where: {
@@ -78,12 +78,17 @@ export class FinalizeDeploymentService extends BaseService {
       logger.error("Worker deployment does not have a worker", { id });
 
       const failService = new FailDeploymentService();
-      await failService.call(authenticatedEnv, deployment.friendlyId, {
-        error: {
-          name: "MissingWorker",
-          message: "Deployment does not have a worker",
+      await failService.call(
+        authenticatedEnv,
+        deployment.friendlyId,
+        {
+          error: {
+            name: "MissingWorker",
+            message: "Deployment does not have a worker",
+          },
         },
-      });
+        template
+      );
 
       throw new ServiceValidationError("Worker deployment does not have a worker");
     }
@@ -109,7 +114,7 @@ export class FinalizeDeploymentService extends BaseService {
     const sandboxTask = deployment.worker.tasks.find((task) => task.executionMode === "SANDBOX");
     const secretProxyProject = deployment.worker.project.secretProxyEnabled;
     const computeOnly = computeOnlyEnabled(orgFeatureFlags) || secretProxyProject;
-    if (!deployment.templateKey && (sandboxTask || computeOnly || templateRequired)) {
+    if (!deployment.templateKey && (sandboxTask || computeOnly || template.mode === "require")) {
       const error = sandboxTask
         ? {
             name: "MissingComputeTemplate",
@@ -130,9 +135,14 @@ export class FinalizeDeploymentService extends BaseService {
           reason: computeOnly ? "compute-only" : "template-required",
         });
       }
-      await new FailDeploymentService(this._prisma).call(authenticatedEnv, deployment.friendlyId, {
-        error,
-      });
+      await new FailDeploymentService(this._prisma).call(
+        authenticatedEnv,
+        deployment.friendlyId,
+        {
+          error,
+        },
+        template
+      );
       throw new ServiceValidationError(error.message);
     }
 
@@ -142,10 +152,16 @@ export class FinalizeDeploymentService extends BaseService {
       computeOnly
     );
     if (machineImageError) {
-      await failRefusedDeployment(this._prisma, authenticatedEnv, deployment.friendlyId, {
-        name: "MissingMachineImage",
-        message: machineImageError,
-      });
+      await failRefusedDeployment(
+        this._prisma,
+        authenticatedEnv,
+        deployment.friendlyId,
+        {
+          name: "MissingMachineImage",
+          message: machineImageError,
+        },
+        template
+      );
     }
 
     // The finalize-time step, on every route.
@@ -168,7 +184,8 @@ export class FinalizeDeploymentService extends BaseService {
         this._prisma,
         authenticatedEnv,
         deployment.friendlyId,
-        gate.error
+        gate.error,
+        template
       );
     }
     // An overlapping finalize may have stored machine images after the gate ran.
@@ -183,10 +200,16 @@ export class FinalizeDeploymentService extends BaseService {
       logger.warn("Finalize refused: machine images changed after the deployment check", {
         deploymentId: deployment.id,
       });
-      await failRefusedDeployment(this._prisma, authenticatedEnv, deployment.friendlyId, {
-        name: "DeploymentFailed",
-        message: DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
-      });
+      await failRefusedDeployment(
+        this._prisma,
+        authenticatedEnv,
+        deployment.friendlyId,
+        {
+          name: "DeploymentFailed",
+          message: DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
+        },
+        template
+      );
     }
 
     // The resolved digest when the gate or the digest check gives one, else the client's.
@@ -202,7 +225,7 @@ export class FinalizeDeploymentService extends BaseService {
       : deployment.imageReference;
 
     // Guarded: stops a concurrent transition (e.g. a late timeout) from double-committing
-    const { count: updatedCount } = await this._prisma.workerDeployment.updateMany({
+    const [updatedDeployment] = await this._prisma.workerDeployment.updateManyAndReturn({
       where: {
         id: deployment.id,
         status: "DEPLOYING",
@@ -213,9 +236,10 @@ export class FinalizeDeploymentService extends BaseService {
         // Only add the digest, if any
         imageReference: pinnedDigest ? imageReference : undefined,
       },
+      select: { templateKey: true },
     });
 
-    if (updatedCount === 0) {
+    if (!updatedDeployment) {
       logger.warn("Worker deployment left DEPLOYING concurrently, skipping finalize", {
         id: deployment.id,
       });
@@ -232,6 +256,7 @@ export class FinalizeDeploymentService extends BaseService {
 
     const finalizedDeployment = {
       ...deployment,
+      templateKey: updatedDeployment.templateKey,
       status: "DEPLOYED" as const,
       deployedAt,
       imageReference,
@@ -240,6 +265,7 @@ export class FinalizeDeploymentService extends BaseService {
     recordDeploymentFinished({
       status: "DEPLOYED",
       deployment: finalizedDeployment,
+      template,
       environment: {
         organizationId: authenticatedEnv.organizationId,
         organizationSlug: authenticatedEnv.organization.slug,
@@ -332,9 +358,15 @@ export async function failRefusedDeployment(
   prisma: PrismaClientOrTransaction,
   authenticatedEnv: AuthenticatedEnvironment,
   deploymentFriendlyId: string,
-  error: { name: string; message: string }
+  error: { name: string; message: string },
+  template: DeploymentTemplateSummary
 ): Promise<never> {
-  await new FailDeploymentService(prisma).call(authenticatedEnv, deploymentFriendlyId, { error });
+  await new FailDeploymentService(prisma).call(
+    authenticatedEnv,
+    deploymentFriendlyId,
+    { error },
+    template
+  );
   throw new ServiceValidationError(error.message);
 }
 

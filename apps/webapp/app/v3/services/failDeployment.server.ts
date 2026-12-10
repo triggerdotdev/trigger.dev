@@ -10,6 +10,7 @@ import { type FailDeploymentRequestBody } from "@trigger.dev/core/v3/schemas";
 import { type AuthenticatedEnvironment } from "~/services/apiAuth.server";
 import { DeploymentService } from "./deployment.server";
 import { recordDeploymentFinished } from "./recordDeploymentFinished.server";
+import type { DeploymentTemplateSummary } from "~/v3/deploymentTelemetry";
 
 export const FINAL_DEPLOYMENT_STATUSES: WorkerDeploymentStatus[] = [
   "CANCELED",
@@ -22,7 +23,8 @@ export class FailDeploymentService extends BaseService {
   public async call(
     authenticatedEnv: AuthenticatedEnvironment,
     friendlyId: string,
-    params: FailDeploymentRequestBody
+    params: FailDeploymentRequestBody,
+    template?: DeploymentTemplateSummary
   ) {
     const deployment = await this._prisma.workerDeployment.findFirst({
       where: {
@@ -48,7 +50,7 @@ export class FailDeploymentService extends BaseService {
     const failedAt = new Date();
 
     // Guarded: a concurrent terminal transition can win after the check above
-    const { count: updatedCount } = await this._prisma.workerDeployment.updateMany({
+    const [failedDeployment] = await this._prisma.workerDeployment.updateManyAndReturn({
       where: {
         id: deployment.id,
         status: { notIn: boundedIn(FINAL_DEPLOYMENT_STATUSES) },
@@ -60,7 +62,7 @@ export class FailDeploymentService extends BaseService {
       },
     });
 
-    if (updatedCount === 0) {
+    if (!failedDeployment) {
       logger.warn("Worker deployment reached a final state concurrently, skipping fail", {
         id: deployment.id,
         friendlyId,
@@ -68,20 +70,12 @@ export class FailDeploymentService extends BaseService {
       return;
     }
 
-    // Re-read: the row can gain phase timestamps between the read and the guarded write
-    const failedDeployment = await this._prisma.workerDeployment.findFirst({
-      where: { id: deployment.id },
-    });
-
-    if (!failedDeployment) {
-      logger.error("Worker deployment disappeared after fail transition", {
-        id: deployment.id,
-        friendlyId,
-      });
-      return;
-    }
-
-    await announceDeploymentFailure(authenticatedEnv, failedDeployment, params.error.message);
+    await announceDeploymentFailure(
+      authenticatedEnv,
+      failedDeployment,
+      params.error.message,
+      template
+    );
 
     return failedDeployment;
   }
@@ -90,7 +84,8 @@ export class FailDeploymentService extends BaseService {
 export async function announceDeploymentFailure(
   environment: AuthenticatedEnvironment,
   deployment: WorkerDeployment,
-  message: string
+  message: string,
+  template?: DeploymentTemplateSummary
 ) {
   recordDeploymentFinished({
     status: "FAILED",
@@ -105,6 +100,7 @@ export async function announceDeploymentFailure(
       environmentType: environment.type,
     },
     reason: message,
+    template,
   });
 
   await new DeploymentService()

@@ -224,7 +224,7 @@ describe("finalize and deployment checks", () => {
           body,
           undefined,
           undefined,
-          true
+          { mode: "require", outcome: "failed" }
         )
       ).rejects.toThrow("couldn't be completed");
       expect(await status(keyless.deployment.id)).toBe("FAILED");
@@ -240,7 +240,7 @@ describe("finalize and deployment checks", () => {
         body,
         undefined,
         undefined,
-        true
+        { mode: "require", outcome: "built" }
       );
       expect(await status(built.deployment.id)).toBe("DEPLOYED");
     }

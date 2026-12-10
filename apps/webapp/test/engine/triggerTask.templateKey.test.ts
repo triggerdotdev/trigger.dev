@@ -288,7 +288,7 @@ describe("template key in the task metadata cache", () => {
 
       await withBuilder(KEY, async (url) => {
         const service = new TemplatePrebuildService(prisma, builderConfig(url), cache);
-        expect(await service.build(IMAGE, "shadow", older.deployment)).toEqual({
+        expect(await service.build(IMAGE, "shadow", older.deployment)).toMatchObject({
           outcome: "built",
           templateKey: KEY,
         });
@@ -333,7 +333,7 @@ describe("template key in the task metadata cache", () => {
         cache
       );
       const startedAt = performance.now();
-      expect(await service.build(IMAGE, "shadow", deployment)).toEqual({
+      expect(await service.build(IMAGE, "shadow", deployment)).toMatchObject({
         outcome: "built",
         templateKey: KEY,
       });
@@ -387,7 +387,7 @@ describe("template key in the task metadata cache", () => {
 
       await withBuilder(KEY, async (url) => {
         const service = new TemplatePrebuildService(prisma, builderConfig(url), cache);
-        expect(await service.build(IMAGE, "shadow", deployment)).toEqual({
+        expect(await service.build(IMAGE, "shadow", deployment)).toMatchObject({
           outcome: "built",
           templateKey: KEY,
         });

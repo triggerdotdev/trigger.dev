@@ -1,4 +1,5 @@
 import { BuildServerMetadata } from "@trigger.dev/core/v3";
+import type { TemplateBuildOutcome } from "./services/templatePrebuild.server";
 
 /**
  * Attribute names for the `deployment.finished` and `deployment.initialized`
@@ -56,7 +57,19 @@ export const DeploymentTelemetryAttributes = {
   DURATION_BUILDING_MS: "deployment.duration.building_ms",
   // builtAt → terminal; for depot dominated by the server-side registry push
   DURATION_DEPLOYING_MS: "deployment.duration.deploying_ms",
+  TEMPLATE_MODE: "deployment.template.mode",
+  TEMPLATE_OUTCOME: "deployment.template.outcome",
+  TEMPLATE_DURATION_MS: "deployment.template.duration_ms",
+  TEMPLATE_BUSY_RETRIES: "deployment.template.busy_retries",
+  TEMPLATE_KEY_STORED: "deployment.template.key_stored",
 } as const;
+
+export type DeploymentTemplateSummary = {
+  mode: "none" | "shadow" | "wait" | "require";
+  outcome?: TemplateBuildOutcome | "skipped" | "none";
+  durationMs?: number;
+  busyRetries?: number;
+};
 
 export type DeploymentBuildPath = "native_local_bundle" | "native" | "depot";
 

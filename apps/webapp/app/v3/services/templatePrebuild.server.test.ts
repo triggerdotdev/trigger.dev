@@ -423,7 +423,7 @@ describe("prebuild", () => {
         imageDigest: DIGEST,
       });
 
-      expect(result).toEqual({ mode: "wait", reason: "microvm-native", outcome: "built" });
+      expect(result).toMatchObject({ mode: "wait", reason: "microvm-native", outcome: "built" });
       expect(server.requests).toHaveLength(1);
       expect(server.requests[0].auth).toBe("Bearer builder-token");
       expect(JSON.parse(server.requests[0].body)).toEqual({
@@ -493,7 +493,7 @@ describe("prebuild", () => {
           imageDigest: DIGEST,
         });
 
-        expect(result).toEqual({ mode: "wait", reason: "microvm-native", outcome: "built" });
+        expect(result).toMatchObject({ mode: "wait", reason: "microvm-native", outcome: "built" });
         expect(JSON.parse(server.requests[0].body)).not.toHaveProperty("no_snap");
         const stored = await prisma.workerDeployment.findFirst({ where: { id: row.id } });
         expect(stored?.templateKey).toBe(TEMPLATE_KEY);
@@ -533,7 +533,7 @@ describe("prebuild", () => {
           workerId,
         });
 
-        expect(result).toEqual({ mode: "wait", reason: "microvm-native", outcome: "built" });
+        expect(result).toMatchObject({ mode: "wait", reason: "microvm-native", outcome: "built" });
         await vi.waitFor(() => expect(server.requests).toHaveLength(3));
         const machines = server.requests.map((request) =>
           JSON.parse(request.body).machines.map((machine: { name: string }) => machine.name)
@@ -830,7 +830,7 @@ describe("prebuild", () => {
           id: row.id,
           friendlyId: row.friendlyId,
         });
-        expect(result).toEqual({ outcome: "failed", reason: "not_stored" });
+        expect(result).toMatchObject({ outcome: "failed", reason: "not_stored" });
         expect(await storedTemplateKey(prisma, row.id)).toBeNull();
       } finally {
         await server.close();
@@ -1051,32 +1051,7 @@ describe("requestBuilds", () => {
 
   postgresTest("reports a 429 from the builder as rate_limited", async ({ prisma }) => {
     const server = await builder(reply(429, { error: "slow down" }));
-    try {
-      const project = await createProject(prisma);
-      const row = await createDeployment(prisma, project, {
-        status: "DEPLOYED",
-        imageReference: PINNED,
-      });
-      const service = new TemplatePrebuildService(prisma, config({ url: server.url }));
-
-      const [result] = await service.requestBuilds({ deploymentIds: [row.id] });
-
-      expect(result).toMatchObject({ outcome: "rate_limited" });
-      expect(await storedTemplateKey(prisma, row.id)).toBeNull();
-    } finally {
-      await server.close();
-    }
-  });
-
-  // Catches: a builder with every build slot taken leaving a migration's builds unbuilt.
-  postgresTest("retries a 429 from the builder until a build slot is free", async ({ prisma }) => {
-    let calls = 0;
-    const server = await builder((req, body, res) => {
-      calls += 1;
-      (calls < 3
-        ? reply(429, { code: "busy" })
-        : reply(201, { template_id: TEMPLATE_KEY, template_source: "built" }))(req, body, res);
-    });
+    const metrics = createInMemoryMetrics();
     try {
       const project = await createProject(prisma);
       const row = await createDeployment(prisma, project, {
@@ -1085,14 +1060,87 @@ describe("requestBuilds", () => {
       });
       const service = new TemplatePrebuildService(
         prisma,
-        config({ url: server.url, busyRetryMs: 10 })
+        config({ url: server.url }),
+        undefined,
+        templatePrebuildTelemetry(metrics.meter)
       );
 
       const [result] = await service.requestBuilds({ deploymentIds: [row.id] });
 
-      expect(result).toMatchObject({ outcome: "built", templateKey: TEMPLATE_KEY });
-      expect(server.requests).toHaveLength(3);
+      expect(result).toMatchObject({ outcome: "rate_limited" });
+      expect(await storedTemplateKey(prisma, row.id)).toBeNull();
+      const points = (await metrics.getMetrics())
+        .at(-1)
+        ?.scopeMetrics.flatMap(({ metrics }) => metrics);
+      expect(
+        points?.find(
+          ({ descriptor }) => descriptor.name === "deploy.template_prebuild.busy_retries"
+        )
+      ).toBeUndefined();
+      expect(
+        points?.find(
+          ({ descriptor }) => descriptor.name === "deploy.template_prebuild.busy_wait_ms"
+        )?.dataPoints
+      ).toMatchObject([{ attributes: { mode: "shadow" }, value: { count: 1, sum: 0 } }]);
     } finally {
+      await metrics.shutdown();
+      await server.close();
+    }
+  });
+
+  postgresTest("records each re-POST after a 429 or 504 response", async ({ prisma }) => {
+    const metrics = createInMemoryMetrics();
+    const replies = [reply(429, { code: "busy" }), reply(504, { error: "gateway timeout" })];
+    const server = await builder((req, body, res) => {
+      (replies.shift() ?? reply(201, { template_id: TEMPLATE_KEY, template_source: "built" }))(
+        req,
+        body,
+        res
+      );
+    });
+    try {
+      const project = await createProject(prisma, {
+        workloadType: "MICROVM",
+        orgFlags: { [FEATURE_FLAG.computeTemplatePrebuildWait]: true },
+      });
+      const row = await createDeployment(prisma, project);
+      const service = new TemplatePrebuildService(
+        prisma,
+        config({ url: server.url, busyRetryMs: 10 }),
+        undefined,
+        templatePrebuildTelemetry(metrics.meter)
+      );
+
+      const result = await service.prebuild({
+        projectId: project.id,
+        deploymentId: row.id,
+        deploymentFriendlyId: row.friendlyId,
+        imageReference: IMAGE,
+        imageDigest: DIGEST,
+      });
+
+      expect(result).toMatchObject({ mode: "wait", outcome: "built", busyRetries: 2 });
+      expect(await storedTemplateKey(prisma, row.id)).toBe(TEMPLATE_KEY);
+      expect(server.requests).toHaveLength(3);
+      const points = (await metrics.getMetrics())
+        .at(-1)
+        ?.scopeMetrics.flatMap(({ metrics }) => metrics);
+      const retries = points?.find(
+        ({ descriptor }) => descriptor.name === "deploy.template_prebuild.busy_retries"
+      );
+      expect(retries?.dataPoints.map(({ attributes, value }) => ({ attributes, value }))).toEqual([
+        { attributes: { mode: "wait", status: 429 }, value: 1 },
+        { attributes: { mode: "wait", status: 504 }, value: 1 },
+      ]);
+      const wait = points?.find(
+        ({ descriptor }) => descriptor.name === "deploy.template_prebuild.busy_wait_ms"
+      );
+      expect(wait?.dataPoints).toMatchObject([
+        { attributes: { mode: "wait" }, value: { count: 1, sum: expect.any(Number) } },
+      ]);
+      expect(wait?.dataPoints[0]?.value).not.toMatchObject({ sum: 0 });
+    } finally {
+      await metrics.shutdown();
       await server.close();
     }
   });
@@ -1541,7 +1589,7 @@ describe("prebuild retries", () => {
         machineImages,
       });
 
-      expect(result.outcome).toBe("built");
+      expect(result.outcome).toBe("failed");
       await vi.waitFor(() => expect(queuedRetries(row.id)).toHaveLength(1));
     } finally {
       await server.close();

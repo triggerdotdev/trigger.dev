@@ -240,7 +240,7 @@ export class DeploymentService extends BaseService {
 
     const cancelDeployment = <T extends Pick<WorkerDeployment, "id">>(deployment: T) =>
       fromPromise(
-        this._prisma.workerDeployment.updateMany({
+        this._prisma.workerDeployment.updateManyAndReturn({
           where: {
             id: deployment.id,
             status: {
@@ -252,16 +252,19 @@ export class DeploymentService extends BaseService {
             canceledAt: new Date(),
             canceledReason: data?.canceledReason,
           },
+          select: { templateKey: true },
         }),
         (error) => ({
           type: "other" as const,
           cause: error,
         })
-      ).andThen((result) => {
-        if (result.count === 0) {
+      ).andThen(([updatedDeployment]) => {
+        if (!updatedDeployment) {
           return errAsync({ type: "deployment_cannot_be_cancelled" as const });
         }
-        return okAsync({ deployment });
+        return okAsync({
+          deployment: { ...deployment, templateKey: updatedDeployment.templateKey },
+        });
       });
 
     const deleteTimeout = (deployment: Pick<WorkerDeployment, "id">) =>
