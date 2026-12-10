@@ -52,6 +52,11 @@ import {
   updateDraftPlatformNotification,
   updatePlatformNotification,
 } from "~/services/platformNotifications.server";
+import {
+  type NotificationPrefill,
+  parseNotificationPrefill,
+} from "~/services/platformNotificationPrefill";
+import { env } from "~/env.server";
 import { createSearchParams } from "~/utils/searchParams";
 
 const PAGE_SIZE = 20;
@@ -66,6 +71,7 @@ const DISCOVERY_MATCH_LABEL = "— none —";
 const SearchParams = z.object({
   page: z.coerce.number().optional(),
   hideInactive: z.coerce.boolean().optional(),
+  prefill: z.string().optional(),
 });
 
 export const loader = dashboardLoader(
@@ -73,7 +79,7 @@ export const loader = dashboardLoader(
   async ({ user, request }) => {
     const searchParams = createSearchParams(request.url, SearchParams);
     if (!searchParams.success) throw new Error(searchParams.error);
-    const { page: rawPage, hideInactive } = searchParams.params.getAll();
+    const { page: rawPage, hideInactive, prefill } = searchParams.params.getAll();
     const page = rawPage ?? 1;
 
     const data = await getAdminNotificationsList({
@@ -82,7 +88,16 @@ export const loader = dashboardLoader(
       hideInactive: hideInactive ?? false,
     });
 
-    return typedjson({ ...data, userId: user.id });
+    return typedjson({
+      ...data,
+      userId: user.id,
+      prefill: parseNotificationPrefill(prefill, {
+        now: new Date(),
+        appOrigins: [new URL(request.url).origin, env.APP_ORIGIN, env.LOGIN_ORIGIN].map(
+          (o) => new URL(o).origin
+        ),
+      }),
+    });
   }
 );
 
@@ -543,8 +558,8 @@ async function handleEditDraftAction(formData: FormData) {
 }
 
 export default function AdminNotificationsRoute() {
-  const { notifications, total, page, pageCount } = useTypedLoaderData<typeof loader>();
-  const [showCreate, setShowCreate] = useState(false);
+  const { notifications, total, page, pageCount, prefill } = useTypedLoaderData<typeof loader>();
+  const [showCreate, setShowCreate] = useState(prefill.status === "valid");
   const [detailNotification, setDetailNotification] = useState<
     (typeof notifications)[number] | null
   >(null);
@@ -554,6 +569,16 @@ export default function AdminNotificationsRoute() {
 
   const [urlSearchParams, setUrlSearchParams] = useSearchParams();
   const hideInactive = urlSearchParams.get("hideInactive") === "true";
+
+  const closeCreate = () => {
+    setShowCreate(false);
+    if (!urlSearchParams.has("prefill")) return;
+    setUrlSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("prefill");
+      return next;
+    });
+  };
 
   const toggleHideInactive = () => {
     setUrlSearchParams((prev) => {
@@ -571,6 +596,11 @@ export default function AdminNotificationsRoute() {
   return (
     <main className="flex h-full min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-4">
       <div className="space-y-4">
+        {prefill.status === "invalid" && (
+          <Paragraph variant="small" className="text-warning">
+            The prefill link was invalid, so it was ignored.
+          </Paragraph>
+        )}
         <div className="flex items-center justify-end">
           <Button variant="primary/small" onClick={() => setShowCreate(true)}>
             Create notification
@@ -580,14 +610,21 @@ export default function AdminNotificationsRoute() {
         <Dialog
           open={showCreate}
           onOpenChange={(open) => {
-            if (!open) setShowCreate(false);
+            if (!open) closeCreate();
           }}
         >
           <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Create notification</DialogTitle>
             </DialogHeader>
-            <NotificationForm key="create" mode="create" onClose={() => setShowCreate(false)} />
+            <NotificationForm
+              key="create"
+              mode="create"
+              notification={
+                prefill.status === "valid" ? prefillToFormDefaults(prefill.prefill) : undefined
+              }
+              onClose={closeCreate}
+            />
           </DialogContent>
         </Dialog>
 
@@ -930,6 +967,22 @@ type NotificationFormDefaults = {
   cliMaxDaysAfterFirstSeen?: number | null;
   cliShowEvery?: number | null;
 };
+
+function prefillToFormDefaults(p: NotificationPrefill): NotificationFormDefaults {
+  return {
+    title: p.adminLabel,
+    surface: p.surface,
+    scope: p.scope,
+    startsAt: p.startsAt,
+    endsAt: p.endsAt,
+    payloadType: p.payloadType,
+    payloadTitle: p.title,
+    payloadDescription: p.description,
+    payloadActionUrl: p.actionUrl,
+    payloadImage: p.image,
+    payloadDismissOnAction: p.dismissOnAction,
+  };
+}
 
 function NotificationForm({
   mode,
