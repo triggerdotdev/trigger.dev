@@ -520,6 +520,7 @@ export async function runDeploymentCheck(
             imageDigest: digest,
             image: image.image,
             decision: checkDecision,
+            stage: "job",
           });
           return { imageDigest: digest, checkId: checked.id, outcome: checked.outcome };
         } catch (error) {
@@ -567,6 +568,7 @@ export async function runDeploymentCheck(
     imageDigest,
     image: read.image,
     decision: checkDecision,
+    stage: "job",
   });
   const durationMs = Math.round(performance.now() - startedAt);
   telemetry.duration.record(durationMs, { mode: decision.plan, outcome: result.outcome });
@@ -985,6 +987,7 @@ export async function gateDeployment(
           imageDigest: image.imageDigest,
           image: read.image,
           decision: { plan: "gate", selectedBy: decision.selectedBy },
+          stage: "finalize",
         });
       };
       const worthAnotherTry = (answer: DeploymentCheckResult | ImageNotRead) =>

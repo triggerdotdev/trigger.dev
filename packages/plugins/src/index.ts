@@ -290,6 +290,7 @@ export type {
   DeploymentCheckOutcome,
   DeploymentCheckPlan,
   DeploymentCheckResult,
+  DeploymentCheckStage,
   DeploymentChecksController,
   DeploymentChecksPlugin,
   DeploymentChecksPluginConfig,

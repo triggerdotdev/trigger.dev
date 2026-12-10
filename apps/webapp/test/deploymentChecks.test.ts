@@ -353,6 +353,7 @@ describe("deployment checks", () => {
           imageDigest: reported,
           image: SUPPLIED_IMAGE,
           decision: SHADOW,
+          stage: "job",
         },
       ]);
 
@@ -632,6 +633,7 @@ describe("deployment checks", () => {
           imageDigest: DIGEST,
           image: SUPPLIED_IMAGE,
           decision,
+          stage: "job",
         },
       ]);
     }

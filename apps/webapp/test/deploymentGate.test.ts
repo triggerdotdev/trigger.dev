@@ -147,6 +147,7 @@ describe("gateDeployment", () => {
           imageDigest: DIGEST,
           image: IMAGE,
           decision: GATE,
+          stage: "finalize",
         },
       ]);
       expect(await decisions(d.metrics, { mode: "gate", outcome, stage: "finalize" })).toBe(1);

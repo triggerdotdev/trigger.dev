@@ -44,7 +44,14 @@ export type DeploymentCheckInput = {
   /** The image to check, as the host read it. A host that can't read it doesn't ask for a check. */
   image: DeploymentCheckImage;
   decision: DeploymentCheckDecision & { plan: Exclude<DeploymentCheckPlan, "skip"> };
+  /**
+   * Where the host asks: `finalize`, while the deployment waits for the answer, or `job`, in the
+   * check that runs after it went live.
+   */
+  stage?: DeploymentCheckStage;
 };
+
+export type DeploymentCheckStage = "finalize" | "job";
 
 /**
  * pass, flagged and fail are answers. flagged is a pass that found something worth a look: it never
