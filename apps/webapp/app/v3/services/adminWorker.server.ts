@@ -25,6 +25,11 @@ import { singleton } from "~/utils/singleton";
 import { tracer } from "../tracer.server";
 import { $replica } from "~/db.server";
 import { RunsBackfillerService } from "../../services/runsBackfiller.server";
+import { backfillServerSigningKeys } from "~/services/serverSigningKeysBackfill.server";
+
+/** The fixed job id, so only one server signing key backfill is queued at a time. */
+export const SERVER_SIGNING_KEYS_BACKFILL_JOB_ID = "server-signing-keys-backfill";
+const SERVER_SIGNING_KEYS_BACKFILL_PAUSE_MS = 1_000;
 
 function initializeWorker() {
   const redisOptions = {
@@ -55,6 +60,11 @@ function initializeWorker() {
         retry: {
           maxAttempts: 5,
         },
+      },
+      "admin.backfillServerSigningKeys": {
+        schema: z.object({ cursor: z.string().optional() }),
+        visibilityTimeoutMs: 60_000 * 5,
+        retry: { maxAttempts: 10 },
       },
     },
     concurrency: {
@@ -100,6 +110,18 @@ function initializeWorker() {
             id,
             availableAt: new Date(Date.now() + payload.delayIntervalMs),
             cancellationKey: id,
+          });
+        }
+      },
+      "admin.backfillServerSigningKeys": async ({ payload }) => {
+        const result = await backfillServerSigningKeys(payload.cursor);
+        logger.info("Server signing key backfill batch", { ...result, from: payload.cursor });
+        if (result.cursor) {
+          await worker.enqueue({
+            job: "admin.backfillServerSigningKeys",
+            payload: { cursor: result.cursor },
+            id: SERVER_SIGNING_KEYS_BACKFILL_JOB_ID,
+            availableAt: new Date(Date.now() + SERVER_SIGNING_KEYS_BACKFILL_PAUSE_MS),
           });
         }
       },

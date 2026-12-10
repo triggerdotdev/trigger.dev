@@ -31,6 +31,7 @@ import { buildDefaultBillingAlerts } from "~/services/billingAlertsDefaults.serv
 import { enqueueAttioMemberSync, enqueueAttioWorkspaceSync } from "~/services/attio.server";
 import { provisionBillingCustomerForOrg } from "~/services/billingPlugin.server";
 import { saveRootApiKeyFingerprint } from "~/services/credentialFingerprints.server";
+import { createServerSigningKeys } from "~/services/serverSigningKeys.server";
 import type { OrgMemberJoinMethod } from "~/models/member.server";
 import { logger } from "~/services/logger.server";
 import { telemetry } from "~/services/telemetry.server";
@@ -278,6 +279,17 @@ export async function createEnvironment({
   });
 
   await applyBillingLimitPauseAfterEnvCreate(environment);
+
+  if (env.ENVIRONMENT_ENCRYPTION_ENABLED) {
+    // The server signing key backfill retries environments whose keys couldn't be created here.
+    const [error] = await tryCatch(createServerSigningKeys(environment.id, project.id));
+    if (error) {
+      logger.warn("Couldn't create server signing keys for new environment", {
+        environmentId: environment.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   return environment;
 }

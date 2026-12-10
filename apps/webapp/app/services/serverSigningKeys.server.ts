@@ -163,22 +163,34 @@ async function loadOrCreate(environmentId: string, projectId: string): Promise<S
   });
   if (row?.serverSigningSecrets) return open(row.serverSigningSecrets, environmentId, projectId);
 
-  const { secrets, publicJwk } = await newKeyPair(
-    randomBytes(CALLBACK_SECRET_BYTES).toString("hex")
-  );
-  const sealed = await seal(secrets, environmentId, projectId);
-  // Only fills empty columns, so concurrent first uses agree on one set of keys.
-  await prisma.$executeRaw`
-    UPDATE "RuntimeEnvironment"
-    SET "serverSigningSecrets" = ${sealed}::jsonb,
-        "publicJwtVerificationKey" = ${publicJwk}::jsonb
-    WHERE "id" = ${environmentId} AND "serverSigningSecrets" IS NULL
-  `;
+  await createServerSigningKeys(environmentId, projectId);
   const winner = await prisma.runtimeEnvironment.findFirstOrThrow({
     where: { id: environmentId },
     select: { serverSigningSecrets: true },
   });
   return open(winner.serverSigningSecrets, environmentId, projectId);
+}
+
+/**
+ * Creates keys for an environment that has none, and returns whether it did. Pass the environment
+ * itself, not a branch: branches sign with their parent's keys.
+ */
+export async function createServerSigningKeys(
+  environmentId: string,
+  projectId: string
+): Promise<boolean> {
+  const { secrets, publicJwk } = await newKeyPair(
+    randomBytes(CALLBACK_SECRET_BYTES).toString("hex")
+  );
+  const sealed = await seal(secrets, environmentId, projectId);
+  // Only fills empty columns, so concurrent creators agree on one set of keys.
+  const created = await prisma.$executeRaw`
+    UPDATE "RuntimeEnvironment"
+    SET "serverSigningSecrets" = ${sealed}::jsonb,
+        "publicJwtVerificationKey" = ${publicJwk}::jsonb
+    WHERE "id" = ${environmentId} AND "serverSigningSecrets" IS NULL
+  `;
+  return created > 0;
 }
 
 /**
