@@ -12,6 +12,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { generateInternalId } from "@trigger.dev/core/v3/isomorphic";
 import { PostgresRunStore } from "./PostgresRunStore.js";
 import { RedisSnapshotStore } from "./redisSnapshotStore.js";
+import { snapshotKeys } from "./snapshotKeys.js";
 import {
   TaskRunExecutionSnapshotStore,
   SnapshotWriteUnavailableError,
@@ -293,3 +294,89 @@ describe("TaskRunExecutionSnapshotStore finalize after Postgres commit", () => {
 function readAttempts(spy: { mock: { contexts: unknown[] } }, client: RedisClient): number {
   return spy.mock.contexts.filter((context) => context === client).length;
 }
+
+describe("TaskRunExecutionSnapshotStore finalize of a terminal run with many cycles", () => {
+  // Over the store's 500-key batch, so the terminal finalize needs follow-up batches.
+  const CYCLES = 1_000;
+
+  containerTest(
+    "a terminal finalize whose reply is lost, proven by read-back, still expires every cycle key",
+    async ({ prisma, redisOptions }) => {
+      const store = new RedisSnapshotStore({ redisOptions, completedTtlMs: 600_000 });
+      const raw = createRedisClient(redisOptions, { onError: () => {} });
+      try {
+        const env = await seedSnapshotEnvironment(prisma);
+        const writer = new TaskRunExecutionSnapshotStore(
+          new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
+          { store, mode: "redis-only", logicalRunStoreRoute: ROUTE }
+        );
+        const runId = generateInternalId();
+        let head = generateInternalId();
+        await writer.createRun({
+          data: buildCreateRunData(runId, env),
+          snapshot: birthSnapshot(env, head),
+        });
+        for (let i = 1; i <= CYCLES; i++) {
+          const id = generateInternalId();
+          await store.append({
+            entry: {
+              ...birthSnapshot(env, id),
+              runId,
+              createdAt: new Date().toISOString(),
+              executionStatus: "EXECUTING_WITH_WAITPOINTS",
+              runStatus: "EXECUTING",
+            },
+            kind: "transition",
+            isTerminal: false,
+            expectedCur: head,
+            cycle: { kind: "new", completedWaitpoints: [{ id: `w_${i}`, index: 0 }] },
+          });
+          head = id;
+        }
+        // The script applies; the follow-up batches never start and the reply is lost.
+        const redis = (store as unknown as { redis: Record<string, unknown> }).redis;
+        const realBatch = redis.expireSnapshotCycleBatch;
+        const realFinalize = store.finalize.bind(store);
+        let calls = 0;
+        store.finalize = async (id, token) => {
+          if (calls++ > 0) return realFinalize(id, token);
+          redis.expireSnapshotCycleBatch = () => Promise.reject(new Error(TIMEOUT));
+          try {
+            await realFinalize(id, token);
+          } finally {
+            redis.expireSnapshotCycleBatch = realBatch;
+          }
+          throw new Error(TIMEOUT);
+        };
+        const doneId = generateInternalId();
+
+        await expect(
+          writer.runInTransaction(runId, async (txStore) => {
+            await txStore.createExecutionSnapshot({
+              ...transitionInput(env, runId, doneId, head),
+              run: { id: runId, status: "COMPLETED_SUCCESSFULLY", attemptNumber: 1 },
+              snapshot: { executionStatus: "FINISHED", description: "done" },
+            });
+            return "ok";
+          })
+        ).resolves.toBe("ok");
+
+        expect((await store.getLatest(runId))?.id).toBe(doneId);
+        const k = snapshotKeys(runId);
+        const statePttl = await raw.pttl(k.seq);
+        expect(statePttl, "seq has the terminal lifetime").toBeGreaterThan(0);
+        const base = k.e.slice(0, -2);
+        const pipeline = raw.pipeline();
+        for (let i = 1; i <= CYCLES; i++) pipeline.pttl(`${base}:wp:${i}`);
+        const ttls = ((await pipeline.exec()) ?? []).map(([, v]) => Number(v));
+        expect(
+          ttls.map((t, i) => [i + 1, t]).filter(([, t]) => Math.abs(t - statePttl) > 5_000),
+          "every cycle key expires with the run state"
+        ).toEqual([]);
+      } finally {
+        await store.quit();
+        await raw.quit();
+      }
+    }
+  );
+});

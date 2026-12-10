@@ -365,6 +365,8 @@ export type RedisSnapshotStoreOptions = RedisSnapshotStoreConnection & {
   /** Readiness gate for a lazily constructed client. */
   beforeCommand?: (operation: string) => Promise<void>;
   completedTtlMs: number;
+  /** Cycle keys one script gives the terminal lifetime; the rest go in follow-up scripts. */
+  cycleExpiryBatchSize?: number;
   sinceLimit?: number;
   highWater?: { entryBytes?: number; cycleKeyBytes?: number; cycleCount?: number };
   metrics?: SnapshotStoreMetrics;
@@ -387,6 +389,7 @@ export class RedisSnapshotStore {
   private readonly ownsClient: boolean;
   private readonly logger: Logger;
   private readonly completedTtlMs: number;
+  private readonly cycleExpiryBatchSize: number;
   private readonly sinceLimit: number;
   private readonly metrics?: SnapshotStoreMetrics;
   private readonly highWater: NonNullable<RedisSnapshotStoreOptions["highWater"]>;
@@ -396,6 +399,7 @@ export class RedisSnapshotStore {
   constructor(options: RedisSnapshotStoreOptions) {
     this.logger = options.logger ?? new Logger("RedisSnapshotStore", "debug");
     this.completedTtlMs = options.completedTtlMs;
+    this.cycleExpiryBatchSize = options.cycleExpiryBatchSize ?? 500;
     this.sinceLimit = options.sinceLimit ?? 50;
     this.metrics = options.metrics;
     this.highWater = options.highWater ?? {};
@@ -434,8 +438,8 @@ export class RedisSnapshotStore {
   }
 
   /**
-   * Retries a read on a transient client error. Reads only: a timed-out write may have applied, so
-   * a replay is not safe.
+   * Retries a read on a transient client error. Reads, and a cycle-key expiry batch, whose replay
+   * sets the same deadline: any other timed-out write may have applied, so a replay is not safe.
    */
   async #retryingRead<T>(op: string, fn: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
@@ -790,9 +794,13 @@ export class RedisSnapshotStore {
         args.expectedCur !== undefined ? "1" : "0",
         distinctJson,
         args.markGaps ? "1" : "0",
-        args.kind === "birth" ? (args.birthMode ?? "") : ""
+        args.kind === "birth" ? (args.birthMode ?? "") : "",
+        String(this.cycleExpiryBatchSize)
       )) as string[];
 
+      if (reply[0] === WRITTEN) {
+        await this.#expireRemainingCycles(args.entry.runId, Number(reply[5] ?? 0));
+      }
       return this.#interpretAppend(
         reply,
         raw,
@@ -1022,8 +1030,15 @@ export class RedisSnapshotStore {
         preparedUnitKey(runId),
         pendingStreamKeyForRun(runId),
         transitionToken,
-        String(this.completedTtlMs)
+        String(this.completedTtlMs),
+        String(this.cycleExpiryBatchSize)
       )) as string[];
+      if (reply[0] === "finalized") {
+        await this.#expireRemainingCycles(runId, Number(reply[2] ?? 0));
+      } else if (reply[0] === "noop") {
+        // A repeat after a lost reply: the first call's follow-up batches may never have run.
+        await this.resumeCycleExpiry(runId);
+      }
       switch (reply[0]) {
         case "noop":
           return { outcome: "noop" };
@@ -1035,6 +1050,49 @@ export class RedisSnapshotStore {
           return { outcome: "finalized", head: reply[1] ?? "" };
       }
     });
+  }
+
+  /**
+   * Finishes cycle-key expiry a terminal write started, from the cursor in `seq`. For a caller that
+   * proved its write applied without the write's reply. Costs one O(1) script when nothing is left.
+   */
+  async resumeCycleExpiry(runId: string): Promise<void> {
+    await this.#expireRemainingCycles(runId, Number.POSITIVE_INFINITY);
+  }
+
+  /**
+   * Gives the rest of a terminal run's cycle keys its lifetime, one bounded script per batch. The
+   * entry is already written, so a failure that outlasts the retries is logged, not thrown: the run's
+   * next terminal write restarts the cursor, and until then the remaining cycle keys keep their
+   * earlier lifetime or none.
+   */
+  async #expireRemainingCycles(runId: string, left: number): Promise<void> {
+    if (!(left > 0)) return;
+    const k = snapshotKeys(runId);
+    let batches = 0;
+    try {
+      while (left > 0) {
+        left = Number(
+          await this.#retryingRead("expireCycleBatch", () =>
+            this.redis.expireSnapshotCycleBatch(
+              k.e,
+              k.idx,
+              k.cur,
+              k.seq,
+              String(this.cycleExpiryBatchSize)
+            )
+          )
+        );
+        batches++;
+      }
+    } catch (error) {
+      this.logger.warn("RedisSnapshotStore cycle-key expiry incomplete", {
+        runId,
+        left,
+        batches,
+        error,
+      });
+    }
   }
 
   /**
@@ -1390,6 +1448,31 @@ export class RedisSnapshotStore {
       end
     `;
 
+    // Gives the next `budget` cycle keys the deadline the last terminal write stored in seq (`xd`),
+    // from the cursor `xn`, and returns how many are left. A newer deadline restarts the cursor. It
+    // stops once seq's own deadline is no longer xd: a write that removed the lifetimes, or one that
+    // expired every cycle key itself, owns them now.
+    const CYCLE_EXPIRY_FUNCTION = `
+      local function expireCycleBatch(budget)
+        local st = redis.call('HMGET', seqKey, 'c', 'xd', 'xn')
+        local deadline, nextCycle = tonumber(st[2]), tonumber(st[3])
+        if not deadline or not nextCycle then return 0 end
+        if redis.call('PEXPIRETIME', seqKey) ~= deadline then
+          redis.call('HDEL', seqKey, 'xd', 'xn')
+          return 0
+        end
+        local high = tonumber(st[1] or '0')
+        local last = math.min(high, nextCycle + budget - 1)
+        for i = nextCycle, last do
+          redis.call('PEXPIREAT', wpKey(i), deadline)
+        end
+        if last >= nextCycle then
+          redis.call('HSET', seqKey, 'xn', last + 1)
+        end
+        return high - last
+      end
+    `;
+
     // Writes one entry with no guards; callers validate first. Include it after the eKey, idxKey,
     // curKey, seqKey, resKey and wpKey locals. Returns { seq, cycleSeq, ttl, mismatch }.
     const APPLY_FUNCTION = `
@@ -1456,19 +1539,20 @@ export class RedisSnapshotStore {
           redis.call('HSET', seqKey, 't', '1')
         end
         if isTerminal or wasTerminal then
-          redis.call('PEXPIRE', eKey, ttlMs)
-          redis.call('PEXPIRE', idxKey, ttlMs)
-          redis.call('PEXPIRE', curKey, ttlMs)
-          redis.call('PEXPIRE', seqKey, ttlMs)
-          local high = tonumber(redis.call('HGET', seqKey, 'c') or '0')
-          for i = 1, high do
-            redis.call('PEXPIRE', wpKey(i), ttlMs)
-          end
+          -- The cycle keys take the same deadline later, a batch per script (expireCycleBatch), so
+          -- a run with many cycles never holds the node for one long script.
+          local now = redis.call('TIME')
+          local deadline = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) + ttlMs
+          redis.call('PEXPIREAT', eKey, deadline)
+          redis.call('PEXPIREAT', idxKey, deadline)
+          redis.call('PEXPIREAT', curKey, deadline)
+          redis.call('PEXPIREAT', seqKey, deadline)
+          redis.call('HSET', seqKey, 'xd', deadline, 'xn', 1)
           -- A mirrored marker expires with the state, because Postgres holds the full copy. So does
           -- a redis-primary marker with bf: its run row records the birth. Without bf the marker is
           -- the only proof the run was redis-primary, so it never expires.
           if redis.call('GET', resKey) == 'mirrored' or redis.call('HGET', seqKey, 'bf') == '1' then
-            redis.call('PEXPIRE', resKey, ttlMs)
+            redis.call('PEXPIREAT', resKey, deadline)
           end
           if isTerminal and not wasTerminal then
             ttl = 'completion'
@@ -1523,6 +1607,7 @@ export class RedisSnapshotStore {
         -- take the terminal TTL. applyEntry expires the others with the state.
         local resKey = KEYS[5]
         ${APPLY_FUNCTION}
+        ${CYCLE_EXPIRY_FUNCTION}
         local kind        = ARGV[1]
         local id          = ARGV[2]
         local raw         = ARGV[3]
@@ -1540,6 +1625,7 @@ export class RedisSnapshotStore {
         local markGaps    = ARGV[15] == '1'
         -- Written to the res key on a birth only. Empty for a transition.
         local birthMode   = ARGV[16] or ''
+        local cycleBatch  = tonumber(ARGV[17])
 
         -- Checking e alone would let a late transition recreate seq with no TTL and restart it at
         -- 1.
@@ -1576,7 +1662,8 @@ export class RedisSnapshotStore {
         end
 
         local r = applyEntry(kind, id, raw, isValid, isTerminal, ttlMs, cycleMode, cycleSeqIn, orderJson, records, orderCount, distinctJson, birthMode, '')
-        return { '${WRITTEN}', tostring(r[1]), tostring(r[2]), r[3], tostring(r[4]) }
+        local cyclesLeft = expireCycleBatch(cycleBatch)
+        return { '${WRITTEN}', tostring(r[1]), tostring(r[2]), r[3], tostring(r[4]), tostring(cyclesLeft) }
       `,
     });
 
@@ -1625,6 +1712,16 @@ export class RedisSnapshotStore {
       `,
     });
 
+    // See #expireRemainingCycles(). Takes e, idx, cur and seq for PRELUDE; the cycle keys share their slot.
+    this.redis.defineCommand("expireSnapshotCycleBatch", {
+      numberOfKeys: 4,
+      lua: `
+        ${PRELUDE}
+        ${CYCLE_EXPIRY_FUNCTION}
+        return expireCycleBatch(tonumber(ARGV[1]))
+      `,
+    });
+
     // See finalize().
     this.redis.defineCommand("finalizeSnapshotUnitExpiringFlaggedMarker", {
       numberOfKeys: 7,
@@ -1634,8 +1731,10 @@ export class RedisSnapshotStore {
         local prepKey = KEYS[6]
         local pendingKey = KEYS[7]
         ${APPLY_FUNCTION}
+        ${CYCLE_EXPIRY_FUNCTION}
         local token = ARGV[1]
         local ttlMs = tonumber(ARGV[2])
+        local cycleBatch = tonumber(ARGV[3])
 
         local storedToken = redis.call('HGET', prepKey, 'token')
         if not storedToken then
@@ -1661,13 +1760,14 @@ export class RedisSnapshotStore {
           applyEntry(e.kind, e.id, e.raw, e.valid, e.isTerminal, ttlMs, e.cycleMode, e.cycleSeqIn, e.orderJson, e.records, e.orderCount, e.distinctJson, e.birthMode, e.birthFlag)
         end
 
+        local cyclesLeft = expireCycleBatch(cycleBatch)
         local head = redis.call('GET', curKey) or ''
         local sid = redis.call('HGET', prepKey, 'sid')
         redis.call('DEL', prepKey)
         if sid then
           redis.call('XDEL', pendingKey, sid)
         end
-        return { 'finalized', head }
+        return { 'finalized', head, tostring(cyclesLeft) }
       `,
     });
 
@@ -1998,6 +2098,7 @@ declare module "@internal/redis" {
       distinctJson: string,
       markGaps: string,
       birthMode: string,
+      cycleExpiryBatchSize: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
     readSnapshotByIdOrAbsent(
@@ -2092,8 +2193,17 @@ declare module "@internal/redis" {
       pendingKey: string,
       token: string,
       ttlMs: string,
+      cycleExpiryBatchSize: string,
       callback?: Callback<string[]>
     ): Result<string[], Context>;
+    expireSnapshotCycleBatch(
+      eKey: string,
+      idxKey: string,
+      curKey: string,
+      seqKey: string,
+      batchSize: string,
+      callback?: Callback<number>
+    ): Result<number, Context>;
     abortSnapshotUnit(
       prepKey: string,
       pendingKey: string,

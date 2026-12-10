@@ -1849,6 +1849,7 @@ export class TaskRunExecutionSnapshotStore extends DelegatingRunStore {
       // leave the unit to recovery.
       if (await this.#stagedEntriesAlreadyApplied(boundRunId, collected)) {
         this.#metrics?.recordWrite("written");
+        await this.#store.resumeCycleExpiry(boundRunId);
         return result;
       }
       let retried: FinalizeResult;

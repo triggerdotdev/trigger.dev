@@ -40,7 +40,7 @@ export const ACTIVE_RUN_FINAL_STATUSES: readonly TaskRunStatus[] = [
  * - `removeRunLifetimes()`: `PERSIST` on the record, the change sequence, `e`, `idx`, `cur`, `seq`,
  *   the residency marker, the edges, the connections and each completed-waitpoint cycle key `wp:1`
  *   to `wp:<c>` (`c` from the `seq` hash, derived from `eKey` as the snapshot store's `PRELUDE`
- *   derives its cycle key). The pending change and its index member never have a lifetime, so it
+ *   derives its cycle key), the cycle keys only when `seq` had a lifetime. The pending change and its index member never have a lifetime, so it
  *   leaves them alone; it touches neither the mark nor the stream;
  * - `markRunIfFinal(runId)`: lists or unlists the run for the outflow, decided from the record's
  *   status after the write. A status in `ACTIVE_RUN_FINAL_STATUSES` lists the run
@@ -74,9 +74,12 @@ ${PENDING_CHANGE_LUA}
 ${OUTFLOW_MARK_LUA}
 local activeRunFinalStatuses = { ${ACTIVE_RUN_FINAL_STATUSES.map((status) => `${status} = true`).join(", ")} }
 local function removeRunLifetimes()
+  -- Cycle keys only ever have a lifetime alongside seq, so a run whose seq has none skips them.
+  local hadLifetime = redis.call('PEXPIRETIME', seqKey) >= 0
   for _, key in ipairs({ recordKey, changeSequenceKey, eKey, idxKey, curKey, seqKey, resKey, edgesKey, connectionsKey }) do
     redis.call('PERSIST', key)
   end
+  if not hadLifetime then return end
   local cycles = tonumber(redis.call('HGET', seqKey, 'c') or '0')
   for i = 1, cycles do redis.call('PERSIST', wpKey(i)) end
 end
