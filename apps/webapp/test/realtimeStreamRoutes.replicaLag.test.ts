@@ -140,7 +140,8 @@ vi.mock("~/services/realtime/nativeRealtimeClientInstance.server", () => ({
 
 // Session resolution (peripheral): return a marker session so the run↔session linkage check is
 // what runs next (and, absent a seeded SessionRun row, yields a DISTINCT 404 body we assert on).
-vi.mock("~/services/realtime/sessions.server", () => ({
+vi.mock("~/services/realtime/sessions.server", async (importOriginal) => ({
+  sessionRowKeys: (await importOriginal<typeof SessionsModule>()).sessionRowKeys,
   resolveSessionByIdOrExternalId: async () => ctx.session,
   resolveSessionWithWriterFallback: async () => ctx.session,
   canonicalSessionAddressingKey: () => "addr_marker",

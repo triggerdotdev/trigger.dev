@@ -32,6 +32,8 @@ import {
   findOrCreateSession,
   serializeSession,
   serializeSessionsWithFriendlyRunIds,
+  sessionAddressingKey,
+  sessionRowKeys,
 } from "~/services/realtime/sessions.server";
 import { SessionsRepository } from "~/services/sessionsRepository/sessionsRepository.server";
 import {
@@ -258,7 +260,7 @@ const { action } = createActionApiRoute(
         sessionCreateAuthorizationOutcome(
           ability,
           session.taskIdentifier,
-          [session.friendlyId, session.externalId].filter((id): id is string => !!id)
+          sessionRowKeys(session)
         ) !== "both_allowed"
       ) {
         return json({ error: "Unauthorized" }, { status: 403 });
@@ -302,7 +304,7 @@ const { action } = createActionApiRoute(
       // `end-and-continue`). For sessions with an externalId, that's
       // the externalId; otherwise the friendlyId. Mirrors the
       // canonical addressing key used server-side.
-      const addressingKey = session.externalId ?? session.friendlyId;
+      const addressingKey = sessionAddressingKey(session);
       const publicAccessToken = await mintSessionToken(authentication.environment, addressingKey, {
         source: authentication,
         sourceApiKey: requestSourceApiKeyClaim(subject, request),

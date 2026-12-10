@@ -6,7 +6,12 @@ import {
   isSafeSessionExternalId,
   SESSION_EXTERNAL_ID_FOLD_ERROR,
 } from "~/services/realtime/sessionChannels.server";
-import { findOrCreateSession, findSessionByExternalId } from "~/services/realtime/sessions.server";
+import {
+  findOrCreateSession,
+  findSessionByExternalId,
+  isSessionFriendlyIdForm,
+  SESSION_EXTERNAL_ID_PREFIX_ERROR,
+} from "~/services/realtime/sessions.server";
 
 export type WebhookSessionResolution =
   | { kind: "resolved"; session: Session; isCached: boolean }
@@ -35,6 +40,9 @@ export async function resolveWebhookSession(params: {
       kind: "rejected",
       error: `Invalid session key: ${SESSION_EXTERNAL_ID_FOLD_ERROR}`,
     };
+  }
+  if (isSessionFriendlyIdForm(externalId)) {
+    return { kind: "rejected", error: `Invalid session key: ${SESSION_EXTERNAL_ID_PREFIX_ERROR}` };
   }
 
   const existing = await findSessionByExternalId(environment, externalId, db);

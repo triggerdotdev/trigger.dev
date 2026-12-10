@@ -22,6 +22,7 @@ import {
 import {
   resolveSessionByIdOrExternalId,
   serializeSessionWithFriendlyRunId,
+  sessionRowKeys,
 } from "~/services/realtime/sessions.server";
 import { reservedMetadataError, sessionUpdateData } from "~/services/realtime/sessionWrites.server";
 import {
@@ -98,9 +99,7 @@ function sessionReadResources(session: {
   friendlyId: string;
   externalId: string | null;
 }): RbacResource[] {
-  return [session.friendlyId, session.externalId]
-    .filter((id): id is string => !!id)
-    .map((id) => ({ type: "sessions", id }));
+  return sessionRowKeys(session).map((id) => ({ type: "sessions", id }));
 }
 
 /** The session with everything but its identity and version pins left empty. */

@@ -8,7 +8,10 @@ import { z } from "zod";
 import { $replica, prisma } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import { swapSessionRun } from "~/services/realtime/sessionRunManager.server";
-import { resolveSessionByIdOrExternalId } from "~/services/realtime/sessions.server";
+import {
+  resolveSessionByIdOrExternalId,
+  sessionRowKeys,
+} from "~/services/realtime/sessions.server";
 import { anyResource, createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import {
   acceptsSandboxedAgentGrants,
@@ -40,8 +43,7 @@ function sessionResources(
 ): RbacResource[] {
   const ids = new Set<string>([urlKey]);
   if (session) {
-    ids.add(session.friendlyId);
-    if (session.externalId) ids.add(session.externalId);
+    for (const key of sessionRowKeys(session)) ids.add(key);
   }
   return [...ids].map((id) => ({ type: "sessions", id }));
 }

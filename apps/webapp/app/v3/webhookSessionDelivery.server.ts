@@ -7,6 +7,7 @@ import {
   ensureRunForSession,
   reviveReusedRunIfEnded,
 } from "~/services/realtime/sessionRunManager.server";
+import { sessionAddressingKey } from "~/services/realtime/sessions.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
 import { ServiceValidationError } from "./services/common.server";
 
@@ -48,7 +49,7 @@ export async function deliverPartToSession({
     return { ok: false, error: "Session channels require the S2 realtime backend" };
   }
 
-  const addressingKey = session.externalId ?? session.friendlyId;
+  const addressingKey = sessionAddressingKey(session);
 
   const claim = await claimPart();
   if (claim === "busy") {

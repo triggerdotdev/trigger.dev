@@ -4,6 +4,7 @@ import { logger } from "~/services/logger.server";
 import {
   canonicalSessionAddressingKey,
   resolveSessionWithWriterFallback,
+  sessionRowKeys,
 } from "~/services/realtime/sessions.server";
 import { env } from "~/env.server";
 import {
@@ -60,8 +61,7 @@ const { action, loader } = createActionApiRoute(
       resource: (params, _, __, ___, session) => {
         const ids = new Set<string>([params.session]);
         if (session) {
-          ids.add(session.friendlyId);
-          if (session.externalId) ids.add(session.externalId);
+          for (const key of sessionRowKeys(session)) ids.add(key);
         }
         return anyResource(sessionStreamResources(params.io, ids));
       },

@@ -2,7 +2,10 @@ import { json } from "@remix-run/server-runtime";
 import { z } from "zod";
 import { $replica } from "~/db.server";
 import { chatSnapshotStorageKey } from "~/services/realtime/chatSnapshot.server";
-import { resolveSessionByIdOrExternalId } from "~/services/realtime/sessions.server";
+import {
+  resolveSessionByIdOrExternalId,
+  sessionRowKeys,
+} from "~/services/realtime/sessions.server";
 import {
   anyResource,
   createActionApiRoute,
@@ -57,8 +60,7 @@ function sessionResource(
   const ids = new Set<string>([paramId]);
   const session = resource?.session;
   if (session) {
-    ids.add(session.friendlyId);
-    if (session.externalId) ids.add(session.externalId);
+    for (const key of sessionRowKeys(session)) ids.add(key);
   }
   const resources: RbacResource[] = [...ids].map((id) => ({ type: "sessions", id }));
   if (session && resource.sandboxedAgent) {

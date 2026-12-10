@@ -19,6 +19,10 @@ import {
   isSafeSessionExternalId,
   SESSION_EXTERNAL_ID_FOLD_ERROR,
 } from "~/services/realtime/sessionChannels.server";
+import {
+  isSessionFriendlyIdForm,
+  SESSION_EXTERNAL_ID_PREFIX_ERROR,
+} from "~/services/realtime/sessions.server";
 import { stripClientIngressFieldsFromBasePayload } from "~/services/realtime/sanitizeSessionInput.server";
 import { ensureRunForSession } from "~/services/realtime/sessionRunManager.server";
 import { runStore } from "~/v3/runStore.server";
@@ -108,6 +112,9 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       }
       if (!isSafeSessionExternalId(chatId)) {
         return json({ error: SESSION_EXTERNAL_ID_FOLD_ERROR }, { status: 400 });
+      }
+      if (isSessionFriendlyIdForm(chatId)) {
+        return json({ error: SESSION_EXTERNAL_ID_PREFIX_ERROR }, { status: 400 });
       }
 
       // Parse the optional initial payload — used as the basePayload

@@ -8,6 +8,7 @@ import {
   canonicalSessionAddressingKey,
   isSessionFriendlyIdForm,
   resolveSessionWithWriterFallback,
+  sessionRowKeys,
 } from "~/services/realtime/sessions.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
 import {
@@ -43,8 +44,7 @@ const { action } = createActionApiRoute(
         const ids = new Set<string>([params.session]);
         const row = resource?.row;
         if (row) {
-          ids.add(row.friendlyId);
-          if (row.externalId) ids.add(row.externalId);
+          for (const key of sessionRowKeys(row)) ids.add(key);
         }
         return anyResource(sessionStreamResources(params.io, ids));
       },
@@ -139,8 +139,7 @@ const loader = createLoaderApiRoute(
       resource: ({ row, addressingKey }, params) => {
         const ids = new Set<string>([addressingKey]);
         if (row) {
-          ids.add(row.friendlyId);
-          if (row.externalId) ids.add(row.externalId);
+          for (const key of sessionRowKeys(row)) ids.add(key);
         }
         return anyResource(sessionStreamResources(params.io, ids));
       },

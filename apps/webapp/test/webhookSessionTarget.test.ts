@@ -118,19 +118,21 @@ describe("resolveWebhookSession", () => {
   });
 
   containerTest(
-    "a session key that names another session's channel stream is rejected without a row",
+    "a session key that names another session's stream is rejected without a row",
     async ({ prisma }) => {
       const environment = await seedEnvironment(prisma);
 
-      const result = await resolveWebhookSession({
-        environment,
-        externalId: "T1:C1/channels/tools",
-        taskIdentifier: "agent-a",
-        isSessionStart: true,
-        db: prisma,
-      });
+      for (const externalId of ["T1:C1/channels/tools", "session_abc123"]) {
+        const result = await resolveWebhookSession({
+          environment,
+          externalId,
+          taskIdentifier: "agent-a",
+          isSessionStart: true,
+          db: prisma,
+        });
+        expect(result.kind).toBe("rejected");
+      }
 
-      expect(result.kind).toBe("rejected");
       expect(await prisma.session.count({ where: { runtimeEnvironmentId: environment.id } })).toBe(
         0
       );

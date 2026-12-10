@@ -11,6 +11,7 @@ import {
 import {
   canonicalSessionAddressingKey,
   resolveSessionWithWriterFallback,
+  sessionRowKeys,
 } from "~/services/realtime/sessions.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
 import {
@@ -42,8 +43,7 @@ const { action, loader } = createActionApiRoute(
       resource: (params, _s, _h, _b, session) => {
         const ids = new Set<string>([params.session]);
         if (session) {
-          ids.add(session.friendlyId);
-          if (session.externalId) ids.add(session.externalId);
+          for (const key of sessionRowKeys(session)) ids.add(key);
         }
         return anyResource(sessionChannelResources(params.channel, ids, params.io));
       },

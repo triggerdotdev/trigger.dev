@@ -376,3 +376,73 @@ describe("public session append route", () => {
     });
   });
 });
+
+describe("externalId equal to another session's friendlyId", () => {
+  // Creation rejects a `session_` externalId; this seeds the row directly, as an older row would be.
+  async function setupCollidingSessions() {
+    const { organization, project, environment, apiKey } = await seedTestEnvironment(server.prisma);
+    const base = {
+      type: "chat.agent",
+      projectId: project.id,
+      runtimeEnvironmentId: environment.id,
+      environmentType: environment.type,
+      organizationId: organization.id,
+      taskIdentifier: "chat-agent",
+      triggerConfig: { basePayload: {} },
+    };
+    const victim = await server.prisma.session.create({
+      data: { ...base, friendlyId: `session_${randomBytes(8).toString("hex")}` },
+    });
+    const other = await server.prisma.session.create({
+      data: {
+        ...base,
+        friendlyId: `session_${randomBytes(8).toString("hex")}`,
+        externalId: victim.friendlyId,
+      },
+    });
+    const victimToken = await mintSessionToken({
+      apiKey,
+      envId: environment.id,
+      addressingKey: victim.friendlyId,
+    });
+    return { victim, other, victimToken, apiKey };
+  }
+
+  it("does not let the first session's token reach the second session", async () => {
+    const { victim, other, victimToken } = await setupCollidingSessions();
+
+    const read = await fetch(
+      `${server.webapp.baseUrl}/realtime/v1/sessions/${other.friendlyId}/out/records`,
+      { headers: { Authorization: `Bearer ${victimToken}` } }
+    );
+    expect(read.status).toBe(403);
+
+    const write = await append({
+      addressingKey: other.friendlyId,
+      token: victimToken,
+      body: message("cross-session"),
+    });
+    expect(write.status).toBe(403);
+
+    const own = await append({
+      addressingKey: victim.friendlyId,
+      token: victimToken,
+      body: message("own"),
+    });
+    expect(own.status).toBe(200);
+  });
+
+  it("keeps the two sessions on separate streams", async () => {
+    const { victim, other, apiKey } = await setupCollidingSessions();
+
+    const res = await append({
+      addressingKey: other.friendlyId,
+      token: apiKey,
+      body: message("for the other session"),
+    });
+    expect(res.status).toBe(200);
+
+    expect(await readIn(victim.friendlyId, apiKey)).toEqual([]);
+    expect(await readIn(other.friendlyId, apiKey)).toHaveLength(1);
+  });
+});

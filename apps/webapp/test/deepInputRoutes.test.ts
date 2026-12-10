@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as SessionsModule from "~/services/realtime/sessions.server";
 
 // Drives real API routes with bodies nested deeper than JSON.stringify, superjson or a recursive
 // Zod schema can handle. JSON.parse accepts them, so they reach the route.
@@ -41,7 +42,8 @@ vi.mock("~/services/inputStreamWaitpointCache.server", () => ({
   deleteInputStreamWaitpoint: async () => undefined,
 }));
 
-vi.mock("~/services/realtime/sessions.server", () => ({
+vi.mock("~/services/realtime/sessions.server", async (importOriginal) => ({
+  sessionRowKeys: (await importOriginal<typeof SessionsModule>()).sessionRowKeys,
   resolveSessionWithWriterFallback: async () => ({
     id: "session_internal",
     friendlyId: "session_1",

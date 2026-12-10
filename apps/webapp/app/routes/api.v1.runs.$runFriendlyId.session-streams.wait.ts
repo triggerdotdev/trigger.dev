@@ -13,6 +13,7 @@ import {
   canonicalSessionAddressingKey,
   isSessionFriendlyIdForm,
   resolveSessionByIdOrExternalId,
+  sessionRowKeys,
 } from "~/services/realtime/sessions.server";
 import { S2RealtimeStreams } from "~/services/realtime/s2realtimeStreams.server";
 import { sessionStreamResources } from "~/services/realtime/sessionChannels.server";
@@ -99,8 +100,7 @@ const { action, loader } = createActionApiRoute(
       const addressingKey = canonicalSessionAddressingKey(maybeSession, body.session);
       const sessionKeys = new Set([addressingKey]);
       if (maybeSession) {
-        sessionKeys.add(maybeSession.friendlyId);
-        if (maybeSession.externalId) sessionKeys.add(maybeSession.externalId);
+        for (const key of sessionRowKeys(maybeSession)) sessionKeys.add(key);
       }
       const resources = sessionStreamResources(body.io, sessionKeys);
       if (!ability.can("read", resources)) {

@@ -24,7 +24,7 @@ import { isFinalRunStatus } from "~/v3/taskStatus";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
 import { resolveExternalDeployment } from "~/v3/services/resolveExternalDeployment.server";
 import { S2RealtimeStreams, type SessionOutTail } from "./s2realtimeStreams.server";
-import { canonicalSessionAddressingKey } from "./sessions.server";
+import { canonicalSessionAddressingKey, sessionAddressingKey } from "./sessions.server";
 import { turnContinuationVersion } from "./turnHandoverState";
 import {
   determineRealtimeStreamsVersion,
@@ -1170,7 +1170,7 @@ async function liveRunMoveTarget(
   const decision = await shouldSupersedeLiveRun(
     floor,
     run,
-    session.externalId ?? session.friendlyId,
+    sessionAddressingKey(session),
     liveRunFloorChecks(session, environment)
   );
   if (decision.supersede) return { currentVersion: decision.currentVersion };

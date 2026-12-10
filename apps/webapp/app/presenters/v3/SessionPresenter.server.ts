@@ -13,7 +13,10 @@ import {
   parseSessionRunHandover,
   sessionHandover,
 } from "~/components/sessions/v1/sessionHandoverData";
-import { resolveSessionByIdOrExternalId } from "~/services/realtime/sessions.server";
+import {
+  resolveSessionByIdOrExternalId,
+  sessionAddressingKey,
+} from "~/services/realtime/sessions.server";
 import { LEGACY_PLAYGROUND_TAG } from "~/services/sessionsRepository/sessionsRepository.server";
 import { runStore } from "~/v3/runStore.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
@@ -133,7 +136,7 @@ export class SessionPresenter {
 
     // The dashboard SSE route is cookie-authed, so `publicAccessToken` is
     // unused — kept here to match the existing `AgentViewAuth` shape.
-    const addressingKey = session.externalId ?? session.friendlyId;
+    const addressingKey = sessionAddressingKey(session);
 
     // Read the head of the transcript here rather than handing the browser a
     // presigned URL for the whole blob. The client seeds from these messages

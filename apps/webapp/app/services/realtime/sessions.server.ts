@@ -66,6 +66,24 @@ export function isSessionFriendlyIdForm(value: string): boolean {
   return value.startsWith(SESSION_FRIENDLY_ID_PREFIX);
 }
 
+export const SESSION_EXTERNAL_ID_PREFIX_ERROR = `externalId cannot start with "${SESSION_FRIENDLY_ID_PREFIX}" (reserved prefix for internal friendlyIds)`;
+
+/**
+ * The row's externalId, or null when it is unset or uses the friendlyId prefix. Creation rejects
+ * that prefix, but older rows may hold one. Such an externalId can equal another session's
+ * friendlyId, so it must never become a stream key or an authorization key: that would share the
+ * other session's streams and let its tokens reach this row.
+ */
+function usableSessionExternalId(row: Pick<Session, "externalId">): string | null {
+  return row.externalId && !isSessionFriendlyIdForm(row.externalId) ? row.externalId : null;
+}
+
+/** The ids a session-scoped token may name for this row: the friendlyId and a usable externalId. */
+export function sessionRowKeys(row: Pick<Session, "externalId" | "friendlyId">): string[] {
+  const externalId = usableSessionExternalId(row);
+  return externalId ? [row.friendlyId, externalId] : [row.friendlyId];
+}
+
 /**
  * Find-or-create a Session row. Idempotent on `(environment, externalId)`: two concurrent callers
  * converge to the same row (and `triggerConfig` is refreshed on the cached path so a redeployed
@@ -107,6 +125,7 @@ export async function findOrCreateSession(params: {
 
   if (params.externalId) {
     const externalId = params.externalId;
+    if (isSessionFriendlyIdForm(externalId)) throw new Error(SESSION_EXTERNAL_ID_PREFIX_ERROR);
     const upsertByExternalId = () =>
       db.session.upsert({
         where: {
@@ -163,10 +182,12 @@ export function canonicalSessionAddressingKey(
   row: Pick<Session, "externalId" | "friendlyId"> | null,
   paramSession: string
 ): string {
-  if (row) {
-    return row.externalId ?? row.friendlyId;
-  }
-  return paramSession;
+  return row ? sessionAddressingKey(row) : paramSession;
+}
+
+/** The stream and waitpoint key for an existing row. */
+export function sessionAddressingKey(row: Pick<Session, "externalId" | "friendlyId">): string {
+  return usableSessionExternalId(row) ?? row.friendlyId;
 }
 
 /**

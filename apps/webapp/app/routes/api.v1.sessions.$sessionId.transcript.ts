@@ -3,7 +3,10 @@ import { pageTranscriptEntries, parseTranscriptBlob } from "@trigger.dev/core/v3
 import { z } from "zod/v4";
 import { $replica } from "~/db.server";
 import { chatSnapshotStorageKey } from "~/services/realtime/chatSnapshot.server";
-import { resolveSessionByIdOrExternalId } from "~/services/realtime/sessions.server";
+import {
+  resolveSessionByIdOrExternalId,
+  sessionRowKeys,
+} from "~/services/realtime/sessions.server";
 import { anyResource, createLoaderApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { readTranscriptPageRanged } from "~/services/realtime/transcriptPage.server";
 import { downloadPacketFromObjectStore } from "~/v3/objectStore.server";
@@ -24,8 +27,7 @@ function sessionResource(
 ) {
   const ids = new Set<string>([paramId]);
   if (session) {
-    ids.add(session.friendlyId);
-    if (session.externalId) ids.add(session.externalId);
+    for (const key of sessionRowKeys(session)) ids.add(key);
   }
   return anyResource([...ids].map((id) => ({ type: "sessions" as const, id })));
 }
