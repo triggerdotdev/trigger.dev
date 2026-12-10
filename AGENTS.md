@@ -109,36 +109,15 @@ Dynamic imports add unnecessary overhead in hot paths and make code harder to an
 
 ## Changesets and Server Changes
 
-Changesets and `.server-changes/` files are **release notes for people who run our published code**: changesets for users of the npm packages, `.server-changes/` files for people who self-host the server. They ship verbatim into the changelog those people read to decide what to upgrade for or pay attention to. They are not a catalog of every change: anyone who wants the exact history reads the commits. So the question is not "did I touch a public package or a server app?" but **"would someone using the packages or self-hosting the server care about this change?"**
+Changesets and `.server-changes/` files are public release notes for two readers: people who install our npm packages and people who self-host the server. They ship verbatim into the changelog. The default is **no note**: write one only when one of those readers would notice the change, act on it, or want to hear about it before upgrading (a new feature, a bug they could have hit, a behavior or performance change they would feel, a breaking change).
 
-A change that only affects Trigger.dev Cloud gets neither, even when Cloud customers would notice it: plan limits and quotas, billing, Cloud-only features and Cloud infrastructure. Self-hosters never hit those, and package users don't upgrade anything for them.
+- No note for internal-only changes, refactors, test-only changes, chores, or performance work with no visible effect.
+- No changeset on a private or ignored package (see `.changeset/config.json`).
+- A version bump on its own never needs a changeset: the public packages are released together.
+- One note per feature, on the PR that makes it available, not one per PR.
+- One or two sentences about what changed for the reader: behavior, not implementation.
 
-**Add one** when the change is something a user would notice, act on, or want to hear about: a new feature, a bug fix they could have hit, a behavior or performance change they would feel, a breaking change.
-
-**Skip it** (no changeset, no `.server-changes/` file) when the change is not worth communicating to users, even if it touches a public package or a server app. For example:
-
-- Cloud-only changes (plan limits and quotas, billing, Cloud-only features), even user-visible ones
-- internal-only or admin-only changes, refactors, test-only changes, chores
-- performance or query tuning with no user-visible behavior change
-- changes to a public package that is not consumed independently (e.g. `@trigger.dev/redis-worker`), where a version bump means nothing to a user
-
-When in doubt, ask a maintainer rather than adding a note by default. An unnecessary entry is noise in the changelog, not a safe default.
-
-### How to add one
-
-When a **public package** (`packages/*` or `integrations/*`) change is user-facing, add a changeset:
-
-```bash
-pnpm run changeset:add
-```
-
-- Default to **patch** for bug fixes and minor changes
-- Confirm with maintainers before selecting **minor** (new features)
-- **Never** select major without explicit approval
-
-When a **server-only** change (`apps/webapp/`, `apps/supervisor/`, etc., with no package changes) is user-facing, add a `.server-changes/` file instead. See `.server-changes/README.md` for format and documentation.
-
-**Write the description for users, not maintainers.** Both changesets and `.server-changes/` notes ship verbatim in user-visible release notes. Lead with what changed *for the user*: one plain sentence describing behavior, not implementation, and never naming internal tools or infra. The full writing guidance in `.server-changes/README.md` applies to changesets too.
+When a user-facing change is in a public package (`packages/*` or `integrations/*`), add a changeset with `pnpm run changeset:add`. Default to **patch**, confirm with maintainers before **minor**, and never select **major** without explicit approval. When it is only in server code (`apps/webapp/`, `apps/supervisor/`, etc.), add a `.server-changes/` file instead; see `.server-changes/README.md` for the format.
 
 ## Dependency Pinning
 

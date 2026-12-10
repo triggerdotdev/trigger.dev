@@ -299,6 +299,8 @@ We use [changesets](https://github.com/changesets/changesets) to manage our pack
 
 Changesets are user-facing release notes, not a catalog of every change. If you are contributing a **user-facing** change to a package in this monorepo (anything in `/packages` or `/integrations` that a user would notice or act on), add a changeset to your Pull Request before it can be merged. Skip the changeset for internal-only changes, refactors, chores, and packages that are not consumed independently (e.g. `@trigger.dev/redis-worker`), where a version bump means nothing to a user.
 
+One note per feature, not per PR: a feature built over several PRs gets one note, on the PR that makes it available. A version bump on its own never needs a changeset, because the public packages are released together.
+
 To add a changeset, run the following command in the root of the repo
 
 ```sh

@@ -4,7 +4,9 @@ This directory tracks changes to server-only components (webapp, supervisor, etc
 
 ## When to add a file
 
-These entries are **release notes for people who self-host the server**, not a catalog of every change. The test is "would someone self-hosting Trigger.dev care about this change?", not "did I touch a server app?". Add one only when a server-only change is something a self-hoster would notice, act on, or want to hear about (a feature, a bug fix they could have hit, a behavior or performance change they would feel). Skip it for Cloud-only changes (plan limits and quotas, billing, Cloud-only features and infrastructure: self-hosters never hit them, even when Cloud customers would notice), internal-only or admin-only changes, refactors, test-only changes, chores, and performance tuning with no user-visible effect. Anyone who wants the exact history reads the commits. When in doubt, ask a maintainer rather than adding a note by default.
+These entries are **release notes for people who self-host the server**, not a catalog of every change. The test is "would someone self-hosting Trigger.dev care about this change?", not "did I touch a server app?". Add one only when a server-only change is something a self-hoster would notice, act on, or want to hear about (a feature, a bug fix they could have hit, a behavior or performance change they would feel). Skip it for internal-only or admin-only changes, refactors, test-only changes, chores, and performance tuning with no user-visible effect. Anyone who wants the exact history reads the commits. When in doubt, ask a maintainer rather than adding a note by default.
+
+One note per feature, not per PR: a feature built over several PRs gets one note, on the PR that makes it available. A version bump on its own never needs a changeset, because the public packages are released together.
 
 **Server-only PRs**: If your PR only changes `apps/webapp/`, `apps/supervisor/`, or other server components (and does NOT change anything in `packages/`) AND the change is user-facing, add a `.server-changes/` file.
 
