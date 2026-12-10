@@ -6,6 +6,10 @@ export function redeployOfShortCode(buildServerMetadata: unknown): string | null
   return parsed.success ? (parsed.data.redeployOf ?? null) : null;
 }
 
+export function droppedBuildArgs(buildServerMetadata: unknown): string[] {
+  return BuildServerMetadata.safeParse(buildServerMetadata).data?.droppedBuildArgs ?? [];
+}
+
 export type RedeploySource =
   | { kind: "github"; commitSha: string; commitRef: string; git: GitMeta }
   | {

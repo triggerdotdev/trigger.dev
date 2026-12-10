@@ -832,6 +832,8 @@ export const BuildServerMetadata = z.object({
   fromBundle: z.boolean().optional(),
   // Short code of the deployment this one was redeployed from.
   redeployOf: z.string().optional(),
+  // Build args a bundle redeploy left out because builds can no longer read a variable of that name.
+  droppedBuildArgs: z.array(z.string()).optional(),
   trustedDeploy: z
     .object({
       grantId: z.string(),

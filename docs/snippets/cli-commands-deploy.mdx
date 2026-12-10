@@ -112,6 +112,10 @@ npx trigger.dev@latest deploy [path]
   Install and bundle on your machine, then build the image on the build server from the uploaded
   bundle. Requires `--native-build`. Use it if you prefer dependencies to be installed on your
   machine rather than on the build server.
+
+  A redeploy reuses the original deployment's build arguments, except any named like an environment
+  variable that builds can no longer read. The new deployment's page lists the ones left out. A new
+  deploy with the CLI sends all build arguments again.
 </ParamField>
 
 <ParamField body="Detach" type="--detach">

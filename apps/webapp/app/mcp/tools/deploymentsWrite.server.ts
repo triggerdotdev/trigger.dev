@@ -492,7 +492,7 @@ async function planRedeploy(
     source.kind === "github"
       ? `git commit ${previewQuote(source.commitSha)} on branch ${previewQuote(source.commitRef)}`
       : source.fromBundle
-        ? "the bundle uploaded for it, with the build-time environment variables it was deployed with"
+        ? "the bundle uploaded for it, with the build arguments it was deployed with"
         : "the source files uploaded for it";
   const replaced = current ? describeDeploymentForPreview(current.deployment) : undefined;
   const preview = [

@@ -1259,6 +1259,30 @@ function DeploymentRail({ deployment }: { deployment: Deployment }) {
             </TextLink>
           </DetailProperty>
         ) : null}
+        {deployment.redeployOf && deployment.droppedBuildArgs.length > 0 ? (
+          <DetailProperty label="Build arguments left out">
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="break-all font-mono text-xs">
+                {deployment.droppedBuildArgs.join(", ")}
+              </span>
+              <Paragraph variant="extra-small">
+                Not copied from deployment{" "}
+                <TextLink
+                  to={v3DeploymentPath(
+                    organization,
+                    project,
+                    environment,
+                    { shortCode: deployment.redeployOf },
+                    0
+                  )}
+                >
+                  {deployment.redeployOf}
+                </TextLink>{" "}
+                because builds can no longer read these variables.
+              </Paragraph>
+            </div>
+          </DetailProperty>
+        ) : null}
       </PropertyGroup>
       <PropertyGroup title="Runtime">
         <PropertyPair>

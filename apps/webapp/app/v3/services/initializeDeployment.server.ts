@@ -32,6 +32,7 @@ import { getRegistryConfig } from "../registryConfig.server";
 import { DeploymentService } from "./deployment.server";
 import { recordDeploymentInitialized } from "./recordDeploymentFinished.server";
 import { buildEnvVarsEnvelope } from "./initializeDeployment/buildEnvVarsEnvelope.server";
+import { withoutBuildArgsUnavailableInBuilds } from "./initializeDeployment/withoutBuildArgsUnavailableInBuilds.server";
 import { createDeploymentWithNextVersion } from "./initializeDeployment/createDeploymentWithNextVersion.server";
 import {
   cancelSupersededDeployments,
@@ -314,6 +315,7 @@ export class InitializeDeploymentService extends BaseService {
         purpose: "build-env-vars" as const,
         objectId: deploymentId,
       };
+      let droppedFromCopy: string[] = [];
       const encryptedBuildEnvVars = await buildEnvVarsEnvelope(payload, {
         copyFrom: options.buildEnvVars,
         encrypt: (plaintext) => {
@@ -322,7 +324,7 @@ export class InitializeDeploymentService extends BaseService {
         },
         decryptSource: async (value) => {
           if (!options.buildEnvVarsSourceId) throw new Error("Missing source deployment identity");
-          return (
+          const source = (
             await encryption.decryptMany([
               {
                 projectId: environment.projectId,
@@ -331,6 +333,9 @@ export class InitializeDeploymentService extends BaseService {
               },
             ])
           )[0]!;
+          const copy = await withoutBuildArgsUnavailableInBuilds(this._prisma, environment, source);
+          droppedFromCopy = copy.dropped;
+          return copy.plaintext;
         },
         maxKeys: env.DEPLOYMENT_BUILD_ENV_VARS_MAX_KEYS,
         maxBytes: env.DEPLOYMENT_BUILD_ENV_VARS_SIZE_LIMIT_BYTES,
@@ -428,6 +433,7 @@ export class InitializeDeploymentService extends BaseService {
               buildId: payload.buildId,
               trustedDeploy: options.trustedDeploy,
               ...(options.redeployOf ? { redeployOf: options.redeployOf } : {}),
+              ...(droppedFromCopy.length ? { droppedBuildArgs: droppedFromCopy } : {}),
               ...(payload.isNativeBuild
                 ? {
                     isNativeBuild: payload.isNativeBuild,

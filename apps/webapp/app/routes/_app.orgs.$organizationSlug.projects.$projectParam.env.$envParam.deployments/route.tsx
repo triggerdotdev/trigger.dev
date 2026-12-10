@@ -812,8 +812,8 @@ function RedeployDeploymentDialog({
           ) : deployment.redeploySource === "bundle" ? (
             <>
               A new deployment will be created from the bundle uploaded for deployment{" "}
-              <InlineCode variant="extra-small">{deployment.shortCode}</InlineCode>, with the
-              build-time environment variables it was deployed with.
+              <InlineCode variant="extra-small">{deployment.shortCode}</InlineCode>, with the build
+              arguments it was deployed with.
             </>
           ) : (
             <>

@@ -17,7 +17,7 @@ import { env } from "~/env.server";
 import { createRedisClient } from "~/redis.server";
 import { tryCatch } from "@trigger.dev/core";
 import { logger } from "~/services/logger.server";
-import { redeployOfShortCode } from "~/v3/redeploy";
+import { droppedBuildArgs, redeployOfShortCode } from "~/v3/redeploy";
 import {
   createDeploymentLogsS2Client,
   deploymentLogsPublicEndpoint,
@@ -329,6 +329,7 @@ export class DeploymentPresenter {
         git: gitMetadata,
         triggeredVia: deployment.triggeredVia,
         redeployOf: redeployOfShortCode(deployment.buildServerMetadata),
+        droppedBuildArgs: droppedBuildArgs(deployment.buildServerMetadata),
         vercelDeploymentUrl,
       },
     };
