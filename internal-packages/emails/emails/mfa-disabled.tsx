@@ -39,7 +39,7 @@ export default function Email(props: MfaDisabledEmailProps) {
             You can re-enable MFA at any time from your account security page. If you didn't disable
             MFA, please contact our support team immediately.
           </Text>
-          <Image path="/emails/logo-mono.png" width="120" height="22" alt="Trigger.dev" />
+          <Image path="/emails/logo.png" width="120" height="22" alt="Trigger.dev" />
           <Footer />
         </Container>
       </Body>

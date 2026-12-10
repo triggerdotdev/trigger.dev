@@ -34,7 +34,7 @@ export default function Email(props: EmailChangedEmailProps) {
           <Text style={{ ...paragraphLight, display: "block", marginBottom: "50px" }}>
             If you did not make this change, contact our support team immediately.
           </Text>
-          <Image path="/emails/logo-mono.png" width="120" height="22" alt="Trigger.dev" />
+          <Image path="/emails/logo.png" width="120" height="22" alt="Trigger.dev" />
           <Footer />
         </Container>
       </Body>

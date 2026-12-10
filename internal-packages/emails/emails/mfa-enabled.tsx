@@ -52,7 +52,7 @@ export default function Email(props: MfaEnabledEmailProps) {
             Your account now has an additional layer of protection and you'll need to enter a code
             from your authenticator app when logging in.
           </Text>
-          <Image path="/emails/logo-mono.png" width="120" height="22" alt="Trigger.dev" />
+          <Image path="/emails/logo.png" width="120" height="22" alt="Trigger.dev" />
           <Footer />
         </Container>
       </Body>

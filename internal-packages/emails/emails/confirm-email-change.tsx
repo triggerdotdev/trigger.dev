@@ -37,7 +37,7 @@ export default function Email(props: ConfirmEmailChangeEmailProps) {
             The link expires in one hour. If you didn&apos;t request this, you can safely ignore
             this email.
           </Text>
-          <Image path="/emails/logo-mono.png" width="120" height="22" alt="Trigger.dev" />
+          <Image path="/emails/logo.png" width="120" height="22" alt="Trigger.dev" />
           <Footer />
         </Container>
       </Body>

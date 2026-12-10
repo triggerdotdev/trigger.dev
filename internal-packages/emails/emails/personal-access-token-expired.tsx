@@ -53,7 +53,7 @@ export default function Email(props: PersonalAccessTokenExpiredEmailProps) {
             </Link>{" "}
             and replace this one wherever it's used, such as in CI.
           </Text>
-          <Image path="/emails/logo-mono.png" width="120" height="22" alt="Trigger.dev" />
+          <Image path="/emails/logo.png" width="120" height="22" alt="Trigger.dev" />
           <Footer />
         </Container>
       </Body>

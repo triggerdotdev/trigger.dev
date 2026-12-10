@@ -76,7 +76,7 @@ export default function Email(props: AlertRaisedEmailProps) {
           <Container className="my-[40px] mx-auto p-[20px] max-w-[600px]">
             <Section className="mt-[32px]">
               <Image
-                path="/emails/logo-mono.png"
+                path="/emails/logo.png"
                 width="120"
                 height="22"
                 alt="Trigger.dev"

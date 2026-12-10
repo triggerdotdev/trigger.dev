@@ -40,7 +40,7 @@ export default function Email({
             Click here to view the invitation
           </Link>
 
-          <Image path="/emails/logo-mono.png" width="120" height="22" alt="Trigger.dev" />
+          <Image path="/emails/logo.png" width="120" height="22" alt="Trigger.dev" />
           <Footer />
         </Container>
       </Body>
