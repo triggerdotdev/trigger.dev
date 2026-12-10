@@ -19,7 +19,9 @@ vi.mock("~/db.server", async () => {
       },
     }
   );
-  return { prisma: client, $replica: client, boundedIn };
+  const $transaction = (_client: unknown, nameOrFn: unknown, maybeFn?: unknown) =>
+    db.client.$transaction((typeof nameOrFn === "function" ? nameOrFn : maybeFn) as any);
+  return { prisma: client, $replica: client, boundedIn, $transaction };
 });
 
 vi.mock("~/services/rbac.server", () => ({
@@ -216,6 +218,85 @@ describe("POST /admin/api/v1/workers/:workerGroupId", () => {
         where: { id: workerGroup.id },
       });
       expect(stored.enableFastPath).toBe(false);
+    }
+  );
+
+  /** Catches: setting one group's rollout dropping or overwriting another group's entry. */
+  postgresTest(
+    "sets one group's rollout percentage and leaves other groups' entries alone",
+    async ({ prisma }) => {
+      const first = await seedWorkerGroup(prisma, { enableFastPath: false });
+      const second = await seedWorkerGroup(prisma, { enableFastPath: true });
+      const token = await createTokenForUser(prisma, { admin: true });
+
+      // Concurrent writes to different groups must both land.
+      const [firstResponse, secondResponse] = await Promise.all([
+        callAction(first.id, { fastPathRolloutPercentage: 5 }, token),
+        callAction(second.id, { fastPathRolloutPercentage: 50 }, token),
+      ]);
+      expect(firstResponse.status).toBe(200);
+      expect((await firstResponse.json()).fastPathRolloutPercentage).toEqual({
+        previous: null,
+        current: 5,
+      });
+      expect(secondResponse.status).toBe(200);
+
+      const updated = await callAction(first.id, { fastPathRolloutPercentage: 25 }, token);
+      expect((await updated.json()).fastPathRolloutPercentage).toEqual({
+        previous: 5,
+        current: 25,
+      });
+
+      const stored = await prisma.featureFlag.findFirstOrThrow({
+        where: { key: "enqueueFastPathRollout" },
+      });
+      expect(stored.value).toEqual({ [first.masterQueue]: 25, [second.masterQueue]: 50 });
+
+      // The group's own setting is untouched.
+      const storedGroup = await prisma.workerInstanceGroup.findUniqueOrThrow({
+        where: { id: second.id },
+      });
+      expect(storedGroup.enableFastPath).toBe(true);
+    }
+  );
+
+  /** Catches: an operator being unable to hand a group back to its own setting. */
+  postgresTest("removes a group's rollout percentage when given null", async ({ prisma }) => {
+    const first = await seedWorkerGroup(prisma, { enableFastPath: false });
+    const second = await seedWorkerGroup(prisma, { enableFastPath: false });
+    const token = await createTokenForUser(prisma, { admin: true });
+    await callAction(first.id, { fastPathRolloutPercentage: 10 }, token);
+    await callAction(second.id, { fastPathRolloutPercentage: 20 }, token);
+
+    const response = await callAction(first.id, { fastPathRolloutPercentage: null }, token);
+
+    expect((await response.json()).fastPathRolloutPercentage).toEqual({
+      previous: 10,
+      current: null,
+    });
+    const stored = await prisma.featureFlag.findFirstOrThrow({
+      where: { key: "enqueueFastPathRollout" },
+    });
+    expect(stored.value).toEqual({ [second.masterQueue]: 20 });
+  });
+
+  /** Catches: a malformed percentage reaching the stored map, which would turn off every group. */
+  postgresTest(
+    "answers 400 for a percentage outside 0-100 or not an integer",
+    async ({ prisma }) => {
+      const workerGroup = await seedWorkerGroup(prisma, { enableFastPath: false });
+      const token = await createTokenForUser(prisma, { admin: true });
+
+      for (const body of [
+        { fastPathRolloutPercentage: 101 },
+        { fastPathRolloutPercentage: 2.5 },
+        {},
+      ]) {
+        expect((await callAction(workerGroup.id, body, token)).status, JSON.stringify(body)).toBe(
+          400
+        );
+      }
+      expect(await prisma.featureFlag.count({ where: { key: "enqueueFastPathRollout" } })).toBe(0);
     }
   );
 });

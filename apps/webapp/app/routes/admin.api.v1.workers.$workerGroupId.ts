@@ -9,9 +9,15 @@ const ParamsSchema = z.object({
   workerGroupId: z.string(),
 });
 
-const RequestBodySchema = z.object({
-  enableFastPath: z.boolean(),
-});
+const RequestBodySchema = z
+  .object({
+    enableFastPath: z.boolean().optional(),
+    // 0-100 overrides enableFastPath for this group's runs; null removes the override.
+    fastPathRolloutPercentage: z.number().int().min(0).max(100).nullable().optional(),
+  })
+  .refine(
+    (body) => body.enableFastPath !== undefined || body.fastPathRolloutPercentage !== undefined
+  );
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
   const adminUser = await requireAdminApiRequest(request);
@@ -25,37 +31,76 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
   const body = RequestBodySchema.safeParse(await request.json().catch(() => undefined));
 
   if (!body.success) {
-    return json({ error: "body must be { enableFastPath: boolean }" }, { status: 400 });
+    return json(
+      {
+        error:
+          "body must set enableFastPath (boolean) and/or fastPathRolloutPercentage (integer 0-100, or null to remove it)",
+      },
+      { status: 400 }
+    );
   }
 
   const service = new WorkerGroupService();
-  const result = await service.setWorkerGroupFastPath({
-    workerGroupId,
-    enableFastPath: body.data.enableFastPath,
-  });
+  const response: Record<string, unknown> = {};
 
-  if (!result) {
-    return json({ error: "worker group not found" }, { status: 404 });
-  }
+  if (body.data.enableFastPath !== undefined) {
+    const result = await service.setWorkerGroupFastPath({
+      workerGroupId,
+      enableFastPath: body.data.enableFastPath,
+    });
 
-  logger.info("Worker group fast path changed", {
-    workerGroupId,
-    previous: result.previousEnableFastPath,
-    current: result.workerGroup.enableFastPath,
-    userId: adminUser.id,
-  });
+    if (!result) {
+      return json({ error: "worker group not found" }, { status: 404 });
+    }
 
-  return json({
-    workerGroup: {
+    logger.info("Worker group fast path changed", {
+      workerGroupId,
+      previous: result.previousEnableFastPath,
+      current: result.workerGroup.enableFastPath,
+      userId: adminUser.id,
+    });
+
+    response.workerGroup = {
       id: result.workerGroup.id,
       name: result.workerGroup.name,
       masterQueue: result.workerGroup.masterQueue,
-    },
-    enableFastPath: {
+    };
+    response.enableFastPath = {
       previous: result.previousEnableFastPath,
       current: result.workerGroup.enableFastPath,
-    },
-  });
+    };
+  }
+
+  if (body.data.fastPathRolloutPercentage !== undefined) {
+    const result = await service.setWorkerGroupFastPathRollout({
+      workerGroupId,
+      percentage: body.data.fastPathRolloutPercentage,
+    });
+
+    if (!result) {
+      return json({ error: "worker group not found" }, { status: 404 });
+    }
+
+    logger.info("Worker group fast path rollout changed", {
+      workerGroupId,
+      masterQueue: result.workerGroup.masterQueue,
+      previous: result.previousPercentage,
+      current: result.percentage,
+      userId: adminUser.id,
+    });
+
+    response.workerGroup = {
+      id: result.workerGroup.id,
+      name: result.workerGroup.name,
+      masterQueue: result.workerGroup.masterQueue,
+    };
+    response.fastPathRolloutPercentage = {
+      previous: result.previousPercentage,
+      current: result.percentage,
+    };
+  }
+
+  return json(response);
 }
 
 export const action = withAdminApi(handleAction);

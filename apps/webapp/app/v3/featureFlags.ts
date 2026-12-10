@@ -70,6 +70,8 @@ export const FEATURE_FLAG = {
   masterQueueConsumersIntervalMs: "masterQueueConsumersIntervalMs",
   masterQueueCooloffCountThreshold: "masterQueueCooloffCountThreshold",
   masterQueueCooloffPeriodMs: "masterQueueCooloffPeriodMs",
+  enqueueFastPathRollout: "enqueueFastPathRollout",
+  enqueueFastPathEnabled: "enqueueFastPathEnabled",
   deployCliVersionEnforcedFrom: "deployCliVersionEnforcedFrom",
   deployNowEnabled: "deployNowEnabled",
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
@@ -280,6 +282,19 @@ export const FeatureFlagCatalog = {
   // same bounds.
   [FEATURE_FLAG.masterQueueCooloffCountThreshold]: z.coerce.number().int().min(1).max(100),
   [FEATURE_FLAG.masterQueueCooloffPeriodMs]: z.coerce.number().int().min(1_000).max(300_000),
+  // Global only. Per worker group master queue, the percentage of deployed runs that may take the
+  // enqueue fast path. An entry overrides that group's enableFastPath in both directions; a group
+  // without an entry follows its own setting. Set one group at a time through the worker group
+  // admin API, which changes only that group's entry.
+  [FEATURE_FLAG.enqueueFastPathRollout]: z.record(
+    z.string().min(1),
+    z.number().int().min(0).max(100)
+  ),
+  // Per org only (a global value is ignored). Strict z.boolean(): true or false beats the worker
+  // group setting and the rollout percentage for the org's deployed runs in every region, except
+  // that true does not turn the fast path on for runs moved to a compute backing group that has
+  // it off.
+  [FEATURE_FLAG.enqueueFastPathEnabled]: z.boolean(),
   // Moves DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM later for one org; an earlier date is ignored.
   [FEATURE_FLAG.deployCliVersionEnforcedFrom]: z.string().datetime({ offset: true }),
   // Strict z.boolean() (not z.coerce.boolean()): coercion reads the string
@@ -348,6 +363,11 @@ export const GLOBAL_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.checkpointStoreEnabledFlippedAt,
   FEATURE_FLAG.deployCliVersionEnforcedFrom,
   FEATURE_FLAG.computeOnly,
+  // Per org only: the resolver never reads a global value.
+  FEATURE_FLAG.enqueueFastPathEnabled,
+  // A map of percentages the page has no control for. Set it per worker group through the worker
+  // group admin API.
+  FEATURE_FLAG.enqueueFastPathRollout,
 ];
 
 // Flags that are read-only on the org-level dialog.
@@ -379,6 +399,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.masterQueueConsumersIntervalMs,
   FEATURE_FLAG.masterQueueCooloffCountThreshold,
   FEATURE_FLAG.masterQueueCooloffPeriodMs,
+  // Read per trigger from the global flag snapshot only.
+  FEATURE_FLAG.enqueueFastPathRollout,
   // Read per deploy access check from the global flag snapshot only.
   FEATURE_FLAG.computeOnlyDeploys,
   FEATURE_FLAG.hasRemoteMcpEndpoints,
@@ -406,6 +428,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.masterQueueConsumersIntervalMs]: "ignored",
   [FEATURE_FLAG.masterQueueCooloffCountThreshold]: "ignored",
   [FEATURE_FLAG.masterQueueCooloffPeriodMs]: "ignored",
+  [FEATURE_FLAG.enqueueFastPathRollout]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",
   [FEATURE_FLAG.runOpsMintKindPrev]: "derived",

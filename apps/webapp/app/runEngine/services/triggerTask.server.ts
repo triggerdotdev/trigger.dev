@@ -59,6 +59,11 @@ import {
 } from "../concerns/workerQueueAssignment.server";
 import { allowsAnyCompat, resolveComputeMigration } from "../concerns/computeMigration.server";
 import {
+  enqueueFastPathAfterMigration,
+  type EnqueueFastPathDecision,
+  resolveEnqueueFastPath,
+} from "../concerns/enqueueFastPath.server";
+import {
   workerRegionRegistry,
   backingForQueue,
   regionForQueue,
@@ -614,7 +619,6 @@ export class RunEngineTriggerTaskService {
             workerQueueResult = await this.queueConcern.getWorkerQueue(environment, undefined);
           }
           const baseWorkerQueue = workerQueueResult?.masterQueue;
-          const enableFastPath = workerQueueResult?.enableFastPath ?? false;
 
           // Rewrite the region to its compute backing for migration-enrolled orgs,
           // from the in-memory snapshots (no DB query). A cold read (registry not yet
@@ -637,6 +641,18 @@ export class RunEngineTriggerTaskService {
             string,
             unknown
           > | null;
+          const workerGroupEnableFastPath = workerQueueResult?.enableFastPath ?? false;
+          const globalFlags = globalFlagsRegistry.current();
+          const fastPathDecision: EnqueueFastPathDecision =
+            environment.type === "DEVELOPMENT"
+              ? { enabled: workerGroupEnableFastPath, source: "workerGroup" }
+              : resolveEnqueueFastPath({
+                  workerGroupEnabled: workerGroupEnableFastPath,
+                  masterQueue: baseWorkerQueue,
+                  runId: runFriendlyId,
+                  orgFeatureFlags,
+                  flags: globalFlags,
+                });
           const environmentOverride = environmentWorkerQueueOverride({
             orgFeatureFlags,
             environmentId: environment.id,
@@ -652,7 +668,7 @@ export class RunEngineTriggerTaskService {
           const pinnedToCompute = !!executionPolicy || computeOnly || secretProxyRequired;
           const migrated = resolveComputeMigration({
             baseWorkerQueue,
-            baseEnableFastPath: enableFastPath,
+            baseEnableFastPath: fastPathDecision.enabled,
             region,
             backing,
             planType,
@@ -664,6 +680,22 @@ export class RunEngineTriggerTaskService {
             environmentCompat: pinnedToCompute ? "compute" : environmentOverride.compat,
             templateKey,
           });
+
+          const fastPath =
+            environment.type === "DEVELOPMENT"
+              ? fastPathDecision
+              : enqueueFastPathAfterMigration(fastPathDecision, migrated, {
+                  runId: runFriendlyId,
+                  flags: globalFlags,
+                });
+          span.setAttribute("enqueueFastPath.eligible", fastPath.enabled);
+          span.setAttribute("enqueueFastPath.source", fastPath.source);
+          // The master queue whose policy decided: the backing group's for a run moved to compute.
+          const fastPathMasterQueue =
+            fastPath.source === "computeBacking" ? migrated.workerQueue : baseWorkerQueue;
+          if (fastPathMasterQueue) {
+            span.setAttribute("enqueueFastPath.masterQueue", fastPathMasterQueue);
+          }
 
           if (executionPolicy && !sandboxTasksEnabled(orgFeatureFlags)) {
             throw new ServiceValidationError(
@@ -852,7 +884,7 @@ export class RunEngineTriggerTaskService {
                       gates,
                       workerQueue,
                       region: migrated.region,
-                      enableFastPath: migrated.enableFastPath,
+                      enableFastPath: fastPath.enabled,
                       lockedToBackgroundWorker: lockedToBackgroundWorker ?? undefined,
                       delayUntil,
                       ttl,
@@ -933,7 +965,7 @@ export class RunEngineTriggerTaskService {
                   gates,
                   workerQueue,
                   region: migrated.region,
-                  enableFastPath: migrated.enableFastPath,
+                  enableFastPath: fastPath.enabled,
                   lockedToBackgroundWorker: lockedToBackgroundWorker ?? undefined,
                   delayUntil,
                   ttl,

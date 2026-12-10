@@ -4,7 +4,8 @@ import { WithRunEngine } from "../baseService.server";
 import { isWorkerGroupAllowedForProject } from "./workerGroupAccess";
 import { WorkerGroupTokenService } from "./workerGroupTokenService.server";
 import { logger } from "~/services/logger.server";
-import { FEATURE_FLAG } from "~/v3/featureFlags";
+import { $transaction } from "~/db.server";
+import { FEATURE_FLAG, FeatureFlagCatalog } from "~/v3/featureFlags";
 import { makeFlag, makeSetFlag } from "~/v3/featureFlags.server";
 import { readEngineOrganizationFlags } from "~/v3/engineOrganizationFlags.server";
 import { isComputeRegionAccessible, resolveComputeAccess } from "~/v3/regionAccess.server";
@@ -172,6 +173,59 @@ export class WorkerGroupService extends WithRunEngine {
       workerGroup: updatedWorkerGroup,
       previousEnableFastPath: workerGroup.enableFastPath,
     };
+  }
+
+  /**
+    Sets or clears this worker group's enqueue fast path rollout percentage. The entry overrides the
+    group's enableFastPath for its runs. Only this group's key in the global map changes; writes
+    are serialised so concurrent changes to different groups don't overwrite each other. A null
+    percentage removes the entry. Returns undefined if the group doesn't exist.
+    */
+  async setWorkerGroupFastPathRollout({
+    workerGroupId,
+    percentage,
+  }: {
+    workerGroupId: string;
+    percentage: number | null;
+  }) {
+    const workerGroup = await this._prisma.workerInstanceGroup.findFirst({
+      where: { id: workerGroupId },
+      select: { id: true, name: true, masterQueue: true },
+    });
+
+    if (!workerGroup) {
+      return;
+    }
+
+    const key = FEATURE_FLAG.enqueueFastPathRollout;
+    const result = await $transaction(this._prisma, "setWorkerGroupFastPathRollout", async (tx) => {
+      // The row may not exist yet, so lock on the key rather than on the row.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+      const row = await tx.featureFlag.findFirst({ where: { key } });
+      const parsed = FeatureFlagCatalog[key].safeParse(row?.value ?? {});
+      if (!parsed.success) {
+        logger.warn("Replacing an invalid enqueue fast path rollout map", { value: row?.value });
+      }
+      const rollout: Record<string, number> = parsed.success ? { ...parsed.data } : {};
+      const previous = rollout[workerGroup.masterQueue] ?? null;
+      if (percentage === null) {
+        delete rollout[workerGroup.masterQueue];
+      } else {
+        rollout[workerGroup.masterQueue] = percentage;
+      }
+      await tx.featureFlag.upsert({
+        where: { key },
+        create: { key, value: rollout },
+        update: { value: rollout },
+      });
+      return { previous, current: percentage };
+    });
+
+    if (!result) {
+      return;
+    }
+
+    return { workerGroup, previousPercentage: result.previous, percentage: result.current };
   }
 
   /**
