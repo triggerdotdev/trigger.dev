@@ -1907,6 +1907,32 @@ export const SetSecretProxyVariableRequestBody = z.object({
 
 export type SetSecretProxyVariableRequestBody = z.infer<typeof SetSecretProxyVariableRequestBody>;
 
+// Refuses "=", whitespace, NUL and lone surrogates, so a value sent by mistake is never stored.
+const BuildEnvironmentVariableNames = z
+  .array(
+    z
+      .string()
+      .min(1)
+      .max(1_024)
+      .regex(
+        /^(?:[^=\s\u0000\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])+$/,
+        "Send variable names only"
+      )
+  )
+  .max(1_000)
+  .optional();
+
+export const ReportBuildEnvironmentVariablesRequestBody = z.object({
+  /** Names a variable sync returned for the deployment's environment. */
+  synced: BuildEnvironmentVariableNames,
+  /** Names a variable sync returned for the parent environment of a preview branch. */
+  syncedParent: BuildEnvironmentVariableNames,
+});
+
+export type ReportBuildEnvironmentVariablesRequestBody = z.infer<
+  typeof ReportBuildEnvironmentVariablesRequestBody
+>;
+
 export const EnvironmentVariableResponseBody = z.object({
   success: z.boolean(),
   /** For an import from a build: how many names it skipped because builds cannot read them. */
