@@ -1,9 +1,9 @@
 import { CheckCircleIcon } from "@heroicons/react/20/solid";
 import { DialogClose } from "@radix-ui/react-dialog";
-import { Form, useFetcher, useLocation } from "@remix-run/react";
+import { Form, useLocation } from "@remix-run/react";
 import { type ReactNode, useState } from "react";
 import { SlackColorIcon } from "~/assets/icons/SlackColorIcon";
-import { slackConnectHiddenItemId, slackConnectState } from "~/components/slackConnectState";
+import { slackConnectState } from "~/components/slackConnectState";
 import { Feedback } from "~/components/Feedback";
 import { SideMenuItemButton } from "~/components/navigation/SideMenuItem";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
@@ -13,20 +13,14 @@ import { Paragraph } from "~/components/primitives/Paragraph";
 import { PermissionButton } from "~/components/primitives/PermissionButton";
 import { SettingsHeader, SettingsRow } from "~/components/primitives/SettingsLayout";
 import { TextLink } from "~/components/primitives/TextLink";
-import { SimpleTooltip } from "~/components/primitives/Tooltip";
 import { useFeatureFlags } from "~/hooks/useFeatureFlags";
 import { useCanManageBillingLimits, useOrganization } from "~/hooks/useOrganizations";
 import { useShowSelfServe } from "~/hooks/useShowSelfServe";
 import { useUser } from "~/hooks/useUser";
 import { useCurrentPlan } from "~/routes/_app.orgs.$organizationSlug/route";
-import {
-  accountPath,
-  sideMenuPreferencesPath,
-  slackSupportInvitePath,
-  v3BillingPath,
-} from "~/utils/pathBuilder";
+import { accountPath, slackSupportInvitePath, v3BillingPath } from "~/utils/pathBuilder";
 
-const TITLE = "Talk to us on Slack";
+const TITLE = "Chat with us on Slack";
 const DESCRIPTION = "Get support from the Trigger.dev team in a private Slack Connect channel.";
 const CHANNEL = "a private Slack Connect channel with the Trigger.dev team";
 const ARCHIVED =
@@ -42,45 +36,25 @@ function useSlackConnect() {
   });
 }
 
-/** Bottom of the side menu, until the org has its channel or the user dismisses it. */
-export function SlackConnectSideMenuItem({ isCollapsed = false }: { isCollapsed?: boolean }) {
+/** Help & Feedback menu item. The menu hosts the dialog outside its popover, so closing the menu can't unmount it. */
+export function SlackConnectMenuItem({ onClick }: { onClick: () => void }) {
   const { offer, connected } = useSlackConnect();
-  const itemId = slackConnectHiddenItemId(useOrganization().id);
-  const hidden = useUser().dashboardPreferences.sideMenu?.hiddenItems?.[itemId] === true;
-  const fetcher = useFetcher();
-
-  if (!offer || connected || hidden || fetcher.state !== "idle") return null;
-
-  const dismiss = () =>
-    fetcher.submit(
-      {
-        customization: JSON.stringify({
-          hiddenItems: { [itemId]: true },
-          knownItemIds: [itemId],
-        }),
-      },
-      { method: "POST", action: sideMenuPreferencesPath() }
-    );
+  // A connected org can only invite more teammates; a downgraded one still in its grace period has nothing to offer.
+  if (!offer || (connected && offer !== "invite")) return null;
 
   return (
-    <div className="border-t border-grid-bright p-1">
-      <SlackConnectDialog
-        trigger={
-          <SideMenuItemButton
-            icon={SlackColorIcon}
-            // Brand logos have no internal padding, so they render one step smaller (as in the org menu).
-            iconClassName="size-4 ml-0.5"
-            name={TITLE}
-          />
-        }
-        onDismiss={dismiss}
-        tooltip={isCollapsed}
-      />
-    </div>
+    <SideMenuItemButton
+      icon={SlackColorIcon}
+      // Brand logos have no internal padding, so they render one step smaller (as in the org menu).
+      iconClassName="size-4 ml-0.5"
+      name={TITLE}
+      data-action="slack-support"
+      onClick={onClick}
+    />
   );
 }
 
-/** Org settings section. Always there with billing, whatever the side menu shows. */
+/** Org settings section. Always there with billing, whatever the Help & Feedback menu shows. */
 export function SlackConnectSettingsSection() {
   const { offer, connected, archived } = useSlackConnect();
   const organization = useOrganization();
@@ -133,17 +107,21 @@ export function SlackConnectSettingsSection() {
   );
 }
 
-function SlackConnectDialog({
+export function SlackConnectDialog({
   trigger,
-  onDismiss,
-  tooltip = false,
+  onCloseAutoFocus,
+  ...controlled
 }: {
-  trigger: ReactNode;
-  onDismiss?: () => void;
-  /** Collapsed side menu: the label is hidden, so show TITLE on hover like the other items. */
-  tooltip?: boolean;
+  trigger?: ReactNode;
+  /** Pass both to open it from outside, e.g. from a menu that closes on click. */
+  open?: boolean;
+  setOpen?: (open: boolean) => void;
+  /** Without a trigger, Radix has nowhere to return focus on close; the opener says where. */
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = controlled.open ?? localOpen;
+  const setOpen = controlled.setOpen ?? setLocalOpen;
   const organization = useOrganization();
   const user = useUser();
   const location = useLocation();
@@ -191,7 +169,12 @@ function SlackConnectDialog({
         </PermissionButton>
       </Form>
     ) : showSelfServe ? (
-      <LinkButton variant="primary/medium" to={v3BillingPath(organization)}>
+      // Close first: the help menu persists across pages, so the dialog would stay open over Billing.
+      <LinkButton
+        variant="primary/medium"
+        to={v3BillingPath(organization)}
+        onClick={() => setOpen(false)}
+      >
         Upgrade
       </LinkButton>
     ) : (
@@ -203,21 +186,8 @@ function SlackConnectDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      {tooltip ? (
-        <SimpleTooltip
-          button={<DialogTrigger asChild>{trigger}</DialogTrigger>}
-          content={TITLE}
-          side="right"
-          sideOffset={8}
-          delayDuration={0}
-          asChild
-          tabbable
-          disableHoverableContent
-        />
-      ) : (
-        <DialogTrigger asChild>{trigger}</DialogTrigger>
-      )}
-      <DialogContent>
+      {trigger ? <DialogTrigger asChild>{trigger}</DialogTrigger> : null}
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <span className="flex items-center gap-2">
             <SlackColorIcon className="size-5" />
@@ -236,15 +206,9 @@ function SlackConnectDialog({
           <FormButtons
             confirmButton={confirmButton}
             cancelButton={
-              onDismiss ? (
-                <Button variant="secondary/medium" onClick={onDismiss}>
-                  Don't show again
-                </Button>
-              ) : (
-                <DialogClose asChild>
-                  <Button variant="secondary/medium">Cancel</Button>
-                </DialogClose>
-              )
+              <DialogClose asChild>
+                <Button variant="secondary/medium">Cancel</Button>
+              </DialogClose>
             }
           />
         </div>

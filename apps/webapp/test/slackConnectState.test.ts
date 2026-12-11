@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { slackConnectHiddenItemId, slackConnectState } from "~/components/slackConnectState";
+import { slackConnectState } from "~/components/slackConnectState";
 
 describe("slackConnectState", () => {
   it("offers nothing without the feature flag, whatever the plan", () => {
@@ -70,11 +70,5 @@ describe("slackConnectState", () => {
     expect(
       slackConnectState({ support: "community", hasAccess: true, connected: false, archived: true })
     ).toEqual({ offer: "upgrade", connected: false, archived: true });
-  });
-
-  it("keys the side menu dismissal per org, inside the preference key limit", () => {
-    const a = slackConnectHiddenItemId("cm1abcdefghijklmnopqrstuv");
-    expect(a).not.toBe(slackConnectHiddenItemId("cm2abcdefghijklmnopqrstuv"));
-    expect(a.length).toBeLessThanOrEqual(64);
   });
 });

@@ -1,6 +1,6 @@
 import { ArrowUpRightIcon } from "@heroicons/react/20/solid";
 import { motion } from "framer-motion";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { BookIcon } from "~/assets/icons/BookIcon";
 import { BulbIcon } from "~/assets/icons/BulbIcon";
 import { DropdownIcon } from "~/assets/icons/DropdownIcon";
@@ -16,12 +16,12 @@ import {
   useDashboardAgentAvailable,
 } from "~/components/dashboard-agent/dashboardAgentOpenRequest";
 import { useShortcutKeys } from "~/hooks/useShortcutKeys";
-import { useCurrentPlan } from "~/routes/_app.orgs.$organizationSlug/route";
 import { useRecentChangelogs } from "~/routes/resources.platform-changelogs";
 import { cn } from "~/utils/cn";
 import { sanitizeHttpUrl } from "~/utils/sanitizeUrl";
 import { Feedback } from "../Feedback";
 import { Shortcuts } from "../Shortcuts";
+import { SlackConnectDialog, SlackConnectMenuItem } from "../SlackConnect";
 import { Paragraph } from "../primitives/Paragraph";
 import { Popover, PopoverContent, PopoverTrigger } from "../primitives/Popover";
 import { ShortcutKey } from "../primitives/ShortcutKey";
@@ -44,7 +44,8 @@ export function HelpAndFeedback({
   // unmounts the feedback form mid-submit — that teardown was intermittently canceling the POST to
   // /resources/feedback, so messages sent from the sidebar were silently lost.
   const [isFeedbackOpen, setFeedbackOpen] = useState(false);
-  const _currentPlan = useCurrentPlan();
+  const [isSlackOpen, setSlackOpen] = useState(false);
+  const helpButtonRef = useRef<HTMLButtonElement>(null);
   const agentAvailable = useDashboardAgentAvailable();
   const { changelogs } = useRecentChangelogs(organizationId, projectId);
 
@@ -67,6 +68,7 @@ export function HelpAndFeedback({
         <SimpleTooltip
           button={
             <PopoverTrigger
+              ref={helpButtonRef}
               className={cn(
                 "group flex h-8 items-center gap-1.5 rounded pl-1.75 pr-2 hover:bg-background-hover focus-custom",
                 isCollapsed ? "w-full" : "w-full justify-between"
@@ -171,6 +173,12 @@ export function HelpAndFeedback({
                 target="_blank"
               />
               <Shortcuts />
+              <SlackConnectMenuItem
+                onClick={() => {
+                  setHelpMenuOpen(false);
+                  setSlackOpen(true);
+                }}
+              />
               <SideMenuItemButton
                 icon={EnvelopeIcon}
                 name="Contact us…"
@@ -213,6 +221,18 @@ export function HelpAndFeedback({
       </Popover>
       {/* Hosted outside the popover so closing the menu can't unmount the form mid-submit. */}
       <Feedback open={isFeedbackOpen} setOpen={setFeedbackOpen} />
+      {/* Mounted only once opened: the menu item exists only inside an organization. */}
+      {isSlackOpen ? (
+        <SlackConnectDialog
+          open
+          setOpen={setSlackOpen}
+          // The menu item that opened it is gone, so return focus to the Help & Feedback button.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            helpButtonRef.current?.focus();
+          }}
+        />
+      ) : null}
     </motion.div>
   );
 }

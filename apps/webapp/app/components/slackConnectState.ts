@@ -35,7 +35,3 @@ export function slackConnectState(input: {
     archived,
   };
 }
-
-/** The side menu item's key in the user's hidden items. Per org: dismissing in one org hides it there only. */
-export const slackConnectHiddenItemId = (organizationId: string) =>
-  `slack-connect:${organizationId}`;

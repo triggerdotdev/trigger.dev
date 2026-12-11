@@ -152,7 +152,6 @@ import {
 } from "./favoritePages";
 import { FavoriteMenuItem } from "./FavoritesSection";
 import { HelpAndFeedback } from "./HelpAndFeedbackPopover";
-import { SlackConnectSideMenuItem } from "~/components/SlackConnect";
 import { NotificationPanel } from "./NotificationPanel";
 import { SideMenuHeader } from "./SideMenuHeader";
 import { SideMenuItem, SideMenuLabel } from "./SideMenuItem";
@@ -1059,7 +1058,6 @@ export function SideMenu({
             hasIncident={incidentStatus.hasIncident}
             isManagedCloud={incidentStatus.isManagedCloud}
           />
-          <SlackConnectSideMenuItem isCollapsed={isCollapsed} />
           <motion.div
             layout
             transition={{ duration: 0.2, ease: "easeInOut" }}
