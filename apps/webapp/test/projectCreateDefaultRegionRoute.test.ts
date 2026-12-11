@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@trigger.dev/database";
 import { describe, expect, vi } from "vitest";
+import type * as ProjectModule from "~/models/project.server";
 import type * as RbacModule from "~/services/rbac.server";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -8,6 +9,7 @@ const ctx = vi.hoisted(() => ({
   prisma: undefined as unknown as PrismaClient,
   withoutManageProject: false,
   replicaLagsOnProjects: false,
+  createProjectError: undefined as Error | undefined,
 }));
 
 vi.mock("~/db.server", () => {
@@ -38,6 +40,16 @@ vi.mock("~/env.server", async () => {
 vi.mock("~/services/logger.server", () => ({
   logger: { debug: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
 }));
+vi.mock("~/models/project.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof ProjectModule>();
+  return {
+    ...actual,
+    createProject: (...args: Parameters<typeof actual.createProject>) => {
+      if (ctx.createProjectError) return Promise.reject(ctx.createProjectError);
+      return actual.createProject(...args);
+    },
+  };
+});
 vi.mock("~/services/rbac.server", async (importOriginal) => {
   const actual = await importOriginal<typeof RbacModule>();
   const { buildJwtAbility } = await import("@trigger.dev/rbac");
@@ -58,6 +70,7 @@ vi.mock("~/services/rbac.server", async (importOriginal) => {
 });
 
 import { postgresTest } from "@internal/testcontainers";
+import { ExceededProjectLimitError } from "~/models/project.server";
 import { action } from "~/routes/api.v1.orgs.$orgParam.projects";
 import { createTestOrgProjectWithMember, uniqueId } from "./fixtures/environmentVariablesFixtures";
 import { seedTestPAT } from "./helpers/seedTestPAT";
@@ -66,6 +79,7 @@ async function seed(prisma: PrismaClient) {
   ctx.prisma = prisma;
   ctx.withoutManageProject = false;
   ctx.replicaLagsOnProjects = false;
+  ctx.createProjectError = undefined;
   const seeded = await createTestOrgProjectWithMember(prisma);
   await prisma.organization.update({
     where: { id: seeded.organization.id },
@@ -189,5 +203,27 @@ describe("POST /api/v1/orgs/:orgParam/projects with defaultRegion", () => {
     expect(await prisma.runtimeEnvironment.count({ where: { project: { name: "Nowhere" } } })).toBe(
       0
     );
+  });
+
+  postgresTest("reports the project limit when the organization is at it", async ({ prisma }) => {
+    const { organization, token } = await seed(prisma);
+    const message = "This organization has reached the maximum number of projects (3).";
+    ctx.createProjectError = new ExceededProjectLimitError(message);
+
+    const result = await createProject(organization.slug, token, { name: "Over" });
+
+    expect(result.status).toBe(400);
+    expect(result.body).toEqual({ error: message });
+  });
+
+  postgresTest("keeps the generic error for internal failures", async ({ prisma }) => {
+    const { organization, token } = await seed(prisma);
+    ctx.createProjectError = new Error("Error getting current plan");
+
+    const result = await createProject(organization.slug, token, { name: "Broken" });
+
+    expect(result.status).toBe(400);
+    expect(result.body).toEqual({ error: "Failed to create project" });
+    expect(JSON.stringify(result.body)).not.toContain("plan");
   });
 });

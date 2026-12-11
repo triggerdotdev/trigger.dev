@@ -3,7 +3,11 @@ import type { GetProjectResponseBody, GetProjectsResponseBody } from "@trigger.d
 import { CreateProjectRequestBody, tryCatch } from "@trigger.dev/core/v3";
 import { z } from "zod";
 import { prisma } from "~/db.server";
-import { createProject, removeIncompleteProject } from "~/models/project.server";
+import {
+  createProject,
+  ExceededProjectLimitError,
+  removeIncompleteProject,
+} from "~/models/project.server";
 import { RegionsPresenter } from "~/presenters/v3/RegionsPresenter.server";
 import { logger } from "~/services/logger.server";
 import {
@@ -130,6 +134,9 @@ export const action = createActionPATApiRoute(
       logger.error("Failed to create project", { error });
       if (error instanceof ServiceValidationError) {
         return json({ error: error.message }, { status: error.status ?? 400 });
+      }
+      if (error instanceof ExceededProjectLimitError) {
+        return json({ error: error.message }, { status: 400 });
       }
       return json({ error: "Failed to create project" }, { status: 400 });
     }
