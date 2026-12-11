@@ -41,7 +41,7 @@
     "@opentelemetry/sdk-metrics": "2.8.0",
     "@types/seedrandom": "^3.0.8",
     "rimraf": "6.0.1",
-    "tsx": "4.17.0"
+    "tsx": "4.22.4"
   },
   "scripts": {
     "clean": "rimraf dist",
