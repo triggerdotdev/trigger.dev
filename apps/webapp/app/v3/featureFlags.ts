@@ -63,10 +63,12 @@ export const FEATURE_FLAG = {
   // parking on (needs gate skip-ahead); off when unset.
   gateParkEnabled: "gateParkEnabled",
   strandedRunReclaimEnabled: "strandedRunReclaimEnabled",
-  // Global only, read per blocking worker-queue pop. Reuse idle Redis connections for the pops;
-  // off opens one per pop. Has no effect unless blockingPopDeadlineEnabled is on too: a reused
-  // connection can die silently, and only the deadline gets a pop off it.
-  blockingPopPoolEnabled: "blockingPopPoolEnabled",
+  // Global only, read per blocking worker-queue pop. Share of webapp processes, 0 to 100, that
+  // reuse idle Redis connections for the pops; the rest open one per pop. Each process draws its
+  // place once at start, so raising the share keeps the processes already on. Has no effect unless
+  // blockingPopDeadlineEnabled is on too: a reused connection can die silently, and only the
+  // deadline gets a pop off it.
+  blockingPopPoolPercent: "blockingPopPoolPercent",
   // Global only, read per blocking worker-queue pop. Give up on a pop with no reply by its timeout
   // plus a margin, so a dead connection or a lost reply can't hang the poll. Turn on before the pool.
   blockingPopDeadlineEnabled: "blockingPopDeadlineEnabled",
@@ -279,7 +281,7 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.deploymentStatusMode]: z.enum(["off", "shadow", "enforce"]),
   [FEATURE_FLAG.gateParkEnabled]: z.boolean(),
   [FEATURE_FLAG.strandedRunReclaimEnabled]: z.boolean(),
-  [FEATURE_FLAG.blockingPopPoolEnabled]: z.boolean(),
+  [FEATURE_FLAG.blockingPopPoolPercent]: z.coerce.number().int().min(0).max(100),
   [FEATURE_FLAG.blockingPopDeadlineEnabled]: z.boolean(),
   [FEATURE_FLAG.runQueuePlacementEnabled]: z.boolean(),
   [FEATURE_FLAG.gateParkMaxMs]: z.coerce.number().int().min(1000).max(600_000),
@@ -411,7 +413,7 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   // Read per concurrency sweep from the global flag snapshot only.
   FEATURE_FLAG.strandedRunReclaimEnabled,
   // Read per blocking worker-queue pop from the global flag snapshot only.
-  FEATURE_FLAG.blockingPopPoolEnabled,
+  FEATURE_FLAG.blockingPopPoolPercent,
   FEATURE_FLAG.blockingPopDeadlineEnabled,
   // Read per environment creation from the global flag snapshot only.
   FEATURE_FLAG.runQueuePlacementEnabled,
@@ -445,7 +447,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.deploymentStatusMode]: "ignored",
   [FEATURE_FLAG.gateParkEnabled]: "ignored",
   [FEATURE_FLAG.strandedRunReclaimEnabled]: "ignored",
-  [FEATURE_FLAG.blockingPopPoolEnabled]: "ignored",
+  [FEATURE_FLAG.blockingPopPoolPercent]: "ignored",
   [FEATURE_FLAG.blockingPopDeadlineEnabled]: "ignored",
   [FEATURE_FLAG.runQueuePlacementEnabled]: "ignored",
   [FEATURE_FLAG.gateParkMaxMs]: "ignored",

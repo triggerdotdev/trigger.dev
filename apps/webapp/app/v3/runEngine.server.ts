@@ -1,6 +1,7 @@
 import { checkpointStoreEnabled, waitpointStoreEnabled } from "./engineOrganizationFlags.server";
 import { FEATURE_FLAG } from "./featureFlags";
 import { globalFlagsRegistry } from "./globalFlagsRegistry.server";
+import { isBlockingPopPoolOn } from "./blockingPopPool";
 import { RunEngine, StoreWaitpointCoordinator } from "@internal/run-engine";
 import { waitpointStoreConnection } from "./waitpointStore.server";
 import { $replica, prisma } from "~/db.server";
@@ -23,6 +24,10 @@ export const engine = singleton("RunEngine", createRunEngine);
 export type { RunEngine };
 
 function createRunEngine() {
+  // Drawn once per process, 0 to 99: this process pools blocking-pop connections while the
+  // blockingPopPoolPercent flag is above it, so raising the flag keeps the processes already on.
+  const blockingPopPoolSlot = Math.floor(Math.random() * 100);
+  logger.info("RunEngine blocking pop pool slot", { blockingPopPoolSlot });
   const waitpointConnection = waitpointStoreConnection;
   const engine = new RunEngine({
     waitpointStore: waitpointConnection?.store,
@@ -147,11 +152,10 @@ function createRunEngine() {
       // Global flags first, read per pop from the in-memory flag snapshot, so no query. Off until
       // the first snapshot loads, so a stored global false holds through a restart.
       blockingPopPoolEnabled: () => {
-        const flags = globalFlagsRegistry.current();
-        if (!flags) return false;
-        return (
-          flags[FEATURE_FLAG.blockingPopPoolEnabled] ??
-          env.RUN_ENGINE_BLOCKING_POP_POOL_ENABLED === "1"
+        return isBlockingPopPoolOn(
+          blockingPopPoolSlot,
+          globalFlagsRegistry.current(),
+          env.RUN_ENGINE_BLOCKING_POP_POOL_ENABLED
         );
       },
       blockingPopDeadlineEnabled: () => {

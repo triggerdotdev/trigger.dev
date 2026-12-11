@@ -1645,7 +1645,7 @@ const EnvironmentSchema = z
     RUN_ENGINE_STRANDED_RUN_RECLAIM_ENABLED: z.string().default("0"),
     /** A stranded run older than this is failed instead of requeued. Blank or 0: the default, 30 days. */
     RUN_ENGINE_STRANDED_RUN_MAX_AGE_MS: OptionalLimitEnv,
-    /** Fallback for the blockingPopPoolEnabled global flag. Off unless "1". */
+    /** Fallback for the blockingPopPoolPercent global flag: "1" is 100, anything else 0. */
     RUN_ENGINE_BLOCKING_POP_POOL_ENABLED: z.string().default("0"),
     /** Fallback for the blockingPopDeadlineEnabled global flag. Off unless "1". */
     RUN_ENGINE_BLOCKING_POP_DEADLINE_ENABLED: z.string().default("0"),
