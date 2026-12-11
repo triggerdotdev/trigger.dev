@@ -26,6 +26,12 @@ import { buildWorker, writeContainerfile } from "../build/buildWorker.js";
 import { resolveAlwaysExternal } from "../build/externals.js";
 import { createContextArchive, getArchiveSize } from "../deploy/archiveContext.js";
 import { createBundleArchive } from "../deploy/bundleArchive.js";
+import { createBuildEnvVarReport } from "../build/envVarReport.js";
+import {
+  countBuildVariables,
+  printBuildVariablesCount,
+  reportBuildEnvVars,
+} from "../deploy/buildEnvVarReport.js";
 import {
   readBuildEnvVars,
   skippedSyncWarning,
@@ -584,6 +590,8 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
   }
 
   const serverEnvVars = await readBuildEnvVars(projectClient.client, resolvedConfig.project);
+  // Extensions can delete from the manifest's env, which is this object
+  const buildVariableCount = countBuildVariables(serverEnvVars.variables);
   loadDotEnvVars(resolvedConfig.workingDir, options.envFile);
 
   const destination = getTmpDir(resolvedConfig.workingDir, "build", options.dryRun);
@@ -991,6 +999,8 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
   } else {
     $spinner.stop(`Successfully deployed version ${version}${deploySuffix}`);
   }
+
+  printBuildVariablesCount(buildVariableCount, options.plain);
 
   const taskCount = deploymentWithWorker.worker?.tasks.length ?? 0;
 
@@ -1671,6 +1681,8 @@ async function handleLocalBundleDeploy({
   }
 
   const serverEnvVars = await readBuildEnvVars(apiClient, config.project);
+  // Extensions can delete from the manifest's env, which is this object
+  const buildVariableCount = countBuildVariables(serverEnvVars.variables);
   loadDotEnvVars(config.workingDir, options.envFile);
 
   // Keep the bundle dir around on dry runs so the printed path is inspectable
@@ -1678,6 +1690,8 @@ async function handleLocalBundleDeploy({
   const forcedExternals = await resolveAlwaysExternal(apiClient);
 
   const $buildSpinner = spinner({ plain: options.plain });
+
+  const envVarReport = createBuildEnvVarReport();
 
   const [buildError, buildManifest] = await tryCatch(
     buildWorker({
@@ -1690,6 +1704,7 @@ async function handleLocalBundleDeploy({
       envVars: serverEnvVars.variables,
       allowEmptyEnvironmentVariableValues:
         serverEnvVars.allowEmptyEnvironmentVariableValues === true,
+      envVarReport,
       forcedExternals,
       plain: options.plain,
       listener: {
@@ -1737,6 +1752,7 @@ async function handleLocalBundleDeploy({
     (branch && (Object.keys(parentVars).length > 0 || Object.keys(secretParentVars).length > 0));
 
   let skippedSyncCount = 0;
+  let parentSynced = false;
 
   if (!options.skipSyncEnvVars) {
     if (hasVarsToSync) {
@@ -1757,6 +1773,7 @@ async function handleLocalBundleDeploy({
       }
 
       skippedSyncCount = uploadResult.data.skippedCount;
+      parentSynced = uploadResult.data.parentSynced;
 
       logger.debug("Synced environment variables with the server");
     }
@@ -1925,6 +1942,10 @@ async function handleLocalBundleDeploy({
 
   warnAboutSkippedSyncs(skippedSyncCount, rawDeploymentLink);
 
+  if (!options.skipSyncEnvVars) {
+    await reportBuildEnvVars(apiClient, deployment.id, envVarReport, { parentSynced });
+  }
+
   warnAboutCanceledDeployments(deployment.canceledDeployments, options.externalId);
 
   setDeploymentGithubActionsOutput({
@@ -1956,6 +1977,7 @@ async function handleLocalBundleDeploy({
     options,
     rawDeploymentLink,
     rawTestLink,
+    buildVariableCount,
   });
 }
 
@@ -2459,12 +2481,14 @@ async function followBuildServerDeployment({
   options,
   rawDeploymentLink,
   rawTestLink,
+  buildVariableCount,
 }: {
   deployment: Pick<InitializeDeploymentResponseBody, "version">;
   eventStream: NonNullable<InitializeDeploymentResponseBody["eventStream"]>;
   options: DeployCommandOptions;
   rawDeploymentLink: string;
   rawTestLink: string;
+  buildVariableCount?: number;
 }): Promise<never> {
   const renderer = createBuildLogRenderer({
     mode: resolveBuildLogsMode(options.buildLogs, buildLogsEnv(options)),
@@ -2544,6 +2568,10 @@ async function followBuildServerDeployment({
         log.info(
           `This deployment was not automatically promoted. You can promote in the dashboard or via the promote command, e.g, \`npx trigger.dev promote ${deployment.version}\`.`
         );
+      }
+
+      if (buildVariableCount !== undefined) {
+        printBuildVariablesCount(buildVariableCount, options.plain);
       }
 
       if (!isLinksSupported) {

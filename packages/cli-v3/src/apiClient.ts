@@ -8,6 +8,7 @@ import type {
   ImportEnvironmentVariablesRequestBody,
   InitializeDeploymentRequestBody,
   SetSecretProxyVariableRequestBody,
+  ReportBuildEnvironmentVariablesRequestBody,
   StartDeploymentIndexingRequestBody,
   TriggerTaskRequestBody,
   UpsertBranchRequestBody,
@@ -878,6 +879,29 @@ export class CliApiClient {
         headers: this.getHeaders(),
         body: JSON.stringify(body),
       }
+    );
+  }
+
+  async reportBuildEnvironmentVariables(
+    id: string,
+    body: ReportBuildEnvironmentVariablesRequestBody,
+    timeoutMs = 10_000
+  ) {
+    if (!this.accessToken) {
+      throw new Error("reportBuildEnvironmentVariables: No access token");
+    }
+
+    return wrapZodFetch(
+      z.object({ success: z.boolean() }),
+      `${this.apiURL}/api/v1/deployments/${id}/build-env-var-report`,
+      {
+        method: "POST",
+        headers: this.getHeaders(),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      // One retry: a 5xx here is a lock wait or a rare deadlock with a bulk edit
+      { retry: { maxAttempts: 2, minTimeoutInMs: 500, maxTimeoutInMs: 2000, factor: 2 } }
     );
   }
 

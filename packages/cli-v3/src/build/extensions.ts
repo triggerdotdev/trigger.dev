@@ -12,11 +12,13 @@ import { logger } from "../utilities/logger.js";
 import { resolveModule } from "./resolveModule.js";
 import { log } from "@clack/prompts";
 import { spinner } from "../utilities/windows.js";
+import { type BuildEnvVarReport, createBuildEnvVarReport } from "./envVarReport.js";
 
 export interface InternalBuildContext extends BuildContext {
   getLayers(): BuildLayer[];
   clearLayers(): void;
   readonly allowEmptyEnvironmentVariableValues: boolean;
+  readonly envVarReport: BuildEnvVarReport;
   getPlugins(): RegisteredPlugin[];
   appendExtension(extension: BuildExtension): void;
   prependExtension(extension: BuildExtension): void;
@@ -58,7 +60,11 @@ export async function notifyExtensionOnBuildComplete(
 export function createBuildContext(
   target: BuildTarget,
   config: ResolvedConfig,
-  options?: { logger?: BuildLogger; allowEmptyEnvironmentVariableValues?: boolean }
+  options?: {
+    logger?: BuildLogger;
+    allowEmptyEnvironmentVariableValues?: boolean;
+    envVarReport?: BuildEnvVarReport;
+  }
 ): InternalBuildContext {
   const layers: BuildLayer[] = [];
   const registeredPlugins: RegisteredPlugin[] = [];
@@ -79,6 +85,7 @@ export function createBuildContext(
   return {
     target,
     allowEmptyEnvironmentVariableValues: options?.allowEmptyEnvironmentVariableValues === true,
+    envVarReport: options?.envVarReport ?? createBuildEnvVarReport(),
     config: config,
     workingDir: config.workingDir,
     addLayer(layer) {
@@ -125,12 +132,56 @@ function applyContextLayersToManifest(
   manifest: BuildManifest
 ): BuildManifest {
   for (const layer of context.getLayers()) {
+    recordSyncedNames(layer, manifest, context);
     manifest = applyLayerToManifest(layer, manifest, context.allowEmptyEnvironmentVariableValues);
   }
 
   context.clearLayers();
 
   return manifest;
+}
+
+function recordSyncedNames(
+  layer: BuildLayer,
+  manifest: BuildManifest,
+  context: InternalBuildContext
+) {
+  const report = context.envVarReport;
+  const buckets = [
+    [layer.deploy?.env, report.synced],
+    [layer.deploy?.secretEnv, report.synced],
+    [layer.deploy?.parentEnv, report.syncedParent],
+    [layer.deploy?.secretParentEnv, report.syncedParent],
+  ] as const;
+
+  for (const [values, names] of buckets) {
+    for (const [key, value] of Object.entries(values ?? {})) {
+      if (
+        layerWritesVariable(
+          layer,
+          manifest,
+          key,
+          value,
+          context.allowEmptyEnvironmentVariableValues
+        )
+      ) {
+        names.add(key);
+      }
+    }
+  }
+}
+
+function layerWritesVariable(
+  layer: BuildLayer,
+  manifest: BuildManifest,
+  key: string,
+  value: string | null | undefined,
+  allowEmptyValues: boolean
+): value is string {
+  return (
+    shouldSyncEnvironmentVariableValue(value, allowEmptyValues) &&
+    (layer.deploy?.override === true || manifest.deploy.env?.[key] === undefined)
+  );
 }
 
 function shouldSyncEnvironmentVariableValue(
@@ -164,11 +215,7 @@ function applyLayerToManifest(
     $manifest.deploy.sync.parentEnv ??= {};
 
     for (const [key, value] of Object.entries(layer.deploy.env)) {
-      if (!shouldSyncEnvironmentVariableValue(value, allowEmptyValues)) {
-        continue;
-      }
-
-      if (layer.deploy.override || $manifest.deploy.env[key] === undefined) {
+      if (layerWritesVariable(layer, $manifest, key, value, allowEmptyValues)) {
         const existingValue = $manifest.deploy.env[key];
 
         if (existingValue !== value) {
@@ -184,11 +231,7 @@ function applyLayerToManifest(
     $manifest.deploy.sync.parentEnv ??= {};
 
     for (const [key, value] of Object.entries(layer.deploy.parentEnv)) {
-      if (!shouldSyncEnvironmentVariableValue(value, allowEmptyValues)) {
-        continue;
-      }
-
-      if (layer.deploy.override || $manifest.deploy.env[key] === undefined) {
+      if (layerWritesVariable(layer, $manifest, key, value, allowEmptyValues)) {
         const existingValue = $manifest.deploy.env[key];
 
         if (existingValue !== value) {
@@ -204,11 +247,7 @@ function applyLayerToManifest(
     $manifest.deploy.sync.secretEnv ??= {};
 
     for (const [key, value] of Object.entries(layer.deploy.secretEnv)) {
-      if (!shouldSyncEnvironmentVariableValue(value, allowEmptyValues)) {
-        continue;
-      }
-
-      if (layer.deploy.override || $manifest.deploy.env[key] === undefined) {
+      if (layerWritesVariable(layer, $manifest, key, value, allowEmptyValues)) {
         const existingValue = $manifest.deploy.env[key];
 
         if (existingValue !== value) {
@@ -224,11 +263,7 @@ function applyLayerToManifest(
     $manifest.deploy.sync.secretParentEnv ??= {};
 
     for (const [key, value] of Object.entries(layer.deploy.secretParentEnv)) {
-      if (!shouldSyncEnvironmentVariableValue(value, allowEmptyValues)) {
-        continue;
-      }
-
-      if (layer.deploy.override || $manifest.deploy.env[key] === undefined) {
+      if (layerWritesVariable(layer, $manifest, key, value, allowEmptyValues)) {
         const existingValue = $manifest.deploy.env[key];
 
         if (existingValue !== value) {

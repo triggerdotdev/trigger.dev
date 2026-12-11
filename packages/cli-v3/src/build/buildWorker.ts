@@ -32,6 +32,7 @@ import { writeJSONFile } from "../utilities/fileSystem.js";
 import { logBuildWorkerStart } from "./buildWorkerLogging.js";
 import { SdkVersionExtractor } from "./plugins.js";
 import { spinner } from "../utilities/windows.js";
+import type { BuildEnvVarReport } from "./envVarReport.js";
 
 type BuildWorkerEventListener = {
   onBundleStart?: () => void;
@@ -47,6 +48,7 @@ export type BuildWorkerOptions = {
   listener?: BuildWorkerEventListener;
   envVars?: Record<string, string>;
   allowEmptyEnvironmentVariableValues?: boolean;
+  envVarReport?: BuildEnvVarReport;
   rewritePaths?: boolean;
   forcedExternals?: string[];
   plain?: boolean;
@@ -66,6 +68,7 @@ export async function buildWorker(options: BuildWorkerOptions) {
   );
   const buildContext = createBuildContext(options.target, resolvedConfig, {
     allowEmptyEnvironmentVariableValues: options.allowEmptyEnvironmentVariableValues,
+    envVarReport: options.envVarReport,
     logger: options.plain
       ? {
           debug: (...args) => console.log(...args),
