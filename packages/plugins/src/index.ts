@@ -269,6 +269,19 @@ export type {
 } from "./securityNotices.js";
 
 export type {
+  AdminLink,
+  AdminPage,
+  AdminPageActionInput,
+  AdminPageActionResult,
+  AdminPageListing,
+  AdminPageRequest,
+  AdminPagesProvider,
+  AdminTable,
+  AdminTone,
+  AdminValue,
+} from "./adminUi.js";
+
+export type {
   AccessPolicyController,
   AccessPolicyBanCredentialChanges,
   AccessPolicyPlugin,
@@ -302,3 +315,11 @@ export type {
   DeploymentChecksPluginConfig,
   DeploymentDigestCheckMode,
 } from "./deploymentChecks.js";
+
+export type {
+  FeatureFlagChange,
+  FeatureFlagRulesController,
+  FeatureFlagRulesPlugin,
+  FeatureFlagRulesPluginConfig,
+  FeatureFlagValueCheck,
+} from "./featureFlagRules.js";

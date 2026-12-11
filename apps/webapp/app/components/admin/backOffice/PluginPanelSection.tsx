@@ -59,7 +59,9 @@ export function PluginPanelSection({ panel, errors, savedJustNow, isSubmitting }
           {panel.properties.map((property) => (
             <Property.Item key={property.label}>
               <Property.Label>{property.label}</Property.Label>
-              <Property.Value>{property.value}</Property.Value>
+              <Property.Value>
+                {typeof property.value === "string" ? property.value : property.value.text}
+              </Property.Value>
             </Property.Item>
           ))}
         </Property.Table>

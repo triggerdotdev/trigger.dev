@@ -1,3 +1,4 @@
+import type { AdminAction, AdminActionField, AdminPanel } from "./adminUi.js";
 import type { PluginDatabaseConfig } from "./databaseConfig.js";
 
 /**
@@ -36,32 +37,7 @@ export type SessionDecision =
 export type OrganizationJoinCheck = { organizationId: string };
 export type OrganizationJoinDecision = { allowed: true } | { allowed: false };
 
-/** A field the operator fills in before an action runs. */
-export type AdminActionField = {
-  name: string;
-  label: string;
-  kind: "text" | "textarea";
-  /** The field must equal this value, typed by the operator as confirmation. */
-  mustEqual?: string;
-  required?: boolean;
-};
-
-export type AdminAction = {
-  intent: string;
-  label: string;
-  variant: "primary" | "secondary" | "danger";
-  /** Shown above the fields before the operator confirms. */
-  warning?: string;
-  fields: AdminActionField[];
-};
-
-/** A section the host renders on an organization's back-office page. */
-export type AdminPanel = {
-  title: string;
-  /** Read-only facts shown in the section. */
-  properties: { label: string; value: string }[];
-  actions: AdminAction[];
-};
+export type { AdminAction, AdminActionField, AdminPanel };
 
 export type AdminActionInput = {
   organizationId: string;
