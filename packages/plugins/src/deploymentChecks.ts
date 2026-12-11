@@ -8,6 +8,11 @@ export type DeploymentCheckPlan = "gate" | "shadow" | "skip";
 export type DeploymentCheckDecisionInput = {
   organizationId: string;
   deploymentId: string;
+  /**
+   * Which step asks: finalize, where the answer decides whether the deploy waits for a check, or
+   * the job that checks it after it went live. Left out by hosts that predate it.
+   */
+  stage?: DeploymentCheckStage;
 };
 
 /**
@@ -72,10 +77,25 @@ export type DeploymentCheckResult = {
   reason?: string;
 };
 
+/**
+ * The organization's billing status and plan, as the host's billing client reports them. `type`
+ * and `code` are billing's own names for the plan, left out when billing didn't give one.
+ */
+export type DeploymentCheckBillingPlan = {
+  status: DeploymentAccessBillingStatus;
+  type?: string;
+  code?: string;
+};
+
 export type DeploymentChecksPluginConfig = {
   database: PluginDatabaseConfig;
   /** The organization's billing status, as the host's billing client reports it. */
   billingStatus(organizationId: string): Promise<DeploymentAccessBillingStatus>;
+  /**
+   * The organization's billing status and plan, from one lookup. Optional: without it, the plugin
+   * knows only the status.
+   */
+  billingPlan?(organizationId: string): Promise<DeploymentCheckBillingPlan>;
 };
 
 export interface DeploymentChecksController {

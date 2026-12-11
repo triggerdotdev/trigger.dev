@@ -288,6 +288,7 @@ export type {
 } from "./accessPolicy.js";
 
 export type {
+  DeploymentCheckBillingPlan,
   DeploymentCheckDecision,
   DeploymentCheckDecisionInput,
   DeploymentCheckImage,

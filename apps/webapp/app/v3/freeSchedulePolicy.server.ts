@@ -23,12 +23,14 @@ export async function resolvePlanState(organizationId: string): Promise<FreeSche
     return "not_configured";
   }
 
-  const plan = await getCurrentPlan(organizationId);
-  if (!plan) {
-    return "unknown";
-  }
+  return planStateOf(await getCurrentPlan(organizationId));
+}
 
-  const isPaying = plan.v3Subscription?.isPaying;
+/** The state of a plan the caller already read: unknown when billing gave none. */
+export function planStateOf(
+  plan: Awaited<ReturnType<typeof getCurrentPlan>>
+): Exclude<FreeSchedulePlanState, "not_configured"> {
+  const isPaying = plan?.v3Subscription?.isPaying;
   if (isPaying === true) return "paying";
   if (isPaying === false) return "non_paying";
   return "unknown";

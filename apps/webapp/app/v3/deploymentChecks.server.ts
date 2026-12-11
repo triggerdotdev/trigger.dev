@@ -2,6 +2,7 @@ import { getMeter, type Meter } from "@internal/tracing";
 import { Logger, type LogLevel } from "@trigger.dev/core/logger";
 import type {
   DeploymentAccessBillingStatus,
+  DeploymentCheckBillingPlan,
   DeploymentCheckDecision,
   DeploymentCheckOutcome,
   DeploymentCheckResult,
@@ -16,9 +17,9 @@ import { z } from "zod";
 import { prisma as defaultPrisma, type PrismaClientOrTransaction } from "~/db.server";
 import { env } from "~/env.server";
 import { logger } from "~/services/logger.server";
-import { isCloud } from "~/services/platform.v3.server";
+import { getCurrentPlan, isBillingConfigured, isCloud } from "~/services/platform.v3.server";
 import { singleton } from "~/utils/singleton";
-import { resolvePlanState } from "~/v3/freeSchedulePolicy.server";
+import { planStateOf, resolvePlanState } from "~/v3/freeSchedulePolicy.server";
 import { getRegistryConfig } from "~/v3/registryConfig.server";
 import {
   lookupDeploymentCheckTag,
@@ -109,7 +110,25 @@ function pluginConfig(): DeploymentChecksPluginConfig {
       readerConnectionLimit: 1,
     },
     billingStatus: billingStatusForChecks,
+    billingPlan: billingPlanForChecks,
   };
+}
+
+/**
+ * The org's billing status and plan from one lookup. As with the status alone, the status is
+ * unknown on Cloud when billing isn't configured.
+ */
+async function billingPlanForChecks(organizationId: string): Promise<DeploymentCheckBillingPlan> {
+  if (!isBillingConfigured()) return { status: isCloud() ? "unknown" : "not_configured" };
+  return checksBillingPlanOf(await getCurrentPlan(organizationId));
+}
+
+/** What the plugin gets for a plan the caller already read; unknown when billing gave none. */
+export function checksBillingPlanOf(
+  plan: Awaited<ReturnType<typeof getCurrentPlan>>
+): DeploymentCheckBillingPlan {
+  const billed = plan?.v3Subscription?.plan;
+  return { status: planStateOf(plan), type: billed?.type, code: billed?.code };
 }
 
 /** The org's billing status; unknown on Cloud when billing isn't configured. */
@@ -406,7 +425,7 @@ export async function runDeploymentCheck(
   let decision: DeploymentCheckDecision;
   try {
     decision = validDecision(
-      await controller.decide({ organizationId, deploymentId: deployment.id })
+      await controller.decide({ organizationId, deploymentId: deployment.id, stage: "job" })
     );
   } catch (error) {
     // Retried like any other error; the last attempt records it.
@@ -860,6 +879,7 @@ export async function gateDeployment(
       await checks.decide({
         organizationId: deployment.organizationId,
         deploymentId: deployment.id,
+        stage: "finalize",
       })
     );
   } catch (error) {

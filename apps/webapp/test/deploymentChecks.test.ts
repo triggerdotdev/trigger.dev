@@ -11,6 +11,7 @@ import type {
 } from "@trigger.dev/plugins";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  checksBillingPlanOf,
   createDeploymentChecksWorker,
   deploymentCheckJob,
   deploymentCheckTelemetry,
@@ -124,6 +125,43 @@ async function createDeployment(
   });
   return { organization, project, deployment };
 }
+
+describe("checksBillingPlanOf", () => {
+  type CurrentPlan = Parameters<typeof checksBillingPlanOf>[0];
+  // Only the fields the mapping reads; billing's real answer carries many more.
+  const current = (v3Subscription: Record<string, unknown> | undefined) =>
+    ({ subscription: undefined, v3Subscription }) as unknown as CurrentPlan;
+
+  it("passes the status with billing's plan type and code", () => {
+    // Catches: the type and code swapped or read from the wrong place, so the plugin sees another
+    // plan than the one billing reported.
+    expect(
+      checksBillingPlanOf(current({ isPaying: true, plan: { type: "type_a", code: "code_a" } }))
+    ).toEqual({ status: "paying", type: "type_a", code: "code_a" });
+    expect(
+      checksBillingPlanOf(current({ isPaying: false, plan: { type: "type_b", code: "code_b" } }))
+    ).toEqual({ status: "non_paying", type: "type_b", code: "code_b" });
+  });
+
+  it("says unknown when billing gave no answer or didn't say whether the org pays", () => {
+    // Catches: a failed billing lookup read as paying or as free.
+    expect(checksBillingPlanOf(undefined)).toEqual({
+      status: "unknown",
+      type: undefined,
+      code: undefined,
+    });
+    expect(checksBillingPlanOf(current(undefined))).toEqual({
+      status: "unknown",
+      type: undefined,
+      code: undefined,
+    });
+    expect(checksBillingPlanOf(current({ plan: { type: "type_a", code: "code_a" } }))).toEqual({
+      status: "unknown",
+      type: "type_a",
+      code: "code_a",
+    });
+  });
+});
 
 describe("deployment checks", () => {
   postgresTest(
@@ -609,7 +647,11 @@ describe("deployment checks", () => {
     expect(skipped.checks).toHaveLength(0);
     expect(skipped.lookups).toHaveLength(0);
     expect(skipped.decisions).toEqual([
-      { organizationId: skipped.organization.id, deploymentId: skipped.deployment.id },
+      {
+        organizationId: skipped.organization.id,
+        deploymentId: skipped.deployment.id,
+        stage: "job",
+      },
     ]);
 
     // A stored reference without a digest is checked by its tag.

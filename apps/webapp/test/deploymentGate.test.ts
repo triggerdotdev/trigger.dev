@@ -1,5 +1,6 @@
 import type {
   DeploymentCheckDecision,
+  DeploymentCheckDecisionInput,
   DeploymentCheckInput,
   DeploymentCheckResult,
   DeploymentChecksController,
@@ -64,12 +65,14 @@ function plugin(
 ) {
   const answers = results.length > 0 ? results : [PASS];
   const checks: DeploymentCheckInput[] = [];
+  const decideInputs: DeploymentCheckDecisionInput[] = [];
   let decided = 0;
   const controller: DeploymentChecksController = {
     // Plugin reasons the count may name; tests use made-up ones. Listing a webapp label doesn't
     // let a plugin use it.
     reasons: ["test_busy", "test_blocked", "image_missing", "webapp_error"],
-    async decide() {
+    async decide(input) {
+      decideInputs.push(input);
       decided++;
       if (decision instanceof Error) throw decision;
       return decision;
@@ -79,7 +82,7 @@ function plugin(
       return answers[Math.min(checks.length, answers.length) - 1]!;
     },
   };
-  return { controller, checks, decided: () => decided };
+  return { controller, checks, decideInputs, decided: () => decided };
 }
 
 function deps(
@@ -130,6 +133,8 @@ describe("gateDeployment", () => {
       expect(p.checks).toHaveLength(0);
       expect(d.extended).toEqual([]);
       expect(await decisions(d.metrics)).toBe(0);
+      // Finalize passes the stage it asks from.
+      expect(p.decideInputs).toEqual([expect.objectContaining({ stage: "finalize" })]);
     }
   });
 
