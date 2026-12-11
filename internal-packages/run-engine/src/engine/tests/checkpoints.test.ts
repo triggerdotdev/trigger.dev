@@ -1163,6 +1163,13 @@ describe("RunEngine checkpoints", () => {
       });
       expect(dequeuedParentAfterCheckpoint.length).toBe(1);
       assertNonNullable(dequeuedParentAfterCheckpoint[0]);
+      expect(dequeuedParentAfterCheckpoint[0].checkpoint).toBeDefined();
+      expect(dequeuedParentAfterCheckpoint[0].completedWaitpoints.length).toBe(3);
+      for (const waitpoint of dequeuedParentAfterCheckpoint[0].completedWaitpoints) {
+        expect(waitpoint.output).toBeUndefined();
+        expect(waitpoint.outputType).toBeUndefined();
+        expect(waitpoint.outputIsError).toBe(false);
+      }
 
       // Create an attempt
       const parentResumed = await engine.continueRunExecution({

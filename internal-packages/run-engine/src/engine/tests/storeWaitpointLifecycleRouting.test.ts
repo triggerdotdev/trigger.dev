@@ -303,8 +303,9 @@ describe("storeWaitpointLifecycleRouting", () => {
           )[0]!;
           expect(restored.checkpoint?.location).toBe("shared-location");
           expect(restored.completedWaitpoints).toMatchObject([
-            { id: sharedId, output: '{"shared":true}', completedByTaskRun: { id: child.id } },
+            { id: sharedId, completedByTaskRun: { id: child.id } },
           ]);
+          expect(restored.completedWaitpoints[0]).not.toHaveProperty("output");
           await engine.startRunAttempt({ runId: old.run.id, snapshotId: restored.snapshot.id });
           for (const { run, attempt } of parents.slice(0, 2)) {
             const latest = (await engine.getRunExecutionData({ runId: run.id }))!;
@@ -1303,7 +1304,9 @@ describe("storeWaitpointLifecycleRouting", () => {
         table.resume = resumed.reads.map((n) => n > 0);
         if (name !== "continued") {
           const dequeued = await phase(child, () => dequeueParent(parent.id, `${name}_restore`));
-          expectChildOutput(dequeued.result.completedWaitpoints, child, '{"v":1}');
+          const dequeuedEntries = childEntries(dequeued.result.completedWaitpoints, child);
+          expect(dequeuedEntries).toMatchObject([{ completedByTaskRun: { id: child.id } }]);
+          expect(dequeuedEntries[0]).not.toHaveProperty("output");
           table.dequeue = dequeued.reads;
           const snapshotId = dequeued.result.snapshot.id;
           const started = await phase(child, () =>

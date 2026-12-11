@@ -1066,7 +1066,9 @@ export class DequeueSystem {
                 templateKey: taskImage?.templateKey ?? undefined,
                 machineName: taskImage?.machineName,
                 checkpoint: dequeueCheckpointFromRow(snapshot.checkpoint),
-                completedWaitpoints: snapshot.completedWaitpoints,
+                completedWaitpoints: snapshot.completedWaitpoints.map(
+                  ({ output: _output, outputType: _outputType, ...waitpoint }) => waitpoint
+                ),
                 backgroundWorker: {
                   id: result.worker.id,
                   friendlyId: result.worker.friendlyId,
