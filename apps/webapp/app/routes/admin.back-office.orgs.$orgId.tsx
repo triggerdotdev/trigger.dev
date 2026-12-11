@@ -3,6 +3,15 @@ import { useEffect } from "react";
 import { z } from "zod";
 import { redirect, typedjson, useTypedActionData, useTypedLoaderData } from "remix-typedjson";
 import {
+  ALLOWED_REGIONS_INTENT,
+  ALLOWED_REGIONS_SAVED_VALUE,
+  AllowedRegionsSection,
+} from "~/components/admin/backOffice/AllowedRegionsSection";
+import {
+  handleAllowedRegionsAction,
+  loadAllowedRegionsProjects,
+} from "~/components/admin/backOffice/AllowedRegionsSection.server";
+import {
   API_RATE_LIMIT_INTENT,
   API_RATE_LIMIT_SAVED_VALUE,
   ApiRateLimitSection,
@@ -101,9 +110,11 @@ export const loader = dashboardLoader(
 
     const webhookLimits = webhookLimitsFromConfig(org.webhookLimitsConfig);
     const pluginPanel = await getOrganizationAdminPanel(org.id);
+    const allowedRegionsProjects = await loadAllowedRegionsProjects(org.id);
 
     return typedjson({
       org,
+      allowedRegionsProjects,
       apiEffective,
       batchEffective,
       bufferEffective,
@@ -169,6 +180,19 @@ export const action = dashboardAction(
       );
     }
 
+    if (intent === ALLOWED_REGIONS_INTENT) {
+      const result = await handleAllowedRegionsAction(formData, orgId, user.id);
+      if (!result.ok) {
+        return typedjson(
+          { section: ALLOWED_REGIONS_SAVED_VALUE, errors: result.errors },
+          { status: 400 }
+        );
+      }
+      return redirect(
+        `/admin/back-office/orgs/${orgId}?${SAVED_QUERY_KEY}=${ALLOWED_REGIONS_SAVED_VALUE}`
+      );
+    }
+
     if (intent === WEBHOOK_LIMITS_INTENT) {
       const result = await handleWebhookLimitsAction(formData, orgId, user.id);
       if (!result.ok) {
@@ -226,8 +250,15 @@ export const action = dashboardAction(
 );
 
 export default function BackOfficeOrgPage() {
-  const { org, apiEffective, batchEffective, bufferEffective, webhookLimits, pluginPanel } =
-    useTypedLoaderData<typeof loader>();
+  const {
+    org,
+    allowedRegionsProjects,
+    apiEffective,
+    batchEffective,
+    bufferEffective,
+    webhookLimits,
+    pluginPanel,
+  } = useTypedLoaderData<typeof loader>();
   const actionData = useTypedActionData<typeof action>();
   const navigation = useNavigation();
   const submittingIntent = navigation.formData?.get("intent");
@@ -242,6 +273,8 @@ export default function BackOfficeOrgPage() {
     navigation.state !== "idle" && submittingIntent === BUFFER_RATE_LIMIT_INTENT;
   const isSubmittingMaxProjects =
     navigation.state !== "idle" && submittingIntent === MAX_PROJECTS_INTENT;
+  const isSubmittingAllowedRegions =
+    navigation.state !== "idle" && submittingIntent === ALLOWED_REGIONS_INTENT;
   const isSubmittingSupportAccess =
     navigation.state !== "idle" && submittingIntent === SUPPORT_ACCESS_INTENT;
   const isSubmittingWebhookLimits =
@@ -331,6 +364,13 @@ export default function BackOfficeOrgPage() {
         errors={errorSection === MAX_PROJECTS_SAVED_VALUE ? errors : null}
         savedJustNow={savedSection === MAX_PROJECTS_SAVED_VALUE}
         isSubmitting={isSubmittingMaxProjects}
+      />
+
+      <AllowedRegionsSection
+        projects={allowedRegionsProjects}
+        errors={errorSection === ALLOWED_REGIONS_SAVED_VALUE ? errors : null}
+        savedJustNow={savedSection === ALLOWED_REGIONS_SAVED_VALUE}
+        isSubmitting={isSubmittingAllowedRegions}
       />
 
       <WebhookLimitsSection
