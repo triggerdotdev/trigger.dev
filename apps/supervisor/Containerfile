@@ -11,7 +11,9 @@ WORKDIR /app
 FROM node-24-alpine AS pruner
 
 COPY --chown=node:node . .
-RUN npx -q turbo@2.10.0 prune --scope=supervisor --docker
+RUN TURBO_VERSION="$(sed -n 's/^  turbo@\([0-9][^:]*\):$/\1/p' pnpm-lock.yaml | sort -u)"; \
+    case "$TURBO_VERSION" in ""|*[!0-9A-Za-z.-]*) echo "expected one turbo version in pnpm-lock.yaml, got: '$TURBO_VERSION'" >&2; exit 1;; esac; \
+    npx -q "turbo@${TURBO_VERSION}" prune --scope=supervisor --docker
 
 FROM node-24-alpine AS base
 
