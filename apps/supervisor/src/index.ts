@@ -62,6 +62,7 @@ import {
   WarmStartVerificationService,
   type WarmStartTimings,
 } from "./services/warmStartVerificationService.js";
+import { restoreRequestBody } from "./restoreRequestBody.js";
 import { extractTraceparent, getRunnerId } from "./util.js";
 import { Redis } from "ioredis";
 import { BackpressureMonitor } from "./backpressure/backpressureMonitor.js";
@@ -656,7 +657,7 @@ class ManagedSupervisor {
               return;
             }
 
-            const { checkpoint, ...rest } = message;
+            const { checkpoint } = message;
 
             if (
               this.workloadNetworkFor(message) === "proxy" &&
@@ -694,10 +695,7 @@ class ManagedSupervisor {
                 const didRestore = await this.checkpointClient.restoreRun({
                   runFriendlyId: message.run.friendlyId,
                   snapshotFriendlyId: message.snapshot.friendlyId,
-                  body: {
-                    ...rest,
-                    checkpoint,
-                  },
+                  body: restoreRequestBody(message, checkpoint),
                 });
                 recordPhaseSince("restore", restoreStart, undefined);
                 setExtra(fromContext(), "did_restore", didRestore);
