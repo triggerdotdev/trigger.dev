@@ -314,6 +314,71 @@ describe("runAttemptSystem.resolveTaskRunContext controlPlaneResolver (single-DB
     }
   );
 
+  containerTest.for([
+    {
+      name: "base region of a v2 worker queue",
+      workerQueue: "us-east-1:v2:ondemand:fresh:container:stable",
+      region: null,
+      environmentType: "PRODUCTION" as const,
+      expected: "us-east-1",
+    },
+    {
+      name: "stored region over the worker queue",
+      workerQueue: "us-east-1:v2:ondemand:fresh:container:stable",
+      region: "eu-central-1",
+      environmentType: "PRODUCTION" as const,
+      expected: "eu-central-1",
+    },
+    {
+      name: "legacy plain worker queue unchanged",
+      workerQueue: "us-east-1",
+      region: null,
+      environmentType: "PRODUCTION" as const,
+      expected: "us-east-1",
+    },
+    {
+      name: "no region in development",
+      workerQueue: "main",
+      region: null,
+      environmentType: "DEVELOPMENT" as const,
+      expected: undefined,
+    },
+  ])(
+    "resolveTaskRunContext reports $name as run.region",
+    async ({ workerQueue, region, environmentType, expected }, { prisma, redisOptions }) => {
+      const environment = await setupAuthenticatedEnvironment(prisma, environmentType);
+      const engine = new RunEngine(createEngineOptions(redisOptions, prisma));
+
+      try {
+        const runId = "run_rtc_region";
+        await prisma.taskRun.create({
+          data: {
+            id: runId,
+            engine: "V2",
+            status: "PENDING",
+            friendlyId: generateFriendlyId("run"),
+            runtimeEnvironmentId: environment.id,
+            organizationId: environment.organizationId,
+            projectId: environment.projectId,
+            taskIdentifier: "rtc-task",
+            payload: "{}",
+            payloadType: "application/json",
+            queue: "task/rtc-task",
+            traceId: "trace_rtc_region",
+            spanId: "span_rtc_region",
+            workerQueue,
+            region,
+          },
+        });
+
+        const context = await engine.runAttemptSystem.resolveTaskRunContext(runId);
+        expect(context.run.region).toBe(expected);
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
   containerTest(
     "resolveTaskRunContext surfaces a clean 404 when the env has vanished (resolveAuthenticatedEnv null)",
     async ({ prisma, redisOptions }) => {

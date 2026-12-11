@@ -9,6 +9,7 @@ import {
 import type { RedisOptions } from "@internal/redis";
 import { startSpan, type Counter } from "@internal/tracing";
 import { tryCatch } from "@trigger.dev/core/utils";
+import { regionForDisplay } from "@trigger.dev/core/v3/workers";
 import { computeOnlyReason, sanitizeError } from "@trigger.dev/core/v3";
 import { assertNever } from "assert-never";
 import type {
@@ -298,6 +299,7 @@ export class RunAttemptSystem {
           rootTaskRunId: true,
           batchId: true,
           workerQueue: true,
+          region: true,
         },
       }
     );
@@ -357,7 +359,8 @@ export class RunAttemptSystem {
         priority: run.priorityMs === 0 ? undefined : run.priorityMs / 1_000,
         parentTaskRunId: run.parentTaskRunId ? RunId.toFriendlyId(run.parentTaskRunId) : undefined,
         rootTaskRunId: run.rootTaskRunId ? RunId.toFriendlyId(run.rootTaskRunId) : undefined,
-        region: env.type !== "DEVELOPMENT" ? run.workerQueue : undefined,
+        region:
+          env.type !== "DEVELOPMENT" ? regionForDisplay(run.region, run.workerQueue) : undefined,
       },
       attempt: {
         number: run.attemptNumber ?? 1,
@@ -732,7 +735,10 @@ export class RunAttemptSystem {
               rootTaskRunId: updatedRun.rootTaskRunId
                 ? RunId.toFriendlyId(updatedRun.rootTaskRunId)
                 : undefined,
-              region: env.type !== "DEVELOPMENT" ? updatedRun.workerQueue : undefined,
+              region:
+                env.type !== "DEVELOPMENT"
+                  ? regionForDisplay(updatedRun.region, updatedRun.workerQueue)
+                  : undefined,
               realtimeStreamsVersion: updatedRun.realtimeStreamsVersion ?? undefined,
             },
             task,

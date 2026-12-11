@@ -1,45 +1,16 @@
 import {
+  baseWorkerQueue,
   legacyScheduledWorkerQueue,
   scheduledWorkerQueue,
   WORKER_QUEUE_VERSION,
   type WorkerQueueClass,
 } from "@trigger.dev/core/v3/workers";
 
-export { SCHEDULED_WORKER_QUEUE_SUFFIX } from "@trigger.dev/core/v3/workers";
-
-/**
- * Recover the base region a worker queue belongs to by stripping any split
- * suffix (e.g. `us-nyc-3:scheduled` -> `us-nyc-3`). Region/masterQueue names are
- * either `<name>` or `<projectId>-<name>` and never contain a colon, so the
- * region is everything before the first `:`. Use this wherever a worker queue is
- * read as a region — for display, filtering, or as a region override — so
- * scheduled-split runs group under their real region instead of a phantom one.
- * Idempotent; returns the input unchanged when there's no suffix. A nullish
- * worker queue (e.g. from a synthetic run snapshot) passes straight through.
- */
-export function baseWorkerQueue(workerQueue: string): string;
-export function baseWorkerQueue(workerQueue: string | null | undefined): string | null | undefined;
-export function baseWorkerQueue(workerQueue: string | null | undefined): string | null | undefined {
-  if (workerQueue == null) {
-    return workerQueue;
-  }
-
-  const colon = workerQueue.indexOf(":");
-  return colon === -1 ? workerQueue : workerQueue.slice(0, colon);
-}
-
-/**
- * User-facing region for read surfaces: the explicit geo region if set, else the
- * region derived from the worker queue, else undefined. Use everywhere a run's
- * region is displayed so an empty queue never surfaces as `""` and all surfaces
- * agree. Not for query keys — those want the raw worker queue, not this fallback.
- */
-export function regionForDisplay(
-  region: string | null | undefined,
-  workerQueue: string | null | undefined
-): string | undefined {
-  return region || (workerQueue ? baseWorkerQueue(workerQueue) : undefined);
-}
+export {
+  baseWorkerQueue,
+  regionForDisplay,
+  SCHEDULED_WORKER_QUEUE_SUFFIX,
+} from "@trigger.dev/core/v3/workers";
 
 /** `TriggerSource` value used for runs originating from a schedule. */
 const SCHEDULE_TRIGGER_SOURCE = "schedule";

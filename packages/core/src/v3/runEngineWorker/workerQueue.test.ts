@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod/v4";
 import {
+  baseWorkerQueue,
   formatWorkerQueue,
   isV2WorkerQueue,
   parseWorkerQueue,
+  regionForDisplay,
   restoreWorkerQueue,
   scheduledWorkerQueue,
   WeightedWorkerQueueSubscriptions,
@@ -89,6 +91,33 @@ describe("worker queue names", () => {
     expect(scheduledWorkerQueue("us-east-1:v2:scheduled:restore:container:canary")).toBe(
       "us-east-1:v2:scheduled:restore:container:canary"
     );
+  });
+});
+
+describe("worker queue region", () => {
+  it.each([
+    ["us-east-1", "us-east-1"],
+    ["us-east-1:scheduled", "us-east-1"],
+    ["us-east-1:v2:ondemand:fresh:container:stable", "us-east-1"],
+    ["us-east-1:v2:scheduled:restore:compute:canary", "us-east-1"],
+    ["proj_abc-us-east-1:v2:ondemand:fresh:any:stable", "proj_abc-us-east-1"],
+  ])("derives the base region of %s", (name, region) => {
+    expect(baseWorkerQueue(name)).toBe(region);
+  });
+
+  it("passes nullish worker queues through", () => {
+    expect(baseWorkerQueue(null)).toBeNull();
+    expect(baseWorkerQueue(undefined)).toBeUndefined();
+  });
+
+  it("prefers the stored region and falls back to the worker queue base", () => {
+    expect(regionForDisplay("eu-central-1", "us-east-1:v2:ondemand:fresh:any:stable")).toBe(
+      "eu-central-1"
+    );
+    expect(regionForDisplay(null, "us-east-1:v2:ondemand:fresh:any:stable")).toBe("us-east-1");
+    expect(regionForDisplay("", "us-east-1")).toBe("us-east-1");
+    expect(regionForDisplay(null, "")).toBeUndefined();
+    expect(regionForDisplay(undefined, undefined)).toBeUndefined();
   });
 });
 
