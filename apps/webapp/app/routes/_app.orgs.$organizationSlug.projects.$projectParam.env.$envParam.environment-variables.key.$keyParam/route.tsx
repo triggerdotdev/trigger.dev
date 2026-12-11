@@ -18,6 +18,8 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { typedjson, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { ExitIcon } from "~/assets/icons/ExitIcon";
+import { envVarAvailabilityUiEnabled } from "~/v3/environmentVariables/availabilityFlag.server";
+import { availabilityLabels } from "~/v3/environmentVariables/availabilityView";
 import { EnvironmentCombo, environmentFullTitle } from "~/components/environments/EnvironmentLabel";
 import { Badge } from "~/components/primitives/Badge";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
@@ -159,6 +161,7 @@ export const loader = dashboardLoader(
         key: params.keyParam,
         branchSearch: searchParams[KEY_PANEL_BRANCH_SEARCH_PARAM],
         branchPage: searchParams[KEY_PANEL_BRANCH_PAGE_PARAM],
+        availabilityEnabled: envVarAvailabilityUiEnabled(),
       });
 
       // Withhold values (and the "who/when" metadata) for environments the role can't read,
@@ -454,6 +457,9 @@ export default function Page() {
                           {!variable.permissionDenied && (
                             <EnvironmentVariableUpdated variable={variable} />
                           )}
+                          {detail.availabilityEnabled && !variable.permissionDenied && (
+                            <PanelAvailability variable={variable} />
+                          )}
                         </>
                       ) : settingEnvironmentId === rowEnvironment.id ? (
                         <InlineValueEditor
@@ -535,6 +541,9 @@ export default function Page() {
                         </div>
                         {!variable.permissionDenied && (
                           <EnvironmentVariableUpdated variable={variable} />
+                        )}
+                        {detail.availabilityEnabled && !variable.permissionDenied && (
+                          <PanelAvailability variable={variable} />
                         )}
                       </Property.Value>
                     </Property.Item>
@@ -822,6 +831,17 @@ type Editing = {
   setEditingEnvironmentId: (environmentId: string) => void;
   stopEditing: () => void;
 };
+
+function PanelAvailability({ variable }: { variable: MaskedEnvironmentVariable }) {
+  return (
+    <div className="pt-1 text-xs text-text-dimmed">
+      Available in:{" "}
+      <span className={variable.availability === "none" ? undefined : "text-text-bright"}>
+        {availabilityLabels[variable.availability]}
+      </span>
+    </div>
+  );
+}
 
 /**
  * A set value in the panel: the value as the list shows it with edit and delete, or, while it is

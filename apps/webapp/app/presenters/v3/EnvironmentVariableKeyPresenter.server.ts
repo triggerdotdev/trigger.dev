@@ -1,5 +1,7 @@
 import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
 import { configuredVaultPolicy } from "~/services/secretProxy/placeholder.server";
+import { effectiveAvailability } from "~/v3/environmentVariables/availability";
+import { availabilityReading } from "~/v3/environmentVariables/availabilityView";
 import { boundedIn } from "@trigger.dev/database";
 import type { PrismaClient, PrismaReplicaClient } from "~/db.server";
 import { $replica, prisma } from "~/db.server";
@@ -29,6 +31,8 @@ const valueSelect = {
   isSecret: true,
   isProxyOnly: true,
   proxyConfig: true,
+  availableInRuns: true,
+  availableInBuilds: true,
 } as const;
 
 type ValueRecord = {
@@ -40,6 +44,8 @@ type ValueRecord = {
   isSecret: boolean;
   isProxyOnly: boolean;
   proxyConfig: unknown;
+  availableInRuns: boolean;
+  availableInBuilds: boolean;
 };
 
 type EnvironmentVariableKeyEnvironment = Pick<
@@ -51,6 +57,8 @@ export type EnvironmentVariableKeyDetail = {
   key: string;
   /** False when the key has no value in any environment the user can see. */
   exists: boolean;
+  /** Whether the panel shows where each value is available. */
+  availabilityEnabled: boolean;
   /**
    * One entry per environment that isn't a branch (Dev, Staging, the Preview base, Prod), in
    * the page's filter order. `variable` is null where the key isn't set.
@@ -87,6 +95,7 @@ export class EnvironmentVariableKeyPresenter {
     branchSearch,
     branchPage = 1,
     branchPageSize = DEFAULT_BRANCH_PAGE_SIZE,
+    availabilityEnabled = false,
   }: {
     userId: User["id"];
     projectId: Project["id"];
@@ -95,6 +104,7 @@ export class EnvironmentVariableKeyPresenter {
     branchSearch?: string;
     branchPage?: number;
     branchPageSize?: number;
+    availabilityEnabled?: boolean;
   }): Promise<EnvironmentVariableKeyDetail> {
     // Checks the user is a member of the project's organization, and leaves out archived
     // branches and other members' dev environments.
@@ -121,6 +131,7 @@ export class EnvironmentVariableKeyPresenter {
     const empty: EnvironmentVariableKeyDetail = {
       key,
       exists: false,
+      availabilityEnabled,
       environments: rowEnvironments.map((environment) => ({
         environment: toKeyEnvironment(environment),
         variable: null,
@@ -211,11 +222,11 @@ export class EnvironmentVariableKeyPresenter {
       environments
     );
     // A value in Vault through its parent is as unreadable as one in Vault itself.
-    const values: ValueRecord[] = [...environmentValues, ...branchValues].map((value) =>
+    const withVault = (value: ValueRecord): ValueRecord =>
       vaultPolicies.has(`${variable.id}:${value.environmentId}`)
         ? { ...value, isSecret: true }
-        : value
-    );
+        : value;
+    const values = [...environmentValues, ...branchValues].map(withVault);
 
     const repository = new EnvironmentVariablesRepository(this.#prismaClient, this.#replicaClient);
     const [{ values: plainValues, unavailableEnvironments }, usersById] = await Promise.all([
@@ -233,7 +244,8 @@ export class EnvironmentVariableKeyPresenter {
       environments.map((environment) => [environment.id, environment])
     );
 
-    const toVariable = (value: ValueRecord): EnvironmentVariableWithSetValues | null => {
+    const toVariable = (record: ValueRecord): EnvironmentVariableWithSetValues | null => {
+      const value = withVault(record);
       const environment = environmentsById.get(value.environmentId);
       // The value is set, but its environment's encryption key can't be used right now: the row
       // stays, without a value, as in the list.
@@ -267,6 +279,12 @@ export class EnvironmentVariableKeyPresenter {
             }
           : {}),
         ...(value.isProxyOnly ? configuredVaultPolicy(value.proxyConfig) : {}),
+        availability: availabilityReading(
+          effectiveAvailability(value, {
+            inVault: vault !== undefined,
+            environmentType: environment.type,
+          })
+        ),
         version: value.version,
         lastUpdatedBy,
         updatedByUser: user
@@ -293,6 +311,7 @@ export class EnvironmentVariableKeyPresenter {
     return {
       key: variable.key,
       exists: true,
+      availabilityEnabled,
       environments: environmentRows,
       branches: {
         variables: branchValues

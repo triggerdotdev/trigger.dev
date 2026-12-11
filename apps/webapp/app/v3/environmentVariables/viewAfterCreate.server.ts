@@ -58,6 +58,8 @@ export async function viewAfterCreate(
       });
 
   const next = new URL(url);
+  // The new value may not read as the availability filter.
+  next.searchParams.delete("availability");
   const { searchParams, view, switched } = viewAfterSave({
     searchParams: next.searchParams,
     environments,

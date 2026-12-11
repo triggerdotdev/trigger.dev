@@ -75,6 +75,8 @@ export type EnvironmentVariablesPageLoaderData = {
   /** Set for platform admins while Vault is on. `blocked` when the project has Vault values. */
   vaultDisable?: { blocked: boolean } | null;
   allowEmptyEnvironmentVariableValues: boolean;
+  availabilityEnabled: boolean;
+  availabilityCliVersion: string;
   environmentVariables: MaskedEnvironmentVariable[];
   environments: EnvironmentVariablesEnvironment[];
   // The environment filter in effect, and the environments it lists.
@@ -143,6 +145,7 @@ export function maskEnvironmentVariable(
     vaultConfiguredHosts: undefined,
     vaultConfiguredHeaders: undefined,
     vaultInherited: undefined,
+    availability: "runs-and-builds",
     permissionDenied: true,
     lastUpdatedBy: null,
     updatedByUser: null,

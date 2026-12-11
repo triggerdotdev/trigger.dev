@@ -13,7 +13,10 @@ import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/enviro
 import type { EnvironmentVariableUpdater } from "~/v3/environmentVariables/repository";
 import type { SyncEnvVarsMapping, EnvSlug } from "~/v3/vercel/vercelProjectIntegrationSchema";
 import { VercelIntegrationService } from "~/services/vercelIntegration.server";
-import { loadEnvironmentVariablesEnvironments } from "./environmentVariablesEnvironments.server";
+import {
+  loadEnvironmentVariablesEnvironments,
+  type EnvironmentVariablesEnvironment,
+} from "./environmentVariablesEnvironments.server";
 import { getReadableVariableValues } from "./readableVariableValues.server";
 import { countAttentionKeys } from "./environmentVariablesAttention.server";
 import {
@@ -29,6 +32,20 @@ type Result = Awaited<ReturnType<EnvironmentVariablesPresenter["call"]>>;
 import { agentVaultEnabled } from "~/v3/sandboxTasksFlag.server";
 import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
 import { configuredVaultPolicy } from "~/services/secretProxy/placeholder.server";
+import { effectiveAvailability } from "~/v3/environmentVariables/availability";
+import {
+  availabilityValueSql,
+  availabilityValueWhere,
+  withheldFromBuildsValueWhere,
+} from "~/v3/environmentVariables/availabilityFilter.server";
+import {
+  availabilityReading,
+  type AvailabilityFilter,
+} from "~/v3/environmentVariables/availabilityView";
+import { tryCatch } from "@trigger.dev/core/utils";
+import * as semver from "semver";
+import { logger } from "~/services/logger.server";
+import { cliReadsBuildEnvVars } from "~/v3/cliVersionPolicy.server";
 
 export type EnvironmentVariableWithSetValues = Result["environmentVariables"][number];
 
@@ -55,6 +72,11 @@ export class EnvironmentVariablesPresenter {
     sort,
     canRead,
     isOidcEnabled = async () => false,
+    availabilityEnabled = false,
+    availabilityFilter,
+    recentDeploysSince,
+    canReadDeployments,
+    availabilityCliVersion,
   }: {
     userId: User["id"];
     projectId: Project["id"];
@@ -74,11 +96,22 @@ export class EnvironmentVariablesPresenter {
     sort?: EnvironmentVariablesSort;
     /**
      * Whether the role can read an environment's values. With it, the result has the needs
-     * attention button's count for the environment that page opens on.
+     * attention button's count for the environment that page opens on, and the availability
+     * filter and the CLI note read only readable environments.
      */
     canRead?: (type: RuntimeEnvironmentType) => boolean;
     /** Whether the organization has OIDC, for the count's "Replace with OIDC" keys. */
     isOidcEnabled?: () => Promise<boolean>;
+    /** Whether the page shows where each value is available. */
+    availabilityEnabled?: boolean;
+    /** Only values whose availability reads as this. Ignored while availability is not shown. */
+    availabilityFilter?: AvailabilityFilter;
+    /** Deploys from then on count for the CLI note. */
+    recentDeploysSince?: Date;
+    /** Whether the role can read an environment's deployments. The CLI note reads only those. */
+    canReadDeployments?: (type: RuntimeEnvironmentType) => boolean;
+    /** The CLI version from which builds follow "Available in". Without it the note names no older CLI. */
+    availabilityCliVersion?: string;
   }) {
     const project = await this.#replicaClient.project.findFirst({
       select: {
@@ -166,10 +199,19 @@ export class EnvironmentVariablesPresenter {
     const listedEnvironments = sortedEnvironments.filter((env) =>
       filteredEnvironmentIds.has(env.id)
     );
+    const appliedAvailability = availabilityEnabled ? availabilityFilter : undefined;
+    const filterableEnvironments = listedEnvironments.filter((env) => canRead?.(env.type) ?? true);
+    const availabilityWhere = appliedAvailability
+      ? availabilityValueWhere(appliedAvailability, filterableEnvironments)
+      : undefined;
+    const valueWhere: Prisma.EnvironmentVariableValueWhereInput = {
+      environmentId: { in: boundedIn(environmentIds) },
+      ...(availabilityWhere ? { AND: [availabilityWhere] } : {}),
+    };
 
     const variableWhere: Prisma.EnvironmentVariableWhereInput = {
       projectId: project.id,
-      values: { some: { environmentId: { in: boundedIn(environmentIds) } } },
+      values: { some: valueWhere },
       ...(search ? { key: { contains: search, mode: "insensitive" } } : {}),
     };
 
@@ -181,7 +223,7 @@ export class EnvironmentVariablesPresenter {
     const projectHasNoVariables =
       totalCount === 0 &&
       !search &&
-      (filter === "all" ||
+      ((filter === "all" && !appliedAvailability) ||
         (await this.#replicaClient.environmentVariable.findFirst({
           select: { id: true },
           where: {
@@ -202,6 +244,9 @@ export class EnvironmentVariablesPresenter {
           environmentIds,
           search,
           direction: appliedSort === "updated" ? "desc" : "asc",
+          availabilityCondition: appliedAvailability
+            ? availabilityValueSql(appliedAvailability, filterableEnvironments)
+            : undefined,
           skip: (currentPage - 1) * pageSize,
           take: pageSize,
         })
@@ -221,12 +266,10 @@ export class EnvironmentVariablesPresenter {
             isSecret: true,
             isProxyOnly: true,
             proxyConfig: true,
+            availableInRuns: true,
+            availableInBuilds: true,
           },
-          where: {
-            environmentId: {
-              in: boundedIn(environmentIds),
-            },
-          },
+          where: valueWhere,
         },
       },
       where: sortedPageIds
@@ -324,6 +367,23 @@ export class EnvironmentVariablesPresenter {
         project.organization.featureFlags,
         this.#prismaClient
       ),
+      availabilityEnabled,
+      availabilityFilter: appliedAvailability,
+      // The filter matched nothing because the role can read none of the listed environments.
+      availabilityUnreadable:
+        appliedAvailability !== undefined &&
+        listedEnvironments.length > 0 &&
+        filterableEnvironments.length === 0,
+      availabilityOlderCli:
+        availabilityEnabled && recentDeploysSince && availabilityCliVersion
+          ? await this.#olderBuildCli(
+              await this.#withValuesWithheldFromBuilds(
+                filterableEnvironments.filter((env) => canReadDeployments?.(env.type) ?? true)
+              ),
+              recentDeploysSince,
+              availabilityCliVersion
+            )
+          : undefined,
       environmentVariables: environmentVariables.flatMap((environmentVariable) => {
         const rows = listedEnvironments.flatMap((env) => {
           const valueRecord = environmentVariable.values.find((v) => v.environmentId === env.id);
@@ -375,6 +435,12 @@ export class EnvironmentVariablesPresenter {
                   }
                 : {}),
               ...(valueRecord.isProxyOnly ? configuredVaultPolicy(valueRecord.proxyConfig) : {}),
+              availability: availabilityReading(
+                effectiveAvailability(valueRecord, {
+                  inVault: vault !== undefined,
+                  environmentType: env.type,
+                })
+              ),
               version: valueRecord.version,
               lastUpdatedBy,
               updatedByUser,
@@ -418,6 +484,118 @@ export class EnvironmentVariablesPresenter {
   }
 
   /**
+   * The environments with a value that only builds on an older CLI still read. A branch also
+   * counts for such a value of its Preview base when it does not override that key.
+   */
+  async #withValuesWithheldFromBuilds(environments: EnvironmentVariablesEnvironment[]) {
+    const nonDevelopment = environments.filter((env) => env.type !== "DEVELOPMENT");
+    if (nonDevelopment.length === 0) return [];
+    const branches = nonDevelopment.filter((env) => env.parentEnvironmentId !== null);
+    const bases = [...new Set(branches.map((env) => env.parentEnvironmentId!))].map((id) => ({
+      id,
+      type: "PREVIEW" as const,
+      parentEnvironmentId: null,
+    }));
+
+    const [error, withheld] = await tryCatch(
+      (async () => {
+        const own = await this.#replicaClient.environmentVariableValue.groupBy({
+          by: ["environmentId"],
+          where: withheldFromBuildsValueWhere(nonDevelopment),
+        });
+        const baseValues = bases.length
+          ? await this.#replicaClient.environmentVariableValue.findMany({
+              select: { environmentId: true, variableId: true },
+              where: withheldFromBuildsValueWhere(bases),
+            })
+          : [];
+        const overrides = baseValues.length
+          ? await this.#replicaClient.environmentVariableValue.findMany({
+              select: { environmentId: true, variableId: true },
+              where: {
+                environmentId: { in: boundedIn(branches.map((env) => env.id)) },
+                variableId: { in: boundedIn([...new Set(baseValues.map((v) => v.variableId))]) },
+              },
+            })
+          : [];
+        return { own, baseValues, overrides };
+      })()
+    );
+    if (error) {
+      logger.error("Failed to find values builds no longer read", { error });
+      return [];
+    }
+
+    const ownIds = new Set(withheld.own.map((value) => value.environmentId));
+    const overridden = new Set(withheld.overrides.map((v) => `${v.environmentId}:${v.variableId}`));
+    return nonDevelopment.filter(
+      (env) =>
+        ownIds.has(env.id) ||
+        withheld.baseValues.some(
+          (value) =>
+            value.environmentId === env.parentEnvironmentId &&
+            !overridden.has(`${env.id}:${value.variableId}`)
+        )
+    );
+  }
+
+  /**
+   * The oldest CLI among each listed environment's newest recent deploy, when it is older than
+   * the one builds honour availability from, and the environment it deployed to.
+   */
+  async #olderBuildCli(
+    environments: EnvironmentVariablesEnvironment[],
+    since: Date | undefined,
+    cliVersion: string | undefined
+  ): Promise<
+    | { version: string; environment: { type: RuntimeEnvironmentType; branchName: string | null } }
+    | undefined
+  > {
+    const deployed = environments.filter((env) => env.type !== "DEVELOPMENT");
+    if (!since || !cliVersion || deployed.length === 0) return undefined;
+
+    const [error, latest] = await tryCatch(
+      this.#replicaClient.$queryRaw<
+        { environmentId: string; cliVersion: string | null; workerCliVersion: string | null }[]
+      >`
+        SELECT environment."id" AS "environmentId", deploy."cliVersion", deploy."workerCliVersion"
+        FROM unnest(${deployed.map((env) => env.id)}::text[]) AS environment("id")
+        CROSS JOIN LATERAL (
+          SELECT wd."cliVersion", bw."cliVersion" AS "workerCliVersion"
+          FROM ${sqlDatabaseSchema}."WorkerDeployment" AS wd
+          LEFT JOIN ${sqlDatabaseSchema}."BackgroundWorker" AS bw ON bw."id" = wd."workerId"
+          WHERE wd."environmentId" = environment."id"
+            AND wd."createdAt" >= ${since}
+            AND (wd."cliVersion" IS NOT NULL OR bw."cliVersion" <> 'unknown')
+          ORDER BY wd."createdAt" DESC
+          LIMIT 1
+        ) AS deploy
+      `
+    );
+    if (error) {
+      logger.error("Failed to load the CLI version of recent deploys", { error });
+      return undefined;
+    }
+
+    const older = latest
+      .flatMap((deploy) =>
+        [deploy.cliVersion, deploy.workerCliVersion].flatMap((version) =>
+          version && semver.valid(version) && !cliReadsBuildEnvVars(version, cliVersion)
+            ? [{ version, environmentId: deploy.environmentId }]
+            : []
+        )
+      )
+      .sort((a, b) => semver.compare(a.version, b.version))[0];
+    const environment = older && deployed.find((env) => env.id === older.environmentId);
+    return older && environment
+      ? {
+          version: older.version,
+          environment: { type: environment.type, branchName: environment.branchName },
+        }
+      : undefined;
+  }
+
+  /**
    * One page of variable ids in update order, for a view `canSortEnvironmentVariablesView`
    * allows: one environment, or the Preview base plus one branch. Matches the alphabetical
    * page's filter: keys with a value in one of the environments, and the same case-insensitive
@@ -436,6 +614,7 @@ export class EnvironmentVariablesPresenter {
     projectId,
     environmentIds,
     search,
+    availabilityCondition,
     direction,
     skip,
     take,
@@ -443,6 +622,7 @@ export class EnvironmentVariablesPresenter {
     projectId: string;
     environmentIds: string[];
     search?: string;
+    availabilityCondition?: Prisma.Sql;
     direction: "asc" | "desc";
     skip: number;
     take: number;
@@ -464,6 +644,9 @@ export class EnvironmentVariablesPresenter {
             AND sv."key" ILIKE ${`%${search}%`}
         )) IS TRUE`
       : Prisma.empty;
+    const availabilitySql = availabilityCondition
+      ? Prisma.sql`AND ${availabilityCondition}`
+      : Prisma.empty;
     const valueOrder =
       direction === "desc"
         ? Prisma.sql`val."updatedAt" DESC, val."variableId" ASC`
@@ -475,6 +658,7 @@ export class EnvironmentVariablesPresenter {
         FROM ${sqlDatabaseSchema}."EnvironmentVariableValue" AS val
         WHERE val."environmentId" = ${environmentIds[0]}
           ${searchCondition}
+          ${availabilitySql}
         ORDER BY ${valueOrder}
         OFFSET ${skip}
         LIMIT ${take}
@@ -501,6 +685,7 @@ export class EnvironmentVariablesPresenter {
         FROM ${sqlDatabaseSchema}."EnvironmentVariableValue" AS val
         WHERE val."environmentId" = environment."id"
           ${searchCondition}
+          ${availabilitySql}
         ORDER BY ${valueOrder}
         LIMIT ${skip + take}
       ) AS candidate

@@ -24,6 +24,12 @@ import {
 } from "./environmentVariablesAttention.server";
 import { loadEnvironmentVariablesEnvironments } from "./environmentVariablesEnvironments.server";
 import { getReadableVariableValues } from "./readableVariableValues.server";
+import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
+import { effectiveAvailability } from "~/v3/environmentVariables/availability";
+import {
+  availabilityReading,
+  type AvailabilityReading,
+} from "~/v3/environmentVariables/availabilityView";
 
 const ATTENTION_PAGE_SIZE = 50;
 
@@ -46,6 +52,7 @@ export type AttentionRow = {
   isSecret: boolean;
   /** A secret known to be empty. */
   emptySecret?: true;
+  availability: AvailabilityReading;
   version: number;
   lastUpdatedBy: EnvironmentVariableUpdater | null;
   updatedByUser: { id: string; name: string; avatarUrl: string | null } | null;
@@ -225,7 +232,7 @@ export class EnvironmentVariablesAttentionPresenter {
 
   async #rows(
     projectId: string,
-    target: ListedEnvironment,
+    target: ListedEnvironment & { parentEnvironmentId: string | null },
     sources: ListedEnvironment[],
     pageKeys: Awaited<ReturnType<typeof attentionKeysPage>>,
     emptyIds: Set<string>,
@@ -278,6 +285,10 @@ export class EnvironmentVariablesAttentionPresenter {
             lastUpdatedBy: true,
             updatedAt: true,
             isSecret: true,
+            isProxyOnly: true,
+            proxyConfig: true,
+            availableInRuns: true,
+            availableInBuilds: true,
           },
           where: {
             environmentId: { in: boundedIn([target.id, ...sources.map((source) => source.id)]) },
@@ -287,6 +298,15 @@ export class EnvironmentVariablesAttentionPresenter {
       where: { projectId, id: { in: boundedIn(pageKeys.map((row) => row.id)) } },
     });
     const byId = new Map(variables.map((variable) => [variable.id, variable]));
+    const vaultPolicies = await effectiveVaultPolicies(
+      this.#replicaClient,
+      variables.flatMap((variable) =>
+        variable.values
+          .filter((value) => value.environmentId === target.id)
+          .map((value) => ({ ...value, variableId: variable.id }))
+      ),
+      [target]
+    );
 
     const userIds = new Set<string>();
     for (const variable of variables) {
@@ -334,6 +354,7 @@ export class EnvironmentVariablesAttentionPresenter {
             environment,
             value: "",
             isSecret: false,
+            availability: "runs",
             version: 0,
             lastUpdatedBy: null,
             updatedByUser: null,
@@ -369,6 +390,12 @@ export class EnvironmentVariablesAttentionPresenter {
           ...(valueUnavailable ? { valueUnavailable: true as const } : {}),
           ...(record.isSecret && emptyIds.has(variable.id) ? { emptySecret: true as const } : {}),
           isSecret: record.isSecret,
+          availability: availabilityReading(
+            effectiveAvailability(record, {
+              inVault: vaultPolicies.has(`${variable.id}:${target.id}`),
+              environmentType: target.type,
+            })
+          ),
           version: record.version,
           lastUpdatedBy,
           updatedByUser: user

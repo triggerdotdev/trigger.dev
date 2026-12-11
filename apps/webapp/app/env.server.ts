@@ -1181,6 +1181,7 @@ const EnvironmentSchema = z
     ENVVAR_AVAILABILITY_CLI_VERSION: z.string().optional(),
     DEPLOY_KEYS_BUILD_ENVVARS_ONLY_FROM: z.string().optional(),
     DEPLOY_CLI_VERSION_WARNING_LOOKBACK_DAYS: z.coerce.number().int().positive().max(365).catch(30),
+    ENVVAR_AVAILABILITY_UI_ENABLED: BoolEnv.default(false),
 
     // Verify the deploy image exists before promoting. Disable for out-of-band/air-gapped push. ECR only.
     DEPLOY_IMAGE_VERIFICATION_ENABLED: BoolEnv.default(true),

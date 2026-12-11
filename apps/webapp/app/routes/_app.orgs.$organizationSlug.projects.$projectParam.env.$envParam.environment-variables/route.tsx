@@ -6,6 +6,7 @@ import {
   VaultValueDialog,
 } from "./SecretProxy";
 import { agentVaultEnabled } from "~/v3/sandboxTasksFlag.server";
+import { envvarAvailabilityCliVersion } from "~/v3/cliVersionPolicyInstance.server";
 import {
   canDisableProjectVault,
   projectHasVaultValues,
@@ -56,6 +57,7 @@ import {
 } from "~/components/environments/EnvironmentLabel";
 import { PageBody, PageContainer } from "~/components/layout/AppLayout";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
+import { Callout } from "~/components/primitives/Callout";
 import { Checkbox } from "~/components/primitives/Checkbox";
 import { Header2 } from "~/components/primitives/Headers";
 import { NavBar, PageAccessories, PageTitle } from "~/components/primitives/PageHeader";
@@ -90,6 +92,7 @@ import { SimpleTooltip } from "~/components/primitives/Tooltip";
 import { TruncatedText } from "~/components/primitives/TruncatedText";
 import { CopyKeyButton } from "./CopyKeyButton";
 import { prisma } from "~/db.server";
+import { env as serverEnv } from "~/env.server";
 import { useEnvironment } from "~/hooks/useEnvironment";
 import { useOrganization } from "~/hooks/useOrganizations";
 import { useProject } from "~/hooks/useProject";
@@ -144,6 +147,7 @@ import {
   type PreviewBaseState,
 } from "~/v3/environmentVariables/environmentVariableKey";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
+import { envVarAvailabilityUiEnabled } from "~/v3/environmentVariables/availabilityFlag.server";
 import { batchDeleteRefusalMessage } from "~/v3/environmentVariables/batchDeleteRefusal.server";
 import { DELETE_ENVIRONMENT_VARIABLE_VALUES_LIMIT } from "~/v3/environmentVariables/repository";
 import { findTargetEnvironments } from "~/v3/environmentVariables/targetEnvironments.server";
@@ -158,6 +162,14 @@ import { WhenAgentUnavailable } from "~/components/dashboard-agent/WhenAgentUnav
 import type { Handle } from "~/utils/handle";
 import { isExternalOidcEnabled } from "~/services/oidc/externalOidc.server";
 import { attentionReturnPath } from "~/v3/environmentVariables/attention";
+import {
+  availabilityFilterLabels,
+  availabilityLabels,
+  parseAvailabilityFilter,
+  type AvailabilityFilter,
+  type AvailabilityReading,
+} from "~/v3/environmentVariables/availabilityView";
+import { cliVersionLabel } from "~/v3/environmentVariables/cliVersionLabel";
 import { BatchDeleteDialog, selectionId } from "./BatchDelete";
 import { SelectionBar, tickCellClassName } from "./SelectionBar";
 import {
@@ -220,6 +232,8 @@ export const loader = dashboardLoader(
       env: z.string().optional().catch(undefined),
       // updated | updated-asc. Anything else is alphabetical by key.
       sort: z.string().optional().catch(undefined),
+      // runs-and-builds | runs | builds. Anything else lists every value.
+      availability: z.string().optional().catch(undefined),
     }),
     context: (params) => resolveProjectAuthScope(params.organizationSlug, params.projectParam),
     // No hard authorization: the page can list every environment. Values in
@@ -252,6 +266,10 @@ export const loader = dashboardLoader(
         vercelIntegration,
         pagination,
         allowEmptyEnvironmentVariableValues,
+        availabilityEnabled,
+        availabilityFilter,
+        availabilityUnreadable,
+        availabilityOlderCli,
       } = await presenter.call({
         userId: user.id,
         projectId,
@@ -265,6 +283,13 @@ export const loader = dashboardLoader(
         sort: parseEnvironmentVariablesSort(searchParams.sort),
         canRead: (envType) => ability.can("read", { type: "envvars", envType }),
         isOidcEnabled: isExternalOidcEnabled,
+        availabilityEnabled: envVarAvailabilityUiEnabled(),
+        availabilityFilter: parseAvailabilityFilter(searchParams.availability),
+        recentDeploysSince: new Date(
+          Date.now() - serverEnv.DEPLOY_CLI_VERSION_WARNING_LOOKBACK_DAYS * 24 * 60 * 60 * 1000
+        ),
+        canReadDeployments: (envType) => ability.can("read", { type: "deployments", envType }),
+        availabilityCliVersion: envvarAvailabilityCliVersion,
       });
 
       const accessibleEnvironmentIds = environments
@@ -316,6 +341,11 @@ export const loader = dashboardLoader(
             : null,
         environmentVariables: masked,
         allowEmptyEnvironmentVariableValues,
+        availabilityEnabled,
+        availabilityCliVersion: envvarAvailabilityCliVersion,
+        availabilityFilter,
+        availabilityUnreadable,
+        availabilityOlderCli,
         environments,
         filter,
         filterEnvironmentIds,
@@ -683,11 +713,19 @@ type GroupedEnvironmentVariable = MaskedEnvironmentVariable & {
   selectable: boolean;
 };
 
+type ListPageLoaderData = EnvironmentVariablesPageLoaderData & {
+  availabilityFilter?: AvailabilityFilter;
+  availabilityUnreadable?: boolean;
+  availabilityOlderCli?: Awaited<
+    ReturnType<EnvironmentVariablesPresenter["call"]>
+  >["availabilityOlderCli"];
+};
+
 /** Ticks or unticks a row; with Shift held, every row from the last one ticked to this one. */
 type ToggleRow = (id: string, shiftKey: boolean) => void;
 
 export default function Page() {
-  const loaderData = useTypedLoaderData<EnvironmentVariablesPageLoaderData>();
+  const loaderData = useTypedLoaderData<ListPageLoaderData>();
 
   return (
     // The cap is the most one delete takes, so the selection can never ask for more.
@@ -700,11 +738,7 @@ export default function Page() {
   );
 }
 
-function EnvironmentVariablesListPage({
-  loaderData,
-}: {
-  loaderData: EnvironmentVariablesPageLoaderData;
-}) {
+function EnvironmentVariablesListPage({ loaderData }: { loaderData: ListPageLoaderData }) {
   const [revealAll, setRevealAll] = useState(false);
   const {
     environmentVariables,
@@ -719,6 +753,11 @@ function EnvironmentVariablesListPage({
     writableEnvironmentIds,
     attentionCount,
     auditLog,
+    availabilityEnabled,
+    availabilityFilter,
+    availabilityUnreadable,
+    availabilityCliVersion,
+    availabilityOlderCli,
   } = loaderData;
   const location = useLocation();
   const hasSearch = Boolean(search);
@@ -839,6 +878,10 @@ function EnvironmentVariablesListPage({
     );
     branchPickPushedRef.current = true;
   };
+
+  const selectedAvailability = availabilityEnabled
+    ? parseAvailabilityFilter(searchParamValue("availability"))
+    : undefined;
 
   // The unsearched view's key count. With a search active the page only has the searched count.
   const searchPlaceholder = hasSearch
@@ -978,12 +1021,15 @@ function EnvironmentVariablesListPage({
         canSeal: !!loaderData.vaultEnabled && variable.environment.type !== "DEVELOPMENT",
         selectable:
           !variable.permissionDenied && writableEnvironmentIds.includes(variable.environment.id),
-        previewBase: listedPreviewBase(
-          variable.key,
-          filteredItems,
-          previewEnvironmentId,
-          filterEnvironmentIds
-        ),
+        // The availability filter can hide the Preview base's row.
+        previewBase: availabilityFilter
+          ? "unknown"
+          : listedPreviewBase(
+              variable.key,
+              filteredItems,
+              previewEnvironmentId,
+              filterEnvironmentIds
+            ),
       };
     });
   }, [
@@ -992,6 +1038,7 @@ function EnvironmentVariablesListPage({
     filterEnvironmentIds,
     writableEnvironmentIds,
     loaderData.vaultEnabled,
+    availabilityFilter,
   ]);
 
   // The selection is this page's rows only: the ticked ones that are listed and still selectable.
@@ -1098,7 +1145,7 @@ function EnvironmentVariablesListPage({
     return groupedEnvironmentVariables;
   }, [groupedEnvironmentVariables, shouldVirtualize]);
 
-  const vercelColumnCount = vercelIntegration?.enabled ? 7 : 6;
+  const tableColumnCount = (vercelIntegration?.enabled ? 7 : 6) + (availabilityEnabled ? 1 : 0);
 
   return (
     <PageContainer>
@@ -1157,6 +1204,12 @@ function EnvironmentVariablesListPage({
                 <VaultBanner
                   enabled={!!loaderData.vaultEnabled}
                   disable={loaderData.vaultDisable}
+                />
+              )}
+              {availabilityEnabled && availabilityOlderCli && (
+                <OlderCliCallout
+                  olderCli={availabilityOlderCli}
+                  cliVersion={availabilityCliVersion}
                 />
               )}
               {/* One row that wraps when the key panel leaves it too little room. The search,
@@ -1236,6 +1289,31 @@ function EnvironmentVariablesListPage({
                         ))}
                       </>
                     )}
+                  </Select>
+                )}
+                {availabilityEnabled && (
+                  <Select<string, string>
+                    aria-label="Available in"
+                    variant="secondary/small"
+                    value={selectedAvailability ?? ANY_AVAILABILITY}
+                    setValue={(value) =>
+                      navigateToView({
+                        availability: parseAvailabilityFilter(value),
+                        page: undefined,
+                      })
+                    }
+                    items={Object.keys(availabilityMenuLabels)}
+                    text={(value) => `Available in: ${availabilityMenuLabels[value]}`}
+                    className="w-fit"
+                    dropdownIcon
+                  >
+                    {(matches) =>
+                      matches.map((value) => (
+                        <SelectItem key={value} value={value}>
+                          {availabilityMenuLabels[value]}
+                        </SelectItem>
+                      ))
+                    }
                   </Select>
                 )}
                 <div className="ml-auto flex items-center justify-end gap-1.5 pl-0.5">
@@ -1328,7 +1406,16 @@ function EnvironmentVariablesListPage({
                           Key
                         </TableHeaderCell>
                         <TableHeaderCell
-                          className={cn("pl-0", vercelIntegration?.enabled ? "w-[32%]" : "w-[37%]")}
+                          className={cn(
+                            "pl-0",
+                            vercelIntegration?.enabled
+                              ? availabilityEnabled
+                                ? "w-[21%]"
+                                : "w-[32%]"
+                              : availabilityEnabled
+                                ? "w-[26%]"
+                                : "w-[37%]"
+                          )}
                         >
                           Value
                         </TableHeaderCell>
@@ -1347,6 +1434,22 @@ function EnvironmentVariablesListPage({
                             className="max-w-60"
                           />
                         </TableHeaderCell>
+                        {availabilityEnabled && (
+                          <TableHeaderCell className="w-[11%]">
+                            <SimpleTooltip
+                              delayDuration={0}
+                              button={
+                                <span className="flex items-center gap-1">
+                                  Available in
+                                  <InformationCircleIcon className="size-4 text-text-dimmed" />
+                                </span>
+                              }
+                              tabbable
+                              content={`Whether runs, builds or both get this value. Builds honor it from ${cliVersionLabel(availabilityCliVersion)}. A value in Secret Proxy is only for runs.`}
+                              className="max-w-60"
+                            />
+                          </TableHeaderCell>
+                        )}
                         {vercelIntegration?.enabled && (
                           <TableHeaderCell className="w-[8%]">
                             <SimpleTooltip
@@ -1399,7 +1502,8 @@ function EnvironmentVariablesListPage({
                           scrollRef={tableScrollRef}
                           revealAll={revealAll}
                           vercelIntegration={vercelIntegration}
-                          columnCount={vercelColumnCount}
+                          availabilityEnabled={availabilityEnabled}
+                          columnCount={tableColumnCount}
                           onToggleRow={toggleRow}
                         />
                       ) : (
@@ -1410,6 +1514,7 @@ function EnvironmentVariablesListPage({
                               variable={variable}
                               revealAll={revealAll}
                               vercelIntegration={vercelIntegration}
+                              availabilityEnabled={availabilityEnabled}
                               onToggleRow={toggleRow}
                             />
                           ))}
@@ -1418,8 +1523,27 @@ function EnvironmentVariablesListPage({
                     ) : (
                       <TableBody>
                         <TableRow>
-                          <TableCell colSpan={vercelColumnCount}>
-                            {!hasSearch ? (
+                          <TableCell colSpan={tableColumnCount}>
+                            {availabilityFilter && !projectHasNoVariables ? (
+                              <div className="flex flex-col items-center justify-center gap-y-4 py-8">
+                                <Paragraph>
+                                  {availabilityUnreadable ? (
+                                    <>
+                                      You do not have permission to read the values
+                                      {filter !== "all" && ` in ${environmentFilterLabels[filter]}`}
+                                      .
+                                    </>
+                                  ) : (
+                                    <>
+                                      No values
+                                      {filter !== "all" && ` in ${environmentFilterLabels[filter]}`}
+                                      {hasSearch && " that match your search"} are available in:{" "}
+                                      {availabilityFilterLabels[availabilityFilter]}.
+                                    </>
+                                  )}
+                                </Paragraph>
+                              </div>
+                            ) : !hasSearch ? (
                               <div className="flex flex-col items-center justify-center gap-y-4 py-8">
                                 <Header2>
                                   {projectHasNoVariables
@@ -1566,6 +1690,43 @@ function EnvironmentFilterLabel({ filter }: { filter: EnvironmentVariablesFilter
   );
 }
 
+const ANY_AVAILABILITY = "any";
+const availabilityMenuLabels: Record<string, string> = {
+  [ANY_AVAILABILITY]: "Any",
+  ...availabilityFilterLabels,
+};
+
+function AvailabilityLabel({ availability }: { availability: AvailabilityReading }) {
+  return (
+    <span
+      className={cn("text-sm", availability === "none" ? "text-text-dimmed" : "text-text-bright")}
+    >
+      {availabilityLabels[availability]}
+    </span>
+  );
+}
+
+function OlderCliCallout({
+  olderCli,
+  cliVersion,
+}: {
+  olderCli: NonNullable<ListPageLoaderData["availabilityOlderCli"]>;
+  cliVersion: string;
+}) {
+  return (
+    <Callout variant="warning" className="mx-2 mt-2 w-auto">
+      <div className="text-sm">
+        <strong>Builds still get every value</strong>
+        <p className="text-text-dimmed">
+          Recent deploys to {environmentFullTitle(olderCli.environment)} used{" "}
+          {cliVersionLabel(olderCli.version)}. Builds honor "Available in" from{" "}
+          {cliVersionLabel(cliVersion)}, please upgrade to the latest Trigger version.
+        </p>
+      </div>
+    </Callout>
+  );
+}
+
 function getBorderedCellClassName(variable: GroupedEnvironmentVariable) {
   if (variable.occurences <= 1) {
     return "";
@@ -1582,11 +1743,13 @@ function EnvironmentVariableTableRow({
   variable,
   revealAll,
   vercelIntegration,
+  availabilityEnabled,
   onToggleRow,
 }: {
   variable: GroupedEnvironmentVariable;
   revealAll: boolean;
   vercelIntegration: PageVercelIntegration | null;
+  availabilityEnabled: boolean;
   onToggleRow: ToggleRow;
 }) {
   const cellClassName = "py-2";
@@ -1676,6 +1839,16 @@ function EnvironmentVariableTableRow({
       >
         <EnvironmentCombo environment={variable.environment} className="text-sm" />
       </TableCell>
+      {availabilityEnabled && (
+        <TableCell
+          to={path}
+          className={cn(borderedCellClassName, tickClassName)}
+          actionClassName={tickActionClassName}
+          isSelected={isSelected}
+        >
+          {!variable.permissionDenied && <AvailabilityLabel availability={variable.availability} />}
+        </TableCell>
+      )}
       {vercelIntegration?.enabled && (
         <TableCell
           className={cn(cellClassName, borderedCellClassName, "relative", tickClassName)}
@@ -1760,6 +1933,7 @@ function EnvironmentVariablesVirtualTableBody({
   scrollRef,
   revealAll,
   vercelIntegration,
+  availabilityEnabled,
   columnCount,
   onToggleRow,
 }: {
@@ -1767,6 +1941,7 @@ function EnvironmentVariablesVirtualTableBody({
   scrollRef: RefObject<HTMLDivElement | null>;
   revealAll: boolean;
   vercelIntegration: PageVercelIntegration | null;
+  availabilityEnabled: boolean;
   columnCount: number;
   onToggleRow: ToggleRow;
 }) {
@@ -1801,6 +1976,7 @@ function EnvironmentVariablesVirtualTableBody({
             variable={variable}
             revealAll={revealAll}
             vercelIntegration={vercelIntegration}
+            availabilityEnabled={availabilityEnabled}
             onToggleRow={onToggleRow}
           />
         );

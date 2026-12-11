@@ -234,7 +234,7 @@ export function nextEnvironmentVariablesSort(
 }
 
 // The search params that describe the list view: its filter, branches, search, sort and page.
-const LIST_VIEW_SEARCH_PARAMS = ["env", "branch", "search", "sort", "page"];
+const LIST_VIEW_SEARCH_PARAMS = ["env", "branch", "availability", "search", "sort", "page"];
 
 /**
  * The list view's search params from a URL (or its search params), as a query string ("?..." or ""), so an
