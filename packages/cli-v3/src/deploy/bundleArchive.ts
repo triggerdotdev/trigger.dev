@@ -1,3 +1,6 @@
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
 import { glob } from "tinyglobby";
 import * as tar from "tar";
 import { logger } from "../utilities/logger.js";
@@ -24,17 +27,15 @@ export async function createBundleArchive(bundleDir: string, outputPath: string)
     throw new Error("No files found in the bundle output. This is likely a bug.");
   }
 
-  await tar.create(
-    {
-      gzip: true,
-      file: outputPath,
-      cwd: bundleDir,
-      portable: true,
-      preservePaths: false,
-      mtime: new Date(0),
-    },
-    files
-  );
+  await writeTarGz(bundleDir, files, outputPath);
 
   logger.debug("Bundle archive created", { outputPath, fileCount: files.length });
+}
+
+export async function writeTarGz(cwd: string, files: string[], outputPath: string) {
+  const archive = tar.create(
+    { cwd, portable: true, preservePaths: false, mtime: new Date(0) },
+    files
+  );
+  await pipeline(archive, createGzip(), createWriteStream(outputPath));
 }

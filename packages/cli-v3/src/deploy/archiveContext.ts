@@ -2,10 +2,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { glob } from "tinyglobby";
-import * as tar from "tar";
 import ignore from "ignore";
 import { tryCatch } from "@trigger.dev/core/v3";
 import { logger } from "../utilities/logger.js";
+import { writeTarGz } from "./bundleArchive.js";
 
 const DEFAULT_IGNORES = [
   ".git/**",
@@ -133,17 +133,7 @@ export async function createContextArchive(workspaceDir: string, outputPath: str
     throw new Error("No files found to archive. Check your .gitignore settings.");
   }
 
-  await tar.create(
-    {
-      gzip: true,
-      file: outputPath,
-      cwd: workspaceDir,
-      portable: true,
-      preservePaths: false,
-      mtime: new Date(0),
-    },
-    files
-  );
+  await writeTarGz(workspaceDir, files, outputPath);
 
   logger.debug("Archive created", { outputPath, fileCount: files.length });
 }

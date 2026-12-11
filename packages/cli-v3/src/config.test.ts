@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadConfig } from "./config.js";
+import { loadConfig, watchConfig } from "./config.js";
 
 const projectDirs: string[] = [];
 
@@ -59,6 +59,46 @@ describe("loadConfig runtime", () => {
       await expect(loadConfig({ cwd, warn: false })).rejects.toThrowError(
         new RegExp(`Unsupported runtime "${runtime}" in trigger\\.config`)
       );
+    }
+  );
+});
+
+describe("watchConfig reload", () => {
+  it.each(["trigger.config.mjs", "trigger.config.js", "trigger.config.ts"])(
+    "returns the edited %s",
+    async (fileName) => {
+      const cwd = await mkdtemp(join(tmpdir(), "trigger-watch-config-"));
+      projectDirs.push(cwd);
+
+      await mkdir(join(cwd, "trigger"));
+      await writeFile(
+        join(cwd, "package.json"),
+        JSON.stringify({ name: "watch-config-test", type: "module" })
+      );
+      await writeFile(join(cwd, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+
+      const configPath = join(cwd, fileName);
+      const configSource = (maxDuration: number) =>
+        `export default { project: "proj_watch_test", maxDuration: ${maxDuration}, dirs: ["./trigger"] };\n`;
+      await writeFile(configPath, configSource(60));
+
+      let resolveUpdate: (maxDuration: number) => void;
+      const updated = new Promise<number>((resolve) => (resolveUpdate = resolve));
+
+      const watcher = await watchConfig({
+        cwd,
+        onUpdate: (config) => resolveUpdate(config.maxDuration),
+      });
+
+      try {
+        expect(watcher.config.maxDuration).toBe(60);
+
+        await writeFile(configPath, configSource(99));
+
+        await expect(updated).resolves.toBe(99);
+      } finally {
+        await watcher.stop();
+      }
     }
   );
 });

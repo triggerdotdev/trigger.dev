@@ -18,6 +18,7 @@ import {
 import * as c12 from "c12";
 import { defu } from "defu";
 import type * as esbuild from "esbuild";
+import { createJiti, type Jiti } from "jiti";
 import { readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { findWorkspaceDir, resolveLockfile, resolvePackageJSON, resolveTSConfig } from "pkg-types";
@@ -52,10 +53,26 @@ export async function loadConfig({
     name: "trigger",
     cwd,
     configFile,
-    jitiOptions: { debug: logger.loggerLevel === "debug" },
+    jiti: createConfigJiti(cwd),
   });
 
   return await resolveConfig(cwd, result, overrides, warn);
+}
+
+function createConfigJiti(cwd: string): Jiti {
+  const jiti = createJiti(join(cwd, "trigger.config"), {
+    interopDefault: true,
+    moduleCache: false,
+    extensions: [...c12.SUPPORTED_EXTENSIONS],
+    debug: logger.loggerLevel === "debug",
+  });
+
+  jiti.import = async <T>(id: string, opts?: { default?: true }) => {
+    const mod = jiti(id) as { default?: T } & T;
+    return (opts?.default ? (mod?.default ?? mod) : mod) as T;
+  };
+
+  return jiti;
 }
 
 type ResolveWatchConfigOptions = ResolveConfigOptions & {
@@ -84,7 +101,7 @@ export async function watchConfig({
     cwd,
     debounce,
     chokidarOptions: { ignoreInitial },
-    jitiOptions: { debug: logger.loggerLevel === "debug" },
+    jiti: createConfigJiti(cwd),
     onUpdate: async ({ newConfig }) => {
       const resolvedConfig = await resolveConfig(cwd, newConfig, overrides, false);
 
