@@ -232,7 +232,12 @@ const WRITE_TOOL_APPROVAL: Record<string, WriteToolExpectation> = {
 type CliTool = {
   description?: string;
   inputSchema: z.ZodRawShape;
-  annotations?: { title?: string; readOnlyHint?: boolean };
+  annotations?: {
+    title?: string;
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    openWorldHint?: boolean;
+  };
 };
 
 // Drives the CLI's own registerTools so name/description/schema come from the real definitions.
@@ -348,22 +353,24 @@ describe("MCP remote/CLI contract", () => {
     }
   });
 
-  it.each(expectedTools)("%s matches the CLI title, description and input schema", (name) => {
-    const remote = mcpTools.find((t) => t.name === name)!;
-    const cli = cliAll.get(name)!;
-    const meta = toolsMetadata[name as keyof typeof toolsMetadata];
-    expect(remote.title).toBe(meta.title);
-    expect(remote.description).toBe(meta.description);
-    expect(remote.annotations?.title).toBe(cli.annotations?.title);
-    expect(remote.annotations?.readOnlyHint).toBe(cli.annotations?.readOnlyHint);
-    const narrowed = REMOTE_NARROWED_ARGS[name];
-    for (const arg of narrowed ?? []) {
-      expect(twinSchema(remote.inputSchema).properties?.[arg]?.enum).toEqual(["environment"]);
+  it.each(expectedTools)(
+    "%s matches the CLI title, hints, description and input schema",
+    (name) => {
+      const remote = mcpTools.find((t) => t.name === name)!;
+      const cli = cliAll.get(name)!;
+      const meta = toolsMetadata[name as keyof typeof toolsMetadata];
+      expect(remote.title).toBe(meta.title);
+      expect(remote.description).toBe(meta.description);
+      expect(remote.annotations).toEqual(cli.annotations);
+      const narrowed = REMOTE_NARROWED_ARGS[name];
+      for (const arg of narrowed ?? []) {
+        expect(twinSchema(remote.inputSchema).properties?.[arg]?.enum).toEqual(["environment"]);
+      }
+      expect(twinSchema(remote.inputSchema, REMOTE_ONLY_ARGS[name], narrowed)).toEqual(
+        twinSchema(cli.inputSchema, [], narrowed)
+      );
     }
-    expect(twinSchema(remote.inputSchema, REMOTE_ONLY_ARGS[name], narrowed)).toEqual(
-      twinSchema(cli.inputSchema, [], narrowed)
-    );
-  });
+  );
 
   it("lists only arguments the remote tool has and the CLI twin lacks as remote-only", () => {
     for (const [name, args] of Object.entries(REMOTE_ONLY_ARGS)) {

@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { toolsMetadata } from "./config.js";
 import type { McpContext } from "./context.js";
 import { errorKindOfResult, errorKindOfThrown, type McpErrorKind } from "./errorKind.js";
 import { deployTool, listDeploysTool } from "./tools/deploys.js";
@@ -89,6 +90,73 @@ const WRITE_TOOLS = new Set([
   setDashboardWidgetsTool.name,
 ]);
 
+type ToolHints = { readOnlyHint: boolean; destructiveHint: boolean; openWorldHint: boolean };
+
+const read: ToolHints = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+
+function write(destructiveHint: boolean, openWorldHint: boolean): ToolHints {
+  return { readOnlyHint: false, destructiveHint, openWorldHint };
+}
+
+// Twin tools match the hosted MCP server's hints.
+const TOOL_HINTS: Record<Exclude<keyof typeof toolsMetadata, "get_tasks">, ToolHints> = {
+  search_docs: { ...read, openWorldHint: true },
+  list_orgs: read,
+  list_projects: read,
+  get_current_worker: read,
+  get_task_schema: read,
+  list_runs: read,
+  get_run_details: read,
+  get_span_details: read,
+  wait_for_run_to_complete: read,
+  list_deploys: read,
+  list_preview_branches: read,
+  get_query_schema: read,
+  query: read,
+  list_dashboards: read,
+  run_dashboard_query: read,
+  whoami: read,
+  list_profiles: read,
+  dev_server_status: read,
+  list_prompts: read,
+  get_prompt_versions: read,
+  list_agents: read,
+  read_session_channel: read,
+  get_report: read,
+  list_alert_capabilities: read,
+  list_alerts: read,
+  list_webhook_endpoints: read,
+  get_webhook_endpoint_details: read,
+  list_webhook_deliveries: read,
+  get_webhook_delivery: read,
+  submit_feedback: write(false, false),
+  create_project_in_org: write(false, false),
+  initialize_project: write(false, true),
+  switch_profile: write(true, false),
+  start_dev_server: write(true, true),
+  stop_dev_server: write(true, true),
+  deploy: write(true, true),
+  trigger_task: write(true, true),
+  cancel_run: write(true, true),
+  replay_run: write(true, true),
+  create_dashboard: write(false, false),
+  set_dashboard_widgets: write(true, false),
+  promote_prompt_version: write(true, false),
+  create_prompt_override: write(true, false),
+  update_prompt_override: write(true, false),
+  remove_prompt_override: write(true, false),
+  reactivate_prompt_override: write(true, false),
+  start_agent_chat: write(true, true),
+  send_agent_message: write(true, true),
+  close_agent_chat: write(true, true),
+  write_session_channel: write(true, true),
+  create_alert: write(false, true),
+  resolve_alert: write(true, true),
+  replay_webhook_delivery: write(true, true),
+  generate_webhook_secret: write(true, false),
+  set_webhook_secret: write(true, false),
+};
+
 export async function runToolCall(
   run: () => CallToolResult | Promise<CallToolResult>,
   tool?: string
@@ -178,15 +246,12 @@ export function registerTools(context: McpContext) {
       continue;
     }
 
-    const isWrite = WRITE_TOOLS.has(tool.name);
-
     const registered = context.server.registerTool(
       tool.name,
       {
         annotations: {
           title: tool.title,
-          readOnlyHint: !isWrite,
-          destructiveHint: isWrite,
+          ...TOOL_HINTS[tool.name as keyof typeof TOOL_HINTS],
         },
         description: tool.description,
         inputSchema: tool.inputSchema,

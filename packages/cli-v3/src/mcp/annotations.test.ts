@@ -5,11 +5,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { McpContext } from "./context.js";
 import { registerTools } from "./tools.js";
 
-const read = { readOnlyHint: true, destructiveHint: false };
-const write = { readOnlyHint: false, destructiveHint: true };
+const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const write = (destructiveHint: boolean, openWorldHint: boolean) => ({
+  readOnlyHint: false,
+  destructiveHint,
+  openWorldHint,
+});
 
 const TOOLS: Record<string, typeof read> = {
-  search_docs: read,
+  search_docs: { ...read, openWorldHint: true },
   list_orgs: read,
   list_projects: read,
   get_current_worker: read,
@@ -26,9 +30,6 @@ const TOOLS: Record<string, typeof read> = {
   run_dashboard_query: read,
   whoami: read,
   list_profiles: read,
-  switch_profile: read,
-  start_dev_server: read,
-  stop_dev_server: read,
   dev_server_status: read,
   list_prompts: read,
   get_prompt_versions: read,
@@ -41,49 +42,51 @@ const TOOLS: Record<string, typeof read> = {
   get_webhook_endpoint_details: read,
   list_webhook_deliveries: read,
   get_webhook_delivery: read,
-  submit_feedback: write,
-  create_project_in_org: write,
-  initialize_project: write,
-  trigger_task: write,
-  cancel_run: write,
-  replay_run: write,
-  deploy: write,
-  create_dashboard: write,
-  set_dashboard_widgets: write,
-  promote_prompt_version: write,
-  create_prompt_override: write,
-  update_prompt_override: write,
-  remove_prompt_override: write,
-  reactivate_prompt_override: write,
-  start_agent_chat: write,
-  send_agent_message: write,
-  close_agent_chat: write,
-  write_session_channel: write,
-  create_alert: write,
-  resolve_alert: write,
-  replay_webhook_delivery: write,
-  generate_webhook_secret: write,
-  set_webhook_secret: write,
+  submit_feedback: write(false, false),
+  create_project_in_org: write(false, false),
+  initialize_project: write(false, true),
+  switch_profile: write(true, false),
+  start_dev_server: write(true, true),
+  stop_dev_server: write(true, true),
+  trigger_task: write(true, true),
+  cancel_run: write(true, true),
+  replay_run: write(true, true),
+  deploy: write(true, true),
+  create_dashboard: write(false, false),
+  set_dashboard_widgets: write(true, false),
+  promote_prompt_version: write(true, false),
+  create_prompt_override: write(true, false),
+  update_prompt_override: write(true, false),
+  remove_prompt_override: write(true, false),
+  reactivate_prompt_override: write(true, false),
+  start_agent_chat: write(true, true),
+  send_agent_message: write(true, true),
+  close_agent_chat: write(true, true),
+  write_session_channel: write(true, true),
+  create_alert: write(false, true),
+  resolve_alert: write(true, true),
+  replay_webhook_delivery: write(true, true),
+  generate_webhook_secret: write(true, false),
+  set_webhook_secret: write(true, false),
 };
 
 const TELEMETRY_ONLY = ["submit_feedback"];
+// Write by their hints, but kept under --readonly because they only touch the local machine.
+const KEPT_UNDER_READONLY = ["switch_profile", "start_dev_server", "stop_dev_server"];
 
-async function registeredHints(skipTelemetry: boolean) {
+async function registeredHints(options: { skipTelemetry: boolean; readonly?: boolean }) {
   const server = new McpServer({ name: "trigger.dev", version: "test" });
-  registerTools(new McpContext(server, { skipTelemetry }));
+  registerTools(new McpContext(server, options));
   const client = new Client({ name: "annotations-test", version: "test" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   const { tools } = await client.listTools();
   await client.close();
   return Object.fromEntries(
-    tools.map((tool) => [
-      tool.name,
-      {
-        readOnlyHint: tool.annotations?.readOnlyHint,
-        destructiveHint: tool.annotations?.destructiveHint,
-      },
-    ])
+    tools.map((tool) => {
+      const { title: _title, ...hints } = tool.annotations ?? {};
+      return [tool.name, hints];
+    })
   );
 }
 
@@ -92,7 +95,7 @@ describe("CLI MCP tool annotations", () => {
     vi.unstubAllEnvs();
   });
 
-  // Catches: a write tool left out of WRITE_TOOLS (advertised read-only, kept under --readonly), a read tool added to it, or a new tool registered without a table entry.
+  // Catches: a hint missing or wrong on any tool, an extra hint, or a new tool registered without a table entry.
   it.each([
     { telemetry: "off", skipTelemetry: true, hidden: TELEMETRY_ONLY },
     { telemetry: "on", skipTelemetry: false, hidden: [] as string[] },
@@ -103,7 +106,17 @@ describe("CLI MCP tool annotations", () => {
       const expected = Object.fromEntries(
         Object.entries(TOOLS).filter(([name]) => !hidden.includes(name))
       );
-      expect(await registeredHints(skipTelemetry)).toEqual(expected);
+      expect(await registeredHints({ skipTelemetry })).toEqual(expected);
     }
   );
+
+  // Catches: a write tool left out of WRITE_TOOLS (kept under --readonly) or a read tool added to it.
+  it("hides every write tool under --readonly except the local ones", async () => {
+    vi.stubEnv("TRIGGER_TELEMETRY_DISABLED", undefined);
+    const kept = Object.keys(await registeredHints({ skipTelemetry: false, readonly: true }));
+    const expected = Object.entries(TOOLS)
+      .filter(([name, hints]) => hints.readOnlyHint || KEPT_UNDER_READONLY.includes(name))
+      .map(([name]) => name);
+    expect(kept.sort()).toEqual(expected.sort());
+  });
 });
