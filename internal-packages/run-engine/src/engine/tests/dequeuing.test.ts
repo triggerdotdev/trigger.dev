@@ -186,27 +186,36 @@ describe("RunEngine dequeuing", () => {
         const envQueueLength = await engine.runQueue.lengthOfEnvQueue(authenticatedEnvironment);
         expect(envQueueLength).toBe(1);
 
-        // Wait for the stalled system to detect and recover the PENDING_EXECUTING run
-        // The stalled system will call tryNackAndRequeue which updates Postgres state to QUEUED
-        await setTimeout(pendingExecutingTimeout * 5);
-
-        // Verify the stalled system recovered the run to QUEUED state
-        const executionDataAfterStall = await engine.getRunExecutionData({ runId: run.id });
+        // Wait for the stalled system to detect and recover the PENDING_EXECUTING run.
+        // It calls tryNackAndRequeue, which updates Postgres state to QUEUED.
+        const recoveryDeadline = performance.now() + 10_000;
+        let executionDataAfterStall = await engine.getRunExecutionData({ runId: run.id });
+        while (
+          executionDataAfterStall?.snapshot.executionStatus !== "QUEUED" &&
+          performance.now() < recoveryDeadline
+        ) {
+          await setTimeout(100);
+          executionDataAfterStall = await engine.getRunExecutionData({ runId: run.id });
+        }
         assertNonNullable(executionDataAfterStall);
-        expect(executionDataAfterStall.snapshot.executionStatus).toBe("QUEUED");
+        expect(
+          executionDataAfterStall.snapshot.executionStatus,
+          "the stalled system never moved the run back to QUEUED"
+        ).toBe("QUEUED");
 
-        // Process master queue to move the run from env queue to worker queue
-        await engine.runQueue.processMasterQueueForEnvironment(authenticatedEnvironment.id, 1);
-
-        // Wait for processing
-        await setTimeout(500);
-
-        // Dequeue from worker queue - the run should now be available
-        const dequeuedAgain = await engine.dequeueFromWorkerQueue({
-          consumerId: "test_12345",
-          workerQueue: "main",
-        });
-        expect(dequeuedAgain.length).toBe(1);
+        // The requeue carries a randomized retry delay (2-4 s), so sweep until the run is due
+        // and reaches the worker queue rather than sweeping once.
+        const redequeueDeadline = performance.now() + 10_000;
+        let dequeuedAgain: Awaited<ReturnType<typeof engine.dequeueFromWorkerQueue>> = [];
+        while (dequeuedAgain.length === 0 && performance.now() < redequeueDeadline) {
+          await engine.runQueue.processMasterQueueForEnvironment(authenticatedEnvironment.id, 1);
+          dequeuedAgain = await engine.dequeueFromWorkerQueue({
+            consumerId: "test_12345",
+            workerQueue: "main",
+            blockingPopTimeoutSeconds: 1,
+          });
+        }
+        expect(dequeuedAgain.length, "the requeued run never reached the worker queue").toBe(1);
         assertNonNullable(dequeuedAgain[0]);
         expect(dequeuedAgain[0].run.id).toBe(run.id);
       } finally {
