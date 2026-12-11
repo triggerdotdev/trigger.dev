@@ -300,11 +300,11 @@ Buffered tasks work on a self-hosted instance with no extra services. One webapp
 
 They need an object store that supports conditional writes (`If-None-Match: *`). The webapp checks at startup, and again every minute while the store refuses them. Without them, buffered triggers answer `501` and the webapp logs `Buffered tasks are disabled` with the reason; everything else works. The MinIO image in the Docker Compose setup supports them; MinIO releases from 2023 don't. When the store can't be reached at all, buffered triggers answer `503` and the check runs again after 10 seconds.
 
-Buffered tasks are on for every organization by default. Turn them off with `BUFFERED_TASKS_ENABLED=0`, or per organization with the `bufferedTasks` feature flag on the admin dashboard (an organization's own flag wins over the global one, which wins over the env var).
+Buffered tasks are on for every organization by default. On a webapp with `BUFFERED_TASKS_ROLE=all`, `BUFFERED_TASKS_ENABLED=0` turns them fully off: no consumer, no object store checks, and new buffered triggers answer `403`. Items accepted before run once it's back to `1`. To turn them off per organization, use the `bufferedTasks` feature flag on the admin dashboard (an organization's own flag wins over the global one, which wins over the env var on a webapp with `BUFFERED_TASKS_ROLE=api`).
 
 | Name | Default | Description |
 | :--- | :------ | :---------- |
-| `BUFFERED_TASKS_ENABLED` | 1 | Whether organizations without their own `bufferedTasks` flag (and no global one) can buffer items. |
+| `BUFFERED_TASKS_ENABLED` | 1 | With `BUFFERED_TASKS_ROLE=all`, `0` turns buffered tasks off for every organization. With other roles, whether organizations without their own `bufferedTasks` flag (and no global one) can buffer items. |
 | `BUFFERED_TASKS_OBJECT_STORE_PROTOCOL` | `OBJECT_STORE_DEFAULT_PROTOCOL` | The named object store provider to keep buffered items in (for example `s3`). Unset uses the default provider. |
 | `BUFFERED_TASKS_ROLE` | all | What this process does for buffered tasks. `all`: accept, store and run (one process does everything). `api`: accept items and forward them to the ingest service. `ingest`: only store items forwarded by `api` processes. `consumer`: only turn closed windows into runs. |
 | `BUFFERED_TASKS_INGEST_ORIGIN` | unset | Where `api` processes reach the ingest service, for example `http://buffer-ingest:3000`. Required with `BUFFERED_TASKS_ROLE=api`. |

@@ -127,8 +127,8 @@ Useful log lines to alert on: `Buffer ingest write failed, callers get a 503`, `
 
 ## Turn it off or roll back
 
-Set `BUFFERED_TASKS_ENABLED=0`, or turn off the `bufferedTasks` flag for one organization on the admin dashboard. New buffered triggers then answer `403` with `Buffered tasks aren't enabled for this organization yet.`
+On a single webapp process (`BUFFERED_TASKS_ROLE=all`, the default), `BUFFERED_TASKS_ENABLED=0` turns buffered tasks fully off: no consumer starts, the webapp doesn't check or touch the object store for them, and every new buffered trigger answers `403` with `Buffered tasks aren't enabled for this organization yet.`, whatever the `bufferedTasks` flags say. Items it accepted before stay in the object store, and their windows run once you set it back to `1`.
 
-Items that were already accepted still run: consumers don't check the flag, so open windows close and run as usual. Keep the consumer processes running until they have.
+This holds whenever the webapp that takes buffered triggers runs with `BUFFERED_TASKS_ROLE=all`, even if you also run `consumer` processes. To turn them off for one organization only, keep `BUFFERED_TASKS_ENABLED=1` and turn off its `bufferedTasks` flag on the admin dashboard. Only when that webapp runs with `BUFFERED_TASKS_ROLE=api` is `BUFFERED_TASKS_ENABLED=0` the default for organizations without their own flag (and no global one). In both cases, items that were already accepted still run: consumers don't check the flag, so open windows close and run as usual. Keep the consumer processes running until they have.
 
 If you go back to a webapp version without buffered tasks, the items it accepted stay in the object store and their windows don't run until a version with buffered tasks runs again.

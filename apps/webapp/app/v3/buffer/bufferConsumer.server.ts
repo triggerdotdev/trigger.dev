@@ -20,6 +20,7 @@ import { BufferWindowTrigger } from "./bufferWindowTrigger.server";
 import { bufferMetrics, observeBufferConsumer } from "./bufferMetrics.server";
 import { newBufferTickMemo, type BufferTickMemo } from "./bufferTickMemo.server";
 import { conditionalWriteSupport } from "./bufferStoreCheck.server";
+import { bufferedTasksOff } from "./bufferedTasksOff.server";
 import { logRepeated } from "./bufferLog.server";
 import {
   adoptShardLayout,
@@ -687,6 +688,10 @@ declare global {
 
 export function initBufferConsumer() {
   if (env.BUFFERED_TASKS_ROLE !== "all" && env.BUFFERED_TASKS_ROLE !== "consumer") return;
+  if (bufferedTasksOff()) {
+    logger.info("Buffered tasks are off (BUFFERED_TASKS_ENABLED is not 1); no buffer consumer");
+    return;
+  }
   if (global.__bufferConsumerStarted__) return;
   global.__bufferConsumerStarted__ = true;
   void startWhenStoreSupported();
