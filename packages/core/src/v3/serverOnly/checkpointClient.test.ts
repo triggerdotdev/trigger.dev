@@ -182,6 +182,59 @@ it("drops a refused suspend retry once a newer suspend for the run is sent", asy
   }
 });
 
+it("sends a restore without completed waitpoint outputs", async () => {
+  let body: Record<string, unknown> = {};
+  const server = createServer(async (request, response) => {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    body = JSON.parse(raw);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const apiUrl = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    const client = new CheckpointClient({
+      apiUrl,
+      orchestrator: "DOCKER",
+      workerClient: new SupervisorHttpClient({
+        apiUrl: apiUrl.href,
+        workerToken: "test-token",
+        instanceName: "test",
+      }),
+    });
+    const restoreBody = {
+      version: "1",
+      checkpoint: { id: "cp1", type: "DOCKER", location: "registry/cp:1" },
+      completedWaitpoints: [
+        {
+          id: "wp1",
+          friendlyId: "waitpoint_1",
+          type: "RUN",
+          completedAt: new Date(0),
+          output: "x".repeat(1024),
+          outputIsError: false,
+        },
+      ],
+      run: { friendlyId: "run_1" },
+    } as unknown as Parameters<CheckpointClient["restoreRun"]>[0]["body"];
+
+    expect(
+      await client.restoreRun({
+        runFriendlyId: "run_1",
+        snapshotFriendlyId: "snapshot_1",
+        body: restoreBody,
+      })
+    ).toBe(true);
+    expect(body.completedWaitpoints).toEqual([]);
+    expect(body.checkpoint).toEqual(restoreBody.checkpoint);
+    expect(body.run).toEqual(restoreBody.run);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 describe("CheckpointClient.deleteSnapshots retries", () => {
   // Each request takes the next scripted reply (a status, or "drop" for a reset connection); the
   // last one repeats.

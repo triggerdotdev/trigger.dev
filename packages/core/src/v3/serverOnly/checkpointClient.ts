@@ -178,7 +178,7 @@ export class CheckpointClient {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, completedWaitpoints: [] }),
       }
     );
 
@@ -186,7 +186,7 @@ export class CheckpointClient {
       this.logger.error("[CheckpointClient] Restore request failed", {
         runFriendlyId,
         snapshotFriendlyId,
-        body,
+        status: res.status,
       });
       return false;
     }
