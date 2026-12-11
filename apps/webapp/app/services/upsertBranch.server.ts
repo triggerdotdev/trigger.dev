@@ -6,7 +6,7 @@ import {
 } from "@trigger.dev/database";
 import cuid from "cuid";
 import slug from "slug";
-import { prisma } from "~/db.server";
+import { $transaction, prisma } from "~/db.server";
 import { createApiKeyForEnv, createPkApiKeyForEnv } from "~/models/api-key.server";
 import { isValidGitBranchName, sanitizeBranchName } from "@trigger.dev/core/v3/utils/gitBranch";
 import {
@@ -28,6 +28,11 @@ import { getCurrentPlan, getLimit } from "./platform.v3.server";
 import { type z } from "zod";
 import invariant from "tiny-invariant";
 import { type CreateBranchOptions } from "~/utils/branches";
+import type {
+  PinnedPlacement,
+  RunQueuePlacementService,
+} from "~/v3/runQueuePartitioning/placement";
+import { runQueuePlacement as defaultRunQueuePlacement } from "~/v3/runQueuePartitioning/placement.server";
 import {
   applyBillingLimitPauseAfterEnvCreate,
   getInitialEnvPauseStateForBillingLimit,
@@ -61,9 +66,14 @@ export const branchSlugFor = (parentSlug: string, branchName: string) =>
 
 export class UpsertBranchService {
   #prismaClient: PrismaClient;
+  #runQueuePlacement: RunQueuePlacementService;
 
-  constructor(prismaClient: PrismaClient = prisma) {
+  constructor(
+    prismaClient: PrismaClient = prisma,
+    runQueuePlacement: RunQueuePlacementService = defaultRunQueuePlacement
+  ) {
     this.#prismaClient = prismaClient;
+    this.#runQueuePlacement = runQueuePlacement;
   }
 
   public async call(
@@ -119,6 +129,8 @@ export class UpsertBranchService {
               id: true,
               slug: true,
               maximumConcurrencyLimit: true,
+              // Read for run-queue placement only; not returned to callers.
+              featureFlags: true,
             },
           },
           project: {
@@ -152,6 +164,8 @@ export class UpsertBranchService {
           error: `Your ${env} environment is not branchable`,
         };
       }
+
+      const { featureFlags: orgFeatureFlags, ...organization } = parentEnvironment.organization;
 
       let limits = await checkBranchLimit({
         prisma: this.#prismaClient,
@@ -223,12 +237,38 @@ export class UpsertBranchService {
       // Only a branch this call creates gets the new key, so only then does it need a fingerprint.
       // The id is chosen here so the fingerprint can name the branch.
       const branchId = cuid();
-      const isNewBranch =
-        (await isCredentialFingerprintingEnabled()) &&
-        !(await this.#prismaClient.runtimeEnvironment.findUnique({
+      const fingerprinting = await isCredentialFingerprintingEnabled();
+      const placing = await this.#runQueuePlacement.isEnabledWhenReady();
+      // Fingerprinting and placement both act only on a branch this call creates. Read once, and
+      // only when one of them is on.
+      let branchExists =
+        (fingerprinting || placing) &&
+        (await this.#prismaClient.runtimeEnvironment.findUnique({
           where: branchWhere,
           select: { id: true },
-        }));
+        })) !== null;
+
+      // With placement on, a branch found above is only updated. The upsert below would create a
+      // new, unplaced row if an archive renamed this branch since the check; if it's gone, it is
+      // created like any new branch, fences first.
+      const updateExistingBranch = () =>
+        this.#prismaClient.runtimeEnvironment
+          .update({
+            where: branchWhere,
+            data: { git: git ?? undefined },
+            include: { organization: true, project: true },
+          })
+          .catch((error: unknown) => {
+            if (isPrismaKnownError(error) && error.code === "P2025") return null;
+            throw error;
+          });
+      let existingBranch: Awaited<ReturnType<typeof updateExistingBranch>> = null;
+      if (placing && branchExists) {
+        existingBranch = await updateExistingBranch();
+        if (!existingBranch) branchExists = false;
+      }
+
+      const isNewBranch = fingerprinting && !branchExists;
       if (isNewBranch) {
         await saveRootApiKeyFingerprint(
           apiKey,
@@ -243,9 +283,36 @@ export class UpsertBranchService {
         );
       }
 
+      // A branch is reached with its parent's key as soon as its row commits, so a branch pinned to
+      // another run-queue partition gets its fences before the row exists. With no pin this writes
+      // nothing and the upsert below runs as before; with placement switched off it reads nothing.
+      // A branch that already exists (every redeploy of it) is placed already: nothing to write.
+      let placement: PinnedPlacement | undefined;
+      if (placing && !branchExists) {
+        try {
+          placement = await this.#runQueuePlacement.writeFencesBeforeCreate({
+            environmentId: branchId,
+            organizationId: parentEnvironment.organization.id,
+            parentEnvironmentId: parentEnvironment.id,
+            orgFeatureFlags: orgFeatureFlags,
+          });
+        } catch (error) {
+          // The detail names internal partitions; the caller only needs to know it can retry.
+          logger.error("UpsertBranchService: run-queue fence write failed", {
+            branchId,
+            organizationId: parentEnvironment.organization.id,
+            error,
+          });
+          return {
+            success: false as const,
+            error: "Failed to create the branch. Please try again.",
+          };
+        }
+      }
+
       const now = new Date();
-      const upsertBranch = () =>
-        this.#prismaClient.runtimeEnvironment.upsert({
+      const upsertBranch = (client: PrismaClientOrTransaction) =>
+        client.runtimeEnvironment.upsert({
           where: branchWhere,
           create: {
             id: branchId,
@@ -286,10 +353,28 @@ export class UpsertBranchService {
       // The create connects relations, so Prisma runs this upsert as a read then an insert: a
       // concurrent request creating the same branch can land in between, and this insert then
       // fails on the branch's unique key. The second attempt finds the row that request created.
-      const branch = await upsertBranch().catch((error: unknown) => {
-        if (!isPrismaKnownError(error) || error.code !== "P2002") throw error;
-        return upsertBranch();
-      });
+      // A pinned branch's placement row commits with the branch row, and only when this call
+      // created it.
+      const createBranch = async () => {
+        if (!placement) return upsertBranch(this.#prismaClient);
+        const created = await $transaction(
+          this.#prismaClient,
+          "upsertBranch.placed",
+          async (tx) => {
+            const row = await upsertBranch(tx);
+            if (row.id === branchId) await this.#runQueuePlacement.recordPlacement(tx, placement);
+            return row;
+          }
+        );
+        if (!created) throw new Error("Branch upsert transaction returned no row");
+        return created;
+      };
+      const branch =
+        existingBranch ??
+        (await createBranch().catch((error: unknown) => {
+          if (!isPrismaKnownError(error) || error.code !== "P2002") throw error;
+          return createBranch();
+        }));
 
       // Only this call's create uses branchId, so any other id is a row someone else made.
       const alreadyExisted = branch.id !== branchId;
@@ -299,7 +384,7 @@ export class UpsertBranchService {
         success: true as const,
         alreadyExisted: alreadyExisted,
         branch,
-        organization: parentEnvironment.organization,
+        organization,
         project: parentEnvironment.project,
         autoArchivedBranches,
       };

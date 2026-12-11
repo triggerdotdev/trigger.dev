@@ -35,6 +35,15 @@ export type CreationPlacement = ResolvedPlacement & {
   placing?: { environmentId: string; epoch: number };
 };
 
+/** A placement whose fences are written; its row is inserted with the environment's row. */
+export type PinnedPlacement = {
+  environmentId: string;
+  organizationId: string;
+  partition: number;
+  reason: "ENV_PIN" | "ORG_PIN";
+  epoch: number;
+};
+
 export type RejectedPin = {
   environmentId: string;
   partition: number;
@@ -176,6 +185,46 @@ export class RunQueuePlacementService {
   ): Promise<void> {
     // Same placement, so the epoch stays: the fences already written carry it.
     await this.compareAndSetState(prisma, { ...placing, from: "PLACING", to: "STABLE" });
+  }
+
+  /**
+   * For a branch, which is reachable with its parent's API key as soon as its row commits: write
+   * the fences first, keyed by the id the caller will create the row with. Returns undefined when
+   * the branch resolves to partition 0, which writes nothing. The caller then inserts the row with
+   * `recordPlacement`, in the transaction that creates the environment.
+   *
+   * If the environment is never created under this id (a concurrent request created it first),
+   * the fences name an id no request can reach, and are cleaned up later.
+   */
+  async writeFencesBeforeCreate(input: {
+    environmentId: string;
+    organizationId: string;
+    parentEnvironmentId?: string | null;
+    orgFeatureFlags: unknown;
+  }): Promise<PinnedPlacement | undefined> {
+    if (!this.isEnabled()) return undefined;
+    const resolved = this.resolve(input.orgFeatureFlags, {
+      id: input.environmentId,
+      parentEnvironmentId: input.parentEnvironmentId,
+    });
+    if (resolved.partition === 0 || !resolved.reason) return undefined;
+
+    const placement: PinnedPlacement = {
+      environmentId: input.environmentId,
+      organizationId: input.organizationId,
+      partition: resolved.partition,
+      reason: resolved.reason,
+      epoch: FIRST_EPOCH,
+    };
+    await this.fenceWriter.placeNewEnvironment(placement);
+    return placement;
+  }
+
+  /** Inserts the row for fences `writeFencesBeforeCreate` already wrote. */
+  async recordPlacement(prisma: PrismaClientOrTransaction, placement: PinnedPlacement) {
+    await prisma.runQueuePlacement.create({
+      data: { ...placement, state: "STABLE" },
+    });
   }
 
   /**
