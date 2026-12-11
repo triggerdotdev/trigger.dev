@@ -4,10 +4,12 @@
 // (see runOpsMigration/mintShardAssignment.ts). A pin is a request: it decides where a NEW
 // environment is placed. Existing environments only change partition through the mover.
 
-// Flag keys, read from the org override blob only. They join FEATURE_FLAG in featureFlags.ts
-// together with their validation schemas.
-export const RUN_QUEUE_PARTITION_FLAG = "runQueuePartition";
-export const RUN_QUEUE_PARTITION_ENV_PINS_FLAG = "runQueuePartitionEnvPins";
+import { FEATURE_FLAG } from "~/v3/featureFlags";
+
+// Flag keys, read from the org override blob only. Their schemas in featureFlags.ts reject a bad
+// value at write.
+export const RUN_QUEUE_PARTITION_FLAG = FEATURE_FLAG.runQueuePartition;
+export const RUN_QUEUE_PARTITION_ENV_PINS_FLAG = FEATURE_FLAG.runQueuePartitionEnvPins;
 
 export type PartitionPin = { partition: number; reason: "ENV_PIN" | "ORG_PIN" };
 

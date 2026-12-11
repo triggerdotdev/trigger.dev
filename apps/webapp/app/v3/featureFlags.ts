@@ -75,6 +75,11 @@ export const FEATURE_FLAG = {
   // Global only, read per environment creation: honour run-queue partition pins for new
   // environments. Off when unset, which places every new environment on partition 0.
   runQueuePlacementEnabled: "runQueuePlacementEnabled",
+  // Run-queue partition pins, read from the org override blob only when a new environment is
+  // created. A pin decides where a NEW environment is placed; existing environments only move
+  // through the mover. See runQueuePartitioning/pins.ts.
+  runQueuePartition: "runQueuePartition",
+  runQueuePartitionEnvPins: "runQueuePartitionEnvPins",
   // Global only, read per parking dequeue: the longest gate park in ms; 60,000 when unset.
   gateParkMaxMs: "gateParkMaxMs",
   // Global only, read per trigger request from the in-memory flag snapshot; "log" when unset.
@@ -284,6 +289,49 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.blockingPopPoolPercent]: z.coerce.number().int().min(0).max(100),
   [FEATURE_FLAG.blockingPopDeadlineEnabled]: z.boolean(),
   [FEATURE_FLAG.runQueuePlacementEnabled]: z.boolean(),
+  // Pins every new environment in the org to this run-queue partition. 0 is today's node. Stored
+  // as a number, which is what placement reads. No z.coerce: it would turn null or true into a pin.
+  [FEATURE_FLAG.runQueuePartition]: z
+    .union([
+      z.number(),
+      z.string().regex(/^\d+$/, "must be a partition number (0 or more)").transform(Number),
+    ])
+    // Placement ignores anything that isn't a safe integer, so a value it would ignore is refused.
+    .pipe(
+      z
+        .number()
+        .refine(
+          (value) => Number.isSafeInteger(value) && value >= 0,
+          "must be a partition number (0 or more)"
+        )
+    ),
+  // Per-environment pins as JSON: {"<environmentId>": <partition>}, beating the org pin. Pins are
+  // read only when an environment is created, so a pin never moves the environment it names: it
+  // places the branches (preview and dev) created from it later. Moving an existing environment
+  // needs the mover. A JSON string because this catalog is scalar-only. Rejected at write, so a
+  // typo cannot silently un-pin a branch.
+  [FEATURE_FLAG.runQueuePartitionEnvPins]: z.string().superRefine((raw, ctx) => {
+    const fail = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return fail("must be valid JSON");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return fail("must be a JSON object mapping environment id to partition");
+    }
+    for (const [environmentId, value] of Object.entries(parsed)) {
+      // Environment ids are cuids. Anything else, such as a typo or an external id, never matches.
+      if (!/^c[a-z0-9]{24}$/.test(environmentId)) {
+        fail(`"${environmentId}" is not an environment id`);
+      }
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+        fail(`"${environmentId}" must map to a partition number (0 or more)`);
+      }
+    }
+  }),
   [FEATURE_FLAG.gateParkMaxMs]: z.coerce.number().int().min(1000).max(600_000),
   // A trigger `context` nested deeper than the database accepts: "log" records it and lets the
   // request through, "enforce" answers 400 before anything is created.
@@ -364,6 +412,8 @@ export const GLOBAL_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.defaultWorkerInstanceGroupId,
   FEATURE_FLAG.runOpsMintShard,
   FEATURE_FLAG.runOpsMintShardEnvPins,
+  FEATURE_FLAG.runQueuePartition,
+  FEATURE_FLAG.runQueuePartitionEnvPins,
   FEATURE_FLAG.apiRateLimitMetricsEnabled,
   FEATURE_FLAG.workerQueueCompatibility,
   FEATURE_FLAG.workerQueueChannel,
