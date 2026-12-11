@@ -148,9 +148,11 @@ function service(prisma: any, url: string) {
   });
 }
 
-function ids(selection: Awaited<ReturnType<typeof selectTemplateBuildDeployments>>) {
+async function ids(selection: Awaited<ReturnType<typeof selectTemplateBuildDeployments>>) {
   if (!selection.ok) throw new Error(selection.error);
-  return selection.deployments;
+  const deployments = [];
+  for await (const page of selection.pages) deployments.push(...page);
+  return deployments;
 }
 
 describe("selectTemplateBuildDeployments", () => {
@@ -166,8 +168,10 @@ describe("selectTemplateBuildDeployments", () => {
     );
     await createDeployment(prisma, archived, { current: true });
 
-    const byId = ids(await selectTemplateBuildDeployments(prisma, { organizationId: org.id }));
-    const bySlug = ids(
+    const byId = await ids(
+      await selectTemplateBuildDeployments(prisma, { organizationId: org.id })
+    );
+    const bySlug = await ids(
       await selectTemplateBuildDeployments(prisma, { organizationSlug: org.slug })
     );
 
@@ -182,7 +186,7 @@ describe("selectTemplateBuildDeployments", () => {
   postgresTest("narrows to the given environment types", async ({ prisma }) => {
     const { org, current } = await seedOrg(prisma);
 
-    const selected = ids(
+    const selected = await ids(
       await selectTemplateBuildDeployments(prisma, {
         organizationId: org.id,
         environmentTypes: ["DEVELOPMENT", "STAGING"],
@@ -200,15 +204,15 @@ describe("selectTemplateBuildDeployments", () => {
     const otherProd = await createEnvironment(prisma, other, "PRODUCTION");
     const otherCurrent = await createDeployment(prisma, otherProd, { current: true });
 
-    const all = ids(await selectTemplateBuildDeployments(prisma, { organizationId: org.id }));
-    const byRef = ids(
+    const all = await ids(await selectTemplateBuildDeployments(prisma, { organizationId: org.id }));
+    const byRef = await ids(
       await selectTemplateBuildDeployments(prisma, {
         organizationId: org.id,
         projectRef: other.externalRef,
         environmentTypes: ["PRODUCTION"],
       })
     );
-    const byId = ids(
+    const byId = await ids(
       await selectTemplateBuildDeployments(prisma, {
         organizationId: org.id,
         projectId: project.id,
@@ -232,14 +236,14 @@ describe("selectTemplateBuildDeployments", () => {
       // A deployment newer than the current one (a rollback) still counts as recent.
       const newer = await createDeployment(prisma, envs.prod);
 
-      const two = ids(
+      const two = await ids(
         await selectTemplateBuildDeployments(prisma, {
           organizationId: org.id,
           environmentTypes: ["PRODUCTION"],
           includeRecent: 2,
         })
       );
-      const all = ids(
+      const all = await ids(
         await selectTemplateBuildDeployments(prisma, {
           organizationId: org.id,
           environmentTypes: ["PRODUCTION"],
@@ -256,6 +260,62 @@ describe("selectTemplateBuildDeployments", () => {
       expect(all.map((d) => d.deploymentId)).toContain(oldest.id);
       expect(all.filter((d) => d.current)).toEqual([{ deploymentId: current.id, current: true }]);
       expect(all).toHaveLength(5);
+    }
+  );
+
+  // Catches: a page boundary that skips or repeats an environment, or reorders the selection
+  postgresTest("pages through environments in the same order", async ({ prisma }) => {
+    const { org, project } = await seedOrg(prisma);
+    const other = await createProject(prisma, org.id);
+    for (let i = 0; i < 3; i++) {
+      await createDeployment(prisma, await createEnvironment(prisma, other, "PREVIEW"), {
+        current: true,
+      });
+      await createDeployment(prisma, await createEnvironment(prisma, project, "PREVIEW"), {
+        current: true,
+      });
+    }
+    const selector = { organizationId: org.id, includeRecent: 1 };
+
+    const whole = await ids(await selectTemplateBuildDeployments(prisma, selector));
+    const paged = await ids(await selectTemplateBuildDeployments(prisma, selector, 2));
+    const single = await ids(await selectTemplateBuildDeployments(prisma, selector, 1));
+
+    expect(whole).toHaveLength(9);
+    expect(paged).toEqual(whole);
+    expect(single).toEqual(whole);
+  });
+
+  // Catches: an environment archived while its page builds making the next page skip a live one
+  postgresTest(
+    "keeps the next environment when the last one on a page is archived",
+    async ({ prisma }) => {
+      const org = await createOrg(prisma);
+      const project = await createProject(prisma, org.id);
+      const envs = [];
+      for (const type of ["PRODUCTION", "STAGING", "PREVIEW"] as const) {
+        const environment = await createEnvironment(prisma, project, type);
+        await createDeployment(prisma, environment, { current: true });
+        envs.push(environment);
+      }
+      const selection = await selectTemplateBuildDeployments(prisma, { organizationId: org.id }, 2);
+      if (!selection.ok) throw new Error(selection.error);
+
+      const first = await selection.pages.next();
+      expect(first.done).toBe(false);
+      expect(first.value).toHaveLength(2);
+      // The page's last environment is archived before the next page is read.
+      await prisma.runtimeEnvironment.update({
+        where: { id: envs[1].id },
+        data: { archivedAt: new Date() },
+      });
+      const rest = [];
+      for await (const page of selection.pages) rest.push(...page);
+
+      const preview = await prisma.workerDeploymentPromotion.findFirstOrThrow({
+        where: { environmentId: envs[2].id },
+      });
+      expect(rest).toEqual([{ deploymentId: preview.deploymentId, current: true }]);
     }
   );
 
@@ -293,6 +353,8 @@ describe("TemplateBuildsBodySchema", () => {
     ["selector fields with ids", { deploymentIds: ["abc"], environmentTypes: ["PRODUCTION"] }],
     ["an unknown field", { organizationId: "org", environmentType: "PRODUCTION" }],
     ["an unknown environment type", { organizationId: "org", environmentTypes: ["PROD"] }],
+    ["a limit with ids", { deploymentIds: ["abc"], limit: 10 }],
+    ["a limit over the cap", { organizationId: "org", limit: 5_001 }],
   ])("rejects %s", (_name, body) => {
     expect(TemplateBuildsBodySchema.safeParse(body).success).toBe(false);
   });
@@ -319,7 +381,7 @@ describe("adminTemplateBuilds", () => {
       );
 
       expect(response.headers.get("Content-Type")).toContain("application/json");
-      const { results } = await response.json();
+      const { results, counts, deploySnapshotCounts, truncated } = await response.json();
       const common = { projectRef: project.externalRef };
       expect(results).toEqual([
         {
@@ -365,6 +427,9 @@ describe("adminTemplateBuilds", () => {
         },
       ]);
       expect(server.calls()).toBe(2);
+      expect(counts).toEqual({ built: 2, "skipped:has_key": 1, "skipped:no_pinned_image": 1 });
+      expect(deploySnapshotCounts).toEqual({});
+      expect(truncated).toBeUndefined();
     } finally {
       await server.close();
     }
@@ -404,6 +469,55 @@ describe("adminTemplateBuilds", () => {
     }
   );
 
+  // Catches: a selector past the old 200 refusal still refused, or a limit that builds more than it
+  // says, or stops without saying the selection was cut short
+  postgresTest("builds a selection past one page up to the limit", async ({ prisma }) => {
+    const server = await builder();
+    try {
+      const { org } = await seedOrg(prisma);
+      // A project each, as production allows one root preview environment per project.
+      for (let i = 0; i < 4; i++) {
+        const project = await createProject(prisma, org.id);
+        await createDeployment(prisma, await createEnvironment(prisma, project, "PREVIEW"), {
+          current: true,
+        });
+      }
+      // Two environments a page: seven deployments span four pages, and the limit falls in the third.
+      const pageSize = 2;
+
+      const all = await adminTemplateBuilds(
+        TemplateBuildsBodySchema.parse({ organizationId: org.id }),
+        { prisma, service: service(prisma, server.url), waitTimeoutMs: 5_000, pageSize }
+      );
+      const lines = (await all.text())
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .map((line) => JSON.parse(line));
+      const final = lines[lines.length - 1];
+      expect(lines.filter((line) => line.result)).toHaveLength(7);
+      expect(final.counts).toEqual({ built: 7 });
+      expect(final.truncated).toBeUndefined();
+      expect(final.error).toBeUndefined();
+
+      const limited = await adminTemplateBuilds(
+        TemplateBuildsBodySchema.parse({ organizationId: org.id, limit: 5, wait: false }),
+        { prisma, service: service(prisma, server.url), pageSize }
+      );
+      const body = await limited.json();
+      // The first request stored every key, so these are skipped without calling the builder.
+      expect(body.counts).toEqual({ "skipped:has_key": 5 });
+      expect(body.results.map((r: any) => r.deploymentId)).toEqual(
+        final.results.slice(0, 5).map((r: any) => r.deploymentId)
+      );
+      expect(body.truncated).toBe(true);
+      // An older client reads only `error`, so it must not take a cut selection as complete.
+      expect(body.error).toEqual(expect.any(String));
+      expect(server.calls()).toBe(7);
+    } finally {
+      await server.close();
+    }
+  });
+
   postgresTest("answers 404 for an unknown organization", async ({ prisma }) => {
     const response = await adminTemplateBuilds(
       TemplateBuildsBodySchema.parse({ organizationSlug: "missing" }),
@@ -417,9 +531,9 @@ describe("adminTemplateBuilds", () => {
 
 describe("templateBuildStream", () => {
   it("sends blank heartbeat lines while the builds run", async () => {
-    let finish: (value: number[]) => void = () => {};
+    let finish: (value: object) => void = () => {};
     const response = templateBuildStream<number>(
-      () => new Promise<number[]>((resolve) => (finish = resolve)),
+      () => new Promise<object>((resolve) => (finish = resolve)),
       10
     );
     const reader = response.body!.getReader();
@@ -428,7 +542,7 @@ describe("templateBuildStream", () => {
     const { value } = await reader.read();
     expect(decoder.decode(value)).toBe("\n");
 
-    finish([1]);
+    finish({ results: [1] });
     let rest = "";
     for (;;) {
       const chunk = await reader.read();

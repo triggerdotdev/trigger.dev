@@ -45,7 +45,9 @@ export type TemplateBuildOutcome =
   | "already_there"
   | "failed"
   | "timeout"
-  | "rate_limited";
+  | "rate_limited"
+  /** Built, but not stored over the different key the deployment or machine already has. */
+  | "key_differs";
 
 /** Why a deploy was or was not eligible, logged when the prebuild is skipped. */
 type EligibilityDiagnostics = {
@@ -67,6 +69,16 @@ export type TemplateBuildResult =
   | { outcome: Exclude<TemplateBuildOutcome, "failed">; templateKey?: string }
   | { outcome: "failed"; reason?: TemplateKeyStoreFailure };
 
+/** What the builder did about one deploy snapshot: `built`, `found`, `skipped` or `failed`. */
+export type DeploySnapshotReport = {
+  /** The named machine whose image it is over; absent for the deployment's own image. */
+  machineId?: string;
+  cpus?: number;
+  memoryMb?: number;
+  outcome: string;
+  reason?: string;
+};
+
 export type TemplateBuildRequestResult = {
   deploymentId: string;
   friendlyId?: string;
@@ -75,6 +87,10 @@ export type TemplateBuildRequestResult = {
   environmentType?: RuntimeEnvironmentType;
   /** The key the deployment has after the request, when it has one. */
   templateKey?: string;
+  /** Each named machine's own build, when the request built any. */
+  machines?: { machineId: string; outcome: TemplateBuildOutcome }[];
+  /** The builder's deploy snapshot outcomes across the image, its machines and task presets. */
+  deploySnapshots?: DeploySnapshotReport[];
 } & (
   | TemplateBuildResult
   | { outcome: "skipped"; reason: TemplateBuildRequestSkip }
@@ -111,6 +127,11 @@ export type TemplateBuildRetryOutcome =
   | TemplateBuildRequestResult["outcome"]
   | "not_live"
   | "gave_up";
+
+/** A row with no template key yet, or already this one. */
+function unchangedKey(templateKey: string) {
+  return { OR: [{ templateKey: null }, { templateKey }] };
+}
 
 /** Outcomes that leave the deployment, or one of its machines, without a template key. */
 function lacksKey(outcome: TemplateBuildRequestResult["outcome"]): boolean {
@@ -165,6 +186,11 @@ type TemplateCreateResponse = {
   image_pull_ms?: number;
   squashfs_ms?: number;
   error?: string;
+  deploy_snapshots?: {
+    machine_config?: { cpus?: number; memory_mb?: number };
+    outcome?: string;
+    reason?: string;
+  }[];
 };
 
 // Build calls run up to the builder timeout (330 s in prod), past OTel's default 10 s top bucket.
@@ -476,7 +502,8 @@ export class TemplatePrebuildService {
     if (deployment?.status !== "DEPLOYED" && deployment?.status !== "DEPLOYING") {
       return this.countRetry("not_live", payload, attempt, { status: deployment?.status });
     }
-    // Skips a deployment whose keys are all stored, so a retry after a success does nothing.
+    // Skips a deployment whose keys are all stored, so a retry after a success does nothing. With
+    // deploy snapshots on it asks the builder once more, which finds what is stored.
     const [result] = await this.requestBuilds({ deploymentIds: [payload.deploymentId] });
     if (!lacksKey(result.outcome)) {
       return this.countRetry(result.outcome, payload, attempt);
@@ -723,8 +750,14 @@ export class TemplatePrebuildService {
     if (!this.config.url) {
       return { ...base, outcome: "skipped", reason: "no_builder" };
     }
-    const unbuiltMachines = deployment.machines.filter((machine) => force || !machine.templateKey);
-    if (deployment.templateKey && !force && unbuiltMachines.length === 0) {
+    // A key proves only the template. Deploy snapshots and task presets have no record here, so
+    // with them on the builder decides: it reuses a stored template and answers `found` for a
+    // stored snapshot, building only what is missing.
+    const recheck = force || this.config.deploySnapshots === true;
+    const unbuiltMachines = deployment.machines.filter(
+      (machine) => recheck || !machine.templateKey
+    );
+    if (deployment.templateKey && !recheck && unbuiltMachines.length === 0) {
       return { ...base, outcome: "skipped", reason: "has_key" };
     }
     // Finalisation stores the image pinned by digest; without one there is nothing to build.
@@ -736,25 +769,22 @@ export class TemplatePrebuildService {
     }
     // One budget for the deployment, the task presets included.
     const deadline = performance.now() + (timeoutMs ?? this.config.timeoutMs);
-    const { busyRetries: _busyRetries, ...result } = await this.build(
-      image,
-      "shadow",
-      {
-        id: deployment.id,
-        friendlyId: deployment.friendlyId,
-        warmupCommand: warmupCommandFromMetadata(deployment.worker?.metadata),
-      },
-      timeoutMs
-    );
+    const target = {
+      id: deployment.id,
+      friendlyId: deployment.friendlyId,
+      warmupCommand: warmupCommandFromMetadata(deployment.worker?.metadata),
+      force,
+    };
+    const {
+      busyRetries: _busyRetries,
+      deploySnapshots: imageSnapshots = [],
+      ...result
+    } = await this.build(image, "shadow", target, timeoutMs);
     // Before the task presets: a machine without a template cannot start on compute, while a
     // preset left unbuilt only starts cold.
     const machineOutcomes = await this.buildMachineImages(
       "shadow",
-      {
-        id: deployment.id,
-        friendlyId: deployment.friendlyId,
-        warmupCommand: warmupCommandFromMetadata(deployment.worker?.metadata),
-      },
+      target,
       deployment.worker?.id,
       unbuiltMachines,
       deadline - performance.now()
@@ -762,22 +792,42 @@ export class TemplatePrebuildService {
     // Awaited so a caller that waits for rebuilds to settle (compute migration) waits for these
     // too, inside the batch's concurrency limit. Their failures leave shapes cold, so the
     // outcome stays the configured build's.
-    await this.buildTaskPresets(
+    const presetSnapshots = await this.buildTaskPresets(
       image,
-      {
-        id: deployment.id,
-        friendlyId: deployment.friendlyId,
-        warmupCommand: warmupCommandFromMetadata(deployment.worker?.metadata),
-      },
+      target,
       deployment.worker?.id,
       deadline
     );
+    const deploySnapshots = [
+      ...imageSnapshots,
+      ...machineOutcomes.flatMap((machine) => machine.deploySnapshots ?? []),
+      ...presetSnapshots,
+    ];
+    const artifacts = {
+      ...(unbuiltMachines.length > 0
+        ? {
+            machines: unbuiltMachines.map(({ machineId }) => ({
+              machineId,
+              outcome:
+                machineOutcomes.find((machine) => machine.machineId === machineId)?.outcome ??
+                ("failed" as const),
+            })),
+          }
+        : {}),
+      ...(deploySnapshots.length > 0 ? { deploySnapshots } : {}),
+    };
     // A machine without a template cannot start on compute, so its failure is the deployment's.
-    const machineFailure = machineOutcomes.find(({ outcome }) => lacksKey(outcome));
+    const machineFailure =
+      machineOutcomes.find(({ outcome }) => lacksKey(outcome)) ??
+      // Not a missing key, so no retry, but the machine still runs on the template it had. It
+      // never hides an image outcome a retry needs.
+      (lacksKey(result.outcome)
+        ? undefined
+        : machineOutcomes.find(({ outcome }) => outcome === "key_differs"));
     if (machineFailure && result.outcome !== "failed") {
-      return { ...base, outcome: machineFailure.outcome };
+      return { ...base, ...artifacts, outcome: machineFailure.outcome };
     }
-    return { ...base, ...result };
+    return { ...base, ...artifacts, ...result };
   }
 
   /**
@@ -786,19 +836,20 @@ export class TemplatePrebuildService {
    * here only leaves those shapes cold. One preset per request, one after another, because fcrun
    * holds a node-wide lock across a request's shapes, so a key-critical build on that node waits
    * at most one shape. Without deploy snapshots fcrun builds no shape, so nothing is sent.
-   * Never rejects.
+   * Resolves with the builder's deploy snapshot outcomes; never rejects.
    */
   private async buildTaskPresets(
     image: string,
-    deployment: { id: string; friendlyId: string; warmupCommand?: string[] },
+    deployment: { id: string; friendlyId: string; warmupCommand?: string[]; force?: boolean },
     workerId: string | undefined,
     /** A `performance.now()` time no preset starts after, each getting what is left of it. */
     deadline?: number
-  ): Promise<void> {
+  ): Promise<DeploySnapshotReport[]> {
     const remaining = () => (deadline === undefined ? undefined : deadline - performance.now());
     const spent = () => (remaining() ?? 1) <= 0;
+    const reports: DeploySnapshotReport[] = [];
     if (!workerId || !this.config.deploySnapshots || spent()) {
-      return;
+      return reports;
     }
     try {
       const tasks = await this.prisma.backgroundWorkerTask.findMany({
@@ -816,7 +867,13 @@ export class TemplatePrebuildService {
           });
           break;
         }
-        await this.build(image, "shadow", { ...deployment, presets: [preset] }, remaining());
+        const result = await this.build(
+          image,
+          "shadow",
+          { ...deployment, presets: [preset] },
+          remaining()
+        );
+        reports.push(...(result.deploySnapshots ?? []));
       }
     } catch (error) {
       logger.warn("Template prebuild of task presets failed", {
@@ -824,6 +881,7 @@ export class TemplatePrebuildService {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    return reports;
   }
 
   /**
@@ -833,17 +891,29 @@ export class TemplatePrebuildService {
    */
   private async buildMachineImages(
     mode: Exclude<TemplatePrebuildMode, "skip">,
-    deployment: { id: string; friendlyId: string; warmupCommand?: string[] },
+    deployment: { id: string; friendlyId: string; warmupCommand?: string[]; force?: boolean },
     workerId: string | undefined,
     machines: MachineImage[] | undefined = [],
     timeoutMs?: number
-  ): Promise<{ outcome: TemplateBuildOutcome; busyRetries: number }[]> {
+  ): Promise<
+    {
+      outcome: TemplateBuildOutcome;
+      busyRetries: number;
+      machineId?: string;
+      deploySnapshots?: DeploySnapshotReport[];
+    }[]
+  > {
     if (!workerId || machines.length === 0) {
       return [];
     }
     const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
     const remaining = () => (deadline === undefined ? undefined : deadline - performance.now());
-    const results: { outcome: TemplateBuildOutcome; busyRetries: number }[] = [];
+    const results: {
+      outcome: TemplateBuildOutcome;
+      busyRetries: number;
+      machineId?: string;
+      deploySnapshots?: DeploySnapshotReport[];
+    }[] = [];
     try {
       const tasks = await this.prisma.backgroundWorkerTask.findMany({
         where: { workerId },
@@ -851,7 +921,7 @@ export class TemplatePrebuildService {
       });
       for (const { machineId, imageReference } of machines) {
         if ((remaining() ?? 1) <= 0) {
-          results.push({ outcome: "timeout", busyRetries: 0 });
+          results.push({ outcome: "timeout", busyRetries: 0, machineId });
           continue;
         }
         const presets = deploymentPresets(
@@ -863,7 +933,12 @@ export class TemplatePrebuildService {
           { ...deployment, presets: presets.length > 0 ? presets : undefined, machineId },
           remaining()
         );
-        results.push(result);
+        results.push({
+          outcome: result.outcome,
+          busyRetries: result.busyRetries,
+          machineId,
+          deploySnapshots: result.deploySnapshots?.map((report) => ({ machineId, ...report })),
+        });
       }
     } catch (error) {
       logger.warn("Template prebuild of machine images failed", {
@@ -889,9 +964,13 @@ export class TemplatePrebuildService {
       presets?: MachinePresetName[];
       /** Builds this named machine's image, whose key is stored under the machine. */
       machineId?: string;
+      /** Stores the key over a different one; without it a different key is left as it is. */
+      force?: boolean;
     },
     timeoutMs: number = this.config.timeoutMs
-  ): Promise<TemplateBuildResult & { busyRetries: number }> {
+  ): Promise<
+    TemplateBuildResult & { busyRetries: number; deploySnapshots?: DeploySnapshotReport[] }
+  > {
     const startedAt = performance.now();
     const body = templateCreateRequest(
       image,
@@ -912,6 +991,7 @@ export class TemplatePrebuildService {
     let templateKey: string | undefined;
     let busyRetries = 0;
     let busyWaitMs = 0;
+    let deploySnapshots: DeploySnapshotReport[] | undefined;
     const remaining = () => timeoutMs - (performance.now() - startedAt);
     try {
       const post = () =>
@@ -958,7 +1038,18 @@ export class TemplatePrebuildService {
           templateSource: parsed?.template_source,
           imagePullMs: parsed?.image_pull_ms,
           squashfsMs: parsed?.squashfs_ms,
+          deploySnapshots: parsed?.deploy_snapshots,
         });
+        deploySnapshots = parsed?.deploy_snapshots?.map((snapshot) => ({
+          ...(snapshot.machine_config?.cpus !== undefined
+            ? { cpus: snapshot.machine_config.cpus }
+            : {}),
+          ...(snapshot.machine_config?.memory_mb !== undefined
+            ? { memoryMb: snapshot.machine_config.memory_mb }
+            : {}),
+          outcome: snapshot.outcome ?? "unknown",
+          ...(snapshot.reason ? { reason: snapshot.reason } : {}),
+        }));
         // The write keeps going if it outlasts the timeout, but wait mode stops waiting.
         const write = deployment.machineId
           ? this.storeMachineTemplateKey(
@@ -966,9 +1057,16 @@ export class TemplatePrebuildService {
               deployment.machineId,
               image,
               parsed?.template_id,
-              log
+              log,
+              deployment.force ?? false
             )
-          : this.storeTemplateKey(deployment.id, image, parsed?.template_id, log);
+          : this.storeTemplateKey(
+              deployment.id,
+              image,
+              parsed?.template_id,
+              log,
+              deployment.force ?? false
+            );
         // The task metadata cache holds only the deployment's own template key.
         const cached = write.then((result) =>
           result === "stored" && !deployment.machineId
@@ -982,6 +1080,8 @@ export class TemplatePrebuildService {
           outcome = "timeout";
         } else if (stored === "stored") {
           templateKey = validTemplateKey(parsed?.template_id);
+        } else if (stored === "key_differs") {
+          outcome = "key_differs";
         } else {
           outcome = "failed";
           reason = stored;
@@ -1013,20 +1113,25 @@ export class TemplatePrebuildService {
     this.telemetry.calls.add(1, attributes);
     this.telemetry.duration.record(performance.now() - startedAt, attributes);
     this.telemetry.busyWait.record(busyWaitMs, { mode });
+    const snapshots = deploySnapshots ? { deploySnapshots } : {};
     if (outcome === "failed") {
-      return { outcome, reason, busyRetries };
+      return { outcome, reason, busyRetries, ...snapshots };
     }
-    return templateKey ? { outcome, templateKey, busyRetries } : { outcome, busyRetries };
+    return templateKey
+      ? { outcome, templateKey, busyRetries, ...snapshots }
+      : { outcome, busyRetries, ...snapshots };
   }
 
   // In shadow mode the deployment may already be DEPLOYED; then only store the key
-  // if this call's image is the one finalisation pinned.
+  // if this call's image is the one finalisation pinned. Without force a different stored key
+  // stays: runs suspended on it restore only onto the template it names.
   private async storeTemplateKey(
     deploymentId: string,
     image: string,
     templateId: unknown,
-    log: Record<string, unknown>
-  ): Promise<"stored" | TemplateKeyStoreFailure> {
+    log: Record<string, unknown>,
+    force: boolean
+  ): Promise<"stored" | "key_differs" | TemplateKeyStoreFailure> {
     const templateKey = validTemplateKey(templateId);
     if (!templateKey) {
       logger.warn("Template prebuild returned no valid template id", {
@@ -1036,11 +1141,26 @@ export class TemplatePrebuildService {
       return "invalid_template_id";
     }
     try {
+      const where = {
+        id: deploymentId,
+        OR: [{ status: "DEPLOYING" as const }, { imageReference: image }],
+      };
       const { count } = await this.prisma.workerDeployment.updateMany({
-        where: { id: deploymentId, OR: [{ status: "DEPLOYING" }, { imageReference: image }] },
+        where: force ? where : { AND: [where, unchangedKey(templateKey)] },
         data: { templateKey },
       });
       if (count === 0) {
+        const existing = force
+          ? null
+          : await this.prisma.workerDeployment.findFirst({ where, select: { templateKey: true } });
+        if (existing?.templateKey) {
+          logger.warn("Template prebuild left a different stored template key", {
+            ...log,
+            templateKey,
+            storedTemplateKey: existing.templateKey,
+          });
+          return "key_differs";
+        }
         logger.warn("Template prebuild did not store the template key", { ...log, templateKey });
         return "not_stored";
       }
@@ -1054,14 +1174,16 @@ export class TemplatePrebuildService {
     return "stored";
   }
 
-  // Only into the machine's row while it still holds this image.
+  // Only into the machine's row while it still holds this image, and without force only where
+  // the row has no key or this one.
   private async storeMachineTemplateKey(
     deploymentId: string,
     machineId: string,
     image: string,
     templateId: unknown,
-    log: Record<string, unknown>
-  ): Promise<"stored" | TemplateKeyStoreFailure> {
+    log: Record<string, unknown>,
+    force: boolean
+  ): Promise<"stored" | "key_differs" | TemplateKeyStoreFailure> {
     const templateKey = validTemplateKey(templateId);
     if (!templateKey) {
       logger.warn("Template prebuild returned no valid template id", {
@@ -1071,11 +1193,26 @@ export class TemplatePrebuildService {
       return "invalid_template_id";
     }
     try {
+      const where = { deploymentId, machineId, imageReference: image };
       const { count } = await this.prisma.workerDeploymentMachine.updateMany({
-        where: { deploymentId, machineId, imageReference: image },
+        where: force ? where : { AND: [where, unchangedKey(templateKey)] },
         data: { templateKey },
       });
       if (count === 0) {
+        const existing = force
+          ? null
+          : await this.prisma.workerDeploymentMachine.findFirst({
+              where,
+              select: { templateKey: true },
+            });
+        if (existing?.templateKey) {
+          logger.warn("Template prebuild left a machine's different stored template key", {
+            ...log,
+            templateKey,
+            storedTemplateKey: existing.templateKey,
+          });
+          return "key_differs";
+        }
         logger.warn("Template prebuild did not store the machine's template key", {
           ...log,
           templateKey,

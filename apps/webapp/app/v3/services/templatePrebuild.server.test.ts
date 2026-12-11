@@ -1049,6 +1049,226 @@ describe("requestBuilds", () => {
     }
   });
 
+  // Catches: a non-forced backfill replacing a stored key, which strands runs suspended on the
+  // template the old key names, or a forced one that no longer replaces it
+  for (const { name, stored, force, outcome, after } of [
+    {
+      name: "stores a key when none is stored",
+      stored: undefined,
+      force: false,
+      outcome: "built",
+      after: TEMPLATE_KEY,
+    },
+    {
+      name: "keeps an identical stored key",
+      stored: TEMPLATE_KEY,
+      force: false,
+      outcome: "built",
+      after: TEMPLATE_KEY,
+    },
+    {
+      name: "leaves a different stored key as key_differs",
+      stored: "b".repeat(64),
+      force: false,
+      outcome: "key_differs",
+      after: "b".repeat(64),
+    },
+    {
+      name: "replaces a different stored key with force",
+      stored: "b".repeat(64),
+      force: true,
+      outcome: "built",
+      after: TEMPLATE_KEY,
+    },
+  ]) {
+    postgresTest(`with deploy snapshots, ${name}`, async ({ prisma }) => {
+      const server = await builder(reply(200, { template_id: TEMPLATE_KEY }));
+      try {
+        const project = await createProject(prisma);
+        const row = await createDeployment(prisma, project, {
+          status: "DEPLOYED",
+          imageReference: PINNED,
+          templateKey: stored,
+        });
+        const service = new TemplatePrebuildService(
+          prisma,
+          config({ url: server.url, deploySnapshots: true })
+        );
+
+        const [result] = await service.requestBuilds({ deploymentIds: [row.id], force });
+
+        expect(result.outcome).toBe(outcome);
+        expect(result.templateKey).toBe(after);
+        expect(await storedTemplateKey(prisma, row.id)).toBe(after);
+      } finally {
+        await server.close();
+      }
+    });
+  }
+
+  postgresTest(
+    "leaves a named machine's different stored key as key_differs",
+    async ({ prisma }) => {
+      const machineImage = `${IMAGE}.coding-box@${DIGEST}`;
+      const server = await builder(reply(200, { template_id: TEMPLATE_KEY }));
+      try {
+        const project = await createProject(prisma);
+        const row = await createDeployment(prisma, project, {
+          status: "DEPLOYED",
+          imageReference: PINNED,
+          templateKey: TEMPLATE_KEY,
+        });
+        await prisma.workerDeploymentMachine.create({
+          data: {
+            deploymentId: row.id,
+            machineId: "coding-box",
+            imageReference: machineImage,
+            templateKey: "b".repeat(64),
+          },
+        });
+        const workerId = await createWorker(prisma, row, [
+          { machineConfig: { preset: "medium-1x", name: "coding-box" }, retryConfig: null },
+        ]);
+        await prisma.workerDeployment.update({ where: { id: row.id }, data: { workerId } });
+        const service = new TemplatePrebuildService(
+          prisma,
+          config({ url: server.url, deploySnapshots: true })
+        );
+
+        const [result] = await service.requestBuilds({ deploymentIds: [row.id] });
+
+        // Raised to the deployment, as callers such as compute-migrate read only its outcome.
+        expect(result.outcome).toBe("key_differs");
+        expect(result.machines).toEqual([{ machineId: "coding-box", outcome: "key_differs" }]);
+        const machine = await prisma.workerDeploymentMachine.findFirstOrThrow({
+          where: { deploymentId: row.id, machineId: "coding-box" },
+        });
+        expect(machine.templateKey).toBe("b".repeat(64));
+      } finally {
+        await server.close();
+      }
+    }
+  );
+
+  // Catches: a machine's kept key hiding a rate-limited image build, so the retry job stops
+  // while the deployment still has no key
+  postgresTest(
+    "keeps a rate-limited image outcome over a machine's key_differs",
+    async ({ prisma }) => {
+      const machineImage = `${IMAGE}.coding-box@${DIGEST}`;
+      const server = await builder((req, body, res) =>
+        JSON.parse(body).image === machineImage
+          ? reply(200, { template_id: TEMPLATE_KEY })(req, body, res)
+          : reply(429, { code: "busy" })(req, body, res)
+      );
+      try {
+        const project = await createProject(prisma);
+        const row = await createDeployment(prisma, project, {
+          status: "DEPLOYED",
+          imageReference: PINNED,
+        });
+        await prisma.workerDeploymentMachine.create({
+          data: {
+            deploymentId: row.id,
+            machineId: "coding-box",
+            imageReference: machineImage,
+            templateKey: "b".repeat(64),
+          },
+        });
+        const workerId = await createWorker(prisma, row, [
+          { machineConfig: { preset: "medium-1x", name: "coding-box" }, retryConfig: null },
+        ]);
+        await prisma.workerDeployment.update({ where: { id: row.id }, data: { workerId } });
+        // A busy wait longer than the budget, so the 429 is final at once.
+        const service = new TemplatePrebuildService(
+          prisma,
+          config({ url: server.url, deploySnapshots: true, busyRetryMs: 60_000 })
+        );
+
+        const [result] = await service.requestBuilds({ deploymentIds: [row.id] });
+
+        expect(result.outcome).toBe("rate_limited");
+        expect(result.machines).toEqual([{ machineId: "coding-box", outcome: "key_differs" }]);
+      } finally {
+        await server.close();
+      }
+    }
+  );
+
+  // Catches: a deployment whose key came from a build without deploy snapshots being skipped as
+  // has_key, so its deploy snapshots, its machines' and its task presets' are never built
+  postgresTest(
+    "with deploy snapshots, asks the builder for a keyed deployment and reports each snapshot",
+    async ({ prisma }) => {
+      const machineKey = "f".repeat(64);
+      const machineImage = `${IMAGE}.coding-box@${DIGEST}`;
+      const server = await builder((req, body, res) => {
+        const request = JSON.parse(body);
+        const machine = request.machines[0];
+        const isMachine = request.image === machineImage;
+        reply(201, {
+          template_id: isMachine ? machineKey : TEMPLATE_KEY,
+          template_source: "local",
+          deploy_snapshots: [
+            {
+              machine_config: { cpus: Number(machine.cpu), memory_mb: 1024 },
+              outcome: machine.name === "small-1x" ? "found" : "built",
+            },
+          ],
+        })(req, body, res);
+      });
+      try {
+        const project = await createProject(prisma);
+        const row = await createDeployment(prisma, project, {
+          status: "DEPLOYED",
+          imageReference: PINNED,
+          templateKey: TEMPLATE_KEY,
+        });
+        await prisma.workerDeploymentMachine.create({
+          data: {
+            deploymentId: row.id,
+            machineId: "coding-box",
+            imageReference: machineImage,
+            templateKey: machineKey,
+          },
+        });
+        const workerId = await createWorker(prisma, row, [
+          { machineConfig: { preset: "large-1x" }, retryConfig: null },
+          { machineConfig: { preset: "medium-1x", name: "coding-box" }, retryConfig: null },
+        ]);
+        await prisma.workerDeployment.update({ where: { id: row.id }, data: { workerId } });
+        const service = new TemplatePrebuildService(
+          prisma,
+          config({ url: server.url, deploySnapshots: true })
+        );
+
+        const [result] = await service.requestBuilds({ deploymentIds: [row.id] });
+
+        const bodies = server.requests.map((request) => JSON.parse(request.body));
+        expect(bodies.map((body) => [body.image, body.machines[0].name])).toEqual([
+          [PINNED, "small-1x"],
+          [machineImage, "medium-1x"],
+          [PINNED, "large-1x"],
+        ]);
+        expect(bodies.every((body) => !("no_snap" in body))).toBe(true);
+        expect(result).toEqual({
+          deploymentId: row.id,
+          ...described(row, project),
+          outcome: "already_there",
+          templateKey: TEMPLATE_KEY,
+          machines: [{ machineId: "coding-box", outcome: "already_there" }],
+          deploySnapshots: [
+            { cpus: 0.5, memoryMb: 1024, outcome: "found" },
+            { machineId: "coding-box", cpus: 1, memoryMb: 1024, outcome: "built" },
+            { cpus: 4, memoryMb: 1024, outcome: "built" },
+          ],
+        });
+      } finally {
+        await server.close();
+      }
+    }
+  );
+
   postgresTest("reports a 429 from the builder as rate_limited", async ({ prisma }) => {
     const server = await builder(reply(429, { error: "slow down" }));
     const metrics = createInMemoryMetrics();
