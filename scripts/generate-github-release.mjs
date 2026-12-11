@@ -11,12 +11,12 @@
  *     By the time this runs, the PR body has already been enhanced by enhance-release-pr.mjs
  *     to include server changes, deduplication, and categorization. The .server-changes/ files
  *     themselves are already deleted (consumed on the release branch, same as .changeset/ files).
- *   - Git log for contributor info
+ *   - GitHub compare API for contributor logins
  *
  * Outputs the formatted GitHub release body to stdout.
  */
 
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { readdirSync, readFileSync } from "fs";
 import { join } from "path";
 
@@ -84,33 +84,34 @@ function extractChangesFromPrBody(body) {
   return outputLines.join("\n").trim();
 }
 
-// --- Get contributors from git log ---
-
-function getContributors(previousVersion) {
+function getContributors(previousTag) {
+  if (!previousTag) return [];
   try {
-    const range = previousVersion ? `v${previousVersion}...HEAD` : "HEAD~50..HEAD";
-    const log = execSync(`git log ${range} --format="%aN|%aE" --no-merges`, {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: ROOT_DIR,
       encoding: "utf-8",
-    });
+    }).trim();
+    const authors = execFileSync(
+      "gh",
+      [
+        "api",
+        "--paginate",
+        `repos/triggerdotdev/trigger.dev/compare/${encodeURIComponent(previousTag)}...${head}?per_page=100`,
+        "--jq",
+        '.commits[] | select(.parents | length == 1) | if .author.login then "@" + .author.login else .commit.author.name end',
+      ],
+      { encoding: "utf-8" }
+    );
 
     const contributors = new Map();
-    for (const line of log.split("\n").filter(Boolean)) {
-      const [name, email] = line.split("|");
-      if (!name || email?.endsWith("@users.noreply.github.com")) {
-        // Try to extract username from noreply email
-        const match = email?.match(/(\d+\+)?(.+)@users\.noreply\.github\.com/);
-        if (match) {
-          const username = match[2];
-          contributors.set(username, (contributors.get(username) || 0) + 1);
-        }
-        continue;
-      }
-      contributors.set(name, (contributors.get(name) || 0) + 1);
+    for (const author of authors.split("\n").filter(Boolean)) {
+      if (author.endsWith("[bot]")) continue;
+      contributors.set(author, (contributors.get(author) || 0) + 1);
     }
 
-    return [...contributors.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name);
-  } catch {
+    return [...contributors.entries()].sort((a, b) => b[1] - a[1]).map(([author]) => author);
+  } catch (err) {
+    console.error(`::warning::Could not resolve contributors: ${err.message}`);
     return [];
   }
 }
@@ -144,26 +145,31 @@ function getPublishedPackages() {
   }
 }
 
-function getPreviousVersion(version) {
-  const parts = version.split(".").map(Number);
-  if (parts[2] > 0) {
-    parts[2]--;
-  } else if (parts[1] > 0) {
-    parts[1]--;
-    parts[2] = 0;
-  } else if (parts[0] > 0) {
-    parts[0]--;
-    parts[1] = 0;
-    parts[2] = 0;
-  } else {
+function getPreviousTag() {
+  try {
+    return execFileSync(
+      "gh",
+      [
+        "release",
+        "view",
+        "--repo",
+        "triggerdotdev/trigger.dev",
+        "--json",
+        "tagName",
+        "--jq",
+        ".tagName",
+      ],
+      { encoding: "utf-8" }
+    ).trim();
+  } catch (err) {
+    console.error(`::warning::Could not resolve the previous release: ${err.message}`);
     return null;
   }
-  return parts.join(".");
 }
 
 // --- Format the release body ---
 
-function formatRelease({ version, changesContent, contributors, packages }) {
+function formatRelease({ version, previousTag, changesContent, contributors, packages }) {
   const lines = [];
 
   lines.push(`# trigger.dev v${version}`);
@@ -210,17 +216,14 @@ function formatRelease({ version, changesContent, contributors, packages }) {
   if (contributors.length > 0) {
     lines.push("## Contributors");
     lines.push("");
-    lines.push(
-      contributors.map((c) => (/^[A-Za-z0-9][-A-Za-z0-9]*$/.test(c) ? `@${c}` : c)).join(", ")
-    );
+    lines.push(contributors.join(", "));
     lines.push("");
   }
 
   // Comparison link
-  const prevVersion = getPreviousVersion(version);
-  if (prevVersion) {
+  if (previousTag) {
     lines.push(
-      `**Full changelog**: https://github.com/triggerdotdev/trigger.dev/compare/v${prevVersion}...v${version}`
+      `**Full changelog**: https://github.com/triggerdotdev/trigger.dev/compare/${previousTag}...v${version}`
     );
   }
 
@@ -254,11 +257,13 @@ async function main() {
     process.exit(1);
   }
 
-  const contributors = getContributors(getPreviousVersion(version));
+  const previousTag = getPreviousTag();
+  const contributors = getContributors(previousTag);
   const packages = getPublishedPackages();
 
   const body = formatRelease({
     version,
+    previousTag,
     changesContent,
     contributors,
     packages,

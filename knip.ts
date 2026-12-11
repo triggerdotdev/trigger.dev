@@ -21,7 +21,7 @@ export default {
       // Analyze the shared hook config, not generated hooks that vary between checkouts.
       lefthook: { config: ["lefthook.yml"] },
       ignoreDependencies: process.env.CI ? ["eslint"] : ["eslint", "lefthook"],
-      ignoreBinaries: ["infisical", "prisma"],
+      ignoreBinaries: ["gh", "infisical", "prisma"],
     },
     "apps/docs": {
       entry: [
