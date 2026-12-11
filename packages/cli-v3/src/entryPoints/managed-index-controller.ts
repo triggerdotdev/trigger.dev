@@ -64,7 +64,7 @@ async function indexDeployment({
   const stderr: string[] = [];
 
   try {
-    const $env = await cliApiClient.getEnvironmentVariables(projectRef);
+    const $env = await cliApiClient.getBuildEnvironmentVariables(projectRef);
 
     if (!$env.success) {
       throw new Error(`Failed to fetch environment variables: ${$env.error}`);

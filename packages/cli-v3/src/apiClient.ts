@@ -645,6 +645,39 @@ export class CliApiClient {
     );
   }
 
+  async getBuildEnvironmentVariables(projectRef: string) {
+    if (!this.accessToken) {
+      throw new Error("getBuildEnvironmentVariables: No access token");
+    }
+
+    const result = await wrapZodFetch(
+      GetEnvironmentVariablesResponseBody,
+      `${this.apiURL}/api/v1/projects/${projectRef}/build-envvars`,
+      {
+        headers: this.getHeaders(),
+      }
+    );
+
+    // Servers without the route answer from /projects/{ref}/{env}; the two 404 texts are this route's own
+    if (
+      !result.success &&
+      ((result.statusCode === 404 &&
+        result.error !== "Project not found" &&
+        result.error !== "Environment not found") ||
+        (result.statusCode === 400 && result.error === "Invalid Params") ||
+        (result.statusCode === 401 && result.error === "Invalid or Missing Access Token"))
+    ) {
+      logger.debug("The server has no build variables endpoint, reading /envvars instead", {
+        statusCode: result.statusCode,
+        error: result.error,
+      });
+
+      return this.getEnvironmentVariables(projectRef);
+    }
+
+    return result;
+  }
+
   /**
    * `format: "json"` returns a `ReportViewModel`; "markdown" (default) and "ansi" return a rendered
    * string. `period` is a shorthand like "1h" or "7d", capped at 90d. Seconds are not accepted.

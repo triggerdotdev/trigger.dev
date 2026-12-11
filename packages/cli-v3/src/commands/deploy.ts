@@ -27,6 +27,11 @@ import { resolveAlwaysExternal } from "../build/externals.js";
 import { createContextArchive, getArchiveSize } from "../deploy/archiveContext.js";
 import { createBundleArchive } from "../deploy/bundleArchive.js";
 import {
+  readBuildEnvVars,
+  skippedSyncWarning,
+  syncEnvVarsWithServer,
+} from "../deploy/buildEnvVars.js";
+import {
   type BuildLogRenderer,
   BuildLogsMode,
   createBuildLogRenderer,
@@ -578,7 +583,7 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     return;
   }
 
-  const serverEnvVars = await projectClient.client.getEnvironmentVariables(resolvedConfig.project);
+  const serverEnvVars = await readBuildEnvVars(projectClient.client, resolvedConfig.project);
   loadDotEnvVars(resolvedConfig.workingDir, options.envFile);
 
   const destination = getTmpDir(resolvedConfig.workingDir, "build", options.dryRun);
@@ -597,9 +602,9 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
       destination: destination.path,
       resolvedConfig,
       rewritePaths: true,
-      envVars: serverEnvVars.success ? serverEnvVars.data.variables : {},
+      envVars: serverEnvVars.variables,
       allowEmptyEnvironmentVariableValues:
-        serverEnvVars.success && serverEnvVars.data.allowEmptyEnvironmentVariableValues === true,
+        serverEnvVars.allowEmptyEnvironmentVariableValues === true,
       forcedExternals,
       plain: options.plain,
       listener: {
@@ -714,6 +719,14 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     }
   }
 
+  const { rawDeploymentLink, rawTestLink } = buildDeploymentLinks({
+    dashboardUrl: authorization.dashboardUrl,
+    projectRef: resolvedConfig.project,
+    env: options.env,
+    branch,
+    shortCode: deployment.shortCode,
+  });
+
   const childVars = buildManifest.deploy.sync?.env ?? {};
   const parentVars = buildManifest.deploy.sync?.parentEnv ?? {};
   const secretChildVars = buildManifest.deploy.sync?.secretEnv ?? {};
@@ -731,11 +744,11 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
       Object.keys(parentVars).length +
       Object.keys(secretChildVars).length +
       Object.keys(secretParentVars).length;
-    const vars = numberOfEnvVars === 1 ? "var" : "vars";
+    const vars = numberOfEnvVars === 1 ? "variable" : "variables";
 
     if (!options.skipSyncEnvVars) {
       const $spinner = spinner({ plain: options.plain });
-      $spinner.start(`Syncing ${numberOfEnvVars} env ${vars} with the server`);
+      $spinner.start(`Syncing ${numberOfEnvVars} environment ${vars} with the server`);
 
       const uploadResult = await syncEnvVarsWithServer(
         projectClient.client,
@@ -744,7 +757,8 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
         childVars,
         parentVars,
         secretChildVars,
-        secretParentVars
+        secretParentVars,
+        deployment.id
       );
 
       if (!uploadResult.success) {
@@ -753,30 +767,27 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
           deployment,
           {
             name: "SyncEnvVarsError",
-            message: `Failed to sync ${numberOfEnvVars} env ${vars} with the server: ${uploadResult.error}`,
+            message: `Failed to sync ${numberOfEnvVars} environment ${vars} with the server: ${uploadResult.error}`,
           },
           "",
           $spinner
         );
       } else {
-        $spinner.stop(`Successfully synced ${numberOfEnvVars} env ${vars} with the server`);
+        $spinner.stop(
+          uploadResult.data.skippedCount > 0
+            ? "Synced environment variables with the server"
+            : `Successfully synced ${numberOfEnvVars} environment ${vars} with the server`
+        );
+        warnAboutSkippedSyncs(uploadResult.data.skippedCount, rawDeploymentLink);
       }
     } else {
       logger.log(
-        "Skipping syncing env vars. The environment variables in your project have changed, but the --skip-sync-env-vars flag was provided."
+        "Skipping syncing environment variables. The environment variables in your project have changed, but the --skip-sync-env-vars flag was provided."
       );
     }
   }
 
   const version = deployment.version;
-
-  const { rawDeploymentLink, rawTestLink } = buildDeploymentLinks({
-    dashboardUrl: authorization.dashboardUrl,
-    projectRef: resolvedConfig.project,
-    env: options.env,
-    branch,
-    shortCode: deployment.shortCode,
-  });
 
   const deploymentLink = cliLink("View deployment", rawDeploymentLink);
   const testLink = cliLink("Test tasks", rawTestLink);
@@ -1022,48 +1033,6 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
   });
 }
 
-async function syncEnvVarsWithServer(
-  apiClient: CliApiClient,
-  projectRef: string,
-  environmentSlug: string,
-  envVars: Record<string, string>,
-  parentEnvVars?: Record<string, string>,
-  secretEnvVars?: Record<string, string>,
-  secretParentEnvVars?: Record<string, string>
-) {
-  const hasNonSecret =
-    Object.keys(envVars).length > 0 || Object.keys(parentEnvVars ?? {}).length > 0;
-  const hasSecret =
-    Object.keys(secretEnvVars ?? {}).length > 0 ||
-    Object.keys(secretParentEnvVars ?? {}).length > 0;
-
-  // The import API applies isSecret per call, so secret and non-secret vars go in separate calls.
-  // Default to success so an all-empty call (no vars to sync) is a no-op, not undefined.
-  let result: Awaited<ReturnType<typeof apiClient.importEnvVars>> = {
-    success: true,
-    data: { success: true },
-  };
-
-  if (hasNonSecret) {
-    result = await apiClient.importEnvVars(projectRef, environmentSlug, {
-      variables: envVars,
-      parentVariables: parentEnvVars,
-      override: true,
-    });
-  }
-
-  if (hasSecret && result.success) {
-    result = await apiClient.importEnvVars(projectRef, environmentSlug, {
-      variables: secretEnvVars ?? {},
-      parentVariables: secretParentEnvVars,
-      override: true,
-      isSecret: true,
-    });
-  }
-
-  return result;
-}
-
 async function failDeploy(
   client: CliApiClient,
   deployment: Pick<Deployment, "id" | "shortCode">,
@@ -1301,11 +1270,17 @@ async function applyServerBaseImages({
   });
 }
 
-function warnAboutSkippedBuild(externalId: string | undefined, isPromoted: boolean | undefined) {
-  prettyWarning(
-    "Environment variables were not synced because nothing was built.",
-    `If your environment variables have changed, deploy again with --force --external-id ${externalId} to rebuild this id and sync them.`
-  );
+function warnAboutSkippedBuild(
+  externalId: string | undefined,
+  isPromoted: boolean | undefined,
+  envVarsSynced = false
+) {
+  if (!envVarsSynced) {
+    prettyWarning(
+      "Environment variables were not synced because nothing was built.",
+      `If your environment variables have changed, deploy again with --force --external-id ${externalId} to rebuild this id and sync them.`
+    );
+  }
 
   if (isPromoted === false) {
     prettyWarning(
@@ -1313,6 +1288,11 @@ function warnAboutSkippedBuild(externalId: string | undefined, isPromoted: boole
       "Promote it from the dashboard, or deploy again with --force to build a new version."
     );
   }
+}
+
+function warnAboutSkippedSyncs(skippedCount: number, rawDeploymentLink?: string) {
+  const warning = skippedSyncWarning(skippedCount, rawDeploymentLink);
+  if (warning) prettyWarning(warning.header, warning.body);
 }
 
 function warnAboutCanceledDeployments(
@@ -1690,7 +1670,7 @@ async function handleLocalBundleDeploy({
     );
   }
 
-  const serverEnvVars = await apiClient.getEnvironmentVariables(config.project);
+  const serverEnvVars = await readBuildEnvVars(apiClient, config.project);
   loadDotEnvVars(config.workingDir, options.envFile);
 
   // Keep the bundle dir around on dry runs so the printed path is inspectable
@@ -1707,9 +1687,9 @@ async function handleLocalBundleDeploy({
       destination: destination.path,
       resolvedConfig: config,
       rewritePaths: true,
-      envVars: serverEnvVars.success ? serverEnvVars.data.variables : {},
+      envVars: serverEnvVars.variables,
       allowEmptyEnvironmentVariableValues:
-        serverEnvVars.success && serverEnvVars.data.allowEmptyEnvironmentVariableValues === true,
+        serverEnvVars.allowEmptyEnvironmentVariableValues === true,
       forcedExternals,
       plain: options.plain,
       listener: {
@@ -1756,6 +1736,8 @@ async function handleLocalBundleDeploy({
     // Only sync parent variables if this is a branch environment
     (branch && (Object.keys(parentVars).length > 0 || Object.keys(secretParentVars).length > 0));
 
+  let skippedSyncCount = 0;
+
   if (!options.skipSyncEnvVars) {
     if (hasVarsToSync) {
       const uploadResult = await syncEnvVarsWithServer(
@@ -1769,14 +1751,18 @@ async function handleLocalBundleDeploy({
       );
 
       if (!uploadResult.success) {
-        throw new Error(`Failed to sync env vars with the server: ${uploadResult.error}`);
+        throw new Error(
+          `Failed to sync environment variables with the server: ${uploadResult.error}`
+        );
       }
 
-      logger.debug("Synced env vars with the server");
+      skippedSyncCount = uploadResult.data.skippedCount;
+
+      logger.debug("Synced environment variables with the server");
     }
   } else if (hasVarsToSync) {
     logger.log(
-      "Skipping syncing env vars. The environment variables in your project have changed, but the --skip-sync-env-vars flag was provided."
+      "Skipping syncing environment variables. The environment variables in your project have changed, but the --skip-sync-env-vars flag was provided."
     );
   }
 
@@ -1906,6 +1892,7 @@ async function handleLocalBundleDeploy({
 
   if (deployment.outcome === "existing") {
     $deploymentSpinner.stop(`Version ${deployment.version} was already deployed`);
+    warnAboutSkippedSyncs(skippedSyncCount);
 
     setDeploymentGithubActionsOutput({
       version: deployment.version,
@@ -1915,7 +1902,11 @@ async function handleLocalBundleDeploy({
       needsPromotion: !deployment.isPromoted,
     });
 
-    warnAboutSkippedBuild(options.externalId, deployment.isPromoted);
+    warnAboutSkippedBuild(
+      options.externalId,
+      deployment.isPromoted,
+      !!hasVarsToSync && !options.skipSyncEnvVars
+    );
 
     outro(
       `Version ${deployment.version} was already deployed for --external-id ${options.externalId} — nothing to build ${
@@ -1931,6 +1922,8 @@ async function handleLocalBundleDeploy({
     : chalk.bold(rawDeploymentLink);
   $deploymentSpinner.stop("Deployment initialized");
   log.info(`View deployment: ${exposedDeploymentLink}`);
+
+  warnAboutSkippedSyncs(skippedSyncCount, rawDeploymentLink);
 
   warnAboutCanceledDeployments(deployment.canceledDeployments, options.externalId);
 
