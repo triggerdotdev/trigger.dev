@@ -1,5 +1,15 @@
 # trigger.dev
 
+## 4.9.7
+
+### Patch Changes
+
+- The CLI now requires Node.js 22.22 or later, since Node.js 18 and 20 are end-of-life. It upgrades `c12` to 3 and `tar` to 8, which removes `tar` 6 and 7 from the CLI's dependencies. ([`19dccc0e25b1785470a38a71394f4773716bf84b`](https://github.com/triggerdotdev/trigger.dev/commit/19dccc0e25b1785470a38a71394f4773716bf84b))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.7`
+  - `@trigger.dev/build@4.9.7`
+  - `@trigger.dev/schema-to-json@4.9.7`
+
 ## 4.9.6
 
 ### Patch Changes

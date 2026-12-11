@@ -1,5 +1,12 @@
 # internal-platform
 
+## 4.9.7
+
+### Patch Changes
+
+- `envvars.list()` and `envvars.retrieve()` now include Secret Proxy variables, with a redacted value and `isSecretProxy: true`. ([`5902906840acecf6cd1407f60d9f4de025259040`](https://github.com/triggerdotdev/trigger.dev/commit/5902906840acecf6cd1407f60d9f4de025259040))
+- The environment variable import request accepts `fromBuild`, and its response gives `skippedCount`. An import marked as coming from a build skips existing variables that builds cannot read and reports how many it skipped. When parent variables are sent, the response also says whether they were imported (`parentSucceeded`). ([#5197](https://github.com/triggerdotdev/trigger.dev/pull/5197))
+
 ## 4.9.6
 
 ### Patch Changes
