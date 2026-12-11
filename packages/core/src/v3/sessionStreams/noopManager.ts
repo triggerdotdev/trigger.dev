@@ -2,6 +2,7 @@ import type { InputStreamOnceOptions } from "../realtimeStreams/types.js";
 import { InputStreamOncePromise } from "../inputStreams/types.js";
 import type {
   SessionChannelIO,
+  SessionStreamHandoverRecord,
   SessionStreamManager,
   SessionStreamRecord,
   SessionStreamRecordPredicate,
@@ -90,6 +91,10 @@ export class NoopSessionStreamManager implements SessionStreamManager {
   disconnectStream(_sessionId: string, _io: SessionChannelIO): void {}
 
   reconnectStream(_sessionId: string, _io: SessionChannelIO): void {}
+
+  ingest(_sessionId: string, _io: SessionChannelIO, _record: SessionStreamHandoverRecord): boolean {
+    return false;
+  }
 
   clearHandlers(): void {}
 

@@ -1,6 +1,7 @@
 import type { InputStreamOnceOptions } from "../realtimeStreams/types.js";
 import type { InputStreamOnceResult } from "../inputStreams/types.js";
 import { InputStreamOncePromise, InputStreamTimeoutError } from "../inputStreams/types.js";
+import type { SessionRecordRef } from "./recordOutput.js";
 
 /**
  * Re-export the run-scoped input stream once-promise machinery so callers
@@ -26,6 +27,13 @@ export type SessionStreamRecord<T = unknown> = Readonly<{
 }>;
 
 export type SessionStreamRecordPredicate = (record: SessionStreamRecord) => boolean;
+
+/**
+ * A data record that reached the run outside the channel's tail (a wake's
+ * waitpoint carried it), in its appended form: `body` is the part string
+ * exactly as appended, which the manager parses as it parses a tailed one.
+ */
+export type SessionStreamHandoverRecord = Readonly<SessionRecordRef & { body: string }>;
 
 /**
  * Manager for Session channel reads: a session-scoped parallel to
@@ -162,6 +170,34 @@ export interface SessionStreamManager {
 
   /** Re-open a channel closed by {@link disconnectStream}, registering nothing. */
   reconnectStream?(sessionId: string, io: SessionChannelIO, channel?: string): void;
+
+  /**
+   * Deliver a record the tail did not read, exactly where the tail would have
+   * put it, and move {@link lastSeqNum} to it so a later tail starts after it.
+   * Returns false, changing nothing, when the tail could deliver it too: its
+   * sequence is at or below {@link lastSeqNum}, a tail is live on the channel,
+   * or a min-timestamp filter is set (a hand-over has no timestamp to check).
+   * The caller then reads the record from the channel instead.
+   */
+  ingest?(
+    sessionId: string,
+    io: SessionChannelIO,
+    record: SessionStreamHandoverRecord,
+    channel?: string
+  ): boolean;
+
+  /**
+   * The next record after a wake, for a waiter that reads it itself: its reader is registered
+   * before the hand-over is {@link ingest}ed, so it takes the record ahead of any handler that
+   * would consume it, as from a tail. Leaves the channel closed for the caller to
+   * {@link reconnectStream}; a declined or absent hand-over reaches the reader from the tail.
+   */
+  onceRecordAfterWake?(
+    sessionId: string,
+    io: SessionChannelIO,
+    handover: SessionStreamHandoverRecord | undefined,
+    channel?: string
+  ): InputStreamOncePromise<SessionStreamRecord>;
 
   /** Clear all `.on` handlers; abort tails without pending once-waiters. */
   clearHandlers(): void;

@@ -3,6 +3,7 @@ import { NoopSessionStreamManager } from "./noopManager.js";
 import type {
   InputStreamOncePromise,
   SessionChannelIO,
+  SessionStreamHandoverRecord,
   SessionStreamManager,
   SessionStreamRecord,
   SessionStreamRecordPredicate,
@@ -165,6 +166,28 @@ export class SessionStreamsAPI implements SessionStreamManager {
 
   public reconnectStream(sessionId: string, io: SessionChannelIO, channel?: string): void {
     this.#getManager().reconnectStream?.(sessionId, io, channel);
+  }
+
+  /** A manager that can't take a hand-over declines it, so the caller reads the channel. */
+  public ingest(
+    sessionId: string,
+    io: SessionChannelIO,
+    record: SessionStreamHandoverRecord,
+    channel?: string
+  ): boolean {
+    return this.#getManager().ingest?.(sessionId, io, record, channel) ?? false;
+  }
+
+  /** A manager that can't take a hand-over reads the next record from the channel instead. */
+  public onceRecordAfterWake(
+    sessionId: string,
+    io: SessionChannelIO,
+    handover: SessionStreamHandoverRecord | undefined,
+    channel?: string
+  ): InputStreamOncePromise<SessionStreamRecord> {
+    const manager = this.#getManager();
+    if (!manager.onceRecordAfterWake) return this.onceRecord(sessionId, io, undefined, channel);
+    return manager.onceRecordAfterWake(sessionId, io, handover, channel);
   }
 
   public disconnectStream(sessionId: string, io: SessionChannelIO, channel?: string): void {

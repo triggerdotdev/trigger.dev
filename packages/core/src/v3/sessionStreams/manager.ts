@@ -5,6 +5,7 @@ import type { InputStreamOnceOptions } from "../realtimeStreams/types.js";
 import { computeReconnectDelayMs } from "../utils/reconnectBackoff.js";
 import type {
   SessionChannelIO,
+  SessionStreamHandoverRecord,
   SessionStreamManager,
   SessionStreamRecord,
   SessionStreamRecordPredicate,
@@ -51,6 +52,16 @@ function keyFor(sessionId: string, io: SessionChannelIO, channel?: string): stri
   return `${sessionId}:${channel ?? ""}:${io}`;
 }
 
+/** A record's payload as consumers see it: an appended JSON string is parsed, anything else kept. */
+function parseRecordData(chunk: unknown): unknown {
+  if (typeof chunk !== "string") return chunk;
+  try {
+    return JSON.parse(chunk);
+  } catch {
+    return chunk;
+  }
+}
+
 /**
  * Session-scoped parallel to {@link StandardInputStreamManager}. Keeps the
  * same buffer / once-waiter / tail lifecycle, but keyed on
@@ -77,6 +88,13 @@ export class StandardSessionStreamManager implements SessionStreamManager {
   // that's already being delivered out-of-band via the waitpoint.
   private explicitlyDisconnected = new Set<string>();
   private seqNums = new Map<string, number>();
+  // The last record `ingest` took, for the tails that resume after it. A
+  // re-read sees that record and a retried copy of it on one connection, whose
+  // dedupe skips the copy; a resumed tail starts past the record, so its dedupe
+  // has to start with the id. Every tail opened until one reads a record past
+  // the hand-over is seeded, since a tail closed before its first record
+  // leaves the copy for the next one.
+  private handedOverRecords = new Map<string, { id: string; seqNum: number }>();
   // Sequence numbers for records that were delivered but not consumed.
   // Kept separately from `buffer` so the committed cursor can be calculated
   // without depending on buffer traversal.
@@ -241,6 +259,15 @@ export class StandardSessionStreamManager implements SessionStreamManager {
     this.explicitlyDisconnected.delete(key);
     this.#ensureTailConnected(sessionId, io, channel);
 
+    return this.#registerReader(key, predicate, options);
+  }
+
+  /** The next record for a reader: the buffer's head, else a once-waiter the next dispatch serves. */
+  #registerReader(
+    key: string,
+    predicate: SessionStreamRecordPredicate | undefined,
+    options?: InputStreamOnceOptions
+  ): InputStreamOncePromise<SessionStreamRecord> {
     const record = this.#takeBufferedRecord(key, predicate);
     if (record) {
       return new InputStreamOncePromise((resolve) => {
@@ -464,6 +491,52 @@ export class StandardSessionStreamManager implements SessionStreamManager {
     this.#ensureTailConnected(sessionId, io, channel);
   }
 
+  /**
+   * Deliver a record a wake handed over, as the tail would have, and move the
+   * received high-water to it so the reconnected tail resumes after it. Only a
+   * record the tail can no longer deliver is taken: a live tail's read may
+   * already include it, and the min-timestamp filter needs the S2 timestamp a
+   * hand-over lacks. A declined record is read from the channel instead.
+   */
+  ingest(
+    sessionId: string,
+    io: SessionChannelIO,
+    record: SessionStreamHandoverRecord,
+    channel?: string
+  ): boolean {
+    const key = keyFor(sessionId, io, channel);
+    const highWater = this.seqNums.get(key);
+    if (highWater !== undefined && record.seqNum <= highWater) return false;
+    if (this.tails.has(key) || this.minTimestamps.has(key)) return false;
+
+    this.seqNums.set(key, record.seqNum);
+    this.handedOverRecords.set(key, { id: record.id, seqNum: record.seqNum });
+    this.#dispatch(key, {
+      id: record.id,
+      seqNum: record.seqNum,
+      data: parseRecordData(record.body),
+    });
+    return true;
+  }
+
+  /**
+   * The next record after a wake, for a waiter that reads it itself. Its reader is registered
+   * before the hand-over is dispatched, as it is before a tail delivers: it takes the record, and
+   * handlers still see it but can't consume it from the reader. The channel stays closed, since
+   * an open tail would make `ingest` decline the hand-over; the caller reconnects it, and a
+   * declined or absent hand-over then reaches the reader from the tail.
+   */
+  onceRecordAfterWake(
+    sessionId: string,
+    io: SessionChannelIO,
+    handover: SessionStreamHandoverRecord | undefined,
+    channel?: string
+  ): InputStreamOncePromise<SessionStreamRecord> {
+    const read = this.#registerReader(keyFor(sessionId, io, channel), undefined);
+    if (handover) this.ingest(sessionId, io, handover, channel);
+    return read;
+  }
+
   clearHandlers(): void {
     this.handlers.clear();
 
@@ -495,6 +568,7 @@ export class StandardSessionStreamManager implements SessionStreamManager {
   reset(): void {
     this.disconnect();
     this.seqNums.clear();
+    this.handedOverRecords.clear();
     this.lastDispatchedSeqNums.clear();
     this.unconsumedSeqNums.clear();
     this.minTimestamps.clear();
@@ -575,6 +649,7 @@ export class StandardSessionStreamManager implements SessionStreamManager {
     const key = keyFor(sessionId, io, channel);
     try {
       const lastSeq = this.seqNums.get(key);
+      const handedOver = this.handedOverRecords.get(key);
       // Dispatch is driven from `onPart` (not the for-await loop) so each
       // record reaches dispatch with its full SSE metadata in scope —
       // specifically the timestamp, which we need for the per-stream
@@ -586,11 +661,17 @@ export class StandardSessionStreamManager implements SessionStreamManager {
         channel,
         timeoutInSeconds: 600,
         lastEventId: lastSeq !== undefined ? String(lastSeq) : undefined,
+        seenRecordIds: handedOver !== undefined ? [handedOver.id] : undefined,
         onPart: (part) => {
           if (signal.aborted) return;
           const seqNum = parseInt(part.id, 10);
           if (!Number.isFinite(seqNum)) return;
           this.seqNums.set(key, seqNum);
+          // The next tail resumes after this record, past any copy of the
+          // handed-over part the seed was there to skip.
+          if (seqNum > (this.handedOverRecords.get(key)?.seqNum ?? Infinity)) {
+            this.handedOverRecords.delete(key);
+          }
 
           // Trigger control records (turn-complete, upgrade-required)
           // are dispatched out-of-band via `onControl` — they're not
@@ -607,18 +688,10 @@ export class StandardSessionStreamManager implements SessionStreamManager {
             return;
           }
 
-          let data: unknown = part.chunk;
-          if (typeof data === "string") {
-            try {
-              data = JSON.parse(data);
-            } catch {
-              // keep as string
-            }
-          }
           this.#dispatch(key, {
             id: part.recordId ?? part.id,
             seqNum,
-            data,
+            data: parseRecordData(part.chunk),
           });
         },
         onComplete: () => {

@@ -28,8 +28,11 @@ import type {
   SessionChannelName,
   SessionChannelOut,
   SessionChannelShape,
+  SessionStreamHandoverRecord,
+  WaitpointTokenResult,
 } from "@trigger.dev/core/v3";
 import {
+  decodeSessionRecordOutput,
   InputStreamOncePromise,
   ManualWaitpointPromise,
   SemanticInternalAttributes,
@@ -272,6 +275,23 @@ function listSessions(
 function open(sessionIdOrExternalId: string): SessionHandle {
   if (sessionOpenImpl) return sessionOpenImpl(sessionIdOrExternalId);
   return new SessionHandle(sessionIdOrExternalId);
+}
+
+/**
+ * The `.in` record a wake handed over in its waitpoint output, when it is exactly
+ * the record after the cursor the wait registered with. `.in` holds data records
+ * only, so its sequence numbers are contiguous and anything else (a gap, an
+ * unknown cursor, a raw or offloaded output) means an earlier record may still be
+ * unread: the tail reads from the cursor instead, which is always correct.
+ */
+function nextRecordHandedOver(
+  waitResult: WaitpointTokenResult,
+  cursor: number | undefined
+): SessionStreamHandoverRecord | undefined {
+  if (cursor === undefined) return undefined;
+
+  const record = decodeSessionRecordOutput(waitResult.output, waitResult.outputType);
+  return record?.seqNum === cursor + 1 ? record : undefined;
 }
 
 export class SessionHandle {
@@ -896,14 +916,16 @@ export class SessionInputChannel<TIn = unknown> {
    * fires it. Only callable from inside `task.run()`.
    */
   /**
-   * Suspend until the channel wakes this run, and read nothing.
+   * Suspend until the channel wakes this run, and read nothing itself.
    *
-   * The waitpoint is only a wake signal: the append route commits the record to
-   * the channel before it drains any waitpoint, so once this resolves the
-   * record is durably readable from the channel itself, carrying its real
-   * sequence. Separating the wake from the read is what lets a consumer that
-   * owns its own delivery (the chat input router) reuse this without the
-   * channel also taking a record out from under it.
+   * The append route commits the record to the channel before it drains any
+   * waitpoint, so once this resolves the record is durably readable from the
+   * channel itself, carrying its real sequence. When the waitpoint output hands
+   * over exactly the next record, it is delivered through the stream manager as
+   * the tail would deliver it, and the reconnected tail starts after it.
+   * Separating the wake from the read is what lets a consumer that owns its own
+   * delivery (the chat input router) reuse this without the channel also taking
+   * a record out from under it.
    *
    * @internal
    */
@@ -911,6 +933,27 @@ export class SessionInputChannel<TIn = unknown> {
     options?: InputStreamWaitOptions & { lastSeqNum?: number }
   ): Promise<{ ok: true; waitpointId: string } | { ok: false; error: Error }> {
     this.#assertReservedChannelForWait("awaitWake()");
+    const wake = await this.#suspendUntilWake(options);
+    if (!wake.ok) return wake;
+
+    // The stream manager declines a record its tail could still deliver; the
+    // tail then reads it from the cursor as it would without a hand-over.
+    if (wake.handover) sessionStreams.ingest(this.sessionId, "in", wake.handover);
+    sessionStreams.reconnectStream(this.sessionId, "in");
+    return { ok: true, waitpointId: wake.waitpointId };
+  }
+
+  /**
+   * Suspend on a `.in` waitpoint until a record wakes the run, leaving the
+   * channel closed. Returns the record the waitpoint handed over when it is
+   * exactly the next one, for the caller to deliver before it reconnects.
+   */
+  async #suspendUntilWake(
+    options?: InputStreamWaitOptions & { lastSeqNum?: number }
+  ): Promise<
+    | { ok: true; waitpointId: string; handover: SessionStreamHandoverRecord | undefined }
+    | { ok: false; error: Error }
+  > {
     const ctx = taskContext.ctx;
 
     if (!ctx) {
@@ -921,6 +964,11 @@ export class SessionInputChannel<TIn = unknown> {
 
     const lastConsumedSeqNum =
       options?.lastSeqNum ?? sessionStreams.lastDispatchedSeqNum(this.sessionId, "in");
+    // A waitpoint shared through an idempotency key can be completed for another waiter: an
+    // older SDK's raw waiter reusing the key, or a wait on another channel through an
+    // environment-wide key. The webapp's per-key rule can't reach those, so a wait with a key
+    // stays raw, takes no record output as a hand-over, and re-reads the channel from its cursor.
+    const asksForRecord = options?.idempotencyKey === undefined;
     const response = await apiClient.createSessionStreamWaitpoint(ctx.run.id, {
       session: this.sessionId,
       io: "in",
@@ -929,6 +977,7 @@ export class SessionInputChannel<TIn = unknown> {
       idempotencyKeyTTL: options?.idempotencyKeyTTL,
       tags: options?.tags,
       lastSeqNum: lastConsumedSeqNum,
+      ...(asksForRecord ? { outputFormat: "record" as const } : {}),
     });
 
     // Older servers and credentials with waitpoint access block separately.
@@ -945,6 +994,7 @@ export class SessionInputChannel<TIn = unknown> {
 
     sessionStreams.disconnectStream(this.sessionId, "in");
 
+    let handover: SessionStreamHandoverRecord | undefined;
     // Create the waitpoint span only once setup is complete, at the boundary
     // where runtime.waitUntil pauses usage. Its identity must be present at
     // span creation so the inspector also works while the run is waiting.
@@ -967,13 +1017,11 @@ export class SessionInputChannel<TIn = unknown> {
         return { ok: false as const, error };
       }
 
+      if (asksForRecord) handover = nextRecordHandedOver(waitResult, lastConsumedSeqNum);
       return { ok: true as const, waitpointId: response.waitpointId };
     });
 
-    if (!wake.ok) return wake;
-
-    sessionStreams.reconnectStream(this.sessionId, "in");
-    return wake;
+    return wake.ok ? { ...wake, handover } : wake;
   }
 
   wait<T = unknown>(options?: InputStreamWaitOptions): ManualWaitpointPromise<T> {
@@ -985,7 +1033,7 @@ export class SessionInputChannel<TIn = unknown> {
         const result = await tracer.startActiveSpan(
           options?.spanName ?? `sessions.open(${this.sessionId}).in.wait()`,
           async (span) => {
-            const wake = await this.awaitWake(options);
+            const wake = await this.#suspendUntilWake(options);
 
             if (!wake.ok) {
               span.recordException(wake.error);
@@ -993,7 +1041,12 @@ export class SessionInputChannel<TIn = unknown> {
               return { ok: false as const, error: wake.error };
             }
 
-            const record = await sessionStreams.onceRecord(this.sessionId, "in");
+            // The reader goes in before the hand-over is dispatched, as it does
+            // before a tail's read, so a listener that consumes the record still
+            // sees it but can't take it from this wait.
+            const next = sessionStreams.onceRecordAfterWake(this.sessionId, "in", wake.handover);
+            sessionStreams.reconnectStream(this.sessionId, "in");
+            const record = await next;
 
             if (!record.ok) {
               const error = new WaitpointTimeoutError("Timed out");

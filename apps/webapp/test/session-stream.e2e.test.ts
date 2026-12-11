@@ -13,10 +13,17 @@
 import { randomBytes } from "crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  apiClientManager,
   decodeSessionRecordOutput,
   SESSION_RECORD_OUTPUT_TYPE,
   SessionStreamInstance,
 } from "@trigger.dev/core/v3";
+import {
+  runInMockTaskContext,
+  StandardSessionStreamManager,
+  type MockTaskContextOptions,
+} from "@trigger.dev/core/v3/test";
+import { sessions } from "@trigger.dev/sdk";
 import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { type LocalRedisCluster, startLocalRedisCluster } from "@internal/testcontainers";
 import type { SessionStreamTestServer } from "@internal/testcontainers/webapp";
@@ -466,7 +473,16 @@ async function setupSessionRun(opts: { waitpointStore?: boolean } = {}) {
     };
     return { status, output, outputType };
   };
-  return { append, appendToS2WithoutPartId, wait, readIn, waitpointOutput };
+  return {
+    runId,
+    externalId,
+    apiKey,
+    append,
+    appendToS2WithoutPartId,
+    wait,
+    readIn,
+    waitpointOutput,
+  };
 }
 
 async function postJson(path: string, apiKey: string, body: unknown) {
@@ -622,5 +638,86 @@ describe("session .in waiter output", () => {
 
     const [stored] = await session.readIn();
     await expectCompletion(session, waitpointId, stored!, undefined);
+  });
+});
+
+describe("a resumed session.in.wait() against the real wait route", () => {
+  const chat = (text: string) => ({ kind: "message", text: `${text}: "quoted"\nand \\ more` });
+
+  // Catches: the SDK not taking the record a real wake hands over (a header or body its decoder
+  // refuses, or a seq that is not the one after its cursor), or the hand-over repeating or
+  // skipping the record after it. The messages alone pass if the SDK re-reads `.in` from the
+  // wait's cursor instead, so the tail's reconnect cursor pins that it took the hand-over.
+  it("W6 returns the message that woke the run, then the next one once, in order", async () => {
+    const session = await setupSessionRun();
+    const readFirstSeq = await session.append(JSON.stringify(chat("read first")), "read-first");
+    const completions: Array<Awaited<ReturnType<typeof storedOutput>>> = [];
+    // The `Last-Event-ID` each tail subscribe resumes after, in order.
+    const tailCursors: Array<string | undefined> = [];
+    let subscribesBeforeWake = 0;
+
+    // The supervisor's half of a resume: the run continues with the completed waitpoint's
+    // output as stored. The send that wakes it, and one after it, land while it is suspended.
+    const runtimeManager: NonNullable<MockTaskContextOptions["runtimeManager"]> = {
+      disable() {},
+      async waitForWaitpoint({ waitpointFriendlyId }) {
+        subscribesBeforeWake = tailCursors.length;
+        await session.append(JSON.stringify(chat("woke the run")), "woke");
+        // The append completes the waiters it drains before it responds.
+        expect((await session.waitpointOutput(waitpointFriendlyId)).status).toBe("COMPLETED");
+        const completed = await storedOutput(waitpointFriendlyId);
+        completions.push(completed);
+        await session.append(JSON.stringify(chat("sent after the wake")), "after");
+        return {
+          ok: true,
+          output: completed.output,
+          outputType: completed.outputType ?? undefined,
+        };
+      },
+      waitForTask: () => Promise.reject(new Error("not used")),
+      waitForBatch: () => Promise.reject(new Error("not used")),
+    };
+
+    const result = await apiClientManager.runWithConfig(
+      { baseURL: server.webapp.baseUrl, accessToken: session.apiKey },
+      async () => {
+        const client = apiClientManager.clientOrThrow();
+        const subscribe = client.subscribeToSessionStream.bind(client);
+        client.subscribeToSessionStream = (...args: Parameters<typeof subscribe>) => {
+          tailCursors.push(args[2]?.lastEventId);
+          return subscribe(...args);
+        };
+        const manager = new StandardSessionStreamManager(client, server.webapp.baseUrl);
+        try {
+          return await runInMockTaskContext(
+            async () => {
+              const input = sessions.open(session.externalId).in;
+              const before = await input.once({ timeoutMs: 10_000 });
+              const woke = await input.wait();
+              const next = await input.once({ timeoutMs: 10_000 });
+              return { before, woke, next, left: input.peek() };
+            },
+            { ctx: { run: { id: session.runId } }, sessionStreamManager: manager, runtimeManager }
+          );
+        } finally {
+          manager.disconnectStream(session.externalId, "in");
+        }
+      }
+    );
+
+    expect(result).toEqual({
+      before: { ok: true, output: chat("read first") },
+      woke: { ok: true, output: chat("woke the run") },
+      next: { ok: true, output: chat("sent after the wake") },
+      left: undefined,
+    });
+    // The wake handed over exactly the record after the wait's cursor, so the SDK took it.
+    expect(completions).toHaveLength(1);
+    expect(
+      decodeSessionRecordOutput(completions[0]!.output, completions[0]!.outputType ?? undefined)
+    ).toMatchObject({ seqNum: readFirstSeq! + 1, id: "woke" });
+    // The tail came back after the handed-over record, not from the wait's cursor before it.
+    expect(subscribesBeforeWake).toBeGreaterThan(0);
+    expect(tailCursors[subscribesBeforeWake]).toBe(String(readFirstSeq! + 1));
   });
 });

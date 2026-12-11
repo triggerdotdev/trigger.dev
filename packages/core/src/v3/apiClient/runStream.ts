@@ -278,6 +278,10 @@ export class SSEStreamSubscription implements StreamSubscription {
       timeoutInSeconds?: number;
       lastEventId?: string;
       from?: "beginning" | "latest";
+      // Record ids the reader already holds from outside this stream (a
+      // record a wake handed over): each connection's dedupe starts with
+      // them, so a copy of one at a later seq is skipped like a replay.
+      seenRecordIds?: readonly string[];
       // Retry knobs. Defaults: retry forever, 100ms initial backoff,
       // capped at 5s with 50% jitter. Keeps mobile clients reconnecting
       // through transient drops without giving up after a fixed window
@@ -514,6 +518,7 @@ export class SSEStreamSubscription implements StreamSubscription {
           if (oldest !== undefined) seenIds.delete(oldest);
         }
       };
+      for (const id of this.options.seenRecordIds ?? []) rememberSeen(id);
 
       const stream = response.body
         .pipeThrough(new TextDecoderStream())

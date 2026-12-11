@@ -1784,6 +1784,12 @@ export class ApiClient {
        * (default) replays history.
        */
       from?: "beginning" | "latest";
+      /**
+       * Record ids the caller already received outside this stream (a record
+       * a wake handed over). A record carrying one is skipped, as a record
+       * replayed within one connection is.
+       */
+      seenRecordIds?: readonly string[];
       onPart?: (part: SSEStreamPart<T>) => void;
       /**
        * Fires when a `trigger-control` record arrives on the stream (e.g.
@@ -1808,6 +1814,7 @@ export class ApiClient {
       timeoutInSeconds: options?.timeoutInSeconds,
       lastEventId: options?.lastEventId,
       from: options?.from,
+      seenRecordIds: options?.seenRecordIds,
     });
 
     const stream = await subscription.subscribe();

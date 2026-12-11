@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import { StandardSessionStreamManager } from "./manager.js";
-import type { ApiClient } from "../apiClient/index.js";
+import { ApiClient } from "../apiClient/index.js";
 import type { SSEStreamPart } from "../apiClient/runStream.js";
 import { InputStreamTimeoutError } from "../inputStreams/types.js";
+import type { SessionStreamRecord } from "./types.js";
 
 // Single-shot mock that mimics S2's long-poll: delivers `records` once via
 // `onPart` on the first subscribe call, then keeps the returned async
@@ -101,6 +104,86 @@ function channelAwareApiClient(
       })() as unknown as Awaited<ReturnType<ApiClient["subscribeToSessionStream"]>>;
     },
   } as unknown as ApiClient;
+}
+
+// A session's `.in` channel served over the realtime SSE route, read through a
+// real `ApiClient`, so the subscription's own record-id dedupe applies. Each
+// request gets one v2 batch of the records after its `Last-Event-ID`, in the
+// envelope the append route writes (`{ data, id }`), then stays open until the
+// client aborts. `cursors` lists the `Last-Event-ID` of each request.
+async function sseInChannel() {
+  const records: Array<{ seqNum: number; partId: string; part: string }> = [];
+  const cursors: Array<string | undefined> = [];
+  const server = createServer((request, response) => {
+    const cursor = request.headers["last-event-id"] as string | undefined;
+    cursors.push(cursor);
+    const after = cursor === undefined ? -1 : Number(cursor);
+    const batch = records
+      .filter((record) => record.seqNum > after)
+      .map((record) => ({
+        body: JSON.stringify({ data: record.part, id: record.partId }),
+        seq_num: record.seqNum,
+        timestamp: record.seqNum * 1000,
+        headers: [],
+      }));
+    response.writeHead(200, { "Content-Type": "text/event-stream", "X-Stream-Version": "v2" });
+    response.write(`event: batch\ndata: ${JSON.stringify({ records: batch })}\n\n`);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing server address");
+  const url = `http://127.0.0.1:${address.port}`;
+
+  return {
+    url,
+    apiClient: new ApiClient(url, "tr_test_key"),
+    cursors,
+    append(seqNum: number, partId: string, part: string) {
+      records.push({ seqNum, partId, part });
+    },
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve()))
+      );
+    },
+  };
+}
+
+// S2 resumes a read after the `lastEventId` it is given. This fake does the
+// same: every subscribe delivers the records after that cursor, then parks
+// like the helpers above. `cursors` lists the cursor each subscribe sent.
+function resumableApiClient(
+  records: Array<{ id: string; recordId?: string; chunk: unknown; timestamp: number }>
+): { apiClient: ApiClient; cursors: Array<string | undefined> } {
+  const cursors: Array<string | undefined> = [];
+  const apiClient = {
+    async subscribeToSessionStream<T>(
+      _sessionIdOrExternalId: string,
+      _io: "out" | "in",
+      options?: {
+        onPart?: (part: SSEStreamPart<T>) => void;
+        signal?: AbortSignal;
+        lastEventId?: string;
+      }
+    ) {
+      cursors.push(options?.lastEventId);
+      const after = options?.lastEventId === undefined ? -1 : Number(options.lastEventId);
+      for (const record of records) {
+        if (Number(record.id) > after) options?.onPart?.(record as SSEStreamPart<T>);
+      }
+      const signal = options?.signal;
+      // eslint-disable-next-line require-yield
+      return (async function* () {
+        if (signal?.aborted) return;
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      })() as unknown as Awaited<ReturnType<ApiClient["subscribeToSessionStream"]>>;
+    },
+  } as unknown as ApiClient;
+  return { apiClient, cursors };
 }
 
 describe("StandardSessionStreamManager — named channels", () => {
@@ -558,5 +641,349 @@ describe("StandardSessionStreamManager — record metadata", () => {
 
     manager.disconnectStream(sessionId, io);
     manager.disconnect();
+  });
+});
+
+describe("StandardSessionStreamManager — ingest (a record handed over by a wake)", () => {
+  const sessionId = "session-ingest";
+  const io = "in" as const;
+
+  // `.in` record bodies are the appended part string, which the tail parses
+  // as JSON (`onPart`). A hand-over carries the same string.
+  const messageBody = (seqNum: number) =>
+    JSON.stringify({ kind: "message", payload: { id: `u${seqNum}` } });
+  const stopBody = JSON.stringify({ kind: "stop" });
+
+  const handover = (seqNum: number, body = messageBody(seqNum)) => ({
+    id: `part-${seqNum}`,
+    seqNum,
+    body,
+  });
+  const tailed = (seqNum: number, body = messageBody(seqNum)) => ({
+    id: String(seqNum),
+    recordId: `part-${seqNum}`,
+    chunk: body,
+    timestamp: seqNum * 1000,
+  });
+  const delivered = (seqNum: number): SessionStreamRecord => ({
+    id: `part-${seqNum}`,
+    seqNum,
+    data: { kind: "message", payload: { id: `u${seqNum}` } },
+  });
+
+  it("hands the record to a pending once() waiter", async () => {
+    const { apiClient } = resumableApiClient([]);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    manager.setLastSeqNum(sessionId, io, 41);
+    const pending = manager.onceRecord(sessionId, io);
+    manager.disconnectStream(sessionId, io);
+
+    expect(manager.ingest(sessionId, io, handover(42))).toBe(true);
+
+    await expect(pending).resolves.toEqual({ ok: true, output: delivered(42) });
+    expect(manager.lastDispatchedSeqNum(sessionId, io)).toBe(42);
+    manager.disconnect();
+  });
+
+  it("hands the record to a registered handler, which can consume it", () => {
+    const { apiClient } = resumableApiClient([]);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    manager.setLastSeqNum(sessionId, io, 41);
+    const seen: SessionStreamRecord[] = [];
+    manager.onRecord(sessionId, io, (record) => {
+      seen.push(record);
+      return true;
+    });
+    manager.disconnectStream(sessionId, io);
+
+    expect(manager.ingest(sessionId, io, handover(42))).toBe(true);
+
+    expect(seen).toEqual([delivered(42)]);
+    expect(manager.peekRecord(sessionId, io)).toBeUndefined();
+    expect(manager.lastDispatchedSeqNum(sessionId, io)).toBe(42);
+    manager.disconnect();
+  });
+
+  it("buffers the record when nothing consumes it, for the next once()", async () => {
+    const { apiClient } = resumableApiClient([]);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    manager.setLastSeqNum(sessionId, io, 41);
+
+    expect(manager.ingest(sessionId, io, handover(42))).toBe(true);
+    expect(manager.peekRecord(sessionId, io)).toEqual(delivered(42));
+
+    await expect(manager.onceRecord(sessionId, io)).resolves.toEqual({
+      ok: true,
+      output: delivered(42),
+    });
+    manager.disconnectStream(sessionId, io);
+    manager.disconnect();
+  });
+
+  it("moves the high-water, so the reconnected tail starts after the record", async () => {
+    const channelRecords: Array<ReturnType<typeof tailed>> = [];
+    const { apiClient, cursors } = resumableApiClient(channelRecords);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    manager.setLastSeqNum(sessionId, io, 41);
+    const seen: number[] = [];
+    let resolveNext!: () => void;
+    const nextArrived = new Promise<void>((resolve) => {
+      resolveNext = resolve;
+    });
+    manager.onRecord(sessionId, io, (record) => {
+      seen.push(record.seqNum);
+      if (record.seqNum === 43) resolveNext();
+      return true;
+    });
+    manager.disconnectStream(sessionId, io);
+    // Both land while the run is suspended. S2 keeps 42, so a tail that
+    // resumed from 41 would deliver it a second time.
+    channelRecords.push(tailed(42), tailed(43));
+
+    expect(manager.ingest(sessionId, io, handover(42))).toBe(true);
+    expect(manager.lastSeqNum(sessionId, io)).toBe(42);
+
+    manager.reconnectStream(sessionId, io);
+    await nextArrived;
+
+    expect(cursors.at(-1)).toBe("42");
+    expect(seen).toEqual([42, 43]);
+    manager.disconnectStream(sessionId, io);
+    manager.disconnect();
+  });
+
+  it("delivers a later tailed record once, after the ingested one", async () => {
+    const { apiClient } = resumableApiClient([tailed(42), tailed(43)]);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    manager.setLastSeqNum(sessionId, io, 41);
+
+    expect(manager.ingest(sessionId, io, handover(42))).toBe(true);
+
+    const first = await manager.onceRecord(sessionId, io);
+    const second = await manager.onceRecord(sessionId, io);
+    expect([first, second]).toEqual([
+      { ok: true, output: delivered(42) },
+      { ok: true, output: delivered(43) },
+    ]);
+    expect(manager.peekRecord(sessionId, io)).toBeUndefined();
+    manager.disconnectStream(sessionId, io);
+    manager.disconnect();
+  });
+
+  // A declined hand-over is the caller's cue to read the record from the
+  // tail, which is always correct; accepting one the tail would also deliver
+  // is a duplicate.
+  it.each([
+    {
+      name: "at the high-water",
+      seqNum: 41,
+      arrange: (_manager: StandardSessionStreamManager) => {},
+    },
+    {
+      name: "below the high-water",
+      seqNum: 40,
+      arrange: (_manager: StandardSessionStreamManager) => {},
+    },
+    {
+      // A hand-over has no S2 timestamp, so the filter can't be applied to it.
+      name: "while a min-timestamp filter is set",
+      seqNum: 42,
+      arrange: (manager: StandardSessionStreamManager) =>
+        manager.setMinTimestamp(sessionId, io, 1000),
+    },
+    {
+      // The live tail's read started before the hand-over moved the cursor.
+      name: "while a tail is live on the channel",
+      seqNum: 42,
+      arrange: (manager: StandardSessionStreamManager) => manager.reconnectStream(sessionId, io),
+    },
+  ])("declines a record $name and changes nothing", ({ seqNum, arrange }) => {
+    const { apiClient } = resumableApiClient([]);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    manager.setLastSeqNum(sessionId, io, 41);
+    manager.setLastDispatchedSeqNum(sessionId, io, 41);
+    const seen: SessionStreamRecord[] = [];
+    manager.onRecord(sessionId, io, (record) => {
+      seen.push(record);
+      return true;
+    });
+    manager.disconnectStream(sessionId, io);
+    arrange(manager);
+
+    expect(manager.ingest(sessionId, io, handover(seqNum))).toBe(false);
+
+    expect(seen).toEqual([]);
+    expect(manager.peekRecord(sessionId, io)).toBeUndefined();
+    expect(manager.lastSeqNum(sessionId, io)).toBe(41);
+    expect(manager.lastDispatchedSeqNum(sessionId, io)).toBe(41);
+    manager.disconnectStream(sessionId, io);
+    manager.disconnect();
+  });
+
+  // characterization: the tailed case passes on the base by design; it is the
+  // reference the ingested case must match.
+  it.each(["tailed", "ingested"] as const)(
+    "keeps the unconsumed and committed cursors the same for a %s record",
+    async (path) => {
+      const { apiClient } = resumableApiClient(
+        path === "tailed" ? [tailed(41), tailed(42, stopBody)] : []
+      );
+      const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+      // The boot cursor, as chat.agent seeds it from the last turn-complete.
+      manager.setLastDispatchedSeqNum(sessionId, io, 40);
+      let resolveStop!: () => void;
+      const stopConsumed = new Promise<void>((resolve) => {
+        resolveStop = resolve;
+      });
+      manager.on(sessionId, io, (data) => {
+        if ((data as { kind?: string }).kind !== "stop") return;
+        resolveStop();
+        return true;
+      });
+
+      if (path === "ingested") {
+        manager.disconnectStream(sessionId, io);
+        expect(manager.ingest(sessionId, io, handover(41))).toBe(true);
+        expect(manager.ingest(sessionId, io, handover(42, stopBody))).toBe(true);
+      }
+      await stopConsumed;
+      manager.disconnectStream(sessionId, io);
+
+      // The stop at 42 was consumed, the message at 41 is still waiting.
+      expect(manager.lastSeqNum(sessionId, io)).toBe(42);
+      expect(manager.peekRecord(sessionId, io)).toEqual(delivered(41));
+      expect(manager.lastDispatchedSeqNum(sessionId, io)).toBe(40);
+
+      manager.consumeRecord(sessionId, io, 41);
+      expect(manager.peekRecord(sessionId, io)).toBeUndefined();
+      expect(manager.lastDispatchedSeqNum(sessionId, io)).toBe(42);
+      manager.disconnect();
+    }
+  );
+
+  // Catches: the wake's reader registered after the hand-over is dispatched, so a handler that
+  // consumes the record takes it from the reader, or the reader opening the tail before the
+  // hand-over, which makes `ingest` decline it. A tail delivers to a registered reader first and
+  // still shows the record to every handler; a declined hand-over reaches the reader from the tail.
+  it.each([
+    { name: "handed over", seqNum: 42, reconnectFrom: "42" },
+    { name: "declined", seqNum: 41, reconnectFrom: "41" },
+  ])("onceRecordAfterWake gives the reader a $name record first", async (row) => {
+    const channelRecords: Array<ReturnType<typeof tailed>> = [];
+    const { apiClient, cursors } = resumableApiClient(channelRecords);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    manager.setLastSeqNum(sessionId, io, 41);
+    const seen: number[] = [];
+    manager.onRecord(sessionId, io, (record) => {
+      seen.push(record.seqNum);
+      return true;
+    });
+    manager.disconnectStream(sessionId, io);
+    // Appended while the run is suspended.
+    channelRecords.push(tailed(42));
+    const cursorsBeforeWake = cursors.length;
+
+    const read = manager.onceRecordAfterWake(sessionId, io, handover(row.seqNum));
+    expect(cursors.length).toBe(cursorsBeforeWake);
+    manager.reconnectStream(sessionId, io);
+
+    await expect(read).resolves.toEqual({ ok: true, output: delivered(42) });
+    expect(seen).toEqual([42]);
+    expect(cursors.at(-1)).toBe(row.reconnectFrom);
+    manager.disconnectStream(sessionId, io);
+    manager.disconnect();
+  });
+
+  // Catches: a second append of the waking part (a retry whose claim failed open, so the part sits
+  // at two consecutive seqs) reaching handlers as a new record after a hand-over. A re-read sees
+  // both copies on one connection, whose part-id dedupe drops the second; the tail reconnected
+  // after a hand-over starts past the first copy, so it must already count that part as seen.
+  // characterization: the re-read row passes on the base by design.
+  it.each([
+    { path: "the re-read", handOver: false, reconnectFrom: "40" },
+    { path: "the hand-over", handOver: true, reconnectFrom: "41" },
+  ])(
+    "skips a second copy of the waking part at the next seq on $path",
+    async ({ handOver, reconnectFrom }) => {
+      const channel = await sseInChannel();
+      const manager = new StandardSessionStreamManager(channel.apiClient, channel.url);
+      try {
+        manager.setLastSeqNum(sessionId, io, 40);
+        const seen: SessionStreamRecord[] = [];
+        let resolveLater!: () => void;
+        const laterArrived = new Promise<void>((resolve) => {
+          resolveLater = resolve;
+        });
+        manager.onRecord(sessionId, io, (record) => {
+          seen.push(record);
+          if (record.seqNum === 43) resolveLater();
+          return true;
+        });
+        manager.disconnectStream(sessionId, io);
+        // Appended while the run is suspended: the waking part, its retried copy, a later part.
+        channel.append(41, "part-41", messageBody(41));
+        channel.append(42, "part-41", messageBody(41));
+        channel.append(43, "part-43", messageBody(43));
+
+        if (handOver) expect(manager.ingest(sessionId, io, handover(41))).toBe(true);
+        manager.reconnectStream(sessionId, io);
+        await laterArrived;
+
+        expect(seen).toEqual([delivered(41), delivered(43)]);
+        expect(channel.cursors.at(-1)).toBe(reconnectFrom);
+      } finally {
+        manager.disconnectStream(sessionId, io);
+        await channel.close();
+      }
+    }
+  );
+
+  // Catches: the resumed tail dropping the handed-over id as it opens, so a tail closed before
+  // its first record (a suspend straight after the wake, an error reconnect) leaves the next tail
+  // unseeded and the retried copy right after the hand-over reaches handlers as a new record.
+  // Once a tail has read past the hand-over the next one resumes after that record, so the id is
+  // no longer needed and a later record carrying it is delivered.
+  // characterization: the read-past row passes on the base by design.
+  it.each([
+    { path: "a resumed tail closed before its first record", readPast: false },
+    { path: "a resumed tail that read past the hand-over", readPast: true },
+  ])("seeds the next tail with the handed-over part id after $path", async ({ readPast }) => {
+    const channel = await sseInChannel();
+    const manager = new StandardSessionStreamManager(channel.apiClient, channel.url);
+    try {
+      manager.setLastSeqNum(sessionId, io, 40);
+      const seen: SessionStreamRecord[] = [];
+      manager.onRecord(sessionId, io, (record) => {
+        seen.push(record);
+        return true;
+      });
+      const waitForSeq = (seqNum: number) =>
+        vi.waitFor(() => expect(seen.at(-1)?.seqNum).toBe(seqNum));
+      manager.disconnectStream(sessionId, io);
+      channel.append(41, "part-41", messageBody(41));
+      if (readPast) channel.append(42, "part-42", messageBody(42));
+      expect(manager.ingest(sessionId, io, handover(41))).toBe(true);
+
+      manager.reconnectStream(sessionId, io);
+      if (readPast) await waitForSeq(42);
+      else await vi.waitFor(() => expect(channel.cursors.at(-1)).toBe("41"));
+      manager.disconnectStream(sessionId, io);
+
+      // Appended while suspended again: a copy of the handed-over part, then a later part.
+      const copySeq = readPast ? 43 : 42;
+      channel.append(copySeq, "part-41", messageBody(41));
+      channel.append(copySeq + 1, `part-${copySeq + 1}`, messageBody(copySeq + 1));
+      manager.reconnectStream(sessionId, io);
+      await waitForSeq(copySeq + 1);
+
+      const later = delivered(copySeq + 1);
+      const copy = { ...delivered(41), seqNum: copySeq };
+      expect(seen).toEqual(
+        readPast ? [delivered(41), delivered(42), copy, later] : [delivered(41), later]
+      );
+    } finally {
+      manager.disconnectStream(sessionId, io);
+      await channel.close();
+    }
   });
 });
