@@ -1,6 +1,7 @@
 import { containerTest, postgresTest } from "@internal/testcontainers";
+import type { PrismaClient } from "@trigger.dev/database";
 import type { ApiKeyCapabilityCatalogue } from "@trigger.dev/plugins";
-import { expect, vi } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { ApiKeysPresenter } from "~/presenters/v3/ApiKeysPresenter.server";
 import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
@@ -333,6 +334,8 @@ containerTest(
       usesTaskSelection: true,
       drift: [],
       matchesPreset: false,
+      narrowsToBuildEnvVars: false,
+      readsAllEnvVars: false,
     });
     expect(keysByName.get("Full access")).not.toHaveProperty("scopes");
     expect(keysByName.get("Restricted access")).not.toHaveProperty("scopes");
@@ -688,4 +691,288 @@ containerTest("never lists system-issued keys", async ({ prisma }) => {
 
   expect((await list(false)).apiKeys.map((key) => key.id)).toEqual([userKey.id]);
   expect((await list(true)).apiKeys.map((key) => key.id)).toEqual([userKey.id]);
+});
+
+describe("keys that read every env var", () => {
+  const cutoff = new Date("2027-01-15T00:00:00.000Z");
+  const before = new Date("2027-01-14T23:59:59.000Z");
+  const orgDate = "2027-03-01T00:00:00.000Z";
+  const deployScopes = (variables: "envvars" | "buildEnvVars") => [
+    "read:deployments",
+    "write:deployments",
+    `read:${variables}`,
+    `write:${variables}`,
+    "write:branches",
+  ];
+
+  async function presenterFor(
+    prisma: PrismaClient,
+    keys: [name: string, presetId: string, scopes: string[], expiresAt?: Date][],
+    featureFlags?: Record<string, string>,
+    type: "PRODUCTION" | "DEVELOPMENT" = "PRODUCTION"
+  ) {
+    const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
+    if (featureFlags) {
+      await prisma.organization.update({ where: { id: organization.id }, data: { featureFlags } });
+    }
+    const environment = await createRuntimeEnvironment(prisma, {
+      projectId: project.id,
+      organizationId: organization.id,
+      type,
+      slug: uniqueId(type === "PRODUCTION" ? "prod" : "dev"),
+      orgMemberId:
+        type === "DEVELOPMENT"
+          ? (
+              await prisma.orgMember.findFirstOrThrow({
+                where: { organizationId: organization.id, userId: user.id },
+              })
+            ).id
+          : null,
+    });
+    for (const [name, presetId, scopes, expiresAt] of keys) {
+      await prisma.apiKey.create({
+        data: {
+          name,
+          keyHash: uniqueId("hash"),
+          lastFour: "envv",
+          runtimeEnvironmentId: environment.id,
+          createdByUserId: user.id,
+          presetId,
+          scopes,
+          expiresAt,
+        },
+      });
+    }
+
+    return async (
+      at: { buildEnvVarsCutoff?: Date; now?: Date },
+      rbacController?: ConstructorParameters<typeof ApiKeysPresenter>[1]
+    ) =>
+      (
+        await new ApiKeysPresenter(prisma, rbacController, {
+          cutoff: at.buildEnvVarsCutoff,
+          now: at.now,
+        }).call({
+          userId: user.id,
+          organizationSlug: organization.slug,
+          projectSlug: project.slug,
+          environmentSlug: environment.slug,
+        })
+      ).apiKeys;
+  }
+
+  const markedNames = (keys: { name: string; access: { readsAllEnvVars: boolean } }[]) =>
+    keys.filter((key) => key.access.readsAllEnvVars).map((key) => key.name);
+
+  const keysOfEveryKind: [string, string, string[], Date?][] = [
+    ["Older deploy key", "DEPLOY_ONLY", deployScopes("envvars")],
+    ["Newer deploy key", "DEPLOY_ONLY", deployScopes("buildEnvVars")],
+    ["Custom deploy key", "CUSTOM", deployScopes("envvars")],
+    ["Env vars key", "ENV_VARS_ONLY", ["read:envvars", "write:envvars"]],
+  ];
+
+  // Catches: the mark on keys made after the cutoff, on custom or other preset keys holding
+  // read:envvars, or on every Deploy only key before the cutoff.
+  containerTest("marks older Deploy only keys from the cutoff only", async ({ prisma }) => {
+    const keys = await presenterFor(prisma, keysOfEveryKind);
+
+    expect(
+      markedNames(await keys({ buildEnvVarsCutoff: cutoff, now: cutoff }, deployOnlyController()))
+    ).toEqual(["Older deploy key"]);
+    expect(
+      markedNames(await keys({ buildEnvVarsCutoff: cutoff, now: before }, deployOnlyController()))
+    ).toEqual([]);
+  });
+
+  // Catches: the mark following the global date for an org that has a later one.
+  containerTest("follows the org's later date", async ({ prisma }) => {
+    const keys = await presenterFor(prisma, keysOfEveryKind, {
+      [FEATURE_FLAG.deployKeysBuildEnvVarsOnlyFrom]: orgDate,
+    });
+
+    expect(
+      markedNames(await keys({ buildEnvVarsCutoff: cutoff, now: cutoff }, deployOnlyController()))
+    ).toEqual([]);
+    expect(
+      markedNames(
+        await keys({ buildEnvVarsCutoff: cutoff, now: new Date(orgDate) }, deployOnlyController())
+      )
+    ).toEqual(["Older deploy key"]);
+  });
+
+  function deployOnlyController(): ConstructorParameters<typeof ApiKeysPresenter>[1] {
+    const level = (id: string, scopes: string[]) => ({ id, label: id, scopes });
+    const catalogueFor = (variables: string, other: string): ApiKeyCapabilityCatalogue => ({
+      available: true,
+      capabilities: [
+        {
+          id: "deployments",
+          label: "Deployments",
+          levels: [
+            level("none", []),
+            level("read", ["read:deployments"]),
+            {
+              ...level("readWrite", ["read:deployments", "write:deployments"]),
+              requires: [
+                {
+                  capabilityId: variables,
+                  levelIds: ["read", "readWrite"],
+                  note: "Deploys read environment variables while building.",
+                  alternatives: [{ capabilityId: other, levelIds: ["read", "readWrite"] }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "envvars",
+          label: "Env vars",
+          levels: [
+            level("none", []),
+            level("read", ["read:envvars"]),
+            level("readWrite", ["read:envvars", "write:envvars"]),
+          ],
+        },
+        {
+          id: "buildEnvVars",
+          label: "Build env vars",
+          levels: [
+            level("none", []),
+            level("read", ["read:buildEnvVars"]),
+            level("readWrite", ["read:buildEnvVars", "write:buildEnvVars"]),
+          ],
+        },
+        {
+          id: "branches",
+          label: "Preview branches",
+          levels: [level("none", []), level("manage", ["write:branches"])],
+        },
+      ],
+    });
+    const rowLevel = (scopes: string[], variables: string) =>
+      scopes.includes(`read:${variables}`)
+        ? scopes.includes(`write:${variables}`)
+          ? "readWrite"
+          : "read"
+        : undefined;
+    return {
+      apiKeyAccessOptions: async (_organizationId, options) => {
+        const [variables, other] = options?.deployReadsBuildEnvVarsOnly
+          ? (["buildEnvVars", "envvars"] as const)
+          : (["envvars", "buildEnvVars"] as const);
+        return {
+          presets: [
+            {
+              id: "DEPLOY_ONLY",
+              label: "Deploy only",
+              description: "",
+              scopes: deployScopes(variables),
+              usesTaskSelection: false,
+              available: true,
+              capabilities: {
+                deployments: "readWrite",
+                [variables]: "readWrite",
+                branches: "manage",
+              },
+            },
+          ],
+          catalogue: catalogueFor(variables, other),
+        };
+      },
+      describeApiKeyPolicy: async ({ scopes }) => ({
+        capabilities: Object.fromEntries(
+          Object.entries({
+            deployments: rowLevel(scopes, "deployments"),
+            envvars: rowLevel(scopes, "envvars"),
+            buildEnvVars: rowLevel(scopes, "buildEnvVars"),
+            branches: scopes.includes("write:branches") ? "manage" : undefined,
+          }).filter((entry): entry is [string, string] => entry[1] !== undefined)
+        ),
+        unmatchedScopes: [],
+      }),
+    };
+  }
+
+  // Catches: the preset update for an older Deploy only key not told that it narrows the key to
+  // build variables, a gain the update brings hidden, or a newer key offered an update it has.
+  containerTest(
+    "offers older Deploy only keys the preset update that reads only build variables",
+    async ({ prisma }) => {
+      const keys = await presenterFor(prisma, [
+        ["Older deploy key", "DEPLOY_ONLY", deployScopes("envvars")],
+        [
+          "First deploy key",
+          "DEPLOY_ONLY",
+          ["read:deployments", "write:deployments", "read:envvars"],
+        ],
+        ["Newer deploy key", "DEPLOY_ONLY", deployScopes("buildEnvVars")],
+      ]);
+
+      const result = await keys(
+        { buildEnvVarsCutoff: cutoff, now: cutoff },
+        deployOnlyController()
+      );
+
+      const buildEnvVarsGain = {
+        capabilityId: "buildEnvVars",
+        from: "none",
+        to: "readWrite",
+        gains: true,
+        loses: false,
+      };
+      expect(
+        Object.fromEntries(
+          result.map(({ name, access }) => [
+            name,
+            {
+              readsAllEnvVars: access.readsAllEnvVars,
+              drift: access.drift,
+              narrowsToBuildEnvVars: access.narrowsToBuildEnvVars,
+            },
+          ])
+        )
+      ).toEqual({
+        "Older deploy key": {
+          readsAllEnvVars: true,
+          drift: [buildEnvVarsGain],
+          narrowsToBuildEnvVars: true,
+        },
+        "First deploy key": {
+          readsAllEnvVars: true,
+          drift: [
+            buildEnvVarsGain,
+            { capabilityId: "branches", from: "none", to: "manage", gains: true, loses: false },
+          ],
+          narrowsToBuildEnvVars: true,
+        },
+        "Newer deploy key": {
+          readsAllEnvVars: false,
+          drift: [],
+          narrowsToBuildEnvVars: false,
+        },
+      });
+    }
+  );
+
+  // Catches: a Development Deploy only key shown build variables drift, which "Update to current
+  // preset" would then save, leaving it unable to read any variable.
+  containerTest(
+    "shows a Development Deploy only key no build variables drift",
+    async ({ prisma }) => {
+      const keys = await presenterFor(
+        prisma,
+        [["Development deploy key", "DEPLOY_ONLY", deployScopes("envvars")]],
+        undefined,
+        "DEVELOPMENT"
+      );
+
+      const [key] = await keys({ buildEnvVarsCutoff: cutoff, now: cutoff }, deployOnlyController());
+
+      expect(key.access).toMatchObject({
+        readsAllEnvVars: false,
+        drift: [],
+        narrowsToBuildEnvVars: false,
+      });
+    }
+  );
 });

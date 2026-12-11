@@ -61,6 +61,7 @@ import { getImpersonationState } from "~/services/impersonation.server";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { rbac } from "~/services/rbac.server";
 import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
+import { envvarAvailabilityCliVersion } from "~/v3/cliVersionPolicyInstance.server";
 import {
   EnvironmentParamSchema,
   organizationAuditLogCredentialPath,
@@ -194,6 +195,7 @@ export const loader = dashboardLoader(
         isRbacPluginAvailable,
         // The dashboard checks IP ranges with the same rule the server applies on save.
         allowPrivateIpRanges: env.API_KEY_ALLOW_PRIVATE_IP_RANGES,
+        envVarAvailabilityCliVersion: envvarAvailabilityCliVersion,
         showRevoked: searchParams.showRevoked ?? false,
         auditLog,
         loadedAt: Date.now(),
@@ -221,6 +223,7 @@ export type ApiKeysOutletContext = {
   capabilityCatalogue: ApiKeysData["capabilityCatalogue"];
   isRbacPluginAvailable: boolean;
   allowPrivateIpRanges: boolean;
+  envVarAvailabilityCliVersion: string;
   canWriteApiKeys: boolean;
   canManagePresets: boolean;
   canEditAccess: boolean;
@@ -252,6 +255,7 @@ export default function Page() {
     canManagePresets,
     isRbacPluginAvailable,
     allowPrivateIpRanges,
+    envVarAvailabilityCliVersion,
     showRevoked,
     hasVercelIntegration,
     availableTasks,
@@ -325,6 +329,7 @@ export default function Page() {
     capabilityCatalogue,
     isRbacPluginAvailable,
     allowPrivateIpRanges,
+    envVarAvailabilityCliVersion,
     canWriteApiKeys,
     canManagePresets,
     canEditAccess,
@@ -705,6 +710,7 @@ export default function Page() {
                                     catalogue={capabilityCatalogue}
                                     presets={presets}
                                     hasDrift={apiKey.access.drift.length > 0}
+                                    readsAllEnvVars={isActive && apiKey.access.readsAllEnvVars}
                                   />
                                 </TableCell>
                                 <TableCell to={path} isSelected={isSelected}>
@@ -857,6 +863,7 @@ export default function Page() {
                           canManagePresets={canManagePresets}
                           environment={apiKeyEnvironmentLabel}
                           now={loadedAt}
+                          cliVersion={envVarAvailabilityCliVersion}
                         />
                       ) : null}
                       <RootApiKeyMigrationDialog

@@ -3,16 +3,21 @@ import {
   type ApiKeyCapabilityCatalogue,
   type ApiKeyCapabilityDifference,
   type ApiKeyCapabilityMap,
+  type ApiKeyCapabilityRequirement,
   type ApiKeyPreset,
   apiKeyCapabilitiesEqual,
+  apiKeyRequirementOptionsMet,
   applyApiKeyCapabilityRequirements,
+  BUILD_ENV_VARS_CAPABILITY_ID,
   CUSTOM_API_KEY_PRESET_ID,
   FULL_ACCESS_PRESET_ID,
   mergeApiKeyCapabilities,
   NO_ACCESS_LEVEL_ID,
   restrictScopeToTasks,
   withoutTaskSelectionUnavailable,
+  WRITE_BUILD_ENV_VARS_SCOPE,
 } from "@trigger.dev/plugins";
+import { cliVersionLabel } from "~/v3/environmentVariables/cliVersionLabel";
 
 export type ApiKeyAccessPreset = Omit<ApiKeyPreset, "scopes"> & { fullAccess: boolean };
 
@@ -265,24 +270,48 @@ function listNames(names: string[]): string {
 export function driftSummary(
   catalogue: ApiKeyCapabilityCatalogue,
   presetLabel: string,
-  drift: ApiKeyCapabilityDifference[]
+  drift: ApiKeyCapabilityDifference[],
+  { narrowsToBuildEnvVars = false }: { narrowsToBuildEnvVars?: boolean } = {}
 ): string {
+  if (!narrowsToBuildEnvVars) {
+    return `${presetLabel} now ${driftChanges(catalogue, drift).join(", and ")}.`;
+  }
+  const clauses = [
+    "reads only build variables",
+    ...driftChanges(
+      catalogue,
+      drift.filter((difference) => difference.capabilityId !== BUILD_ENV_VARS_CAPABILITY_ID)
+    ),
+  ];
+  const text =
+    clauses.length > 2
+      ? `${clauses.slice(0, -1).join(", ")}, and ${clauses.at(-1)}`
+      : clauses.join(" and ");
+  return `${presetLabel} now ${text}.`;
+}
+
+function driftChanges(
+  catalogue: ApiKeyCapabilityCatalogue,
+  drift: ApiKeyCapabilityDifference[]
+): string[] {
   if (drift.some((difference) => difference.loses)) {
-    return `${presetLabel} now grants ${drift
-      .map(
-        (difference) =>
-          `${capabilityName(catalogue, difference.capabilityId)}: ${levelLabel(
-            catalogue,
-            difference.capabilityId,
-            difference.to
-          )} (was ${levelLabel(catalogue, difference.capabilityId, difference.from)})`
-      )
-      .join(", ")}.`;
+    return [
+      `grants ${drift
+        .map(
+          (difference) =>
+            `${capabilityName(catalogue, difference.capabilityId)}: ${levelLabel(
+              catalogue,
+              difference.capabilityId,
+              difference.to
+            )} (was ${levelLabel(catalogue, difference.capabilityId, difference.from)})`
+        )
+        .join(", ")}`,
+    ];
   }
   const isNew = (difference: ApiKeyCapabilityDifference) => difference.from === NO_ACCESS_LEVEL_ID;
   const added = drift.filter(isNew);
   const raised = drift.filter((difference) => !isNew(difference));
-  const parts = [
+  return [
     added.length > 0
       ? `adds ${listNames(added.map((d) => capabilityName(catalogue, d.capabilityId)))}`
       : undefined,
@@ -295,7 +324,6 @@ export function driftSummary(
         )}`
       : undefined,
   ].filter((part): part is string => part !== undefined);
-  return `${presetLabel} now ${parts.join(", and ")}.`;
 }
 
 export function customKeyUsesSelectedTasks(
@@ -444,4 +472,40 @@ export function requirementReason(
     }),
   ].join(", or ");
   return `${cause} needs ${needed}.`;
+}
+
+export function buildEnvVarsNarrowingWarning(
+  catalogue: ApiKeyCapabilityCatalogue,
+  keyName: string,
+  capabilities: ApiKeyCapabilityMap,
+  cliVersion: string
+): string {
+  const changes = catalogue.capabilities
+    .find((capability) => capability.id === BUILD_ENV_VARS_CAPABILITY_ID)
+    ?.levels.find((level) => level.id === capabilities[BUILD_ENV_VARS_CAPABILITY_ID])
+    ?.scopes.includes(WRITE_BUILD_ENV_VARS_SCOPE);
+  const access = changes ? "read and change" : "read";
+  return `${keyName} will only ${access} the environment variables that are available in builds. Deploys with this key then need trigger.dev ${cliVersionLabel(cliVersion)} or later.`;
+}
+
+export function narrowsToBuildEnvVars(
+  catalogue: ApiKeyCapabilityCatalogue,
+  previous: ApiKeyCapabilityMap,
+  edited: ApiKeyCapabilityMap
+): boolean {
+  const metBy = (requirement: ApiKeyCapabilityRequirement, capabilities: ApiKeyCapabilityMap) =>
+    apiKeyRequirementOptionsMet(requirement, capabilities).map((option) => option.capabilityId);
+  return catalogue.capabilities.some((capability) =>
+    (capability.levels.find((level) => level.id === edited[capability.id])?.requires ?? []).some(
+      (requirement) => {
+        const before = metBy(requirement, previous);
+        const after = metBy(requirement, edited);
+        return (
+          before.some((id) => id !== BUILD_ENV_VARS_CAPABILITY_ID) &&
+          after.length > 0 &&
+          after.every((id) => id === BUILD_ENV_VARS_CAPABILITY_ID)
+        );
+      }
+    )
+  );
 }

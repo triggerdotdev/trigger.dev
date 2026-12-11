@@ -1,3 +1,4 @@
+import { ExclamationTriangleIcon } from "@heroicons/react/20/solid";
 import { type ApiKeyCapabilityCatalogue, type ApiKeyCapabilityMap } from "@trigger.dev/plugins";
 import { Badge } from "~/components/primitives/Badge";
 import { SimpleTooltip } from "~/components/primitives/Tooltip";
@@ -60,6 +61,7 @@ export function ApiKeyAccessCell({
   presets,
   unmatchedScopes,
   hasDrift = false,
+  readsAllEnvVars = false,
 }: {
   label: string;
   taskIdentifiers?: string[];
@@ -70,6 +72,7 @@ export function ApiKeyAccessCell({
   catalogue?: ApiKeyCapabilityCatalogue | null;
   presets?: ApiKeyAccessPreset[] | null;
   hasDrift?: boolean;
+  readsAllEnvVars?: boolean;
 }) {
   // Task names are left out here: the count at the end stands for them, with the names in its
   // tooltip, so a long list can't push it out of view.
@@ -90,7 +93,11 @@ export function ApiKeyAccessCell({
       ) : null}
       {text ? <TruncatedText text={text} className="min-w-0" /> : null}
       {usesTaskSelection ? <TaskScope taskIdentifiers={taskIdentifiers} /> : null}
-      {hasDrift ? <DriftMarker presetLabel={label} /> : null}
+      {readsAllEnvVars ? (
+        <ReadsAllEnvVarsMarker />
+      ) : hasDrift ? (
+        <DriftMarker presetLabel={label} />
+      ) : null}
     </div>
   );
 }
@@ -131,6 +138,26 @@ function DriftMarker({ presetLabel }: { presetLabel: string }) {
       button={
         <span className="block shrink-0 p-1">
           <span className="block size-1.5 rounded-full bg-text-dimmed group-hover/table-row:bg-text-bright" />
+        </span>
+      }
+    />
+  );
+}
+
+export const READS_ALL_ENV_VARS_TEXT = "This key can read every environment variable.";
+const READS_ALL_ENV_VARS_TOOLTIP = `${READS_ALL_ENV_VARS_TEXT} Update it to the current Deploy only preset to limit it to build variables.`;
+
+function ReadsAllEnvVarsMarker() {
+  return (
+    <SimpleTooltip
+      asChild
+      side="top"
+      className="text-xs"
+      disableHoverableContent
+      content={READS_ALL_ENV_VARS_TOOLTIP}
+      button={
+        <span className="block shrink-0" role="img" aria-label={READS_ALL_ENV_VARS_TOOLTIP}>
+          <ExclamationTriangleIcon className="size-3.5 text-warning" />
         </span>
       }
     />

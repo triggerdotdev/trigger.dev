@@ -15,6 +15,8 @@ import {
   grantsTaskAccess,
   OTHER_SCOPES_ONLY_LABEL,
   initialApiKeyAccess,
+  buildEnvVarsNarrowingWarning,
+  narrowsToBuildEnvVars,
   requirementReason,
   resolvePresetSelection,
   scopesLostOnSave,
@@ -167,6 +169,42 @@ describe("driftSummary", () => {
         { capabilityId: "runs", from: "read", to: "readWrite", gains: true, loses: false },
       ])
     ).toBe("Observer now adds Deployments, and raises Runs to Read and write.");
+  });
+
+  // Catches: a preset update that takes a key off every variable not said to, or said after
+  // the areas it adds.
+  it("leads with the update leaving the key reading only build variables", () => {
+    const gain = (capabilityId: string, from: string, to: string) => ({
+      capabilityId,
+      from,
+      to,
+      gains: true,
+      loses: false,
+    });
+    const buildEnvVars = gain("buildEnvVars", "none", "readWrite");
+    const narrows = { narrowsToBuildEnvVars: true };
+
+    expect(driftSummary(catalogue, "Deploy only", [buildEnvVars], narrows)).toBe(
+      "Deploy only now reads only build variables."
+    );
+    expect(
+      driftSummary(
+        catalogue,
+        "Deploy only",
+        [buildEnvVars, gain("deployments", "none", "read")],
+        narrows
+      )
+    ).toBe("Deploy only now reads only build variables and adds Deployments.");
+    expect(
+      driftSummary(
+        catalogue,
+        "Deploy only",
+        [gain("deployments", "none", "read"), gain("runs", "read", "readWrite")],
+        narrows
+      )
+    ).toBe(
+      "Deploy only now reads only build variables, adds Deployments, and raises Runs to Read and write."
+    );
   });
 });
 
@@ -553,5 +591,154 @@ describe("requirementReason", () => {
     expect(
       requirementReason(withRequirements, { sessions: "manage" }, "sessions", capabilities[0]!)
     ).toBe("Sessions: Manage needs Tasks: Trigger or more.");
+  });
+});
+
+describe("narrowsToBuildEnvVars", () => {
+  const readWriteLevels = (resource: string) => [
+    none,
+    { id: "read", label: "Read", scopes: [`read:${resource}`] },
+    { id: "readWrite", label: "Read & write", scopes: [`read:${resource}`, `write:${resource}`] },
+  ];
+  // Deploy access needs either env var row; from the cutoff Build env vars is the one raised.
+  const catalogue = (raised: string, alternative: string): ApiKeyCapabilityCatalogue => ({
+    available: true,
+    capabilities: [
+      {
+        id: "deployments",
+        label: "Deployments",
+        levels: [
+          none,
+          { id: "read", label: "Read", scopes: ["read:deployments"] },
+          {
+            id: "readWrite",
+            label: "Read & write",
+            scopes: ["read:deployments", "write:deployments"],
+            requires: [
+              {
+                capabilityId: raised,
+                levelIds: ["read", "readWrite"],
+                note: "Deploys read environment variables while building.",
+                alternatives: [{ capabilityId: alternative, levelIds: ["read", "readWrite"] }],
+              },
+            ],
+          },
+        ],
+      },
+      { id: "envvars", label: "Env vars", levels: readWriteLevels("envvars") },
+      {
+        id: "buildEnvVars",
+        label: "Build env vars",
+        levels: [
+          none,
+          { id: "read", label: "Read", scopes: ["read:buildEnvVars"] },
+          {
+            id: "readWrite",
+            label: "Read & write",
+            scopes: ["read:buildEnvVars", "write:buildEnvVars"],
+          },
+        ],
+      },
+    ],
+  });
+  const beforeCutoff = catalogue("envvars", "buildEnvVars");
+  const fromCutoff = catalogue("buildEnvVars", "envvars");
+  const deploysWithEnvVars = { deployments: "readWrite", envvars: "readWrite" };
+  const deploysWithBuildEnvVars = { deployments: "readWrite", buildEnvVars: "readWrite" };
+
+  // Catches: an access save that leaves a deploying key reading build variables only, such as
+  // updating an older Deploy only key to the current preset, confirmed without the CLI v4.10.0 note.
+  it("is true when a deploying key moves from Env vars to Build env vars only", () => {
+    for (const rows of [beforeCutoff, fromCutoff]) {
+      expect(narrowsToBuildEnvVars(rows, deploysWithEnvVars, deploysWithBuildEnvVars)).toBe(true);
+      expect(
+        narrowsToBuildEnvVars(
+          rows,
+          { deployments: "readWrite", envvars: "read" },
+          { deployments: "readWrite", buildEnvVars: "read" }
+        )
+      ).toBe(true);
+    }
+  });
+
+  // Catches: the note shown when the key keeps reading every variable, gains Env vars back, or
+  // only adds Build env vars without ever having read every variable.
+  it("is false while Env vars still covers the deploy or never did", () => {
+    for (const rows of [beforeCutoff, fromCutoff]) {
+      expect(
+        narrowsToBuildEnvVars(
+          rows,
+          { deployments: "readWrite", envvars: "read" },
+          { deployments: "readWrite", envvars: "read", buildEnvVars: "read" }
+        )
+      ).toBe(false);
+      expect(narrowsToBuildEnvVars(rows, deploysWithBuildEnvVars, deploysWithEnvVars)).toBe(false);
+      expect(
+        narrowsToBuildEnvVars(rows, {}, { deployments: "readWrite", buildEnvVars: "read" })
+      ).toBe(false);
+    }
+  });
+
+  // Catches: the CLI note shown for a key that can't deploy, where it doesn't apply.
+  it("is false for a key that can't deploy", () => {
+    expect(
+      narrowsToBuildEnvVars(fromCutoff, { envvars: "readWrite" }, { buildEnvVars: "readWrite" })
+    ).toBe(false);
+    expect(
+      narrowsToBuildEnvVars(
+        fromCutoff,
+        { deployments: "read", envvars: "readWrite" },
+        { deployments: "read", buildEnvVars: "readWrite" }
+      )
+    ).toBe(false);
+  });
+});
+
+describe("buildEnvVarsNarrowingWarning", () => {
+  const rows: ApiKeyCapabilityCatalogue = {
+    available: true,
+    capabilities: [
+      {
+        id: "buildEnvVars",
+        label: "Build env vars",
+        levels: [
+          none,
+          { id: "read", label: "Read", scopes: ["read:buildEnvVars"] },
+          {
+            id: "readWrite",
+            label: "Read & write",
+            scopes: ["read:buildEnvVars", "write:buildEnvVars"],
+          },
+        ],
+      },
+    ],
+  };
+
+  // Catches: a key left with Build env vars Read told it can change variables.
+  it("says the key only reads build variables when it cannot write them", () => {
+    expect(
+      buildEnvVarsNarrowingWarning(
+        rows,
+        "CI",
+        { deployments: "readWrite", buildEnvVars: "read" },
+        "4.10.0"
+      )
+    ).toBe(
+      "CI will only read the environment variables that are available in builds. Deploys with this key then need trigger.dev CLI v4.10.0 or later."
+    );
+  });
+
+  // Catches: a key that can write build variables not told it can still change them.
+  it("says the key reads and changes build variables when it can write them", () => {
+    expect(
+      buildEnvVarsNarrowingWarning(
+        rows,
+        "CI",
+        { deployments: "readWrite", buildEnvVars: "readWrite" },
+        "4.10.0"
+      )
+    ).toBe(
+      "CI will only read and change the environment variables that are available in builds. Deploys with this key then need trigger.dev CLI v4.10.0 or later."
+    );
   });
 });

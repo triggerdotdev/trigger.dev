@@ -18,7 +18,7 @@ import { ApiKeyUsagePresenter } from "~/presenters/v3/ApiKeyUsagePresenter.serve
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { useShortcutKeys } from "~/hooks/useShortcutKeys";
-import { driftSummary, uneditableApiKeyMessage } from "~/utils/apiKeyAccess";
+import { uneditableApiKeyMessage } from "~/utils/apiKeyAccess";
 import { apiKeyExpiryDayLabel } from "~/utils/apiKeyExpiry";
 import { cn } from "~/utils/cn";
 import { type ApiKeyUsageView, capabilityUsageLine, narrowToUsage } from "~/utils/apiKeyUsage";
@@ -32,6 +32,7 @@ import {
   RevokePreviousRootApiKeyButton,
   ROOT_API_KEY_PARAM,
 } from "../_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.apikeys/ApiKeyActions";
+import { PresetUpdate } from "../_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.apikeys/PresetUpdate";
 import { CapabilityList } from "../_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.apikeys/ApiKeyCapabilities";
 import {
   apiKeyStatus,
@@ -340,19 +341,16 @@ function ApiKeyInspector({
             />
           </div>
         ) : null}
-        {catalogue && isActive && access.drift.length > 0 ? (
-          <div className="mt-3 flex flex-col items-start gap-2 border-t border-grid-dimmed pt-3">
-            <Paragraph variant="extra-small">
-              {driftSummary(catalogue, access.label, access.drift)}
-            </Paragraph>
-            <Button
-              variant="secondary/small"
-              disabled={!canEditAccess}
-              onClick={() => editAccess({ kind: "drift", presetLabel: access.label })}
-            >
-              Update to current preset
-            </Button>
-          </div>
+        {catalogue && isActive ? (
+          <PresetUpdate
+            catalogue={catalogue}
+            presetLabel={access.label}
+            drift={access.drift}
+            narrowsToBuildEnvVars={access.narrowsToBuildEnvVars}
+            readsAllEnvVars={access.readsAllEnvVars}
+            canEditAccess={canEditAccess}
+            onUpdate={() => editAccess({ kind: "drift", presetLabel: access.label })}
+          />
         ) : null}
       </Group>
 
@@ -450,6 +448,7 @@ function ApiKeyInspector({
           canManagePresets={context.canManagePresets}
           environment={context.environmentLabel}
           now={now}
+          cliVersion={context.envVarAvailabilityCliVersion}
         />
       ) : null}
     </Inspector>

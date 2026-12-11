@@ -19,10 +19,12 @@ import { Dialog, DialogContent, DialogHeader } from "~/components/primitives/Dia
 import { Paragraph } from "~/components/primitives/Paragraph";
 import {
   type ApiKeyAccessPreset,
+  buildEnvVarsNarrowingWarning,
   capabilityName,
   grantsTaskAccess,
   initialApiKeyAccess,
   levelLabel,
+  narrowsToBuildEnvVars,
   OTHER_SCOPES_NOTE,
   scopesLostOnSave,
   type StoredApiKeyAccess,
@@ -59,6 +61,7 @@ export function EditApiKeyAccessDialog({
   canManagePresets,
   environment,
   now,
+  cliVersion,
 }: {
   apiKey: EditableApiKey;
   uneditableMessage?: string;
@@ -72,6 +75,7 @@ export function EditApiKeyAccessDialog({
   canManagePresets: boolean;
   environment: React.ComponentProps<typeof EnvironmentCombo>["environment"];
   now: number;
+  cliVersion: string;
 }) {
   const fetcher = useTypedFetcher<typeof action>();
   const actionData = fetcher.data as ApiKeyActionData | undefined;
@@ -124,13 +128,15 @@ export function EditApiKeyAccessDialog({
     deletedPresetNote,
     canSubmitAccess,
   } = access;
+  const currentCapabilities =
+    capabilityCatalogue && apiKey.fullAccess
+      ? fullAccessCapabilities(capabilityCatalogue)
+      : (apiKey.capabilities ?? {});
   const differences =
     capabilityCatalogue && !nextFullAccess
       ? apiKeyCapabilityDifferences(
           capabilityCatalogue.capabilities,
-          apiKey.fullAccess
-            ? fullAccessCapabilities(capabilityCatalogue)
-            : (apiKey.capabilities ?? {}),
+          currentCapabilities,
           nextCapabilities
         )
       : [];
@@ -233,6 +239,17 @@ export function EditApiKeyAccessDialog({
                 fullAccessChange={fullAccessChange}
                 lostScopes={lostScopes}
               />
+              {!nextFullAccess &&
+              narrowsToBuildEnvVars(capabilityCatalogue, currentCapabilities, nextCapabilities) ? (
+                <Callout variant="warning">
+                  {buildEnvVarsNarrowingWarning(
+                    capabilityCatalogue,
+                    apiKey.name,
+                    nextCapabilities,
+                    cliVersion
+                  )}
+                </Callout>
+              ) : null}
               <Callout variant="info">
                 The secret stays the same, so nothing needs redeploying. The new access applies to
                 the key's next request.

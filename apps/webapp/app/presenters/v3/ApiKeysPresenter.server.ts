@@ -1,7 +1,6 @@
 import { type RuntimeEnvironment } from "@trigger.dev/database";
 import {
   type ApiKeyCapabilityCatalogue,
-  type ApiKeyCapabilityDifference,
   type ApiKeyCapabilityMap,
   apiKeyCapabilityDifferences,
   apiKeyCapabilitiesForKey,
@@ -13,7 +12,7 @@ import { type Project } from "~/models/project.server";
 import { type User } from "~/models/user.server";
 import { rbac } from "~/services/rbac.server";
 import { isChecksummedApiKey } from "@trigger.dev/core/v3/apiKeys";
-import { isGranted } from "~/utils/apiKeyAccess";
+import { isGranted, narrowsToBuildEnvVars } from "~/utils/apiKeyAccess";
 import { obfuscateApiKey } from "~/utils/apiKeys";
 import { serverSigningEnabled } from "~/services/publicJwtSigning.server";
 import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
@@ -29,13 +28,16 @@ export class ApiKeysPresenter {
   // default to the replica and keep this off the writer.
   #prismaClient: PrismaReplicaClient;
   #rbac: ApiKeyPolicyPresenter;
+  #presetOptions: { cutoff?: Date; now?: Date };
 
   constructor(
     prismaClient: PrismaReplicaClient = $replica,
-    rbacController: ApiKeyPolicyPresenter = rbac
+    rbacController: ApiKeyPolicyPresenter = rbac,
+    presetOptions: { cutoff?: Date; now?: Date } = {}
   ) {
     this.#prismaClient = prismaClient;
     this.#rbac = rbacController;
+    this.#presetOptions = presetOptions;
   }
 
   public async call({
@@ -142,6 +144,7 @@ export class ApiKeysPresenter {
       organizationApiKeyAccessOptions(environment.organizationId, environment.type, {
         prismaClient: this.#prismaClient,
         rbacController: this.#rbac,
+        ...this.#presetOptions,
       }),
       Promise.all(
         keyEnvironment.apiKeys.map((apiKey) =>
@@ -214,14 +217,22 @@ export class ApiKeysPresenter {
         const preset = presetId ? presetsById.get(presetId) : undefined;
         const isFullAccess = scopesGrantFullAccess(scopes);
         const isCustom = !preset && !(presetId === null && isFullAccess);
-        const differences = preset
-          ? presetDifferences(
-              capabilityCatalogue,
-              preset,
-              description.capabilities,
-              description.taskIdentifiers
-            )
-          : [];
+        const presetAccess = preset
+          ? presetAccessFor(capabilityCatalogue, preset, description.taskIdentifiers)
+          : undefined;
+        const differences =
+          capabilityCatalogue && presetAccess && description.capabilities
+            ? apiKeyCapabilityDifferences(
+                capabilityCatalogue.capabilities,
+                description.capabilities,
+                presetAccess
+              )
+            : [];
+        const narrows =
+          !!capabilityCatalogue &&
+          !!presetAccess &&
+          narrowsToBuildEnvVars(capabilityCatalogue, description.capabilities ?? {}, presetAccess);
+        const followsPreset = !holdsHiddenArea(capabilityCatalogue, description.capabilities);
         const matchesPreset =
           preset !== undefined &&
           differences.length === 0 &&
@@ -246,10 +257,10 @@ export class ApiKeysPresenter {
             unmatchedScopes: description.unmatchedScopes,
             usesTaskSelection:
               preset?.usesTaskSelection ?? description.taskIdentifiers !== undefined,
-            drift: holdsHiddenArea(capabilityCatalogue, description.capabilities)
-              ? []
-              : differences.filter((difference) => difference.gains),
+            drift: followsPreset ? differences.filter((difference) => difference.gains) : [],
+            narrowsToBuildEnvVars: followsPreset && narrows,
             matchesPreset,
+            readsAllEnvVars: presetId === "DEPLOY_ONLY" && narrows,
           },
           obfuscated: obfuscateApiKey(keyEnvironment.type, apiKey.lastFour, "additional"),
         };
@@ -278,18 +289,13 @@ function holdsHiddenArea(
   );
 }
 
-function presetDifferences(
+function presetAccessFor(
   catalogue: ApiKeyCapabilityCatalogue | null,
   preset: { id: string; capabilities?: ApiKeyCapabilityMap },
-  stored: ApiKeyCapabilityMap | undefined,
   taskIdentifiers: string[] | undefined
-): ApiKeyCapabilityDifference[] {
-  if (!catalogue || !stored || !preset.capabilities || preset.id === CUSTOM_API_KEY_PRESET_ID) {
-    return [];
+): ApiKeyCapabilityMap | undefined {
+  if (!catalogue || !preset.capabilities || preset.id === CUSTOM_API_KEY_PRESET_ID) {
+    return undefined;
   }
-  return apiKeyCapabilityDifferences(
-    catalogue.capabilities,
-    stored,
-    apiKeyCapabilitiesForKey(catalogue.capabilities, preset.capabilities, taskIdentifiers)
-  );
+  return apiKeyCapabilitiesForKey(catalogue.capabilities, preset.capabilities, taskIdentifiers);
 }
