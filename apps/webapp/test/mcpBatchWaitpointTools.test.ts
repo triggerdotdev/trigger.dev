@@ -12,6 +12,7 @@ import {
   hasLocalRedisServer,
 } from "@internal/testcontainers";
 import { trace } from "@opentelemetry/api";
+import { encodeSessionRecordOutput, SESSION_RECORD_OUTPUT_TYPE } from "@trigger.dev/core/v3";
 import { generateWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import plugin, { signUserActorToken } from "@trigger.dev/rbac";
 import { $transaction, type PrismaClient, type WaitpointType } from "@trigger.dev/database";
@@ -296,6 +297,7 @@ async function seed(
       type?: WaitpointType;
       status?: "PENDING" | "COMPLETED";
       output?: string;
+      outputType?: string;
       outputIsError?: boolean;
       tags?: string[];
       idempotencyKey?: string;
@@ -318,6 +320,7 @@ async function seed(
         projectId: e.projectId,
         tags: data.tags ?? [],
         output: data.output,
+        ...(data.outputType ? { outputType: data.outputType } : {}),
         outputIsError: data.outputIsError ?? false,
         completedAfter: data.completedAfter,
         completedAt:
@@ -1032,6 +1035,29 @@ describe("list_waitpoint_tokens and get_waitpoint_token", () => {
       expect(text.split("\n").find((line) => line.startsWith("Output"))).toBe(
         `Output: ${fence("waitpoint-output", `{"e":"${heart}","n":"a${nbsp}b","r":"x\\u202e"}`)}`
       );
+    }
+  );
+
+  // Catches: a session waitpoint completed for a waiter that opted in to the record format showing
+  // its header line or record type, where the same message completed raw shows the body as JSON.
+  containerTest(
+    "shows an opted-in session waiter's output as a raw waiter's",
+    async ({ prisma, redisOptions }) => {
+      const { own, call, createWaitpoint } = await seed(prisma, redisOptions);
+      const body = JSON.stringify({ kind: "message", text: 'say "hi"\nthen wait' });
+      const raw = await createWaitpoint(own, { status: "COMPLETED", output: body });
+      const record = await createWaitpoint(own, {
+        status: "COMPLETED",
+        output: encodeSessionRecordOutput({ seqNum: 4, id: "part-4" }, body),
+        outputType: SESSION_RECORD_OUTPUT_TYPE,
+      });
+      const shown = async (waitpointId: string) =>
+        stable(textOf(await call("get_waitpoint_token", { waitpointId })))
+          .split("\n")
+          .find((line) => line.startsWith("Output"));
+
+      expect(await shown(record)).toBe(await shown(raw));
+      expect(await shown(raw)).toContain('\\"hi\\"');
     }
   );
 

@@ -53,7 +53,10 @@ vi.mock("~/v3/runStore.server", () => ({
 
 vi.mock("~/services/sessionStreamWaitpointCache.server", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionStreamWaitpointCache>()),
-  drainSessionStreamWaitpoints: async () => H.drained.splice(0),
+  drainSessionStreamWaitpoints: async () => ({
+    ids: H.drained.splice(0),
+    recordFormatIds: new Set<string>(),
+  }),
 }));
 
 vi.mock("~/services/routeBuilders/apiBuilder.server", () => ({
@@ -476,6 +479,7 @@ describe("token completion when the in-memory run store may hold a waiter", () =
             "chat-session-1",
             "in",
             JSON.stringify({ ok: true }),
+            undefined,
             undefined,
             fixture.engine as any
           );

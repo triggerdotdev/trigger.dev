@@ -7,7 +7,10 @@ import { findProjectBySlug } from "~/models/project.server";
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
 import { logger } from "~/services/logger.server";
 import { S2RealtimeStreams } from "~/services/realtime/s2realtimeStreams.server";
-import { completeSessionStreamWaitpoints } from "~/services/realtime/sessionChannelAppend.server";
+import {
+  appendedRecord,
+  completeSessionStreamWaitpoints,
+} from "~/services/realtime/sessionChannelAppend.server";
 import {
   ensureRunForSession,
   reviveReusedRunIfEnded,
@@ -145,9 +148,14 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
   // Drain any waitpoints registered for this channel — same as the
   // public append. Best-effort; failure doesn't fail the append.
-  await completeSessionStreamWaitpoints(environment, addressingKey, io, part, {
-    origin: "playground",
-  });
+  await completeSessionStreamWaitpoints(
+    environment,
+    addressingKey,
+    io,
+    part,
+    appendedRecord(appendSeq, partId),
+    { origin: "playground" }
+  );
 
   return json({ ok: true, seq: appendSeq ?? undefined }, { status: 200 });
 }

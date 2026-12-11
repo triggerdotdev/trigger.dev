@@ -1,7 +1,7 @@
 import { parseWaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { isStandaloneStoreWaitpoint } from "@internal/run-engine";
 import { engine } from "~/v3/runEngine.server";
-import { logger, type RuntimeEnvironmentType } from "@trigger.dev/core/v3";
+import { logger, rawSessionOutput, type RuntimeEnvironmentType } from "@trigger.dev/core/v3";
 import { type RunEngineVersion } from "@trigger.dev/database";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
 import { BasePresenter } from "./basePresenter.server";
@@ -126,6 +126,8 @@ export class ApiWaitpointPresenter extends BasePresenter {
         _isTimeout = true;
       }
 
+      const { output, outputType } = rawSessionOutput(waitpoint.output, waitpoint.outputType);
+
       return {
         id: waitpoint.friendlyId,
         type: waitpoint.type,
@@ -143,8 +145,8 @@ export class ApiWaitpointPresenter extends BasePresenter {
         userProvidedIdempotencyKey: waitpoint.userProvidedIdempotencyKey,
         idempotencyKeyExpiresAt: waitpoint.idempotencyKeyExpiresAt ?? undefined,
         inactiveIdempotencyKey: waitpoint.inactiveIdempotencyKey ?? undefined,
-        output: waitpoint.output ?? undefined,
-        outputType: waitpoint.outputType,
+        output: output ?? undefined,
+        outputType,
         outputIsError: waitpoint.outputIsError,
         timeoutAt: waitpoint.completedAfter ?? undefined,
         completedAfter: waitpoint.completedAfter ?? undefined,

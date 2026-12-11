@@ -1,9 +1,18 @@
+import {
+  encodeSessionRecordOutput,
+  type IOPacket,
+  SESSION_RECORD_OUTPUT_TYPE,
+  type SessionRecordRef,
+} from "@trigger.dev/core/v3";
 import { parseWaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import type { Session } from "@trigger.dev/database";
 import { tryCatch } from "@trigger.dev/core/utils";
 import { nanoid } from "nanoid";
 import type { AuthenticatedEnvironment } from "~/services/apiAuth.server";
-import { processStreamWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
+import {
+  processStreamWaitpointCompletionPacket,
+  streamWaitpointOutputOffloads,
+} from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import { logger } from "~/services/logger.server";
 import { S2RealtimeStreams } from "~/services/realtime/s2realtimeStreams.server";
 import {
@@ -19,12 +28,66 @@ import {
   claimSessionStreamPart,
   drainSessionStreamWaitpoints,
   releaseSessionStreamPart,
+  type SessionStreamWaitpointOutputFormat,
 } from "~/services/sessionStreamWaitpointCache.server";
 import { engine } from "~/v3/runEngine.server";
 import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 
 type SessionChannelIO = "out" | "in";
+
+type InlineIOPacket = { data: string; dataType: string };
+
+/**
+ * An append's record output, for the waiters that opted in, with whether it stays inline on a
+ * native store token. Encoded and measured once per append, so its waiters share both.
+ */
+export type SessionRecordOutput = { packet: InlineIOPacket; staysInline: boolean };
+
+/** The record output of an append whose seq and part id are known; none otherwise. */
+export function sessionRecordOutput(
+  part: string,
+  appended: SessionRecordRef | undefined
+): SessionRecordOutput | undefined {
+  if (!appended) return undefined;
+  const data = encodeSessionRecordOutput(appended, part);
+  return {
+    packet: { data, dataType: SESSION_RECORD_OUTPUT_TYPE },
+    staysInline: !streamWaitpointOutputOffloads(data),
+  };
+}
+
+/**
+ * The output a session waiter is completed with. A waiter that opted in gets the record format when
+ * the append has one; everything else gets the raw body, byte for byte what waiters got before the
+ * opt-in existed, since older SDKs read that output as the message itself.
+ */
+export function sessionWaiterOutput(
+  part: string,
+  record: SessionRecordOutput | undefined,
+  outputFormat: SessionStreamWaitpointOutputFormat | undefined
+): InlineIOPacket {
+  if (outputFormat === "record" && record) return record.packet;
+  return { data: part, dataType: "application/json" };
+}
+
+/**
+ * The packet a native stream token completes with when the waitpoint store is on: the record
+ * output, only while it stays inline, else `rawPacket()`, the raw body's packet (offloaded when
+ * large), which waiters on one append share so the body uploads once. The SDK decodes the output
+ * before importing any offloaded packet, so an offloaded record would buy nothing and leave a
+ * stored object starting with the header line wherever that packet is handed out.
+ */
+export async function nativeSessionWaiterPacket(
+  part: string,
+  record: SessionRecordOutput | undefined,
+  outputFormat: SessionStreamWaitpointOutputFormat | undefined,
+  rawPacket: () => Promise<IOPacket>
+): Promise<IOPacket> {
+  const output = sessionWaiterOutput(part, record, outputFormat);
+  const isInlineRecord = output.dataType === SESSION_RECORD_OUTPUT_TYPE && record?.staysInline;
+  return isInlineRecord ? output : rawPacket();
+}
 
 /**
  * Fire any run-scoped waitpoints registered against a session channel, so a
@@ -39,13 +102,29 @@ export async function completeSessionStreamWaitpoints(
   addressingKey: string,
   io: SessionChannelIO,
   part: string,
+  /** The record's seq and part id; unknown (an append that wrote nothing) completes waiters raw. */
+  appended: SessionRecordRef | undefined,
   context?: { origin: "playground" },
   // Injectable so tests can drive a real engine instead of the app singleton.
   runEngine: typeof engine = engine
 ): Promise<void> {
-  const [drainError, waitpointIds] = await tryCatch(
+  const [drainError, drained] = await tryCatch(
     drainSessionStreamWaitpoints(environment.id, addressingKey, io)
   );
+  const waitpointIds = drained?.ids;
+  const outputFormatOf = (waitpointId: string) =>
+    drained?.recordFormatIds.has(waitpointId) ? ("record" as const) : undefined;
+  // Encoded once per append, and only when one of its waiters opted in.
+  const record = waitpointIds?.some((waitpointId) => outputFormatOf(waitpointId) === "record")
+    ? sessionRecordOutput(part, appended)
+    : undefined;
+  const outputFor = (waitpointId: string) =>
+    sessionWaiterOutput(part, record, outputFormatOf(waitpointId));
+  // A store token's registration is restored, opt-in included, so the next append retries it.
+  const rearm = (waitpointId: string) =>
+    addSessionStreamWaitpoint(environment.id, addressingKey, io, waitpointId, undefined, {
+      outputFormat: outputFormatOf(waitpointId),
+    });
 
   if (drainError) {
     logger.error("Failed to drain session stream waitpoints", {
@@ -77,12 +156,13 @@ export async function completeSessionStreamWaitpoints(
   if (flagError || !storeEnabled) {
     await Promise.all(
       waitpointIds.map(async (waitpointId) => {
+        const output = outputFor(waitpointId);
         const [completeError] = await tryCatch(
           runEngine.completeWaitpoint({
             id: waitpointId,
             output: {
-              value: part,
-              type: "application/json",
+              value: output.data,
+              type: output.dataType,
               isError: false,
             },
             ...completionGuard(environment.organization.featureFlags),
@@ -102,8 +182,17 @@ export async function completeSessionStreamWaitpoints(
     return;
   }
 
-  // Share one upload across all native waiters; PG waiters keep the original inline packet.
-  let nativePacket: ReturnType<typeof processStreamWaitpointCompletionPacket> | undefined;
+  // Native waiters share one packet of the raw body, so at most one upload. PG waiters keep the
+  // inline packet.
+  let rawNativePacket: Promise<IOPacket> | undefined;
+  const nativePacketFor = (waitpointId: string) =>
+    nativeSessionWaiterPacket(
+      part,
+      record,
+      outputFormatOf(waitpointId),
+      () =>
+        (rawNativePacket ??= processStreamWaitpointCompletionPacket(waitpointId, part, environment))
+    );
 
   await Promise.all(
     waitpointIds.map(async (waitpointId) => {
@@ -111,17 +200,11 @@ export async function completeSessionStreamWaitpoints(
       const isNativeToken =
         parsed.format !== "legacy" && (parsed.type === "DATETIME" || parsed.type === "MANUAL");
       const [packetError, packet] = isNativeToken
-        ? await tryCatch(
-            (nativePacket ??= processStreamWaitpointCompletionPacket(
-              waitpointId,
-              part,
-              environment
-            ))
-          )
-        : [undefined, undefined];
+        ? await tryCatch(nativePacketFor(waitpointId))
+        : [undefined, outputFor(waitpointId)];
       if (isNativeToken && packetError) {
         // Offloading is new for native targets. Preserve their registration if it fails after drain.
-        await addSessionStreamWaitpoint(environment.id, addressingKey, io, waitpointId);
+        await rearm(waitpointId);
         logger.error("Failed to prepare session stream waitpoint output", {
           ...context,
           addressingKey,
@@ -140,8 +223,8 @@ export async function completeSessionStreamWaitpoints(
             ? { onlyIfPending: true }
             : completionGuard(environment.organization.featureFlags)),
           output: {
-            value: isNativeToken ? packet!.data! : part,
-            type: isNativeToken ? packet!.dataType : "application/json",
+            value: packet!.data!,
+            type: packet!.dataType,
             isError: false,
           },
         })
@@ -149,7 +232,7 @@ export async function completeSessionStreamWaitpoints(
       if (completeError) {
         // Re-arm so the next append retries, except a missing record, which no retry can complete.
         if (isNativeToken && completeError.name !== "WaitpointNotFoundError")
-          await addSessionStreamWaitpoint(environment.id, addressingKey, io, waitpointId);
+          await rearm(waitpointId);
         logger.error("Failed to complete session stream waitpoint", {
           ...context,
           addressingKey,
@@ -190,8 +273,9 @@ export async function appendServerSessionRecord({
     return false;
   }
 
-  const [appendError] = await tryCatch(
-    realtimeStream.appendPartToSessionStream(part, nanoid(7), addressingKey, io)
+  const partId = nanoid(7);
+  const [appendError, seqNum] = await tryCatch(
+    realtimeStream.appendPartToSessionStream(part, partId, addressingKey, io)
   );
 
   if (appendError) {
@@ -204,7 +288,13 @@ export async function appendServerSessionRecord({
     return false;
   }
 
-  await completeSessionStreamWaitpoints(environment, addressingKey, io, part);
+  await completeSessionStreamWaitpoints(
+    environment,
+    addressingKey,
+    io,
+    part,
+    appendedRecord(seqNum, partId)
+  );
   return true;
 }
 
@@ -267,10 +357,11 @@ export async function ensureRunThenAppend({
     ? await claimSessionStreamPart(environment.id, addressingKey, io, partId)
     : true;
 
+  const recordId = partId ?? nanoid(7);
   let seq: number | undefined;
   if (wonClaim) {
     const [appendError, appendedSeq] = await tryCatch(
-      realtimeStream.appendPartToSessionStream(part, partId ?? nanoid(7), addressingKey, io)
+      realtimeStream.appendPartToSessionStream(part, recordId, addressingKey, io)
     );
 
     if (appendError) {
@@ -310,8 +401,26 @@ export async function ensureRunThenAppend({
         }
       : ensure;
 
-  await completeSessionStreamWaitpoints(environment, addressingKey, io, part);
+  await completeSessionStreamWaitpoints(
+    environment,
+    addressingKey,
+    io,
+    part,
+    appendedRecord(seq, recordId)
+  );
   return { ok: true, seq, ensure: settledEnsure };
+}
+
+/**
+ * The ref a waiter's record output carries: only a record whose seq and part id are both known,
+ * since the SDK requires a non-empty id and an id-less record completes waiters raw. Every
+ * completion site builds its ref here, so that rule has one home.
+ */
+export function appendedRecord(
+  seqNum: number | null | undefined,
+  id: string | undefined
+): SessionRecordRef | undefined {
+  return typeof seqNum === "number" && id ? { seqNum, id } : undefined;
 }
 
 async function ensureRun(

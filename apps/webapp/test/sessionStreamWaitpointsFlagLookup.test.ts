@@ -81,6 +81,7 @@ describe("completeSessionStreamWaitpoints", () => {
             "in",
             part,
             undefined,
+            undefined,
             engine
           )
         ).resolves.toBeUndefined();

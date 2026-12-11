@@ -9,3 +9,4 @@ export * from "./sessionStreams/channels.js";
 export * from "./sessionStreams/wireProtocol.js";
 export * from "./sessionStreams/chatSnapshot.js";
 export * from "./sessionStreams/router.js";
+export * from "./sessionStreams/recordOutput.js";

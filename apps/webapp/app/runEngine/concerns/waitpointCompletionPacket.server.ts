@@ -35,14 +35,7 @@ export async function processWaitpointCompletionPacket(
     return packet;
   }
 
-  const { needsOffloading, size: _size } = packetRequiresOffloading(
-    packet,
-    maximumInlineSize === undefined
-      ? env.TASK_PAYLOAD_OFFLOAD_THRESHOLD
-      : Math.min(env.TASK_PAYLOAD_OFFLOAD_THRESHOLD, maximumInlineSize)
-  );
-
-  if (!needsOffloading) {
+  if (!packetOffloads(packet, maximumInlineSize)) {
     return packet;
   }
 
@@ -71,6 +64,20 @@ export async function processWaitpointCompletionPacket(
     data: uploadedFilename!,
     dataType: "application/store",
   };
+}
+
+function packetOffloads(packet: IOPacket, maximumInlineSize?: number): boolean {
+  return packetRequiresOffloading(
+    packet,
+    maximumInlineSize === undefined
+      ? env.TASK_PAYLOAD_OFFLOAD_THRESHOLD
+      : Math.min(env.TASK_PAYLOAD_OFFLOAD_THRESHOLD, maximumInlineSize)
+  ).needsOffloading;
+}
+
+/** Whether a native stream token's output of this content goes to the object store. */
+export function streamWaitpointOutputOffloads(data: string): boolean {
+  return packetOffloads({ data, dataType: "application/json" }, MAX_INLINE_COMPLETION_OUTPUT_BYTES);
 }
 
 /** Native stream tokens need bounded output; legacy tokens retain their inline packet. */

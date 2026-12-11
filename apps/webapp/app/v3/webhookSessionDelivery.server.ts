@@ -84,8 +84,9 @@ export async function deliverPartToSession({
     appendedSeq,
   });
 
-  // Wake any `.in` waitpoints the run registered (best-effort; the record is durable in S2).
-  await completeSessionStreamWaitpoints(environment, addressingKey, "in", part);
+  // Wake any `.in` waitpoints the run registered (best-effort; the record is durable in S2). Raw
+  // output for every waiter: an opted-in run re-reads the record from the channel.
+  await completeSessionStreamWaitpoints(environment, addressingKey, "in", part, undefined);
 
   return { ok: true, runId: settled.runId };
 }

@@ -62,6 +62,7 @@ import {
 import { PostgresRunStore, RoutingRunStore } from "@internal/run-store";
 import type { PrismaClient, WaitpointType } from "@trigger.dev/database";
 import { PrismaClient as PrismaClientCtor } from "@trigger.dev/database";
+import { encodeSessionRecordOutput, SESSION_RECORD_OUTPUT_TYPE } from "@trigger.dev/core/v3";
 import { setTimeout } from "node:timers/promises";
 import type { PrismaReplicaClient } from "~/db.server";
 import { WaitpointPresenter } from "~/presenters/v3/WaitpointPresenter.server";
@@ -208,6 +209,7 @@ async function seedWaitpoint(
     type: WaitpointType;
     tags: string[];
     output: string;
+    outputType: string;
     connectedRunFriendlyIds: string[];
   }> = {}
 ) {
@@ -219,7 +221,7 @@ async function seedWaitpoint(
       idempotencyKey: `idem-${friendlyId}`,
       userProvidedIdempotencyKey: false,
       output: overrides.output ?? JSON.stringify({ hello: "world" }),
-      outputType: "application/json",
+      outputType: overrides.outputType ?? "application/json",
       outputIsError: false,
       completedAt: new Date(),
       tags: overrides.tags ?? ["a", "b"],
@@ -343,6 +345,38 @@ describe("WaitpointPresenter dual-DB read-through (hetero PG14 + PG17, no connec
       // shape is a run-store detail (covered by the run-store tests), so assert the waitpoint was read
       // here, not an exact call count.
       expect(single.calls.length).toBeGreaterThanOrEqual(1);
+    }
+  );
+
+  // Catches: the dashboard showing an opted-in session waiter's header line or record type, where
+  // the same message completed raw shows the body pretty-printed as JSON.
+  heteroPostgresTest(
+    "shows an opted-in session waiter's output as a raw waiter's",
+    async ({ prisma14 }) => {
+      const ctx = await seedParents(prisma14, "record");
+      const body = JSON.stringify({ kind: "message", text: 'say "hi"\nthen wait' });
+      const raw = await seedWaitpoint(prisma14, ctx, "waitpoint_raw", { output: body });
+      const record = await seedWaitpoint(prisma14, ctx, "waitpoint_record", {
+        output: encodeSessionRecordOutput({ seqNum: 4, id: "part-4" }, body),
+        outputType: SESSION_RECORD_OUTPUT_TYPE,
+      });
+      legacyReplicaHolder.client = prisma14;
+      const presenter = new WaitpointPresenter(
+        undefined,
+        undefined,
+        undefined,
+        makeRunStore(prisma14, prisma14)
+      );
+      const shown = async (friendlyId: string) => {
+        const result = await presenter.call(callArgs(ctx, friendlyId));
+        return { output: result?.output, outputType: result?.outputType };
+      };
+
+      expect(await shown(record.friendlyId)).toEqual(await shown(raw.friendlyId));
+      expect(await shown(raw.friendlyId)).toEqual({
+        output: JSON.stringify(JSON.parse(body), null, 2),
+        outputType: "application/json",
+      });
     }
   );
 });

@@ -5,7 +5,11 @@ import {
   resolveDashboardWaitpointRelatedRuns,
 } from "~/services/dashboardDateTimeWaitpoint.server";
 import { engine as defaultEngine } from "~/v3/runEngine.server";
-import { isWaitpointOutputTimeout, prettyPrintPacket } from "@trigger.dev/core/v3";
+import {
+  isWaitpointOutputTimeout,
+  prettyPrintPacket,
+  rawSessionOutput,
+} from "@trigger.dev/core/v3";
 import { type PrismaClientOrTransaction } from "~/db.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
 import { generateHttpCallbackUrl, httpCallbackKey } from "~/services/httpCallback.server";
@@ -142,11 +146,12 @@ export class WaitpointPresenter extends BasePresenter {
       return null;
     }
 
+    const stored = rawSessionOutput(waitpoint.output, waitpoint.outputType);
     const output =
-      waitpoint.outputType === "application/store"
-        ? `/resources/packets/${environmentId}/${waitpoint.output}`
-        : typeof waitpoint.output !== "undefined" && waitpoint.output !== null
-          ? await prettyPrintPacket(waitpoint.output, waitpoint.outputType ?? undefined)
+      stored.outputType === "application/store"
+        ? `/resources/packets/${environmentId}/${stored.output}`
+        : typeof stored.output !== "undefined" && stored.output !== null
+          ? await prettyPrintPacket(stored.output, stored.outputType ?? undefined)
           : undefined;
 
     let _isTimeout = false;
@@ -224,7 +229,7 @@ export class WaitpointPresenter extends BasePresenter {
       idempotencyKeyExpiresAt: waitpoint.idempotencyKeyExpiresAt,
       inactiveIdempotencyKey: waitpoint.inactiveIdempotencyKey,
       output: output,
-      outputType: waitpoint.outputType,
+      outputType: stored.outputType,
       outputIsError: waitpoint.outputIsError,
       timeoutAt: waitpoint.completedAfter,
       completedAfter: waitpoint.completedAfter,

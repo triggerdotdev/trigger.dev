@@ -2196,6 +2196,12 @@ export const CreateSessionStreamWaitpointRequestBody = z.object({
    * Used to catch data that arrived before `.wait()` was called.
    */
   lastSeqNum: z.number().optional(),
+  /**
+   * `"record"` completes the waitpoint with the waking record, its sequence number and its part id
+   * (`SESSION_RECORD_OUTPUT_TYPE`) when the server knows both. Omitted, the output is the raw
+   * record body, as older clients read it.
+   */
+  outputFormat: z.enum(["record"]).optional(),
 });
 export type CreateSessionStreamWaitpointRequestBody = z.infer<
   typeof CreateSessionStreamWaitpointRequestBody

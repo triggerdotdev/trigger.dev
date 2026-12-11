@@ -16,6 +16,12 @@ import {
   sessionRowKeys,
 } from "~/services/realtime/sessions.server";
 import { S2RealtimeStreams } from "~/services/realtime/s2realtimeStreams.server";
+import {
+  appendedRecord,
+  nativeSessionWaiterPacket,
+  sessionRecordOutput,
+  sessionWaiterOutput,
+} from "~/services/realtime/sessionChannelAppend.server";
 import { sessionStreamResources } from "~/services/realtime/sessionChannels.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
 import {
@@ -166,7 +172,8 @@ const { action, loader } = createActionApiRoute(
         addressingKey,
         body.io,
         result.waitpoint.id,
-        ttlMs && ttlMs > 0 ? ttlMs : undefined
+        ttlMs && ttlMs > 0 ? ttlMs : undefined,
+        { outputFormat: body.outputFormat }
       );
 
       // Race-check. If a record landed on the channel before this
@@ -198,19 +205,29 @@ const { action, loader } = createActionApiRoute(
                 )) &&
                 (result.waitpoint.type === "DATETIME" || result.waitpoint.type === "MANUAL") &&
                 parseWaitpointId(result.waitpoint.id).format !== "legacy";
+              const recordOutput =
+                body.outputFormat === "record"
+                  ? sessionRecordOutput(record.data, appendedRecord(record.seqNum, record.id))
+                  : undefined;
               const packet = storeDateTime
-                ? await processStreamWaitpointCompletionPacket(
-                    result.waitpoint.id,
+                ? await nativeSessionWaiterPacket(
                     record.data,
-                    authentication.environment
+                    recordOutput,
+                    body.outputFormat,
+                    () =>
+                      processStreamWaitpointCompletionPacket(
+                        result.waitpoint.id,
+                        record.data,
+                        authentication.environment
+                      )
                   )
-                : undefined;
+                : sessionWaiterOutput(record.data, recordOutput, body.outputFormat);
 
               const completionInput: Parameters<typeof engine.completeWaitpoint>[0] = {
                 id: result.waitpoint.id,
                 output: {
-                  value: packet ? packet.data! : record.data,
-                  type: packet ? packet.dataType : "application/json",
+                  value: packet.data!,
+                  type: packet.dataType,
                   isError: false,
                 },
                 organizationId: authentication.environment.organization.id,

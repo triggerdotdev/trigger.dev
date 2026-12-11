@@ -105,7 +105,7 @@ vi.mock("~/services/realtime/v1StreamsGlobal.server", async () => {
 
 vi.mock("~/services/sessionStreamWaitpointCache.server", () => ({
   listSessionStreamWaitpoints: async () => [],
-  drainSessionStreamWaitpoints: async () => [],
+  drainSessionStreamWaitpoints: async () => ({ ids: [], recordFormatIds: new Set() }),
   addSessionStreamWaitpoint: async () => undefined,
   claimSessionStreamPart: async () => true,
   releaseSessionStreamPart: async () => undefined,

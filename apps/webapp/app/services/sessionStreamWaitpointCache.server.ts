@@ -1,5 +1,6 @@
 import { Redis } from "ioredis";
 import { defaultReconnectOnError } from "@internal/redis";
+import type { CreateSessionStreamWaitpointRequestBody } from "@trigger.dev/core/v3";
 import { env } from "~/env.server";
 import { singleton } from "~/utils/singleton";
 import { logger } from "./logger.server";
@@ -18,6 +19,25 @@ const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 function buildKey(environmentId: string, addressingKey: string, io: "out" | "in"): string {
   return `${KEY_PREFIX}${environmentId}:${addressingKey}:${io}`;
 }
+
+// The waiters of `key` that asked for the record output format. A sidecar rather than a tagged
+// member, so a pod that predates the opt-in still reads plain ids from `key`; a sidecar member such
+// a pod leaves behind expires with the set's TTL.
+function buildRecordFormatKey(key: string): string {
+  return `${key}:record`;
+}
+
+export type SessionStreamWaitpointOutputFormat = NonNullable<
+  CreateSessionStreamWaitpointRequestBody["outputFormat"]
+>;
+
+type DrainedSessionStreamWaitpoints = {
+  ids: readonly string[];
+  /** The subset of `ids` registered with `outputFormat: "record"`. */
+  recordFormatIds: ReadonlySet<string>;
+};
+
+const NO_WAITPOINTS: DrainedSessionStreamWaitpoints = { ids: [], recordFormatIds: new Set() };
 
 // Pre-env-scoping key format, drained for one release so waitpoints from the
 // previous deploy still wake. Removable once this has been live > turn timeout.
@@ -61,12 +81,39 @@ const redis = singleton("sessionStreamWaitpointCache", initializeRedis);
 // greater than the current PTTL (or the key has no TTL yet). Engine-
 // level timeouts still fire per-waitpoint; this keeps the Redis key
 // alive for the longest-lived member.
+//
+// KEYS[1] is the waiter set, KEYS[2] its record-format sidecar; ARGV[3] is
+// "record" when this registration opted in. Two wait requests can resolve
+// to one waitpoint (the same idempotency key) with different formats, so
+// a raw registration always removes the id from the sidecar, and an
+// opted-in one marks it only when this call added the id to the waiter
+// set. That covers registrations made on one channel while the waitpoint
+// is still pending: a raw one among them keeps it raw. It cannot reach a
+// waitpoint already completed in the record format, nor one shared across
+// channels through an environment-wide idempotency key (each channel has
+// its own keys); the SDK never opts in on a wait that carries an
+// idempotency key. A re-arm after a drain is a first registration again,
+// so it keeps its opt-in. Each mark lives at least as long as its waiter's
+// own registration: an opt-in, and a repeat opt-in of a waiter still marked,
+// extend the sidecar's TTL as they extend the waiter set's, and a mark a raw
+// registration cleared is never added back.
 const ADD_WAITPOINT_SCRIPT = `
-  redis.call("SADD", KEYS[1], ARGV[1])
   local newTtl = tonumber(ARGV[2])
-  local currentTtl = redis.call("PTTL", KEYS[1])
-  if currentTtl < 0 or newTtl > currentTtl then
-    redis.call("PEXPIRE", KEYS[1], newTtl)
+  local function extendTtl(key)
+    local currentTtl = redis.call("PTTL", key)
+    if currentTtl < 0 or newTtl > currentTtl then
+      redis.call("PEXPIRE", key, newTtl)
+    end
+  end
+  local added = redis.call("SADD", KEYS[1], ARGV[1])
+  extendTtl(KEYS[1])
+  if ARGV[3] ~= "record" then
+    redis.call("SREM", KEYS[2], ARGV[1])
+  elseif added == 1 then
+    redis.call("SADD", KEYS[2], ARGV[1])
+    extendTtl(KEYS[2])
+  elseif redis.call("SISMEMBER", KEYS[2], ARGV[1]) == 1 then
+    extendTtl(KEYS[2])
   end
   return 1
 `;
@@ -81,13 +128,22 @@ export async function addSessionStreamWaitpoint(
   addressingKey: string,
   io: "out" | "in",
   waitpointId: string,
-  ttlMs?: number
+  ttlMs?: number,
+  options?: { outputFormat?: SessionStreamWaitpointOutputFormat }
 ): Promise<void> {
   if (!redis) return;
 
   try {
     const key = buildKey(environmentId, addressingKey, io);
-    await redis.eval(ADD_WAITPOINT_SCRIPT, 1, key, waitpointId, String(ttlMs ?? DEFAULT_TTL_MS));
+    await redis.eval(
+      ADD_WAITPOINT_SCRIPT,
+      2,
+      key,
+      buildRecordFormatKey(key),
+      waitpointId,
+      String(ttlMs ?? DEFAULT_TTL_MS),
+      options?.outputFormat ?? "raw"
+    );
   } catch (error) {
     logger.error("Failed to set session stream waitpoint cache", {
       environmentId,
@@ -101,35 +157,39 @@ export async function addSessionStreamWaitpoint(
 /**
  * Atomically read + clear all waitpoints registered on the given session
  * channel. Called from the append handler so the next append sees an
- * empty set even if two appends race.
+ * empty set even if two appends race. Only the waiter set decides who is
+ * woken: a sidecar entry whose waiter was drained elsewhere marks nothing.
  */
 export async function drainSessionStreamWaitpoints(
   environmentId: string,
   addressingKey: string,
   io: "out" | "in"
-): Promise<string[]> {
-  if (!redis) return [];
+): Promise<DrainedSessionStreamWaitpoints> {
+  if (!redis) return NO_WAITPOINTS;
 
   try {
     const key = buildKey(environmentId, addressingKey, io);
+    const recordFormatKey = buildRecordFormatKey(key);
     const legacyKey = buildLegacyKey(addressingKey, io);
     const pipeline = redis.multi();
     pipeline.smembers(key);
     pipeline.del(key);
     pipeline.smembers(legacyKey);
     pipeline.del(legacyKey);
+    pipeline.smembers(recordFormatKey);
+    pipeline.del(recordFormatKey);
     const results = await pipeline.exec();
-    if (!results) return [];
-    // Union members from the env-scoped key and the legacy key (dual-read).
-    const ids = new Set<string>();
-    for (const idx of [0, 2]) {
+    if (!results) return NO_WAITPOINTS;
+    const membersAt = (idx: number): string[] => {
       const entry = results[idx];
-      if (!entry) continue;
+      if (!entry) return [];
       const [err, members] = entry;
-      if (err || !Array.isArray(members)) continue;
-      for (const m of members as string[]) ids.add(m);
-    }
-    return [...ids];
+      return err || !Array.isArray(members) ? [] : (members as string[]);
+    };
+    // Union members from the env-scoped key and the legacy key (dual-read).
+    const ids = new Set([...membersAt(0), ...membersAt(2)]);
+    const recordFormatIds = new Set(membersAt(4).filter((id) => ids.has(id)));
+    return { ids: [...ids], recordFormatIds };
   } catch (error) {
     logger.error("Failed to drain session stream waitpoint cache", {
       environmentId,
@@ -137,7 +197,7 @@ export async function drainSessionStreamWaitpoints(
       io,
       error,
     });
-    return [];
+    return NO_WAITPOINTS;
   }
 }
 
@@ -252,15 +312,26 @@ export async function removeSessionStreamWaitpoint(
 ): Promise<void> {
   if (!redis) return;
 
-  try {
-    const key = buildKey(environmentId, addressingKey, io);
-    await redis.srem(key, waitpointId);
-  } catch (error) {
+  const logFailure = (error: unknown) =>
     logger.error("Failed to remove session stream waitpoint cache entry", {
       environmentId,
       addressingKey,
       io,
       error,
     });
+
+  try {
+    const key = buildKey(environmentId, addressingKey, io);
+    const results = await redis
+      .multi()
+      .srem(key, waitpointId)
+      .srem(buildRecordFormatKey(key), waitpointId)
+      .exec();
+    // MULTI reports a failed command in its result entry rather than by rejecting.
+    for (const [error] of results ?? []) {
+      if (error) logFailure(error);
+    }
+  } catch (error) {
+    logFailure(error);
   }
 }
