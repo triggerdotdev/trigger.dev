@@ -705,9 +705,21 @@ function selectsADistinctPath(statement: ts.IfStatement | ts.SwitchStatement): b
  * The cost is real, in both rules. `catch (e) { if (transient) throw e; return null; }` no longer
  * reads as a rethrow, so it fails rather than sitting out. That is the direction to be wrong in.
  */
+function isCaughtValue(expr: ts.Expression, bindingName: string | null): boolean {
+  if (bindingName === null) return false;
+  const value = unwrap(expr);
+  if (ts.isIdentifier(value)) return value.text === bindingName;
+  return (
+    ts.isConditionalExpression(value) &&
+    isCaughtValue(value.whenTrue, bindingName) &&
+    isCaughtValue(value.whenFalse, bindingName)
+  );
+}
+
 function catchClauseEvidence(clause: ts.CatchClause): {
   rethrows: boolean;
   throws: boolean;
+  passesThrough: boolean;
   branches: boolean;
 } {
   // The state record travels so an if/else arm can be walked against an isolated copy. `returns`
@@ -727,6 +739,7 @@ function catchClauseEvidence(clause: ts.CatchClause): {
     vetoReturns: boolean;
   };
   let returns = false;
+  let throwsOtherThanCaught = false;
   const state: ClauseState = { rethrows: false, branches: false, exited: false, vetoReturns: true };
   const bindingName = catchBindingName(clause);
 
@@ -738,6 +751,12 @@ function catchClauseEvidence(clause: ts.CatchClause): {
     for (const statement of reachableStatements(statements)) {
       if (ts.isThrowStatement(statement)) {
         state.rethrows = true;
+        if (
+          statement.expression === undefined ||
+          !isCaughtValue(statement.expression, bindingName)
+        ) {
+          throwsOtherThanCaught = true;
+        }
         // Read the branch check here, before the path is cut. A thrown ternary picks WHICH error
         // leaves, which is a classification, and the shared check below is unreachable from this arm
         // because it always continues first.
@@ -870,6 +889,7 @@ function catchClauseEvidence(clause: ts.CatchClause): {
   return {
     rethrows: state.rethrows && !returns,
     throws: state.rethrows,
+    passesThrough: state.rethrows && !returns && !throwsOtherThanCaught,
     branches: state.branches,
   };
 }
@@ -1470,6 +1490,7 @@ export function scanFile(fileName: string, source: string): EntryPoint | null {
           (inCallback ? callbackCatches : catches).push({
             rethrows: clause.rethrows,
             throws: clause.throws,
+            passesThrough: clause.passesThrough,
             branches: clause.branches,
             ...guardedWork(node.tryBlock),
             guardMayRaise: tryBlockMayThrow(node.tryBlock),

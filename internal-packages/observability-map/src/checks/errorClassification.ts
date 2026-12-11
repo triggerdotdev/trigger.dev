@@ -46,6 +46,7 @@ const NARROW_TRY_STATEMENTS = 2;
  */
 function isParseGuard(clause: CatchEvidence): boolean {
   return (
+    !clause.passesThrough &&
     clause.guardsParse &&
     clause.awaitsOnlyParse &&
     clause.tryStatementCount <= NARROW_TRY_STATEMENTS

@@ -251,6 +251,42 @@ describe("error-classification", () => {
     expect(r.status).toBe("pass");
   });
 
+  const PASS_THROUGH_CATCHES: Array<[string, string]> = [
+    ["throw e", "throw e;"],
+    ["a same-arms ternary", "throw e instanceof Error ? e : e;"],
+    ["a log before throw e", 'logger.error("failed", { e }); throw e;'],
+  ];
+
+  for (const [label, clause] of PASS_THROUGH_CATCHES) {
+    it(`does not credit a parse-guard-shaped try whose catch only passes the error on (${label})`, () => {
+      const r = run(
+        "error-classification",
+        "api.v1.runs.$runId.logs.download.ts",
+        `export async function loader({ params, request }) {
+           try {
+             const { runId } = z.object({ runId: z.string() }).parse(params);
+             return handleRunLogDownload(request, runId);
+           } catch (e) { ${clause} }
+         }`
+      );
+      expect(r.status).toBe("not-applicable");
+    });
+  }
+
+  it("still credits a parse guard that turns the failure into its own error", () => {
+    const r = run(
+      "error-classification",
+      "api.v1.runs.$runId.logs.download.ts",
+      `export async function loader({ params, request }) {
+         try {
+           const { runId } = z.object({ runId: z.string() }).parse(params);
+           return handleRunLogDownload(request, runId);
+         } catch (e) { throw json({ error: "bad params" }, { status: 400 }); }
+       }`
+    );
+    expect(r.status).toBe("pass");
+  });
+
   it("fails a parse guard that takes a third statement beyond binding the result", () => {
     const r = run(
       "error-classification",

@@ -19,6 +19,8 @@ export type CatchEvidence = {
   /** A throw is reached on that path, whether or not it is the only way out. Kept apart from
    * `rethrows` so a verdict can say what is true of a clause that both throws and returns. */
   throws: boolean;
+  /** Every throw hands on the caught value itself. */
+  passesThrough: boolean;
   /** The clause picks what to do from what it caught, on that same guaranteed path. */
   branches: boolean;
   /** The guarded region parses something. Includes `new URL`/`URLSearchParams`/`RegExp`, which the
