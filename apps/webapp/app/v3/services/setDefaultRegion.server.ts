@@ -1,7 +1,52 @@
+import { tryCatch } from "@trigger.dev/core/utils";
+import { RegionsPresenter } from "~/presenters/v3/RegionsPresenter.server";
 import { isComputeRegionAccessible, resolveComputeAccess } from "~/v3/regionAccess.server";
 import { BaseService, ServiceValidationError } from "./baseService.server";
 
 export const DEFAULT_REGION_CHANGED = "The project's default region changed in the meantime.";
+
+export type SetDefaultRegionByNameResult =
+  | { ok: true; region: { id: string; name: string } }
+  | { ok: false; body: { error: string; availableRegions?: string[] } };
+
+export async function setDefaultRegionByName({
+  userId,
+  project,
+  regionName,
+  presenter = new RegionsPresenter(),
+}: {
+  userId: string;
+  project: { id: string; slug: string };
+  regionName: string;
+  presenter?: RegionsPresenter;
+}): Promise<SetDefaultRegionByNameResult> {
+  const [presenterError, result] = await tryCatch(
+    presenter.call({ userId, projectSlug: project.slug })
+  );
+
+  if (presenterError) {
+    return { ok: false, body: { error: presenterError.message } };
+  }
+
+  const region = result.regions.find((r) => r.name === regionName);
+
+  if (!region) {
+    return {
+      ok: false,
+      body: {
+        error: `Region '${regionName}' not found`,
+        availableRegions: result.regions.map((r) => r.name),
+      },
+    };
+  }
+
+  const updated = await new SetDefaultRegionService().call({
+    projectId: project.id,
+    regionId: region.id,
+  });
+
+  return { ok: true, region: updated };
+}
 
 export class SetDefaultRegionService extends BaseService {
   public async call({

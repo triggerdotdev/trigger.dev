@@ -3,13 +3,17 @@ import type { GetProjectResponseBody, GetProjectsResponseBody } from "@trigger.d
 import { CreateProjectRequestBody, tryCatch } from "@trigger.dev/core/v3";
 import { z } from "zod";
 import { prisma } from "~/db.server";
-import { createProject } from "~/models/project.server";
+import { createProject, removeIncompleteProject } from "~/models/project.server";
+import { RegionsPresenter } from "~/presenters/v3/RegionsPresenter.server";
 import { logger } from "~/services/logger.server";
 import {
+  checkAuth,
   createActionPATApiRoute,
   createLoaderPATApiRoute,
+  scopeAuthorizationError,
 } from "~/services/routeBuilders/apiBuilder.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
+import { setDefaultRegionByName } from "~/v3/services/setDefaultRegion.server";
 import { orgParamWhere } from "~/utils/orgParamWhere";
 
 const ParamsSchema = z.object({
@@ -81,7 +85,7 @@ export const action = createActionPATApiRoute(
     // No authorization gate: creating a project is a member-level action
     // (mirrors the dashboard), not an owner-only one like rename/delete.
   },
-  async ({ params, body, authentication }) => {
+  async ({ params, body, authentication, ability }) => {
     const organization = await prisma.organization.findFirst({
       where: {
         ...orgParamWhere(params.orgParam),
@@ -96,6 +100,21 @@ export const action = createActionPATApiRoute(
 
     if (!organization) {
       return json({ error: "Organization not found" }, { status: 404 });
+    }
+
+    if (body.defaultRegion !== undefined) {
+      const manageProject = { type: "project" } as const;
+      if (!checkAuth(ability, "manage", manageProject)) {
+        return json(
+          {
+            error: scopeAuthorizationError("manage", manageProject),
+            code: "unauthorized",
+            param: "access_token",
+            type: "authorization",
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const [error, project] = await tryCatch(
@@ -115,9 +134,7 @@ export const action = createActionPATApiRoute(
       return json({ error: "Failed to create project" }, { status: 400 });
     }
 
-    // Derive from the stored id rather than assuming new projects are unset,
-    // so this stays correct if project creation ever inherits a default region.
-    const defaultRegion = project.defaultWorkerGroupId
+    let defaultRegion = project.defaultWorkerGroupId
       ? ((
           await prisma.workerInstanceGroup.findFirst({
             where: { id: project.defaultWorkerGroupId },
@@ -125,6 +142,29 @@ export const action = createActionPATApiRoute(
           })
         )?.name ?? null)
       : null;
+
+    if (body.defaultRegion !== undefined) {
+      const [regionError, regionResult] = await tryCatch(
+        setDefaultRegionByName({
+          userId: authentication.userId,
+          project,
+          regionName: body.defaultRegion,
+          presenter: new RegionsPresenter(prisma, prisma),
+        })
+      );
+
+      if (regionError) {
+        await removeIncompleteProject(project.id);
+        throw regionError;
+      }
+
+      if (!regionResult.ok) {
+        await removeIncompleteProject(project.id);
+        return json(regionResult.body, { status: 400 });
+      }
+
+      defaultRegion = regionResult.region.name;
+    }
 
     const result: GetProjectResponseBody = {
       id: project.id,

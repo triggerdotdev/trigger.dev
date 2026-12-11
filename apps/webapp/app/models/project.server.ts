@@ -159,7 +159,7 @@ export async function createProject(
   return project;
 }
 
-async function removeIncompleteProject(projectId: string) {
+export async function removeIncompleteProject(projectId: string) {
   try {
     await prisma.project.delete({ where: { id: projectId } });
   } catch (cleanupError) {
