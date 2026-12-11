@@ -94,7 +94,11 @@ describe("RunQueue.acknowledgeMessage", () => {
       expect(envConcurrency).toBe(1);
 
       // Acknowledge the message
-      await queue.acknowledgeMessage(messageDev.orgId, messageDev.runId);
+      await queue.acknowledgeMessage({
+        orgId: messageDev.orgId,
+        environmentId: messageDev.environmentId,
+        messageId: messageDev.runId,
+      });
 
       // Verify all concurrency is cleared
       const queueConcurrencyAfter = await queue.currentConcurrencyOfQueue(
@@ -163,7 +167,11 @@ describe("RunQueue.acknowledgeMessage", () => {
       expect(envQueueLengthAfterDequeue).toBe(0);
 
       // Acknowledge the message
-      await queue.acknowledgeMessage(messageDev.orgId, messageDev.runId);
+      await queue.acknowledgeMessage({
+        orgId: messageDev.orgId,
+        environmentId: messageDev.environmentId,
+        messageId: messageDev.runId,
+      });
 
       // Verify queue remains empty
       const queueLengthAfterAck = await queue.lengthOfQueue(authenticatedEnvDev, messageDev.queue);

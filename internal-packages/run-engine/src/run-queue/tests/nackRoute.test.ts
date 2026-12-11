@@ -88,10 +88,15 @@ describe("RunQueue.nackMessage snapshotRoute (F6)", () => {
 
         await queue.nackMessage({
           orgId: routeless.orgId,
+          environmentId: routeless.environmentId,
           messageId: routeless.runId,
         });
 
-        const afterNack = await queue.readMessage(routeless.orgId, routeless.runId);
+        const afterNack = await queue.readMessage({
+          orgId: routeless.orgId,
+          environmentId: routeless.environmentId,
+          messageId: routeless.runId,
+        });
         assertNonNullable(afterNack);
         expect(afterNack.snapshotRoute).toBeUndefined();
 
@@ -108,10 +113,15 @@ describe("RunQueue.nackMessage snapshotRoute (F6)", () => {
 
         await queue.nackMessage({
           orgId: withRoute.orgId,
+          environmentId: withRoute.environmentId,
           messageId: withRoute.runId,
         });
 
-        const afterPreserve = await queue.readMessage(withRoute.orgId, withRoute.runId);
+        const afterPreserve = await queue.readMessage({
+          orgId: withRoute.orgId,
+          environmentId: withRoute.environmentId,
+          messageId: withRoute.runId,
+        });
         assertNonNullable(afterPreserve);
         expect(afterPreserve.snapshotRoute).toEqual(wireRoute);
       } finally {

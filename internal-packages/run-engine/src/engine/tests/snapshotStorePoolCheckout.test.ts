@@ -471,7 +471,13 @@ describe("snapshot store transactions never check out a second pooled connection
         // The earlier unit is resolved before the promotion's transaction opens, so the first
         // attempt commits instead of failing busy after it has published.
         await h.promoter.pendingVersionSystem.enqueueRunsForBackgroundWorker(deployed.worker.id);
-        expect(await h.promoter.runQueue.messageExists(h.env.organization.id, h.run.id)).toBe(1);
+        expect(
+          await h.promoter.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: h.run.id,
+          })
+        ).toBe(1);
         expect(await h.promoter.runQueue.lengthOfQueue(h.env, `task/${taskIdentifier}`)).toBe(1);
         expect((await prisma.taskRun.findFirstOrThrow({ where: { id: h.run.id } })).status).toBe(
           "PENDING"
@@ -602,7 +608,13 @@ describe("snapshot store transactions never check out a second pooled connection
         expect((await prisma.taskRun.findFirstOrThrow({ where: { id: h.run.id } })).status).toBe(
           "PENDING_VERSION"
         );
-        expect(await h.promoter.runQueue.messageExists(h.env.organization.id, h.run.id)).toBe(1);
+        expect(
+          await h.promoter.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: h.run.id,
+          })
+        ).toBe(1);
         expect(await h.promoter.runQueue.lengthOfQueue(h.env, queue)).toBe(1);
         // The late unit was resolved before the failure.
         expect(await h.snapshotStore.hasPreparedUnit(h.run.id)).toBe(false);
@@ -613,7 +625,13 @@ describe("snapshot store transactions never check out a second pooled connection
         expect((await prisma.taskRun.findFirstOrThrow({ where: { id: h.run.id } })).status).toBe(
           "PENDING"
         );
-        expect(await h.promoter.runQueue.messageExists(h.env.organization.id, h.run.id)).toBe(1);
+        expect(
+          await h.promoter.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: h.run.id,
+          })
+        ).toBe(1);
         expect(await h.promoter.runQueue.lengthOfQueue(h.env, queue)).toBe(1);
         const data = await h.setup.getRunExecutionData({ runId: h.run.id });
         assertNonNullable(data);
@@ -687,14 +705,26 @@ describe("snapshot store transactions never check out a second pooled connection
 
         const deployed = await setupBackgroundWorker(h.setup, h.env, taskIdentifier);
         const queue = `task/${taskIdentifier}`;
-        expect(await h.promoter.runQueue.messageExists(h.env.organization.id, h.run.id)).toBe(0);
+        expect(
+          await h.promoter.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: h.run.id,
+          })
+        ).toBe(0);
         expect(await h.promoter.runQueue.lengthOfQueue(h.env, queue)).toBe(0);
 
         await expect(
           h.promoter.pendingVersionSystem.enqueueRunsForBackgroundWorker(deployed.worker.id)
         ).rejects.toThrow(/^snapshot prepare rejected: busy$/);
         // Nothing reached the run queue and the run is still parked.
-        expect(await h.promoter.runQueue.messageExists(h.env.organization.id, h.run.id)).toBe(0);
+        expect(
+          await h.promoter.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: h.run.id,
+          })
+        ).toBe(0);
         expect(await h.promoter.runQueue.lengthOfQueue(h.env, queue)).toBe(0);
         expect((await prisma.taskRun.findFirstOrThrow({ where: { id: h.run.id } })).status).toBe(
           "PENDING_VERSION"
@@ -708,7 +738,13 @@ describe("snapshot store transactions never check out a second pooled connection
         expect((await prisma.taskRun.findFirstOrThrow({ where: { id: h.run.id } })).status).toBe(
           "PENDING"
         );
-        expect(await h.promoter.runQueue.messageExists(h.env.organization.id, h.run.id)).toBe(1);
+        expect(
+          await h.promoter.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: h.run.id,
+          })
+        ).toBe(1);
         expect(await h.promoter.runQueue.lengthOfQueue(h.env, queue)).toBe(1);
         const data = await h.setup.getRunExecutionData({ runId: h.run.id });
         assertNonNullable(data);

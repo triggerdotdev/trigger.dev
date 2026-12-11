@@ -101,7 +101,10 @@ async function queuedRunMovesAfterEmptySweeps(
   expect(await queue.currentConcurrencyOfQueue(authenticatedEnvDev, queueName)).toBe(1);
 
   // Free the slot without the ack's own dequeue, so only the next sweep can move the second run.
-  await queue.acknowledgeMessage(messageDev.orgId, firstRunId, { skipDequeueProcessing: true });
+  await queue.acknowledgeMessage(
+    { orgId: messageDev.orgId, environmentId: messageDev.environmentId, messageId: firstRunId },
+    { skipDequeueProcessing: true }
+  );
   await queue.processMasterQueueForEnvironment(authenticatedEnvDev.id);
 
   const second = await queue.dequeueMessageFromWorkerQueue("consumer", "main");

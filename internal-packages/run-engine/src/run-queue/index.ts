@@ -1945,10 +1945,16 @@ export type RunQueueOptions = {
  */
 export type ConcurrencySweep = { sequence: number; incomplete?: boolean };
 
+/**
+ * Names one run's message. The environment id is not part of the message key; it says which
+ * partition holds the message once there is more than one.
+ */
+export type RunQueueMessageRef = { orgId: string; environmentId: string; messageId: string };
+
 type ConcurrencySweeperCallback = (
   runIds: string[],
   sweep?: ConcurrencySweep
-) => Promise<Array<{ id: string; orgId: string }>>;
+) => Promise<Array<{ id: string; orgId: string; environmentId: string }>>;
 
 type DequeuedMessage = {
   messageId: string;
@@ -1964,6 +1970,8 @@ type DequeuedWorkerQueueMessage = DequeuedMessage & {
 
 type MarkedRun = {
   orgId: string;
+  /** Missing for entries written before marked runs carried it. */
+  environmentId?: string;
   messageId: string;
   score: number;
 };
@@ -2969,7 +2977,7 @@ export class RunQueue {
     return this.redis.scard(this.keys.envCurrentConcurrencyKey(env));
   }
 
-  public async messageExists(orgId: string, messageId: string) {
+  public async messageExists({ orgId, messageId }: RunQueueMessageRef) {
     return this.redis.exists(this.keys.messageKey(orgId, messageId));
   }
 
@@ -2987,8 +2995,22 @@ export class RunQueue {
     this.#emitQueueMetric(message.queue, { op: "dlq", q: message.queue });
   }
 
-  public async readMessage(orgId: string, messageId: string) {
-    return this.readMessageFromKey(this.keys.messageKey(orgId, messageId));
+  public async readMessage({ orgId, environmentId, messageId }: RunQueueMessageRef) {
+    const message = await this.readMessageFromKey(this.keys.messageKey(orgId, messageId));
+
+    // Nothing routes on the environment id yet. A caller that passes the wrong one would read the
+    // wrong partition once something does, so report it now.
+    if (message && message.environmentId !== environmentId) {
+      this.logger.warn(`[${this.name}] per-run call passed a different environment id`, {
+        orgId,
+        messageId,
+        environmentId,
+        messageEnvironmentId: message.environmentId,
+        service: this.name,
+      });
+    }
+
+    return message;
   }
 
   public async readMessageFromKey(messageKey: string) {
@@ -3227,14 +3249,14 @@ export class RunQueue {
    * @param messageId
    */
   public async acknowledgeMessage(
-    orgId: string,
-    messageId: string,
+    ref: RunQueueMessageRef,
     options?: { skipDequeueProcessing?: boolean; removeFromWorkerQueue?: boolean }
   ) {
+    const { messageId } = ref;
     return this.#trace(
       "acknowledgeMessage",
       async (span) => {
-        const message = await this.readMessage(orgId, messageId);
+        const message = await this.readMessage(ref);
 
         if (!message) {
           // Message not found, it may have already been acknowledged
@@ -3299,6 +3321,7 @@ export class RunQueue {
    */
   public async nackMessage({
     orgId,
+    environmentId,
     messageId,
     retryAt,
     incrementAttemptCount = true,
@@ -3308,6 +3331,7 @@ export class RunQueue {
     restartWait = false,
   }: {
     orgId: string;
+    environmentId: string;
     messageId: string;
     retryAt?: number;
     incrementAttemptCount?: boolean;
@@ -3331,7 +3355,7 @@ export class RunQueue {
       async (span) => {
         const maxAttempts = this.retryOptions.maxAttempts ?? defaultRetrySettings.maxAttempts;
 
-        const message = await this.readMessage(orgId, messageId);
+        const message = await this.readMessage({ orgId, environmentId, messageId });
         if (!message) {
           this.logger.log(`[${this.name}].nackMessage() message not found`, {
             orgId,
@@ -3412,11 +3436,12 @@ export class RunQueue {
   /**
    * Release all concurrency for a message, including environment and queue concurrency
    */
-  public async releaseAllConcurrency(orgId: string, messageId: string) {
+  public async releaseAllConcurrency(ref: RunQueueMessageRef) {
+    const { messageId } = ref;
     return this.#trace(
       "releaseAllConcurrency",
       async (span) => {
-        const message = await this.readMessage(orgId, messageId);
+        const message = await this.readMessage(ref);
 
         if (!message) {
           this.logger.log(`[${this.name}].releaseAllConcurrency() message not found`, {
@@ -3592,7 +3617,7 @@ export class RunQueue {
         return;
       }
 
-      const data = await this.readMessage(orgId, runId);
+      const data = await this.readMessage({ orgId, environmentId: envId, messageId: runId });
 
       if (!data) {
         this.logger.error(`handleRedriveMessage: couldn't read message`, { orgId, runId, channel });
@@ -5948,19 +5973,22 @@ export class RunQueue {
     await this.markRunsForAck(completedRuns);
   }
 
-  private async markRunsForAck(completedRuns: Array<{ id: string; orgId: string }>) {
-    const markedForAckKey = this.keys.markedForAckKey();
+  private async markRunsForAck(
+    completedRuns: Array<{ id: string; orgId: string; environmentId: string }>
+  ) {
+    const markedForAckKey = this.keys.markedForAckV2Key();
 
-    // Prepare arguments: alternating orgId, messageId pairs
+    // Prepare arguments: alternating score, `orgId:environmentId:messageId` pairs
     const args: Array<number | string> = [];
     for (const run of completedRuns) {
       this.logger.info("Marking run for acknowledgment", {
         orgId: run.orgId,
+        environmentId: run.environmentId,
         runId: run.id,
       });
 
       args.push(Date.now());
-      args.push(`${run.orgId}:${run.id}`);
+      args.push(`${run.orgId}:${run.environmentId}:${run.id}`);
     }
 
     const count = await this.redis.zadd(markedForAckKey, ...args);
@@ -5978,21 +6006,58 @@ export class RunQueue {
     }
 
     try {
-      const markedForAckKey = this.keys.markedForAckKey();
-      const results = await this.redis.getMarkedRunsForAck(markedForAckKey, "100");
+      // Entries now go to the v2 key, as `orgId:environmentId:messageId`. The legacy key holds
+      // `orgId:messageId` entries written before that, and is drained until it is empty.
+      const markedForAckKey = this.keys.markedForAckV2Key();
+      const legacyMarkedForAckKey = this.keys.markedForAckKey();
+      // Each read removes the entries it returns, so a batch one read took is acked even when the
+      // other read fails. A failed key is logged and left for the next scheduled pass.
+      const reads = await Promise.allSettled([
+        this.redis.getMarkedRunsForAck(markedForAckKey, "100"),
+        this.redis.getMarkedRunsForAck(legacyMarkedForAckKey, "100"),
+      ]);
+      const [results, legacyResults] = reads.map((read, index) => {
+        if (read.status === "fulfilled") return read.value;
+        this.logger.error("Failed to read marked runs for ack", {
+          key: index === 0 ? markedForAckKey : legacyMarkedForAckKey,
+          error: read.reason,
+        });
+        return [];
+      });
+      const readFailed = reads.some((read) => read.status === "rejected");
 
-      if (results.length === 0) {
+      if (results.length === 0 && legacyResults.length === 0) {
         return;
       }
 
       const markedRuns: MarkedRun[] = [];
 
-      // Parse results: [orgId1, messageId1, score1, orgId2, messageId2, score2, ...]
+      // The script splits each entry at its first colon and returns
+      // [orgId1, rest1, score1, orgId2, rest2, score2, ...]. In the v2 key the rest is
+      // `environmentId:messageId`.
       for (let i = 0; i < results.length; i += 3) {
+        const rest = results[i + 1];
+        const colonIndex = rest.indexOf(":");
+        if (colonIndex === -1) {
+          this.logger.error("Dropping a marked run without an environment id", {
+            orgId: results[i],
+            entry: rest,
+          });
+          continue;
+        }
         markedRuns.push({
           orgId: results[i],
-          messageId: results[i + 1],
+          environmentId: rest.slice(0, colonIndex),
+          messageId: rest.slice(colonIndex + 1),
           score: Number(results[i + 2]),
+        });
+      }
+
+      for (let i = 0; i < legacyResults.length; i += 3) {
+        markedRuns.push({
+          orgId: legacyResults[i],
+          messageId: legacyResults[i + 1],
+          score: Number(legacyResults[i + 2]),
         });
       }
 
@@ -6012,7 +6077,12 @@ export class RunQueue {
         }
       }
 
-      const shouldProcessMoreRuns = (await this.redis.zcard(markedForAckKey)) > 0;
+      const [remaining, legacyRemaining] = await Promise.all([
+        this.redis.zcard(markedForAckKey),
+        this.redis.zcard(legacyMarkedForAckKey),
+      ]);
+      // Don't loop on a key that fails to read; the next scheduled pass tries it again.
+      const shouldProcessMoreRuns = !readFailed && remaining + legacyRemaining > 0;
 
       if (shouldProcessMoreRuns) {
         await setTimeout(1000);
@@ -6026,13 +6096,24 @@ export class RunQueue {
   async processMarkedRun(run: MarkedRun) {
     this.logger.info("Acknowledging marked run", {
       orgId: run.orgId,
+      environmentId: run.environmentId,
       messageId: run.messageId,
     });
 
-    await this.acknowledgeMessage(run.orgId, run.messageId, {
-      skipDequeueProcessing: true,
-      removeFromWorkerQueue: false,
-    });
+    let environmentId = run.environmentId;
+    if (!environmentId) {
+      // A legacy entry: take the environment from the message. No message means nothing to ack.
+      const message = await this.readMessageFromKey(this.keys.messageKey(run.orgId, run.messageId));
+      if (!message) {
+        return;
+      }
+      environmentId = message.environmentId;
+    }
+
+    await this.acknowledgeMessage(
+      { orgId: run.orgId, environmentId, messageId: run.messageId },
+      { skipDequeueProcessing: true, removeFromWorkerQueue: false }
+    );
   }
 
   /**
@@ -6046,16 +6127,15 @@ export class RunQueue {
    */
   public async checkStrandedMessage({
     orgId,
+    environmentId,
     messageId,
     snapshotId,
     confirmAfterMs,
-  }: {
-    orgId: string;
-    messageId: string;
+  }: RunQueueMessageRef & {
     snapshotId: string;
     confirmAfterMs: number;
   }): Promise<"stranded" | "suspect" | "not_stranded" | "unknown"> {
-    const message = await this.readMessage(orgId, messageId);
+    const message = await this.readMessage({ orgId, environmentId, messageId });
     if (!message) {
       return "not_stranded";
     }

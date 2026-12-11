@@ -96,6 +96,7 @@ describe("RunQueue.nackMessage", () => {
       // Nack the message
       await queue.nackMessage({
         orgId: messageDev.orgId,
+        environmentId: messageDev.environmentId,
         messageId: messageDev.runId,
       });
 
@@ -113,7 +114,11 @@ describe("RunQueue.nackMessage", () => {
       const envQueueLength = await queue.lengthOfEnvQueue(authenticatedEnvDev);
       expect(envQueueLength).toBe(1);
 
-      const message = await queue.readMessage(messageDev.orgId, messageDev.runId);
+      const message = await queue.readMessage({
+        orgId: messageDev.orgId,
+        environmentId: messageDev.environmentId,
+        messageId: messageDev.runId,
+      });
       expect(message?.attempt).toBe(1);
 
       //we need to wait because the default wait is 1 second
@@ -171,11 +176,16 @@ describe("RunQueue.nackMessage", () => {
 
         const first = await queue.nackMessage({
           orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
           messageId: messageDev.runId,
         });
         expect(first).toBe(true);
 
-        const afterFirst = await queue.readMessage(messageDev.orgId, messageDev.runId);
+        const afterFirst = await queue.readMessage({
+          orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
+          messageId: messageDev.runId,
+        });
         expect(afterFirst?.attempt).toBe(1);
 
         await setTimeout(1000);
@@ -189,12 +199,17 @@ describe("RunQueue.nackMessage", () => {
         // A plain nack here would hit maxAttempts and dead-letter the run
         const second = await queue.nackMessage({
           orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
           messageId: messageDev.runId,
           resetAttemptCount: true,
         });
         expect(second).toBe(true);
 
-        const afterReset = await queue.readMessage(messageDev.orgId, messageDev.runId);
+        const afterReset = await queue.readMessage({
+          orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
+          messageId: messageDev.runId,
+        });
         expect(afterReset?.attempt).toBe(0);
 
         expect(await queue.lengthOfEnvQueue(authenticatedEnvDev)).toBe(1);
@@ -247,6 +262,7 @@ describe("RunQueue.nackMessage", () => {
 
         await queue.nackMessage({
           orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
           messageId: messageDev.runId,
         });
 
@@ -254,7 +270,11 @@ describe("RunQueue.nackMessage", () => {
         const envQueueLength = await queue.lengthOfEnvQueue(authenticatedEnvDev);
         expect(envQueueLength).toBe(1);
 
-        const message = await queue.readMessage(messageDev.orgId, messageDev.runId);
+        const message = await queue.readMessage({
+          orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
+          messageId: messageDev.runId,
+        });
         expect(message?.attempt).toBe(1);
 
         await setTimeout(1000);
@@ -275,6 +295,7 @@ describe("RunQueue.nackMessage", () => {
 
         await queue.nackMessage({
           orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
           messageId: messageDev.runId,
         });
 
@@ -331,6 +352,7 @@ describe("RunQueue.nackMessage", () => {
         const retryAt = Date.now() + 5000;
         await queue.nackMessage({
           orgId: messageDev.orgId,
+          environmentId: messageDev.environmentId,
           messageId: messageDev.runId,
           retryAt,
         });

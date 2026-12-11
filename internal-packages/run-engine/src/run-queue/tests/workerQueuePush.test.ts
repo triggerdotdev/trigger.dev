@@ -406,7 +406,11 @@ describe("RunQueue worker queue push", () => {
             // after the arrivals, whose enqueue would otherwise restore the backoff.
             if (acksBetweenCalls) {
               for (const [i] of refusedRunIds.entries()) {
-                await queue.acknowledgeMessage(env.organization.id, runningRunId(call, i));
+                await queue.acknowledgeMessage({
+                  orgId: env.organization.id,
+                  environmentId: env.id,
+                  messageId: runningRunId(call, i),
+                });
               }
             }
           }
@@ -454,7 +458,11 @@ describe("RunQueue worker queue push", () => {
               keys.messageKey(env.organization.id, "fast"),
             ]);
             expect(await admin.zcard(taskQueueKey), "the fast path was not taken").toBe(0);
-            await queue.acknowledgeMessage(env.organization.id, "fast");
+            await queue.acknowledgeMessage({
+              orgId: env.organization.id,
+              environmentId: env.id,
+              messageId: "fast",
+            });
 
             await admin.set(keys.workerQueueKey("us-east-1"), "not a list");
             await enqueue("refused");

@@ -307,6 +307,10 @@ export class RunQueueFullKeyProducer implements RunQueueKeyProducer {
     return "markedForAck";
   }
 
+  markedForAckV2Key(): string {
+    return "markedForAck:v2";
+  }
+
   strandedSuspectsKey(): string {
     return "strandedSuspects";
   }

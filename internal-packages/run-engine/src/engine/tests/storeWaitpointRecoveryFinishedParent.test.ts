@@ -72,7 +72,13 @@ describe("RUN waitpoint recovery for a parent that has finished", () => {
         await waitForJobGone(engine, `recoverRunWaitpoint:${childId}`);
 
         expect(await status(h, childId)).toBe("SYSTEM_FAILURE");
-        expect(await engine.runQueue.messageExists(h.env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
       } finally {
         await h.close();
       }
@@ -107,7 +113,13 @@ describe("RUN waitpoint recovery for a parent that has finished", () => {
         await waitForJobGone(engine, `recoverRunWaitpoint:${childId}`);
 
         expect(await status(h, childId)).toBe("SYSTEM_FAILURE");
-        expect(await engine.runQueue.messageExists(h.env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: h.env.organization.id,
+            environmentId: h.env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
       } finally {
         await h.close();
       }
@@ -148,7 +160,13 @@ describe("RUN waitpoint recovery for a parent that has finished", () => {
         await waitForJobGone(engine, `recoverRunWaitpoint:${childId}`);
 
         expect(await status(h, childId)).toBe("SYSTEM_FAILURE");
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
       } finally {
         await h.close();
       }
@@ -191,7 +209,13 @@ describe("RUN waitpoint recovery for a parent that has finished", () => {
 
         const settled = await prisma.taskRun.findUniqueOrThrow({ where: { id: childId! } });
         expect(settled.status).not.toBe("PENDING");
-        expect(await engine.runQueue.messageExists(env.organization.id, childId!)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId!,
+          })
+        ).toBeFalsy();
       } finally {
         await h.close();
       }

@@ -132,10 +132,11 @@ describe("RunEngine ttl", () => {
       expect(envQueueLength).toBe(0);
 
       // Message key should be deleted
-      const messageExists = await engine.runQueue.messageExists(
-        authenticatedEnvironment.organization.id,
-        run.id
-      );
+      const messageExists = await engine.runQueue.messageExists({
+        orgId: authenticatedEnvironment.organization.id,
+        environmentId: authenticatedEnvironment.id,
+        messageId: run.id,
+      });
       expect(messageExists).toBe(0);
     } finally {
       await engine.quit();
@@ -208,10 +209,11 @@ describe("RunEngine ttl", () => {
           prisma
         );
 
-        const message = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const message = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(message);
         expect(message.ttlExpiresAt).toBeDefined();
         expect(typeof message.ttlExpiresAt).toBe("number");
@@ -287,10 +289,11 @@ describe("RunEngine ttl", () => {
           prisma
         );
 
-        const messageAfterTrigger = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const messageAfterTrigger = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(messageAfterTrigger);
         expect(messageAfterTrigger.ttlExpiresAt).toBeDefined();
         // First enqueue anchors the scheduling-delay clock at the trigger time.
@@ -307,10 +310,11 @@ describe("RunEngine ttl", () => {
           includeTtl: false,
         });
 
-        const messageAfterReenqueue = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const messageAfterReenqueue = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(messageAfterReenqueue);
         expect(messageAfterReenqueue.ttlExpiresAt).toBeUndefined();
         // Re-enqueues anchor to now so the wait metric measures only this queue stint,
@@ -660,10 +664,11 @@ describe("RunEngine ttl", () => {
 
       // All message keys should be deleted
       for (const run of runs) {
-        const messageExists = await engine.runQueue.messageExists(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const messageExists = await engine.runQueue.messageExists({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         expect(messageExists).toBe(0);
       }
     } finally {
@@ -1730,10 +1735,11 @@ describe("RunEngine ttl", () => {
         expect(expiredEvents[0]!.project.id).toBe(authenticatedEnvironment.project.id);
         expect(expiredEvents[0]!.environment.id).toBe(authenticatedEnvironment.id);
 
-        const messageExists = await engine.runQueue.messageExists(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const messageExists = await engine.runQueue.messageExists({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         expect(messageExists).toBe(0);
 
         const expiredRun = await prisma.taskRun.findUnique({

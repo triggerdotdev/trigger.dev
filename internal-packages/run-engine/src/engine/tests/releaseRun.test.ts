@@ -200,7 +200,13 @@ describe("RunEngine releaseRun", () => {
           queue: 0,
         });
         expect(
-          (await engine.runQueue.readMessage(environment.organizationId, run.id))?.attempt
+          (
+            await engine.runQueue.readMessage({
+              orgId: environment.organizationId,
+              environmentId: environment.id,
+              messageId: run.id,
+            })
+          )?.attempt
         ).toBe(1);
         expect(
           await getCounterValue("run_engine.run_releases", {
@@ -291,7 +297,13 @@ describe("RunEngine releaseRun", () => {
           await engine.releaseRun({ ...release, snapshotId: afterFirst.snapshot.id })
         ).toMatchObject({ ok: false, code: "SNAPSHOT_CONFLICT" });
         expect(
-          (await engine.runQueue.readMessage(environment.organizationId, run.id))?.attempt
+          (
+            await engine.runQueue.readMessage({
+              orgId: environment.organizationId,
+              environmentId: environment.id,
+              messageId: run.id,
+            })
+          )?.attempt
         ).toBe(1);
       } finally {
         await engine.quit();

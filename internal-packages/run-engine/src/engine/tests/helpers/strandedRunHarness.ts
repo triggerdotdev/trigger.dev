@@ -112,7 +112,11 @@ export async function queueState(
   const keys = engine.runQueue.keys;
   const messageKey = keys.messageKey(environment.organization.id, runId);
   const data = await engine.getRunExecutionData({ runId });
-  const message = await engine.runQueue.readMessage(environment.organization.id, runId);
+  const message = await engine.runQueue.readMessage({
+    orgId: environment.organization.id,
+    environmentId: environment.id,
+    messageId: runId,
+  });
   return {
     executionStatus: data?.snapshot.executionStatus,
     holdsSlot:

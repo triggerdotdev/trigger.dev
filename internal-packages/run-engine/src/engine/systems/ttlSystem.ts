@@ -164,9 +164,14 @@ export class TtlSystem {
         prisma
       );
 
-      await this.$.runQueue.acknowledgeMessage(snapshot.organizationId, runId, {
-        removeFromWorkerQueue: true,
-      });
+      await this.$.runQueue.acknowledgeMessage(
+        {
+          orgId: snapshot.organizationId,
+          environmentId: snapshot.environmentId,
+          messageId: runId,
+        },
+        { removeFromWorkerQueue: true }
+      );
 
       // Complete the associated RUN waitpoint (legacy row or store-derived) if the run has one.
       const expiredWaitpointId =

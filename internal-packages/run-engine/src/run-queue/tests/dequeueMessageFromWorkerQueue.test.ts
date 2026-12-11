@@ -531,9 +531,16 @@ describe("RunQueue.dequeueMessageFromWorkerQueue", () => {
         expect(queueConcurrency).toBe(1);
 
         // Now lets ack the first message (and skip dequeue processing so we can test the cooloff state)
-        await queue.acknowledgeMessage(dequeued1.message.orgId, dequeued1.messageId, {
-          skipDequeueProcessing: true,
-        });
+        await queue.acknowledgeMessage(
+          {
+            orgId: dequeued1.message.orgId,
+            environmentId: dequeued1.message.environmentId,
+            messageId: dequeued1.messageId,
+          },
+          {
+            skipDequeueProcessing: true,
+          }
+        );
 
         await setTimeout(1000);
 

@@ -173,6 +173,7 @@ describe("RunEngine dequeuing", () => {
         // This is what happens when the catch block can't read from Postgres
         await engine.runQueue.nackMessage({
           orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
           messageId: run.id,
         });
 

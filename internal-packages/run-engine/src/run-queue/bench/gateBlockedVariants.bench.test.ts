@@ -368,9 +368,12 @@ async function runScenario(redisContainer: any, blocked: number, interval: numbe
         }
         if (!heavy) lightPending--;
         pending--;
-        await queue.acknowledgeMessage(env.organization.id, item.messageId, {
-          skipDequeueProcessing: true,
-        });
+        await queue.acknowledgeMessage(
+          { orgId: env.organization.id, environmentId: env.id, messageId: item.messageId },
+          {
+            skipDequeueProcessing: true,
+          }
+        );
       }
       if (lightPending === 0 && lightDrainedAt === 0) {
         lightDrainedAt = calls;
@@ -445,9 +448,12 @@ async function runArrivalScenario(redisContainer: any, blocked: number, live: bo
       const at = Date.now();
       waits.push({ at: at - startedAt, wait: at - enqueuedAt.get(messageId)! });
       enqueuedAt.delete(messageId);
-      await queue.acknowledgeMessage(env.organization.id, messageId, {
-        skipDequeueProcessing: !live,
-      });
+      await queue.acknowledgeMessage(
+        { orgId: env.organization.id, environmentId: env.id, messageId: messageId },
+        {
+          skipDequeueProcessing: !live,
+        }
+      );
     };
 
     const arrivals = (async () => {
@@ -612,7 +618,11 @@ async function runWakeScenario(redisContainer: any, blocked: number) {
 
     const ack = async (messageId: string) => {
       acks++;
-      await queue.acknowledgeMessage(env.organization.id, messageId);
+      await queue.acknowledgeMessage({
+        orgId: env.organization.id,
+        environmentId: env.id,
+        messageId: messageId,
+      });
     };
 
     const serve = async (messageId: string) => {
@@ -765,7 +775,11 @@ async function runCrossQueueScenario(redisContainer: any) {
     const waits: number[] = [];
     for (const holder of holders) {
       const releasedAt = Date.now();
-      await queue.acknowledgeMessage(env.organization.id, holder);
+      await queue.acknowledgeMessage({
+        orgId: env.organization.id,
+        environmentId: env.id,
+        messageId: holder,
+      });
       const popped = await pop(30);
       waits.push(popped ? Date.now() - releasedAt : -1);
       await sleep(Math.max(0, 7_000 - (Date.now() - releasedAt)));
@@ -828,7 +842,11 @@ async function runSteadyScenario(redisContainer: any) {
         }
         waits.push(Date.now() - enqueuedAt.get(popped.messageId)!);
         enqueuedAt.delete(popped.messageId);
-        await queue.acknowledgeMessage(env.organization.id, popped.messageId);
+        await queue.acknowledgeMessage({
+          orgId: env.organization.id,
+          environmentId: env.id,
+          messageId: popped.messageId,
+        });
       }
     })();
 
@@ -1124,7 +1142,11 @@ async function runManyPoolsScenario(redisContainer: any) {
       for (let n = 0; n < releases; n++) {
         const pool = (n * 197) % POOLS;
         freedAt.set(pool, Date.now());
-        await queue.acknowledgeMessage(env.organization.id, `hold-${pool}`);
+        await queue.acknowledgeMessage({
+          orgId: env.organization.id,
+          environmentId: env.id,
+          messageId: `hold-${pool}`,
+        });
         await sleep(100);
       }
     })();
@@ -1447,9 +1469,12 @@ async function runStationaryScenario(redisContainer: any) {
         if (hint) releaseAges.push(Date.now() - hint[5]);
         else releasedNoHint++;
         freedAt.set(`w-${i}-0`, Date.now());
-        await active.acknowledgeMessage(env.organization.id, `hold-${i}`, {
-          skipDequeueProcessing: !STAT_LIVE,
-        });
+        await active.acknowledgeMessage(
+          { orgId: env.organization.id, environmentId: env.id, messageId: `hold-${i}` },
+          {
+            skipDequeueProcessing: !STAT_LIVE,
+          }
+        );
       }
     })();
 
@@ -1484,9 +1509,12 @@ async function runStationaryScenario(redisContainer: any) {
               const enq = lightEnqueuedAt.get(id)!;
               lightEnqueuedAt.delete(id);
               if (enq >= windowStart && enq < windowEnd) lightWaits.push(now - enq);
-              await active.acknowledgeMessage(env.organization.id, id, {
-                skipDequeueProcessing: !STAT_LIVE,
-              });
+              await active.acknowledgeMessage(
+                { orgId: env.organization.id, environmentId: env.id, messageId: id },
+                {
+                  skipDequeueProcessing: !STAT_LIVE,
+                }
+              );
               return;
             }
             const freed = freedAt.get(id);
@@ -1696,9 +1724,12 @@ describe("run-queue gate-blocked variants benchmark", () => {
           }
           await queue.testDequeueFromMasterQueue(shard, env.id, MAX_COUNT);
           await queue.redis.call("CONFIG", "RESETSTAT");
-          await queue.acknowledgeMessage(env.organization.id, "holder", {
-            skipDequeueProcessing: true,
-          });
+          await queue.acknowledgeMessage(
+            { orgId: env.organization.id, environmentId: env.id, messageId: "holder" },
+            {
+              skipDequeueProcessing: true,
+            }
+          );
           const side = await redisSide(queue);
           results.push({
             skipAhead: SKIP_AHEAD,

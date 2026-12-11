@@ -143,10 +143,11 @@ describe("RunEngine ttl + nack/requeue", () => {
           await setTimeout(pastDeadlineMs);
         }
 
-        const message = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const message = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(message);
         expect(message.ttlExpiresAt).toBeUndefined();
 
@@ -270,10 +271,11 @@ describe("RunEngine ttl + nack/requeue", () => {
         });
         expect(nackResult.wasRequeued).toBe(true);
 
-        const message = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const message = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(message);
         expect(message.ttlExpiresAt).toBeUndefined();
 
@@ -366,10 +368,11 @@ describe("RunEngine ttl + nack/requeue", () => {
           prisma
         );
 
-        const message = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const message = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(message);
         expect(message.ttlExpiresAt).toBeDefined();
 
@@ -398,10 +401,11 @@ describe("RunEngine ttl + nack/requeue", () => {
           { timeout: 15_000, interval: 200 }
         );
 
-        const messageExists = await engine.runQueue.messageExists(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const messageExists = await engine.runQueue.messageExists({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         expect(messageExists).toBe(0);
 
         const envConcurrency =
@@ -482,10 +486,11 @@ describe("RunEngine ttl + nack/requeue", () => {
           prisma
         );
 
-        const message = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const message = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(message);
         expect(message.ttlExpiresAt).toBeDefined();
         expect(message.concurrencyKey).toBeDefined();
@@ -515,10 +520,11 @@ describe("RunEngine ttl + nack/requeue", () => {
           { timeout: 15_000, interval: 200 }
         );
 
-        const messageExists = await engine.runQueue.messageExists(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const messageExists = await engine.runQueue.messageExists({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         expect(messageExists).toBe(0);
       } finally {
         await engine.quit();

@@ -120,7 +120,13 @@ describe("store batchTriggerAndWait positions", () => {
         expect(fallback.id, "the fallback did not adopt the position's child").toBe(retry.id);
         expect(executions.has(firstId)).toBe(false);
         expect(await status(h, firstId)).toBe("SYSTEM_FAILURE");
-        expect(await engine.runQueue.messageExists(env.organization.id, firstId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: firstId,
+          })
+        ).toBeFalsy();
         // Catches: a retired duplicate child raising a task-failure alert.
         expect(h.failed.find((e) => e.run.id === firstId)?.suppressAlerts).toBe(true);
       } finally {
@@ -185,7 +191,13 @@ describe("store batchTriggerAndWait positions", () => {
         );
         expect(refusals.distinct()).toEqual(["positionOwned:warn"]);
         expect(await status(h, redeliveredId)).toBe("SYSTEM_FAILURE");
-        expect(await engine.runQueue.messageExists(env.organization.id, redeliveredId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: redeliveredId,
+          })
+        ).toBeFalsy();
         // Catches: a retired child's recovery later admitting it into a position freed by compensation.
         expect(await engine["worker"].getJob(`recoverRunWaitpoint:${redeliveredId}`)).toBeFalsy();
         await expectBatchResolvedOnce(h, b);
@@ -350,7 +362,13 @@ describe("store batchTriggerAndWait positions", () => {
         await fireRecoveryNow(h, [firstId]);
         await waitForJobGone(engine, `recoverRunWaitpoint:${firstId}`);
         expect(await status(h, firstId)).toBe("SYSTEM_FAILURE");
-        expect(await engine.runQueue.messageExists(env.organization.id, firstId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: firstId,
+          })
+        ).toBeFalsy();
       } finally {
         await h.close();
       }
@@ -380,7 +398,13 @@ describe("store batchTriggerAndWait positions", () => {
             edgeField(deriveRunWaitpointId(childId)!, 1)
           )
         ).toBe(1);
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
 
         await expectBatchResolvedOnce(h, b, { lateRecovery: true });
       } finally {
@@ -622,7 +646,11 @@ describe("store batch item after its batch finished", () => {
           const late = await triggerItem(h, engine, b, 1, { friendlyId: lateFriendlyId });
           expect(refusals.distinct()).toEqual(["ownerGone:warn"]);
           expect(
-            await engine.runQueue.messageExists(env.organization.id, lateId),
+            await engine.runQueue.messageExists({
+              orgId: env.organization.id,
+              environmentId: env.id,
+              messageId: lateId,
+            }),
             "the late child was queued for a finished index"
           ).toBeFalsy();
           const dequeued = await engine.dequeueFromWorkerQueue({
@@ -755,7 +783,13 @@ describe("store triggerAndWait recovery", () => {
         h.faults.disarm();
         await waitForJobGone(engine, `recoverRunWaitpoint:${orphanId}`);
         expect(await status(h, orphanId)).toBe("SYSTEM_FAILURE");
-        expect(await engine.runQueue.messageExists(env.organization.id, orphanId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: orphanId,
+          })
+        ).toBeFalsy();
 
         const child = await triggerRun(engine, env, prisma, {
           friendlyId: newFriendlyId(),
@@ -763,7 +797,13 @@ describe("store triggerAndWait recovery", () => {
           parentTaskRunId: parent.id,
           resumeParentOnCompletion: true,
         });
-        expect(await engine.runQueue.messageExists(env.organization.id, child.id)).toBeTruthy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: child.id,
+          })
+        ).toBeTruthy();
         expect(await status(h, child.id)).toBe("PENDING");
       } finally {
         await h.close();
@@ -830,7 +870,13 @@ describe("store triggerAndWait recovery", () => {
             .filter((w) => w.type === "RUN")
             .map((w) => [w.completedByTaskRun?.id, w.output])
         ).toEqual([[retry.id, '"retry"']]);
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
       } finally {
         h.barrier.release();
         await original?.catch(() => {});
@@ -1153,7 +1199,13 @@ describe("store triggerAndWait recovery", () => {
 
           await waitForJobGone(engine, `recoverRunWaitpoint:${childId}`);
           expect(await status(h, childId)).toBe("SYSTEM_FAILURE");
-          expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBeFalsy();
+          expect(
+            await engine.runQueue.messageExists({
+              orgId: env.organization.id,
+              environmentId: env.id,
+              messageId: childId,
+            })
+          ).toBeFalsy();
           expect(h.failed.filter((e) => e.run.id === childId).map((e) => e.suppressAlerts)).toEqual(
             [true]
           );

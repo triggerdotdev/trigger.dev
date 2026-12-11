@@ -279,7 +279,11 @@ export class CheckpointSystem {
         });
 
         if (run.organizationId) {
-          await this.$.runQueue.releaseAllConcurrency(run.organizationId, run.id);
+          await this.$.runQueue.releaseAllConcurrency({
+            orgId: run.organizationId,
+            environmentId: run.runtimeEnvironmentId,
+            messageId: run.id,
+          });
         }
 
         return {
@@ -338,7 +342,11 @@ export class CheckpointSystem {
         });
 
         if (run.organizationId) {
-          await this.$.runQueue.releaseAllConcurrency(run.organizationId, run.id);
+          await this.$.runQueue.releaseAllConcurrency({
+            orgId: run.organizationId,
+            environmentId: run.runtimeEnvironmentId,
+            messageId: run.id,
+          });
         }
 
         return {

@@ -142,9 +142,16 @@ describe("concurrency key of '*'", () => {
 
       // Ack the '*' run while the other key still has work queued: the ack script runs the
       // same rebalance-then-cleanup pair as the enqueue one.
-      await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r-star", {
-        skipDequeueProcessing: true,
-      });
+      await queue.acknowledgeMessage(
+        {
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: "r-star",
+        },
+        {
+          skipDequeueProcessing: true,
+        }
+      );
 
       expect(await queue.redis.zcard(masterQueueKey)).toBe(1);
 
@@ -174,6 +181,7 @@ describe("concurrency key of '*'", () => {
 
       await queue.nackMessage({
         orgId: authenticatedEnvDev.organization.id,
+        environmentId: authenticatedEnvDev.id,
         messageId: "r-star",
         retryAt: Date.now() - 1,
         skipDequeueProcessing: true,

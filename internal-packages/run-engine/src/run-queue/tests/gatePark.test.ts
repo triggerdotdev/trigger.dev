@@ -131,7 +131,10 @@ const ckIndex = (queueName = QUEUE) =>
 const pool = (gate = GATE, key = "A") =>
   `${KEY_PREFIX}${keys.queueKey(env, gate)}:ck:${key}:currentConcurrency`;
 const ack = (queue: any, runId: string) =>
-  queue.acknowledgeMessage(env.organization.id, runId, { skipDequeueProcessing: true });
+  queue.acknowledgeMessage(
+    { orgId: env.organization.id, environmentId: env.id, messageId: runId },
+    { skipDequeueProcessing: true }
+  );
 /** The waiters zset of GATE's per-key pool `key`. */
 const waiters = (gate = GATE, key = "A") =>
   `${KEY_PREFIX}${keys.queueKey(env, gate)}:ckWaiters:${key}`;
@@ -670,6 +673,7 @@ describe("gate park", () => {
       release: (queue) =>
         queue.nackMessage({
           orgId: env.organization.id,
+          environmentId: env.id,
           messageId: "holder",
           retryAt: Date.now() + 60_000,
           skipDequeueProcessing: true,
@@ -680,12 +684,18 @@ describe("gate park", () => {
       release: (queue) =>
         queue.nackMessage({
           orgId: env.organization.id,
+          environmentId: env.id,
           messageId: "holder",
           skipDequeueProcessing: true,
         }),
     },
     "a release of all concurrency": {
-      release: (queue) => queue.releaseAllConcurrency(env.organization.id, "holder"),
+      release: (queue) =>
+        queue.releaseAllConcurrency({
+          orgId: env.organization.id,
+          environmentId: env.id,
+          messageId: "holder",
+        }),
     },
     "a clear from the concurrency sets": {
       release: (queue) =>
@@ -1653,13 +1663,19 @@ describe("gate park, woken queue processing", () => {
   }> = [
     {
       name: "ack",
-      release: (queue) => queue.acknowledgeMessage(env.organization.id, "holder"),
+      release: (queue) =>
+        queue.acknowledgeMessage({
+          orgId: env.organization.id,
+          environmentId: env.id,
+          messageId: "holder",
+        }),
     },
     {
       name: "nack",
       release: (queue) =>
         queue.nackMessage({
           orgId: env.organization.id,
+          environmentId: env.id,
           messageId: "holder",
           retryAt: Date.now() + 600_000,
         }),
@@ -1668,11 +1684,21 @@ describe("gate park, woken queue processing", () => {
       // maxAttempts is 5, so a nack at attempt 4 dead-letters the holder.
       name: "dead-letter nack",
       holderExtra: { attempt: 4 },
-      release: (queue) => queue.nackMessage({ orgId: env.organization.id, messageId: "holder" }),
+      release: (queue) =>
+        queue.nackMessage({
+          orgId: env.organization.id,
+          environmentId: env.id,
+          messageId: "holder",
+        }),
     },
     {
       name: "releaseAllConcurrency",
-      release: (queue) => queue.releaseAllConcurrency(env.organization.id, "holder"),
+      release: (queue) =>
+        queue.releaseAllConcurrency({
+          orgId: env.organization.id,
+          environmentId: env.id,
+          messageId: "holder",
+        }),
     },
   ];
 
@@ -1702,7 +1728,11 @@ describe("gate park, woken queue processing", () => {
     try {
       await blockTenantA(queue, redisContainer, 1);
       expect(await dequeueDue(queue, redisContainer)).toEqual([]);
-      await queue.acknowledgeMessage(env.organization.id, "holder");
+      await queue.acknowledgeMessage({
+        orgId: env.organization.id,
+        environmentId: env.id,
+        messageId: "holder",
+      });
       expect(await popUntilA0(queue, 600)).toEqual([]);
     } finally {
       await queue.quit();
@@ -1715,9 +1745,12 @@ describe("gate park, woken queue processing", () => {
     try {
       await blockTenantA(queue, redisContainer, 1);
       expect(await dequeueDue(queue, redisContainer)).toEqual([]);
-      await queue.acknowledgeMessage(env.organization.id, "holder", {
-        skipDequeueProcessing: true,
-      });
+      await queue.acknowledgeMessage(
+        { orgId: env.organization.id, environmentId: env.id, messageId: "holder" },
+        {
+          skipDequeueProcessing: true,
+        }
+      );
       expect(await popUntilA0(queue, 600)).toEqual([]);
       // The wake itself still happened: the key is due again for the next sweep. A plain dequeue
       // reads the scores the release left behind, without forcing anything due.

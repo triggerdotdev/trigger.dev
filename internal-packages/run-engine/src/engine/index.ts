@@ -528,7 +528,14 @@ export class RunEngine {
               return;
             }
             if (snapshot.executionStatus !== "QUEUED") return;
-            if (await this.runQueue.messageExists(payload.organizationId, run.id)) return;
+            if (
+              await this.runQueue.messageExists({
+                orgId: payload.organizationId,
+                environmentId: run.runtimeEnvironmentId,
+                messageId: run.id,
+              })
+            )
+              return;
             const env = await this.controlPlaneResolver.resolveAuthenticatedEnv(
               run.runtimeEnvironmentId
             );
@@ -2021,7 +2028,13 @@ export class RunEngine {
                   { skipCompletedWaitpoints: true }
                 );
                 if (current.executionStatus !== "QUEUED") return;
-                if (await this.runQueue.messageExists(environment.organization.id, taskRun.id))
+                if (
+                  await this.runQueue.messageExists({
+                    orgId: environment.organization.id,
+                    environmentId: taskRun.runtimeEnvironmentId,
+                    messageId: taskRun.id,
+                  })
+                )
                   return;
                 await this.enqueueSystem.publishRun({
                   run: taskRun,
@@ -4542,6 +4555,7 @@ export class RunEngine {
 
           const gotRequeued = await this.runQueue.nackMessage({
             orgId: latestSnapshot.organizationId,
+            environmentId: latestSnapshot.environmentId,
             messageId: runId,
           });
 
@@ -4686,7 +4700,7 @@ export class RunEngine {
     runIds: string[],
     sweep?: ConcurrencySweep,
     completedAtOffsetMs: number = 1000 * 60 * 10
-  ): Promise<Array<{ id: string; orgId: string }>> {
+  ): Promise<Array<{ id: string; orgId: string; environmentId: string }>> {
     if (this.#strandedRunReclaimEnabled()) {
       const [reclaimError] = await tryCatch(this.#reclaimStrandedRuns(runIds, sweep));
       if (reclaimError) {
@@ -4714,6 +4728,7 @@ export class RunEngine {
         id: true,
         status: true,
         organizationId: true,
+        runtimeEnvironmentId: true,
       },
     });
 
@@ -4730,6 +4745,7 @@ export class RunEngine {
       .map((run) => ({
         id: run.id,
         orgId: run.organizationId!,
+        environmentId: run.runtimeEnvironmentId,
       }));
   }
 
@@ -4758,7 +4774,7 @@ export class RunEngine {
         updatedAt: { lte: queuedBefore },
         organizationId: { not: null },
       },
-      select: { id: true, organizationId: true, lockedAt: true },
+      select: { id: true, organizationId: true, runtimeEnvironmentId: true, lockedAt: true },
     });
 
     // Without a sweep (a direct call), the budget covers this call only.
@@ -4854,7 +4870,7 @@ export class RunEngine {
   }
 
   async #reclaimStrandedRun(
-    run: { id: string; lockedAt: Date | null },
+    run: { id: string; runtimeEnvironmentId: string; lockedAt: Date | null },
     orgId: string,
     queuedBefore: Date,
     confirmAfterMs: number,
@@ -4874,6 +4890,7 @@ export class RunEngine {
       }
       const state = await this.runQueue.checkStrandedMessage({
         orgId,
+        environmentId: run.runtimeEnvironmentId,
         messageId: runId,
         snapshotId: snapshot.id,
         confirmAfterMs,
@@ -4901,7 +4918,11 @@ export class RunEngine {
       // system does. The deadline is the one the queue armed when it published the run, which a
       // promoted, debounced or child run counts from that publish, not from its queue position.
       // A run that never locked to a version is the only kind the TTL system expires.
-      const message = await this.runQueue.readMessage(orgId, runId);
+      const message = await this.runQueue.readMessage({
+        orgId,
+        environmentId: run.runtimeEnvironmentId,
+        messageId: runId,
+      });
       const ttlExpiresAt = message?.ttlExpiresAt;
       if (ttlExpiresAt !== undefined && ttlExpiresAt <= Date.now() && !run.lockedAt) {
         this.logger.warn("Expiring a run stranded off its queues past its TTL", {
@@ -4976,6 +4997,7 @@ export class RunEngine {
       // still names a legacy queue, which nothing may consume.
       const requeued = await this.runQueue.nackMessage({
         orgId,
+        environmentId: run.runtimeEnvironmentId,
         messageId: runId,
         workerQueue: message ? this.#strandedRunWorkerQueue(message) : undefined,
         restartWait: true,

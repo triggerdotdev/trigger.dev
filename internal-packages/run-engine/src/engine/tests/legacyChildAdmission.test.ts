@@ -214,7 +214,13 @@ async function expectRetired(
     where: { completedByTaskRunId: child.id },
   });
   expect(waitpoint.status).toBe("COMPLETED");
-  expect(await engine.runQueue.messageExists(env.organization.id, child.id)).toBeFalsy();
+  expect(
+    await engine.runQueue.messageExists({
+      orgId: env.organization.id,
+      environmentId: env.id,
+      messageId: child.id,
+    })
+  ).toBeFalsy();
   return child;
 }
 
@@ -323,7 +329,13 @@ describe("Enabled legacy child admission", () => {
           })
         ).rejects.toMatchObject({ outcome: "cleanupOwed", currentBlockId: "B1" });
         expect(await prisma.taskRun.count({ where: { friendlyId } })).toBe(0);
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
       } finally {
         await engine.quit();
         await store.quit();

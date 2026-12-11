@@ -110,7 +110,10 @@ async function enqueue(
 
 const shard = () => keys.masterQueueShardForEnvironment(env.id, 2);
 const ack = (queue: any, runId: string) =>
-  queue.acknowledgeMessage(env.organization.id, runId, { skipDequeueProcessing: true });
+  queue.acknowledgeMessage(
+    { orgId: env.organization.id, environmentId: env.id, messageId: runId },
+    { skipDequeueProcessing: true }
+  );
 const base = (queueName = QUEUE) => `${KEY_PREFIX}${keys.queueKey(env, queueName)}`;
 const pool = (key: string, gate = GATE) => `${base(gate)}:ck:${key}:currentConcurrency`;
 
@@ -355,6 +358,7 @@ describe("gate skip-ahead", () => {
 
       await queue.nackMessage({
         orgId: env.organization.id,
+        environmentId: env.id,
         messageId: "z",
         retryAt: t + 2,
         skipDequeueProcessing: true,

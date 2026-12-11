@@ -227,7 +227,11 @@ export async function suspendWithStateHeldCheckpoint(
     checkpointId: row.id,
     checkpointStore: "state",
   });
-  await engine.runQueue.releaseAllConcurrency(latest.organizationId, runId);
+  await engine.runQueue.releaseAllConcurrency({
+    orgId: latest.organizationId,
+    environmentId: latest.environmentId,
+    messageId: runId,
+  });
   return { checkpoint: row, suspended };
 }
 

@@ -432,10 +432,11 @@ describe("RunEngine pending version", () => {
 
         // The re-enqueued message must carry ttlExpiresAt so the TTL set
         // tracks it for expiration.
-        const message = await engine.runQueue.readMessage(
-          authenticatedEnvironment.organization.id,
-          run.id
-        );
+        const message = await engine.runQueue.readMessage({
+          orgId: authenticatedEnvironment.organization.id,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         assertNonNullable(message);
         expect(message.ttlExpiresAt).toBeDefined();
         expect(typeof message.ttlExpiresAt).toBe("number");
@@ -640,7 +641,13 @@ describe("RunEngine pending version", () => {
         expect(promoted.status).toBe("PENDING");
         const executionData = await engine.getRunExecutionData({ runId: run.id });
         expect(executionData?.snapshot.executionStatus).toBe("QUEUED");
-        expect(await engine.runQueue.messageExists(environment.organization.id, run.id)).toBe(1);
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: environment.organization.id,
+            environmentId: environment.id,
+            messageId: run.id,
+          })
+        ).toBe(1);
       } finally {
         await engine.quit();
       }

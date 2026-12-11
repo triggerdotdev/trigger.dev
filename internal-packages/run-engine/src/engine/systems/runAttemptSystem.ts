@@ -1037,7 +1037,11 @@ export class RunAttemptSystem {
               latestSnapshot.organizationId
             );
 
-            await this.$.runQueue.acknowledgeMessage(env.organizationId, runId);
+            await this.$.runQueue.acknowledgeMessage({
+              orgId: env.organizationId,
+              environmentId: env.id,
+              messageId: runId,
+            });
 
             // We need to manually emit this as we created the final snapshot as part of the task run update
             this.$.eventBus.emit("executionSnapshotCreated", {
@@ -1931,6 +1935,7 @@ export class RunAttemptSystem {
       //we nack the message, this allows another worker to pick up the run
       const gotRequeued = await this.$.runQueue.nackMessage({
         orgId,
+        environmentId: environment.id,
         messageId: run.id,
         retryAt: timestamp,
         resetAttemptCount: resetQueueAttempts,
@@ -2471,9 +2476,12 @@ export class RunAttemptSystem {
         }
 
         //remove it from the queue and release concurrency
-        await this.$.runQueue.acknowledgeMessage(env.organizationId, runId, {
-          removeFromWorkerQueue: true,
-        });
+        await this.$.runQueue.acknowledgeMessage(
+          { orgId: env.organizationId, environmentId: env.id, messageId: runId },
+          {
+            removeFromWorkerQueue: true,
+          }
+        );
 
         //if executing, we need to message the worker to cancel the run and put it into `PENDING_CANCEL` status
         //unless finalizeRun is true (worker is known to be dead), in which case skip straight to FINISHED
@@ -2789,9 +2797,12 @@ export class RunAttemptSystem {
         runnerId,
       });
 
-      await this.$.runQueue.acknowledgeMessage(env.organizationId, runId, {
-        removeFromWorkerQueue: true,
-      });
+      await this.$.runQueue.acknowledgeMessage(
+        { orgId: env.organizationId, environmentId: env.id, messageId: runId },
+        {
+          removeFromWorkerQueue: true,
+        }
+      );
 
       // Complete the associated RUN waitpoint (legacy row or store-derived) if the run has one.
       const failedWaitpointId =
@@ -3056,9 +3067,12 @@ export class RunAttemptSystem {
       const env = await this.$.controlPlaneResolver.resolveEnv(run.runtimeEnvironmentId);
 
       if (env) {
-        await this.$.runQueue.acknowledgeMessage(env.organizationId, runId, {
-          removeFromWorkerQueue: true,
-        });
+        await this.$.runQueue.acknowledgeMessage(
+          { orgId: env.organizationId, environmentId: env.id, messageId: runId },
+          {
+            removeFromWorkerQueue: true,
+          }
+        );
       } else {
         this.$.logger.error("ensureRunFinalized: environment not found, skipping queue ack", {
           runId,

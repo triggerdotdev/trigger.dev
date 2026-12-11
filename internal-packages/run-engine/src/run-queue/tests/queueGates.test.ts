@@ -119,7 +119,11 @@ describe("RunQueue gates", () => {
       expect(await queue.lengthOfQueue(authenticatedEnvDev, "task/my-task")).toBe(1);
 
       expect(await popWorkerQueue(queue, "r0")).toBe(true);
-      await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r0");
+      await queue.acknowledgeMessage({
+        orgId: authenticatedEnvDev.organization.id,
+        environmentId: authenticatedEnvDev.id,
+        messageId: "r0",
+      });
 
       /** Acking r0 frees the gate slot and its home slot; r1 is admitted. */
       const r1Admitted = await waitFor(() => popWorkerQueue(queue, "r1"));
@@ -166,7 +170,11 @@ describe("RunQueue gates", () => {
         expect(await queue.totalConcurrencyOfQueue(authenticatedEnvDev, "tenant")).toBe(1);
 
         expect(await popWorkerQueue(queue, "r0")).toBe(true);
-        await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r0");
+        await queue.acknowledgeMessage({
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: "r0",
+        });
 
         const r1Admitted = await waitFor(() => popWorkerQueue(queue, "r1"));
         expect(r1Admitted).toBe(true);
@@ -209,12 +217,24 @@ describe("RunQueue gates", () => {
         expect(await held()).toBe(2);
         expect(await queue.lengthOfQueue(authenticatedEnvDev, "task/my-task")).toBe(1);
 
-        await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r0");
-        await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r1");
+        await queue.acknowledgeMessage({
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: "r0",
+        });
+        await queue.acknowledgeMessage({
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: "r1",
+        });
         expect(await waitFor(async () => (await held()) === 1)).toBe(true);
         expect(await queue.lengthOfQueue(authenticatedEnvDev, "task/my-task")).toBe(0);
 
-        await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r2");
+        await queue.acknowledgeMessage({
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: "r2",
+        });
         expect(await held()).toBe(0);
       } finally {
         await queue.quit();
@@ -261,7 +281,11 @@ describe("RunQueue gates", () => {
         expect(await queue.lengthOfQueue(authenticatedEnvDev, "task/my-task")).toBe(1);
 
         expect(await popWorkerQueue(queue, "r0")).toBe(true);
-        await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r0");
+        await queue.acknowledgeMessage({
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: "r0",
+        });
 
         /** Acking the keyless holder frees the total pool; the keyed run is admitted. */
         const r1Admitted = await waitFor(() => popWorkerQueue(queue, "r1"));
@@ -305,7 +329,11 @@ describe("RunQueue gates", () => {
         expect(await queue.gateQueuedCountOfQueue(authenticatedEnvDev, "shared-gate")).toBe(1);
 
         expect(await popWorkerQueue(queue, "r0")).toBe(true);
-        await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, "r0");
+        await queue.acknowledgeMessage({
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: "r0",
+        });
 
         const drained = await waitFor(async () => {
           if (!(await popWorkerQueue(queue, "r1"))) return false;
@@ -376,6 +404,7 @@ describe("RunQueue gates", () => {
 
       await queue.nackMessage({
         orgId: authenticatedEnvDev.organization.id,
+        environmentId: authenticatedEnvDev.id,
         messageId: "r0",
         retryAt: Date.now() + 120_000,
       });

@@ -134,7 +134,11 @@ describe("RunQueue queue-metrics emission", () => {
       await setTimeout(1000);
       const dequeued = await queue.dequeueMessageFromWorkerQueue("c1", authenticatedEnvDev.id);
       expect(dequeued?.messageId).toBe(message.runId);
-      await queue.acknowledgeMessage(message.orgId, message.runId);
+      await queue.acknowledgeMessage({
+        orgId: message.orgId,
+        environmentId: message.environmentId,
+        messageId: message.runId,
+      });
       await setTimeout(100);
 
       const entries = await waitForEntries(redis, definition, (es) => {

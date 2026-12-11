@@ -450,7 +450,11 @@ describe("RunQueue.enqueueMessage fast path", () => {
       assertNonNullable(dequeued);
 
       // Acknowledge the message
-      await queue.acknowledgeMessage(messageDev.orgId, dequeued.messageId);
+      await queue.acknowledgeMessage({
+        orgId: messageDev.orgId,
+        environmentId: messageDev.environmentId,
+        messageId: dequeued.messageId,
+      });
 
       // Queue concurrency should be released
       const queueConcurrencyAfter = await queue.currentConcurrencyOfQueue(
@@ -494,6 +498,7 @@ describe("RunQueue.enqueueMessage fast path", () => {
       // Nack the message (re-enqueue it)
       await queue.nackMessage({
         orgId: messageDev.orgId,
+        environmentId: messageDev.environmentId,
         messageId: dequeued.messageId,
         retryAt: Date.now() + 1000,
       });

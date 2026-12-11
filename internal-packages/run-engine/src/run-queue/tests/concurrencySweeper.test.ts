@@ -90,7 +90,13 @@ describe("RunQueue Concurrency Sweeper", () => {
               return [];
             }
 
-            return [{ id: messageDev.runId, orgId: "o1234" }];
+            return [
+              {
+                id: messageDev.runId,
+                orgId: messageDev.orgId,
+                environmentId: messageDev.environmentId,
+              },
+            ];
           },
         },
       });
@@ -176,6 +182,145 @@ describe("RunQueue Concurrency Sweeper", () => {
       }
     }
   );
+
+  redisTest(
+    "acks marked runs from the v2 key and from entries written before it",
+    async ({ redisContainer }) => {
+      const queue = new RunQueue({
+        ...testOptions,
+        queueSelectionStrategy: new FairQueueSelectionStrategy({
+          redis: {
+            keyPrefix: "runqueue:test:",
+            host: redisContainer.getHost(),
+            port: redisContainer.getPort(),
+          },
+          keys: testOptions.keys,
+        }),
+        redis: {
+          keyPrefix: "runqueue:test:",
+          host: redisContainer.getHost(),
+          port: redisContainer.getPort(),
+        },
+      });
+
+      try {
+        for (const message of [messageDev, messageDev2]) {
+          await queue.enqueueMessage({
+            env: authenticatedEnvDev,
+            message,
+            workerQueue: authenticatedEnvDev.id,
+          });
+          const dequeued = await queue.dequeueMessageFromWorkerQueue(
+            "test_12345",
+            authenticatedEnvDev.id
+          );
+          expect(dequeued?.messageId).toEqual(message.runId);
+        }
+        expect(await queue.currentConcurrencyOfQueue(authenticatedEnvDev, messageDev.queue)).toBe(
+          2
+        );
+
+        // Entries written before the v2 key: one for a live run, one whose message is gone.
+        const legacyKey = queue.keys.markedForAckKey();
+        await queue.redis.zadd(
+          legacyKey,
+          Date.now(),
+          `${messageDev.orgId}:${messageDev.runId}`,
+          Date.now(),
+          `${messageDev.orgId}:r_gone`
+        );
+
+        await queue["markRunsForAck"]([
+          {
+            id: messageDev2.runId,
+            orgId: messageDev2.orgId,
+            environmentId: messageDev2.environmentId,
+          },
+        ]);
+        const v2Key = queue.keys.markedForAckV2Key();
+        expect(await queue.redis.zrange(v2Key, 0, -1)).toEqual([
+          `${messageDev2.orgId}:${messageDev2.environmentId}:${messageDev2.runId}`,
+        ]);
+
+        await queue["processMarkedRuns"]();
+
+        expect(await queue.redis.zcard(legacyKey)).toBe(0);
+        expect(await queue.redis.zcard(v2Key)).toBe(0);
+        expect(await queue.currentConcurrencyOfQueue(authenticatedEnvDev, messageDev.queue)).toBe(
+          0
+        );
+        for (const message of [messageDev, messageDev2]) {
+          expect(
+            await queue.messageExists({
+              orgId: message.orgId,
+              environmentId: message.environmentId,
+              messageId: message.runId,
+            })
+          ).toBe(0);
+        }
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
+
+  redisTest("acks the v2 batch when reading the legacy key fails", async ({ redisContainer }) => {
+    // Catches: one failed read dropping the batch the other read already removed from Redis.
+    const queue = new RunQueue({
+      ...testOptions,
+      queueSelectionStrategy: new FairQueueSelectionStrategy({
+        redis: {
+          keyPrefix: "runqueue:test:",
+          host: redisContainer.getHost(),
+          port: redisContainer.getPort(),
+        },
+        keys: testOptions.keys,
+      }),
+      redis: {
+        keyPrefix: "runqueue:test:",
+        host: redisContainer.getHost(),
+        port: redisContainer.getPort(),
+      },
+    });
+
+    try {
+      await queue.enqueueMessage({
+        env: authenticatedEnvDev,
+        message: messageDev2,
+        workerQueue: authenticatedEnvDev.id,
+      });
+      const dequeued = await queue.dequeueMessageFromWorkerQueue(
+        "test_12345",
+        authenticatedEnvDev.id
+      );
+      expect(dequeued?.messageId).toEqual(messageDev2.runId);
+
+      // A string where the sorted set should be, so the legacy read fails with WRONGTYPE.
+      const legacyKey = queue.keys.markedForAckKey();
+      await queue.redis.set(legacyKey, "not a sorted set");
+      await queue["markRunsForAck"]([
+        {
+          id: messageDev2.runId,
+          orgId: messageDev2.orgId,
+          environmentId: messageDev2.environmentId,
+        },
+      ]);
+
+      await queue["processMarkedRuns"]();
+
+      expect(await queue.redis.zcard(queue.keys.markedForAckV2Key())).toBe(0);
+      expect(await queue.currentConcurrencyOfQueue(authenticatedEnvDev, messageDev2.queue)).toBe(0);
+      expect(
+        await queue.messageExists({
+          orgId: messageDev2.orgId,
+          environmentId: messageDev2.environmentId,
+          messageId: messageDev2.runId,
+        })
+      ).toBe(0);
+    } finally {
+      await queue.quit();
+    }
+  });
 
   redisTest(
     "scans the keyspace in large SCAN batches, bounds callback fan-out, and finds the same members",

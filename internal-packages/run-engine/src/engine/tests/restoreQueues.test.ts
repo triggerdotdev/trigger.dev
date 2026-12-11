@@ -162,7 +162,11 @@ for (const scenario of [
         await engine.waitpointSystem.continueRunIfUnblocked({ runId: run.id });
         await engine.runQueue.processMasterQueueForEnvironment(environment.id, 10);
 
-        const message = await engine.runQueue.readMessage(environment.organization.id, run.id);
+        const message = await engine.runQueue.readMessage({
+          orgId: environment.organization.id,
+          environmentId: environment.id,
+          messageId: run.id,
+        });
         assertNonNullable(message);
         expect(message.workerQueue).toBe(scenario.restoreQueue);
         expect(message.concurrencyKey).toBe("shared-admission");
@@ -237,7 +241,11 @@ for (const scenario of [
           },
         });
         expect(retried.wasRequeued).toBe(true);
-        const retryMessage = await engine.runQueue.readMessage(environment.organization.id, run.id);
+        const retryMessage = await engine.runQueue.readMessage({
+          orgId: environment.organization.id,
+          environmentId: environment.id,
+          messageId: run.id,
+        });
         assertNonNullable(retryMessage);
         expect(retryMessage.workerQueue).toBe(scenario.restoreQueue);
         expect(retryMessage.queue).toBe(message.queue);
@@ -280,10 +288,11 @@ for (const scenario of [
           });
           expect(failed.attemptStatus).toBe("RETRY_QUEUED");
 
-          const freshMessage = await engine.runQueue.readMessage(
-            environment.organization.id,
-            run.id
-          );
+          const freshMessage = await engine.runQueue.readMessage({
+            orgId: environment.organization.id,
+            environmentId: environment.id,
+            messageId: run.id,
+          });
           assertNonNullable(freshMessage);
           expect(freshMessage.workerQueue).toBe(scenario.birthQueue);
           expect(freshMessage.queue).toBe(message.queue);
@@ -381,7 +390,11 @@ containerTest(
       assertNonNullable(after);
       expect(after.snapshot.executionStatus).toBe("EXECUTING");
       expect(
-        await engine.runQueue.readMessage(environment.organization.id, run.id)
+        await engine.runQueue.readMessage({
+          orgId: environment.organization.id,
+          environmentId: environment.id,
+          messageId: run.id,
+        })
       ).toBeUndefined();
     } finally {
       await engine.quit();

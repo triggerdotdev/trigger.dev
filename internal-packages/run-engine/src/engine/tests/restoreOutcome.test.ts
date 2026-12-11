@@ -357,7 +357,11 @@ describe("RunEngine reportRestoreOutcome", () => {
           snapshotId = redelivered[0].snapshot.id;
         }
 
-        const beforeFail = await engine.runQueue.readMessage(orgId, run.id);
+        const beforeFail = await engine.runQueue.readMessage({
+          orgId,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         expect(beforeFail?.attempt).toBe(queueMaxAttempts - 1);
 
         const result = await engine.reportRestoreOutcome({
@@ -381,7 +385,11 @@ describe("RunEngine reportRestoreOutcome", () => {
           },
         ]);
 
-        const afterFail = await engine.runQueue.readMessage(orgId, run.id);
+        const afterFail = await engine.runQueue.readMessage({
+          orgId,
+          environmentId: authenticatedEnvironment.id,
+          messageId: run.id,
+        });
         expect(afterFail?.attempt).toBe(0);
 
         const retried = await dequeue(engine, authenticatedEnvironment.id);

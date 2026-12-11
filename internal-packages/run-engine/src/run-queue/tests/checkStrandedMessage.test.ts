@@ -72,6 +72,7 @@ describe("RunQueue.checkStrandedMessage", () => {
       const check = () =>
         queue.checkStrandedMessage({
           orgId: message.orgId,
+          environmentId: message.environmentId,
           messageId: message.runId,
           snapshotId: "s1",
           confirmAfterMs: 60_000,
@@ -132,6 +133,7 @@ describe("RunQueue.checkStrandedMessage", () => {
         expect(
           await queue.checkStrandedMessage({
             orgId: message.orgId,
+            environmentId: message.environmentId,
             messageId: message.runId,
             snapshotId: "s1",
             confirmAfterMs: 0,
@@ -166,6 +168,7 @@ describe("RunQueue.checkStrandedMessage", () => {
       const check = () =>
         queue.checkStrandedMessage({
           orgId: message.orgId,
+          environmentId: message.environmentId,
           messageId: message.runId,
           snapshotId: "s1",
           confirmAfterMs: 0,

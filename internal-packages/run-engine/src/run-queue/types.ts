@@ -165,7 +165,10 @@ export interface RunQueueKeyProducer {
   deadLetterQueueKeyFromQueue(queue: string): string;
 
   // Concurrency sweeper methods
+  /** Legacy marked runs, `orgId:messageId`. Only drained. */
   markedForAckKey(): string;
+  /** Marked runs as `orgId:environmentId:messageId`. */
+  markedForAckV2Key(): string;
   strandedSuspectsKey(): string;
   strandedSweepCandidatesKey(): string;
   currentConcurrencySetKeyScanPattern(): string;

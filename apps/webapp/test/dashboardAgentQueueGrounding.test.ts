@@ -277,10 +277,11 @@ describe("readQueueGrounding", () => {
         ).toBeDefined();
       }
       for (const concurrencyKey of ["a", "b", "c"]) {
-        await engine.runQueue.acknowledgeMessage(
-          environment.organization.id,
-          `r-${concurrencyKey}-2`
-        );
+        await engine.runQueue.acknowledgeMessage({
+          orgId: environment.organization.id,
+          environmentId: environment.id,
+          messageId: `r-${concurrencyKey}-2`,
+        });
       }
       expect(await waitForBackloggedKeys(engine, environment, "task/keyed", 0)).toBe(0);
 

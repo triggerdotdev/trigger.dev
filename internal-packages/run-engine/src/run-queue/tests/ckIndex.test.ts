@@ -381,9 +381,12 @@ describe("CK Index", () => {
         expect(messages![0].messageId).toBe("r1");
 
         // Acknowledge the dequeued message
-        await queue.acknowledgeMessage(msg1.orgId, "r1", {
-          skipDequeueProcessing: true,
-        });
+        await queue.acknowledgeMessage(
+          { orgId: msg1.orgId, environmentId: msg1.environmentId, messageId: "r1" },
+          {
+            skipDequeueProcessing: true,
+          }
+        );
 
         // CK index should still have the ck-a entry (r2 is still queued)
         const ckIndexKey = testOptions.keys.ckIndexKeyFromQueue(
@@ -401,9 +404,12 @@ describe("CK Index", () => {
         // Dequeue and ack the last message
         const messages2 = await queue.testDequeueFromMasterQueue(shard, msg1.environmentId, 1);
         expect(messages2!.length).toBe(1);
-        await queue.acknowledgeMessage(msg2.orgId, "r2", {
-          skipDequeueProcessing: true,
-        });
+        await queue.acknowledgeMessage(
+          { orgId: msg2.orgId, environmentId: msg2.environmentId, messageId: "r2" },
+          {
+            skipDequeueProcessing: true,
+          }
+        );
 
         // CK index should be empty
         const ckIndexMembers2 = await queue.redis.zrange(ckIndexKey, 0, -1);
@@ -443,6 +449,7 @@ describe("CK Index", () => {
       // Nack the message (re-enqueue)
       await queue.nackMessage({
         orgId: msg.orgId,
+        environmentId: msg.environmentId,
         messageId: "r1",
         retryAt: Date.now() + 5000,
         incrementAttemptCount: false,

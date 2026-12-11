@@ -525,7 +525,11 @@ describe("RunQueue", () => {
         expect(dequeued!.message.version).toEqual("2");
 
         // Now lets ack the message
-        await queue.acknowledgeMessage(messageProd.orgId, messageProd.runId);
+        await queue.acknowledgeMessage({
+          orgId: messageProd.orgId,
+          environmentId: messageProd.environmentId,
+          messageId: messageProd.runId,
+        });
 
         await setTimeout(1000);
 
@@ -687,7 +691,11 @@ describe("RunQueue", () => {
       const exists = await redis.exists(key);
       expect(exists).toBe(1);
 
-      await queue.acknowledgeMessage(message.message.orgId, message.messageId);
+      await queue.acknowledgeMessage({
+        orgId: message.message.orgId,
+        environmentId: message.message.environmentId,
+        messageId: message.messageId,
+      });
 
       //concurrencies
       const queueConcurrency = await queue.currentConcurrencyOfQueue(
@@ -751,7 +759,11 @@ describe("RunQueue", () => {
 
       await setTimeout(1000);
 
-      await queue.acknowledgeMessage(messageProd.orgId, messageProd.runId);
+      await queue.acknowledgeMessage({
+        orgId: messageProd.orgId,
+        environmentId: messageProd.environmentId,
+        messageId: messageProd.runId,
+      });
 
       //concurrencies
       const queueConcurrency = await queue.currentConcurrencyOfQueue(
@@ -810,7 +822,11 @@ describe("RunQueue", () => {
 
         await setTimeout(1000);
 
-        await queue.acknowledgeMessage(messageProd.orgId, messageProd.runId);
+        await queue.acknowledgeMessage({
+          orgId: messageProd.orgId,
+          environmentId: messageProd.environmentId,
+          messageId: messageProd.runId,
+        });
 
         const messages = await queue.peekAllOnWorkerQueue("main");
         expect(messages.length).toEqual(1);
@@ -854,9 +870,16 @@ describe("RunQueue", () => {
 
         await setTimeout(1000);
 
-        await queue.acknowledgeMessage(messageProd.orgId, messageProd.runId, {
-          removeFromWorkerQueue: true,
-        });
+        await queue.acknowledgeMessage(
+          {
+            orgId: messageProd.orgId,
+            environmentId: messageProd.environmentId,
+            messageId: messageProd.runId,
+          },
+          {
+            removeFromWorkerQueue: true,
+          }
+        );
 
         const messages = await queue.peekAllOnWorkerQueue("main");
         expect(messages.length).toEqual(0);
@@ -916,6 +939,7 @@ describe("RunQueue", () => {
 
       await queue.nackMessage({
         orgId: message.message.orgId,
+        environmentId: message.message.environmentId,
         messageId: message.messageId,
       });
 
@@ -1002,7 +1026,11 @@ describe("RunQueue", () => {
       expect(await queue.currentConcurrencyOfEnvironment(authenticatedEnvProd)).toBe(1);
 
       //release the concurrency
-      await queue.releaseAllConcurrency(authenticatedEnvProd.organization.id, message.messageId);
+      await queue.releaseAllConcurrency({
+        orgId: authenticatedEnvProd.organization.id,
+        environmentId: authenticatedEnvProd.id,
+        messageId: message.messageId,
+      });
 
       //concurrencies
       expect(await queue.currentConcurrencyOfQueue(authenticatedEnvProd, messageProd.queue)).toBe(
@@ -1063,6 +1091,7 @@ describe("RunQueue", () => {
       //nack (we only have attempts set to 1)
       await queue.nackMessage({
         orgId: message.message.orgId,
+        environmentId: message.message.environmentId,
         messageId: message.messageId,
       });
 
@@ -1080,7 +1109,11 @@ describe("RunQueue", () => {
       expect(envConcurrency2).toBe(0);
 
       //check the message is still there
-      const messageRead = await queue.readMessage(message.message.orgId, message.messageId);
+      const messageRead = await queue.readMessage({
+        orgId: message.message.orgId,
+        environmentId: message.message.environmentId,
+        messageId: message.messageId,
+      });
       expect(messageRead).toBeDefined();
 
       const deadLetterQueueLengthBefore = await queue.lengthOfDeadLetterQueue(authenticatedEnvProd);

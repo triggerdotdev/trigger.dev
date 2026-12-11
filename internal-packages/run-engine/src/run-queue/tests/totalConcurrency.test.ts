@@ -122,7 +122,11 @@ describe("RunQueue total concurrency limit", () => {
         const dequeued2 = await queue.dequeueMessageFromWorkerQueue("consumer-1", "main");
         assertNonNullable(dequeued2);
 
-        await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, dequeued1.messageId);
+        await queue.acknowledgeMessage({
+          orgId: authenticatedEnvDev.organization.id,
+          environmentId: authenticatedEnvDev.id,
+          messageId: dequeued1.messageId,
+        });
 
         const thirdAdmitted = await waitFor(async () => {
           const total = await queue.totalConcurrencyOfQueue(authenticatedEnvDev, "task/my-task");
@@ -237,7 +241,11 @@ describe("RunQueue total concurrency limit", () => {
 
       const dequeued = await queue.dequeueMessageFromWorkerQueue("consumer-1", "main");
       assertNonNullable(dequeued);
-      await queue.acknowledgeMessage(authenticatedEnvDev.organization.id, dequeued.messageId);
+      await queue.acknowledgeMessage({
+        orgId: authenticatedEnvDev.organization.id,
+        environmentId: authenticatedEnvDev.id,
+        messageId: dequeued.messageId,
+      });
 
       /** Acking the first holder frees the total pool; the other run is admitted. */
       const secondAdmitted = await waitFor(async () => {
@@ -327,6 +335,7 @@ describe("RunQueue total concurrency limit", () => {
        */
       await queue.nackMessage({
         orgId: authenticatedEnvDev.organization.id,
+        environmentId: authenticatedEnvDev.id,
         messageId: "r0",
         retryAt: Date.now() + 120_000,
       });

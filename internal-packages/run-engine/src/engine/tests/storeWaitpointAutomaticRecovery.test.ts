@@ -84,7 +84,11 @@ describe("storeWaitpointAutomaticRecovery", () => {
           await vi.waitFor(
             async () => {
               expect(
-                await engine.runQueue.messageExists(env.organization.id, childId),
+                await engine.runQueue.messageExists({
+                  orgId: env.organization.id,
+                  environmentId: env.id,
+                  messageId: childId,
+                }),
                 "child was never published to its run queue"
               ).toBe(1);
             },
@@ -403,7 +407,13 @@ describe("storeWaitpointAutomaticRecovery", () => {
           expect(await prisma.taskRun.findUnique({ where: { id: runId } })).toMatchObject({
             status: "PENDING",
           });
-          expect(await engine.runQueue.messageExists(env.organization.id, runId)).toBeFalsy();
+          expect(
+            await engine.runQueue.messageExists({
+              orgId: env.organization.id,
+              environmentId: env.id,
+              messageId: runId,
+            })
+          ).toBeFalsy();
           expect(
             await engine["worker"].queue.getJob(`recoverRunWaitpoint:${runId}`)
           ).not.toBeNull();
@@ -464,7 +474,13 @@ describe("storeWaitpointAutomaticRecovery", () => {
             },
             { timeout: 10_000 }
           );
-          expect(await engine.runQueue.messageExists(env.organization.id, runId)).toBeFalsy();
+          expect(
+            await engine.runQueue.messageExists({
+              orgId: env.organization.id,
+              environmentId: env.id,
+              messageId: runId,
+            })
+          ).toBeFalsy();
           await expect
             .poll(() => recoveryEngine["worker"].queue.getJob(`recoverRunWaitpoint:${runId}`), {
               timeout: 10_000,
@@ -976,7 +992,13 @@ describe("storeWaitpointAutomaticRecovery", () => {
           attempt: 0,
           visibilityTimeoutMs: 30_000,
         });
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
         expect((await store.readBlockState(parent.id)).pendingIds).toEqual([retryWaitpointId]);
         await engine.waitpointSystem.completeWaitpoint({
           id: retryWaitpointId,
@@ -1072,7 +1094,13 @@ describe("storeWaitpointAutomaticRecovery", () => {
         expect(await engine["worker"].queue.sizeOfDeadLetterQueue()).toBe(0);
         expect((await store.readBlockState(parent.id)).pendingIds).toEqual([]);
         expect((await store.describeWaitpoint(waitpointId)).outcome).not.toBe("exists");
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBe(0);
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBe(0);
 
         // The dead producer's create lands after retirement. Nothing publishes, blocks or enqueues
         // it: the producer did those after createRun, and the caller retries with a new id.
@@ -1116,7 +1144,13 @@ describe("storeWaitpointAutomaticRecovery", () => {
           },
         });
 
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBe(0);
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBe(0);
         const blockAfter = await store.readBlockState(parent.id);
         expect(blockAfter.pendingIds).toEqual([]);
         expect(blockAfter.blockId).toBe(blockBefore.blockId);
@@ -1257,7 +1291,13 @@ describe("storeWaitpointAutomaticRecovery", () => {
             attempt: 0,
             visibilityTimeoutMs: 30_000,
           });
-          expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBe(1);
+          expect(
+            await engine.runQueue.messageExists({
+              orgId: env.organization.id,
+              environmentId: env.id,
+              messageId: childId,
+            })
+          ).toBe(1);
           expect((await store.readBlockState(parent.id)).edges).toHaveLength(1);
           const redis = createRedisClient(redisOptions);
           try {

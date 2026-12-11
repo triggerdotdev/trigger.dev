@@ -306,7 +306,11 @@ describe("RunEngine deleted project", () => {
 
         expect(dequeued.length).toBe(0);
         expect(
-          await engine.runQueue.readMessage(environment.organizationId, run.id)
+          await engine.runQueue.readMessage({
+            orgId: environment.organizationId,
+            environmentId: environment.id,
+            messageId: run.id,
+          })
         ).toBeUndefined();
 
         const after = await waitForFinished(engine, run.id);

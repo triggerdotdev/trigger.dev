@@ -81,7 +81,11 @@ describe("concurrency sweeper limits on reclaiming stranded runs", () => {
         const run = await triggerRun(engine, prisma, environment, 1, "main", "2s");
         await strand(engine, admin, environment, run.id);
         expect(isStranded(await queueState(engine, admin, environment, run.id))).toBe(true);
-        const message = await engine.runQueue.readMessage(environment.organization.id, run.id);
+        const message = await engine.runQueue.readMessage({
+          orgId: environment.organization.id,
+          environmentId: environment.id,
+          messageId: run.id,
+        });
         expect(message?.ttlExpiresAt, "the queue armed no TTL deadline").toBeTypeOf("number");
 
         expect(
@@ -165,7 +169,11 @@ describe("concurrency sweeper limits on reclaiming stranded runs", () => {
         expect(latest.previousSnapshotId).toBe(stranded.id);
         expect(latest.createdAt.getTime()).toBeGreaterThan(stranded.createdAt.getTime());
         // The queue wait restarts at the requeue, so the time it was lost isn't reported as wait.
-        const message = await engine.runQueue.readMessage(environment.organization.id, run.id);
+        const message = await engine.runQueue.readMessage({
+          orgId: environment.organization.id,
+          environmentId: environment.id,
+          messageId: run.id,
+        });
         expect(message?.eligibleAtMs ?? 0).toBeGreaterThanOrEqual(strandedAt);
 
         // The requeued run still starts.

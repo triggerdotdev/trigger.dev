@@ -102,7 +102,11 @@ describe("RunEngine dequeue route-less recovery (mixed-version)", () => {
           const runRow = await prisma.taskRun.findFirstOrThrow({ where: { id: run.id } });
           await engine.enqueueSystem.enqueueRun({ run: runRow, env, enableFastPath: true });
 
-          const stamped = await engine.runQueue.readMessage(orgId, run.id);
+          const stamped = await engine.runQueue.readMessage({
+            orgId,
+            environmentId: env.id,
+            messageId: run.id,
+          });
           assertNonNullable(stamped);
           expect((stamped.snapshotRoute as { residency?: string } | undefined)?.residency).toBe(
             "redis-primary"
@@ -120,7 +124,11 @@ describe("RunEngine dequeue route-less recovery (mixed-version)", () => {
             },
             enableFastPath: true,
           });
-          const oldMessage = await engine.runQueue.readMessage(orgId, run.id);
+          const oldMessage = await engine.runQueue.readMessage({
+            orgId,
+            environmentId: env.id,
+            messageId: run.id,
+          });
           assertNonNullable(oldMessage);
           expect(
             (oldMessage.snapshotRoute as { residency?: string } | undefined)?.residency
@@ -165,9 +173,14 @@ describe("RunEngine dequeue route-less recovery (mixed-version)", () => {
           // A route-free nack preserves the original internal payload.
           await engine.runQueue.nackMessage({
             orgId,
+            environmentId: env.id,
             messageId: run.id,
           });
-          const requeued = await engine.runQueue.readMessage(orgId, run.id);
+          const requeued = await engine.runQueue.readMessage({
+            orgId,
+            environmentId: env.id,
+            messageId: run.id,
+          });
           assertNonNullable(requeued);
           expect(requeued.snapshotRoute).toEqual(oldMessage.snapshotRoute);
           expect((await store.getLatest(run.id))?.id).toBe(locked.snapshot.id);

@@ -248,6 +248,7 @@ export class DequeueSystem {
 
         const workerQueue = message.workerQueue;
         const orgId = message.message.orgId;
+        const environmentId = message.message.environmentId;
         const runId = message.messageId;
         // The message's birth route lets the snapshot store read a redis-primary run without a Postgres
         // residency probe. A missing, malformed or other-org route falls back to the org id.
@@ -301,7 +302,7 @@ export class DequeueSystem {
               );
               if (finishedRun) {
                 // A stale message for a finished run: remove it instead of starting the run.
-                await this.#acknowledgeExpiredFinishedRun(orgId, runId);
+                await this.#acknowledgeExpiredFinishedRun(orgId, environmentId, runId);
                 return;
               }
               preparedFromSnapshotId = snapshot.id;
@@ -420,7 +421,11 @@ export class DequeueSystem {
                       reason: resumeDeletedReason,
                     },
                   });
-                  await this.$.runQueue.acknowledgeMessage(orgId, runId);
+                  await this.$.runQueue.acknowledgeMessage({
+                    orgId,
+                    environmentId,
+                    messageId: runId,
+                  });
 
                   return;
                 }
@@ -488,7 +493,11 @@ export class DequeueSystem {
                       runId,
                       latestSnapshot: snapshot.id,
                     });
-                    await this.$.runQueue.acknowledgeMessage(orgId, runId);
+                    await this.$.runQueue.acknowledgeMessage({
+                      orgId,
+                      environmentId,
+                      messageId: runId,
+                    });
                     return;
                   }
                   case "RUN_ENVIRONMENT_ARCHIVED": {
@@ -501,7 +510,11 @@ export class DequeueSystem {
                         result,
                       }
                     );
-                    await this.$.runQueue.acknowledgeMessage(orgId, runId);
+                    await this.$.runQueue.acknowledgeMessage({
+                      orgId,
+                      environmentId,
+                      messageId: runId,
+                    });
                     return;
                   }
                   case "RUN_PROJECT_DELETED": {
@@ -522,7 +535,11 @@ export class DequeueSystem {
                         reason: result.message,
                       },
                     });
-                    await this.$.runQueue.acknowledgeMessage(orgId, runId);
+                    await this.$.runQueue.acknowledgeMessage({
+                      orgId,
+                      environmentId,
+                      messageId: runId,
+                    });
                     return;
                   }
                   case "NO_WORKER":
@@ -538,6 +555,7 @@ export class DequeueSystem {
                     //not deployed yet, so we'll wait for the deploy
                     await this.#pendingVersion({
                       orgId,
+                      environmentId,
                       runId,
                       snapshotRoute: snapshotRouteFromSnapshot(snapshot),
                       previousSnapshot: snapshot,
@@ -558,7 +576,7 @@ export class DequeueSystem {
                     );
 
                     //worker mismatch so put it back in the queue
-                    await this.$.runQueue.nackMessage({ orgId, messageId: runId });
+                    await this.$.runQueue.nackMessage({ orgId, environmentId, messageId: runId });
 
                     return;
                   }
@@ -709,6 +727,7 @@ export class DequeueSystem {
                   //not deployed yet, so we'll wait for the deploy
                   await this.#pendingVersion({
                     orgId,
+                    environmentId,
                     runId,
                     snapshotRoute: snapshotRouteFromSnapshot(snapshot),
                     previousSnapshot: snapshot,
@@ -738,6 +757,7 @@ export class DequeueSystem {
                   // deployment finishes, fails or times out, or passes deploymentWaitMaxMs.
                   await this.$.runQueue.nackMessage({
                     orgId,
+                    environmentId,
                     messageId: runId,
                     retryAt: Date.now() + this.deploymentWaitRetryMs,
                     incrementAttemptCount: false,
@@ -772,6 +792,7 @@ export class DequeueSystem {
                 span.setAttribute("result", "MACHINE_IMAGE_WAIT");
                 await this.$.runQueue.nackMessage({
                   orgId,
+                  environmentId,
                   messageId: runId,
                   retryAt: Date.now() + this.deploymentWaitRetryMs,
                   incrementAttemptCount: false,
@@ -812,6 +833,7 @@ export class DequeueSystem {
                 }
                 const outcome = await this.#moveToTemplateFallback({
                   orgId,
+                  environmentId,
                   runId,
                   workerQueue,
                   fallbackWorkerQueue: why ? undefined : templateFallbackWorkerQueue(workerQueue),
@@ -962,7 +984,11 @@ export class DequeueSystem {
                   runId,
                 });
 
-                await this.$.runQueue.acknowledgeMessage(orgId, runId);
+                await this.$.runQueue.acknowledgeMessage({
+                  orgId,
+                  environmentId,
+                  messageId: runId,
+                });
 
                 return;
               }
@@ -1126,7 +1152,11 @@ export class DequeueSystem {
             );
             if (snapshotError || !read) {
               // Do not replace execution state we could not read with a checkpoint-less snapshot.
-              const requeued = await this.$.runQueue.nackMessage({ orgId, messageId: runId });
+              const requeued = await this.$.runQueue.nackMessage({
+                orgId,
+                environmentId,
+                messageId: runId,
+              });
               if (requeued === false) {
                 await this.runAttemptSystem.systemFailure({
                   runId,
@@ -1138,7 +1168,7 @@ export class DequeueSystem {
               return;
             }
             if (read.finishedRun) {
-              await this.#acknowledgeExpiredFinishedRun(orgId, runId);
+              await this.#acknowledgeExpiredFinishedRun(orgId, environmentId, runId);
               return;
             }
             const snapshot = read.snapshot;
@@ -1155,7 +1185,7 @@ export class DequeueSystem {
                 "RunEngine.dequeueFromWorkerQueue(): Run is no longer dequeueable after a failed dequeue, removing from queue",
                 { runId, orgId, executionStatus: snapshot.executionStatus }
               );
-              await this.$.runQueue.acknowledgeMessage(orgId, runId);
+              await this.$.runQueue.acknowledgeMessage({ orgId, environmentId, messageId: runId });
               return;
             }
 
@@ -1182,7 +1212,11 @@ export class DequeueSystem {
                 "RunEngine.dequeueFromWorkerQueue(): Failed to find run, nacking directly via Redis",
                 { runId, orgId, findError, envError }
               );
-              const requeued = await this.$.runQueue.nackMessage({ orgId, messageId: runId });
+              const requeued = await this.$.runQueue.nackMessage({
+                orgId,
+                environmentId,
+                messageId: runId,
+              });
               if (requeued === false) {
                 await this.runAttemptSystem.systemFailure({
                   runId,
@@ -1231,6 +1265,7 @@ export class DequeueSystem {
    */
   async #moveToTemplateFallback({
     orgId,
+    environmentId,
     runId,
     workerQueue,
     fallbackWorkerQueue,
@@ -1238,6 +1273,7 @@ export class DequeueSystem {
     tx,
   }: {
     orgId: string;
+    environmentId: string;
     runId: string;
     workerQueue: string;
     fallbackWorkerQueue: string | undefined;
@@ -1258,6 +1294,7 @@ export class DequeueSystem {
       );
       await this.$.runQueue.nackMessage({
         orgId,
+        environmentId,
         messageId: runId,
         workerQueue: fallbackWorkerQueue,
         retryAt: Date.now(),
@@ -1272,6 +1309,7 @@ export class DequeueSystem {
     });
     const requeued = await this.$.runQueue.nackMessage({
       orgId,
+      environmentId,
       messageId: runId,
       retryAt: Date.now() + TEMPLATE_WAIT_RETRY_MS,
     });
@@ -1350,16 +1388,21 @@ export class DequeueSystem {
       : runnerIdForAttempt(runFriendlyId, (dequeue.attemptNumber ?? 0) + 1);
   }
 
-  async #acknowledgeExpiredFinishedRun(orgId: string, runId: string): Promise<void> {
+  async #acknowledgeExpiredFinishedRun(
+    orgId: string,
+    environmentId: string,
+    runId: string
+  ): Promise<void> {
     this.$.logger.warn(
       "dequeueFromWorkerQueue: snapshot state expired for a finished run, removing from queue",
       { runId, orgId }
     );
-    await this.$.runQueue.acknowledgeMessage(orgId, runId);
+    await this.$.runQueue.acknowledgeMessage({ orgId, environmentId, messageId: runId });
   }
 
   async #pendingVersion({
     orgId,
+    environmentId,
     runId,
     snapshotRoute,
     previousSnapshot,
@@ -1370,6 +1413,7 @@ export class DequeueSystem {
     tx,
   }: {
     orgId: string;
+    environmentId: string;
     runId: string;
     snapshotRoute?: SnapshotRouteWire;
     previousSnapshot?: PreviousSnapshot;
@@ -1419,7 +1463,7 @@ export class DequeueSystem {
 
       if (!env) {
         this.$.logger.error("RunEngine.#pendingVersion(): environment not found", { runId });
-        await this.$.runQueue.acknowledgeMessage(orgId, runId);
+        await this.$.runQueue.acknowledgeMessage({ orgId, environmentId, messageId: runId });
         return;
       }
 
@@ -1446,7 +1490,7 @@ export class DequeueSystem {
       });
 
       //we ack because when it's deployed it will be requeued
-      await this.$.runQueue.acknowledgeMessage(orgId, runId);
+      await this.$.runQueue.acknowledgeMessage({ orgId, environmentId, messageId: runId });
 
       this.$.eventBus.emit("runStatusChanged", {
         time: new Date(),

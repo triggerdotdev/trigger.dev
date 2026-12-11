@@ -334,7 +334,11 @@ describe("RunEngine TTL batch expiry snapshot route (ADDENDUM #1 / BULK TTL)", (
 
         // The exact route the production path stamped. Removing the Postgres onBirthResidency callback
         // leaves this undefined (RED).
-        const queued = await producer.runQueue.readMessage(env.organization.id, pg.id);
+        const queued = await producer.runQueue.readMessage({
+          orgId: env.organization.id,
+          environmentId: env.id,
+          messageId: pg.id,
+        });
         expect(queued?.snapshotRoute).toEqual({
           version: 1,
           residency: "postgres",

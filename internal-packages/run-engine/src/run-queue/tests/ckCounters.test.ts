@@ -381,6 +381,7 @@ describe("CK base-queue counters", () => {
         // ZADD returns 0 (already present), so lengthCounter must not bump.
         await queue.nackMessage({
           orgId: msg.orgId,
+          environmentId: msg.environmentId,
           messageId: msg.runId,
           skipDequeueProcessing: true,
           incrementAttemptCount: false,
@@ -390,6 +391,7 @@ describe("CK base-queue counters", () => {
         // A second nack on the same runId must still be a no-op for the counter.
         await queue.nackMessage({
           orgId: msg.orgId,
+          environmentId: msg.environmentId,
           messageId: msg.runId,
           skipDequeueProcessing: true,
           incrementAttemptCount: false,
@@ -467,6 +469,7 @@ describe("CK base-queue counters", () => {
       // (find 2 already in zset + 1 we're re-queuing) rather than starting from 1.
       await queue.nackMessage({
         orgId: msg.orgId,
+        environmentId: msg.environmentId,
         messageId: "seed-0",
         skipDequeueProcessing: true,
       });
@@ -558,7 +561,11 @@ describe("CK base-queue counters", () => {
       expect(await queue.redis.exists(runningCounterKey)).toBe(0);
 
       // releaseAllConcurrency calls releaseConcurrencyTracked under the hood for CK queues.
-      await queue.releaseAllConcurrency(msg.orgId, msg.runId);
+      await queue.releaseAllConcurrency({
+        orgId: msg.orgId,
+        environmentId: msg.environmentId,
+        messageId: msg.runId,
+      });
 
       // Pre-release truth was 2 in flight; after release one remains. Counter should be 1.
       const counterVal = Number(await queue.redis.get(runningCounterKey));

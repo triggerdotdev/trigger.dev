@@ -1606,7 +1606,11 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
           await expectCarried(engine, prisma, run.id, "QUEUED", checkpoint);
 
           await engine.runQueue.processMasterQueueForEnvironment(env.id, 10);
-          const message = await engine.runQueue.readMessage(env.organizationId, run.id);
+          const message = await engine.runQueue.readMessage({
+            orgId: env.organizationId,
+            environmentId: env.id,
+            messageId: run.id,
+          });
           assertNonNullable(message);
           expect(message).toMatchObject({ workerQueue: RESTORE_QUEUE });
           const dequeue = (workerQueue: string) =>
@@ -2365,7 +2369,11 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
             await untilLatest(engine, prisma, run.id, "QUEUED");
             await expectCarried(engine, prisma, run.id, "QUEUED", result.row);
             await engine.runQueue.processMasterQueueForEnvironment(env.id, 10);
-            const message = await engine.runQueue.readMessage(env.organizationId, run.id);
+            const message = await engine.runQueue.readMessage({
+              orgId: env.organizationId,
+              environmentId: env.id,
+              messageId: run.id,
+            });
             expect(message).toMatchObject({ workerQueue: RESTORE_QUEUE });
             const restore = await dequeueFrom(engine, env, RESTORE_QUEUE);
             expect(restore.checkpoint).toMatchObject({
@@ -2454,7 +2462,11 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
               await expectCarried(engine, prisma, run.id, "QUEUED", result.row);
               expect(await engine.runQueue.currentConcurrencyOfEnvironment(env)).toBe(0);
 
-              const message = await engine.runQueue.readMessage(env.organizationId, run.id);
+              const message = await engine.runQueue.readMessage({
+                orgId: env.organizationId,
+                environmentId: env.id,
+                messageId: run.id,
+              });
               expect(message).toMatchObject({ workerQueue: scenario.lane });
               await engine.runQueue.processMasterQueueForEnvironment(env.id, 10);
               for (const workerQueue of [BIRTH_QUEUE, ...scenario.others]) {
@@ -2731,7 +2743,11 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
                   latest: await latestId(engine, prisma, runId),
                   status: row.status,
                   updatedAt: row.updatedAt,
-                  message: await engine.runQueue.readMessage(env.organizationId, runId),
+                  message: await engine.runQueue.readMessage({
+                    orgId: env.organizationId,
+                    environmentId: env.id,
+                    messageId: runId,
+                  }),
                   concurrency: await engine.runQueue.currentConcurrencyOfEnvironment(env),
                   rows: await prisma.taskRunCheckpoint.count({
                     where: { runtimeEnvironmentId: env.id },
@@ -2788,7 +2804,11 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
               ] as const) {
                 const runId = subject.run.id;
                 const writes = snapshotStore.writes;
-                const message = await engine.runQueue.readMessage(env.organizationId, runId);
+                const message = await engine.runQueue.readMessage({
+                  orgId: env.organizationId,
+                  environmentId: env.id,
+                  messageId: runId,
+                });
                 expect(await latestId(engine, prisma, runId)).toBe(expectedLatest);
                 snapshotStore.fail = fail;
                 const error = await engine
@@ -2806,9 +2826,13 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
                 expect(await stateFields(redisOptions, runId)).toEqual([]);
                 expect(await latestId(engine, prisma, runId)).toBe(expectedLatest);
                 expect(await runStatus(prisma, runId)).toBe("WAITING_TO_RESUME");
-                expect(await engine.runQueue.readMessage(env.organizationId, runId)).toEqual(
-                  message
-                );
+                expect(
+                  await engine.runQueue.readMessage({
+                    orgId: env.organizationId,
+                    environmentId: env.id,
+                    messageId: runId,
+                  })
+                ).toEqual(message);
               }
             }
           } finally {
@@ -3504,7 +3528,11 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
                 if (onRestoreQueue !== 1) await setTimeout(200);
               }
               expect(onRestoreQueue).toBe(1);
-              const m0 = await engine.runQueue.readMessage(env.organizationId, run.id);
+              const m0 = await engine.runQueue.readMessage({
+                orgId: env.organizationId,
+                environmentId: env.id,
+                messageId: run.id,
+              });
               assertNonNullable(m0);
               const status = await runStatus(prisma, run.id);
 
@@ -3526,7 +3554,11 @@ describe("RunEngine checkpoints carried by a MemoryDB-only run's snapshots", () 
               expect(latest.checkpointStore).toBe("state");
               expect(latest.checkpointId).toBe(checkpoint.id);
               expect(await runStatus(prisma, run.id)).toBe(status);
-              const nacked = await engine.runQueue.readMessage(env.organizationId, run.id);
+              const nacked = await engine.runQueue.readMessage({
+                orgId: env.organizationId,
+                environmentId: env.id,
+                messageId: run.id,
+              });
               expect(nacked?.attempt).toBe(m0.attempt + 1);
 
               const restore = await dequeueFrom(engine, env, RESTORE_QUEUE);

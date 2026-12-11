@@ -283,11 +283,13 @@ describe("RunEngine lifecycle read routing (single-DB)", () => {
         // Drive the private sweeper callback through the run-queue wiring it is bound into.
         const callback = (engine as any).runQueue.options.concurrencySweeper.callback as (
           runIds: string[]
-        ) => Promise<Array<{ id: string; orgId: string }>>;
+        ) => Promise<Array<{ id: string; orgId: string; environmentId: string }>>;
         const found = await callback([run.id]);
 
         expect(store.findRunsCalls.length).toBeGreaterThan(callsBefore);
-        expect(found).toEqual([{ id: run.id, orgId: environment.organization.id }]);
+        expect(found).toEqual([
+          { id: run.id, orgId: environment.organization.id, environmentId: environment.id },
+        ]);
         // The default findRuns read carries no explicit client — it resolves to the
         // store's read-only client (the replica in a split deployment).
         expect(store.findRunsCalls.at(-1)!.client).toBeUndefined();

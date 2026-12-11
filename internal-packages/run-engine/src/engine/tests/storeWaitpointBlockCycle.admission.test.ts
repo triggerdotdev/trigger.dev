@@ -545,7 +545,13 @@ describe("Store waitpoint block cycle: admission", () => {
           })
         ).toBe(1);
         const child = await engine.trigger(childParams, prisma);
-        expect(await engine.runQueue.messageExists(env.organization.id, child.id)).toBeTruthy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: child.id,
+          })
+        ).toBeTruthy();
         await engine.createFailedTaskRun(failedParams);
         const batchWaitpoint = await engine.blockRunWithCreatedBatch(header);
         expect(batchWaitpoint).not.toBeNull();
@@ -768,7 +774,13 @@ describe("Store waitpoint block cycle: admission", () => {
         await firstNative;
         expect(await producer).toMatchObject({ outcome: "cleanupOwed", currentBlockId: "B1" });
         expect(await prisma.taskRunWaitpoint.count({ where: { taskRunId: run.id } })).toBe(0);
-        expect(await engine.runQueue.messageExists(env.organization.id, childId)).toBeFalsy();
+        expect(
+          await engine.runQueue.messageExists({
+            orgId: env.organization.id,
+            environmentId: env.id,
+            messageId: childId,
+          })
+        ).toBeFalsy();
         // The committed child is retired, not orphaned: terminal, with its idempotency key freed.
         const child = await prisma.taskRun.findFirstOrThrow({ where: { friendlyId } });
         expect(child.status).toBe("SYSTEM_FAILURE");

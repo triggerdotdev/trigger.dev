@@ -105,7 +105,11 @@ async function finishRunCapturingMessage(engine: RunEngine, env: Env, prisma: Pr
   const dequeued = await dequeue(engine, env);
   expect(dequeued.run.id).toBe(run.id);
 
-  const message = await engine.runQueue.readMessage(env.organizationId, run.id);
+  const message = await engine.runQueue.readMessage({
+    orgId: env.organizationId,
+    environmentId: env.id,
+    messageId: run.id,
+  });
   assertNonNullable(message);
 
   const attempt = await engine.startRunAttempt({
@@ -122,7 +126,13 @@ async function finishRunCapturingMessage(engine: RunEngine, env: Env, prisma: Pr
   const row = await prisma.taskRun.findFirstOrThrow({ where: { id: run.id } });
   expect(row.status).toBe("COMPLETED_SUCCESSFULLY");
   // Completion acknowledged the original message.
-  expect(await engine.runQueue.readMessage(env.organizationId, run.id)).toBeUndefined();
+  expect(
+    await engine.runQueue.readMessage({
+      orgId: env.organizationId,
+      environmentId: env.id,
+      messageId: run.id,
+    })
+  ).toBeUndefined();
 
   return { runId: run.id, message };
 }
@@ -136,7 +146,11 @@ async function requeueStale(engine: RunEngine, env: Env, message: QueueMessage) 
     message: { ...message, queue: `task/${taskIdentifier}` },
     enableFastPath: true,
   });
-  const stale = await engine.runQueue.readMessage(env.organizationId, message.runId);
+  const stale = await engine.runQueue.readMessage({
+    orgId: env.organizationId,
+    environmentId: env.id,
+    messageId: message.runId,
+  });
   assertNonNullable(stale);
   return stale;
 }
@@ -155,7 +169,11 @@ async function dequeueStale(engine: RunEngine, env: Env, runId: string, attempt:
         workerQueue: "main",
       }))
     );
-    const current = await engine.runQueue.readMessage(env.organizationId, runId);
+    const current = await engine.runQueue.readMessage({
+      orgId: env.organizationId,
+      environmentId: env.id,
+      messageId: runId,
+    });
     if (!current || current.attempt !== attempt) {
       return { results, current };
     }
@@ -270,7 +288,11 @@ describe("dequeueFromWorkerQueue with expired redis-primary snapshot state", () 
 
         recording = true;
 
-        const queued = await engine.runQueue.readMessage(env.organizationId, run.id);
+        const queued = await engine.runQueue.readMessage({
+          orgId: env.organizationId,
+          environmentId: env.id,
+          messageId: run.id,
+        });
         assertNonNullable(queued);
         const { results, current } = await dequeueStale(engine, env, run.id, queued.attempt);
 
@@ -318,7 +340,11 @@ describe("dequeueFromWorkerQueue with expired redis-primary snapshot state", () 
         expect(await snapshotStore.getLatest(run.id)).toBeNull();
         failNextStateVersionRead = true;
 
-        const queued = await engine.runQueue.readMessage(env.organizationId, run.id);
+        const queued = await engine.runQueue.readMessage({
+          orgId: env.organizationId,
+          environmentId: env.id,
+          messageId: run.id,
+        });
         assertNonNullable(queued);
         const { results, current } = await dequeueStale(engine, env, run.id, queued.attempt);
 

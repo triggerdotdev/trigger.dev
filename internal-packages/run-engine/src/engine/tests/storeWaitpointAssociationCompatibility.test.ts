@@ -109,7 +109,13 @@ describe("storeWaitpointAssociationCompatibility", () => {
             },
             { timeout: 10_000, interval: 100 }
           );
-          expect(await engine.runQueue.messageExists(orgId, childId)).toBeFalsy();
+          expect(
+            await engine.runQueue.messageExists({
+              orgId,
+              environmentId: env.id,
+              messageId: childId,
+            })
+          ).toBeFalsy();
           expect(await prisma.waitpoint.count({ where: { completedByTaskRunId: childId } })).toBe(
             0
           );
