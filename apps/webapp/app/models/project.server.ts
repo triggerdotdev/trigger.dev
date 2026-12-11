@@ -3,6 +3,7 @@ import { customAlphabet, nanoid } from "nanoid";
 import slug from "slug";
 import { $replica, prisma } from "~/db.server";
 import { userActor } from "~/services/credentialFingerprints.server";
+import { logger } from "~/services/logger.server";
 import { projectCreated } from "~/services/projectCreated.server";
 import { telemetry } from "~/services/telemetry.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
@@ -128,30 +129,45 @@ export async function createProject(
     },
   });
 
-  // Create the dev and prod environments
   const createdBy = userActor(userId);
-  await createEnvironment({
-    organization,
-    project,
-    type: "PRODUCTION",
-    isBranchableEnvironment: false,
-    createdBy,
-  });
-
-  for (const member of project.organization.members) {
-    await createDevelopmentEnvironmentForMember({
+  try {
+    await createEnvironment({
       organization,
       project,
-      member,
+      type: "PRODUCTION",
+      isBranchableEnvironment: false,
       createdBy,
     });
-  }
 
-  await projectCreated(organization, project, createdBy);
+    for (const member of project.organization.members) {
+      await createDevelopmentEnvironmentForMember({
+        organization,
+        project,
+        member,
+        createdBy,
+      });
+    }
+
+    await projectCreated(organization, project, createdBy);
+  } catch (error) {
+    await removeIncompleteProject(project.id);
+    throw error;
+  }
 
   telemetry.project.new({ userId, organizationId: organization.id, project });
 
   return project;
+}
+
+async function removeIncompleteProject(projectId: string) {
+  try {
+    await prisma.project.delete({ where: { id: projectId } });
+  } catch (cleanupError) {
+    logger.error("Failed to remove project after incomplete creation", {
+      projectId,
+      error: cleanupError,
+    });
+  }
 }
 
 /** The project's organization id, for resource routes that only have the project id. */
