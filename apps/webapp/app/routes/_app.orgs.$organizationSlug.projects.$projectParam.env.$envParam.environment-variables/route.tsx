@@ -17,6 +17,7 @@ import { QuestionMarkIcon } from "~/assets/icons/QuestionMarkIcon";
 import * as Ariakit from "@ariakit/react";
 import { parseEnvironmentVariableForm } from "~/v3/environmentVariables/forms";
 import {
+  AdjustmentsHorizontalIcon,
   ArrowsRightLeftIcon,
   ExclamationCircleIcon,
   InformationCircleIcon,
@@ -170,6 +171,8 @@ import {
   type AvailabilityReading,
 } from "~/v3/environmentVariables/availabilityView";
 import { cliVersionLabel } from "~/v3/environmentVariables/cliVersionLabel";
+import { availabilitySummary } from "~/v3/environmentVariables/bulkAvailability";
+import { BatchAvailabilityDialog } from "./BatchAvailability";
 import { BatchDeleteDialog, selectionId } from "./BatchDelete";
 import { SelectionBar, tickCellClassName } from "./SelectionBar";
 import {
@@ -485,6 +488,59 @@ export const action = dashboardAction(
 
     if (submission.status !== "success") {
       return json(submission.reply());
+    }
+
+    if (submission.value.action === "set-values-availability") {
+      if (!envVarAvailabilityUiEnabled()) {
+        return json(submission.reply({ formErrors: ["This action is not available."] }), {
+          status: 404,
+        });
+      }
+      const values = submission.value.values;
+      const environmentIds = values.map((value) => value.environmentId);
+      const environments = await findTargetEnvironments(prisma, projectId, environmentIds);
+      // Read too: unlike an edit, this can open a value to builds without supplying it.
+      const refused = findRefusedEnvironments(
+        environments,
+        environmentIds,
+        userId,
+        (envType) =>
+          ability.can("write", { type: "envvars", envType }) &&
+          ability.can("read", { type: "envvars", envType })
+      );
+      if (refused.length > 0) {
+        return json(
+          submission.reply({
+            formErrors: [
+              await batchDeleteRefusalMessage(prisma, projectId, values, refused, "change"),
+            ],
+          })
+        );
+      }
+
+      const choice = submission.value.availability;
+      const result = await new EnvironmentVariablesRepository(prisma).setValuesAvailability(
+        projectId,
+        { values, choice, userId }
+      );
+      if (!result.success) {
+        return json(submission.reply({ formErrors: [result.error] }));
+      }
+
+      const { panelKey } = submission.value;
+      const slugs = [
+        { slug: organizationSlug },
+        { slug: projectParam },
+        { slug: envParam },
+      ] as const;
+      const summary = availabilitySummary(result, choice, "done");
+      return redirectWithSuccessMessage(
+        panelKey
+          ? `${v3EnvironmentVariableKeyPath(...slugs, panelKey)}${keyPanelViewSearch(request.url)}`
+          : `${v3EnvironmentVariablesPath(...slugs)}${listViewSearch(request.url)}`,
+        request,
+        [...summary.changes, ...summary.others].join(" ")
+      );
     }
 
     if (submission.value.action === "delete-values") {
@@ -1053,6 +1109,7 @@ function EnvironmentVariablesListPage({ loaderData }: { loaderData: ListPageLoad
     Math.min(selectableRows.length, DELETE_ENVIRONMENT_VARIABLE_VALUES_LIMIT);
 
   const [isBatchDeleteOpen, setIsBatchDeleteOpen] = useState(false);
+  const [isBatchAvailabilityOpen, setIsBatchAvailabilityOpen] = useState(false);
 
   // When the bar goes away under the keyboard focus: the header's box, or with no rows left the
   // list's first control, so the focus doesn't fall to the page.
@@ -1605,6 +1662,16 @@ function EnvironmentVariablesListPage({ loaderData }: { loaderData: ListPageLoad
                       variant: "secondary/small",
                       ...compareSelectedLink(compareSelectedPath(selectedRows)),
                     },
+                    ...(availabilityEnabled
+                      ? [
+                          {
+                            label: "Available in…",
+                            icon: AdjustmentsHorizontalIcon,
+                            variant: "secondary/small" as const,
+                            onClick: () => setIsBatchAvailabilityOpen(true),
+                          },
+                        ]
+                      : []),
                     {
                       label: "Delete",
                       icon: TrashIcon,
@@ -1613,6 +1680,14 @@ function EnvironmentVariablesListPage({ loaderData }: { loaderData: ListPageLoad
                     },
                   ]}
                 />
+                {availabilityEnabled && (
+                  <BatchAvailabilityDialog
+                    selected={selectedRows}
+                    isOpen={isBatchAvailabilityOpen}
+                    setIsOpen={setIsBatchAvailabilityOpen}
+                    restoreFocus={focusListStart}
+                  />
+                )}
                 <BatchDeleteDialog
                   selected={selectedRows}
                   isOpen={isBatchDeleteOpen}

@@ -16,14 +16,15 @@ type RefusalEnvironment = WriteCheckEnvironment & {
 };
 
 /**
- * Why a batch delete was refused: what was refused and why, for every refused environment. The
- * keys come from this project's variables, never from the submission.
+ * Why a batch delete (or other batch change) was refused: what was refused and why, for every
+ * refused environment. The keys come from this project's variables, never from the submission.
  */
 export async function batchDeleteRefusalMessage(
   prisma: PrismaClientOrTransaction,
   projectId: string,
   values: DeleteEnvironmentVariableValue[],
-  refused: RefusedEnvironment<RefusalEnvironment>[]
+  refused: RefusedEnvironment<RefusalEnvironment>[],
+  verb: "delete" | "change" = "delete"
 ): Promise<string> {
   const notFoundIds = new Set(refused.flatMap((r) => (r.reason === "notFound" ? r.id : [])));
   const notFoundVariableIds = [
@@ -45,9 +46,9 @@ export async function batchDeleteRefusalMessage(
       case "notFound":
         return [];
       case "noPermission":
-        return `You don't have permission to delete environment variables in ${environmentFullTitle(r.environment)}.`;
+        return `You do not have permission to ${verb} environment variables in ${environmentFullTitle(r.environment)}.`;
       case "notOwner":
-        return "A Development environment that belongs to another member isn't writable by you.";
+        return "A Development environment that belongs to another member is not writable by you.";
     }
   });
   if (notFoundIds.size > 0) {
@@ -55,10 +56,10 @@ export async function batchDeleteRefusalMessage(
     const more = notFoundKeys.length - REFUSAL_NAMED_KEYS;
     reasons.push(
       notFoundKeys.length === 0
-        ? "A selected value's environment wasn't found in this project."
-        : `The environment of ${named}${more > 0 ? ` and ${more} more` : ""} wasn't found. It may be an archived branch.`
+        ? "A selected value's environment was not found in this project."
+        : `The environment of ${named}${more > 0 ? ` and ${more} more` : ""} was not found. It may be an archived branch.`
     );
   }
 
-  return `Nothing was deleted. ${[...new Set(reasons)].join(" ")}`;
+  return `Nothing was ${{ delete: "deleted", change: "changed" }[verb]}. ${[...new Set(reasons)].join(" ")}`;
 }

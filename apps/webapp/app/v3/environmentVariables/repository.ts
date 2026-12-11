@@ -1,5 +1,6 @@
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
 import { z } from "zod";
+import type { AvailabilityCounts } from "./bulkAvailability";
 
 export const EnvironmentVariableKey = z
   .string()
@@ -113,6 +114,16 @@ export type DeleteValuesResult =
       deleted: Array<{ id: string; key: string; environmentId: string }>;
     }
   | Failure;
+
+export const SetAvailabilityValues = z
+  .array(DeleteEnvironmentVariableValue)
+  .min(1, "Select at least one value.")
+  .max(
+    DELETE_ENVIRONMENT_VARIABLE_VALUES_LIMIT,
+    `At most ${DELETE_ENVIRONMENT_VARIABLE_VALUES_LIMIT} values can be changed at once.`
+  );
+
+export type SetValuesAvailabilityResult = ({ success: true } & AvailabilityCounts) | Failure;
 
 /** The most values one copy takes. */
 export const COPY_ENVIRONMENT_VARIABLE_VALUES_LIMIT = 100;

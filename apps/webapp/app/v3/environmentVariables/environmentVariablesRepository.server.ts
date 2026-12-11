@@ -53,7 +53,18 @@ import type {
   PreparedEnvironmentWrite,
 } from "~/services/environmentEncryption/service.server";
 import { deduplicateVariableArray } from "../deduplicateVariableArray.server";
-import { availabilityColumns, type EnvironmentVariableAvailability } from "./availability";
+import {
+  availabilityColumns,
+  effectiveAvailability,
+  type EnvironmentVariableAvailability,
+} from "./availability";
+import { availabilityReading, type AvailabilityFilter } from "./availabilityView";
+import {
+  availabilityForChoice,
+  availabilityOutcome,
+  emptyAvailabilityCounts,
+  isChange,
+} from "./bulkAvailability";
 import {
   ENVIRONMENT_VARIABLE_KEY_TOO_LONG_ERROR,
   isBlacklistedVariable,
@@ -79,6 +90,7 @@ import {
   HIDDEN_FROM_BUILDS_ERROR,
   type Repository,
   type Result,
+  type SetValuesAvailabilityResult,
 } from "./repository";
 
 function secretKeyProjectPrefix(projectId: string) {
@@ -258,6 +270,9 @@ function settingsChange(previous: { isSecret: boolean }, written: WrittenValue):
 }
 
 const RUNS_ONLY_COLUMNS = { availableInRuns: true, availableInBuilds: false };
+
+/** Development has no builds: a bulk change only ever gives its values runs. */
+const DEVELOPMENT_AVAILABILITY_WRITE = { availableInRuns: true };
 
 /** Development has no builds: a copy out of it only carries a Builds only value, and one into it is always in runs. */
 function copiedAvailability(
@@ -2285,6 +2300,131 @@ export class EnvironmentVariablesRepository implements Repository {
       return { success: true as const, deleted };
     } catch (error) {
       return writeFailure(error, "deleteValues", projectId);
+    }
+  }
+
+  /** A value that is already gone is left out. The caller authorizes every environment first. */
+  async setValuesAvailability(
+    projectId: string,
+    options: {
+      values: DeleteEnvironmentVariableValue[];
+      choice: AvailabilityFilter;
+      userId: string;
+    }
+  ): Promise<SetValuesAvailabilityResult> {
+    const variableIds = [...new Set(options.values.map((value) => value.id))];
+    const environmentIds = [...new Set(options.values.map((value) => value.environmentId))];
+    const auditedProject = auditLogs.isRecordingEnabled()
+      ? await this.#readAuditedProject(projectId, environmentIds)
+      : null;
+    const after = availabilityColumns(availabilityForChoice(options.choice));
+
+    try {
+      const outcome = await $transaction(
+        this.prismaClient,
+        "set env var values availability",
+        async (tx) => {
+          const variables = new Map(
+            (
+              await tx.environmentVariable.findMany({
+                where: { projectId, id: { in: boundedIn(variableIds) } },
+                select: { id: true, key: true },
+              })
+            ).map((variable) => [variable.id, variable])
+          );
+          await lockVariableKeys(
+            tx,
+            projectId,
+            [...variables.values()].map((variable) => variable.key)
+          );
+          const rows = await tx.environmentVariableValue.findMany({
+            where: {
+              variable: { projectId },
+              OR: options.values.map((value) => ({
+                variableId: value.id,
+                environmentId: value.environmentId,
+              })),
+            },
+            select: {
+              id: true,
+              variableId: true,
+              environmentId: true,
+              isProxyOnly: true,
+              proxyConfig: true,
+              availableInRuns: true,
+              availableInBuilds: true,
+              environment: { select: { type: true, parentEnvironmentId: true } },
+            },
+          });
+          const vault = await effectiveVaultPolicies(
+            tx,
+            rows,
+            rows.map((row) => ({
+              id: row.environmentId,
+              parentEnvironmentId: row.environment.parentEnvironmentId,
+            }))
+          );
+
+          const counts = emptyAvailabilityCounts();
+          const changes: EnvironmentVariableChange[] = [];
+          const deployedIds: string[] = [];
+          const developmentIds: string[] = [];
+          for (const row of rows) {
+            const environmentType = row.environment.type;
+            const inVault = vault.has(storedValueKey(row.variableId, row.environmentId));
+            const result = availabilityOutcome(
+              {
+                inVault,
+                environmentType,
+                reading: availabilityReading(
+                  effectiveAvailability(row, { inVault, environmentType })
+                ),
+              },
+              options.choice
+            );
+            counts[result]++;
+            if (!isChange(result)) continue;
+            const isDevelopment = result === "developmentRuns";
+            (isDevelopment ? developmentIds : deployedIds).push(row.id);
+            changes.push({
+              action: "envvar.updated",
+              variable: variables.get(row.variableId)!,
+              environmentId: row.environmentId,
+              changes: availabilityChange(row, {
+                ...row,
+                ...(isDevelopment ? DEVELOPMENT_AVAILABILITY_WRITE : after),
+              }),
+            });
+          }
+          const written = {
+            version: { increment: 1 },
+            lastUpdatedBy: { type: "user", userId: options.userId },
+          };
+          if (deployedIds.length > 0) {
+            await tx.environmentVariableValue.updateMany({
+              where: { id: { in: boundedIn(deployedIds) } },
+              data: { ...after, ...written },
+            });
+          }
+          if (developmentIds.length > 0) {
+            await tx.environmentVariableValue.updateMany({
+              where: { id: { in: boundedIn(developmentIds) } },
+              data: { ...DEVELOPMENT_AVAILABILITY_WRITE, ...written },
+            });
+          }
+          return { changes, counts };
+        }
+      );
+
+      if (!outcome) {
+        return { success: false as const, error: "Something went wrong" };
+      }
+      if (auditedProject) {
+        recordEnvironmentVariableChanges(projectId, auditedProject, outcome.changes);
+      }
+      return { success: true as const, ...outcome.counts };
+    } catch (error) {
+      return writeFailure(error, "setValuesAvailability", projectId);
     }
   }
 

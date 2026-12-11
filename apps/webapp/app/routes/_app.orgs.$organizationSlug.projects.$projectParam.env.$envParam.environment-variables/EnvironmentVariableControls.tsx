@@ -45,6 +45,7 @@ import type { EnvironmentVariablesEnvironment } from "~/presenters/v3/environmen
 import { v3EnvironmentVariablesPath } from "~/utils/pathBuilder";
 import type { EnvironmentVariablesFilter } from "~/v3/environmentVariables/environmentFilter";
 import { parseEnvironmentVariableForm } from "~/v3/environmentVariables/forms";
+import { AVAILABILITY_CHOICES } from "~/v3/environmentVariables/bulkAvailability";
 import { attentionPagePath } from "~/v3/environmentVariables/attention";
 import {
   deleteValueDialog,
@@ -54,6 +55,7 @@ import {
   DeleteEnvironmentVariableValue,
   DeleteEnvironmentVariableValues,
   EditEnvironmentVariableValue,
+  SetAvailabilityValues,
 } from "~/v3/environmentVariables/repository";
 
 // What the environment variables list and the key panel share: the page's loader data, the
@@ -194,6 +196,12 @@ export const schema = z.discriminatedUnion("action", [
     // The key open in the key panel when the delete was made, to return to it.
     panelKey: z.string().optional(),
     values: DeleteEnvironmentVariableValues,
+  }),
+  z.object({
+    action: z.literal("set-values-availability"),
+    panelKey: z.string().optional(),
+    availability: z.enum(AVAILABILITY_CHOICES),
+    values: SetAvailabilityValues,
   }),
   z.object({
     action: z.literal("update-vercel-sync"),
