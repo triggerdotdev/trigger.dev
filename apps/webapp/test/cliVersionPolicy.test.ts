@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  cliReadsBuildEnvVars,
   cliVersionPolicyFor,
   evaluateCliVersion,
   DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION,
@@ -70,8 +71,7 @@ describe("parseEnvvarAvailabilityCliVersion", () => {
   });
 
   // Catches: an override being ignored, or "v4.10.1" rendering as "CLI vv4.10.1".
-  it("coerces an override to the full version", () => {
-    expect(parseEnvvarAvailabilityCliVersion("4.10")).toBe("4.10.0");
+  it("normalizes an override", () => {
     expect(parseEnvvarAvailabilityCliVersion(" v4.10.1 ")).toBe("4.10.1");
     expect(cliVersionLabel(parseEnvvarAvailabilityCliVersion("v4.10.1"))).toBe("CLI v4.10.1");
   });
@@ -85,5 +85,21 @@ describe("parseEnvvarAvailabilityCliVersion", () => {
   it("falls back to 4.10.0 for a value that isn't a version", () => {
     expect(parseEnvvarAvailabilityCliVersion("latest")).toBe("4.10.0");
     expect(parseEnvvarAvailabilityCliVersion("4.l0.0")).toBe("4.10.0");
+    // Catches: "4.9" letting CLIs 4.9.0 to 4.9.6 count as reading build variables.
+    expect(parseEnvvarAvailabilityCliVersion("4.9")).toBe("4.10.0");
+  });
+});
+
+describe("cliReadsBuildEnvVars", () => {
+  // Catches: a CLI that still reads /envvars, or one that sent no usable version, treated as one
+  // that reads build variables.
+  it("counts only release versions at or above the minimum", () => {
+    for (const version of ["4.9.7", "v4.9.7", "4.9.8-rc.1", "4.10.0-beta.1", "4.10.0", "5.0.0"]) {
+      expect(cliReadsBuildEnvVars(version, "4.9.7"), version).toBe(true);
+    }
+    for (const version of ["4.9.6", "4.9.7-rc.1", "0.0.0-prerelease-1", "latest", "", null]) {
+      expect(cliReadsBuildEnvVars(version, "4.9.7"), String(version)).toBe(false);
+    }
+    expect(cliReadsBuildEnvVars("4.9.7-rc.2", "4.9.7-rc.1")).toBe(true);
   });
 });

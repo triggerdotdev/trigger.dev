@@ -101,12 +101,18 @@ export function checkCliVersion(
 
 export const DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION = "4.10.0";
 
+/** Missing and malformed versions, and prereleases below `minimum`, don't count. */
+export function cliReadsBuildEnvVars(cliVersion: string | null | undefined, minimum: string) {
+  const parsed = cliVersion ? semver.parse(cliVersion) : null;
+  return !!parsed && semver.gte(parsed, minimum);
+}
+
 export function parseEnvvarAvailabilityCliVersion(raw: string | undefined): string {
   const value = raw?.trim();
   if (!value) return DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION;
 
-  const version =
-    semver.valid(value) ?? (/^v?\d+(\.\d+)?$/.test(value) ? semver.coerce(value)?.version : null);
+  // A full version only: "4.9" read as 4.9.0 would give build-only keys to CLIs that can't use them.
+  const version = semver.valid(value);
   if (version) return version;
 
   logger.error("Ignoring ENVVAR_AVAILABILITY_CLI_VERSION: it is not a semver version", {

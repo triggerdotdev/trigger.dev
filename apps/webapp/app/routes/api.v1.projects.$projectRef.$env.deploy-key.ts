@@ -1,7 +1,6 @@
 import { type ActionFunctionArgs, json } from "@remix-run/server-runtime";
 import { BuildRuntime, type GetProjectEnvResponse } from "@trigger.dev/core/v3";
 import cuid from "cuid";
-import * as semver from "semver";
 import { z } from "zod";
 import { prisma } from "~/db.server";
 import { env as processEnv } from "~/env.server";
@@ -16,15 +15,11 @@ import { logger } from "~/services/logger.server";
 import { personalAccessTokenUnauthorizedResponse } from "~/services/personalAccessToken.server";
 import { generateAdditionalApiKey } from "~/utils/apiKeys";
 import { apiKeyPresetOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
+import { cliReadsBuildEnvVars } from "~/v3/cliVersionPolicy.server";
+import { envvarAvailabilityCliVersion } from "~/v3/cliVersionPolicyInstance.server";
 
 // Covers a slow deploy's queue, build and indexing timeouts back to back.
 const DEPLOY_KEY_TTL_MS = 2 * 60 * 60_000;
-// The first CLI whose deploys and image indexing read /build-envvars; older ones need read:envvars.
-const BUILD_ENVVARS_CLI_VERSION = "4.10.0";
-const readsBuildEnvVars = (cliVersion: string | null) => {
-  const parsed = cliVersion ? semver.parse(cliVersion) : null;
-  return !!parsed && semver.gte(parsed, BUILD_ENVVARS_CLI_VERSION);
-};
 const DEPLOY_ONLY_PRESET_ID = "DEPLOY_ONLY";
 // The grants of the DEPLOY_ONLY API key preset, before and from the org's build env vars cutoff.
 const deployOnlyScopes = (variables: "envvars" | "buildEnvVars") => [
@@ -131,8 +126,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
         issuedBy: "SYSTEM",
         presetId: DEPLOY_ONLY_PRESET_ID,
         scopes: deployOnlyScopes(
+          // Older CLIs read /envvars while deploying and indexing, so they need read:envvars.
           deployReadsBuildEnvVarsOnly &&
-            readsBuildEnvVars(request.headers.get("x-trigger-cli-version"))
+            cliReadsBuildEnvVars(
+              request.headers.get("x-trigger-cli-version"),
+              envvarAvailabilityCliVersion
+            )
             ? "buildEnvVars"
             : "envvars"
         ),
