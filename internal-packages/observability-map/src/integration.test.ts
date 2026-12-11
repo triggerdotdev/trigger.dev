@@ -392,10 +392,10 @@ describe("the third road in, turbo", () => {
   it("keeps its test task out of the turbo cache", () => {
     const config = readFileSync(resolve(__dirname, "../turbo.json"), "utf8");
     // Comments are legal in turbo.json and this one carries the reasoning, so strip them to parse.
-    const pipeline = JSON.parse(config.replace(/^\s*\/\/.*$/gm, "")) as {
-      pipeline?: { test?: { cache?: boolean } };
+    const turboConfig = JSON.parse(config.replace(/^\s*\/\/.*$/gm, "")) as {
+      tasks?: { test?: { cache?: boolean } };
     };
-    expect(pipeline.pipeline?.test?.cache).toBe(false);
+    expect(turboConfig.tasks?.test?.cache).toBe(false);
   });
 });
 
