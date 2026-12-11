@@ -416,14 +416,15 @@ end
 }
 
 /**
- * The gate helpers, with or without gate parking (see RunQueueOptions.gateSkipAhead.park).
- * Without it the text is the one every script has always spliced, so a queue with parking off
- * runs the same scripts as before. With it, a run parked at a full pool waits in
- * <pool>:waiters, and a slot freed in that pool wakes the oldest few (see __poolWake).
+ * The gate helpers in four parts. Every script but the two dequeue scripts splices them whole,
+ * via queueGatesLuaHelpers. The dequeue scripts splice parking and reconcile near the top, and
+ * gateKeys and admit (used only by their admit loops) after their exits that admit nothing, so
+ * a dequeue that admits nothing does not build them. Nothing in parking or reconcile may call a
+ * helper in gateKeys or admit; assertGatePartsOrder checks this when the module loads.
  */
-function queueGatesLuaHelpers(park: boolean): string {
+function queueGatesLuaHelperParts(park: boolean) {
   const ifPark = (lua: string) => (park ? lua : "");
-  return `${ifPark(`
+  const parking = ifPark(`
 -- Gate parking. A sub-queue whose head is blocked at a full gate pool is parked in its ckIndex
 -- and waits in the pool's waiters zset (__waitersKey), scored by its head run. The member is <master queue key>|<queue>:ck:<key>
 -- without the key prefix, and without the org/proj/env part, which is the pool's own. A slot
@@ -526,7 +527,8 @@ local function __poolWake(setKey, keyPrefix, count)
     end
   end
 end
-`)}
+`);
+  const gateKeys = `
 local function __gateKeys(gatesKeyPrefix, msg, gate)
   local base = gatesKeyPrefix .. '{org:' .. msg.orgId .. '}:proj:' .. msg.projectId .. ':env:' .. msg.environmentId .. ':queue:' .. gate.queue
   local gateKey = gate.concurrencyKey
@@ -538,9 +540,8 @@ local function __gateKeys(gatesKeyPrefix, msg, gate)
     variant = base .. ':ck:' .. gateKey
   end
   return base, variant, gateKey
-end
-
--- Reconcile bounds and counters for one script execution. The dequeue scripts build
+end`;
+  const reconcile = `-- Reconcile bounds and counters for one script execution. The dequeue scripts build
 -- this from ARGV before the helper splice and thread it through the admit checks;
 -- enqueue fast paths pass nil and never reconcile. Every pass and prune is tallied
 -- here and rides back on the reply's third slot, so the caller can meter reconcile
@@ -634,9 +635,8 @@ local function __gateReconcile(setKey, msgKeyPrefix, reconcileKeyPrefix, rc, kin
     rc.unblocked = rc.unblocked + 1
   end${ifPark(`
   if pruned > 0 and reconcileKeyPrefix then __poolWake(setKey, reconcileKeyPrefix, pruned + 2) end`)}
-end
-
--- Per-key override key for a concurrency-key variant: <base>:ckLimit:<key>. Queue names
+end`;
+  const admit = `-- Per-key override key for a concurrency-key variant: <base>:ckLimit:<key>. Queue names
 -- never contain ':', so the first ':ck:' is the variant delimiter, and the result cannot
 -- coincide with any run's queue or queue-derived key whatever the key value contains.
 local function __ckLimitKeyFromVariant(variant)
@@ -837,10 +837,47 @@ local function __gateQueuedDeltaRaw(gatesKeyPrefix, rawPayload, delta)
   if not ok then return end
   __gateQueuedDelta(gatesKeyPrefix, msg, delta)
 end`;
+  return { parking, gateKeys, reconcile, admit };
+}
+
+/**
+ * The gate helpers, with or without gate parking (see RunQueueOptions.gateSkipAhead.park).
+ * Without it the text is the one every script has always spliced, so a queue with parking off
+ * runs the same scripts as before. With it, a run parked at a full pool waits in
+ * <pool>:waiters, and a slot freed in that pool wakes the oldest few (see __poolWake).
+ */
+function queueGatesLuaHelpers(park: boolean): string {
+  const { parking, gateKeys, reconcile, admit } = queueGatesLuaHelperParts(park);
+  return `${parking}${gateKeys}\n\n${reconcile}\n\n${admit}`;
 }
 
 const QUEUE_GATES_LUA_HELPERS = queueGatesLuaHelpers(false);
 const QUEUE_GATES_PARK_LUA_HELPERS = queueGatesLuaHelpers(true);
+const QUEUE_GATES_LUA_PARTS = queueGatesLuaHelperParts(false);
+const QUEUE_GATES_PARK_LUA_PARTS = queueGatesLuaHelperParts(true);
+
+/**
+ * Throws if parking or reconcile calls a function defined in gateKeys or admit. The dequeue
+ * scripts define those after their exits, so such a call would fail in Redis, and only on the
+ * path that makes it.
+ */
+function assertGatePartsOrder(parts: ReturnType<typeof queueGatesLuaHelperParts>) {
+  const late = [...`${parts.gateKeys}\n${parts.admit}`.matchAll(/^local function (\w+)/gm)].map(
+    (match) => match[1]
+  );
+  const early = `${parts.parking}\n${parts.reconcile}`
+    .split("\n")
+    .filter((line) => !/^\s*--/.test(line))
+    .join("\n");
+  const misplaced = late.filter((name) => new RegExp(`\\b${name}\\b`).test(early));
+  if (misplaced.length > 0) {
+    throw new Error(
+      `Gate helpers used before the dequeue scripts define them: ${misplaced.join(", ")}`
+    );
+  }
+}
+assertGatePartsOrder(QUEUE_GATES_LUA_PARTS);
+assertGatePartsOrder(QUEUE_GATES_PARK_LUA_PARTS);
 
 /** Suffix of the gate-parking variant of a script, e.g. acknowledgeMessageGatePark. */
 const GATE_PARK_SUFFIX = "GatePark";
@@ -5944,6 +5981,7 @@ export class RunQueue {
    */
   #registerCommands(park: boolean) {
     const gatesLua = park ? QUEUE_GATES_PARK_LUA_HELPERS : QUEUE_GATES_LUA_HELPERS;
+    const gateParts = park ? QUEUE_GATES_PARK_LUA_PARTS : QUEUE_GATES_LUA_PARTS;
     const parkLua = (lua: string) => (park ? lua : "");
     const parkVariants = new Set<string>();
     const defineCommand = (name: string, definition: { numberOfKeys?: number; lua: string }) => {
@@ -6620,7 +6658,7 @@ local reconcileLockTtl = tonumber(ARGV[12]) or 10
 local reconcileMaxPasses = tonumber(ARGV[13]) or 2
 ${workerQueuePushStateLua()}
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${gatesLua}
+${gateParts.parking}${gateParts.reconcile}
 local __reconcile = __reconcileNew(reconcileEnabled, reconcileScanCount, reconcileLockTtl, reconcileMaxPasses)
 -- Sample-at-return: the gauge is computed once, by the return wrapper, so every
 -- exit emits the state as of that exit (post-admission on the success path) and
@@ -6693,6 +6731,8 @@ if #messages == 0 then
 end
 
 ${workerQueuePushHelpersLua(14, 15)}
+${gateParts.gateKeys}
+${gateParts.admit}
 local results = {}
 local dequeuedCount = 0
 
@@ -6837,7 +6877,8 @@ local RECONCILE_PASS_CEILING = 30
 local __skipExhausted = false
 local gateSkipped = 0
 ${QUEUE_METRICS_GAUGE_PRELUDE}
-${gatesLua}${parkLua(`
+${gateParts.parking}${gateParts.reconcile}
+${parkLua(`
 -- Gate parking: a gate-blocked sub-queue comes back after parked / parkRate seconds, 1s to
 -- parkMaxMs and no later than its head's TTL, where parked is how many sub-queues of this
 -- queue are not yet due (counted once a call). It also waits on its pool (see __poolWake).
@@ -7054,6 +7095,8 @@ if #ckQueues == 0 then
 end
 
 ${workerQueuePushHelpersLua(15, 16)}
+${gateParts.gateKeys}
+${gateParts.admit}
 local results = {}
 local dequeuedCount = 0
 
