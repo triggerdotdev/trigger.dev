@@ -144,6 +144,24 @@ function createRunEngine() {
       processWorkerQueueDebounceMs: env.RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS,
       scriptMetricsEnabled: env.RUN_ENGINE_RUN_QUEUE_SCRIPT_METRICS_ENABLED === "1",
       dequeueBlockingTimeoutSeconds: env.RUN_ENGINE_DEQUEUE_BLOCKING_TIMEOUT_SECONDS,
+      // Global flags first, read per pop from the in-memory flag snapshot, so no query. Off until
+      // the first snapshot loads, so a stored global false holds through a restart.
+      blockingPopPoolEnabled: () => {
+        const flags = globalFlagsRegistry.current();
+        if (!flags) return false;
+        return (
+          flags[FEATURE_FLAG.blockingPopPoolEnabled] ??
+          env.RUN_ENGINE_BLOCKING_POP_POOL_ENABLED === "1"
+        );
+      },
+      blockingPopDeadlineEnabled: () => {
+        const flags = globalFlagsRegistry.current();
+        if (!flags) return false;
+        return (
+          flags[FEATURE_FLAG.blockingPopDeadlineEnabled] ??
+          env.RUN_ENGINE_BLOCKING_POP_DEADLINE_ENABLED === "1"
+        );
+      },
       // Read before every sweep, from the in-memory flag snapshot, so the global flag changes the
       // interval without a restart and adds no query. Unset returns undefined: the env interval is
       // then used as given, not clamped to the flag's bounds.

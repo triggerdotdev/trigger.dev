@@ -317,6 +317,8 @@ export class RunEngine {
       processWorkerQueueDebounceMs: options.queue?.processWorkerQueueDebounceMs,
       scriptMetricsEnabled: options.queue?.scriptMetricsEnabled,
       dequeueBlockingTimeoutSeconds: options.queue?.dequeueBlockingTimeoutSeconds,
+      blockingPopPoolEnabled: options.queue?.blockingPopPoolEnabled,
+      blockingPopDeadlineEnabled: options.queue?.blockingPopDeadlineEnabled,
       meter: options.meter,
       ttlSystem: options.queue?.ttlSystem?.disabled
         ? undefined

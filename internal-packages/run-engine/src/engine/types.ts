@@ -191,6 +191,10 @@ export type RunEngineOptions = {
       "parentQueueLimit" | "tracer" | "biases" | "reuseSnapshotCount" | "maximumEnvCount"
     >;
     dequeueBlockingTimeoutSeconds?: number;
+    /** See RunQueueOptions.blockingPopPoolEnabled. */
+    blockingPopPoolEnabled?: () => boolean;
+    /** See RunQueueOptions.blockingPopDeadlineEnabled. */
+    blockingPopDeadlineEnabled?: () => boolean;
     concurrencySweeper?: {
       scanSchedule?: string;
       processMarkedSchedule?: string;

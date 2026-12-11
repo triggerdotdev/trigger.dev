@@ -89,6 +89,36 @@ const SemanticAttributes = {
 /** TTL for gate queued counters: refreshed on every delta and on every read, so an
  * active or observed gate never re-anchors; the Lua helper inlines the same value. */
 const GATE_QUEUED_COUNTER_TTL_SECONDS = 86400;
+/** Idle blocking-pop connections kept per RunQueue. Pops are not capped: one that finds no idle
+ * connection opens a new one, and a release past this many closes it. */
+const MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS = 50;
+/** A pooled connection idle longer than this is closed, not reused: a link a NAT or load balancer
+ * dropped silently still reports ready, and a BLPOP on it would hang until TCP gives up. */
+const MAX_IDLE_BLOCKING_DEQUEUE_CLIENT_MS = 30_000;
+/** How often idle blocking-pop connections are checked when no pop comes along to do it. */
+const BLOCKING_POP_IDLE_REAP_INTERVAL_MS = 15_000;
+/**
+ * Puts a run whose BLPOP reply came after its pop's deadline back at the head of its worker queue,
+ * once. The token makes a resend after a reconnect a no-op, and a run whose message is gone
+ * (acked, cancelled or expired meanwhile) is not put back.
+ * KEYS: worker queue, token, message. ARGV: message key, token TTL in seconds.
+ * Returns 1 requeued, 0 already requeued by an earlier send, -1 message gone.
+ */
+const REQUEUE_LATE_BLOCKING_POP_LUA = `
+if redis.call('EXISTS', KEYS[3]) == 0 then return -1 end
+if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[2]) then return 0 end
+redis.call('LPUSH', KEYS[1], ARGV[1])
+return 1
+`;
+/** Outlives any ioredis resend of the requeue (20 retries, each up to a 10 s connect). */
+const LATE_REQUEUE_TOKEN_TTL_SECONDS = 600;
+/**
+ * How long past its own timeout a blocking pop waits for Redis to answer. A connection whose link
+ * died silently still reports ready, and Redis never sees the BLPOP, so its timeout never fires.
+ */
+const BLOCKING_POP_DEADLINE_MARGIN_MS = 5_000;
+/** Node clamps a longer timer delay to 1 ms, which would cut a healthy pop at once. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /** Concurrency sets the sweeper processes at once from one SCAN page (the old COUNT 10 page width). */
 export const SWEEPER_SET_CONCURRENCY = 10;
@@ -1866,6 +1896,19 @@ export type RunQueueOptions = {
   /** When set, enqueue/dequeue/ack/nack/dlq emit queue-metrics events (gated on the emitter's flag). */
   queueMetrics?: RunQueueMetricsEmitter;
   dequeueBlockingTimeoutSeconds?: number;
+  /**
+   * Read on every blocking pop: reuse idle connections instead of opening one per pop. Off when
+   * unset. Only pops that blockingPopDeadlineEnabled covers are pooled: a pooled connection can
+   * have died silently, and only the deadline gets a pop off it.
+   */
+  blockingPopPoolEnabled?: () => boolean;
+  /**
+   * Read on every blocking pop: give up on a pop with no reply by its timeout plus a margin, so a
+   * connection whose link died silently doesn't hang it. A run whose reply still arrives after that
+   * point is put back on its worker queue; one whose reply never arrives is left to the
+   * stranded-run reclaim. Off when unset.
+   */
+  blockingPopDeadlineEnabled?: () => boolean;
   concurrencySweeper?: {
     scanSchedule?: string;
     scanJitterInMs?: number;
@@ -1985,6 +2028,14 @@ export class RunQueue {
   private shardCount: number;
   private counterTtlSeconds: number;
   private abortController: AbortController;
+  // BLPOP holds its connection until it returns, so each concurrent blocking pop needs its own.
+  // Reusing them saves a connect, TLS handshake, AUTH and QUIT per pop.
+  // Oldest first; a pop takes the most recently returned one.
+  #idleBlockingDequeueClients: { client: Redis; idleSince: number }[] = [];
+  #idleBlockingDequeueClientReaper: ReturnType<typeof globalThis.setInterval>;
+  private _blockingPopConnections: Counter;
+  private _blockingPopDiscards: Counter;
+  private _blockingPopDeadlines: Counter;
   private worker: Worker<typeof workerCatalog>;
   private workerQueueResolver: WorkerQueueResolver;
   private _observableWorkerQueues: Set<string> = new Set();
@@ -2141,8 +2192,39 @@ export class RunQueue {
       unit: "passes",
       valueType: ValueType.INT,
     });
+    this._blockingPopConnections = this._meter.createCounter("runqueue.blocking_pop.connections", {
+      description:
+        "Connections blocking worker-queue pops ran on, by whether a pooled one was reused",
+      unit: "connections",
+      valueType: ValueType.INT,
+    });
+    this._blockingPopDiscards = this._meter.createCounter("runqueue.blocking_pop.discards", {
+      description: "Blocking-pop connections closed instead of pooled or reused, by reason",
+      unit: "connections",
+      valueType: ValueType.INT,
+    });
+    this._blockingPopDeadlines = this._meter.createCounter("runqueue.blocking_pop.deadlines", {
+      description:
+        "Blocking pops that passed their deadline, and what happened to replies that arrived after it, by event",
+      unit: "pops",
+      valueType: ValueType.INT,
+    });
+    this._meter
+      .createObservableGauge("runqueue.blocking_pop.idle_connections", {
+        description: "Idle pooled blocking-pop connections",
+        unit: "connections",
+        valueType: ValueType.INT,
+      })
+      .addCallback((result) => result.observe(this.#idleBlockingDequeueClients.length));
 
     this.abortController = new AbortController();
+    // Closes stale idle connections, and all of them once pooling is off, when no pop comes along
+    // to do it.
+    this.#idleBlockingDequeueClientReaper = globalThis.setInterval(
+      () => this.#reapIdleBlockingDequeueClients(),
+      BLOCKING_POP_IDLE_REAP_INTERVAL_MS
+    );
+    this.#idleBlockingDequeueClientReaper.unref();
 
     this.keys = options.keys;
     this.queueSelectionStrategy = options.queueSelectionStrategy;
@@ -3441,6 +3523,7 @@ export class RunQueue {
 
   async quit() {
     this.abortController.abort();
+    clearInterval(this.#idleBlockingDequeueClientReaper);
 
     await Promise.all([
       this.subscriber.unsubscribe(),
@@ -3448,6 +3531,9 @@ export class RunQueue {
       this.subscriber.quit(),
       this.luaDebugSubscriber.quit(),
       this.worker.stop(),
+      // Idle connections have no pop in flight, so close them without a QUIT round trip: a socket
+      // that silently stopped answering would otherwise hold up shutdown.
+      ...this.#idleBlockingDequeueClients.splice(0).map(({ client }) => client.disconnect()),
     ]);
 
     await this.redis.quit();
@@ -5003,11 +5089,29 @@ export class RunQueue {
         : { workerQueues, workerQueueKeys };
 
     if (blockingPop) {
-      const blockingClient = this.#createBlockingDequeueClient();
-      async function cleanup() {
-        await blockingClient.quit();
-      }
-      this.abortController.signal.addEventListener("abort", cleanup);
+      // A timeout of 0 blocks for as long as Redis has nothing, and one too long for a Node timer
+      // keeps blocking too: neither gets a deadline.
+      const deadlineMs = blockingPopTimeoutSeconds * 1000 + BLOCKING_POP_DEADLINE_MARGIN_MS;
+      // Each flag is read once, so the whole pop sees one setting.
+      const deadlineEnabled = this.#blockingPopDeadlineEnabled();
+      // A reused connection may have died silently, and only the deadline gets a pop off one.
+      const poolingEnabled = deadlineEnabled && this.#blockingPopPoolEnabled();
+      const deadlineArmed =
+        blockingPopTimeoutSeconds > 0 && deadlineMs <= MAX_TIMER_DELAY_MS && deadlineEnabled;
+      const pooled = deadlineArmed && poolingEnabled;
+      const blockingClient = this.#acquireBlockingDequeueClient(pooled, poolingEnabled);
+      // Not quit(): Redis holds a QUIT until the blocked BLPOP returns, so a run pushed in the
+      // meantime would be popped for a caller that is shutting down. A run Redis pops in the same
+      // pass in which it reads the close is still dropped (Redis doesn't reply to a closing
+      // client); the stranded-run reclaim recovers it.
+      const closeOnAbort = () => blockingClient.disconnect();
+      this.abortController.signal.addEventListener("abort", closeOnAbort);
+      // Only a connection whose BLPOP returned goes back to the pool: after an error it may
+      // still be blocked server-side.
+      let reusable = false;
+      let deadlinePassed = false;
+      let blpopSettled = false;
+      let deadlineTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
 
       const result = await this.#trace("popMessageFromWorkerQueue", async (span) => {
         span.setAttributes({
@@ -5015,7 +5119,55 @@ export class RunQueue {
           blockingPopTimeoutSeconds,
           blocking: true,
         });
-        const popped = await blockingClient.blpop(...workerQueueKeys, blockingPopTimeoutSeconds);
+        const blpop = blockingClient.blpop(...workerQueueKeys, blockingPopTimeoutSeconds).then(
+          (popped) => {
+            blpopSettled = true;
+            // The deadline already returned empty, but Redis had popped a run: the socket stays
+            // readable for a moment after disconnect(). Put the run back.
+            if (deadlinePassed && popped) {
+              void this.#requeueLateBlockingPop(popped, workerQueueKeys, queueAttributes);
+              return null;
+            }
+            return popped;
+          },
+          (error) => {
+            blpopSettled = true;
+            // Shutting down: closeOnAbort closed the connection under the BLPOP. Or the deadline
+            // below gave up on it.
+            if (this.abortController.signal.aborted || deadlinePassed) return null;
+            throw error;
+          }
+        );
+        // No answer well past the BLPOP's own timeout: the link is dead. Close the connection and
+        // return empty, like a timeout.
+        const deadline = deadlineArmed
+          ? new Promise<null>((resolve) => {
+              // The global timer: this module's setTimeout is the promise one.
+              deadlineTimer = globalThis.setTimeout(() => {
+                // After an event-loop stall the reply can already be waiting in the socket, and
+                // Node runs due timers before it reads sockets. Give up only after the next read.
+                globalThis.setImmediate(() => {
+                  if (blpopSettled) return;
+                  deadlinePassed = true;
+                  this._blockingPopDeadlines.add(1, { event: "passed" });
+                  this.logger.warn(
+                    "RunQueue blocking pop passed its deadline, closing connection",
+                    {
+                      ...queueAttributes,
+                      blockingPopTimeoutSeconds,
+                      deadlineMs,
+                      service: this.name,
+                    }
+                  );
+                  blockingClient.disconnect();
+                  resolve(null);
+                });
+              }, deadlineMs);
+            })
+          : undefined;
+        const popped = await (deadline ? Promise.race([blpop, deadline]) : blpop);
+        clearTimeout(deadlineTimer);
+        reusable = !deadlinePassed;
         if (!popped) {
           return;
         }
@@ -5030,11 +5182,10 @@ export class RunQueue {
           workerQueueKey: workerQueueKeys[queueIndex],
         });
         return { messageKey: popped[1], queueIndex };
-      });
-
-      this.abortController.signal.removeEventListener("abort", cleanup);
-      cleanup().then(() => {
-        this.logger.debug("dequeueMessageFromWorkerQueue cleanup", { service: this.name });
+      }).finally(() => {
+        clearTimeout(deadlineTimer);
+        this.abortController.signal.removeEventListener("abort", closeOnAbort);
+        this.#releaseBlockingDequeueClient(blockingClient, pooled && reusable);
       });
 
       if (!result) {
@@ -5452,9 +5603,147 @@ export class RunQueue {
     return this.workerQueueResolver.getWorkerQueueFromMessage(message);
   }
 
-  #createBlockingDequeueClient() {
-    // One connection per blocking pop, so skip the INFO that ioredis sends on connect.
-    return this.redis.duplicate({ enableReadyCheck: false });
+  /**
+   * An idle pooled connection, or a new one. Only a `ready` connection idle for less than
+   * MAX_IDLE_BLOCKING_DEQUEUE_CLIENT_MS is reused: one that is reconnecting would queue the BLPOP
+   * until it reconnects and stall the pop.
+   */
+  #acquireBlockingDequeueClient(pooled: boolean, poolingEnabled: boolean): Redis {
+    if (!poolingEnabled) {
+      // Pooling switched off, or the deadline it needs: close what is left.
+      this.#discardIdleBlockingDequeueClients("pool_off");
+    } else if (pooled) {
+      this.#discardStaleBlockingDequeueClients();
+      let entry: { client: Redis } | undefined;
+      while ((entry = this.#idleBlockingDequeueClients.pop())) {
+        if (entry.client.status === "ready") {
+          this._blockingPopConnections.add(1, { connection: "reused", pooled });
+          return entry.client;
+        }
+        entry.client.disconnect();
+        this._blockingPopDiscards.add(1, { reason: "not_ready" });
+      }
+    }
+    // Pooling off, no idle connection, or this pop has no deadline (see deadlineArmed).
+    this._blockingPopConnections.add(1, { connection: "new", pooled });
+    return this.#createBlockingDequeueClient();
+  }
+
+  #reapIdleBlockingDequeueClients() {
+    if (!this.#blockingPopPoolEnabled() || !this.#blockingPopDeadlineEnabled()) {
+      this.#discardIdleBlockingDequeueClients("pool_off");
+    } else {
+      this.#discardStaleBlockingDequeueClients();
+    }
+  }
+
+  #discardIdleBlockingDequeueClients(reason: string) {
+    const idle = this.#idleBlockingDequeueClients.splice(0);
+    for (const { client } of idle) client.disconnect();
+    if (idle.length > 0) this._blockingPopDiscards.add(idle.length, { reason });
+  }
+
+  #discardStaleBlockingDequeueClients() {
+    const idle = this.#idleBlockingDequeueClients;
+    const staleBefore = Date.now() - MAX_IDLE_BLOCKING_DEQUEUE_CLIENT_MS;
+    let stale = 0;
+    while (idle.length > 0 && idle[0]!.idleSince < staleBefore) {
+      idle.shift()!.client.disconnect();
+      stale++;
+    }
+    if (stale > 0) this._blockingPopDiscards.add(stale, { reason: "stale" });
+  }
+
+  /**
+   * A BLPOP reply that came after its pop's deadline: Redis took the run off its worker queue, but
+   * the pop already returned empty. Push it back to the head, where BLPOP took it from, on
+   * this.redis (no new connection needed). The script's token keeps a resend from queueing it twice.
+   */
+  async #requeueLateBlockingPop(
+    popped: [string, string],
+    workerQueueKeys: string[],
+    queueAttributes: Record<string, unknown>
+  ) {
+    const [queueKey, messageKey] = popped;
+    const keyPrefix = this.redis.options.keyPrefix ?? "";
+    const workerQueueKey = workerQueueKeys.find((key) => keyPrefix + key === queueKey);
+    const [error, result] = await tryCatch(
+      workerQueueKey
+        ? (this.redis.eval(
+            REQUEUE_LATE_BLOCKING_POP_LUA,
+            3,
+            workerQueueKey,
+            `${workerQueueKey}:lateRequeue:${nanoid()}`,
+            messageKey,
+            messageKey,
+            LATE_REQUEUE_TOKEN_TTL_SECONDS
+          ) as Promise<number>)
+        : Promise.reject(new Error("Worker queue pop returned an unexpected queue key"))
+    );
+    const attributes = { ...queueAttributes, queueKey, messageKey, service: this.name };
+    if (error) {
+      // Left to the stranded-run reclaim.
+      this._blockingPopDeadlines.add(1, { event: "late_reply_lost" });
+      this.logger.error("RunQueue could not requeue a run popped after its pop's deadline", {
+        ...attributes,
+        error,
+      });
+    } else if (result === -1) {
+      this._blockingPopDeadlines.add(1, { event: "late_reply_message_gone" });
+      this.logger.info(
+        "RunQueue skipped requeueing a late-popped run whose message is gone",
+        attributes
+      );
+    } else {
+      this._blockingPopDeadlines.add(1, { event: "late_reply_requeued" });
+      this.logger.warn("RunQueue requeued a run popped after its pop's deadline", attributes);
+    }
+  }
+
+  #createBlockingDequeueClient(): Redis {
+    // Skip the INFO that ioredis sends on connect: a pop on a new connection doesn't wait for it.
+    const client = this.redis.duplicate({ enableReadyCheck: false });
+    // Once per connection: a connection retrying through an outage errors on every attempt.
+    let errorLogged = false;
+    client.on("error", (error) => {
+      if (errorLogged) return;
+      errorLogged = true;
+      this.logger.warn("RunQueue blocking dequeue client error", { error, service: this.name });
+    });
+    // A pooled connection that drops leaves the pool instead of reconnecting in the background.
+    client.on("close", () => {
+      const index = this.#idleBlockingDequeueClients.findIndex((entry) => entry.client === client);
+      if (index !== -1) {
+        this.#idleBlockingDequeueClients.splice(index, 1);
+        client.disconnect();
+        this._blockingPopDiscards.add(1, { reason: "closed" });
+      }
+    });
+    return client;
+  }
+
+  #releaseBlockingDequeueClient(client: Redis, reusable: boolean) {
+    if (
+      reusable &&
+      client.status === "ready" &&
+      !this.abortController.signal.aborted &&
+      this.#idleBlockingDequeueClients.length < MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS
+    ) {
+      this.#idleBlockingDequeueClients.push({ client, idleSince: Date.now() });
+      return;
+    }
+    if (reusable && this.#idleBlockingDequeueClients.length >= MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS) {
+      this._blockingPopDiscards.add(1, { reason: "pool_full" });
+    }
+    client.quit().catch(() => client.disconnect());
+  }
+
+  #blockingPopPoolEnabled(): boolean {
+    return this.options.blockingPopPoolEnabled?.() === true;
+  }
+
+  #blockingPopDeadlineEnabled(): boolean {
+    return this.options.blockingPopDeadlineEnabled?.() === true;
   }
 
   // Call this every 10 minutes

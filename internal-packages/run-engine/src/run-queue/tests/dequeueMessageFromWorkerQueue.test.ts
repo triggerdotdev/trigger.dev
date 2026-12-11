@@ -607,6 +607,9 @@ describe("RunQueue.dequeueMessageFromWorkerQueue", () => {
     async ({ redisContainer }) => {
       const queue = new RunQueue({
         ...testOptions,
+        // Pooled, as in production once rolled out
+        blockingPopPoolEnabled: () => true,
+        blockingPopDeadlineEnabled: () => true,
         queueSelectionStrategy: new FairQueueSelectionStrategy({
           redis: {
             keyPrefix: "runqueue:test:",
@@ -630,17 +633,25 @@ describe("RunQueue.dequeueMessageFromWorkerQueue", () => {
       try {
         // Warm every long-lived connection so their own ready checks are not counted.
         await queue.dequeueMessageFromWorkerQueue("test_12345", "main");
+        const connectionsReceived = async () =>
+          Number(/total_connections_received:(\d+)/.exec(await statsClient.info("stats"))![1]);
+        // RESETSTAT also zeroes total_connections_received.
         await statsClient.config("RESETSTAT");
 
-        // Empty worker queue: this is one blocking pop on a fresh connection.
-        const dequeued = await queue.dequeueMessageFromWorkerQueue("test_12345", "main");
-        expect(dequeued).toBeUndefined();
+        // Empty worker queue. The warm-up pop's connection is pooled, so pop twice at once: the
+        // second one has to open a fresh connection.
+        const dequeued = await Promise.all([
+          queue.dequeueMessageFromWorkerQueue("test_12345", "main"),
+          queue.dequeueMessageFromWorkerQueue("test_12345", "main"),
+        ]);
+        expect(dequeued).toEqual([undefined, undefined]);
 
         // ioredis sends INFO on connect when enableReadyCheck is on. The blocking
         // client must not. Redis does not count this INFO in its own reply.
         const info = await statsClient.info("commandstats");
         const infoCalls = Number(info.match(/^cmdstat_info:calls=(\d+)/m)?.[1] ?? 0);
         expect(infoCalls).toBe(0);
+        expect(await connectionsReceived()).toBeGreaterThan(0);
       } finally {
         await statsClient.quit();
         await queue.quit();
