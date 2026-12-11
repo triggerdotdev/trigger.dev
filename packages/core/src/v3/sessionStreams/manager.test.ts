@@ -5,6 +5,11 @@ import { StandardSessionStreamManager } from "./manager.js";
 import { ApiClient } from "../apiClient/index.js";
 import type { SSEStreamPart } from "../apiClient/runStream.js";
 import { InputStreamTimeoutError } from "../inputStreams/types.js";
+import {
+  decodeSessionRecordOutput,
+  encodeSessionRecordOutput,
+  SESSION_RECORD_OUTPUT_TYPE,
+} from "./recordOutput.js";
 import type { SessionStreamRecord } from "./types.js";
 
 // Single-shot mock that mimics S2's long-poll: delivers `records` once via
@@ -986,4 +991,103 @@ describe("StandardSessionStreamManager — ingest (a record handed over by a wak
       await channel.close();
     }
   });
+
+  // Catches: the hand-over handing user code anything other than what a re-read of the same
+  // record would, for a body the record output codec could mangle (a newline in it, leading or
+  // trailing whitespace, a lone surrogate, an empty or very large body) or one the manager's JSON
+  // parse turns into a primitive. The append stores the part once; a re-read takes it from the S2
+  // envelope (`{ data, id }`), a hand-over from the waitpoint's record output.
+  // characterization: both paths deliver the same record on the base by construction.
+  const bigText = 'aé😀\n"\\ '.repeat(44_000);
+  it.each([
+    {
+      name: "non-ASCII text and emoji with surrogate pairs",
+      part: JSON.stringify({ kind: "message", text: "héllo wörld 日本語 😀 👩‍👩‍👧 𝄞" }),
+    },
+    { name: "a lone surrogate", part: "before \uD83D after" },
+    {
+      name: "a JSON object with escaped newlines, tabs, quotes and backslashes",
+      part: JSON.stringify({ text: 'a\nb\r\nc\td "quoted" back\\slash' }),
+    },
+    { name: "pretty-printed JSON with literal newlines", part: '{\n  "a": 1\n}\n' },
+    { name: "multi-line text that isn't JSON", part: "line one\nline two\r\n\tline three\n" },
+    { name: "a body starting with { that isn't JSON", part: '{"kind": "message",\n  oops' },
+    { name: 'top-level JSON "string"', part: '"string"' },
+    { name: "top-level JSON 123", part: "123" },
+    { name: "top-level JSON 1e400", part: "1e400" },
+    { name: "top-level JSON 12345678901234567890", part: "12345678901234567890" },
+    { name: "top-level JSON null", part: "null" },
+    { name: "top-level JSON []", part: "[]" },
+    { name: 'top-level JSON [1,{"a":[null]}]', part: '[1,{"a":[null]}]' },
+    { name: "an empty object", part: "{}" },
+    { name: "the empty string", part: "" },
+    {
+      name: "a ~600 KiB JSON body",
+      part: JSON.stringify({ kind: "message", text: bigText }),
+    },
+  ])(
+    "delivers the same record, code unit for code unit, on the hand-over and the re-read path for $name",
+    async ({ part }) => {
+      const seqNum = 42;
+      const partId = "part-42";
+
+      const reRead = await deliveredOnReRead(seqNum, partId, part);
+      const handedOver = deliveredOnHandOver(seqNum, partId, part);
+
+      expect(reRead).toMatchObject({ id: partId, seqNum });
+      expect(handedOver).toStrictEqual(reRead);
+    },
+    // Longer than the 5 s delivery poll, so a stalled read fails on its assertion and still cleans up.
+    15_000
+  );
+
+  // The record a handler receives when a resumed tail reads `part`, stored at `seqNum` the way the
+  // append route stores it.
+  async function deliveredOnReRead(
+    seqNum: number,
+    partId: string,
+    part: string
+  ): Promise<SessionStreamRecord> {
+    const channel = await sseInChannel();
+    const manager = new StandardSessionStreamManager(channel.apiClient, channel.url);
+    try {
+      manager.setLastSeqNum(sessionId, io, seqNum - 1);
+      const seen: SessionStreamRecord[] = [];
+      manager.onRecord(sessionId, io, (record) => {
+        seen.push(record);
+        return true;
+      });
+      manager.disconnectStream(sessionId, io);
+      channel.append(seqNum, partId, part);
+      manager.reconnectStream(sessionId, io);
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+      return seen[0]!;
+    } finally {
+      manager.disconnectStream(sessionId, io);
+      await channel.close();
+    }
+  }
+
+  // The record a handler receives when a wake hands `part` over in its waitpoint's record output.
+  function deliveredOnHandOver(seqNum: number, partId: string, part: string): SessionStreamRecord {
+    const output = encodeSessionRecordOutput({ seqNum, id: partId }, part);
+    const record = decodeSessionRecordOutput(output, SESSION_RECORD_OUTPUT_TYPE);
+    if (!record) throw new Error("The record output did not decode");
+    const { apiClient } = resumableApiClient([]);
+    const manager = new StandardSessionStreamManager(apiClient, "http://localhost");
+    try {
+      manager.setLastSeqNum(sessionId, io, seqNum - 1);
+      const seen: SessionStreamRecord[] = [];
+      manager.onRecord(sessionId, io, (received) => {
+        seen.push(received);
+        return true;
+      });
+      manager.disconnectStream(sessionId, io);
+      expect(manager.ingest(sessionId, io, record)).toBe(true);
+      expect(seen).toHaveLength(1);
+      return seen[0]!;
+    } finally {
+      manager.disconnect();
+    }
+  }
 });
