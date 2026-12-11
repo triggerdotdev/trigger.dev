@@ -415,6 +415,58 @@ describe("env var audit events", () => {
       })
   );
 
+  // Catches: the dashboard edit dialog's setting recording nothing, a value change, or an unchanged setting.
+  postgresTest(
+    "setAvailability and editValue with a setting record the setting's before and after",
+    async ({ prisma }) =>
+      inAuditedRequest(async () => {
+        const { user, project, production, repository, events, variableId } = await setup(prisma);
+        const value = `${VALUE_MARKER}-token`;
+        await repository.create(project.id, {
+          override: true,
+          environmentIds: [production.id],
+          variables: [{ key: "TOKEN", value }],
+        });
+        const id = await variableId("TOKEN");
+        const setAvailability = () =>
+          repository.setAvailability(project.id, {
+            id,
+            environmentId: production.id,
+            availability: { runs: false, builds: true },
+            userId: user.id,
+          });
+        expect(await setAvailability()).toEqual({ success: true });
+        expect(await setAvailability()).toEqual({ success: true });
+        expect(
+          await repository.editValue(project.id, {
+            id,
+            environmentId: production.id,
+            value: `${value}-rotated`,
+            availability: { runs: true, builds: true },
+          })
+        ).toEqual({ success: true });
+
+        const recorded = (await events()).map(({ action, environmentId, changes }) => ({
+          action,
+          environmentId,
+          changes,
+        }));
+        expect(recorded).toEqual([
+          { action: "envvar.created", environmentId: production.id, changes: { isSecret: false } },
+          {
+            action: "envvar.updated",
+            environmentId: production.id,
+            changes: { availableInRuns: { before: true, after: false } },
+          },
+          {
+            action: "envvar.value_updated",
+            environmentId: production.id,
+            changes: { availableInRuns: { before: false, after: true } },
+          },
+        ]);
+      })
+  );
+
   // Catches: edit or editValue recording nothing, or the wrong action, after #writeVariable and clearIgnoredEmpty moved around them.
   postgresTest(
     "edit records value_updated for existing values and created for new ones; editValue records value_updated",

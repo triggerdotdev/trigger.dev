@@ -147,6 +147,10 @@ import {
   navigationKeepsList,
   type PreviewBaseState,
 } from "~/v3/environmentVariables/environmentVariableKey";
+import {
+  availabilityError,
+  editAvailability,
+} from "~/v3/environmentVariables/dashboardAvailability";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
 import { envVarAvailabilityUiEnabled } from "~/v3/environmentVariables/availabilityFlag.server";
 import { batchDeleteRefusalMessage } from "~/v3/environmentVariables/batchDeleteRefusal.server";
@@ -645,7 +649,11 @@ export const action = dashboardAction(
     // membership. Mirrors the create route's check.
     // The submitted environment's branch name, for the delete toast.
     let submittedBranchName: string | null = null;
-    if (submission.value.action === "edit" || submission.value.action === "delete") {
+    if (
+      submission.value.action === "edit" ||
+      submission.value.action === "set-availability" ||
+      submission.value.action === "delete"
+    ) {
       submittedBranchName = submittedEnvs[0]?.branchName ?? null;
       const unauthorizedEnvironmentId = findUnauthorizedEnvironmentId(
         submittedEnvs,
@@ -659,9 +667,22 @@ export const action = dashboardAction(
 
     switch (submission.value.action) {
       case "edit": {
+        const { availableInRuns, availableInBuilds, availabilityTouched, ...edit } =
+          submission.value;
+        const setting = editAvailability(
+          { availableInRuns, availableInBuilds, availabilityTouched },
+          {
+            enabled: envVarAvailabilityUiEnabled(),
+            environmentType: targetEnvType,
+          }
+        );
+        if ("error" in setting) {
+          return json(submission.reply({ formErrors: [setting.error] }));
+        }
         const repository = new EnvironmentVariablesRepository(prisma);
         const result = await repository.editValue(projectId, {
-          ...submission.value,
+          ...edit,
+          availability: setting.availability,
           lastUpdatedBy: {
             type: "user",
             userId,
@@ -672,6 +693,37 @@ export const action = dashboardAction(
           return json(submission.reply({ formErrors: [result.error] }));
         }
 
+        return json({ ...submission.reply(), success: true });
+      }
+      case "set-availability": {
+        const { id, environmentId, availableInRuns, availableInBuilds } = submission.value;
+        if (!envVarAvailabilityUiEnabled()) {
+          return json(submission.reply({ formErrors: ["You cannot change this setting."] }));
+        }
+        // Read too: unlike an edit, this can open a value to builds without supplying it.
+        if (!ability.can("read", { type: "envvars", envType: targetEnvType })) {
+          return json(
+            submission.reply({
+              formErrors: [
+                "You do not have permission to change where values in this environment are available.",
+              ],
+            })
+          );
+        }
+        const availability = { runs: availableInRuns, builds: availableInBuilds };
+        const error = availabilityError(availability, [targetEnvType]);
+        if (error) {
+          return json(submission.reply({ formErrors: [error] }));
+        }
+        const result = await new EnvironmentVariablesRepository(prisma).setAvailability(projectId, {
+          id,
+          environmentId,
+          availability,
+          userId,
+        });
+        if (!result.success) {
+          return json(submission.reply({ formErrors: [result.error] }));
+        }
         return json({ ...submission.reply(), success: true });
       }
       case "delete": {

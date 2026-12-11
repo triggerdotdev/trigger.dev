@@ -69,6 +69,7 @@ import {
   type AttentionRow,
   type EnvironmentVariablesAttention,
 } from "~/presenters/v3/EnvironmentVariablesAttentionPresenter.server";
+import { envVarAvailabilityUiEnabled } from "~/v3/environmentVariables/availabilityFlag.server";
 import type { EnvironmentVariablesEnvironment } from "~/presenters/v3/environmentVariablesEnvironments.server";
 import { BatchDeleteDialog } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/BatchDelete";
 import { CopyKeyButton } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/CopyKeyButton";
@@ -196,6 +197,7 @@ export const loader = dashboardLoader(
         canWrite: (envType) => ability.can("write", { type: "envvars", envType }),
         maxKeys: env.ENVIRONMENT_VARIABLES_COMPARE_MAX_KEYS,
         isOidcEnabled: isExternalOidcEnabled,
+        availabilityEnabled: envVarAvailabilityUiEnabled(),
       });
       if (!attention.target) {
         return redirect(

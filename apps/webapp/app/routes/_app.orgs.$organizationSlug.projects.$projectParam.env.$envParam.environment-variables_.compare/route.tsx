@@ -74,6 +74,8 @@ import type { EnvironmentVariablesEnvironment } from "~/presenters/v3/environmen
 import { EnvironmentVariableValue } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/EnvironmentVariableControls";
 import type { EnvironmentVariablesOutletContext } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/route";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
+import { envVarAvailabilityUiEnabled } from "~/v3/environmentVariables/availabilityFlag.server";
+import { RUNS_ONLY } from "~/v3/environmentVariables/dashboardAvailability";
 import { recordDashboardEnvironmentVariablesListed } from "~/services/auditLogs/envVarReadAudit.server";
 import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
@@ -291,6 +293,8 @@ export const action = dashboardAction(
       sourceEnvironmentId,
       targetEnvironmentId,
       variableIds,
+      // Used when the copy carries no setting, as out of Development.
+      newValueAvailability: envVarAvailabilityUiEnabled() ? RUNS_ONLY : undefined,
       lastUpdatedBy: { type: "user", userId: user.id },
     });
     if (!result.success) {

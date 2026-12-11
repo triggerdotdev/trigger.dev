@@ -52,6 +52,13 @@ import {
   type PreviewBaseState,
 } from "~/v3/environmentVariables/environmentVariableKey";
 import {
+  availabilityFormFields,
+  startingAvailability,
+} from "~/v3/environmentVariables/dashboardAvailability";
+import type { EnvironmentVariableAvailability } from "~/v3/environmentVariables/availability";
+import type { AvailabilityReading } from "~/v3/environmentVariables/availabilityView";
+import { AvailabilityField } from "./AvailabilityField";
+import {
   DeleteEnvironmentVariableValue,
   DeleteEnvironmentVariableValues,
   EditEnvironmentVariableValue,
@@ -129,6 +136,7 @@ export type EnvironmentVariablesControlsData = Pick<
   | "writableEnvironmentIds"
   | "allowEmptyEnvironmentVariableValues"
   | "vaultEnabled"
+  | "availabilityEnabled"
 >;
 
 /**
@@ -183,7 +191,17 @@ export function useEnvironmentVariablesActionPath() {
 }
 
 export const schema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("edit"), ...EditEnvironmentVariableValue.shape }),
+  z.object({
+    action: z.literal("edit"),
+    ...EditEnvironmentVariableValue.shape,
+    ...availabilityFormFields,
+  }),
+  z.object({
+    action: z.literal("set-availability"),
+    id: z.string(),
+    environmentId: z.string(),
+    ...availabilityFormFields,
+  }),
   z.object({
     action: z.literal("delete"),
     key: z.string(),
@@ -321,11 +339,27 @@ export function EditEnvironmentVariablePanel({
   revealAll: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const pageData = useEnvironmentVariablesPageData();
   const allowEmptyEnvironmentVariableValues =
-    useEnvironmentVariablesPageData()?.allowEmptyEnvironmentVariableValues ?? false;
+    pageData?.allowEmptyEnvironmentVariableValues ?? false;
   const actionPath = useEnvironmentVariablesActionPath();
   const [emptyValueSelected, setEmptyValueSelected] = useState(false);
   const [draftValue, setDraftValue] = useState(variable.value);
+  // As the dialog opened: a revalidation can change `variable` while it is open.
+  const [opened, setOpened] = useState({
+    value: variable.value,
+    availability: variable.availability,
+  });
+  const [chosenAvailability, setChosenAvailability] =
+    useState<EnvironmentVariableAvailability | null>(null);
+  const isVault = variable.vaultHosts !== undefined;
+  const stored = readingAvailability(opened.availability);
+  const availability = chosenAvailability ?? stored;
+  const settingChanged =
+    !isVault && (availability.runs !== stored.runs || availability.builds !== stored.builds);
+  const valueUntouched = !emptyValueSelected && draftValue === opened.value;
+  // Only the setting changed: saved without writing a value, which a secret's empty field would.
+  const action = settingChanged && valueUntouched ? "set-availability" : "edit";
   const valueInputRef = useRef<HTMLInputElement>(null);
   const fetcher = useFetcher();
   const lastSubmission = fetcher.data as any;
@@ -358,6 +392,8 @@ export function EditEnvironmentVariablePanel({
         if (open) {
           setEmptyValueSelected(false);
           setDraftValue(variable.value);
+          setOpened({ value: variable.value, availability: variable.availability });
+          setChosenAvailability(null);
         }
       }}
     >
@@ -381,7 +417,7 @@ export function EditEnvironmentVariablePanel({
       >
         <DialogHeader>Edit environment variable</DialogHeader>
         <fetcher.Form method="post" action={actionPath} {...getFormProps(form)}>
-          <input type="hidden" name="action" value="edit" />
+          <input type="hidden" name="action" value={action} />
           <input {...getInputProps(id, { type: "hidden" })} value={variable.id} />
           <input
             {...getInputProps(environmentId, { type: "hidden" })}
@@ -426,6 +462,16 @@ export function EditEnvironmentVariablePanel({
               )}
             </InputGroup>
 
+            {pageData?.availabilityEnabled && (
+              <AvailabilityField
+                availability={availability}
+                onChange={(change) => setChosenAvailability({ ...availability, ...change })}
+                touched={settingChanged}
+                vault={isVault}
+                development={variable.environment.type === "DEVELOPMENT" ? "only" : undefined}
+              />
+            )}
+
             <FormError>{form.errors}</FormError>
 
             <FormButtons
@@ -445,6 +491,13 @@ export function EditEnvironmentVariablePanel({
       </DialogContent>
     </Dialog>
   );
+}
+
+export function readingAvailability(reading: AvailabilityReading): EnvironmentVariableAvailability {
+  return {
+    runs: reading === "runs-and-builds" || reading === "runs",
+    builds: reading === "runs-and-builds" || reading === "builds",
+  };
 }
 
 export function DeleteEnvironmentVariableButton({
@@ -659,6 +712,12 @@ export function InlineValueEditor({
       formData.set("environmentIds", target.environment.id);
       formData.set("variables[0].key", target.key);
       formData.set("variables[0].value", value);
+      formData.set(
+        "availableInBuilds",
+        String(
+          startingAvailability([target.key]).builds && target.environment.type !== "DEVELOPMENT"
+        )
+      );
     }
     setErrors([]);
     submittedRef.current = { data: fetcher.data };

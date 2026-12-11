@@ -65,6 +65,7 @@ import {
   emptyAvailabilityCounts,
   isChange,
 } from "./bulkAvailability";
+import { VAULT_RUNS_ONLY_MESSAGE } from "./dashboardAvailability";
 import {
   ENVIRONMENT_VARIABLE_KEY_TOO_LONG_ERROR,
   isBlacklistedVariable,
@@ -656,16 +657,25 @@ export class EnvironmentVariablesRepository implements Repository {
     }
   }
 
+  async #parentValue(
+    tx: PrismaClientOrTransaction,
+    variableId: string,
+    parentEnvironmentId: string | null | undefined
+  ) {
+    if (!parentEnvironmentId) return null;
+    return tx.environmentVariableValue.findFirst({
+      where: { variableId, environmentId: parentEnvironmentId },
+      select: { isProxyOnly: true, availableInRuns: true, availableInBuilds: true },
+    });
+  }
+
+  /** A new branch value's starting availability: its parent's value's, runs only if that is in Vault. */
   async #parentAvailability(
     tx: PrismaClientOrTransaction,
     variableId: string,
     parentEnvironmentId: string | null | undefined
   ): Promise<StoredAvailability | undefined> {
-    if (!parentEnvironmentId) return undefined;
-    const parent = await tx.environmentVariableValue.findFirst({
-      where: { variableId, environmentId: parentEnvironmentId },
-      select: { isProxyOnly: true, availableInRuns: true, availableInBuilds: true },
-    });
+    const parent = await this.#parentValue(tx, variableId, parentEnvironmentId);
     if (!parent) return undefined;
     return parent.isProxyOnly
       ? RUNS_ONLY_COLUMNS
@@ -676,7 +686,8 @@ export class EnvironmentVariablesRepository implements Repository {
    * Writes one variable's value to each of the environments, inside the caller's transaction: the
    * save path of `create` and `copyValues`. `isSecret` set changes the kind of an existing value;
    * left out, an existing value keeps its kind and a new one takes its parent environment's,
-   * then `newValueIsSecret`. `availability` follows the same rule, and is never written into Vault.
+   * then `newValueIsSecret`. `availability` follows the same rule, except that `newValueAvailability`
+   * wins over the parent's unless the parent is in Vault; neither is written into Vault.
    * Returns the variable and, per environment written, what the write did.
    */
   async #writeVariable(
@@ -690,6 +701,7 @@ export class EnvironmentVariablesRepository implements Repository {
       newValueIsSecret,
       vaultPolicy,
       availability,
+      newValueAvailability,
       parentEnvironmentId,
       lastUpdatedBy,
       prepared,
@@ -703,6 +715,7 @@ export class EnvironmentVariablesRepository implements Repository {
       newValueIsSecret?: boolean;
       vaultPolicy?: ProxyPolicy;
       availability?: EnvironmentVariableAvailability;
+      newValueAvailability?: EnvironmentVariableAvailability;
       parentEnvironmentId?: string;
       lastUpdatedBy?: EnvironmentVariableUpdater;
       prepared: Map<string, PreparedEnvironmentWrite>;
@@ -765,6 +778,8 @@ export class EnvironmentVariablesRepository implements Repository {
     const vaultFields = vaultPolicy ? { isProxyOnly: true, proxyConfig: vaultPolicy } : {};
     const writtenAvailability =
       availability && !vaultPolicy ? availabilityColumns(availability) : undefined;
+    const writtenNewValueAvailability =
+      newValueAvailability && !vaultPolicy ? availabilityColumns(newValueAvailability) : undefined;
 
     //set the secret values and references
     for (const environmentId of environmentIds) {
@@ -826,15 +841,24 @@ export class EnvironmentVariablesRepository implements Repository {
         };
         availabilityChanges = availabilityChange(existingValueRecord, updated);
       } else {
+        const parent = vaultPolicy
+          ? null
+          : await this.#parentValue(
+              tx,
+              environmentVariable.id,
+              environments.find((env) => env.id === environmentId)?.parentEnvironmentId
+            );
         const newAvailability =
           writtenAvailability ??
-          (vaultPolicy
-            ? undefined
-            : await this.#parentAvailability(
-                tx,
-                environmentVariable.id,
-                environments.find((env) => env.id === environmentId)?.parentEnvironmentId
-              ));
+          (parent?.isProxyOnly
+            ? RUNS_ONLY_COLUMNS
+            : (writtenNewValueAvailability ??
+              (parent
+                ? {
+                    availableInRuns: parent.availableInRuns,
+                    availableInBuilds: parent.availableInBuilds,
+                  }
+                : undefined)));
         availabilityChanges = newValueAvailabilityChanges(newAvailability);
         await tx.environmentVariableValue.create({
           data: {
@@ -885,7 +909,7 @@ export class EnvironmentVariablesRepository implements Repository {
     if (options.environmentIds.length === 0) {
       return { success: false as const, error: "At least one environment is required" };
     }
-    if (nowhereAvailable(options.availability)) {
+    if (nowhereAvailable(options.availability) || nowhereAvailable(options.newValueAvailability)) {
       return { success: false as const, error: AVAILABLE_NOWHERE_ERROR };
     }
 
@@ -1131,6 +1155,7 @@ export class EnvironmentVariablesRepository implements Repository {
             newValueIsSecret: options.newValueIsSecret,
             vaultPolicy: options.vaultPolicy,
             availability: options.availability,
+            newValueAvailability: options.newValueAvailability,
             parentEnvironmentId: options.parentEnvironmentId,
             lastUpdatedBy: options.lastUpdatedBy,
             prepared,
@@ -1420,7 +1445,14 @@ export class EnvironmentVariablesRepository implements Repository {
     }
   }
 
-  async editValue(projectId: string, options: EditEnvironmentVariableValue): Promise<Result> {
+  /** `availability` is refused for a value in Vault. */
+  async editValue(
+    projectId: string,
+    options: EditEnvironmentVariableValue & { availability?: EnvironmentVariableAvailability }
+  ): Promise<Result> {
+    if (nowhereAvailable(options.availability)) {
+      return { success: false as const, error: AVAILABLE_NOWHERE_ERROR };
+    }
     const project = await this.prismaClient.project.findFirst({
       where: {
         id: projectId,
@@ -1515,12 +1547,16 @@ export class EnvironmentVariablesRepository implements Repository {
             )
           ).get(storedValueKey(environmentVariable.id, options.environmentId))
         : undefined;
-      const valueChanged = await $transaction(
+      const editOutcome = await $transaction(
         this.prismaClient,
         "edit env var value",
         async (tx) => {
           await lockVariableKeys(tx, projectId, [environmentVariable.key]);
-          if (await isInVault(tx, projectId, environmentVariable.id, [options.environmentId])) {
+          const inVault = await isInVault(tx, projectId, environmentVariable.id, [
+            options.environmentId,
+          ]);
+          if (inVault) {
+            if (options.availability) throw new Error(VAULT_RUNS_ONLY_MESSAGE);
             assertVaultValueSize(value);
           }
           await this.encryption.assertWrite(tx, [...prepared.values()]);
@@ -1537,6 +1573,15 @@ export class EnvironmentVariablesRepository implements Repository {
             secret: value,
           });
 
+          const before = options.availability
+            ? await tx.environmentVariableValue.findFirst({
+                where: {
+                  variableId: environmentVariable.id,
+                  environmentId: options.environmentId,
+                },
+                select: { availableInRuns: true, availableInBuilds: true },
+              })
+            : null;
           const updated = await tx.environmentVariableValue.update({
             where: {
               variableId_environmentId: {
@@ -1549,25 +1594,30 @@ export class EnvironmentVariablesRepository implements Repository {
                 increment: 1,
               },
               lastUpdatedBy: options.lastUpdatedBy ? options.lastUpdatedBy : undefined,
+              ...(options.availability ? availabilityColumns(options.availability) : undefined),
             },
           });
 
           await clearIgnoredEmpty(tx, [environmentVariable.id], [options.environmentId]);
 
-          // Unchanged only if no other write landed since the stored value was read.
-          return !keepsStoredValue(stored, value, {
-            id: updated.id,
-            version: updated.version - 1,
-          });
+          return {
+            // Unchanged only if no other write landed since the stored value was read.
+            valueChanged: !keepsStoredValue(stored, value, {
+              id: updated.id,
+              version: updated.version - 1,
+            }),
+            availabilityChanges: before ? availabilityChange(before, updated) : undefined,
+          };
         }
       );
       // Saving the stored value again is still written, but changes nothing to record.
-      if (recordsEvents && valueChanged) {
+      if (recordsEvents && (editOutcome?.valueChanged || editOutcome?.availabilityChanges)) {
         recordEnvironmentVariableChanges(projectId, project, [
           {
-            action: "envvar.value_updated",
+            action: editOutcome.valueChanged ? "envvar.value_updated" : "envvar.updated",
             variable: { id: environmentVariable.id, key: environmentVariable.key },
             environmentId: options.environmentId,
+            changes: editOutcome.availabilityChanges,
           },
         ]);
       }
@@ -1577,6 +1627,78 @@ export class EnvironmentVariablesRepository implements Repository {
       };
     } catch (error) {
       return writeFailure(error, "editValue", projectId);
+    }
+  }
+
+  /** Changes where a value is available, and nothing else. Refused for a value in Vault. */
+  async setAvailability(
+    projectId: string,
+    options: {
+      id: string;
+      environmentId: string;
+      availability: EnvironmentVariableAvailability;
+      userId: string;
+    }
+  ): Promise<Result> {
+    if (nowhereAvailable(options.availability)) {
+      return { success: false as const, error: AVAILABLE_NOWHERE_ERROR };
+    }
+    const project = await this.prismaClient.project.findFirst({
+      where: { id: projectId, deletedAt: null },
+      select: {
+        organizationId: true,
+        environments: {
+          where: { id: options.environmentId, archivedAt: null },
+          select: { id: true, type: true },
+        },
+      },
+    });
+    const variable = await this.prismaClient.environmentVariable.findFirst({
+      where: { id: options.id, projectId },
+      select: { id: true, key: true },
+    });
+    if (!project?.environments.length || !variable) {
+      return { success: false as const, error: "Environment variable not found" };
+    }
+
+    try {
+      const changes = await $transaction(
+        this.prismaClient,
+        "set env var value availability",
+        async (tx) => {
+          await lockVariableKeys(tx, projectId, [variable.key]);
+          const value = await tx.environmentVariableValue.findFirst({
+            where: { variableId: variable.id, environmentId: options.environmentId },
+            select: { id: true, availableInRuns: true, availableInBuilds: true },
+          });
+          if (!value) {
+            throw new Error("Environment variable value not found");
+          }
+          if (await isInVault(tx, projectId, variable.id, [options.environmentId])) {
+            throw new Error(VAULT_RUNS_ONLY_MESSAGE);
+          }
+          const after = availabilityColumns(options.availability);
+          const change = availabilityChange(value, after);
+          if (!change) return undefined;
+          await tx.environmentVariableValue.update({
+            where: { id: value.id },
+            data: {
+              ...after,
+              version: { increment: 1 },
+              lastUpdatedBy: { type: "user", userId: options.userId },
+            },
+          });
+          return change;
+        }
+      );
+      if (changes) {
+        recordEnvironmentVariableChanges(projectId, project, [
+          { action: "envvar.updated", variable, environmentId: options.environmentId, changes },
+        ]);
+      }
+      return { success: true as const };
+    } catch (error) {
+      return writeFailure(error, "setAvailability", projectId);
     }
   }
 
@@ -2617,6 +2739,7 @@ export class EnvironmentVariablesRepository implements Repository {
             isSecret: sourceIsSecret || vaultPolicy ? true : undefined,
             vaultPolicy,
             availability: copiedAvailability(sourceValue(variable), source.type, target.type),
+            newValueAvailability: options.newValueAvailability,
             parentEnvironmentId: target.parentEnvironmentId ?? undefined,
             lastUpdatedBy,
             prepared,

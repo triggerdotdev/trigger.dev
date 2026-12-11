@@ -23,6 +23,8 @@ import {
   DialogTrigger,
 } from "~/components/primitives/Dialog";
 import { cn } from "~/utils/cn";
+import { RUNS_ONLY } from "~/v3/environmentVariables/dashboardAvailability";
+import { AvailabilityField } from "./AvailabilityField";
 import {
   DEFAULT_PROXY_ALLOWED_HEADERS,
   isAllowedProxyHeader,
@@ -30,7 +32,9 @@ import {
   MAX_PROXY_ALLOWED_HOSTS,
 } from "~/services/secretProxy/proxyPolicy";
 import {
+  readingAvailability,
   useEnvironmentVariablesActionPath,
+  useEnvironmentVariablesPageData,
   type MaskedEnvironmentVariable,
 } from "./EnvironmentVariableControls";
 
@@ -483,6 +487,8 @@ export function VaultValueDialog({
   trigger: ReactNode;
 }) {
   const isVault = variable.vaultHosts !== undefined;
+  const availabilityEnabled = useEnvironmentVariablesPageData()?.availabilityEnabled;
+  const leavesBuilds = availabilityEnabled && readingAvailability(variable.availability).builds;
   const actionPath = useEnvironmentVariablesActionPath();
   const fetcher = useFetcher<{ success?: boolean; error?: string }>();
   const [isOpen, setIsOpen] = useState(false);
@@ -538,11 +544,17 @@ export function VaultValueDialog({
           )}
           <DomainInput domains={domains} onChange={setDomains} />
           <HeaderInput headers={headers} onChange={setHeaders} />
+          {isVault && availabilityEnabled && (
+            <AvailabilityField availability={RUNS_ONLY} onChange={() => {}} touched={false} vault />
+          )}
           {!isVault && (
             <Callout variant="warning">
               <Paragraph variant="small" className="font-normal text-callout-warning-text">
-                This value won’t be available during builds or readable after sealing. Runs that
-                already started will not lose access. Rotate the credential after moving if needed.
+                {leavesBuilds
+                  ? "Builds stop reading this value: a value protected by Secret Proxy is available in runs only. It cannot be read after sealing."
+                  : "This value won’t be available during builds or readable after sealing."}{" "}
+                Runs that already started will not lose access. Rotate the credential after moving
+                if needed.
               </Paragraph>
             </Callout>
           )}

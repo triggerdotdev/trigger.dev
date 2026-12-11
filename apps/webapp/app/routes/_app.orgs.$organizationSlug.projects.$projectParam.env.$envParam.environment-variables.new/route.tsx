@@ -20,6 +20,16 @@ import {
   attentionViewSearch,
 } from "~/v3/environmentVariables/attention";
 import { parseEnvironmentVariableForm } from "~/v3/environmentVariables/forms";
+import { envVarAvailabilityUiEnabled } from "~/v3/environmentVariables/availabilityFlag.server";
+import {
+  availabilityFormFields,
+  createAvailabilityOptions,
+  chooseAvailability,
+  shownAvailability,
+  startingAvailability,
+  type AvailabilityChoice,
+} from "~/v3/environmentVariables/dashboardAvailability";
+import { AvailabilityField } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/AvailabilityField";
 import {
   LockClosedIcon,
   LockOpenIcon,
@@ -74,6 +84,7 @@ import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import {
   environmentVariableAttentionKeyRouteId,
   environmentVariableKeyRouteId,
+  readingAvailability,
   useEnvironmentVariablesPageData,
 } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/EnvironmentVariableControls";
 import { type loader as environmentVariableKeyLoader } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables.key.$keyParam/route";
@@ -127,6 +138,7 @@ const schema = z.object({
   vault: z.preprocess((i) => i === "true", z.boolean()),
   domains: z.string().optional(),
   headers: z.string().optional(),
+  ...availabilityFormFields,
   environmentIds: z.preprocess(
     (i) => {
       if (typeof i === "string") return [i];
@@ -224,10 +236,35 @@ export const action = dashboardAction(
       return json(submission.reply({ formErrors: ["Project not found"] }));
     }
 
-    const { vault, domains, headers, secretTouched, isSecret, ...rest } = submission.value;
+    const {
+      vault,
+      domains,
+      headers,
+      secretTouched,
+      isSecret,
+      availableInRuns,
+      availableInBuilds,
+      availabilityTouched,
+      ...rest
+    } = submission.value;
+    const availabilityOptions = createAvailabilityOptions(
+      { availableInRuns, availableInBuilds, availabilityTouched },
+      {
+        enabled: envVarAvailabilityUiEnabled(),
+        vault,
+        environmentTypes: targetEnvironments.map((env) => env.type),
+      }
+    );
+    if ("error" in availabilityOptions) {
+      return json(
+        submission.reply({ fieldErrors: { availableInRuns: [availabilityOptions.error] } })
+      );
+    }
     // An untouched switch only sets new values: replaced values keep their kind.
-    const createOptions =
-      secretTouched || vault ? { ...rest, isSecret } : { ...rest, newValueIsSecret: isSecret };
+    const createOptions = {
+      ...(secretTouched || vault ? { ...rest, isSecret } : { ...rest, newValueIsSecret: isSecret }),
+      ...availabilityOptions,
+    };
     let vaultPolicy: ProxyPolicy | undefined;
     if (vault) {
       if (!project.secretProxyEnabled) {
@@ -361,7 +398,9 @@ export default function Page() {
     writableEnvironmentIds,
     allowEmptyEnvironmentVariableValues,
     vaultEnabled,
+    availabilityEnabled,
   } = parentData;
+  const [chosenAvailability, setChosenAvailability] = useState<AvailabilityChoice>({});
   const [domains, setDomains] = useState<string[]>([]);
   const [headers, setHeaders] = useState<string[]>(DEFAULT_PROXY_ALLOWED_HEADERS);
   // Creating a variable is a write, so gate the targets on write access.
@@ -476,7 +515,34 @@ export default function Page() {
       variables: [{ key: initialKey, value: "" }],
     },
   });
-  const { environmentIds, variables, domains: domainsField, headers: headersField } = fields;
+  const {
+    environmentIds,
+    variables,
+    domains: domainsField,
+    headers: headersField,
+    availableInRuns: availabilityErrors,
+  } = fields;
+  const variableList = useList<Variable>([{ key: initialKey, value: "" }]);
+  const selectedTypes = new Set(selectedEnvironments.map((env) => env.type));
+  const development = selectedTypes.has("DEVELOPMENT")
+    ? selectedTypes.size === 1
+      ? ("only" as const)
+      : ("included" as const)
+    : undefined;
+  const keys = variableList.items.map((item) => item.key).filter((key) => key !== "");
+  // The panel key's Preview value, when the dialog adds a branch override of it.
+  const previewValue =
+    previewIsSelected && selectedBranchId !== undefined && keys.every((key) => key === keyParam)
+      ? keyPanelData?.environments.find(
+          (row) => row.environment.type === "PREVIEW" && !isMasked(row.variable)
+        )?.variable
+      : undefined;
+  // A branch value under a Preview value in Vault is in Vault itself.
+  const inheritsVault = previewValue?.vaultHosts !== undefined;
+  const starting = previewValue
+    ? readingAvailability(previewValue.availability)
+    : startingAvailability(keys);
+  const availability = shownAvailability(chosenAvailability, starting);
   // Every row counts, blank ones too: the server takes one variable at a time into Vault.
   const hasSeveralRows = variables.getFieldList().length > 1;
 
@@ -698,6 +764,19 @@ export default function Page() {
               </InputGroup>
             )}
 
+            {availabilityEnabled && (
+              <AvailabilityField
+                availability={availability}
+                onChange={(click) =>
+                  setChosenAvailability(chooseAvailability(chosenAvailability, click, starting))
+                }
+                touched={Object.keys(chosenAvailability).length > 0}
+                vault={vault || inheritsVault}
+                development={development}
+                errorId={availabilityErrors.errorId}
+                errors={availabilityErrors.errors}
+              />
+            )}
             <InputGroup fullWidth>
               <Label id="value-kind-label">Values</Label>
               {vault && <input type="hidden" name="vault" value="true" />}
@@ -732,6 +811,7 @@ export default function Page() {
                 </div>
               </FieldLayout>
               <VariableFields
+                list={variableList}
                 initialKey={initialKey}
                 focusFirst={overrideBranches === undefined}
                 revealValues={revealAll}
@@ -794,11 +874,16 @@ const VALUE_KIND_HINTS: Record<ValueKind, string> = {
   proxy: "No one can view them, not even your tasks. Inserted into valid requests only",
 };
 
+function isMasked(variable: object | null) {
+  return variable !== null && "permissionDenied" in variable && variable.permissionDenied === true;
+}
+
 function FieldLayout({ children }: { children: React.ReactNode }) {
   return <div className="grid w-full grid-cols-[1fr_1fr] gap-1.5">{children}</div>;
 }
 
 function VariableFields({
+  list,
   initialKey,
   focusFirst,
   revealValues,
@@ -808,6 +893,7 @@ function VariableFields({
   vault,
   vaultFields,
 }: {
+  list: ReturnType<typeof useList<Variable>>;
   /** The first row's key, when the dialog was opened for one. */
   initialKey: string;
   /** Focus the first row when the dialog opens. Off when another field takes focus. */
@@ -821,13 +907,7 @@ function VariableFields({
   /** Shown in place of the paste tip and Add another while Secret Proxy is on. */
   vaultFields: React.ReactNode;
 }) {
-  const {
-    items,
-    append,
-    update,
-    delete: remove,
-    insertAfter,
-  } = useList<Variable>([{ key: initialKey, value: "" }]);
+  const { items, append, update, delete: remove, insertAfter } = list;
 
   const handlePaste = (index: number, e: React.ClipboardEvent<HTMLInputElement>) => {
     const clipboardData = e.clipboardData;

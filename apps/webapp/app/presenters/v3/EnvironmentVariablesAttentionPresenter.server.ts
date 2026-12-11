@@ -53,6 +53,8 @@ export type AttentionRow = {
   /** A secret known to be empty. */
   emptySecret?: true;
   availability: AvailabilityReading;
+  /** Set for a value in Agent Vault, directly or through its Preview value. */
+  vaultHosts?: string[];
   version: number;
   lastUpdatedBy: EnvironmentVariableUpdater | null;
   updatedByUser: { id: string; name: string; avatarUrl: string | null } | null;
@@ -101,6 +103,7 @@ export class EnvironmentVariablesAttentionPresenter {
     canWrite = () => true,
     maxKeys = 1_000,
     isOidcEnabled = async () => false,
+    availabilityEnabled = false,
   }: {
     userId: string;
     projectId: string;
@@ -119,6 +122,8 @@ export class EnvironmentVariablesAttentionPresenter {
     /** The most values Empty decrypts in one request. */
     maxKeys?: number;
     isOidcEnabled?: () => Promise<boolean>;
+    /** Whether the page shows where each value is available. */
+    availabilityEnabled?: boolean;
   }) {
     const project = await this.#replicaClient.project.findFirst({
       select: { id: true, organization: { select: { featureFlags: true } } },
@@ -161,6 +166,7 @@ export class EnvironmentVariablesAttentionPresenter {
       hasStaging,
       writableEnvironmentIds,
       allowEmptyEnvironmentVariableValues,
+      availabilityEnabled,
       filter: target ? filterForEnvironmentType(target.type) : ("all" as const),
       filterEnvironmentIds: target ? [target.id] : [],
       filterBranchEnvironmentIds: [] as string[],
@@ -396,6 +402,7 @@ export class EnvironmentVariablesAttentionPresenter {
               environmentType: target.type,
             })
           ),
+          vaultHosts: vaultPolicies.get(`${variable.id}:${target.id}`)?.policy.allowedHosts,
           version: record.version,
           lastUpdatedBy,
           updatedByUser: user

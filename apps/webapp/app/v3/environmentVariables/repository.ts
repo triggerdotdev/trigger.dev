@@ -34,6 +34,8 @@ export const CreateEnvironmentVariables = z.object({
   parentEnvironmentId: z.string().optional(),
   /** Unset: an existing value keeps its setting, and a new one takes its Preview parent's, then both. */
   availability: EnvironmentVariableAvailabilitySchema.optional(),
+  /** A new value's setting when `availability` is unset; wins over its Preview value's setting. */
+  newValueAvailability: EnvironmentVariableAvailabilitySchema.optional(),
   variables: z.array(z.object({ key: EnvironmentVariableKey, value: z.string() })),
   lastUpdatedBy: EnvironmentVariableUpdaterSchema.optional(),
   /** Skips names that exist and builds cannot read, instead of writing them. */
@@ -138,6 +140,8 @@ export const CopyEnvironmentVariableValues = z.object({
       COPY_ENVIRONMENT_VARIABLE_VALUES_LIMIT,
       `At most ${COPY_ENVIRONMENT_VARIABLE_VALUES_LIMIT} values can be copied at once.`
     ),
+  /** A new value's setting when the copy carries none; wins over its Preview value's setting. */
+  newValueAvailability: EnvironmentVariableAvailabilitySchema.optional(),
   lastUpdatedBy: EnvironmentVariableUpdaterSchema.optional(),
 });
 export type CopyEnvironmentVariableValues = z.infer<typeof CopyEnvironmentVariableValues>;
