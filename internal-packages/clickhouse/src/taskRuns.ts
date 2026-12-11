@@ -440,8 +440,8 @@ export type TaskRunV2QueryResult = z.infer<typeof TaskRunV2QueryResult>;
 // keyset cursors over (created_at, run_id) — see runsRepository.server.ts.
 // Returned as a JSON number because the client sets
 // output_format_json_quote_64bit_integers: 0. Kept separate from
-// TaskRunV2QueryResult so run_id-only consumers (e.g. the pending-version
-// lookup) aren't forced to select a column they don't need.
+// TaskRunV2QueryResult so run_id-only consumers aren't forced to select a
+// column they don't need.
 export const TaskRunListQueryResult = z.object({
   run_id: z.string(),
   created_at_ms: z.number().int(),
@@ -460,10 +460,11 @@ export function getTaskRunsQueryBuilder(ch: ClickhouseReader, settings?: ClickHo
 }
 
 /**
- * Lookup builder for the run-engine `PendingVersionSystem`. Returns just
- * `run_id` from `task_runs_v2`. No `FINAL` — the run-engine re-validates
- * each candidate against Postgres by primary key, so a stale
- * `PENDING_VERSION` row from a not-yet-merged part is harmless and
+ * Lookup builder for the run-engine `PendingVersionSystem`. Returns `run_id`
+ * and `created_at_ms` from `task_runs_v2`, the row's `(created_at, run_id)`
+ * keyset position. No `FINAL` — the run-engine re-validates each candidate
+ * against Postgres by primary key, so a stale `PENDING_VERSION` row from a
+ * not-yet-merged part is harmless (the keyset cursor pages past it) and
  * `FINAL` would be too expensive for this hot path.
  */
 export function getPendingVersionIdsQueryBuilder(
@@ -472,8 +473,9 @@ export function getPendingVersionIdsQueryBuilder(
 ) {
   return ch.queryBuilder({
     name: "getPendingVersionIds",
-    baseQuery: "SELECT run_id FROM trigger_dev.task_runs_v2",
-    schema: TaskRunV2QueryResult,
+    baseQuery:
+      "SELECT run_id, toUnixTimestamp64Milli(created_at) AS created_at_ms FROM trigger_dev.task_runs_v2",
+    schema: TaskRunListQueryResult,
     settings,
   });
 }

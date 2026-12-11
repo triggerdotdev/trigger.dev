@@ -26,8 +26,20 @@ export class PostgresPendingVersionRunIdLookup implements PendingVersionRunIdLoo
       return { runIds: [] };
     }
 
+    const { after } = options;
+
     const rows = await this.prisma.taskRun.findMany({
       where: {
+        AND: [
+          after
+            ? {
+                OR: [
+                  { createdAt: { gt: after.createdAt } },
+                  { createdAt: after.createdAt, id: { gt: after.runId } },
+                ],
+              }
+            : {},
+        ],
         runtimeEnvironmentId: options.environmentId,
         projectId: options.projectId,
         status: "PENDING_VERSION",
@@ -49,11 +61,16 @@ export class PostgresPendingVersionRunIdLookup implements PendingVersionRunIdLoo
             : []),
         ],
       },
-      select: { id: true },
-      orderBy: { createdAt: "asc" },
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: options.limit,
     });
 
-    return { runIds: rows.map((r) => r.id) };
+    const last = rows[rows.length - 1];
+
+    return {
+      runIds: rows.map((r) => r.id),
+      last: last && { createdAt: last.createdAt, runId: last.id },
+    };
   }
 }

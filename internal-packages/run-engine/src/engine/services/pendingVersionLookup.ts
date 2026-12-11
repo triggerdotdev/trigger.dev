@@ -20,10 +20,27 @@ export type PendingVersionRunIdLookupOptions = {
   externalDeploymentId?: string;
   /** Maximum number of ids to return. Implementations must respect this cap. */
   limit: number;
+  /**
+   * Keyset cursor: return only rows strictly after this `(createdAt, runId)`,
+   * in the lookup's own order. Absent on the first page of a sweep.
+   */
+  after?: PendingVersionLookupPosition;
+};
+
+/** Where a row sits in the lookup's order, `(createdAt, runId)` ascending. */
+export type PendingVersionLookupPosition = {
+  createdAt: Date;
+  runId: string;
 };
 
 export type PendingVersionRunIdLookupResult = {
   runIds: string[];
+  /**
+   * The position of the last id in `runIds`, read from the lookup's own rows
+   * (never from the source-of-truth database). Pass it as `after` to read the
+   * next page. Implementations return it whenever `runIds` is non-empty.
+   */
+  last?: PendingVersionLookupPosition;
 };
 
 export interface PendingVersionRunIdLookup {

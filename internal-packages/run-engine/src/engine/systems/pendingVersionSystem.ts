@@ -15,6 +15,9 @@ import {
 } from "./executionSnapshotSystem.js";
 import type { SystemResources } from "./systems.js";
 import { classifyWaitpointCoordinator } from "../waitpointCoordinator/routing.js";
+import type { PendingVersionLookupPosition } from "../services/pendingVersionLookup.js";
+import type { workerCatalog } from "../workerCatalog.js";
+import type { z } from "zod";
 
 import { boundedIn } from "@trigger.dev/database";
 export type PendingVersionSystemOptions = {
@@ -65,6 +68,28 @@ const EXPIRED_ON_EXTERNAL_DEPLOYMENT_STATUS_REASON = "EXTERNAL_DEPLOYMENT_NOT_FO
 
 const MAX_DEPLOYMENT_CANDIDATES = 20;
 
+/** Where a `queueRunsPendingVersion` job resumes its sweep, and the sweep's totals so far. */
+type PendingVersionSweepPosition = Pick<
+  z.infer<typeof workerCatalog.queueRunsPendingVersion.schema>,
+  "afterCreatedAt" | "afterRunId" | "totals"
+>;
+
+type PendingVersionSweepTotals = NonNullable<PendingVersionSweepPosition["totals"]>;
+
+type SweepPage = {
+  backgroundWorkerId: string;
+  attempt: number;
+  externalDeploymentId: string | undefined;
+  /** Candidates came from the lookup, not from a caller's explicit run ids. */
+  isLookupRead: boolean;
+  isEmpty: boolean;
+  /** The lookup returned more ids than one batch: more may follow. */
+  isFull: boolean;
+  /** The lookup's position of the last candidate read on this page. */
+  last: PendingVersionLookupPosition | undefined;
+  totals: PendingVersionSweepTotals;
+};
+
 type ExternalDeploymentWorker = {
   id: string;
   version: string;
@@ -96,7 +121,8 @@ export class PendingVersionSystem {
   async enqueueRunsForBackgroundWorker(
     backgroundWorkerId: string,
     attempt: number = 0,
-    runIds?: string[]
+    runIds?: string[],
+    position: PendingVersionSweepPosition = {}
   ) {
     //It could be a lot of runs, so we will process them in a batch
     //if there are still more to process we will enqueue this function again
@@ -139,10 +165,17 @@ export class PendingVersionSystem {
       externalDeploymentId,
     });
 
+    const after =
+      position.afterCreatedAt && position.afterRunId
+        ? { createdAt: new Date(position.afterCreatedAt), runId: position.afterRunId }
+        : undefined;
+
     // Step 1: ask the injected lookup (typically ClickHouse-backed) for
     // candidate run ids. Best-effort — results may be stale or incomplete.
-    const { runIds: candidateIds } = runIds
-      ? { runIds }
+    // The cursor moves past every candidate read, released or not: a stale
+    // row (a run that already left PENDING_VERSION) is never read twice.
+    const { runIds: candidateIds, last } = runIds
+      ? { runIds, last: undefined }
       : await this.$.pendingVersionRunIdLookup.lookupPendingVersionRunIds({
           organizationId: backgroundWorker.runtimeEnvironment.organizationId,
           projectId: backgroundWorker.projectId,
@@ -151,10 +184,27 @@ export class PendingVersionSystem {
           queues,
           externalDeploymentId,
           limit: maxCount + 1,
+          after,
         });
 
+    const page: SweepPage = {
+      backgroundWorkerId,
+      attempt,
+      externalDeploymentId,
+      isLookupRead: !runIds,
+      isEmpty: candidateIds.length === 0,
+      isFull: candidateIds.length > maxCount,
+      last,
+      totals: {
+        pages: (position.totals?.pages ?? 0) + 1,
+        candidates: (position.totals?.candidates ?? 0) + candidateIds.length,
+        released: position.totals?.released ?? 0,
+        notPending: position.totals?.notPending ?? 0,
+      },
+    };
+
     if (!candidateIds.length) {
-      await this.#maybeScheduleLagRetry(backgroundWorkerId, attempt, "lookup_empty");
+      await this.#finishSweepPage(page);
       return;
     }
 
@@ -176,15 +226,13 @@ export class PendingVersionSystem {
       this.$.prisma
     );
 
+    page.totals.notPending += candidateIds.length - pendingRuns.length;
+
     if (!pendingRuns.length) {
       // CH returned candidates but all of them have already moved past
-      // PENDING_VERSION (typically because a concurrent deploy or retry
-      // beat us to them). Don't reschedule — there's no work to wait for.
-      await this.#maybeScheduleExternalDeploymentLagRetry(
-        backgroundWorkerId,
-        attempt,
-        externalDeploymentId
-      );
+      // PENDING_VERSION: released by this or another sweep, with their old
+      // rows not merged away yet. More parked runs can sit behind a full page.
+      await this.#finishSweepPage(page);
       return;
     }
 
@@ -204,8 +252,6 @@ export class PendingVersionSystem {
     });
 
     const now = new Date();
-    let promotedCount = 0;
-    let skippedForOtherId = 0;
 
     const externalDeploymentPin = externalDeploymentId
       ? ((await this.#findDeployedWorkerForExternalId(
@@ -226,7 +272,6 @@ export class PendingVersionSystem {
           : undefined;
 
       if (runExternalDeploymentId && runExternalDeploymentId !== externalDeploymentId) {
-        skippedForOtherId++;
         continue;
       }
 
@@ -317,7 +362,7 @@ export class PendingVersionSystem {
 
       if (!promoted) continue;
 
-      promotedCount++;
+      page.totals.released++;
 
       if (stillDelayed && run.delayUntil) {
         await this.$.worker.enqueue({
@@ -350,48 +395,59 @@ export class PendingVersionSystem {
       });
     }
 
-    if (candidateIds.length > maxCount && (promotedCount > 0 || skippedForOtherId === 0)) {
-      await this.scheduleResolvePendingVersionRuns(backgroundWorkerId);
-      return;
-    }
-
-    await this.#maybeScheduleExternalDeploymentLagRetry(
-      backgroundWorkerId,
-      attempt,
-      externalDeploymentId
-    );
+    await this.#finishSweepPage(page);
   }
 
-  // A run parked on an external deployment id is typically created moments before the
-  // deployment finalizes, so replication lag can hide it from the candidate lookup. The
-  // `lookup_empty` retry does not cover that: any other visible parked run in the
-  // environment makes the lookup non-empty and suppresses it. Arm one bounded follow-up
-  // whenever the landing deployment carries an id, so a just-parked run is picked up in
-  // seconds instead of waiting for the park deadline.
-  async #maybeScheduleExternalDeploymentLagRetry(
-    backgroundWorkerId: string,
-    attempt: number,
-    externalDeploymentId: string | undefined
-  ): Promise<void> {
-    if (!externalDeploymentId) {
+  // A full page continues after its last candidate, whatever Postgres made of the candidates.
+  // The sweep ends at the first page that is not full. The next page keeps the attempt, so a
+  // lag retry's from-start re-read can never arm another retry past `lagMaxRetries`.
+  async #finishSweepPage(page: SweepPage): Promise<void> {
+    if (page.isFull && page.last) {
+      await this.scheduleResolvePendingVersionRuns(page.backgroundWorkerId, {
+        attempt: page.attempt || undefined,
+        position: {
+          afterCreatedAt: page.last.createdAt.toISOString(),
+          afterRunId: page.last.runId,
+          totals: page.totals,
+        },
+      });
       return;
     }
 
-    await this.#maybeScheduleLagRetry(
-      backgroundWorkerId,
-      attempt,
-      "external_deployment_replication_lag"
-    );
+    if (page.isLookupRead) {
+      this.$.logger.info("Pending-version sweep ended", {
+        workerId: page.backgroundWorkerId,
+        externalDeploymentId: page.externalDeploymentId,
+        lookupName: this.$.pendingVersionRunIdLookup.name,
+        attempt: page.attempt,
+        ...page.totals,
+      });
+    }
+
+    if (page.isEmpty) {
+      await this.#maybeScheduleLagRetry(page, "lookup_empty");
+      return;
+    }
+
+    // A run parked on an external deployment id is typically created moments before the
+    // deployment finalizes, so replication lag can hide it from the candidate lookup. The
+    // `lookup_empty` retry does not cover that: any other visible parked run in the
+    // environment makes the lookup non-empty and suppresses it. Arm one bounded follow-up
+    // whenever the landing deployment carries an id, so a just-parked run is picked up in
+    // seconds instead of waiting for the park deadline.
+    if (page.externalDeploymentId) {
+      await this.#maybeScheduleLagRetry(page, "external_deployment_replication_lag");
+    }
   }
 
   async scheduleResolvePendingVersionRuns(
     backgroundWorkerId: string,
-    opts?: { attempt?: number; availableAt?: Date }
+    opts?: { attempt?: number; availableAt?: Date; position?: PendingVersionSweepPosition }
   ): Promise<void> {
     //we want this to happen in the background
     await this.$.worker.enqueue({
       job: "queueRunsPendingVersion",
-      payload: { backgroundWorkerId, attempt: opts?.attempt },
+      payload: { backgroundWorkerId, attempt: opts?.attempt, ...opts?.position },
       availableAt: opts?.availableAt,
     });
   }
@@ -853,34 +909,38 @@ export class PendingVersionSystem {
   }
 
   /**
-   * Schedule one more lookup attempt when the first found zero candidates,
-   * to cover ClickHouse replication lag against `task_runs_v2`. Bounded by
+   * Schedule one more sweep to cover ClickHouse replication lag against
+   * `task_runs_v2`: when the first lookup found zero candidates, and at the end
+   * of every sweep for a deployment with an external id. Bounded by
    * `lagMaxRetries` so we never loop indefinitely.
    */
+  // The retry starts from the beginning, with no cursor: a run parked after the first read can
+  // carry any created_at (an old run parked at dequeue keeps its own). It pages past stale rows
+  // like any sweep, and its pages keep its attempt, so it ends within `lagMaxRetries`.
   async #maybeScheduleLagRetry(
-    backgroundWorkerId: string,
-    attempt: number,
+    page: SweepPage,
     reason: "lookup_empty" | "external_deployment_replication_lag"
   ): Promise<void> {
     const maxRetries = this.options.lagMaxRetries ?? DEFAULT_LAG_MAX_RETRIES;
 
-    if (attempt >= maxRetries) {
+    if (page.attempt >= maxRetries) {
       return;
     }
 
     const delayMs = this.options.lagRetryDelayMs ?? DEFAULT_LAG_RETRY_DELAY_MS;
 
     this.$.logger.debug("Scheduling pending-version lag retry", {
-      backgroundWorkerId,
-      attempt: attempt + 1,
+      backgroundWorkerId: page.backgroundWorkerId,
+      attempt: page.attempt + 1,
       maxRetries,
       delayMs,
       reason,
     });
 
-    await this.scheduleResolvePendingVersionRuns(backgroundWorkerId, {
-      attempt: attempt + 1,
+    await this.scheduleResolvePendingVersionRuns(page.backgroundWorkerId, {
+      attempt: page.attempt + 1,
       availableAt: new Date(Date.now() + delayMs),
+      position: { totals: page.totals },
     });
   }
 }

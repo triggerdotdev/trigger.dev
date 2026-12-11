@@ -598,7 +598,9 @@ export class RunEngine {
         queueRunsPendingVersion: async ({ payload }) => {
           await this.pendingVersionSystem.enqueueRunsForBackgroundWorker(
             payload.backgroundWorkerId,
-            payload.attempt
+            payload.attempt,
+            undefined,
+            payload
           );
         },
         expireParkedExternalDeploymentRun: async ({ payload }) => {

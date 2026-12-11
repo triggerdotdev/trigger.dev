@@ -26,9 +26,13 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { afterAll, beforeAll } from "vitest";
 import { generation3RunId } from "../../../../run-store/src/testFixtures/activeRunFixtures.js";
 import { RunEngine } from "../index.js";
-import { NoopPendingVersionRunIdLookup } from "../services/pendingVersionLookup.js";
+import {
+  NoopPendingVersionRunIdLookup,
+  type PendingVersionRunIdLookupOptions,
+} from "../services/pendingVersionLookup.js";
 import { PostgresPendingVersionRunIdLookup } from "./postgresPendingVersionLookup.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "./setup.js";
+import { UnmergedPendingVersionRunIdLookup } from "./unmergedPendingVersionLookup.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -1147,7 +1151,471 @@ describe("RunEngine external deployment parking", () => {
       }
     }
   );
+
+  // Catches: the deploy sweep stopping before it reaches a parked run, because the candidate
+  // lookup (ClickHouse `task_runs_v2` without FINAL) keeps returning runs that already left
+  // PENDING_VERSION ahead of it, so the run waits for the park deadline instead.
+  containerTest(
+    "a deployment landing releases a delayed parked run past older runs the lookup still reports as pending",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const engine = createEngine(prisma, redisOptions, {
+        queueRunsWaitingForWorkerBatchSize: 2,
+        pendingVersionLagRetryDelayMs: 100,
+        pendingVersionRunIdLookup: new UnmergedPendingVersionRunIdLookup(prisma),
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+
+        // One batch plus one: the lookup window (batch size + 1) is all older, released runs.
+        const olderRuns = [];
+        for (let i = 0; i < 3; i++) {
+          const older = await engine.trigger(
+            {
+              number: i + 1,
+              friendlyId: `run_older${i}`,
+              environment: authenticatedEnvironment,
+              taskIdentifier,
+              payload: "{}",
+              payloadType: "application/json",
+              context: {},
+              traceContext: {},
+              traceId: `t_older${i}`,
+              spanId: `s_older${i}`,
+              queue: `task/${taskIdentifier}`,
+              isTest: false,
+              tags: [],
+            },
+            prisma
+          );
+          await prisma.taskRun.update({
+            where: { id: older.id },
+            data: { status: "PENDING_VERSION", statusReason: "NO_WORKER" },
+          });
+          olderRuns.push(older);
+        }
+
+        const earlier = await setupBackgroundWorker(
+          engine,
+          authenticatedEnvironment,
+          taskIdentifier
+        );
+        await engine.pendingVersionSystem.enqueueRunsForBackgroundWorker(earlier.worker.id);
+
+        const releasedOlder = await prisma.taskRun.findMany({
+          where: { id: { in: olderRuns.map((r) => r.id) } },
+          select: { status: true },
+        });
+        expect(releasedOlder.map((r) => r.status)).toEqual(["PENDING", "PENDING", "PENDING"]);
+
+        const [run] = await triggerDelayedRunsParkedOn(engine, prisma, authenticatedEnvironment, {
+          taskIdentifier,
+          externalDeploymentId: "commit-late",
+          count: 1,
+        });
+
+        const landed = await landDeploymentOfExternalId(
+          engine,
+          prisma,
+          authenticatedEnvironment,
+          taskIdentifier,
+          "commit-late"
+        );
+
+        await expectReleasedDelayed(engine, prisma, [run!.id], landed.worker.id);
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  // Catches: a deploy sweep releasing only its first batch of runs parked on the landing id,
+  // because the next batch's lookup returns the runs the first batch already released.
+  containerTest(
+    "a deployment landing releases every delayed run parked on its id, past the first batch",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const engine = createEngine(prisma, redisOptions, {
+        queueRunsWaitingForWorkerBatchSize: 2,
+        pendingVersionLagRetryDelayMs: 100,
+        pendingVersionRunIdLookup: new UnmergedPendingVersionRunIdLookup(prisma),
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+        await setupBackgroundWorker(engine, authenticatedEnvironment, taskIdentifier);
+
+        const runs = await triggerDelayedRunsParkedOn(engine, prisma, authenticatedEnvironment, {
+          taskIdentifier,
+          externalDeploymentId: "commit-busy",
+          count: 4,
+        });
+
+        const landed = await landDeploymentOfExternalId(
+          engine,
+          prisma,
+          authenticatedEnvironment,
+          taskIdentifier,
+          "commit-busy"
+        );
+
+        await expectReleasedDelayed(
+          engine,
+          prisma,
+          runs.map((r) => r.id),
+          landed.worker.id
+        );
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  // Catches: a cursor on created_at alone dropping the runs that share a created_at with the
+  // last run of a page. (A repeat can't show: the promotion is a conditional update.)
+  containerTest(
+    "a deploy sweep releases every run sharing one created_at across a page boundary",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const engine = createEngine(prisma, redisOptions, {
+        queueRunsWaitingForWorkerBatchSize: 2,
+        pendingVersionLagRetryDelayMs: 100,
+        pendingVersionRunIdLookup: new UnmergedPendingVersionRunIdLookup(prisma),
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+        await setupBackgroundWorker(engine, authenticatedEnvironment, taskIdentifier);
+
+        const runs = await triggerDelayedRunsParkedOn(engine, prisma, authenticatedEnvironment, {
+          taskIdentifier,
+          externalDeploymentId: "commit-tied",
+          count: 5,
+        });
+        const runIds = runs.map((r) => r.id);
+        const [first] = await prisma.taskRun.findMany({
+          where: { id: { in: runIds } },
+          orderBy: { createdAt: "asc" },
+          select: { createdAt: true },
+        });
+        await prisma.taskRun.updateMany({
+          where: { id: { in: runIds } },
+          data: { createdAt: first!.createdAt },
+        });
+
+        const landed = await landDeploymentOfExternalId(
+          engine,
+          prisma,
+          authenticatedEnvironment,
+          taskIdentifier,
+          "commit-tied"
+        );
+
+        await expectReleasedDelayed(engine, prisma, runIds, landed.worker.id);
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  // Catches: a lag retry's next page starting over at attempt 0, so the from-start re-read of a
+  // full page arms another lag retry at the end of every pass, without end.
+  containerTest(
+    "a lag retry that reads a full page continues to the next page at the same attempt",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const engine = createEngine(prisma, redisOptions, {
+        queueRunsWaitingForWorkerBatchSize: 2,
+        pendingVersionLagRetryDelayMs: 60 * 60 * 1000,
+        pendingVersionRunIdLookup: new UnmergedPendingVersionRunIdLookup(prisma),
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+        await triggerDelayedRunsParkedOn(engine, prisma, authenticatedEnvironment, {
+          taskIdentifier,
+          externalDeploymentId: "commit-retry",
+          count: 3,
+        });
+        const worker = await setupBackgroundWorker(
+          engine,
+          authenticatedEnvironment,
+          taskIdentifier
+        );
+        await nameDeploymentWithExternalId(prisma, worker.worker.id, "commit-retry");
+
+        const scheduleSpy = vi.spyOn(
+          engine.pendingVersionSystem,
+          "scheduleResolvePendingVersionRuns"
+        );
+
+        // A lag retry: attempt 1, from the start.
+        await engine.pendingVersionSystem.enqueueRunsForBackgroundWorker(worker.worker.id, 1);
+
+        // The deploy's own sweep (scheduled by setupBackgroundWorker) may page too, at attempt 0;
+        // its lag retry is an hour out, so every attempt-1 page here is the retry called above.
+        const nextPages = scheduleSpy.mock.calls.filter(([, opts]) => opts?.position?.afterRunId);
+        expect(nextPages.map(([, opts]) => opts?.attempt)).toContain(1);
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  // Catches: a lag retry reading only from near the first page's last row, so a run created long
+  // ago and parked PENDING_VERSION later (at dequeue, unpinned, so with no park deadline) whose
+  // row reaches the lookup after the first page stays parked until another deploy.
+  containerTest(
+    "a deploy sweep's lag retry releases a run created long before the page it follows",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const lookup = new UnmergedPendingVersionRunIdLookup(prisma);
+      const reads: PendingVersionRunIdLookupOptions[] = [];
+      lookup.afterRead = (options) => reads.push(options);
+      const engine = createEngine(prisma, redisOptions, {
+        // Lag retries stay queued: the test runs the one it cares about itself.
+        pendingVersionLagRetryDelayMs: 60 * 60 * 1000,
+        pendingVersionRunIdLookup: lookup,
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+
+        const old = await engine.trigger(
+          {
+            number: 1,
+            friendlyId: "run_old",
+            environment: authenticatedEnvironment,
+            taskIdentifier,
+            payload: "{}",
+            payloadType: "application/json",
+            context: {},
+            traceContext: {},
+            traceId: "t_old",
+            spanId: "s_old",
+            queue: `task/${taskIdentifier}`,
+            isTest: false,
+            tags: [],
+          },
+          prisma
+        );
+        lookup.holdBack(old.id);
+        await prisma.taskRun.update({
+          where: { id: old.id },
+          data: {
+            status: "PENDING_VERSION",
+            statusReason: "NO_WORKER",
+            createdAt: new Date(old.createdAt.getTime() - 2 * 60 * 60 * 1000),
+          },
+        });
+
+        const landed = await setupBackgroundWorker(
+          engine,
+          authenticatedEnvironment,
+          taskIdentifier
+        );
+        await nameDeploymentWithExternalId(prisma, landed.worker.id, "commit-old");
+        // The deploy's own sweep has read (nothing), and its retry is an hour out.
+        await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0), {
+          timeout: 5_000,
+          interval: 50,
+        });
+
+        const [parked] = await triggerDelayedRunsParkedOn(
+          engine,
+          prisma,
+          authenticatedEnvironment,
+          {
+            taskIdentifier,
+            externalDeploymentId: "commit-old",
+            count: 1,
+          }
+        );
+
+        // The old run's PENDING_VERSION row lands once the first page has been read.
+        lookup.afterRead = () => lookup.replicateLate(old.id);
+        const scheduleSpy = vi.spyOn(
+          engine.pendingVersionSystem,
+          "scheduleResolvePendingVersionRuns"
+        );
+
+        await engine.pendingVersionSystem.enqueueRunsForBackgroundWorker(landed.worker.id);
+        expect((await prisma.taskRun.findFirstOrThrow({ where: { id: parked!.id } })).status).toBe(
+          "DELAYED"
+        );
+
+        // Run the lag retry that page scheduled, as the worker would.
+        const lagRetries = scheduleSpy.mock.calls.filter(([, opts]) => opts?.attempt === 1);
+        expect(lagRetries).toHaveLength(1);
+        const [, retry] = lagRetries[0]!;
+        await engine.pendingVersionSystem.enqueueRunsForBackgroundWorker(
+          landed.worker.id,
+          retry!.attempt,
+          undefined,
+          retry!.position
+        );
+
+        expect((await prisma.taskRun.findFirstOrThrow({ where: { id: old.id } })).status).toBe(
+          "PENDING"
+        );
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  // Catches: the end-of-sweep lag retry resuming exactly at the cursor, so a run whose lookup row
+  // arrived after the sweep passed its created_at stays parked until the deadline.
+  containerTest(
+    "a deploy sweep's lag retry releases a parked run whose lookup row arrived after the sweep passed it",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      const lookup = new UnmergedPendingVersionRunIdLookup(prisma);
+      const engine = createEngine(prisma, redisOptions, {
+        queueRunsWaitingForWorkerBatchSize: 2,
+        pendingVersionLagRetryDelayMs: 100,
+        pendingVersionRunIdLookup: lookup,
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+        await setupBackgroundWorker(engine, authenticatedEnvironment, taskIdentifier);
+        const parked = { taskIdentifier, externalDeploymentId: "commit-lag", count: 1 };
+
+        const [late] = await triggerDelayedRunsParkedOn(
+          engine,
+          prisma,
+          authenticatedEnvironment,
+          parked
+        );
+        lookup.holdBack(late!.id);
+        const runs = await triggerDelayedRunsParkedOn(engine, prisma, authenticatedEnvironment, {
+          ...parked,
+          count: 3,
+          firstIndex: 1,
+        });
+
+        // The row lands once a read has paged past it: the sweep's second page.
+        lookup.afterRead = (options) => {
+          if (options.after) lookup.replicateLate(late!.id);
+        };
+
+        const landed = await landDeploymentOfExternalId(
+          engine,
+          prisma,
+          authenticatedEnvironment,
+          taskIdentifier,
+          "commit-lag"
+        );
+
+        await expectReleasedDelayed(
+          engine,
+          prisma,
+          [late!, ...runs].map((r) => r.id),
+          landed.worker.id
+        );
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
 });
+
+async function triggerDelayedRunsParkedOn(
+  engine: RunEngine,
+  prisma: PrismaClient,
+  environment: Awaited<ReturnType<typeof setupAuthenticatedEnvironment>>,
+  {
+    taskIdentifier,
+    externalDeploymentId,
+    count,
+    firstIndex = 0,
+  }: { taskIdentifier: string; externalDeploymentId: string; count: number; firstIndex?: number }
+) {
+  const runs = [];
+  for (let i = firstIndex; i < firstIndex + count; i++) {
+    runs.push(
+      await engine.trigger(
+        {
+          number: 100 + i,
+          friendlyId: `run_parked${i}`,
+          environment,
+          taskIdentifier,
+          payload: "{}",
+          payloadType: "application/json",
+          context: {},
+          traceContext: {},
+          traceId: `tparked${i}`,
+          spanId: `sparked${i}`,
+          queue: `task/${taskIdentifier}`,
+          isTest: false,
+          tags: [],
+          delayUntil: new Date(Date.now() + 60 * 60 * 1000),
+          annotations: {
+            triggerSource: "sdk",
+            triggerAction: "trigger",
+            rootTriggerSource: "sdk",
+            externalDeploymentId,
+          },
+          parkedOnExternalDeploymentId: externalDeploymentId,
+        },
+        prisma
+      )
+    );
+  }
+
+  const parked = await prisma.taskRun.findMany({
+    where: { id: { in: runs.map((r) => r.id) } },
+    select: { status: true },
+  });
+  expect(parked.map((r) => r.status)).toEqual(runs.map(() => "PENDING_VERSION"));
+
+  return runs;
+}
+
+// What finalizeDeployment does once the deployment is DEPLOYED: promote it, then schedule the sweep.
+async function landDeploymentOfExternalId(
+  engine: RunEngine,
+  prisma: PrismaClient,
+  environment: Awaited<ReturnType<typeof setupAuthenticatedEnvironment>>,
+  taskIdentifier: string,
+  externalId: string
+) {
+  const landed = await setupBackgroundWorker(engine, environment, taskIdentifier);
+  await nameDeploymentWithExternalId(prisma, landed.worker.id, externalId);
+  await engine.scheduleEnqueueRunsForBackgroundWorker(landed.worker.id);
+  return landed;
+}
+
+// Released means DELAYED, pinned to the landed worker, with its wakeup at the delay it asked for
+// (both read back from the stores, so one clock).
+async function expectReleasedDelayed(
+  engine: RunEngine,
+  prisma: PrismaClient,
+  runIds: string[],
+  workerId: string
+) {
+  await vi.waitFor(
+    async () => {
+      const runs = await prisma.taskRun.findMany({
+        where: { id: { in: runIds } },
+        orderBy: { createdAt: "asc" },
+        select: { status: true },
+      });
+      expect(runs.map((r) => r.status)).toEqual(runIds.map(() => "DELAYED"));
+    },
+    { timeout: 5_000, interval: 100 }
+  );
+
+  for (const runId of runIds) {
+    const run = await prisma.taskRun.findFirstOrThrow({ where: { id: runId } });
+    expect(run.lockedToVersionId).toBe(workerId);
+
+    const wakeup = await engine["worker"].getJob(`enqueueDelayedRun:${runId}`);
+    expect(wakeup?.timestamp.getTime()).toBe(run.delayUntil?.getTime());
+  }
+}
 
 // The run queue on a Redis of its own, so a test can pause the queue while the run lock still works.
 const queueApartTest = containerTest.extend<{

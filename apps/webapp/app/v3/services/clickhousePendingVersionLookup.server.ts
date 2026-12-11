@@ -87,7 +87,22 @@ export class ClickhousePendingVersionLookup implements PendingVersionRunIdLookup
       builder.where("external_deployment_id = ''");
     }
 
-    builder.orderBy("created_at ASC").limit(options.limit);
+    // Keyset on the sort key's tail: a stale row (a run that already left
+    // PENDING_VERSION, not merged away yet) is read once, then paged past.
+    // The plain `created_at >=` bound is redundant with the tuple but lets
+    // ClickHouse prune partitions and granules, which it can't from the tuple.
+    if (options.after) {
+      builder
+        .where("created_at >= fromUnixTimestamp64Milli({afterCreatedAt: Int64})", {
+          afterCreatedAt: options.after.createdAt.getTime(),
+        })
+        .where(
+          "(created_at, run_id) > (fromUnixTimestamp64Milli({afterCreatedAt: Int64}), {afterRunId: String})",
+          { afterCreatedAt: options.after.createdAt.getTime(), afterRunId: options.after.runId }
+        );
+    }
+
+    builder.orderBy("created_at ASC, run_id ASC").limit(options.limit);
 
     const [queryError, rows] = await builder.execute();
 
@@ -101,6 +116,11 @@ export class ClickhousePendingVersionLookup implements PendingVersionRunIdLookup
       return { runIds: [] };
     }
 
-    return { runIds: rows.map((row) => row.run_id) };
+    const last = rows[rows.length - 1];
+
+    return {
+      runIds: rows.map((row) => row.run_id),
+      last: last && { createdAt: new Date(last.created_at_ms), runId: last.run_id },
+    };
   }
 }

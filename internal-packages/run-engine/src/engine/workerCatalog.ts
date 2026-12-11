@@ -134,6 +134,21 @@ export const workerCatalog = {
        * `pendingVersionLagMaxRetries` on `RunEngineOptions`.
        */
       attempt: z.number().int().nonnegative().optional(),
+      /**
+       * Where the sweep resumes: the next page, strictly after that lookup row. Absent: from the
+       * start (the first page, a lag retry, and every job queued before these fields existed).
+       */
+      afterCreatedAt: z.string().datetime().optional(),
+      afterRunId: z.string().optional(),
+      /** Running totals of the sweep so far, for its end-of-sweep log. */
+      totals: z
+        .object({
+          pages: z.number().int().nonnegative(),
+          candidates: z.number().int().nonnegative(),
+          released: z.number().int().nonnegative(),
+          notPending: z.number().int().nonnegative(),
+        })
+        .optional(),
     }),
     visibilityTimeoutMs: 60_000,
   },
