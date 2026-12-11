@@ -40,7 +40,7 @@ vi.mock("~/services/sessionStorage.server", () => ({
 }));
 
 import { isMfaSetupRequired } from "~/services/mfa/mfaRequirement.server";
-import { enforceMfaSetup, requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
+import { enforceMfaSetup, hasRecentMfa, requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 
 const ORIGIN = "https://cloud.example";
 
@@ -171,5 +171,26 @@ describe("requireRecentMfa", () => {
     expect(await thrownLocation(requireRecentMfa(post("https://evil.example/x"), options))).toBe(
       `/mfa/verify?redirectTo=${encodeURIComponent("/account/tokens")}`
     );
+  });
+});
+
+describe("hasRecentMfa", () => {
+  const options = { userId: "u", action: "environmentVariables" as const, organizationId: "org" };
+  const request = () => new Request(`${ORIGIN}/deployments/1`);
+
+  // Catches: a page that shows part of the action's data skipping the org's step-up check.
+  it("is false outside the window or without MFA, where requireRecentMfa would redirect", async () => {
+    expect(await hasRecentMfa(request(), options)).toBe(true);
+
+    h.windowMinutes = 5;
+    h.verifiedAt = Date.now() - 60_000;
+    expect(await hasRecentMfa(request(), options)).toBe(true);
+
+    h.verifiedAt = Date.now() - 6 * 60_000;
+    expect(await hasRecentMfa(request(), options)).toBe(false);
+
+    h.verifiedAt = Date.now() - 60_000;
+    h.userHasMfa = false;
+    expect(await hasRecentMfa(request(), options)).toBe(false);
   });
 });

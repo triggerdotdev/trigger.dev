@@ -32,6 +32,10 @@ import { deploymentAgentPageContext } from "~/components/dashboard-agent/suggest
 import { BuildLogsViewer } from "~/components/deployments/BuildLogsViewer";
 import { DeploymentResources } from "~/components/deployments/DeploymentResources";
 import {
+  SyncSkippedVariablesCallout,
+  SyncSkippedVariablesSection,
+} from "~/components/deployments/SyncSkippedVariables";
+import {
   DEPLOYMENT_TABS,
   type DeploymentTab as DeployTab,
   deploymentTabs,
@@ -99,7 +103,7 @@ import {
 import { Spinner } from "~/components/primitives/Spinner";
 import { SimpleTooltip } from "~/components/primitives/Tooltip";
 import { ACTIVITY_CELL_WIDTH, TaskActivityGraph } from "~/components/tasks/TaskActivityGraph";
-import { $replica } from "~/db.server";
+import { $replica, prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { useAutoRevalidate } from "~/hooks/useAutoRevalidate";
 import { useDeploymentLogs } from "~/hooks/useDeploymentLogs";
@@ -112,9 +116,12 @@ import {
   type VersionTaskActivity,
 } from "~/presenters/v3/DeploymentOverviewPresenter.server";
 import { DeploymentPresenter } from "~/presenters/v3/DeploymentPresenter.server";
+import { deploymentSyncSkippedVariables } from "~/presenters/v3/DeploymentSyncSkippedVariables.server";
 import { NextRunListPresenter } from "~/presenters/v3/NextRunListPresenter.server";
 import { getRunColumnsForSelect } from "~/presenters/v3/runColumnsFromRequest.server";
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
+import { logger } from "~/services/logger.server";
+import { hasRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { rbac } from "~/services/rbac.server";
 import { checkPermissions } from "~/services/routeBuilders/permissions.server";
 import { requireUserId } from "~/services/session.server";
@@ -227,6 +234,19 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     if (!readAuth.ok || !readAuth.ability.can("read", { type: "deployments" })) {
       throwPermissionDenied();
     }
+    const syncSkippedVariables = await deploymentSyncSkippedVariables(prisma, {
+      deploymentId: deployment.id,
+      canRead: async () =>
+        readAuth.ability.can("read", { type: "envvars", envType: deployment.environment.type }) &&
+        (await hasRecentMfa(request, {
+          userId,
+          action: "environmentVariables",
+          organizationId,
+        })),
+    }).catch((error) => {
+      logger.error("Failed to list the variables this deploy's sync skipped", { error });
+      return null;
+    });
     // Display flag only: the promote, rollback and cancel actions check write:deployments.
     const canWriteDeployments = writeAuth.ok
       ? checkPermissions(writeAuth.ability, {
@@ -280,6 +300,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       runList,
       runsWindow,
       canWriteDeployments,
+      syncSkippedVariables,
       currentVersion: currentPromotion?.deployment.version,
       autoReloadPollIntervalMs: env.DEPLOYMENTS_AUTORELOAD_POLL_INTERVAL_MS,
     });
@@ -325,6 +346,7 @@ export default function Page() {
     runList,
     runsWindow,
     canWriteDeployments,
+    syncSkippedVariables,
     currentVersion,
     autoReloadPollIntervalMs,
   } = useTypedLoaderData<typeof loader>();
@@ -360,6 +382,9 @@ export default function Page() {
     </span>
   ) : undefined;
   const showLogs = () => setTab(hasLogs ? "logs" : "activity");
+  const variablesCallout = syncSkippedVariables ? (
+    <SyncSkippedVariablesCallout onView={() => setTab("activity")} />
+  ) : null;
 
   return (
     <PageContainer>
@@ -403,23 +428,36 @@ export default function Page() {
           rail={<DeploymentRail deployment={deployment} />}
         >
           {tab === "logs" ? (
-            <BuildLogsViewer
-              logs={logs}
-              isStreaming={isStreaming}
-              streamError={streamError}
-              downloadName={`${deployment.version}-build.log`}
-            />
+            <div className="flex h-full flex-col">
+              {variablesCallout ? <div className="p-2 pb-0">{variablesCallout}</div> : null}
+              <div className="min-h-0 flex-1">
+                <BuildLogsViewer
+                  logs={logs}
+                  isStreaming={isStreaming}
+                  streamError={streamError}
+                  downloadName={`${deployment.version}-build.log`}
+                />
+              </div>
+            </div>
           ) : tab === "activity" ? (
             <DeploymentActivity
               deployment={deployment}
+              syncSkippedVariables={syncSkippedVariables}
               onViewLogs={hasLogs ? () => setTab("logs") : undefined}
             />
           ) : !hasWorker ? (
-            <NoWorker deployment={deployment} tab={tab} onViewLogs={showLogs} hasLogs={hasLogs} />
+            <NoWorker
+              deployment={deployment}
+              tab={tab}
+              onViewLogs={showLogs}
+              hasLogs={hasLogs}
+              variablesCallout={variablesCallout}
+            />
           ) : tab === "overview" ? (
             overview ? (
               <DeploymentOverview
                 deployment={deployment}
+                variablesCallout={variablesCallout}
                 overview={overview}
                 chart={chart}
                 prompts={prompts}
@@ -718,11 +756,13 @@ function NoWorker({
   tab,
   hasLogs,
   onViewLogs,
+  variablesCallout,
 }: {
   deployment: Deployment;
   tab: DeployTab;
   hasLogs: boolean;
   onViewLogs: () => void;
+  variablesCallout: ReactNode;
 }) {
   const what = tab === "overview" ? undefined : tab === "tasks" ? "tasks" : "runs";
   const title =
@@ -782,6 +822,9 @@ function NoWorker({
           </Paragraph>
         ) : null}
       </InfoPanel>
+      {tab === "overview" && variablesCallout ? (
+        <div className="mt-3">{variablesCallout}</div>
+      ) : null}
     </MainCenteredContainer>
   );
 }
@@ -790,12 +833,14 @@ function NoWorker({
 
 function DeploymentOverview({
   deployment,
+  variablesCallout,
   overview,
   chart,
   prompts,
   runsFrom,
 }: {
   deployment: Deployment;
+  variablesCallout: ReactNode;
   overview: Overview;
   chart: ChartData;
   prompts: LoaderData["prompts"];
@@ -808,6 +853,7 @@ function DeploymentOverview({
 
   return (
     <DetailMain>
+      {variablesCallout}
       <DetailSection>
         <DetailSectionHeading title="Runs on this version" />
         <div className="h-40">
@@ -1126,9 +1172,11 @@ function deploySteps(deployment: Deployment): ActivityStep[] {
 
 function DeploymentActivity({
   deployment,
+  syncSkippedVariables,
   onViewLogs,
 }: {
   deployment: Deployment;
+  syncSkippedVariables: string[] | null;
   onViewLogs?: () => void;
 }) {
   const error = deployment.errorData;
@@ -1151,6 +1199,7 @@ function DeploymentActivity({
               : undefined
           }
         />
+        {syncSkippedVariables ? <SyncSkippedVariablesSection names={syncSkippedVariables} /> : null}
         {error?.stack ? (
           <DetailSection>
             <DetailSectionHeading title="Stack trace" />

@@ -67,22 +67,9 @@ export async function requireRecentMfa(
     returnTo?: string;
   }
 ): Promise<void> {
-  // Only a live impersonation of this user skips: a former admin's leftover cookie names someone else.
-  if ((await getImpersonationId(request)) === options.userId) return;
-
-  const windowMinutes = await stepUpWindowMinutes(
-    options.userId,
-    options.action,
-    options.organizationId
-  );
-  if (windowMinutes === undefined) return;
-
-  const user = await prisma.user.findFirst({
-    where: { id: options.userId },
-    select: { mfaEnabledAt: true, admin: true },
-  });
-  if (user?.admin) return;
-  if (!user?.mfaEnabledAt) {
+  const state = await recentMfaState(request, options);
+  if (state === "fresh") return;
+  if (state === "setup") {
     throw await redirectWithErrorMessage(
       accountSecurityPath(),
       request,
@@ -90,9 +77,41 @@ export async function requireRecentMfa(
     );
   }
 
-  const session = await getUserSession(request);
-  if (isMfaVerificationFresh(session.get(MFA_VERIFIED_AT_SESSION_KEY), windowMinutes)) return;
-
   const back = options.returnTo ? sanitizeRedirectPath(options.returnTo) : returnPath(request);
   throw redirect(`${MFA_VERIFY_PATH}?${new URLSearchParams([["redirectTo", back]])}`);
+}
+
+/** Whether `requireRecentMfa` would let this request through, without redirecting. */
+export async function hasRecentMfa(
+  request: Request,
+  options: { userId: string; action: MfaStepUpAction; organizationId?: string }
+): Promise<boolean> {
+  return (await recentMfaState(request, options)) === "fresh";
+}
+
+async function recentMfaState(
+  request: Request,
+  options: { userId: string; action: MfaStepUpAction; organizationId?: string }
+): Promise<"fresh" | "setup" | "verify"> {
+  // Only a live impersonation of this user skips: a former admin's leftover cookie names someone else.
+  if ((await getImpersonationId(request)) === options.userId) return "fresh";
+
+  const windowMinutes = await stepUpWindowMinutes(
+    options.userId,
+    options.action,
+    options.organizationId
+  );
+  if (windowMinutes === undefined) return "fresh";
+
+  const user = await prisma.user.findFirst({
+    where: { id: options.userId },
+    select: { mfaEnabledAt: true, admin: true },
+  });
+  if (user?.admin) return "fresh";
+  if (!user?.mfaEnabledAt) return "setup";
+
+  const session = await getUserSession(request);
+  return isMfaVerificationFresh(session.get(MFA_VERIFIED_AT_SESSION_KEY), windowMinutes)
+    ? "fresh"
+    : "verify";
 }
