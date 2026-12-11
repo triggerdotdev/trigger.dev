@@ -2839,6 +2839,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/InvalidEnvVarsRequestResponse"
+        "403":
+          description: The credential may not make this write. It cannot write environment variables in this environment, or it is a key that can only read build variables and either the request set `availability` or the variable is not available in builds.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
         "409":
           description: The environment variable was changed or deleted by another request while this one was being saved. Nothing was written, so the request can be sent again.
           content:
@@ -2877,9 +2883,10 @@ paths:
           source: |-
             import { envvars } from "@trigger.dev/sdk";
 
-            await envvars.create("proj_yubjwjsfkxnylobaqvqz", "dev", {
+            await envvars.create("proj_yubjwjsfkxnylobaqvqz", "prod", {
               name: "SLACK_API_KEY",
-              value: "slack_123456"
+              value: "slack_123456",
+              availability: { runs: true, builds: false }
             });
         - lang: typescript
           label: Inside a task
@@ -2924,6 +2931,8 @@ paths:
                   type: boolean
                   description: Whether to override existing variables or not
                   default: false
+                availability:
+                  "$ref": "#/components/schemas/EnvVarAvailability"
               required: ["variables"]
 
       responses:
@@ -2939,6 +2948,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/InvalidEnvVarsRequestResponse"
+        "403":
+          description: The credential may not make this write. It cannot write environment variables in this environment, it is a key that can only read build variables and the request set `availability`, or it is a run token and the request set `parentVariables`.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
         "409":
           description: A variable in the import was changed or deleted by another request while it was being saved. Variables before it in the import may already have been saved, so sending the request again needs `override` set to `true`.
           content:
@@ -2973,7 +2988,7 @@ paths:
         - personalAccessToken: []
       x-codeSamples:
         - lang: typescript
-          label: Import variables from an array
+          label: Import variables
           source: |-
             import { envvars } from "@trigger.dev/sdk";
 
@@ -3133,6 +3148,12 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/InvalidEnvVarsRequestResponse"
+        "403":
+          description: The credential may not make this write. It cannot write environment variables in this environment, or it is a key that can only read build variables and either the request set `availability` or the variable is not available in builds.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
         "409":
           description: The environment variable was changed or deleted by another request while this one was being saved. Nothing was written, so the request can be sent again.
           content:
@@ -7928,6 +7949,26 @@ components:
       type: array
       items:
         "$ref": "#/components/schemas/EnvVar"
+    EnvVarAvailability:
+      type: object
+      description: |-
+        Where the value is available: in runs, in builds, or both. A write needs at least one of them `true`. Runs get only values available in runs. Builds honor the setting for deploys made with a CLI that supports it; builds from older CLIs read every value.
+
+        When you create or import a variable without it, a new value is available in runs and builds (a new Preview branch value takes its Preview value's setting), and an existing value keeps its setting. When you update a variable without it, the value keeps its setting; an update that creates the value in this environment gets the same default as a create.
+
+        Some values are always available in runs only, and the field is ignored for them. List and retrieve return such a value as available in runs only. A Development value must be available in runs: a write that sets one to builds only gets a 400, and reads never report one as available in builds.
+
+        A key that can only read build variables cannot set it: a create, update or import that sends it with such a key gets a 403 and changes nothing.
+      properties:
+        runs:
+          type: boolean
+          description: Whether runs get the value.
+          example: true
+        builds:
+          type: boolean
+          description: Whether builds read the value, for deploys made with a CLI that supports it.
+          example: false
+      required: ["runs", "builds"]
     EnvVarValue:
       type: object
       properties:
@@ -7935,6 +7976,8 @@ components:
           type: string
           description: The value to store. An empty string is valid and is stored as-is, not treated as a deletion.
           example: slack_123456
+        availability:
+          "$ref": "#/components/schemas/EnvVarAvailability"
       required: ["value"]
     EnvVar:
       type: object
@@ -7945,6 +7988,8 @@ components:
         value:
           type: string
           example: slack_123456
+        availability:
+          "$ref": "#/components/schemas/EnvVarAvailability"
       required: ["name", "value"]
     RescheduleRunRequestBody:
       type: object

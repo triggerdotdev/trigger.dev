@@ -1415,7 +1415,7 @@
           {
             "name": "list_environment_variables",
             "title": "List Environment Variables",
-            "description": "List the environment variable names of a project, never their values: for each name, the environments where it is set and whether it is secret there, then the names set in some environments but not others. Environments your role may not read are named but not read. Only available through an OAuth connection with the read:envvars scope. Returns up to 100 names per call and names at most 5 branches per name; each answer says the offset to continue from.",
+            "description": "List the environment variable names of a project, never their values: for each name, the environments where it is set and whether it is secret there and whether it is available in runs only or builds only (no note means runs and builds; builds never read a Development value), then the names set in some environments but not others. Environments your role may not read are named but not read. Only available through an OAuth connection with the read:envvars scope. Returns up to 100 names per call and names at most 5 branches per name; each answer says the offset to continue from.",
             "inputSchema": {
               "type": "object",
               "$schema": "https://json-schema.org/draft/2020-12/schema",

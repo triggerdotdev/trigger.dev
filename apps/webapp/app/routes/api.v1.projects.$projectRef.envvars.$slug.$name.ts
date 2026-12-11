@@ -19,6 +19,7 @@ import {
   authorizeEnvVarWriteRequest,
   isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
+import { refuseBuildScopedAvailability } from "~/v3/environmentVariables/availabilityApi.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
 
 const ParamsSchema = z.object({
@@ -104,6 +105,13 @@ export async function action({ params, request }: ActionFunctionArgs) {
           );
         }
 
+        const refused = refuseBuildScopedAvailability(
+          authenticationResult,
+          environment.type,
+          body.data.availability
+        );
+        if (refused) return refused;
+
         const result = await repository.edit(environment.project.id, {
           values: [
             {
@@ -113,6 +121,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
           ],
           id: variable.id,
           fromBuild,
+          availability: body.data.availability,
         });
 
         if (result.success) {
@@ -208,6 +217,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
       value: environmentVariable.value,
       isSecret: environmentVariable.isSecret,
       ...(environmentVariable.isSecretProxy && { isSecretProxy: true }),
+      availability: environmentVariable.availability,
     });
   } catch (error) {
     if (error instanceof Response) throw error;

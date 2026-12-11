@@ -15,6 +15,7 @@ import {
   isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
 import { ENVIRONMENT_VARIABLE_KEY_TOO_LONG_ERROR } from "~/v3/environmentVariableRules.server";
+import { refuseBuildScopedAvailability } from "~/v3/environmentVariables/availabilityApi.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
 import type { CreateResult } from "~/v3/environmentVariables/repository";
 import { syncSkippedNames } from "~/v3/environmentVariables/syncSkipped";
@@ -61,6 +62,12 @@ export async function action({ params, request }: ActionFunctionArgs) {
   const repository = new EnvironmentVariablesRepository();
 
   const body = await parseImportBody(request);
+  const refused = refuseBuildScopedAvailability(
+    authenticationResult,
+    environment.type,
+    body.availability
+  );
+  if (refused) return refused;
   if (
     authenticationResult.type === "apiKey" &&
     authenticationResult.result.ok &&
@@ -113,6 +120,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
     {
       override: typeof body.override === "boolean" ? body.override : false,
       isSecret: body.isSecret,
+      availability: body.availability,
       environmentIds: [environment.id],
       // Pass parent environment ID so new variables can inherit isSecret from parent
       parentEnvironmentId: environment.parentEnvironmentId ?? undefined,
@@ -133,6 +141,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
       {
         override: typeof body.override === "boolean" ? body.override : false,
         isSecret: body.isSecret,
+        availability: body.availability,
         environmentIds: [environment.parentEnvironmentId],
         variables: Object.entries(body.parentVariables).map(([key, value]) => ({
           key,

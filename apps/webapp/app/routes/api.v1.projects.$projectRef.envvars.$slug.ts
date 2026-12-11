@@ -17,6 +17,7 @@ import {
   authorizeEnvVarWriteRequest,
   isBuildScopedKey,
 } from "~/services/environmentVariableApiAccess.server";
+import { refuseBuildScopedAvailability } from "~/v3/environmentVariables/availabilityApi.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
 import { HIDDEN_FROM_BUILDS_ERROR } from "~/v3/environmentVariables/repository";
 
@@ -67,12 +68,20 @@ export async function action({ params, request }: ActionFunctionArgs) {
     return json({ error: "Invalid request body", issues: body.error.issues }, { status: 400 });
   }
 
+  const refused = refuseBuildScopedAvailability(
+    authenticationResult,
+    environment.type,
+    body.data.availability
+  );
+  if (refused) return refused;
+
   const repository = new EnvironmentVariablesRepository();
 
   const result = await repository.create(environment.project.id, {
     override: true,
     environmentIds: [environment.id],
     isSecret: body.data.isSecret,
+    availability: body.data.availability,
     variables: [
       {
         key: body.data.name,
@@ -152,6 +161,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
       value: variable.value,
       isSecret: variable.isSecret,
       ...(variable.isSecretProxy && { isSecretProxy: true }),
+      availability: variable.availability,
     }))
   );
 }

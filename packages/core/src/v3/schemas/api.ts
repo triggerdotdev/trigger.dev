@@ -1855,11 +1855,19 @@ export const ListBulkActionsResponseBody = z.object({
 
 export type ListBulkActionsResponseBody = z.infer<typeof ListBulkActionsResponseBody>;
 
+export const EnvironmentVariableAvailability = z.object({
+  runs: z.boolean(),
+  builds: z.boolean(),
+});
+
+export type EnvironmentVariableAvailability = z.infer<typeof EnvironmentVariableAvailability>;
+
 export const CreateEnvironmentVariableRequestBody = z.object({
   name: z.string(),
   value: z.string(),
   // When omitted, the variable defaults to non-secret (the DB default is false).
   isSecret: z.boolean().optional(),
+  availability: EnvironmentVariableAvailability.optional(),
 });
 
 export type CreateEnvironmentVariableRequestBody = z.infer<
@@ -1868,6 +1876,7 @@ export type CreateEnvironmentVariableRequestBody = z.infer<
 
 export const UpdateEnvironmentVariableRequestBody = z.object({
   value: z.string(),
+  availability: EnvironmentVariableAvailability.optional(),
 });
 
 export type UpdateEnvironmentVariableRequestBody = z.infer<
@@ -1880,6 +1889,7 @@ export const ImportEnvironmentVariablesRequestBody = z.object({
   override: z.boolean().optional(),
   // When omitted, variables default to non-secret (the DB default is false).
   isSecret: z.boolean().optional(),
+  availability: EnvironmentVariableAvailability.optional(),
   source: discriminatedUnion("type", [
     z.object({ type: z.literal("user"), userId: z.string() }),
     z.object({ type: z.literal("integration"), integration: z.string() }),
@@ -1974,6 +1984,8 @@ export const EnvironmentVariableWithSecret = z.object({
   isSecret: z.boolean(),
   /** Whether the env var is in Secret Proxy. Its value is always redacted. */
   isSecretProxy: z.boolean().optional(),
+  /** Where the value is available: in runs, in builds, or both. Not sent by older servers. */
+  availability: EnvironmentVariableAvailability.optional(),
 });
 export type EnvironmentVariableWithSecret = z.infer<typeof EnvironmentVariableWithSecret>;
 

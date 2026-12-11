@@ -5,6 +5,7 @@ import {
   loadEnvironmentVariablesEnvironments,
   type EnvironmentVariablesEnvironment,
 } from "~/presenters/v3/environmentVariablesEnvironments.server";
+import { effectiveAvailability } from "~/v3/environmentVariables/availability";
 import { notePersonalAccessTokenAuthentication } from "~/services/auditLogs/auditContext.server";
 import {
   environmentReadTarget,
@@ -52,7 +53,16 @@ const ListEnvironmentVariablesInput = CommonProjectsInput.pick({
     .optional(),
 });
 
-type Variable = { key: string; values: Array<{ environmentId: string; isSecret: boolean }> };
+type Variable = {
+  key: string;
+  values: Array<{
+    environmentId: string;
+    isSecret: boolean;
+    isProxyOnly: boolean;
+    availableInRuns: boolean;
+    availableInBuilds: boolean;
+  }>;
+};
 type Environment = EnvironmentVariablesEnvironment;
 
 const isBranch = (environment: Environment) => environment.parentEnvironmentId !== null;
@@ -83,26 +93,40 @@ function notReadLines(unreadable: Environment[]): string[] {
 
 /** Roots first, a branch only where it sets its own value: branches inherit the rest at runtime. */
 function setInLine(variable: Variable, readable: Environment[]) {
-  const valueIn = (environment: Environment) =>
-    variable.values.find((v) => v.environmentId === environment.id);
-  const roots = readable
-    .filter((environment) => !isBranch(environment) && valueIn(environment))
-    .map((environment) => {
-      const notes = [
-        ...(valueIn(environment)!.isSecret ? ["secret"] : []),
-        ...(readable.some((e) => e.parentEnvironmentId === environment.id)
-          ? ["inherited by its branches unless they set their own"]
-          : []),
-      ];
-      return `${environmentLabel(environment)}${notes.length ? ` (${notes.join(", ")})` : ""}`;
+  const valueIn = (environmentId: string | null) =>
+    variable.values.find((v) => v.environmentId === environmentId);
+  const availableIn = (environment: Environment, value: Variable["values"][number]) => {
+    // `readable` includes the Preview parent, so its values were fetched.
+    const { runs, builds } = effectiveAvailability(value, {
+      inVault: value.isProxyOnly || valueIn(environment.parentEnvironmentId)?.isProxyOnly === true,
+      environmentType: environment.type,
     });
-  const branches = readable.filter((environment) => isBranch(environment) && valueIn(environment));
-  const named = branches
-    .slice(0, BRANCHES_PER_NAME)
-    .map(
-      (environment) =>
-        `${environmentLabel(environment)}${valueIn(environment)!.isSecret ? " (secret)" : ""}`
+    if (environment.type === "DEVELOPMENT" || runs === builds) return [];
+    return [runs ? "runs only" : "builds only"];
+  };
+  const labelled = (environment: Environment, extra: string[] = []) => {
+    const value = valueIn(environment.id)!;
+    const notes = [
+      ...(value.isSecret ? ["secret"] : []),
+      ...availableIn(environment, value),
+      ...extra,
+    ];
+    return `${environmentLabel(environment)}${notes.length ? ` (${notes.join(", ")})` : ""}`;
+  };
+  const roots = readable
+    .filter((environment) => !isBranch(environment) && valueIn(environment.id))
+    .map((environment) =>
+      labelled(
+        environment,
+        readable.some((e) => e.parentEnvironmentId === environment.id)
+          ? ["inherited by its branches unless they set their own"]
+          : []
+      )
     );
+  const branches = readable.filter(
+    (environment) => isBranch(environment) && valueIn(environment.id)
+  );
+  const named = branches.slice(0, BRANCHES_PER_NAME).map((environment) => labelled(environment));
   const more = branches.length - named.length;
   const rest =
     more > 0
@@ -210,7 +234,7 @@ export function createEnvVarTools({
     defineReadTool({
       name: TOOL,
       title: "List Environment Variables",
-      description: `List the environment variable names of a project, never their values: for each name, the environments where it is set and whether it is secret there, then the names set in some environments but not others. Environments your role may not read are named but not read. Only available through an OAuth connection with the read:envvars scope. Returns up to ${LIMIT} names per call and names at most ${BRANCHES_PER_NAME} branches per name; each answer says the offset to continue from.`,
+      description: `List the environment variable names of a project, never their values: for each name, the environments where it is set and whether it is secret there and whether it is available in runs only or builds only (no note means runs and builds; builds never read a Development value), then the names set in some environments but not others. Environments your role may not read are named but not read. Only available through an OAuth connection with the read:envvars scope. Returns up to ${LIMIT} names per call and names at most ${BRANCHES_PER_NAME} branches per name; each answer says the offset to continue from.`,
       shape: ListEnvironmentVariablesInput.shape,
       auth: { action: "read", subject: "envvars", anyEnvType: true },
       run: async (input, ctx) => {
@@ -263,7 +287,13 @@ export function createEnvVarTools({
                     select: {
                       key: true,
                       values: {
-                        select: { environmentId: true, isSecret: true },
+                        select: {
+                          environmentId: true,
+                          isSecret: true,
+                          isProxyOnly: true,
+                          availableInRuns: true,
+                          availableInBuilds: true,
+                        },
                         where: { environmentId: { in: boundedIn(readable.map((e) => e.id)) } },
                       },
                     },

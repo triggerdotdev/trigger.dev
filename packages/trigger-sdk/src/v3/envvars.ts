@@ -2,6 +2,7 @@ import type {
   ApiPromise,
   ApiRequestOptions,
   CreateEnvironmentVariableParams,
+  EnvironmentVariableAvailability,
   EnvironmentVariableResponseBody,
   EnvironmentVariableWithSecret,
   ImportEnvironmentVariablesParams,
@@ -15,7 +16,12 @@ import {
 } from "@trigger.dev/core/v3";
 import { tracer } from "./tracer.js";
 
-export type { CreateEnvironmentVariableParams, ImportEnvironmentVariablesParams };
+export type {
+  CreateEnvironmentVariableParams,
+  EnvironmentVariableAvailability,
+  ImportEnvironmentVariablesParams,
+  UpdateEnvironmentVariableParams,
+};
 
 export function upload(
   projectRef: string,

@@ -65,6 +65,18 @@ async function setup(prisma: PrismaClient) {
     return { runs: value.availableInRuns, builds: value.availableInBuilds };
   }
 
+  /** Writes a setting the repository refuses, as a value stored before that rule would have. */
+  async function setStored(
+    environmentId: string,
+    key: string,
+    availability: EnvironmentVariableAvailability
+  ) {
+    await prisma.environmentVariableValue.updateMany({
+      where: { environmentId, variable: { projectId: project.id, key } },
+      data: { availableInRuns: availability.runs, availableInBuilds: availability.builds },
+    });
+  }
+
   async function effective(environmentId: string, key: string) {
     const values = await effectiveEnvironmentVariables(prisma, project.id, environmentId);
     return values.find((value) => value.key === key)?.availability;
@@ -89,6 +101,7 @@ async function setup(prisma: PrismaClient) {
     create,
     variableId,
     stored,
+    setStored,
     effective,
     toVault,
     userId: user.id,
@@ -242,7 +255,14 @@ describe("environment variable availability", () => {
 
       await f.create([development.id], "BOTH");
       await f.create([development.id], "RUNS", { availability: RUNS_ONLY });
-      await f.create([development.id], "BUILDS", { availability: BUILDS_ONLY });
+      expect(
+        await f.create([development.id], "BUILDS", { availability: BUILDS_ONLY })
+      ).toMatchObject({
+        success: false,
+        error: "Development has no builds, so a value there must be available in runs.",
+      });
+      await f.create([development.id], "BUILDS");
+      await f.setStored(development.id, "BUILDS", BUILDS_ONLY);
       await f.create([branch.id], "BUILDS");
 
       expect(await f.effective(development.id, "BOTH")).toEqual(RUNS_ONLY);
@@ -423,8 +443,10 @@ describe("environment variable availability", () => {
       const f = await setup(prisma);
       const development = await f.environment("DEVELOPMENT");
       const production = await f.environment("PRODUCTION");
-      await f.create([development.id], "BUILDS_NEW", { availability: BUILDS_ONLY });
-      await f.create([development.id], "BUILDS_OVER", { availability: BUILDS_ONLY });
+      await f.create([development.id], "BUILDS_NEW");
+      await f.setStored(development.id, "BUILDS_NEW", BUILDS_ONLY);
+      await f.create([development.id], "BUILDS_OVER");
+      await f.setStored(development.id, "BUILDS_OVER", BUILDS_ONLY);
       await f.create([production.id], "BUILDS_OVER", { availability: RUNS_ONLY });
       await f.create([development.id], "PLAIN_NEW");
       await f.create([development.id], "PLAIN_OVER", { availability: RUNS_ONLY });
@@ -455,6 +477,33 @@ describe("environment variable availability", () => {
         lastUpdatedBy: f.lastUpdatedBy,
       });
       expect(await f.stored(branch.id, "PLAIN_NEW")).toEqual(BUILDS_ONLY);
+    }
+  );
+
+  postgresTest(
+    "a copy into Development of a value not in runs stores it as Runs only, and others keep their setting",
+    async ({ prisma }) => {
+      const f = await setup(prisma);
+      const production = await f.environment("PRODUCTION");
+      const development = await f.environment("DEVELOPMENT");
+      await f.create([production.id], "BUILDS_NEW", { availability: BUILDS_ONLY });
+      await f.create([production.id], "BUILDS_OVER", { availability: BUILDS_ONLY });
+      await f.create([development.id], "BUILDS_OVER", { availability: RUNS_AND_BUILDS });
+      await f.create([production.id], "BOTH_NEW");
+      const keys = ["BUILDS_NEW", "BUILDS_OVER", "BOTH_NEW"];
+
+      const result = await f.repository.copyValues(f.project.id, {
+        sourceEnvironmentId: production.id,
+        targetEnvironmentId: development.id,
+        variableIds: await Promise.all(keys.map(f.variableId)),
+        lastUpdatedBy: f.lastUpdatedBy,
+      });
+
+      expect(result).toMatchObject({ success: true });
+      expect(await f.stored(development.id, "BUILDS_NEW")).toEqual(RUNS_ONLY);
+      expect(await f.stored(development.id, "BUILDS_OVER")).toEqual(RUNS_ONLY);
+      expect(await f.stored(development.id, "BOTH_NEW")).toEqual(RUNS_AND_BUILDS);
+      expect(await f.stored(production.id, "BUILDS_NEW")).toEqual(BUILDS_ONLY);
     }
   );
 });

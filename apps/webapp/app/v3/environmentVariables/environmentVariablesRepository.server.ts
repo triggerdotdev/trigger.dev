@@ -259,11 +259,13 @@ function settingsChange(previous: { isSecret: boolean }, written: WrittenValue):
 
 const RUNS_ONLY_COLUMNS = { availableInRuns: true, availableInBuilds: false };
 
-/** Development has no builds: a copy out of it only carries a Builds only value. */
+/** Development has no builds: a copy out of it only carries a Builds only value, and one into it is always in runs. */
 function copiedAvailability(
   stored: StoredAvailability,
-  sourceType: RuntimeEnvironmentType
+  sourceType: RuntimeEnvironmentType,
+  targetType: RuntimeEnvironmentType
 ): EnvironmentVariableAvailability | undefined {
+  if (targetType === "DEVELOPMENT" && !stored.availableInRuns) return { runs: true, builds: false };
   if (sourceType === "DEVELOPMENT" && stored.availableInRuns) return undefined;
   return { runs: stored.availableInRuns, builds: stored.availableInBuilds };
 }
@@ -278,6 +280,20 @@ const hiddenFromBuildsFailure = {
 
 function nowhereAvailable(availability: EnvironmentVariableAvailability | undefined) {
   return availability !== undefined && !availability.runs && !availability.builds;
+}
+
+const DEVELOPMENT_RUNS_REQUIRED_ERROR =
+  "Development has no builds, so a value there must be available in runs.";
+
+function developmentWithoutRuns(
+  availability: EnvironmentVariableAvailability | undefined,
+  environments: Array<{ type: RuntimeEnvironmentType }>
+) {
+  return (
+    availability !== undefined &&
+    !availability.runs &&
+    environments.some((environment) => environment.type === "DEVELOPMENT")
+  );
 }
 
 /**
@@ -908,6 +924,9 @@ export class EnvironmentVariablesRepository implements Repository {
     if (options.environmentIds.some((v) => !project.environments.some((e) => e.id === v))) {
       return { success: false as const, error: `Environment not found` };
     }
+    if (developmentWithoutRuns(options.availability, project.environments)) {
+      return { success: false as const, error: DEVELOPMENT_RUNS_REQUIRED_ERROR };
+    }
 
     // Remove `TRIGGER_SECRET_KEY` or `TRIGGER_API_URL`
     let values = removeBlacklistedVariables(options.variables);
@@ -1201,6 +1220,9 @@ export class EnvironmentVariablesRepository implements Repository {
     // outside the caller's project (`.some`, not `.every`).
     if (options.values.some((v) => !project.environments.some((e) => e.id === v.environmentId))) {
       return { success: false as const, error: `Environment not found` };
+    }
+    if (developmentWithoutRuns(options.availability, project.environments)) {
+      return { success: false as const, error: DEVELOPMENT_RUNS_REQUIRED_ERROR };
     }
 
     // An empty string is a valid, distinct value stored verbatim, never
@@ -1926,16 +1948,17 @@ export class EnvironmentVariablesRepository implements Repository {
     const readableValues = new Map(decrypted.map((secret) => [secret.key, secret.value.secret]));
 
     return listed.flatMap((value): EnvironmentVariableWithSecret[] => {
+      const { key, availability } = value;
       if (value.isProxyOnly) {
-        return [{ key: value.key, value: REDACTED_VALUE, isSecret: true, isSecretProxy: true }];
+        return [{ key, value: REDACTED_VALUE, isSecret: true, isSecretProxy: true, availability }];
       }
-      if (secretKeys.has(value.key)) {
-        return [{ key: value.key, value: REDACTED_VALUE, isSecret: true }];
+      if (secretKeys.has(key)) {
+        return [{ key, value: REDACTED_VALUE, isSecret: true, availability }];
       }
       const readableValue = readableValues.get(value.secretKey);
       return readableValue === undefined
         ? []
-        : [{ key: value.key, value: readableValue, isSecret: false }];
+        : [{ key, value: readableValue, isSecret: false, availability }];
     });
   }
 
@@ -2453,7 +2476,7 @@ export class EnvironmentVariablesRepository implements Repository {
             // Only ever made a secret: a plain value copied onto a secret leaves it a secret.
             isSecret: sourceIsSecret || vaultPolicy ? true : undefined,
             vaultPolicy,
-            availability: copiedAvailability(sourceValue(variable), source.type),
+            availability: copiedAvailability(sourceValue(variable), source.type, target.type),
             parentEnvironmentId: target.parentEnvironmentId ?? undefined,
             lastUpdatedBy,
             prepared,

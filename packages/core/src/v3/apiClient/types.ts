@@ -1,4 +1,5 @@
 import type {
+  EnvironmentVariableAvailability,
   MachinePresetName,
   QueueTypeName,
   RunStatus,
@@ -18,15 +19,27 @@ export interface ImportEnvironmentVariablesParams {
    * When `true`, the imported variables are created as secret (redacted) environment variables. Defaults to `false`.
    */
   isSecret?: boolean;
+  /**
+   * Where the imported values are available: in runs, in builds, or both. When omitted, an existing value keeps its setting and a new one is available in both, or takes its Preview value's setting on a Preview branch. Ignored for a value that is always available in runs only. Servers older than this release ignore it.
+   */
+  availability?: EnvironmentVariableAvailability;
 }
 
 export interface CreateEnvironmentVariableParams {
   name: string;
   value: string;
+  /**
+   * Where the value is available: in runs, in builds, or both. When omitted, an existing value keeps its setting and a new one is available in both, or takes its Preview value's setting on a Preview branch. Ignored for a value that is always available in runs only. Servers older than this release ignore it.
+   */
+  availability?: EnvironmentVariableAvailability;
 }
 
 export interface UpdateEnvironmentVariableParams {
   value: string;
+  /**
+   * Where the value is available: in runs, in builds, or both. When omitted, the value keeps its setting, and a value the update creates gets the same default as a create. Ignored for a value that is always available in runs only. Servers older than this release ignore it.
+   */
+  availability?: EnvironmentVariableAvailability;
 }
 
 export interface ListRunsQueryParams extends CursorPageParams {

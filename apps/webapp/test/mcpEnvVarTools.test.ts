@@ -568,6 +568,36 @@ describe(TOOL, () => {
     expect(listed.map((event) => event.environmentId)).not.toContain(prod.id);
   });
 
+  // Mutation: read the stored flags instead of the effective setting, or drop the parent's Vault.
+  postgresTest(
+    "notes where each value is available, a Vault value as runs only",
+    async ({ prisma }) => {
+      const { a, dev, staging, prod, preview, call, oauth } = await seed(prisma);
+      const set = async (key: string, environmentId: string, data: Record<string, unknown>) =>
+        prisma.environmentVariableValue.updateMany({
+          where: { environmentId, variable: { projectId: a.project.id, key } },
+          data,
+        });
+      await set("STAGING_AND_PROD", staging.id, { availableInBuilds: false });
+      await set("STAGING_AND_PROD", prod.id, { availableInRuns: false });
+      await set(HOSTILE, dev.id, { availableInRuns: false });
+      await set("SHARED", preview.id, {
+        isProxyOnly: true,
+        isSecret: true,
+        proxyConfig: { allowedHosts: ["api.example.com"] },
+      });
+
+      const entries = setIn(textOf(await call(oauth)));
+
+      expect(entries.STAGING_AND_PROD).toBe("staging (runs only), prod (secret, builds only)");
+      expect(entries.SHARED).toBe(
+        "dev, staging, preview (secret, runs only, inherited by its branches unless they set their own), prod (secret), preview branch feat-x (secret, runs only)"
+      );
+      expect(entries.BRANCH_ONLY).toBe("preview branch feat-x");
+      expect(entries[SHOWN]).toBe("dev");
+    }
+  );
+
   // Mutation: drop the credential kind check.
   postgresTest("refuses a personal access token", async ({ prisma }) => {
     const { direct, call } = await seed(prisma);

@@ -88,7 +88,12 @@ export {
 export * as envvars from "./envvars.js";
 export * as queues from "./queues.js";
 export * as concurrencyLimits from "./concurrencyLimits.js";
-export type { ImportEnvironmentVariablesParams } from "./envvars.js";
+export type {
+  CreateEnvironmentVariableParams,
+  EnvironmentVariableAvailability,
+  ImportEnvironmentVariablesParams,
+  UpdateEnvironmentVariableParams,
+} from "./envvars.js";
 
 export { configure, auth } from "./auth.js";
 export { TriggerClient, type TriggerClientConfig } from "./triggerClient.js";

@@ -177,6 +177,7 @@ export type EnvironmentVariable = {
 export type EnvironmentVariableWithSecret = EnvironmentVariable & {
   isSecret: boolean;
   isSecretProxy?: boolean;
+  availability: z.infer<typeof EnvironmentVariableAvailabilitySchema>;
 };
 
 export interface Repository {

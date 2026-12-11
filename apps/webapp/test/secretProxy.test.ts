@@ -1281,16 +1281,48 @@ describe("secret proxy integration", () => {
       expect(
         await repository.getEnvironmentWithRedactedSecrets(f.project.id, f.environment.id)
       ).toEqual([
-        { key: "API_TOKEN", value: "<redacted>", isSecret: true, isSecretProxy: true },
-        { key: "PLAIN", value: "normal-value", isSecret: false },
-        { key: "SECRET", value: "<redacted>", isSecret: true },
+        {
+          key: "API_TOKEN",
+          value: "<redacted>",
+          isSecret: true,
+          isSecretProxy: true,
+          availability: { runs: true, builds: false },
+        },
+        {
+          key: "PLAIN",
+          value: "normal-value",
+          isSecret: false,
+          availability: { runs: true, builds: true },
+        },
+        {
+          key: "SECRET",
+          value: "<redacted>",
+          isSecret: true,
+          availability: { runs: true, builds: true },
+        },
       ]);
       expect(
         await repository.getEnvironmentWithRedactedSecrets(f.project.id, child.id, f.environment.id)
       ).toEqual([
-        { key: "API_TOKEN", value: "<redacted>", isSecret: true, isSecretProxy: true },
-        { key: "PLAIN", value: "normal-value", isSecret: false },
-        { key: "SECRET", value: "<redacted>", isSecret: true },
+        {
+          key: "API_TOKEN",
+          value: "<redacted>",
+          isSecret: true,
+          isSecretProxy: true,
+          availability: { runs: true, builds: false },
+        },
+        {
+          key: "PLAIN",
+          value: "normal-value",
+          isSecret: false,
+          availability: { runs: true, builds: true },
+        },
+        {
+          key: "SECRET",
+          value: "<redacted>",
+          isSecret: true,
+          availability: { runs: true, builds: true },
+        },
       ]);
       await prisma.environmentVariableValue.delete({ where: { id: secret.record.id } });
       await prisma.environmentVariable.delete({ where: { id: secret.variable.id } });
