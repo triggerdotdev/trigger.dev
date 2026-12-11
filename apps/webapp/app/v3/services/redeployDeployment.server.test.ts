@@ -74,7 +74,6 @@ function githubDeployment(overrides: Record<string, unknown> = {}) {
     createdAt: new Date("2026-09-28T10:00:00Z"),
     git: gitMeta,
     buildServerMetadata: { isNativeBuild: true, skipEnqueue: true },
-    project: { buildSettings: {} },
     environment: { archivedAt: null },
     ...overrides,
   };
@@ -264,15 +263,6 @@ describe("RedeployDeploymentService", () => {
       externalId: normalizeExternalDeploymentId(sha),
     });
     expect(deps.initialize.mock.calls[1]![2]).toEqual({ redeployOf: "abcd" });
-    expect(deps.enqueueGithub).toHaveBeenCalledOnce();
-  });
-
-  it("honours the project's native build opt-out for GitHub deployments", async () => {
-    mockLookups(
-      githubDeployment({ project: { buildSettings: { disableNativeBuildServer: true } } })
-    );
-    expect(await callOk()).toMatchObject({ shortCode: "efgh" });
-    expect(deps.initialize.mock.calls[0]![1].isNativeBuild).toBe(false);
     expect(deps.enqueueGithub).toHaveBeenCalledOnce();
   });
 

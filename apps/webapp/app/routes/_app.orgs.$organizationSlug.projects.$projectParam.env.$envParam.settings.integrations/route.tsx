@@ -17,16 +17,13 @@ import {
   SettingsSection,
 } from "~/components/primitives/SettingsLayout";
 import { SpinnerWhite } from "~/components/primitives/Spinner";
-import { Switch } from "~/components/primitives/Switch";
 import { useEnvironment } from "~/hooks/useEnvironment";
-import { useHasAdminAccess } from "~/hooks/useUser";
 import { useOrganization } from "~/hooks/useOrganizations";
 import { useProject } from "~/hooks/useProject";
 import {
   redirectBackWithErrorMessage,
   redirectBackWithSuccessMessage,
 } from "~/models/message.server";
-import { prisma } from "~/db.server";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { OrgIntegrationRepository } from "~/models/orgIntegration.server";
 import { logger } from "~/services/logger.server";
@@ -35,7 +32,7 @@ import { ProjectSettingsPresenter } from "~/services/projectSettingsPresenter.se
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { EnvironmentParamSchema, v3BillingPath, vercelResourcePath } from "~/utils/pathBuilder";
 import { throwPermissionDenied } from "~/utils/permissionDenied";
-import { BuildSettingsSchema, type BuildSettings } from "~/v3/buildSettings";
+import { type BuildSettings } from "~/v3/buildSettings";
 import { resolveIntegrationAccess } from "~/v3/deploymentAccess.server";
 import { findProjectBySlug } from "~/models/project.server";
 import { GitHubSettingsPanel } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.github";
@@ -148,12 +145,6 @@ const UpdateBuildSettingsFormSchema = z.object({
     .refine((val) => !val || val.length <= 500, {
       message: "Pre-build command must not exceed 500 characters",
     }),
-  // Positive checkbox in the UI ("Use native build server"). It is checked by
-  // default; we store the inverse as `disableNativeBuildServer`.
-  useNativeBuildServer: z
-    .string()
-    .optional()
-    .transform((val) => val === "on"),
 });
 
 export const action = dashboardAction(
@@ -187,27 +178,12 @@ export const action = dashboardAction(
 
     const { projectId } = membershipResultOrFail.value;
 
-    const { installCommand, preBuildCommand, triggerConfigFilePath, useNativeBuildServer } =
-      submission.value;
-
-    // Only admins may change the opt-out; other saves carry the stored value forward.
-    let disableNativeBuildServer: true | undefined = useNativeBuildServer ? undefined : true;
-    if (!user.admin && !user.isImpersonating) {
-      const project = await prisma.project.findFirst({
-        where: { id: projectId },
-        select: { buildSettings: true },
-      });
-      const stored = BuildSettingsSchema.safeParse(project?.buildSettings);
-      disableNativeBuildServer =
-        stored.success && stored.data.disableNativeBuildServer === true ? true : undefined;
-    }
+    const { installCommand, preBuildCommand, triggerConfigFilePath } = submission.value;
 
     const resultOrFail = await projectSettingsService.updateBuildSettings(projectId, {
       installCommand: installCommand || undefined,
       preBuildCommand: preBuildCommand || undefined,
       triggerConfigFilePath: triggerConfigFilePath || undefined,
-      // Native build server is the default, so we only persist the opt-out.
-      disableNativeBuildServer,
     });
 
     if (resultOrFail.isErr()) {
@@ -465,27 +441,21 @@ function BuildSettingsForm({
   const navigation = useNavigation();
 
   const [hasBuildSettingsChanges, setHasBuildSettingsChanges] = useState(false);
-  const hasAdminAccess = useHasAdminAccess();
 
-  // The native build server is enabled by default; it's only off when the
-  // project has explicitly opted out via `disableNativeBuildServer`.
-  const nativeBuildServerEnabled = buildSettings?.disableNativeBuildServer !== true;
   const [buildSettingsValues, setBuildSettingsValues] = useState({
     preBuildCommand: buildSettings?.preBuildCommand || "",
     installCommand: buildSettings?.installCommand || "",
     triggerConfigFilePath: buildSettings?.triggerConfigFilePath || "",
-    useNativeBuildServer: nativeBuildServerEnabled,
   });
 
   useEffect(() => {
     const hasChanges =
       buildSettingsValues.preBuildCommand !== (buildSettings?.preBuildCommand || "") ||
       buildSettingsValues.installCommand !== (buildSettings?.installCommand || "") ||
-      buildSettingsValues.triggerConfigFilePath !== (buildSettings?.triggerConfigFilePath || "") ||
-      buildSettingsValues.useNativeBuildServer !== nativeBuildServerEnabled;
+      buildSettingsValues.triggerConfigFilePath !== (buildSettings?.triggerConfigFilePath || "");
     // oxlint-disable-next-line react/set-state-in-effect -- This effect intentionally synchronizes route state after an external or lifecycle change.
     setHasBuildSettingsChanges(hasChanges);
-  }, [buildSettingsValues, buildSettings, nativeBuildServerEnabled]);
+  }, [buildSettingsValues, buildSettings]);
 
   const [buildSettingsForm, fields] = useForm({
     id: "update-build-settings",
@@ -581,31 +551,6 @@ function BuildSettingsForm({
         }
       />
 
-      {hasAdminAccess ? (
-        <>
-          <SettingsRow
-            title="Use native build server"
-            description="Builds without an external build provider. Requires trigger.dev v4.2.0 or newer."
-            action={
-              <Switch
-                variant="medium"
-                name={fields.useNativeBuildServer.name}
-                defaultChecked={nativeBuildServerEnabled}
-                onCheckedChange={(isChecked) => {
-                  setBuildSettingsValues((prev) => ({
-                    ...prev,
-                    useNativeBuildServer: isChecked,
-                  }));
-                }}
-              />
-            }
-          />
-
-          <FormError id={fields.useNativeBuildServer.errorId}>
-            {fields.useNativeBuildServer.errors}
-          </FormError>
-        </>
-      ) : null}
       <FormError>{buildSettingsForm.errors}</FormError>
 
       <SettingsActions>

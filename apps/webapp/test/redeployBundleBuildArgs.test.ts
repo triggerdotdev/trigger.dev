@@ -133,7 +133,16 @@ async function setup(prisma: PrismaClient, { previewBranch = false } = {}) {
     };
   }
 
-  return { project, environmentId, parentId, repository, variable, bundleDeployment, redeploy };
+  return {
+    user,
+    project,
+    environmentId,
+    parentId,
+    repository,
+    variable,
+    bundleDeployment,
+    redeploy,
+  };
 }
 
 describe("redeploying a bundle deployment", () => {
@@ -251,4 +260,63 @@ describe("redeploying a bundle deployment", () => {
       redeployOf: source.shortCode,
     });
   });
+});
+
+describe("redeploying a GitHub deployment", () => {
+  // Catches: a redeploy reading the retired native build opt-out and starting a non-native build.
+  postgresTest(
+    "builds natively for a project that still stores the old native build opt-out",
+    async ({ prisma }) => {
+      const f = await setup(prisma);
+      await prisma.project.update({
+        where: { id: f.project.id },
+        data: { buildSettings: { disableNativeBuildServer: true } },
+      });
+      const source = await prisma.workerDeployment.create({
+        data: {
+          projectId: f.project.id,
+          environmentId: f.environmentId,
+          friendlyId: `deployment_${cuid()}`,
+          shortCode: cuid(),
+          version: cuid(),
+          status: "FAILED",
+          contentHash: "hash",
+          type: "MANAGED",
+          triggeredVia: "git_integration:github",
+          git: {
+            provider: "github",
+            source: "trigger_github_app",
+            remoteUrl: "https://github.com/owner/repo",
+            commitSha: "a".repeat(40),
+            commitRef: "main",
+            dirty: false,
+          },
+          buildServerMetadata: { isNativeBuild: true, skipEnqueue: true },
+        },
+      });
+
+      const enqueued: string[] = [];
+      const result = await new RedeployDeploymentService({
+        prisma,
+        findEnvironment: (id) => findEnvironmentById(id, prisma),
+        initialize: (environment, payload, options) =>
+          new InitializeDeploymentService(prisma, prisma, null).call(environment, payload, options),
+        enqueueGithub: (_projectId, deploymentId) => {
+          enqueued.push(deploymentId);
+          return okAsync({ buildId: "build_1" });
+        },
+      }).call({
+        userId: f.user.id,
+        projectId: f.project.id,
+        deploymentShortCode: source.shortCode,
+      });
+      if (result.isErr()) throw new Error(`Redeploy failed: ${JSON.stringify(result.error)}`);
+
+      const created = await prisma.workerDeployment.findFirstOrThrow({
+        where: { projectId: f.project.id, shortCode: result.value.shortCode },
+      });
+      expect(enqueued).toEqual([created.friendlyId]);
+      expect(created.buildServerMetadata).toMatchObject({ isNativeBuild: true });
+    }
+  );
 });

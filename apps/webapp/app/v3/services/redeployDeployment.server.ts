@@ -20,7 +20,6 @@ import {
   type StoredEnvironmentValue,
   StoredEnvironmentValueSchema,
 } from "~/services/environmentEncryption/crypto.server";
-import { BuildSettingsSchema } from "../buildSettings";
 import { DeploymentAccessError } from "../deploymentAccess.server";
 import { type RedeploySource, resolveRedeploySource } from "../redeploy";
 import { atomicProductionDeploymentUrl } from "./atomicProductionDeployment.server";
@@ -50,7 +49,6 @@ const sourceSelect = {
   buildServerMetadata: true,
   buildEnvVars: true,
   initiatedByCredential: true,
-  project: { select: { buildSettings: true } },
   environment: { select: { archivedAt: true } },
 } satisfies Prisma.WorkerDeploymentSelect;
 
@@ -261,13 +259,13 @@ export class RedeployDeploymentService {
       context: T
     ) => {
       const { source, redeploySource, buildEnvVars, environment } = context;
-      const buildSettings = BuildSettingsSchema.safeParse(source.project.buildSettings);
       const common = {
         contentHash: "NOT_AVAILABLE",
         type: "MANAGED",
         initialStatus: "PENDING",
         userId: opts.userId,
         skipPromotion,
+        isNativeBuild: true,
         // The platform enqueue-build call below is the only enqueue for a redeploy.
         skipEnqueue: true,
       } as const;
@@ -278,9 +276,6 @@ export class RedeployDeploymentService {
             ? {
                 ...common,
                 gitMeta: redeploySource.git,
-                isNativeBuild: !(
-                  buildSettings.success && buildSettings.data.disableNativeBuildServer
-                ),
                 triggeredVia: "git_integration:github",
                 externalId: normalizeExternalDeploymentId(redeploySource.commitSha),
                 ...(force ? { force } : {}),
@@ -288,7 +283,6 @@ export class RedeployDeploymentService {
             : {
                 ...common,
                 gitMeta: redeploySource.git,
-                isNativeBuild: true,
                 artifactKey: redeploySource.artifactKey,
                 configFilePath: redeploySource.configFilePath,
                 fromBundle: redeploySource.fromBundle,
