@@ -314,18 +314,30 @@ const CK_PUSH_RETRY_KEY_PREFIX = "workerQueuePushRetryAt:";
  * not a push failure in the reply. Push failures in the reply cover refusals that do not abort the script, such as a worker
  * queue key of the wrong type.
  *
- * Mirrors WorkerQueueResolver.getWorkerQueueFromMessage. The script must define `keyPrefix` and
- * `messageKeyPrefix`, pass the overrides JSON ('' for none) and the unprefixed worker queue key
- * prefix as the given ARGV slots, and return __wqPushFailuresReply() in its reply.
+ * Mirrors WorkerQueueResolver.getWorkerQueueFromMessage. A script splices three parts:
+ * workerQueuePushStateLua near the top, WORKER_QUEUE_PUSH_FAILURES_REPLY_LUA in its reply, and
+ * workerQueuePushHelpersLua after its exits that admit nothing and before its admit loop. Most
+ * dequeue calls admit nothing (a queue at its limit, nothing due), and building the helpers there
+ * is wasted work. The script must define `keyPrefix` and `messageKeyPrefix`, and pass the overrides
+ * JSON ('' for none) and the unprefixed worker queue key prefix as the given ARGV slots.
  */
-
-function workerQueuePushLua(overridesArg: number, workerQueueKeyPrefixArg: number) {
+function workerQueuePushStateLua() {
   return `
-local __wqKeyPrefix = keyPrefix .. (ARGV[${workerQueueKeyPrefixArg}] or '')
--- Refused pushes, returned to the caller by __wqPushFailuresReply: a refused push leaves the run
--- in its queue, so without this a stuck queue would look like one with no capacity.
+-- Refused pushes, returned to the caller in the reply: a refused push leaves the run in its
+-- queue, so without this a stuck queue would look like one with no capacity.
 local __wqPushFailures = 0
 local __wqPushError = false
+`;
+}
+
+/** The reply slot for refused pushes: false, or { count, first error }. */
+const WORKER_QUEUE_PUSH_FAILURES_REPLY_LUA =
+  "__wqPushFailures > 0 and { __wqPushFailures, __wqPushError } or false";
+
+/** The push helpers. See workerQueuePushStateLua for where they go. */
+function workerQueuePushHelpersLua(overridesArg: number, workerQueueKeyPrefixArg: number) {
+  return `
+local __wqKeyPrefix = keyPrefix .. (ARGV[${workerQueueKeyPrefixArg}] or '')
 -- Worker queues that refused a push in this call. Later runs for them are deferred without a
 -- push, so a run cannot be pushed ahead of an earlier one that was refused.
 local __wqRefused = {}
@@ -399,11 +411,6 @@ local function __deferRefusedRun(queueKey, envQueueKey, messageId, currentTime)
   redis.pcall('ZADD', queueKey, 'XX', retryAt, messageId)
   redis.pcall('ZADD', envQueueKey, 'XX', retryAt, messageId)
   return retryAt
-end
-
-local function __wqPushFailuresReply()
-  if __wqPushFailures == 0 then return false end
-  return { __wqPushFailures, __wqPushError }
 end
 `;
 }
@@ -4200,7 +4207,7 @@ export class RunQueue {
     });
   }
 
-  /** ARGV for workerQueuePushLua: the overrides JSON and the unprefixed worker queue key prefix. */
+  /** ARGV for workerQueuePushHelpersLua: the overrides JSON and the unprefixed worker queue key prefix. */
   #workerQueuePushArgs(): [string, string] {
     return [this.workerQueueResolver.overridesJson(), this.keys.workerQueueKey("")];
   }
@@ -6611,7 +6618,7 @@ local reconcileEnabled = ARGV[10] == '1'
 local reconcileScanCount = tonumber(ARGV[11]) or 100
 local reconcileLockTtl = tonumber(ARGV[12]) or 10
 local reconcileMaxPasses = tonumber(ARGV[13]) or 2
-${workerQueuePushLua(14, 15)}
+${workerQueuePushStateLua()}
 ${QUEUE_METRICS_GAUGE_PRELUDE}
 ${gatesLua}
 local __reconcile = __reconcileNew(reconcileEnabled, reconcileScanCount, reconcileLockTtl, reconcileMaxPasses)
@@ -6628,7 +6635,7 @@ do
     __qmsample()
     local reply = __qmret_inner(r)
     reply[3] = __reconcileReply(__reconcile)
-    reply[4] = __wqPushFailuresReply()
+    reply[4] = ${WORKER_QUEUE_PUSH_FAILURES_REPLY_LUA}
     return reply
   end
 end
@@ -6685,6 +6692,7 @@ if #messages == 0 then
     return __qmret(nil)
 end
 
+${workerQueuePushHelpersLua(14, 15)}
 local results = {}
 local dequeuedCount = 0
 
@@ -6819,7 +6827,7 @@ local reconcileMaxPasses = tonumber(ARGV[13]) or 2
 -- Skip-ahead: how many candidate windows a call may read when gate-blocked sub-queues do
 -- not count against the window. 0 leaves the read and the window as they were.
 local skipAheadMult = tonumber(ARGV[14]) or 0
-${workerQueuePushLua(15, 16)}
+${workerQueuePushStateLua()}
 local __hints = nil
 if skipAheadMult > 0 and gatesEnabled then __hints = {} end
 local RECONCILE_SCAN_PASSES = 6
@@ -6954,7 +6962,7 @@ do
     local reply = __qmret_inner(r)
     reply[3] = __reconcileReply(__reconcile)
     reply[4] = __skipExhausted and 1 or 0
-    reply[5] = __wqPushFailuresReply()
+    reply[5] = ${WORKER_QUEUE_PUSH_FAILURES_REPLY_LUA}
     return reply
   end
 end${parkLua(`
@@ -7045,6 +7053,7 @@ if #ckQueues == 0 then
   return __qmret(nil)
 end
 
+${workerQueuePushHelpersLua(15, 16)}
 local results = {}
 local dequeuedCount = 0
 
