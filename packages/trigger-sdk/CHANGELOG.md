@@ -1,5 +1,13 @@
 # @trigger.dev/sdk
 
+## 4.9.7
+
+### Patch Changes
+
+- Resumed session waits deliver the waking message without reading it again from the stream. ([`1b7fd90b35e0879c72c2c9c5bbd8f20c0dae8b15`](https://github.com/triggerdotdev/trigger.dev/commit/1b7fd90b35e0879c72c2c9c5bbd8f20c0dae8b15))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.7`
+
 ## 4.9.6
 
 ### Patch Changes
