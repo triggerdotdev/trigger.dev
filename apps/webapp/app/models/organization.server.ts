@@ -16,12 +16,18 @@ import {
   $replica,
   Prisma as PrismaNamespace,
   prisma,
+  type PrismaClient,
   type PrismaClientOrTransaction,
   type PrismaReplicaClient,
 } from "~/db.server";
 import { env } from "~/env.server";
 import { featuresForUrl } from "~/features.server";
 import { createApiKeyForEnv, createPkApiKeyForEnv, envSlug } from "./api-key.server";
+import type {
+  CreationPlacement,
+  RunQueuePlacementService,
+} from "~/v3/runQueuePartitioning/placement";
+import { runQueuePlacement as defaultRunQueuePlacement } from "~/v3/runQueuePartitioning/placement.server";
 import {
   getDefaultEnvironmentConcurrencyLimit,
   isBillingConfigured,
@@ -218,16 +224,21 @@ export async function createEnvironment({
   /** When set, skips billing lookup — caller must supply the limit for this org + type. */
   maximumConcurrencyLimit,
   createdBy = null,
+  runQueuePlacement = defaultRunQueuePlacement,
 }: {
-  organization: Pick<Organization, "id" | "maximumConcurrencyLimit">;
+  /** Pass `featureFlags` when already loaded; otherwise it's read for run-queue placement. */
+  organization: Pick<Organization, "id" | "maximumConcurrencyLimit"> &
+    Partial<Pick<Organization, "featureFlags">>;
   project: Pick<Project, "id">;
   type: RuntimeEnvironment["type"];
   isBranchableEnvironment?: boolean;
   member?: OrgMember;
-  prismaClient?: PrismaClientOrTransaction;
+  // Not a transaction: run-queue placement can't run inside one.
+  prismaClient?: PrismaClient;
   maximumConcurrencyLimit?: number;
   /** Who created the environment, for its root key's audit fingerprint. */
   createdBy?: AuditLogActor | null;
+  runQueuePlacement?: RunQueuePlacementService;
 }) {
   const slug = envSlug(type);
   const apiKey = createApiKeyForEnv(type);
@@ -240,6 +251,27 @@ export async function createEnvironment({
 
   // The id is chosen here so the root key's fingerprint can name its environment.
   const environmentId = cuid();
+
+  // Placed before the row exists, so no process can reach the environment on the wrong
+  // run-queue partition. With no pin, or placement switched off, this writes nothing.
+  let placement: CreationPlacement | undefined;
+  if (await runQueuePlacement.isEnabledWhenReady()) {
+    const orgFeatureFlags =
+      organization.featureFlags !== undefined
+        ? organization.featureFlags
+        : (
+            await prismaClient.organization.findFirst({
+              where: { id: organization.id },
+              select: { featureFlags: true },
+            })
+          )?.featureFlags;
+    placement = await runQueuePlacement.placeAtCreation(prismaClient, {
+      environmentId,
+      organizationId: organization.id,
+      orgFeatureFlags,
+    });
+  }
+
   await saveRootApiKeyFingerprint(
     apiKey,
     { id: environmentId, organizationId: organization.id, projectId: project.id },
@@ -277,6 +309,18 @@ export async function createEnvironment({
       project: true,
     },
   });
+
+  if (placement?.placing) {
+    try {
+      await runQueuePlacement.markPlaced(prismaClient, placement.placing);
+    } catch (error) {
+      // The environment exists and routes the same either way; the re-apply job completes the row.
+      logger.error("Failed to mark run-queue placement STABLE; left PLACING", {
+        environmentId,
+        error,
+      });
+    }
+  }
 
   await applyBillingLimitPauseAfterEnvCreate(environment);
 

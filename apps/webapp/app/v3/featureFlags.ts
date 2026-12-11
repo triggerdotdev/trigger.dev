@@ -63,6 +63,9 @@ export const FEATURE_FLAG = {
   // parking on (needs gate skip-ahead); off when unset.
   gateParkEnabled: "gateParkEnabled",
   strandedRunReclaimEnabled: "strandedRunReclaimEnabled",
+  // Global only, read per environment creation: honour run-queue partition pins for new
+  // environments. Off when unset, which places every new environment on partition 0.
+  runQueuePlacementEnabled: "runQueuePlacementEnabled",
   // Global only, read per parking dequeue: the longest gate park in ms; 60,000 when unset.
   gateParkMaxMs: "gateParkMaxMs",
   // Global only, read per trigger request from the in-memory flag snapshot; "log" when unset.
@@ -269,6 +272,7 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.deploymentStatusMode]: z.enum(["off", "shadow", "enforce"]),
   [FEATURE_FLAG.gateParkEnabled]: z.boolean(),
   [FEATURE_FLAG.strandedRunReclaimEnabled]: z.boolean(),
+  [FEATURE_FLAG.runQueuePlacementEnabled]: z.boolean(),
   [FEATURE_FLAG.gateParkMaxMs]: z.coerce.number().int().min(1000).max(600_000),
   // A trigger `context` nested deeper than the database accepts: "log" records it and lets the
   // request through, "enforce" answers 400 before anything is created.
@@ -397,6 +401,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.gateParkMaxMs,
   // Read per concurrency sweep from the global flag snapshot only.
   FEATURE_FLAG.strandedRunReclaimEnabled,
+  // Read per environment creation from the global flag snapshot only.
+  FEATURE_FLAG.runQueuePlacementEnabled,
   // Read per trigger request from the global flag snapshot only.
   FEATURE_FLAG.triggerContextDepthCheck,
   // Read per master queue sweep from the global flag snapshot only.
@@ -427,6 +433,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.deploymentStatusMode]: "ignored",
   [FEATURE_FLAG.gateParkEnabled]: "ignored",
   [FEATURE_FLAG.strandedRunReclaimEnabled]: "ignored",
+  [FEATURE_FLAG.runQueuePlacementEnabled]: "ignored",
   [FEATURE_FLAG.gateParkMaxMs]: "ignored",
   [FEATURE_FLAG.triggerContextDepthCheck]: "ignored",
   [FEATURE_FLAG.masterQueueConsumersIntervalMs]: "ignored",

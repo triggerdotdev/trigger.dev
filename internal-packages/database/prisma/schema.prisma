@@ -4075,3 +4075,41 @@ model OrganizationDataStore {
 
   @@index([kind])
 }
+
+enum RunQueuePlacementState {
+  PLACING
+  STABLE
+  MOVING
+  RETIRED
+}
+
+enum RunQueuePlacementReason {
+  ENV_PIN
+  ORG_PIN
+  REBALANCE
+  DEFAULT_RULE
+}
+
+/// Run-queue partition of each environment placed away from today's node (partition 0).
+/// No row means partition 0, and so does a RETIRED row: routing ignores its `partition`.
+/// A row is created by a unique insert and changed only by
+/// compare-and-set on `epoch`.
+/// No foreign keys: the row is written before its RuntimeEnvironment row exists, so the
+/// environment is placed before its API key can reach any process. A row turns STABLE
+/// only after its RuntimeEnvironment row exists. The re-apply job completes or rolls back
+/// rows left in PLACING, including ones whose environment was never created.
+model RunQueuePlacement {
+  environmentId  String                  @id
+  organizationId String
+  partition      Int
+  epoch          Int                     @default(1)
+  state          RunQueuePlacementState
+  reason         RunQueuePlacementReason
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  /// The router and the re-apply job fetch rows changed since their last pass.
+  /// `updatedAt` is stamped by the writing client when the statement is built, not at commit, so
+  /// a row can appear later than newer ones. Readers must overlap their window or reload in full.
+  @@index([updatedAt])
+}
