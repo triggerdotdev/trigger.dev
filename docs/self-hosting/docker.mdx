@@ -231,7 +231,7 @@ curl -X POST \
 
 The response includes a `token` field if the worker group is newly created.
 
-You can also pass `"region"` when you create a worker group. Runs on the group are queued under that region instead of the group's name, so a group named differently from the region it serves still reaches that region's workers. It can only be set at creation, and can't contain whitespace or colons.
+You can also pass `"region"` when you create a worker group. On a deployment already set up for v2 worker queues (the webapp has `TRIGGER_WORKER_QUEUE_V2_ENABLED=1` and its workers consume v2 queues), runs on the group are queued under that region instead of the group's name, so a group named differently from the region it serves still reaches that region's workers. It can only be set at creation, and can't contain whitespace or colons.
 
 ## Registry setup
 
