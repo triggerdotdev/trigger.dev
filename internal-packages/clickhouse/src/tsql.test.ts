@@ -132,6 +132,53 @@ describe("TSQL Integration Tests", () => {
     expect(result?.stats.elapsed_ns).toBeDefined();
   });
 
+  clickhouseTest(
+    "should compare a tuple with a tuple of values",
+    async ({ clickhouseContainer }) => {
+      const client = new ClickhouseClient({
+        name: "test",
+        url: clickhouseContainer.getConnectionUrl(),
+      });
+
+      await insertTaskRuns(client, { async_insert: 0 })([
+        createTaskRun({ run_id: "run_first", task_identifier: "demo-task", attempt: 1 }),
+        createTaskRun({ run_id: "run_second", task_identifier: "demo-task", attempt: 2 }),
+      ]);
+
+      const schema: TableSchema = {
+        ...taskRunsSchema,
+        columns: { ...taskRunsSchema.columns, attempt: { name: "attempt", ...column("UInt8") } },
+      };
+      const runIds = async (where: string) => {
+        const [error, result] = await executeTSQL(client, {
+          name: "test-tuple-in",
+          query: `SELECT run_id FROM task_runs WHERE ${where} ORDER BY run_id`,
+          schema: z.object({ run_id: z.string() }),
+          enforcedWhereClause: {
+            organization_id: { op: "eq", value: "org_tenant1" },
+            project_id: { op: "eq", value: "proj_tenant1" },
+            environment_id: { op: "eq", value: "env_tenant1" },
+          },
+          tableSchema: [schema],
+        });
+        expect(error).toBeNull();
+        return result?.rows.map((r) => r.run_id);
+      };
+
+      const ours = "AND run_id IN ('run_first', 'run_second')";
+      for (const key of ["(task_identifier, attempt)", "tuple(task_identifier, attempt)"]) {
+        expect(await runIds(`${key} IN ('demo-task', 1) ${ours}`)).toEqual(["run_first"]);
+        expect(await runIds(`${key} NOT IN ('demo-task', 1) ${ours}`)).toEqual(["run_second"]);
+      }
+      expect(
+        await runIds(`(run_id, task_identifier) IN ('run_second', 'demo-task') ${ours}`)
+      ).toEqual(["run_second"]);
+      expect(
+        await runIds(`(run_id, task_identifier) IN ('run_first', lower('DEMO-TASK')) ${ours}`)
+      ).toEqual(["run_first"]);
+    }
+  );
+
   clickhouseTest("should filter with WHERE clause", async ({ clickhouseContainer }) => {
     const client = new ClickhouseClient({
       name: "test",
@@ -1751,6 +1798,143 @@ describe("Field Mapping Tests", () => {
     expect(result?.rows).toHaveLength(2);
     expect(result?.rows?.map((r) => r.run_id).sort()).toEqual(["run_fm_in1", "run_fm_in2"]);
   });
+
+  clickhouseTest(
+    "should filter on a value that thousands of internal values share",
+    async ({ clickhouseContainer }) => {
+      const client = new ClickhouseClient({
+        name: "test",
+        url: clickhouseContainer.getConnectionUrl(),
+      });
+
+      // More ids than fit in one HTTP form field once URL-encoded (128 KiB by default)
+      const shared = Array.from({ length: 12_000 }, (_, i) => `cm${String(i).padStart(23, "0")}`);
+      await insertTaskRuns(client, { async_insert: 0 })([
+        createTaskRun({ run_id: "run_shared_first", project_id: shared[0] }),
+        createTaskRun({ run_id: "run_shared_last", project_id: shared[shared.length - 1] }),
+        createTaskRun({ run_id: "run_own", project_id: "proj_own" }),
+      ]);
+
+      const fieldMappings = {
+        project: {
+          ...Object.fromEntries(shared.map((id) => [id, "prod"])),
+          proj_own: "own-project",
+        },
+      };
+      const runIds = async (where: string) => {
+        const [error, result] = await executeTSQL(client, {
+          name: "test-field-mapping-shared",
+          query: `SELECT run_id FROM task_runs WHERE ${where} ORDER BY run_id`,
+          schema: z.object({ run_id: z.string() }),
+          enforcedWhereClause: { organization_id: { op: "eq", value: "org_tenant1" } },
+          tableSchema: [fieldMappingSchema],
+          fieldMappings,
+        });
+        expect(error).toBeNull();
+        return result?.rows.map((r) => r.run_id);
+      };
+
+      expect(await runIds("project_ref = 'prod'")).toEqual(["run_shared_first", "run_shared_last"]);
+      expect(await runIds("project_ref != 'prod'")).toEqual(["run_own"]);
+      expect(await runIds("project_ref IN ('prod', 'own-project')")).toEqual([
+        "run_own",
+        "run_shared_first",
+        "run_shared_last",
+      ]);
+      expect(await runIds("project_ref NOT IN ('prod', 'own-project')")).toEqual([]);
+      expect(await runIds("project_ref IN ('prod')")).toEqual([
+        "run_shared_first",
+        "run_shared_last",
+      ]);
+      expect(await runIds("project_ref NOT IN ('prod')")).toEqual(["run_own"]);
+    }
+  );
+
+  clickhouseTest(
+    "should resolve only the literals and result values a query needs",
+    async ({ clickhouseContainer }) => {
+      const client = new ClickhouseClient({
+        name: "test",
+        url: clickhouseContainer.getConnectionUrl(),
+      });
+
+      await insertTaskRuns(client, { async_insert: 0 })([
+        createTaskRun({ run_id: "run_res1", project_id: "proj_tenant1" }),
+        createTaskRun({ run_id: "run_res2", project_id: "proj_other" }),
+        createTaskRun({ run_id: "run_res3", project_id: "proj_third" }),
+      ]);
+
+      const mapping: Record<string, string> = {
+        proj_tenant1: "my-project-ref",
+        proj_other: "other-project",
+        proj_third: "third-project",
+      };
+      const calls: { by: string; values: Record<string, string[]> }[] = [];
+      const fieldMappingResolver = {
+        async byExternalValues(values: Record<string, string[]>) {
+          calls.push({ by: "external", values });
+          const project = Object.entries(mapping).filter(([, ref]) =>
+            values.project?.includes(ref.toLowerCase())
+          );
+          return { project: Object.fromEntries(project) };
+        },
+        async byInternalValues(values: Record<string, string[]>) {
+          calls.push({ by: "internal", values });
+          const project = Object.entries(mapping).filter(([id]) => values.project?.includes(id));
+          return { project: Object.fromEntries(project) };
+        },
+      };
+
+      const [error, result] = await executeTSQL(client, {
+        name: "test-field-mapping-resolver",
+        query:
+          "SELECT run_id, project_ref FROM task_runs WHERE project_ref IN ('MY-PROJECT-REF', 'other-project') ORDER BY run_id",
+        schema: z.object({ run_id: z.string(), project_ref: z.string().nullable() }),
+        enforcedWhereClause: { organization_id: { op: "eq", value: "org_tenant1" } },
+        tableSchema: [fieldMappingSchema],
+        fieldMappingResolver,
+      });
+
+      expect(error).toBeNull();
+      expect(result?.rows).toEqual([
+        { run_id: "run_res1", project_ref: "my-project-ref" },
+        { run_id: "run_res2", project_ref: "other-project" },
+      ]);
+      expect(calls).toEqual([
+        { by: "external", values: { project: ["my-project-ref", "other-project"] } },
+        { by: "internal", values: { project: ["proj_tenant1", "proj_other"] } },
+      ]);
+
+      // A query with no mapped literal and no mapped column never calls the resolver.
+      calls.length = 0;
+      const [plainError] = await executeTSQL(client, {
+        name: "test-field-mapping-resolver-plain",
+        query: "SELECT run_id FROM task_runs",
+        schema: z.object({ run_id: z.string() }),
+        enforcedWhereClause: { organization_id: { op: "eq", value: "org_tenant1" } },
+        tableSchema: [fieldMappingSchema],
+        fieldMappingResolver,
+      });
+      expect(plainError).toBeNull();
+      expect(calls).toEqual([]);
+
+      // A resolver failure is thrown, not returned as the query's error.
+      const failure = new Error("mapping read failed");
+      await expect(
+        executeTSQL(client, {
+          name: "test-field-mapping-resolver-failure",
+          query: "SELECT run_id, project_ref FROM task_runs",
+          schema: z.object({ run_id: z.string(), project_ref: z.string().nullable() }),
+          enforcedWhereClause: { organization_id: { op: "eq", value: "org_tenant1" } },
+          tableSchema: [fieldMappingSchema],
+          fieldMappingResolver: {
+            ...fieldMappingResolver,
+            byInternalValues: () => Promise.reject(failure),
+          },
+        })
+      ).rejects.toBe(failure);
+    }
+  );
 });
 
 describe("TSQL Error Log Levels", () => {

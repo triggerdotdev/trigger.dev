@@ -7,6 +7,7 @@ import { findProjectBySlug, findProjectWithOrgFlagsBySlug } from "~/models/proje
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
 import { QueryPresenter } from "~/presenters/v3/QueryPresenter.server";
 import { executeQuery, getDefaultPeriod } from "~/services/queryService.server";
+import { logger } from "~/services/logger.server";
 import { hasAdminDisplayAccess, requireUser } from "~/services/session.server";
 import { EnvironmentParamSchema, queryPath, v3ProjectAlertsPath } from "~/utils/pathBuilder";
 import { canUseAlertsList, canUseAlertsListForSlug } from "~/v3/canUseAlertsList.server";
@@ -210,10 +211,12 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       alertAnalysis,
     });
   } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : "Unknown error executing query";
+    // Query mistakes come back as a failed result above. A thrown error is internal, and its
+    // message can name database tables or hosts, so it goes to the log, not the page.
+    logger.error("Query page error", { error: err });
     return typedjson(
       {
-        error: errorMessage,
+        error: "The query failed unexpectedly. Try again later.",
         rows: null,
         columns: null,
         stats: null,

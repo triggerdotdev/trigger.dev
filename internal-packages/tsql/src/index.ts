@@ -91,7 +91,6 @@ export {
   getExternalValue,
   getInternalValue,
   getInternalValueFromMapping,
-  getInternalValueFromMappingCaseInsensitive,
   // Value mapping utilities
   getUserFriendlyValue,
   getVirtualColumnExpression,
@@ -161,6 +160,7 @@ export {
 
 // Re-export result transformation utilities
 export {
+  collectFieldMappingValues,
   createResultTransformer,
   transformResults,
   type TransformResultsOptions,

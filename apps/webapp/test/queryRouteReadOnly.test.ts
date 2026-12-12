@@ -47,6 +47,9 @@ vi.mock("~/db.server", () => {
   };
   return { prisma: client, $replica: client };
 });
+vi.mock("~/services/queryFieldMappings.server", () => ({
+  queryFieldMappings: async () => ({ fieldMappings: { project: {}, environment: {} } }),
+}));
 vi.mock("~/env.server", () => ({
   env: {
     SESSION_SECRET: "test-session-secret",

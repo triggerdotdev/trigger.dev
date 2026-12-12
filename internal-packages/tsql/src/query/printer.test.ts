@@ -1683,10 +1683,96 @@ describe("ClickHousePrinter", () => {
 
   describe("Arrays and tuples", () => {
     it("should print array literals", () => {
-      const { sql } = printQuery("SELECT * FROM task_runs WHERE status IN ['completed', 'failed']");
+      const { sql } = printQuery(
+        "SELECT * FROM task_runs WHERE status IN ['completed', lower('FAILED')]"
+      );
 
       expect(sql).toContain("[");
       expect(sql).toContain("]");
+    });
+
+    it("should bind a list of strings in IN as one Array(String) parameter", () => {
+      for (const [op, fn] of [
+        ["IN", "in"],
+        ["NOT IN", "notIn"],
+      ]) {
+        const { sql, params } = printQuery(
+          `SELECT * FROM task_runs WHERE status ${op} ('completed', 'failed', 'pending')`
+        );
+
+        expect(sql).toMatch(
+          new RegExp(`${fn}\\(status, \\{tsql_val_\\d+: Array\\(String\\)\\}\\)`)
+        );
+        expect(Object.values(params)).toContainEqual(["completed", "failed", "pending"]);
+      }
+    });
+
+    it("should split a long list of strings across a few array parameters", () => {
+      const ids = Array.from({ length: 20_000 }, (_, i) => `run_${i}`);
+      for (const [op, fn, join] of [
+        ["IN", "in", "or"],
+        ["NOT IN", "notIn", "and"],
+      ]) {
+        const { sql, params } = printQuery(
+          `SELECT * FROM task_runs WHERE id ${op} (${ids.map((id) => `'${id}'`).join(", ")})`
+        );
+
+        const arrays = Object.values(params).filter(Array.isArray) as string[][];
+        expect(arrays.length).toBeGreaterThan(1);
+        expect(arrays.length).toBeLessThan(50);
+        expect(arrays.flat()).toEqual(ids);
+        expect(sql).toMatch(
+          new RegExp(
+            `${join}\\(${fn}\\(id, \\{tsql_val_\\d+: Array\\(String\\)\\}\\), ${fn}\\(id, `
+          )
+        );
+        // Each array is one form field, sent URL-encoded, and ClickHouse rejects a field over
+        // http_max_field_value_size (128 KiB)
+        for (const chunk of arrays) {
+          const field = new URLSearchParams({ param: `[${chunk.map((v) => `'${v}'`)}]` });
+          expect(field.toString().length).toBeLessThan(128 * 1024);
+        }
+      }
+    });
+
+    it("should size array parameters by their URL-encoded length", () => {
+      // Each character of these values takes 9 characters URL-encoded
+      const values = Array.from({ length: 300 }, (_, i) => `${"é".repeat(40)}${i}`);
+      const { params } = printQuery(
+        `SELECT * FROM task_runs WHERE id IN (${values.map((v) => `'${v}'`).join(", ")})`
+      );
+
+      const arrays = Object.values(params).filter(Array.isArray) as string[][];
+      expect(arrays.flat()).toEqual(values);
+      for (const chunk of arrays) {
+        const field = new URLSearchParams({ param: `[${chunk.map((v) => `'${v}'`)}]` });
+        expect(field.toString().length).toBeLessThan(128 * 1024);
+      }
+    });
+
+    it("should bind the strings of a mixed list as an array and keep the rest in a tuple", () => {
+      const { sql, params } = printQuery(
+        "SELECT * FROM task_runs WHERE status IN ('completed', lower('FAILED'), 'pending')"
+      );
+
+      expect(sql).toMatch(
+        /or\(in\(status, \{tsql_val_\d+: Array\(String\)\}\), in\(status, tuple\(lower\(/
+      );
+      expect(Object.values(params)).toContainEqual(["completed", "pending"]);
+    });
+
+    it("should keep the right side of a tuple comparison whole", () => {
+      for (const key of ["(status, id)", "tuple(status, id)", "TUPLE(status, id)"]) {
+        for (const [list, right] of [
+          ["('completed', 'run_1')", /tuple\(\{tsql_val_\d+: String\}, \{tsql_val_\d+: String\}\)/],
+          ["('completed', lower('RUN_1'))", /tuple\(\{tsql_val_\d+: String\}, lower\(/],
+        ] as const) {
+          const { sql } = printQuery(`SELECT * FROM task_runs WHERE ${key} IN ${list}`);
+
+          expect(sql).toMatch(new RegExp(`in\\(tuple\\(status, id\\), ${right.source}`, "i"));
+          expect(sql).not.toContain("Array(String)");
+        }
+      }
     });
 
     it("should print tuple", () => {
@@ -1828,14 +1914,15 @@ describe("Value mapping (valueMap)", () => {
       "SELECT * FROM runs WHERE status IN ('Completed', 'Failed', 'Running')",
       ctx
     );
+    const values = Object.values(params).flat();
 
     // All user-friendly values should be transformed
-    expect(Object.values(params)).toContain("COMPLETED_SUCCESSFULLY");
-    expect(Object.values(params)).toContain("FAILED");
-    expect(Object.values(params)).toContain("EXECUTING");
-    expect(Object.values(params)).not.toContain("Completed");
-    expect(Object.values(params)).not.toContain("Failed");
-    expect(Object.values(params)).not.toContain("Running");
+    expect(values).toContain("COMPLETED_SUCCESSFULLY");
+    expect(values).toContain("FAILED");
+    expect(values).toContain("EXECUTING");
+    expect(values).not.toContain("Completed");
+    expect(values).not.toContain("Failed");
+    expect(values).not.toContain("Running");
   });
 
   it("should handle case-insensitive value matching", () => {
@@ -1865,8 +1952,8 @@ describe("Value mapping (valueMap)", () => {
       ctx
     );
 
-    expect(Object.values(params)).toContain("PENDING");
-    expect(Object.values(params)).toContain("SYSTEM_FAILURE");
+    expect(Object.values(params).flat()).toContain("PENDING");
+    expect(Object.values(params).flat()).toContain("SYSTEM_FAILURE");
   });
 
   it("should transform values in != comparison", () => {
@@ -1948,10 +2035,7 @@ describe("WHERE transform (whereTransform)", () => {
     );
 
     // All prefixes should be stripped
-    expect(Object.values(params)).toContain("abc");
-    expect(Object.values(params)).toContain("def");
-    expect(Object.values(params)).toContain("ghi");
-    expect(Object.values(params)).not.toContain("batch_abc");
+    expect(Object.values(params)).toContainEqual(["abc", "def", "ghi"]);
   });
 
   it("should strip prefix from value in NOT IN clause", () => {
@@ -2030,8 +2114,7 @@ describe("WHERE transform (whereTransform)", () => {
     );
 
     // Both prefixes should be stripped
-    expect(Object.values(params)).toContain("a");
-    expect(Object.values(params)).toContain("b");
+    expect(Object.values(params)).toContainEqual(["a", "b"]);
   });
 
   it("should use raw column in GROUP BY for columns with whereTransform", () => {
@@ -3248,6 +3331,9 @@ describe("Field Mapping Value Transformation", () => {
         project: {
           proj_tenant1: "my-project-ref",
           proj_other: "other-project",
+          // Two internal values share one external value (like one environment slug in many projects)
+          proj_shared_a: "shared",
+          proj_shared_b: "Shared",
         },
       },
       {
@@ -3285,7 +3371,7 @@ describe("Field Mapping Value Transformation", () => {
     );
 
     expect(sql).toContain("project_id");
-    const paramValues = Object.values(params);
+    const paramValues = Object.values(params).flat();
     expect(paramValues).toContain("proj_tenant1");
     expect(paramValues).toContain("proj_other");
     expect(paramValues).not.toContain("my-project-ref");
@@ -3313,6 +3399,112 @@ describe("Field Mapping Value Transformation", () => {
     expect(Object.values(params)).toContain("unknown-ref");
   });
 
+  it("should match every internal value of a shared value with equals", () => {
+    const ctx = createFieldMappingContext();
+    const { sql, params } = printQuery("SELECT run_id FROM runs WHERE project_ref = 'shared'", ctx);
+
+    // One Array(String) parameter, however many ids share the value
+    expect(sql).toMatch(/in\(project_id, \{tsql_val_\d+: Array\(String\)\}\)/);
+    expect(Object.values(params)).toContainEqual(["proj_shared_a", "proj_shared_b"]);
+    expect(Object.values(params)).not.toContain("shared");
+  });
+
+  it("should exclude every internal value of a shared value with not equals", () => {
+    const ctx = createFieldMappingContext();
+    const { sql, params } = printQuery(
+      "SELECT run_id FROM runs WHERE project_ref != 'SHARED'",
+      ctx
+    );
+
+    expect(sql).toMatch(/notIn\(project_id, \{tsql_val_\d+: Array\(String\)\}\)/);
+    expect(sql).not.toContain("notEquals(project_id");
+    expect(Object.values(params)).toContainEqual(["proj_shared_a", "proj_shared_b"]);
+  });
+
+  it("should expand shared values inside IN and NOT IN lists", () => {
+    const ctx = createFieldMappingContext();
+    for (const [op, fn] of [
+      ["IN", "in"],
+      ["NOT IN", "notIn"],
+    ]) {
+      const { sql, params } = printQuery(
+        `SELECT run_id FROM runs WHERE project_ref ${op} ('shared', 'my-project-ref', 'unknown-ref')`,
+        ctx
+      );
+
+      expect(sql).toMatch(
+        new RegExp(`${fn}\\(project_id, \\{tsql_val_\\d+: Array\\(String\\)\\}\\)`)
+      );
+      expect(Object.values(params)).toContainEqual([
+        "proj_shared_a",
+        "proj_shared_b",
+        "proj_tenant1",
+        "unknown-ref",
+      ]);
+    }
+  });
+
+  it("should match a shared value in parentheses with IN, and exclude it with NOT IN", () => {
+    const ctx = createFieldMappingContext();
+    for (const [op, fn] of [
+      ["IN", "in"],
+      ["NOT IN", "notIn"],
+    ]) {
+      const { sql, params } = printQuery(
+        `SELECT run_id FROM runs WHERE project_ref ${op} ('shared')`,
+        ctx
+      );
+
+      expect(sql).toMatch(
+        new RegExp(`[^a-zA-Z]${fn}\\(project_id, \\{tsql_val_\\d+: Array\\(String\\)\\}\\)`)
+      );
+      expect(Object.values(params)).toContainEqual(["proj_shared_a", "proj_shared_b"]);
+    }
+  });
+
+  it("should splice a shared value into a list that holds more than strings", () => {
+    const ctx = createFieldMappingContext();
+    const { sql, params } = printQuery(
+      "SELECT run_id FROM runs WHERE project_ref IN ('shared', concat('a', 'b'))",
+      ctx
+    );
+
+    expect(sql).toMatch(
+      /or\(in\(project_id, \{tsql_val_\d+: Array\(String\)\}\), in\(project_id, tuple\(concat\(/
+    );
+    expect(Object.values(params)).toContainEqual(["proj_shared_a", "proj_shared_b"]);
+  });
+
+  it("should split a value shared by thousands of internal values across parameters", () => {
+    const ids = Array.from({ length: 5000 }, (_, i) => `cm${String(i).padStart(23, "0")}`);
+    const ctx = new PrinterContext(
+      createSchemaRegistry([fieldMappingSchema]),
+      {},
+      { project: Object.fromEntries(ids.map((id) => [id, "prod"])) },
+      { organization_id: { op: "eq", value: "org_123" } }
+    );
+
+    for (const [where, fn, join] of [
+      ["project_ref = 'prod'", "in", "or"],
+      ["project_ref != 'prod'", "notIn", "and"],
+      ["project_ref IN ('prod', 'other')", "in", "or"],
+    ]) {
+      const { sql, params } = printQuery(`SELECT run_id FROM runs WHERE ${where}`, ctx);
+
+      const arrays = Object.values(params).filter(Array.isArray) as string[][];
+      expect(arrays.length).toBeGreaterThan(1);
+      expect(arrays.flat()).toEqual(expect.arrayContaining(ids));
+      expect(sql).toContain(`${join}(${fn}(project_id, {tsql_val_`);
+    }
+  });
+
+  it("should keep equals for a value with one internal value", () => {
+    const ctx = createFieldMappingContext();
+    const { sql } = printQuery("SELECT run_id FROM runs WHERE project_ref = 'my-project-ref'", ctx);
+
+    expect(sql).toMatch(/equals\(project_id, \{tsql_val_\d+: String\}\)/);
+  });
+
   it("should use clickhouseName when selecting field mapping column", () => {
     const ctx = createFieldMappingContext();
     const { sql } = printQuery("SELECT project_ref FROM runs", ctx);
@@ -3320,6 +3512,57 @@ describe("Field Mapping Value Transformation", () => {
     // Should use the actual ClickHouse column name (project_id) in the SQL
     expect(sql).toContain("project_id");
     // But the column metadata should use the exposed name
+  });
+
+  it("should report every mapped literal it looks up, lowercased, mapped or not", () => {
+    const ctx = createFieldMappingContext();
+    const { fieldMappingLiterals } = printQuery(
+      `SELECT run_id FROM runs
+       WHERE project_ref IN ('My-Project-Ref', 'unknown-ref')
+         AND project_ref != 'SHARED' AND status = 'Completed'
+         AND run_id IN (SELECT run_id FROM runs WHERE project_ref = 'other-project')`,
+      ctx
+    );
+
+    expect(fieldMappingLiterals).toEqual({
+      project: expect.arrayContaining(["my-project-ref", "unknown-ref", "shared", "other-project"]),
+    });
+    expect(fieldMappingLiterals?.project).toHaveLength(4);
+  });
+
+  it("should never map the enforced tenant guard's values", () => {
+    // Mappings are loaded after a first compile, from values the user controls. A mapping whose
+    // external values equal the guard's ids must not rewrite the guard or be asked for them.
+    const ctx = new PrinterContext(
+      createSchemaRegistry([fieldMappingSchema]),
+      {},
+      { project: { proj_evil: "proj_456", proj_evil2: "org_123", proj_evil3: "env_789" } },
+      {
+        organization_id: { op: "eq", value: "org_123" },
+        project_id: { op: "eq", value: "proj_456" },
+        environment_id: { op: "eq", value: "env_789" },
+      }
+    );
+    const { params, fieldMappingLiterals } = printQuery(
+      "SELECT run_id FROM runs WHERE project_ref = 'other'",
+      ctx
+    );
+
+    expect(Object.values(params)).toEqual(
+      expect.arrayContaining(["org_123", "proj_456", "env_789", "other"])
+    );
+    expect(JSON.stringify(params)).not.toContain("proj_evil");
+    expect(fieldMappingLiterals).toEqual({ project: ["other"] });
+  });
+
+  it("should report no mapped literals when the query compares none", () => {
+    const ctx = createFieldMappingContext();
+    const { fieldMappingLiterals } = printQuery(
+      "SELECT project_ref, count() FROM runs WHERE status = 'Completed' GROUP BY project_ref",
+      ctx
+    );
+
+    expect(fieldMappingLiterals).toBeUndefined();
   });
 });
 

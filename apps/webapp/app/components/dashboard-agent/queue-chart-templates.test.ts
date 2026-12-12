@@ -92,7 +92,7 @@ describe("queue chart templates", () => {
       // The chart query is then pinned to those keys, so the row cap can't drop buckets.
       const charted = compile(template.query, false);
       expect(charted.sql).toContain("in(concurrency_key");
-      expect(Object.values(charted.params)).toContain("tenant-1");
+      expect(Object.values(charted.params).flat()).toContain("tenant-1");
     });
   }
 });

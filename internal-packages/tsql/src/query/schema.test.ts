@@ -10,7 +10,7 @@ import {
   hasFieldMapping,
   getExternalValue,
   getInternalValueFromMapping,
-  getInternalValueFromMappingCaseInsensitive,
+  indexFieldMappingByExternalValue,
   sanitizeErrorMessage,
   type ColumnSchema,
   type FieldMappings,
@@ -383,44 +383,20 @@ describe("Field mapping helper functions (runtime dynamic mappings)", () => {
     });
   });
 
-  describe("getInternalValueFromMappingCaseInsensitive", () => {
-    it("should return internal value for external value (case-insensitive)", () => {
-      expect(
-        getInternalValueFromMappingCaseInsensitive(fieldMappings, "project", "my-project-ref")
-      ).toBe("cm12345");
-      expect(
-        getInternalValueFromMappingCaseInsensitive(fieldMappings, "project", "MY-PROJECT-REF")
-      ).toBe("cm12345");
-      expect(
-        getInternalValueFromMappingCaseInsensitive(fieldMappings, "project", "My-Project-Ref")
-      ).toBe("cm12345");
+  describe("indexFieldMappingByExternalValue", () => {
+    it("should key by lowercased external value and keep every internal value", () => {
+      const index = indexFieldMappingByExternalValue({
+        env_a: "Preview",
+        env_b: "preview",
+        env_c: "prod",
+      });
+      expect(index.get("preview")).toEqual(["env_a", "env_b"]);
+      expect(index.get("prod")).toEqual(["env_c"]);
+      expect(index.get("Preview")).toBeUndefined();
     });
 
-    it("should return null if external value is not found (even case-insensitive)", () => {
-      expect(
-        getInternalValueFromMappingCaseInsensitive(fieldMappings, "project", "unknown-ref")
-      ).toBeNull();
-    });
-
-    it("should return null if mapping name does not exist", () => {
-      expect(
-        getInternalValueFromMappingCaseInsensitive(fieldMappings, "nonexistent", "my-project-ref")
-      ).toBeNull();
-    });
-
-    it("should return null for empty mappings", () => {
-      expect(
-        getInternalValueFromMappingCaseInsensitive({}, "project", "my-project-ref")
-      ).toBeNull();
-    });
-
-    it("should handle mixed case external values correctly", () => {
-      expect(
-        getInternalValueFromMappingCaseInsensitive(fieldMappings, "project", "mixed-case-project")
-      ).toBe("cmABCDE");
-      expect(
-        getInternalValueFromMappingCaseInsensitive(fieldMappings, "project", "MIXED-CASE-PROJECT")
-      ).toBe("cmABCDE");
+    it("should return an empty index for an empty mapping", () => {
+      expect(indexFieldMappingByExternalValue({}).size).toBe(0);
     });
   });
 

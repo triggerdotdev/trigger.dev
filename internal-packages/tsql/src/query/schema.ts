@@ -788,34 +788,27 @@ export function getInternalValueFromMapping(
 }
 
 /**
- * Get the internal ClickHouse value for an external value (case-insensitive)
- * using a runtime field mapping.
+ * Index one runtime field mapping by external value, case-insensitively.
+ * Several internal values can share an external value (e.g. one environment slug in many
+ * projects), so each key holds all of them.
  *
- * @param mappings - The runtime field mappings
- * @param mappingName - The name of the mapping to use
- * @param externalValue - The external (user-facing) value
- * @returns The internal value, or null if not found
+ * @param mapping - One runtime field mapping (internal value → external value)
+ * @returns Lowercased external value → every internal value that maps to it
  */
-export function getInternalValueFromMappingCaseInsensitive(
-  mappings: FieldMappings,
-  mappingName: string,
-  externalValue: string
-): string | null {
-  const mapping = mappings[mappingName];
-  if (!mapping) {
-    return null;
-  }
-
-  const lowerExternal = externalValue.toLowerCase();
-
-  // Case-insensitive reverse lookup
+export function indexFieldMappingByExternalValue(
+  mapping: Record<string, string>
+): Map<string, string[]> {
+  const index = new Map<string, string[]>();
   for (const [internal, external] of Object.entries(mapping)) {
-    if (external.toLowerCase() === lowerExternal) {
-      return internal;
+    const key = external.toLowerCase();
+    const internals = index.get(key);
+    if (internals) {
+      internals.push(internal);
+    } else {
+      index.set(key, [internal]);
     }
   }
-
-  return null;
+  return index;
 }
 
 /**

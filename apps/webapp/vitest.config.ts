@@ -23,6 +23,7 @@ export default defineConfig({
       "app/services/oidc/**/*.test.ts",
       "app/services/sessionAuthorizationTelemetry.server.test.ts",
       "app/services/previewAutoArchive.server.test.ts",
+      "app/services/queryFieldMappings.server.test.ts",
       "app/services/provisionBillingCustomer.server.test.ts",
       "app/services/magicLinkOrigin.server.test.ts",
       "app/services/turnstile.server.test.ts",

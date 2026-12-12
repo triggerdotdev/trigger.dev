@@ -7,6 +7,7 @@
 
 import type { ClickHouseSettings } from "@clickhouse/client";
 import {
+  collectFieldMappingValues,
   compileTSQL,
   ExposedTSQLError,
   type OutputColumnMetadata,
@@ -30,6 +31,31 @@ const logger = new Logger("tsql", "info");
 export type { QueryStats };
 
 export type { FieldMappings, TableSchema, WhereClauseCondition };
+
+/**
+ * Loads field mapping entries on demand, for mappings too large to pass whole as
+ * `fieldMappings`. Values come grouped by mapping name; each call returns the entries it
+ * finds for them and leaves the rest out.
+ */
+export type FieldMappingResolver = {
+  /** Entries whose external value, lowercased, is one of `values` (the query's literals). */
+  byExternalValues(values: Record<string, string[]>): Promise<FieldMappings>;
+  /** Entries whose internal value is one of `values` (the mapped values in the result). */
+  byInternalValues(values: Record<string, string[]>): Promise<FieldMappings>;
+};
+
+/**
+ * Wraps a resolver failure so executeTSQL's catch can rethrow it as is. A failed mapping read
+ * is an internal error, not a problem with the query: returned as a QueryError, its database
+ * message would reach the user.
+ */
+class FieldMappingResolverFailure {
+  constructor(readonly original: unknown) {}
+}
+
+function resolverFailed(error: unknown): never {
+  throw new FieldMappingResolverFailure(error);
+}
 
 /**
  * Options for executing a TSQL query
@@ -84,6 +110,13 @@ export interface ExecuteTSQLOptions<TOut extends z.ZodSchema> {
    * ```
    */
   fieldMappings?: FieldMappings;
+  /**
+   * Loads field mappings on demand instead of `fieldMappings`: the entries for the values
+   * the query compares mapped columns with (before compiling), and the entries for the
+   * mapped values in the result (before transforming it). Both are bounded by the query,
+   * not by the size of the mappings.
+   */
+  fieldMappingResolver?: FieldMappingResolver;
   /**
    * Run EXPLAIN instead of executing the query.
    * Returns the ClickHouse execution plan with index information.
@@ -206,7 +239,7 @@ export async function executeTSQL<TOut extends z.ZodSchema>(
         ? { ...options.querySettings, maxRows: maxRows + 1 }
         : options.querySettings;
 
-    const { sql, params, columns, hiddenColumns } = compileTSQL(options.query, {
+    const compileOptions = {
       tableSchema: options.tableSchema,
       enforcedWhereClause: options.enforcedWhereClause,
       settings: compiledSettings,
@@ -217,7 +250,18 @@ export async function executeTSQL<TOut extends z.ZodSchema>(
       minBucketSeconds: options.minBucketSeconds,
       windowConditions: options.windowConditions,
       enforcedTableConditions: options.enforcedTableConditions,
-    });
+    };
+    let compiled = compileTSQL(options.query, compileOptions);
+
+    // The first compile names the mapped literals; load just those and compile again.
+    const resolver = options.fieldMappingResolver;
+    const literals = compiled.fieldMappingLiterals;
+    if (resolver && literals) {
+      const fieldMappings = await resolver.byExternalValues(literals).catch(resolverFailed);
+      compiled = compileTSQL(options.query, { ...compileOptions, fieldMappings });
+    }
+
+    const { sql, params, columns, hiddenColumns } = compiled;
 
     generatedSql = sql;
 
@@ -317,16 +361,32 @@ export async function executeTSQL<TOut extends z.ZodSchema>(
 
     // 3. Transform result values if enabled
     if (shouldTransformValues && finalRows.length > 0) {
+      let fieldMappings = options.fieldMappings;
+      if (resolver) {
+        const values = collectFieldMappingValues(
+          finalRows as Record<string, unknown>[],
+          options.tableSchema
+        );
+        fieldMappings =
+          Object.keys(values).length > 0
+            ? await resolver.byInternalValues(values).catch(resolverFailed)
+            : {};
+      }
       const transformedRows = transformResults(
         finalRows as Record<string, unknown>[],
         options.tableSchema,
-        { fieldMappings: options.fieldMappings }
+        { fieldMappings }
       );
       return [null, { rows: transformedRows as z.output<TOut>[], ...baseResult }];
     }
 
     return [null, { rows: finalRows as z.output<TOut>[], ...baseResult }];
   } catch (error) {
+    // A failed mapping read is not the query's error (see FieldMappingResolverFailure).
+    if (error instanceof FieldMappingResolverFailure) {
+      throw error.original;
+    }
+
     const errorMessage = error instanceof Error ? error.message : "Unknown error";
 
     const logFields = {

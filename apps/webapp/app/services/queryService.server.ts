@@ -3,7 +3,6 @@ import {
   QueryError,
   type ClickHouseSettings,
   type ExecuteTSQLOptions,
-  type FieldMappings,
   type TSQLQueryResult,
 } from "@internal/clickhouse";
 import type { CustomerQuerySource } from "@trigger.dev/database";
@@ -35,6 +34,7 @@ import parse from "parse-duration";
 import { querySchemas, type QueryScope } from "~/v3/querySchemas";
 import { detectQueryTables } from "~/v3/detectQueryTables";
 import { withQueryLabels } from "./queryLabels.server";
+import { queryFieldMappings } from "./queryFieldMappings.server";
 export type { TSQLQueryResult, QueryScope };
 
 const scopeToEnum = {
@@ -73,6 +73,7 @@ export type ExecuteQueryOptions<TOut extends z.ZodSchema> = Omit<
   ExecuteTSQLOptions<TOut>,
   | "tableSchema"
   | "fieldMappings"
+  | "fieldMappingResolver"
   | "enforcedWhereClause"
   | "enforcedTableConditions"
   | "whereClauseFallback"
@@ -553,21 +554,14 @@ export async function executeQuery<TOut extends z.ZodSchema>(
       timeRange.to = floorToSeconds(timeRange.to, alignSeconds);
     }
 
-    // Build field mappings for project_ref → project_id and environment_id → slug translation
-    const projects = await prisma.project.findMany({
-      where: { organizationId },
-      select: { id: true, externalRef: true },
+    // Project id ↔ ref and environment id ↔ slug, for WHERE literals and result values
+    const fieldMappings = await queryFieldMappings({
+      organizationId,
+      projectId,
+      environmentId,
+      scope,
+      isGlobalTable,
     });
-
-    const environments = await prisma.runtimeEnvironment.findMany({
-      where: { project: { organizationId } },
-      select: { id: true, slug: true },
-    });
-
-    const fieldMappings: FieldMappings = {
-      project: Object.fromEntries(projects.map((p) => [p.id, p.externalRef])),
-      environment: Object.fromEntries(environments.map((e) => [e.id, e.slug])),
-    };
 
     const queryClickhouse = await clickhouseFactory.getClickhouseForOrganization(
       organizationId,
@@ -592,7 +586,7 @@ export async function executeQuery<TOut extends z.ZodSchema>(
         transformValues: true,
         enforcedWhereClause,
         enforcedTableConditions,
-        fieldMappings,
+        ...fieldMappings,
         whereClauseFallback: timeColumn && !windowConditions ? { [timeColumn]: timeFallback } : {},
         windowConditions: windowConditions?.map((window) =>
           !skipTimeConstraint && window.from < maxQueryPeriodDate

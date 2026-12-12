@@ -26,7 +26,7 @@ vi.mock("~/services/httpAsyncStorage.server", async (importOriginal) => {
 });
 
 vi.mock("~/db.server", async () => {
-  const { boundedIn } = await import("@trigger.dev/database");
+  const { boundedIn, Prisma } = await import("@trigger.dev/database");
   const client = new Proxy(
     {},
     {
@@ -36,7 +36,13 @@ vi.mock("~/db.server", async () => {
       },
     }
   );
-  return { prisma: client, $replica: client, boundedIn };
+  return {
+    prisma: client,
+    $replica: client,
+    boundedIn,
+    Prisma,
+    sqlDatabaseSchema: Prisma.sql([`public`]),
+  };
 });
 
 vi.mock("~/env.server", async () => {

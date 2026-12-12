@@ -138,6 +138,7 @@ export {
   type TSQLQuerySuccess,
   type QueryStats,
   type FieldMappings,
+  type FieldMappingResolver,
   type WhereClauseCondition,
 } from "./client/tsql.js";
 export type { ColumnFormatType, OutputColumnMetadata } from "@internal/tsql";

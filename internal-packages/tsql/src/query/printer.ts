@@ -52,8 +52,8 @@ import {
   type OutputColumnMetadata,
   type TableSchema,
   getInternalValue,
-  getInternalValueFromMappingCaseInsensitive,
   hasFieldMapping,
+  indexFieldMappingByExternalValue,
   isVirtualColumn,
   validateTable,
 } from "./schema";
@@ -74,6 +74,12 @@ export interface PrintResult {
    * Only populated when SELECT * is transformed to core columns only.
    */
   hiddenColumns?: string[];
+  /**
+   * The values the query compares field-mapped columns with, lowercased, per mapping name.
+   * Only set when there are any. A caller that loads mappings on demand resolves these and
+   * compiles again.
+   */
+  fieldMappingLiterals?: Record<string, string[]>;
 }
 
 /**
@@ -84,6 +90,68 @@ interface JoinExprResponse {
   printedSql: string;
   /** Additional WHERE clause to add (e.g., tenant isolation guards) */
   where: Expression | null;
+}
+
+/** Comparisons where a mapped value matches every internal value that maps to it. */
+const EXPANDING_COMPARE_OPS: ReadonlySet<CompareOperationOp> = new Set([
+  CompareOperationOp.Eq,
+  CompareOperationOp.NotEq,
+  CompareOperationOp.In,
+  CompareOperationOp.NotIn,
+  CompareOperationOp.GlobalIn,
+  CompareOperationOp.GlobalNotIn,
+]);
+
+/** Membership comparisons and the ClickHouse function each prints as. */
+const MEMBERSHIP_FUNCTIONS: ReadonlyMap<CompareOperationOp, string> = new Map([
+  [CompareOperationOp.In, "in"],
+  [CompareOperationOp.NotIn, "notIn"],
+  [CompareOperationOp.GlobalIn, "globalIn"],
+  [CompareOperationOp.GlobalNotIn, "globalNotIn"],
+]);
+
+/**
+ * Parameters travel as HTTP form fields. ClickHouse rejects more than `http_max_fields` of them
+ * (1000 by default) and any one longer than `http_max_field_value_size` (128 KiB by default), so
+ * string lists bind as arrays of at most this many encoded characters each.
+ */
+const MAX_ARRAY_PARAM_CHARS = 100 * 1024;
+
+/**
+ * Splits values into arrays that each fit in one parameter. A character takes at most 9
+ * characters once quoted, escaped and URL-encoded, so each value is counted at that.
+ */
+function chunkForParams(values: string[]): string[][] {
+  const chunks: string[][] = [];
+  let chunk: string[] = [];
+  let size = 0;
+  for (const value of values) {
+    const cost = value.length * 9 + 12;
+    if (chunk.length > 0 && size + cost > MAX_ARRAY_PARAM_CHARS) {
+      chunks.push(chunk);
+      chunk = [];
+      size = 0;
+    }
+    chunk.push(value);
+    size += cost;
+  }
+  if (chunk.length > 0) chunks.push(chunk);
+  return chunks;
+}
+
+/** A tuple, written `(a, b)` or `tuple(a, b)`. */
+function isTuple(expr: Expression): boolean {
+  return (
+    (expr as Tuple).expression_type === "tuple" ||
+    ((expr as Call).expression_type === "call" && (expr as Call).name.toLowerCase() === "tuple")
+  );
+}
+
+function isStringConstant(expr: Expression): expr is Constant {
+  return (
+    (expr as Constant).expression_type === "constant" &&
+    typeof (expr as Constant).value === "string"
+  );
 }
 
 /**
@@ -148,6 +216,10 @@ export class ClickHousePrinter {
   private hasSubqueryInFrom = false;
   /** ARRAY JOIN aliases and column CTE names of the current scope, usable as qualifiers */
   private scopeAliases: Set<string> = new Set();
+  /** Per field mapping: lowercased external value → every internal value that maps to it. */
+  private fieldMappingIndex: Map<string, Map<string, string[]>> = new Map();
+  /** Per field mapping: every lowercased value looked up in it. */
+  private fieldMappingLiterals: Map<string, Set<string>> = new Map();
 
   constructor(
     private context: PrinterContext,
@@ -171,6 +243,11 @@ export class ClickHousePrinter {
     };
     if (this.hiddenColumns.length > 0) {
       result.hiddenColumns = this.hiddenColumns;
+    }
+    if (this.fieldMappingLiterals.size > 0) {
+      result.fieldMappingLiterals = Object.fromEntries(
+        [...this.fieldMappingLiterals].map(([name, values]) => [name, [...values]])
+      );
     }
     return result;
   }
@@ -2577,8 +2654,18 @@ export class ClickHousePrinter {
     const columnSchema = this.extractColumnSchemaFromExpression(node.left);
     const rightColumnSchema = this.extractColumnSchemaFromExpression(node.right);
 
-    // Transform the right side if it contains user-friendly values
-    const transformedRight = this.transformValueMapExpression(node.right, columnSchema);
+    // Transform the right side if it contains user-friendly values. For equality and
+    // membership, a mapped value expands to every internal value that maps to it.
+    const transformedRight = this.transformValueMapExpression(
+      node.right,
+      columnSchema,
+      EXPANDING_COMPARE_OPS.has(node.op)
+    );
+    // `col = v` where v maps to several internal values becomes `col IN {array}`
+    const expandedEquality =
+      (node.right as Constant).expression_type === "constant" &&
+      !Array.isArray((node.right as Constant).value) &&
+      Array.isArray((transformedRight as Constant).value);
 
     // Check if we should use a text column for bare JSON field comparisons
     // This applies to: Eq, NotEq, Like, ILike, NotLike, NotILike
@@ -2595,6 +2682,16 @@ export class ClickHousePrinter {
 
     // Build the left side, using the (alias-qualified) text column when available
     const left = leftTextColumn ?? this.visit(node.left);
+
+    const membership =
+      MEMBERSHIP_FUNCTIONS.get(node.op) ??
+      (expandedEquality ? (node.op === CompareOperationOp.Eq ? "in" : "notIn") : undefined);
+    if (membership) {
+      // A tuple on the left compares whole tuples, so the right side's values stay together.
+      return isTuple(node.left)
+        ? `${membership}(${left}, ${this.visit(transformedRight)})`
+        : this.printMembership(membership, left, transformedRight);
+    }
     const right = this.visit(transformedRight);
 
     switch (node.op) {
@@ -2662,14 +2759,6 @@ export class ClickHousePrinter {
         return `notLike(${left}, ${right})`;
       case CompareOperationOp.NotILike:
         return `notILike(${left}, ${right})`;
-      case CompareOperationOp.In:
-        return `in(${left}, ${right})`;
-      case CompareOperationOp.NotIn:
-        return `notIn(${left}, ${right})`;
-      case CompareOperationOp.GlobalIn:
-        return `globalIn(${left}, ${right})`;
-      case CompareOperationOp.GlobalNotIn:
-        return `globalNotIn(${left}, ${right})`;
       case CompareOperationOp.Regex:
         return `match(${left}, ${right})`;
       case CompareOperationOp.NotRegex:
@@ -2722,45 +2811,103 @@ export class ClickHousePrinter {
   }
 
   /**
-   * Transform a single string value using whereTransform, valueMap, or fieldMapping
-   * Returns the transformed value, or the original value if no transformation applies
+   * Print `fn(left, right)` for a membership test. The string constants of a list (or an
+   * expanded mapped value) bind as Array(String) parameters, split to fit ClickHouse's form
+   * field limits. ClickHouse converts an array's values to the column's type, as it does for a
+   * tuple. Anything else in the list stays in a tuple. With more than one part, `in` tests are
+   * joined with `or` and `notIn` tests with `and`.
    */
-  private transformSingleValue(columnSchema: ColumnSchema, value: string): string {
+  private printMembership(fn: string, left: string, right: Expression): string {
+    const constant = right as Constant;
+    const list = right as ASTArray | Tuple;
+    let strings: string[] = [];
+    let rest: Expression | null = right;
+    if (constant.expression_type === "constant" && Array.isArray(constant.value)) {
+      strings = constant.value as string[];
+      rest = null;
+    } else if (list.expression_type === "array" || list.expression_type === "tuple") {
+      strings = list.exprs.filter(isStringConstant).map((e) => e.value as string);
+      const others = list.exprs.filter((e) => !isStringConstant(e));
+      if (strings.length > 0) {
+        rest = others.length > 0 ? ({ ...list, exprs: others } as ASTArray | Tuple) : null;
+      }
+    }
+    if (strings.length === 0) {
+      return `${fn}(${left}, ${this.visit(right)})`;
+    }
+
+    const parts = chunkForParams(strings).map(
+      (chunk) => `${fn}(${left}, ${this.context.addValue(chunk)})`
+    );
+    if (rest) {
+      parts.push(`${fn}(${left}, ${this.visit(rest)})`);
+    }
+    if (parts.length === 1) {
+      return parts[0];
+    }
+    const negated = fn === "notIn" || fn === "globalNotIn";
+    return `${negated ? "and" : "or"}(${parts.join(", ")})`;
+  }
+
+  /**
+   * Transform a single string value using whereTransform, valueMap, or fieldMapping.
+   * Returns every internal value it stands for: a fieldMapping value can map to several
+   * (e.g. one environment slug in many projects). Returns [value] if nothing applies.
+   */
+  private transformSingleValue(columnSchema: ColumnSchema, value: string): string[] {
     // First try whereTransform function (highest priority)
     if (columnSchema.whereTransform) {
-      return columnSchema.whereTransform(value);
+      return [columnSchema.whereTransform(value)];
     }
 
     // Then try static valueMap
     if (columnSchema.valueMap) {
       const internalValue = getInternalValue(columnSchema, value);
       if (internalValue !== value) {
-        return internalValue;
+        return [internalValue];
       }
     }
 
-    // Then try runtime fieldMapping
+    // Then try runtime fieldMapping (case-insensitive)
     if (hasFieldMapping(columnSchema) && columnSchema.fieldMapping) {
-      const internalValue = getInternalValueFromMappingCaseInsensitive(
-        this.context.fieldMappings,
-        columnSchema.fieldMapping,
-        value
-      );
-      if (internalValue !== null) {
-        return internalValue;
+      const key = value.toLowerCase();
+      let literals = this.fieldMappingLiterals.get(columnSchema.fieldMapping);
+      if (!literals) {
+        literals = new Set();
+        this.fieldMappingLiterals.set(columnSchema.fieldMapping, literals);
+      }
+      literals.add(key);
+      const internalValues = this.getFieldMappingIndex(columnSchema.fieldMapping).get(key);
+      if (internalValues) {
+        return internalValues;
       }
     }
 
-    return value;
+    return [value];
+  }
+
+  /** Reverse index of one field mapping, built once per printer. */
+  private getFieldMappingIndex(mappingName: string): Map<string, string[]> {
+    let index = this.fieldMappingIndex.get(mappingName);
+    if (!index) {
+      index = indexFieldMappingByExternalValue(this.context.fieldMappings[mappingName] ?? {});
+      this.fieldMappingIndex.set(mappingName, index);
+    }
+    return index;
   }
 
   /**
    * Transform an expression's values using the column's whereTransform, valueMap, or fieldMapping if applicable
-   * Returns the original expression if no transformation is needed
+   * Returns the original expression if no transformation is needed.
+   *
+   * With `expand`, a value with several internal values becomes one array constant of all of
+   * them, printed as a single `Array(String)` parameter. Inside a list its values are spliced in
+   * place. Without `expand`, the first internal value is used.
    */
   private transformValueMapExpression(
     expr: Expression,
-    columnSchema: ColumnSchema | null
+    columnSchema: ColumnSchema | null,
+    expand = false
   ): Expression {
     // No column schema, return as-is
     if (!columnSchema) {
@@ -2779,50 +2926,42 @@ export class ClickHousePrinter {
     if ((expr as Constant).expression_type === "constant") {
       const constant = expr as Constant;
       if (typeof constant.value === "string") {
-        const internalValue = this.transformSingleValue(columnSchema, constant.value);
-        if (internalValue !== constant.value) {
+        const internalValues = this.transformSingleValue(columnSchema, constant.value);
+        if (expand && internalValues.length > 1) {
+          return { expression_type: "constant", value: internalValues } as Constant;
+        }
+        if (internalValues[0] !== constant.value) {
           // Return a new constant with the transformed value
           return {
             expression_type: "constant",
-            value: internalValue,
+            value: internalValues[0],
           } as Constant;
         }
       }
       return expr;
     }
 
-    // Handle arrays (for IN expressions with [...])
-    if ((expr as ASTArray).expression_type === "array") {
-      const array = expr as ASTArray;
-      const transformedExprs = array.exprs.map((e) =>
-        this.transformValueMapExpression(e, columnSchema)
+    // Handle arrays (for IN expressions with [...]) and tuples (for IN expressions with (...))
+    const expressionType = (expr as ASTArray | Tuple).expression_type;
+    if (expressionType === "array" || expressionType === "tuple") {
+      const exprs = (expr as ASTArray | Tuple).exprs;
+      const mapped = exprs.map((e) => this.transformValueMapExpression(e, columnSchema, expand));
+      const isExpanded = (e: Expression, i: number) =>
+        e !== exprs[i] && Array.isArray((e as Constant).value);
+      // Splice in each value an expanded constant stands for
+      const transformedExprs = mapped.flatMap((e, i) =>
+        isExpanded(e, i)
+          ? ((e as Constant).value as string[]).map(
+              (value) => ({ expression_type: "constant", value }) as Constant
+            )
+          : [e]
       );
 
       // Check if any expressions were actually transformed
-      const hasChanges = transformedExprs.some((e, i) => e !== array.exprs[i]);
+      const hasChanges =
+        transformedExprs.length !== exprs.length || transformedExprs.some((e, i) => e !== exprs[i]);
       if (hasChanges) {
-        return {
-          expression_type: "array",
-          exprs: transformedExprs,
-        } as ASTArray;
-      }
-      return expr;
-    }
-
-    // Handle tuples (for IN expressions with (...))
-    if ((expr as Tuple).expression_type === "tuple") {
-      const tuple = expr as Tuple;
-      const transformedExprs = tuple.exprs.map((e) =>
-        this.transformValueMapExpression(e, columnSchema)
-      );
-
-      // Check if any expressions were actually transformed
-      const hasChanges = transformedExprs.some((e, i) => e !== tuple.exprs[i]);
-      if (hasChanges) {
-        return {
-          expression_type: "tuple",
-          exprs: transformedExprs,
-        } as Tuple;
+        return { expression_type: expressionType, exprs: transformedExprs } as ASTArray | Tuple;
       }
       return expr;
     }

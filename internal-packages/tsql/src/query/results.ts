@@ -88,6 +88,43 @@ export function transformResults<T extends Record<string, unknown>>(
 }
 
 /**
+ * The values in result columns that `transformResults` would look up in a field mapping,
+ * per mapping name. A caller that loads mappings on demand resolves only these, so the
+ * load is bounded by the result rather than by the size of the mapping.
+ *
+ * @example
+ * ```typescript
+ * collectFieldMappingValues([{ project_ref: "cm1" }, { project_ref: "cm2" }], schema);
+ * // { project: ["cm1", "cm2"] }
+ * ```
+ */
+export function collectFieldMappingValues(
+  rows: Record<string, unknown>[],
+  schema: TableSchema[]
+): Record<string, string[]> {
+  // A valueMap takes precedence over a fieldMapping in transformSingleValue, so skip those.
+  const mappedColumns = [...buildColumnTransformMaps(schema)].filter(
+    ([, column]) =>
+      column.fieldMapping && !(column.valueMap && Object.keys(column.valueMap).length > 0)
+  );
+  const values = new Map<string, Set<string>>();
+  for (const [name, column] of mappedColumns) {
+    let set = values.get(column.fieldMapping!);
+    if (!set) {
+      set = new Set();
+      values.set(column.fieldMapping!, set);
+    }
+    for (const row of rows) {
+      const value = row[name];
+      if (typeof value === "string") set.add(value);
+    }
+  }
+  return Object.fromEntries(
+    [...values].filter(([, set]) => set.size > 0).map(([mapping, set]) => [mapping, [...set]])
+  );
+}
+
+/**
  * Build a map of column names to their schemas for columns that have transformations
  * (either valueMap or fieldMapping)
  */

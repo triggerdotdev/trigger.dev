@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { transformResults, createResultTransformer } from "./results.js";
+import { collectFieldMappingValues, transformResults, createResultTransformer } from "./results.js";
 import { column, type TableSchema } from "./schema.js";
 
 /**
@@ -227,5 +227,38 @@ describe("createResultTransformer", () => {
     const transformed = transform(rows);
 
     expect(transformed).toBe(rows);
+  });
+});
+
+describe("collectFieldMappingValues", () => {
+  const mappedSchema: TableSchema = {
+    ...taskRunsSchema,
+    columns: {
+      ...taskRunsSchema.columns,
+      project: { name: "project", ...column("String"), fieldMapping: "project" },
+      environment: { name: "environment", ...column("String"), fieldMapping: "environment" },
+      // A valueMap wins over a fieldMapping, so this column is never looked up in a mapping.
+      status: { ...taskRunsSchema.columns.status, fieldMapping: "status" },
+    },
+  };
+
+  it("should collect the distinct values of each mapped column by mapping name", () => {
+    const rows = [
+      { project: "p1", environment: "e1", status: "PENDING", runs: 1 },
+      { project: "p1", environment: "e2", status: "FAILED", runs: 2 },
+      { project: "p2", environment: null, status: "FAILED", runs: 3 },
+    ];
+
+    expect(collectFieldMappingValues(rows, [mappedSchema])).toEqual({
+      project: ["p1", "p2"],
+      environment: ["e1", "e2"],
+    });
+  });
+
+  it("should leave out mappings with no string values", () => {
+    const rows = [{ environment: null, id: "1" }, { id: "2" }];
+
+    expect(collectFieldMappingValues(rows, [mappedSchema])).toEqual({});
+    expect(collectFieldMappingValues([{ id: "1" }], [taskRunsSchema])).toEqual({});
   });
 });
