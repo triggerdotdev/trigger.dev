@@ -1,5 +1,17 @@
 # trigger.dev
 
+## 4.9.8
+
+### Patch Changes
+
+- The CLI MCP server's tools now state whether they only read, can change or remove things, and reach outside the platform, matching the hosted MCP server. ([`d407486a1b767aa16d0f2997f7962a581d97d915`](https://github.com/triggerdotdev/trigger.dev/commit/d407486a1b767aa16d0f2997f7962a581d97d915))
+- `trigger deploy` now reads only the environment variables that are available in builds, and falls back to all variables on servers that do not support this yet. If the variables cannot be read, the deploy stops with the server's error instead of building without them. Variables from `syncEnvVars` no longer overwrite existing variables that are not available in builds, and the deploy prints how many it skipped with a link to the deployment. ([`050edf7953bf97005f03116002940898ee6afbbe`](https://github.com/triggerdotdev/trigger.dev/commit/050edf7953bf97005f03116002940898ee6afbbe))
+- A successful `trigger deploy` now prints how many environment variables are available to the build. ([`3f1340367700faab5f48052fc2938d53f748a5e8`](https://github.com/triggerdotdev/trigger.dev/commit/3f1340367700faab5f48052fc2938d53f748a5e8))
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.8`
+  - `@trigger.dev/build@4.9.8`
+  - `@trigger.dev/schema-to-json@4.9.8`
+
 ## 4.9.7
 
 ### Patch Changes

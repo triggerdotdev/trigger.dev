@@ -1,5 +1,12 @@
 # @trigger.dev/redis-worker
 
+## 4.9.8
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.8`
+
 ## 4.9.7
 
 ### Patch Changes
