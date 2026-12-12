@@ -9,7 +9,9 @@ import {
   resetIdempotencyKey,
   resetIdempotencyKeyCatalog,
 } from "./idempotencyKeys.js";
+import { taskContext } from "./task-context-api.js";
 import { digestSHA256 } from "./utils/crypto.js";
+import { unregisterGlobal } from "./utils/globals.js";
 
 describe("idempotencyKeys metadata retention", () => {
   it("retains key/scope options for every key created in a run, even beyond 1000", async () => {
@@ -174,9 +176,30 @@ describe("resetIdempotencyKey", () => {
     expect(await resetAndCaptureKey("my-task", digestShapedKey)).toBe(digestShapedKey);
   });
 
+  it("run-scopes unknown 64-character key material", async () => {
+    try {
+      const keyForRun = async (runId: string) => {
+        taskContext.setGlobalTaskContext({
+          ctx: { run: { id: runId }, attempt: { number: 1 } },
+          worker: {},
+        } as never);
+
+        return await makeIdempotencyKey(digestShapedKey);
+      };
+
+      const firstKey = await keyForRun("run_parent_a");
+      const secondKey = await keyForRun("run_parent_b");
+
+      expect(firstKey).not.toBe(digestShapedKey);
+      expect(secondKey).not.toBe(digestShapedKey);
+      expect(firstKey).not.toBe(secondKey);
+    } finally {
+      unregisterGlobal("task-context");
+    }
+  });
+
   it("resets 64-character material that trigger stored verbatim when no scope is passed", async () => {
-    // trigger() forwards 64-character material as-is, so that is what the server stored
-    expect(await makeIdempotencyKey(digestShapedKey)).toBe(digestShapedKey);
+    // The reset API still checks the verbatim key for compatibility with existing runs.
     existingKeys = new Set([digestShapedKey]);
 
     expect(await resetAndCaptureKey("my-task", digestShapedKey)).toBe(digestShapedKey);
