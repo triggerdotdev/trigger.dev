@@ -74,6 +74,8 @@ Open the **Regions** page in the dashboard, hover the `us-east-1-next` row and c
 
 Inside a run, `process.env.TRIGGER_RUNTIME` is `microvm` or `container`. It reflects where the run actually executes, including when a run falls back to containers. It can be unset on self-hosted workers, so treat a missing value as unknown.
 
+In the dashboard, the run details panel shows **Compute version**: `v1` for a run on containers and `v2` for a run on microVMs. Runs without a recorded runtime don't show the row.
+
 ```typescript
 import { task } from "@trigger.dev/sdk";
 

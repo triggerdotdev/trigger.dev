@@ -111,6 +111,7 @@ import { logger } from "~/services/logger.server";
 import { rbac } from "~/services/rbac.server";
 import { hasAdminDisplayAccess, requireUser } from "~/services/session.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
+import { runComputeVersion, type RunComputeVersion } from "~/v3/runComputeVersion";
 import { cn } from "~/utils/cn";
 import { $replica } from "~/db.server";
 import { VersionLabel } from "~/components/versions/VersionLabel";
@@ -249,6 +250,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       });
       return typedjson({
         type: "run" as const,
+        computeVersion: runComputeVersion(result.run.workerLane),
         run: showAdminFields
           ? result.run
           : { ...result.run, workerCell: undefined, workerLane: undefined },
@@ -378,6 +380,7 @@ export function SpanView({
           canWriteRuns={fetcher.data.canWriteRuns}
           alertsEnabled={fetcher.data.alertsEnabled}
           currentVersion={fetcher.data.currentVersion}
+          computeVersion={fetcher.data.computeVersion}
           runParam={runParam}
           spanId={spanId}
           closePanel={closePanel}
@@ -536,6 +539,7 @@ function RunBody({
   canWriteRuns,
   alertsEnabled,
   currentVersion,
+  computeVersion,
   runParam,
   spanId,
   closePanel,
@@ -549,6 +553,7 @@ function RunBody({
   canWriteRuns: boolean;
   alertsEnabled: boolean;
   currentVersion: string | undefined;
+  computeVersion: RunComputeVersion | undefined;
   runParam: string;
   spanId: string;
   closePanel?: () => void;
@@ -1269,6 +1274,12 @@ function RunBody({
                     <Property.Value>
                       <RegionLabel region={run.region} />
                     </Property.Value>
+                  </Property.Item>
+                )}
+                {computeVersion && (
+                  <Property.Item>
+                    <Property.Label>Compute version</Property.Label>
+                    <Property.Value>{computeVersion}</Property.Value>
                   </Property.Item>
                 )}
                 <Property.Item>
