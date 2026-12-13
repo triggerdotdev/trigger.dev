@@ -1987,22 +1987,7 @@ export class RunAttemptSystem {
         previousSnapshotId,
       });
 
-      return {
-        wasRequeued: true,
-        snapshot: {
-          id: newSnapshot.id,
-          friendlyId: newSnapshot.friendlyId,
-          executionStatus: newSnapshot.executionStatus,
-          description: newSnapshot.description,
-          createdAt: newSnapshot.createdAt,
-        },
-        run: {
-          id: newSnapshot.runId,
-          friendlyId: newSnapshot.runFriendlyId,
-          status: newSnapshot.runStatus,
-          attemptNumber: newSnapshot.attemptNumber,
-        },
-      };
+      return { wasRequeued: true, ...executionResultFromSnapshot(newSnapshot) };
     });
   }
 

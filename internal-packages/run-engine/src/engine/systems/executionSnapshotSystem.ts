@@ -339,6 +339,7 @@ export function executionResultFromSnapshot(snapshot: TaskRunExecutionSnapshot):
       executionStatus: snapshot.executionStatus,
       description: snapshot.description,
       createdAt: snapshot.createdAt,
+      runnerId: snapshot.runnerId ?? undefined,
     },
     run: {
       id: snapshot.runId,
@@ -358,6 +359,7 @@ export function executionDataFromSnapshot(snapshot: EnhancedExecutionSnapshot): 
       executionStatus: snapshot.executionStatus,
       description: snapshot.description,
       createdAt: snapshot.createdAt,
+      runnerId: snapshot.runnerId ?? undefined,
     },
     run: {
       id: snapshot.runId,

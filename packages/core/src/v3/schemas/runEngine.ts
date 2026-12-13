@@ -212,6 +212,7 @@ const ExecutionSnapshot = z.object({
   executionStatus: z.enum(Object.values(TaskRunExecutionStatus) as [TaskRunExecutionStatus]),
   description: z.string(),
   createdAt: z.coerce.date(),
+  runnerId: z.string().nullish(),
 });
 
 const BaseRunMetadata = z.object({
