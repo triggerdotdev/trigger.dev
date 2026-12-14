@@ -62,4 +62,6 @@ export interface WorkloadManagerCreateOptions {
   annotations?: RunAnnotations;
   // private networking
   hasPrivateLink?: boolean;
+  // Network caps for a microVM guest's pod, as Kubernetes quantities such as "100M".
+  bandwidth?: { egress?: string; ingress?: string };
 }

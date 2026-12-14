@@ -1630,6 +1630,7 @@ export function runnerBodyFor(
       ...(opts.workloadNetwork === "proxy" ? { networkPlugin: true } : {}),
       ...(restrictedNetwork ? { restrictedNetwork: true } : {}),
       ...(meta.restore ? { restore: meta.restore } : {}),
+      ...bandwidthOf(opts.bandwidth),
     },
   };
 }
@@ -1644,6 +1645,16 @@ function machineOf(machine: MachinePreset) {
     cpu: `${machine.cpu}`,
     memory: `${machine.memory}G`,
   };
+}
+
+/** An empty cap is left out: the CRD's quantity pattern refuses an empty string. */
+function bandwidthOf(bandwidth: WorkloadManagerCreateOptions["bandwidth"]) {
+  const egress = bandwidth?.egress;
+  const ingress = bandwidth?.ingress;
+  if (!egress && !ingress) {
+    return {};
+  }
+  return { bandwidth: { ...(egress ? { egress } : {}), ...(ingress ? { ingress } : {}) } };
 }
 
 function isScheduledRun(opts: WorkloadManagerCreateOptions): boolean {

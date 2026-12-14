@@ -351,6 +351,23 @@ describe("runnerBodyFor", () => {
     expect(runnerBodyFor(createOptions(), meta).spec).not.toHaveProperty("hasPrivateLink");
   });
 
+  // A resume is built from the same options, so its guest keeps the cap.
+  it("carries bandwidth caps on a first run and a restore, and drops empty ones", () => {
+    const restore = { snapshotID: "snap-1", node: "node-a" };
+    const opts = createOptions({ bandwidth: { egress: "100M", ingress: "200M" } });
+    for (const m of [meta, { ...meta, restore }]) {
+      expect(runnerBodyFor(opts, m).spec.bandwidth).toEqual({ egress: "100M", ingress: "200M" });
+    }
+    expect(
+      runnerBodyFor(createOptions({ bandwidth: { egress: "100M", ingress: "" } }), meta).spec
+        .bandwidth
+    ).toEqual({ egress: "100M" });
+    expect(runnerBodyFor(createOptions({ bandwidth: {} }), meta).spec).not.toHaveProperty(
+      "bandwidth"
+    );
+    expect(runnerBodyFor(createOptions(), meta).spec).not.toHaveProperty("bandwidth");
+  });
+
   // The operator reads neither a trace context nor an attempt number (the attempt is
   // in the name), and an unread field drifts from reality unnoticed.
   it("sends nothing the operator does not read", () => {
@@ -566,6 +583,7 @@ describe("run-crd carries every shared create-option or excludes it on purpose",
     "traceContext",
     "annotations",
     "hasPrivateLink",
+    "bandwidth",
   ] as const satisfies readonly (keyof WorkloadManagerCreateOptions)[];
 
   type ListedKey = (typeof CREATE_OPTION_KEYS)[number];
@@ -630,6 +648,7 @@ describe("run-crd carries every shared create-option or excludes it on purpose",
       },
     },
     hasPrivateLink: { hasPrivateLink: true },
+    bandwidth: { bandwidth: { egress: "100M" } },
   };
 
   const excluded = new Set(Object.keys(RUN_CRD_EXCLUDED) as ListedKey[]);
