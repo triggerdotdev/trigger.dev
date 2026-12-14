@@ -139,13 +139,13 @@ export default function AdminDashboardRoute() {
                     </TableCell>
                     <TableCell>{user.admin ? "✅" : ""}</TableCell>
                     <TableCell isSticky={true}>
-                      <div className="flex flex-col gap-1">
+                      <div className="grid grid-cols-[auto_auto] justify-start gap-x-3">
                         {user.orgMemberships.map(({ organization }) => {
                           const state = supportAccessState(organization);
                           return (
                             <div
                               key={organization.slug}
-                              className="flex items-center justify-between gap-3"
+                              className="col-span-2 grid grid-cols-subgrid items-center border-b border-grid-dimmed px-1 py-0.5 last:border-b-0 hover:bg-background-hover"
                             >
                               <LinkButton
                                 variant="minimal/small"
