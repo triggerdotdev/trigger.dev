@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { configureAnalyzeCommand } from "../commands/analyze.js";
+import { configureBuildCommand } from "../commands/build.js";
 import { configureDeployCommand } from "../commands/deploy.js";
 import { configureDevCommand } from "../commands/dev.js";
 import { configureEnvCommand } from "../commands/env.js";
@@ -38,6 +39,7 @@ configureInitCommand(program);
 configureDevCommand(program);
 configureEnvCommand(program);
 configureDeployCommand(program);
+configureBuildCommand(program);
 configurePromoteCommand(program);
 configureWhoamiCommand(program);
 configureMintTokenCommand(program);

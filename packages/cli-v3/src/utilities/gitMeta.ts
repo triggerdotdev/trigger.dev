@@ -5,13 +5,20 @@ import git from "git-last-commit";
 import { x } from "tinyexec";
 import type { GitMeta } from "@trigger.dev/core/v3";
 
-export async function createGitMeta(directory: string): Promise<GitMeta | undefined> {
+/**
+ * @param options.offline - never run `git fetch`. On a GitHub Actions pull request the commit
+ * message is then left out, since the head commit is often missing from the checkout.
+ */
+export async function createGitMeta(
+  directory: string,
+  { offline = false }: { offline?: boolean } = {}
+): Promise<GitMeta | undefined> {
   if (isGitHubApp()) {
     return getGitHubAppMeta();
   }
 
   if (isGitHubActions()) {
-    return getGitHubActionsMeta();
+    return getGitHubActionsMeta({ offline });
   }
 
   // Fall back to git commands for local development
@@ -185,7 +192,7 @@ export function isGitHubActions() {
   );
 }
 
-async function getGitHubActionsMeta(): Promise<GitMeta> {
+async function getGitHubActionsMeta({ offline }: { offline: boolean }): Promise<GitMeta> {
   const remoteUrl =
     process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY
       ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}.git`
@@ -222,13 +229,15 @@ async function getGitHubActionsMeta(): Promise<GitMeta> {
           pullRequestState = "merged";
         }
 
-        await x("git", ["status"], {
-          nodeOptions: {
-            cwd: process.cwd(),
-          },
-        }).then((result) => console.debug(result.stdout));
+        if (!offline) {
+          await x("git", ["status"], {
+            nodeOptions: {
+              cwd: process.cwd(),
+            },
+          }).then((result) => console.debug(result.stdout));
 
-        commitMessage = await getCommitMessage(process.cwd(), commitSha, pullRequestNumber);
+          commitMessage = await getCommitMessage(process.cwd(), commitSha, pullRequestNumber);
+        }
       }
     } catch (error) {
       console.debug("Failed to parse GitHub event payload:", errorToString(error));

@@ -1,3 +1,6 @@
+import { getBranch } from "@trigger.dev/core/v3";
+import type { GitMeta } from "@trigger.dev/core/v3/schemas";
+
 export type DeployEnvironment = "prod" | "staging" | "preview";
 
 export type DeployEnvironmentSource = "flag" | "apiKey" | "default";
@@ -71,4 +74,32 @@ export function resolveDeployEnvironment({
   }
 
   return { env: "prod", source: "default" };
+}
+
+/**
+ * The preview branch for deploy and build: `--branch`, then TRIGGER_PREVIEW_BRANCH,
+ * VERCEL_GIT_COMMIT_REF, then the git metadata. Undefined outside preview.
+ */
+export function resolvePreviewBranch({
+  env,
+  specified,
+  gitMeta,
+}: {
+  env: DeployEnvironment;
+  specified?: string;
+  gitMeta?: GitMeta;
+}): string | undefined {
+  if (env !== "preview") {
+    return;
+  }
+
+  const branch = getBranch({ specified, gitMeta });
+
+  if (!branch) {
+    throw new Error(
+      "Didn't auto-detect preview branch, so you need to specify one. Pass --branch <branch>."
+    );
+  }
+
+  return branch;
 }

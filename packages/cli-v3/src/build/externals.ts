@@ -11,7 +11,8 @@ import {
   ResolvedConfig,
 } from "@trigger.dev/core/v3/build";
 import { logger } from "../utilities/logger.js";
-import { CliApiClient } from "../apiClient.js";
+import { wrapZodFetch } from "@trigger.dev/core/v3/zodfetch";
+import { z } from "zod";
 import { resolvePathSync as esmResolveSync } from "mlly";
 import braces from "braces";
 import { builtinModules } from "node:module";
@@ -539,22 +540,29 @@ export function packageNameForImportPath(importPath: string): string {
   }
 }
 
-export async function resolveAlwaysExternal(client: CliApiClient): Promise<string[]> {
+const FORCED_EXTERNALS_URL = "https://jsonhero.io/j/GU7CwoDOL40k.json";
+
+export type ForcedExternals = { externals: string[]; source: "fetched" | "built-in" };
+
+// A public list, so no Trigger.dev client or credential is involved
+export async function fetchForcedExternals(url = FORCED_EXTERNALS_URL): Promise<ForcedExternals> {
   try {
-    const response = await client.retrieveExternals();
-
-    if (response.success) {
-      return response.data.externals;
-    }
-
-    return alwaysExternal;
-  } catch (error) {
-    logger.debug("[externals][resolveAlwaysExternal] Unable to retrieve externals", {
-      error,
+    const response = await wrapZodFetch(z.object({ externals: z.array(z.string()) }), url, {
+      headers: { "Content-Type": "application/json" },
     });
 
-    return alwaysExternal;
+    if (response.success) {
+      return { externals: response.data.externals, source: "fetched" };
+    }
+  } catch (error) {
+    logger.debug("[externals][fetchForcedExternals] Unable to retrieve externals", { error });
   }
+
+  return { externals: alwaysExternal, source: "built-in" };
+}
+
+export async function resolveAlwaysExternal(): Promise<string[]> {
+  return (await fetchForcedExternals()).externals;
 }
 
 function resolveSync(id: string, resolveDir: string) {

@@ -62,25 +62,34 @@ After installation, run Trigger.dev with \`npx trigger.dev\`.`
   }
 }
 
-export async function printStandloneInitialBanner(performUpdateCheck = true, profile?: string) {
+/**
+ * @param updateCheckEndpoint where the update check asks for the latest version; unset (every
+ * command) it is fast-npm-meta's public endpoint. Tests point it at a local server.
+ */
+export async function printStandloneInitialBanner(
+  performUpdateCheck = true,
+  profile?: string,
+  updateCheckEndpoint?: string
+) {
   const profileInfo = getProfileInfo(profile);
+  const newVersion = performUpdateCheck ? await updateCheck(updateCheckEndpoint) : undefined;
+
+  printStandaloneBanner({ profileInfo, newVersion });
+}
+
+/**
+ * The standalone banner from what the caller already knows. Called with nothing, it reads
+ * no config file and makes no request: no profile and no update check.
+ */
+export function printStandaloneBanner({
+  profileInfo,
+  newVersion,
+}: { profileInfo?: string; newVersion?: string } = {}) {
+  const versionText = newVersion ? `${VERSION} -> ${chalk.green(newVersion)}` : VERSION;
   const profileText = profileInfo ? chalkGrey(` | ${profileInfo}`) : "";
 
-  let versionText = `\n${logo()} ${chalkGrey(`(${VERSION})`)}`;
-
-  if (performUpdateCheck) {
-    const maybeNewVersion = await updateCheck();
-
-    // Log a slightly more noticeable message if this is a major bump
-    if (maybeNewVersion !== undefined) {
-      versionText = `\n${logo()} ${chalkGrey(`(${VERSION} -> ${chalk.green(maybeNewVersion)})`)}`;
-    } else {
-      versionText = `\n${logo()} ${chalkGrey(`(${VERSION})`)}`;
-    }
-  }
-
-  logger.log(`${versionText}${profileText}`);
-  logger.log(`${chalkGrey("-".repeat(54))}`);
+  logger.log(`\n${logo()} ${chalkGrey(`(${versionText})`)}${profileText}`);
+  logger.log(chalkGrey("-".repeat(54)));
 }
 
 export function printDevBanner(printTopBorder = true) {
@@ -96,10 +105,10 @@ export function printDevBanner(printTopBorder = true) {
   logger.log(chalkGrey("-".repeat(54)));
 }
 
-async function doUpdateCheck(): Promise<string | undefined> {
+async function doUpdateCheck(apiEndpoint?: string): Promise<string | undefined> {
   try {
     // default cache for update check is 1 day
-    const meta = await getLatestVersion("trigger.dev@latest", { force: true });
+    const meta = await getLatestVersion("trigger.dev@latest", { force: true, apiEndpoint });
 
     if (!meta.version) {
       return;
@@ -121,8 +130,8 @@ async function doUpdateCheck(): Promise<string | undefined> {
   }
 }
 
-//only do this once while the cli is running
+//only do this once while the cli is running; the first call's endpoint is the one asked
 let updateCheckPromise: Promise<string | undefined>;
-export function updateCheck(): Promise<string | undefined> {
-  return (updateCheckPromise ??= doUpdateCheck());
+export function updateCheck(apiEndpoint?: string): Promise<string | undefined> {
+  return (updateCheckPromise ??= doUpdateCheck(apiEndpoint));
 }

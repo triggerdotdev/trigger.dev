@@ -72,7 +72,11 @@ import {
   type NativeBuildClient,
 } from "../deploy/trustedDeploy.js";
 import { buildImage } from "../deploy/buildImage.js";
-import { type DeployEnvironment, resolveDeployEnvironment } from "../deploy/environment.js";
+import {
+  type DeployEnvironment,
+  resolveDeployEnvironment,
+  resolvePreviewBranch,
+} from "../deploy/environment.js";
 import {
   checkLogsForErrors,
   checkLogsForWarnings,
@@ -485,16 +489,9 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
     );
   }
 
-  const branch =
-    options.env === "preview" ? getBranch({ specified: options.branch, gitMeta }) : undefined;
+  const branch = resolvePreviewBranch({ env: options.env, specified: options.branch, gitMeta });
 
-  if (options.env === "preview" && !branch) {
-    throw new Error(
-      "Didn't auto-detect preview branch, so you need to specify one. Pass --branch <branch>."
-    );
-  }
-
-  if (options.env === "preview" && branch) {
+  if (branch) {
     //auto-archive a branch if the PR is merged or closed
     if (gitMeta?.pullRequestState === "merged" || gitMeta?.pullRequestState === "closed") {
       log.message(`Pull request ${gitMeta?.pullRequestNumber} is ${gitMeta?.pullRequestState}.`);
@@ -597,7 +594,7 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
 
   const destination = getTmpDir(resolvedConfig.workingDir, "build", options.dryRun);
 
-  const forcedExternals = await resolveAlwaysExternal(projectClient.client);
+  const forcedExternals = await resolveAlwaysExternal();
 
   const { features } = resolvedConfig;
 
@@ -1599,18 +1596,23 @@ async function handleNativeBuildServerDeploy({
   });
 }
 
-export function verifyDirectory(dir: string, projectPath: string) {
+// The message names what the command does with an environment: "To <action> staging, ..."
+export function verifyDirectory(
+  dir: string,
+  projectPath: string,
+  action: "deploy to" | "build for" = "deploy to"
+) {
   if (dir !== "." && !isDirectory(projectPath)) {
     if (dir === "staging" || dir === "prod" || dir === "preview") {
-      throw new Error(`To deploy to ${dir}, you need to pass "--env ${dir}", not just "${dir}".`);
+      throw new Error(`To ${action} ${dir}, you need to pass "--env ${dir}", not just "${dir}".`);
     }
 
     if (dir === "production") {
-      throw new Error(`To deploy to production, you need to pass "--env prod", not "production".`);
+      throw new Error(`To ${action} production, you need to pass "--env prod", not "production".`);
     }
 
     if (dir === "stg") {
-      throw new Error(`To deploy to staging, you need to pass "--env staging", not "stg".`);
+      throw new Error(`To ${action} staging, you need to pass "--env staging", not "stg".`);
     }
 
     throw new Error(`Directory "${dir}" not found at ${projectPath}`);
@@ -1666,7 +1668,7 @@ async function handleLocalBundleDeploy({
 
   // Keep the bundle dir around on dry runs so the printed path is inspectable
   const destination = getTmpDir(config.workingDir, "build", options.dryRun);
-  const forcedExternals = await resolveAlwaysExternal(apiClient);
+  const forcedExternals = await resolveAlwaysExternal();
 
   const envVarReport = createBuildEnvVarReport();
 

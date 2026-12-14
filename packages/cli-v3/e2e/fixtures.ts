@@ -41,6 +41,8 @@ export interface TestCase {
   envVars?: { [key: string]: string };
   /** Also bundle through deploy's shared bundle step and compare with a direct deploy build */
   checkDeployBundleParity?: boolean;
+  /** Also run the CLI's credential-free `build` command against the fixture */
+  checkBuildCommand?: boolean;
 }
 
 export const fixturesConfig: TestCase[] = [
@@ -73,6 +75,7 @@ export const fixturesConfig: TestCase[] = [
     ],
     tsconfig: "tsconfig.json",
     checkDeployBundleParity: true,
+    checkBuildCommand: true,
   },
   {
     id: "otel-telemetry-loader",

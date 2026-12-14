@@ -85,7 +85,7 @@ export async function startDevSession({
     args: rawArgs,
   });
 
-  const alwaysExternal = await resolveAlwaysExternal(client);
+  const alwaysExternal = await resolveAlwaysExternal();
 
   logger.debug("Starting dev session", {
     destination: destination.path,
