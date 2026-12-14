@@ -24,7 +24,7 @@ Build AI media generation pipelines that handle unpredictable API latencies and 
 
 ## Benefits of using Trigger.dev for AI media generation workflows
 
-**Pay only for active compute, not AI inference time:** Checkpoint-resume pauses during AI API calls. Generate content that takes minutes or hours without paying for idle inference time.
+**Pay for compute, not for waiting on people or other tasks:** While a run waits for a child task, a human approval or a long `wait.for()`, compute billing stops until the run resumes. Awaiting an AI API call still counts as compute, because your code is running. See [compute costs](/ai-chat/agent-compute-costs).
 
 **No timeout limits for long generations:** Handle generations that take minutes or hours without execution limits. Perfect for high-quality video synthesis and complex multi-modal workflows.
 
