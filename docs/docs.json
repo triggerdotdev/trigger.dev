@@ -920,6 +920,18 @@
   },
   "redirects": [
     {
+      "source": "/deploy",
+      "destination": "/deployment/overview"
+    },
+    {
+      "source": "/tasks/create-a-task",
+      "destination": "/tasks/overview"
+    },
+    {
+      "source": "/guides/examples/resend",
+      "destination": "/guides/examples/resend-email-sequence"
+    },
+    {
       "source": "/vault",
       "destination": "/deploy-environment-variables"
     },
