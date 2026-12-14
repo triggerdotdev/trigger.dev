@@ -18,6 +18,8 @@ Deploy the project or start `trigger dev` first. Once the CLI finds the endpoint
   </Step>
   <Step title="Configure the provider">
     Add the URL as the webhook destination in your provider's dashboard and select the events your subscribers need.
+
+    Some providers, such as Discord, send a signed check request as soon as you save the URL. For those providers, do the next step first and set the credential before you save the URL. The [provider page](/webhooks/providers) says when this applies.
   </Step>
   <Step title="Set the credential">
     On the endpoint's **Settings** tab, choose **Set signing secret** and paste the secret the provider issues, choose **Generate secret** and paste the value into the provider, or choose **Set public key** for a provider that signs with a key pair. The [provider page](/webhooks/providers) says which one it needs; see [Signing secrets](/webhooks/signing-secrets#set-the-credential).
