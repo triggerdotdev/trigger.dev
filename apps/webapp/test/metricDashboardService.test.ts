@@ -6,6 +6,7 @@ import { builtInDashboard } from "~/presenters/v3/BuiltInDashboards.server";
 
 import {
   assertValidWidgetQueries,
+  getDashboardLimits,
   MetricDashboardService,
   dashboardRevision,
   toDashboardObject,
@@ -318,5 +319,25 @@ describe("assertValidWidgetQueries", () => {
     expect(() =>
       assertValidWidgetQueries([chart("bad", { query: "SELECT count( FROM runs" })])
     ).toThrow(/Widget "bad" has an invalid query/);
+  });
+});
+
+describe("getDashboardLimits", () => {
+  it("has no limits when billing isn't configured", async () => {
+    const limits = await getDashboardLimits("org_1", {
+      isBillingConfigured: () => false,
+      getCurrentPlan: async () => undefined,
+    });
+
+    expect(limits).toEqual({ dashboards: Infinity, widgetsPerDashboard: Infinity });
+  });
+
+  it("keeps the default limits when billing is configured but the plan lookup fails", async () => {
+    const limits = await getDashboardLimits("org_1", {
+      isBillingConfigured: () => true,
+      getCurrentPlan: async () => undefined,
+    });
+
+    expect(limits).toEqual({ dashboards: 3, widgetsPerDashboard: 16 });
   });
 });

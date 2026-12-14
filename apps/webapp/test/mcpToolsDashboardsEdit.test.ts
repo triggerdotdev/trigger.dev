@@ -38,6 +38,13 @@ vi.mock("~/db.server", () => ({
   $transaction: (client: any, _name: string, fn: (tx: unknown) => Promise<unknown>) =>
     client.$transaction(fn),
 }));
+// A Cloud install whose plan lookup found no plan: the default dashboard limits apply. Without
+// billing there are no dashboard limits to test.
+vi.mock("~/services/platform.v3.server", async (importActual) => ({
+  ...(await importActual<typeof PlatformModule>()),
+  isBillingConfigured: () => true,
+  getCurrentPlan: async () => undefined,
+}));
 vi.mock("~/services/rbac.server", () => ({
   rbac: new Proxy(
     {},
@@ -51,6 +58,7 @@ vi.mock("~/services/rbac.server", () => ({
 }));
 
 import type { McpIdentity } from "~/mcp/types";
+import type * as PlatformModule from "~/services/platform.v3.server";
 import { approveAll, expectPending, pending, resetConfirmations } from "./helpers/mcpConfirm";
 import { dashboardsEditTools } from "~/mcp/tools/dashboardsEdit.server";
 import { dashboardsReadTools } from "~/mcp/tools/dashboardsRead.server";

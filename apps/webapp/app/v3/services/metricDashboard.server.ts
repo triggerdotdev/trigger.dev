@@ -15,7 +15,7 @@ import { json } from "@remix-run/server-runtime";
 import type { z } from "zod";
 import { nanoid } from "nanoid";
 import { $transaction, prisma, type PrismaClientOrTransaction } from "~/db.server";
-import { getCurrentPlan } from "~/services/platform.v3.server";
+import { getCurrentPlan, isBillingConfigured } from "~/services/platform.v3.server";
 import { querySchemas } from "~/v3/querySchemas";
 import { generateFriendlyId } from "~/v3/friendlyIdentifiers";
 import { ServiceValidationError } from "./common.server";
@@ -25,15 +25,47 @@ export type DashboardLimits = {
   widgetsPerDashboard: number;
 };
 
-/** The org's plan limits for custom dashboards, with the defaults the dashboard has always used. */
-export async function getDashboardLimits(organizationId: string): Promise<DashboardLimits> {
-  const plan = await getCurrentPlan(organizationId);
+const UNLIMITED_DASHBOARDS: DashboardLimits = {
+  dashboards: Infinity,
+  widgetsPerDashboard: Infinity,
+};
+
+/**
+ * Custom dashboard limits for a plan. Without billing there are no plans, so nothing is limited.
+ * With billing, a missing plan (the lookup failed) keeps the defaults the dashboard has always used.
+ */
+export function dashboardLimitsFromPlan(
+  plan: Awaited<ReturnType<typeof getCurrentPlan>>,
+  billingConfigured: boolean
+): DashboardLimits {
+  if (!billingConfigured) return UNLIMITED_DASHBOARDS;
+
   const limits = plan?.v3Subscription?.plan?.limits as Record<string, unknown> | undefined;
 
   return {
     dashboards: limitNumber(limits?.metricDashboards, 3),
     widgetsPerDashboard: limitNumber(limits?.metricWidgetsPerDashboard, 16),
   };
+}
+
+/** The org's limits for custom dashboards. */
+export async function getDashboardLimits(
+  organizationId: string,
+  billing: {
+    isBillingConfigured: () => boolean;
+    getCurrentPlan: typeof getCurrentPlan;
+  } = { isBillingConfigured, getCurrentPlan }
+): Promise<DashboardLimits> {
+  if (!billing.isBillingConfigured()) return UNLIMITED_DASHBOARDS;
+
+  return dashboardLimitsFromPlan(await billing.getCurrentPlan(organizationId), true);
+}
+
+/** The org already has as many custom dashboards as its plan allows. */
+export class DashboardLimitReachedError extends ServiceValidationError {
+  constructor() {
+    super("Dashboard limit reached", 403);
+  }
 }
 
 function limitNumber(value: unknown, fallback: number): number {
@@ -117,7 +149,7 @@ export class MetricDashboardService {
 
       const existing = await tx.metricsDashboard.count({ where: { organizationId } });
       if (existing >= limits.dashboards) {
-        throw new ServiceValidationError("Dashboard limit reached", 403);
+        throw new DashboardLimitReachedError();
       }
 
       return tx.metricsDashboard.create({

@@ -18,7 +18,9 @@ import {
   getCurrentPlan,
   getEntitlement,
   getUnpaidInvoices,
+  isBillingConfigured,
 } from "~/services/platform.v3.server";
+import { dashboardLimitsFromPlan } from "~/v3/services/metricDashboard.server";
 import { rbac } from "~/services/rbac.server";
 import { ssoController } from "~/services/sso.server";
 import { isUsingCouponsPlugin } from "~/services/coupons.server";
@@ -112,6 +114,11 @@ export const shouldRevalidate: ShouldRevalidateFunction = (params) => {
   }
 
   if (isBillingLimitSettingsFormSubmission(params.formMethod, params.formData)) {
+    return true;
+  }
+
+  // A refused dashboard create means the dashboard count on the page is stale
+  if (params.formMethod === "POST" && params.formAction?.endsWith("/dashboards/create")) {
     return true;
   }
 
@@ -242,19 +249,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     usagePercentage = metronome.usagePercentage;
   }
 
-  // Derive metric dashboard limit from plan, fallback to 3
-  const metricDashboardsLimitValue = plan?.v3Subscription?.plan?.limits?.metricDashboards;
-  const dashboardLimit =
-    typeof metricDashboardsLimitValue === "number"
-      ? metricDashboardsLimitValue
-      : (metricDashboardsLimitValue?.number ?? 3);
-
-  // Derive widget-per-dashboard limit from plan, fallback to 16
-  const metricWidgetsLimitValue = plan?.v3Subscription?.plan?.limits?.metricWidgetsPerDashboard;
-  const widgetLimitPerDashboard =
-    typeof metricWidgetsLimitValue === "number"
-      ? metricWidgetsLimitValue
-      : (metricWidgetsLimitValue?.number ?? 16);
+  const { dashboards: dashboardLimit, widgetsPerDashboard: widgetLimitPerDashboard } =
+    dashboardLimitsFromPlan(plan, isBillingConfigured());
 
   // Compute widget counts per dashboard from layout JSON
   const customDashboardsWithWidgetCount = customDashboards.map((d) => {

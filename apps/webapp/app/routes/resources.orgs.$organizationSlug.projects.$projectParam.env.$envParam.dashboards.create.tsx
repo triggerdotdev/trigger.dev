@@ -1,10 +1,13 @@
-import { redirect, type ActionFunctionArgs } from "@remix-run/node";
+import { json, redirect, type ActionFunctionArgs } from "@remix-run/node";
 import { z } from "zod";
 import { findProjectBySlug } from "~/models/project.server";
 import { requireUserId } from "~/services/session.server";
 import { EnvironmentParamSchema, v3CustomDashboardPath } from "~/utils/pathBuilder";
 import { ServiceValidationError } from "~/v3/services/common.server";
-import { MetricDashboardService } from "~/v3/services/metricDashboard.server";
+import {
+  DashboardLimitReachedError,
+  MetricDashboardService,
+} from "~/v3/services/metricDashboard.server";
 import { tryCatch } from "@trigger.dev/core/utils";
 
 const CreateDashboardSchema = z.object({
@@ -45,6 +48,11 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   );
 
   if (error) {
+    // Another tab or teammate took the last slot after this page loaded. The dialog shows the
+    // same limit message it shows when the page loads at the limit.
+    if (error instanceof DashboardLimitReachedError) {
+      return json({ limitReached: true as const });
+    }
     if (error instanceof ServiceValidationError) {
       throw new Response(error.message, { status: error.status ?? 400 });
     }

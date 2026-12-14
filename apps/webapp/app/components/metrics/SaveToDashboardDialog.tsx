@@ -160,7 +160,9 @@ export function SaveToDashboardDialog({
                         isAtLimit ? "text-error" : "text-text-dimmed"
                       )}
                     >
-                      {dashboard.widgetCount}/{widgetLimit}
+                      {Number.isFinite(widgetLimit)
+                        ? `${dashboard.widgetCount}/${widgetLimit}`
+                        : dashboard.widgetCount}
                     </span>
                   </button>
                 );

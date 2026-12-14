@@ -504,65 +504,67 @@ export default function Page() {
               />
             )}
           </div>
-          <div className="flex w-full items-start justify-between">
-            <div className="flex h-fit w-full items-center gap-4 border-t border-grid-bright bg-background-bright p-[0.86rem] pl-4">
-              <SimpleTooltip
-                button={
-                  <div className="size-6">
-                    <svg className="h-full w-full -rotate-90 overflow-visible">
-                      <circle
-                        className="fill-none stroke-grid-bright"
-                        strokeWidth="4"
-                        r="10"
-                        cx="12"
-                        cy="12"
-                      />
-                      <circle
-                        className={`fill-none ${
-                          widgetIsAtLimit ? "stroke-error" : "stroke-success"
-                        }`}
-                        strokeWidth="4"
-                        r="10"
-                        cx="12"
-                        cy="12"
-                        strokeDasharray={`${widgetLimitRatio * 62.8} 62.8`}
-                        strokeDashoffset="0"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </div>
-                }
-                content={`${widgetLimitPercent}%`}
-              />
-              <div className="flex w-full items-center justify-between gap-6">
-                {widgetIsAtLimit ? (
-                  <Header3 className="text-error">
-                    You've used all {widgetLimits.limit} of your available widgets. Upgrade your
-                    plan to enable more.
-                  </Header3>
-                ) : (
-                  <Header3>
-                    You've used {widgetLimits.used}/{widgetLimits.limit} of your charts
-                  </Header3>
-                )}
-                {widgetCanUpgrade ? (
-                  <LinkButton
-                    to={v3BillingPath(organization)}
-                    variant="secondary/small"
-                    LeadingIcon={ArrowUpCircleIcon}
-                    leadingIconClassName="text-indigo-500"
-                  >
-                    Upgrade
-                  </LinkButton>
-                ) : (
-                  <Feedback
-                    button={<Button variant="secondary/small">Request more…</Button>}
-                    defaultValue="help"
-                  />
-                )}
+          {Number.isFinite(widgetLimits.limit) && (
+            <div className="flex w-full items-start justify-between">
+              <div className="flex h-fit w-full items-center gap-4 border-t border-grid-bright bg-background-bright p-[0.86rem] pl-4">
+                <SimpleTooltip
+                  button={
+                    <div className="size-6">
+                      <svg className="h-full w-full -rotate-90 overflow-visible">
+                        <circle
+                          className="fill-none stroke-grid-bright"
+                          strokeWidth="4"
+                          r="10"
+                          cx="12"
+                          cy="12"
+                        />
+                        <circle
+                          className={`fill-none ${
+                            widgetIsAtLimit ? "stroke-error" : "stroke-success"
+                          }`}
+                          strokeWidth="4"
+                          r="10"
+                          cx="12"
+                          cy="12"
+                          strokeDasharray={`${widgetLimitRatio * 62.8} 62.8`}
+                          strokeDashoffset="0"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </div>
+                  }
+                  content={`${widgetLimitPercent}%`}
+                />
+                <div className="flex w-full items-center justify-between gap-6">
+                  {widgetIsAtLimit ? (
+                    <Header3 className="text-error">
+                      You've used all {widgetLimits.limit} of your available widgets. Upgrade your
+                      plan to enable more.
+                    </Header3>
+                  ) : (
+                    <Header3>
+                      You've used {widgetLimits.used}/{widgetLimits.limit} of your charts
+                    </Header3>
+                  )}
+                  {widgetCanUpgrade ? (
+                    <LinkButton
+                      to={v3BillingPath(organization)}
+                      variant="secondary/small"
+                      LeadingIcon={ArrowUpCircleIcon}
+                      leadingIconClassName="text-indigo-500"
+                    >
+                      Upgrade
+                    </LinkButton>
+                  ) : (
+                    <Feedback
+                      button={<Button variant="secondary/small">Request more…</Button>}
+                      defaultValue="help"
+                    />
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       </PageBody>
 

@@ -1,5 +1,5 @@
 import { DialogClose } from "@radix-ui/react-dialog";
-import { Form, useNavigation } from "@remix-run/react";
+import { useFetcher, useLocation, type FetcherWithComponents } from "@remix-run/react";
 import { motion } from "framer-motion";
 import { ArrowUpCircleIcon } from "@heroicons/react/24/outline";
 import { PlusIcon } from "@heroicons/react/20/solid";
@@ -38,7 +38,8 @@ function useCreateDashboard({
   environment: { slug: string };
 }) {
   const [isOpen, setIsOpen] = useState(false);
-  const navigation = useNavigation();
+  const fetcher = useFetcher<{ limitReached: true }>();
+  const location = useLocation();
   const limits = useDashboardLimits();
   const plan = useCurrentPlan();
 
@@ -50,12 +51,11 @@ function useCreateDashboard({
 
   const formAction = `/resources/orgs/${organization.slug}/projects/${project.slug}/env/${environment.slug}/dashboards/create`;
 
+  // Creating a dashboard redirects to it.
   useEffect(() => {
-    if (navigation.formAction === formAction && navigation.state === "loading") {
-      // oxlint-disable-next-line react/set-state-in-effect -- This effect intentionally synchronizes local state after an external or lifecycle change.
-      setIsOpen(false);
-    }
-  }, [navigation.formAction, navigation.state, formAction]);
+    // oxlint-disable-next-line react/set-state-in-effect -- This effect intentionally synchronizes local state after an external or lifecycle change.
+    setIsOpen(false);
+  }, [location.pathname]);
 
   return {
     isOpen,
@@ -64,6 +64,7 @@ function useCreateDashboard({
     canUpgrade: !!canUpgrade,
     isFreePlan,
     formAction,
+    fetcher,
     limits,
     organization,
   };
@@ -111,7 +112,11 @@ export function CreateDashboardButton({
           organization={dashboard.organization}
         />
       ) : (
-        <CreateDashboardDialog formAction={dashboard.formAction} limits={dashboard.limits} />
+        <CreateDashboardDialog
+          formAction={dashboard.formAction}
+          fetcher={dashboard.fetcher}
+          limits={dashboard.limits}
+        />
       )}
     </Dialog>
   );
@@ -155,7 +160,11 @@ export function CreateDashboardPageButton({
           organization={dashboard.organization}
         />
       ) : (
-        <CreateDashboardDialog formAction={dashboard.formAction} limits={dashboard.limits} />
+        <CreateDashboardDialog
+          formAction={dashboard.formAction}
+          fetcher={dashboard.fetcher}
+          limits={dashboard.limits}
+        />
       )}
     </Dialog>
   );
@@ -282,20 +291,21 @@ function CreateDashboardUpgradeDialog({
 
 function CreateDashboardDialog({
   formAction,
+  fetcher,
   limits,
 }: {
   formAction: string;
+  fetcher: FetcherWithComponents<{ limitReached: true }>;
   limits: { used: number; limit: number };
 }) {
-  const navigation = useNavigation();
   const [title, setTitle] = useState("");
 
-  const isLoading = navigation.formAction === formAction;
+  const isLoading = fetcher.state !== "idle";
 
   return (
     <DialogContent className="sm:max-w-sm">
       <DialogHeader>Create dashboard</DialogHeader>
-      <Form method="post" action={formAction} className="space-y-4 pt-3">
+      <fetcher.Form method="post" action={formAction} className="space-y-4 pt-3">
         <InputGroup>
           <Label>Title</Label>
           <Input
@@ -306,9 +316,11 @@ function CreateDashboardDialog({
             required
           />
         </InputGroup>
-        <Paragraph variant="extra-small" className="text-text-dimmed">
-          {limits.used}/{limits.limit} dashboards used
-        </Paragraph>
+        {Number.isFinite(limits.limit) && (
+          <Paragraph variant="extra-small" className="text-text-dimmed">
+            {limits.used}/{limits.limit} dashboards used
+          </Paragraph>
+        )}
         <FormButtons
           confirmButton={
             <Button type="submit" variant="primary/medium" disabled={isLoading || !title.trim()}>
@@ -321,7 +333,7 @@ function CreateDashboardDialog({
             </DialogClose>
           }
         />
-      </Form>
+      </fetcher.Form>
     </DialogContent>
   );
 }
