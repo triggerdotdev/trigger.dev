@@ -77,6 +77,7 @@ import { env } from "std-env";
 import { normalizeImportPath } from "../utilities/normalizeImportPath.js";
 import { installRunToken } from "./runTokenEnv.js";
 import { VERSION } from "../version.js";
+import { dropInheritedTelemetryToken, installTelemetryToken } from "./telemetryTokenEnv.js";
 
 sourceMapSupport.install({
   handleUncaughtExceptions: false,
@@ -266,6 +267,14 @@ async function doBootstrap() {
       hostMetrics: true,
       hostMetricGroups: ["process.cpu", "process.memory"],
       nodejsRuntimeMetrics: true,
+      // A token can expire while the machine is asleep. The export that finds it expired waits
+      // for a replacement, and this heartbeat is what asks for one without waiting for the next
+      // scheduled heartbeat.
+      onTelemetryTokenExpired: () => {
+        if (_execution) {
+          zodIpc.send("TASK_HEARTBEAT", { id: _execution.run.id }).catch(() => {});
+        }
+      },
     });
 
     const otelTracer: Tracer = tracingSDK.getTracer("trigger-dev-worker", VERSION);
@@ -413,6 +422,7 @@ const zodIpc = new ZodIpcConnection({
       sender
     ) => {
       if (env) {
+        dropInheritedTelemetryToken(env);
         populateEnv(env, {
           override: true,
           previousEnv: _lastEnv,
@@ -696,6 +706,9 @@ const zodIpc = new ZodIpcConnection({
         taskContext.disable();
       }
     },
+    UPDATE_TELEMETRY_TOKEN: async (update) => ({
+      installed: installTelemetryToken(_execution, update),
+    }),
     RESOLVE_WAITPOINT: async ({ waitpoint }) => {
       _sharedWorkerRuntime?.resolveWaitpoints([waitpoint]);
     },

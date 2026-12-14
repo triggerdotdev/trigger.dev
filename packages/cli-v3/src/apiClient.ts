@@ -1289,6 +1289,8 @@ export class CliApiClient {
           ...this.getBranchHeader(),
         },
         body: JSON.stringify(body),
+        // Bounds the controller's one-in-flight guard, as the managed heartbeat's deadline does.
+        signal: AbortSignal.timeout(10_000),
       }
     );
   }

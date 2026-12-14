@@ -133,6 +133,15 @@ export const WorkerApiRunHeartbeatRequestBody = z.object({
   memory: z.number().optional(),
   // A malformed report must never fail the heartbeat itself.
   runToken: RunTokenHeartbeatReport.optional().catch(undefined),
+  /** The same report for the attempt's telemetry token, from runners that refresh it. */
+  telemetryToken: RunTokenHeartbeatReport.optional().catch(undefined),
+  /**
+   * The same report from a runner whose attempt was given its environment's long-lived token in
+   * place of a telemetry token. A due report is answered in the response's `telemetryToken`, with
+   * the token an attempt starting now would be given. Its own field, so a supervisor or webapp
+   * built before it drops the report whole and never reads it as a telemetry token's.
+   */
+  environmentToken: RunTokenHeartbeatReport.optional().catch(undefined),
   usageJwt: z
     .object({ expiresAt: z.number().finite(), attemptNumber: z.number().int().positive() })
     .optional()
@@ -146,6 +155,12 @@ export const WorkerApiRunHeartbeatResponseBody = z.object({
   ok: z.literal(true),
   /** A replacement TRIGGER_RUN_TOKEN, only when the runner's reported token is due for refresh. */
   runToken: z.string().optional(),
+  /**
+   * A replacement for the token the runner reported in `telemetryToken` or `environmentToken`,
+   * only when that one is due for refresh. For an environment token it is a telemetry token
+   * where the platform now signs them, and a newer environment token where it doesn't.
+   */
+  telemetryToken: z.string().optional(),
   /** Scoped billing credential. Never a worker token or a signing key. */
   usageJwt: z.string().optional(),
   usageJwtError: z.literal("refresh_failed").optional(),
@@ -163,6 +178,11 @@ export const WorkerApiRunAttemptStartRequestBody = z.object({
   workerLane: z.string().max(32).optional().catch(undefined),
   /** Set by runners that report and install run-token refreshes, so the attempt can get a short-lived token. */
   supportsRunTokenRefresh: z.boolean().optional().catch(undefined),
+  /**
+   * Set by runners whose task process sends its current telemetry token with every export and
+   * installs refreshes, so the attempt can get a short-lived one.
+   */
+  supportsTelemetryTokenRefresh: z.boolean().optional().catch(undefined),
   supportsUsageJwtRefresh: z.boolean().optional().catch(undefined),
   supportsRootKeyFreeExecution: z.boolean().optional().catch(undefined),
   /** Dev clients that never inject an environment key request a token even on self-hosted servers. */

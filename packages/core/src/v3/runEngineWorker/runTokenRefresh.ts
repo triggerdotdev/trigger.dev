@@ -49,5 +49,10 @@ export const RunTokenHeartbeatReport = z.object({
   trigger: RunTokenRefreshTriggerSchema,
   /** Outcome of installing the previous replacement, reported once. */
   installation: RunTokenInstallReport.optional().catch(undefined),
+  /**
+   * The id of the key that signed the installed token. A token signed by a key that no longer
+   * signs can be replaced before it is due by its expiry.
+   */
+  keyId: z.string().max(256).optional().catch(undefined),
 });
 export type RunTokenHeartbeatReport = z.infer<typeof RunTokenHeartbeatReport>;

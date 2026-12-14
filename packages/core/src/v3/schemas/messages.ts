@@ -158,4 +158,13 @@ export const WorkerToExecutorMessageCatalog = {
     // Children without a handler ack with no payload, which callers must treat as not installed.
     callback: z.object({ installed: z.boolean() }).optional(),
   },
+  /** Replaces the telemetry token, under the same rule as UPDATE_RUN_TOKEN. */
+  UPDATE_TELEMETRY_TOKEN: {
+    message: z.object({
+      runId: z.string(),
+      attemptNumber: z.number().int(),
+      token: z.string(),
+    }),
+    callback: z.object({ installed: z.boolean() }).optional(),
+  },
 };

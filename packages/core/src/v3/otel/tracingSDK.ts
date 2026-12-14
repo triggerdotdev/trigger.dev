@@ -65,6 +65,13 @@ import { UserSpanProcessorWrapper } from "./userSpanProcessor.js";
 import { startDiskIoMetrics } from "./diskIoMetrics.js";
 import { startFilesystemMetrics } from "./filesystemMetrics.js";
 import { startNodejsRuntimeMetrics } from "./nodejsRuntimeMetrics.js";
+import {
+  ENVIRONMENT_TOKEN_ATTRIBUTE,
+  exportsWithTokenSettled,
+  retryExportRefusedForToken,
+  INGEST_TOKEN_HEADER,
+  telemetryTokenHeaders,
+} from "./telemetryToken.js";
 
 export type TracingDiagnosticLogLevel =
   | "none"
@@ -100,6 +107,8 @@ export type TracingSDKConfig = {
   droppedMetrics?: string[];
   /** Send nothing: the built-in OTLP exporters are replaced by ones that discard. */
   noExport?: boolean;
+  /** Called when an export finds the process's telemetry token expired, before it waits. */
+  onTelemetryTokenExpired?: () => void;
 };
 
 // Satisfies the span, log and metric exporter interfaces, and sends nothing.
@@ -126,9 +135,12 @@ export class TracingSDK {
     setLogLevel(config.diagLogLevel ?? "none");
 
     const envResourceAttributesSerialized = getEnvVar("TRIGGER_OTEL_RESOURCE_ATTRIBUTES");
-    const envResourceAttributes = envResourceAttributesSerialized
-      ? JSON.parse(envResourceAttributesSerialized)
-      : {};
+    // The environment's token is delivered in this variable for SDK versions that send it in
+    // their resource. Here it stays out of the resource, which every span processor, metric
+    // reader and exporter a project configures is handed: `telemetryTokenHeaders` reads it from
+    // the variable and sends it as a request header, to Trigger.dev's endpoints only.
+    const { [ENVIRONMENT_TOKEN_ATTRIBUTE]: _environmentToken, ...envResourceAttributes } =
+      envResourceAttributesSerialized ? JSON.parse(envResourceAttributesSerialized) : {};
 
     const customEnvResourceAttributes = parseOtelResourceAttributes(
       getEnvVar("CUSTOM_OTEL_RESOURCE_ATTRIBUTES")
@@ -153,12 +165,19 @@ export class TracingSDK {
       .merge(resourceFromAttributes(taskContext.resourceAttributes))
       .merge(config.resource ?? resourceFromAttributes({}));
 
+    // Evaluated for every export, and it wins over a header of the same name from the
+    // environment, so these exporters always send the process's current telemetry token.
+    const telemetryHeaders = telemetryTokenHeaders({ onExpired: config.onTelemetryTokenExpired });
+
     const spanExporter: SpanExporter = config.noExport
       ? discardingExporter
-      : new OTLPTraceExporter({
-          url: `${config.url}/v1/traces`,
-          timeoutMillis: config.forceFlushTimeoutMillis,
-        });
+      : retryExportRefusedForToken(
+          new OTLPTraceExporter({
+            url: `${config.url}/v1/traces`,
+            timeoutMillis: config.forceFlushTimeoutMillis,
+            headers: telemetryHeaders,
+          })
+        );
 
     const spanProcessors: Array<SpanProcessor> = (config.spanProcessors ?? []).map(
       (processor) => new UserSpanProcessorWrapper(processor)
@@ -224,9 +243,12 @@ export class TracingSDK {
 
     const logExporter: LogRecordExporter = config.noExport
       ? discardingExporter
-      : new OTLPLogExporter({
-          url: `${config.url}/v1/logs`,
-        });
+      : retryExportRefusedForToken(
+          new OTLPLogExporter({
+            url: `${config.url}/v1/logs`,
+            headers: telemetryHeaders,
+          })
+        );
 
     const logProcessors: Array<LogRecordProcessor> = [
       new TaskContextLogProcessor(
@@ -293,10 +315,17 @@ export class TracingSDK {
 
     const rawMetricExporter: PushMetricExporter = config.noExport
       ? discardingExporter
-      : new OTLPMetricExporter({
-          url: metricsUrl,
-          timeoutMillis: config.forceFlushTimeoutMillis,
-        });
+      : retryExportRefusedForToken(
+          new OTLPMetricExporter({
+            url: metricsUrl,
+            timeoutMillis: config.forceFlushTimeoutMillis,
+            // A metrics endpoint on another origin is a separate collector: it gets no credential.
+            // The empty value overrides the one OpenTelemetry merges in from OTEL_EXPORTER_OTLP_HEADERS.
+            headers: sameOrigin(metricsUrl, config.url)
+              ? telemetryHeaders
+              : async () => ({ [INGEST_TOKEN_HEADER]: "" }),
+          })
+        );
 
     const collectionIntervalMs = parseInt(
       getEnvVar("TRIGGER_OTEL_METRICS_COLLECTION_INTERVAL_MILLIS") ?? "10000"
@@ -385,6 +414,7 @@ export class TracingSDK {
       this._logProvider.forceFlush(),
       this._flushMetricReadersSerially(),
     ]);
+    await exportsWithTokenSettled();
   }
 
   private async _flushMetricReadersSerially() {
@@ -874,4 +904,12 @@ function parseOtelResourceAttributes(
   }
 
   return attributes;
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
 }

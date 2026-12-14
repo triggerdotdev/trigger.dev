@@ -32,7 +32,12 @@ import {
   RUN_TOKEN_ENV_KEY,
   stripDevCredentials,
 } from "../dev/runToken.js";
-import { hasUsableRunToken, RunTokenRefresher } from "./managed/runTokenRefresh.js";
+import {
+  hasUsableRunToken,
+  RunTokenRefresher,
+  telemetryTokenReportFields,
+} from "./managed/runTokenRefresh.js";
+import { withTelemetryTokenVariable } from "./telemetryTokenEnv.js";
 
 type DevRunControllerOptions = {
   runFriendlyId: string;
@@ -72,6 +77,8 @@ export class DevRunController {
   // outcomes or in-process state (e.g. session.in cursors) leaks across
   // attempts and the OOM retry skips the message that triggered it.
   private discardProcessOnReturn = false;
+  // Keeps the current attempt's telemetry token fresh, as the managed controller does.
+  private telemetryToken?: RunTokenRefresher;
 
   private state:
     | {
@@ -493,6 +500,7 @@ export class DevRunController {
     const start = await this.httpClient.dev.startRunAttempt(runFriendlyId, snapshotFriendlyId, {
       isWarmStart,
       ...DEV_ATTEMPT_START_CAPABILITIES,
+      supportsTelemetryTokenRefresh: true,
     });
 
     if (!start.success) {
@@ -504,7 +512,10 @@ export class DevRunController {
 
     const attemptDuration = Date.now() - attemptStartedAt;
 
-    const { run, snapshot, execution, envVars, requiresRunToken } = start.data;
+    const { run, snapshot, execution, requiresRunToken } = start.data;
+    // The token the task process sends with its telemetry, in the one variable its exporters
+    // read: the attempt's telemetry token, or else the environment's long-lived token.
+    const envVars = withTelemetryTokenVariable(start.data.envVars);
 
     eventBus.emit("runStarted", this.opts.worker, execution);
 
@@ -514,6 +525,18 @@ export class DevRunController {
     });
 
     this.enterRunPhase(run, snapshot);
+
+    // Replaced per attempt, so a late refresh for an earlier attempt can't reach this one.
+    this.telemetryToken = run.attemptNumber
+      ? new RunTokenRefresher({
+          runId: run.friendlyId,
+          attemptNumber: run.attemptNumber,
+          initialToken: envVars.TRIGGER_TELEMETRY_TOKEN,
+          install: (update) =>
+            this.taskRunProcess?.installTelemetryToken(update) ??
+            Promise.resolve({ result: "failure" as const, reason: "no_child" as const }),
+        })
+      : undefined;
 
     const metrics = [
       {
@@ -699,33 +722,64 @@ export class DevRunController {
 
     taskRunProcess.unsafeDetachEvtHandlers();
 
+    // Per attempt, so a heartbeat still out for an earlier attempt never holds back this one's.
+    let heartbeatInFlight = false;
     taskRunProcess.onTaskRunHeartbeat.attach(async (runId) => {
       if (!this.runFriendlyId || !this.snapshotFriendlyId) {
         logger.debug("[DevRunController] Skipping heartbeat, no run ID or snapshot ID");
         return;
       }
 
-      logger.debug("[DevRunController] Sending heartbeat");
-
-      const report = runToken.report("heartbeat");
-      const response = await this.httpClient.dev.heartbeatRun(
-        this.runFriendlyId,
-        this.snapshotFriendlyId,
-        {
-          cpu: 0,
-          memory: 0,
-          runToken: report,
-        }
-      );
-
-      if (!response.success) {
-        logger.debug("[DevRunController] Heartbeat failed", { error: response.error });
+      // One at a time. Heartbeat messages can arrive in a burst (a CLI that was stopped and
+      // continued receives every one its task process sent meanwhile), and each one that
+      // reports an expired token would be answered with a newly minted replacement.
+      if (heartbeatInFlight) {
+        logger.debug("[DevRunController] Skipping heartbeat, one is in flight");
         return;
       }
+      heartbeatInFlight = true;
+      try {
+        logger.debug("[DevRunController] Sending heartbeat");
 
-      // A late heartbeat from an earlier attempt must not install into this one.
-      if (this.runToken === runToken) {
-        await runToken.handleHeartbeatResponse(report, response.data.runToken);
+        // A token that expired while the machine was asleep is reported like a restore: the
+        // worker's exports wait for the replacement this heartbeat brings.
+        const telemetryToken = this.telemetryToken;
+        // In `telemetryToken` for a telemetry token, in `environmentToken` for an environment's.
+        const reports = telemetryTokenReportFields(
+          telemetryToken,
+          telemetryToken?.isExpired ? "restore" : "heartbeat"
+        );
+        const report = reports.telemetryToken ?? reports.environmentToken;
+        const runTokenReport = runToken.report("heartbeat");
+
+        const runId = this.runFriendlyId;
+        const snapshotId = this.snapshotFriendlyId;
+        const response = await this.httpClient.dev.heartbeatRun(runId, snapshotId, {
+          cpu: 0,
+          memory: 0,
+          runToken: runTokenReport,
+          ...reports,
+        });
+
+        if (!response.success) {
+          logger.debug("[DevRunController] Heartbeat failed", { error: response.error });
+          return;
+        }
+
+        // A late heartbeat from an earlier attempt must not install into this one.
+        if (this.runToken === runToken) {
+          await runToken.handleHeartbeatResponse(runTokenReport, response.data.runToken);
+        }
+
+        const outcome = await telemetryToken?.handleHeartbeatResponse(
+          report,
+          response.data.telemetryToken
+        );
+        if (outcome) {
+          logger.debug("[DevRunController] Telemetry token refresh", { ...outcome });
+        }
+      } finally {
+        heartbeatInFlight = false;
       }
     });
 

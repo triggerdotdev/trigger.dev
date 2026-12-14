@@ -224,7 +224,7 @@ export default defineConfig({
 
 Make sure to set the `AXIOM_API_TOKEN`, `AXIOM_DATASET`, and `AXIOM_METRICS_DATASET` environment variables in your project. Axiom requires a separate, dedicated dataset for metrics — you cannot reuse the same dataset for traces/logs and metrics.
 
-It's important to note that you cannot configure exporters using `OTEL_*` environment variables, as they would conflict with our internal telemetry. Instead you should configure the exporters via passing in arguments to the `OTLPTraceExporter`, `OTLPLogExporter`, and `OTLPMetricExporter` constructors. For example, here is how you can configure exporting to Honeycomb:
+It's important to note that you cannot configure exporters using `OTEL_*` environment variables, as they would conflict with our internal telemetry. Instead you should configure the exporters via passing in arguments to the `OTLPTraceExporter`, `OTLPLogExporter`, and `OTLPMetricExporter` constructors. If your code changes `OTEL_EXPORTER_OTLP_HEADERS`, add to its value instead of replacing it: it carries the run's [telemetry token](#telemetry-token-in-the-otlp-headers-variable). For example, here is how you can configure exporting to Honeycomb:
 
 ```ts trigger.config.ts
 import { defineConfig } from "@trigger.dev/sdk";
@@ -270,6 +270,37 @@ export default defineConfig({
   },
 });
 ```
+
+### Telemetry token in the OTLP headers variable
+
+**Each run gets a telemetry token, which the telemetry it sends to Trigger.dev carries as a request header.** The Trigger.dev SDK sends it only to Trigger.dev: it is not part of the spans, logs and metrics your `exporters`, `spanProcessors` and `metricReaders` receive.
+
+The token is renewed while the run is alive, including while it waits and after it resumes, so long runs need nothing from you.
+
+A deployed run also gets the token in the standard `OTEL_EXPORTER_OTLP_HEADERS` environment variable, and the variable is updated when the token is renewed. OpenTelemetry exporters add the headers in that variable to every request they send, so any other OpenTelemetry SDK or child process in your task (a Python script, another tracer provider) sends the token with its telemetry, and so do the `exporters` you configure above, to their own endpoints.
+
+To keep the token out of that variable, set `tokenInOtlpHeaders` to `false`:
+
+```ts trigger.config.ts
+import { defineConfig } from "@trigger.dev/sdk";
+
+export default defineConfig({
+  project: "<project ref>",
+  telemetry: {
+    // Only the Trigger.dev SDK sends the run's telemetry token
+    tokenInOtlpHeaders: false,
+  },
+});
+```
+
+With it off, other OpenTelemetry SDKs in your task send no token, and telemetry they export to Trigger.dev may not be stored. Telemetry from the Trigger.dev SDK, including your `instrumentations`, is not affected. The setting takes effect on your next deploy. Development runs (`trigger dev`) never put the token in the variable, so it changes nothing there. Requires version 4.9.5 or later of the CLI and SDK.
+{/* The release version is set when the release is cut. */}
+
+<Note>
+  An OpenTelemetry exporter reads `OTEL_EXPORTER_OTLP_HEADERS` once, when it is created. An
+  exporter you create early in a long run keeps the token it read then, after the token has been
+  renewed. A child process started later reads the current token.
+</Note>
 
 ### Span processors
 

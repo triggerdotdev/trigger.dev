@@ -33,7 +33,15 @@ import {
   type TaskPreload,
   type TaskRunProcessProvider,
 } from "./taskRunProcessProvider.js";
-import { hasUsableRunToken, RunTokenRefresher, type RunTokenUpdate } from "./runTokenRefresh.js";
+import {
+  hasUsableRunToken,
+  RunTokenRefresher,
+  telemetryTokenReportFields,
+  type RunTokenUpdate,
+} from "./runTokenRefresh.js";
+import { withoutTelemetryTokenHeader, withTelemetryTokenVariable } from "../telemetryTokenEnv.js";
+import { oneAtATime } from "./oneAtATime.js";
+import { heartbeatBeforeContinue } from "./restoreHeartbeat.js";
 import { SecretEnv } from "./secretEnv.js";
 import { UsageJwtRefresher } from "./usageJwtRefresh.js";
 
@@ -100,12 +108,24 @@ export class RunExecution {
 
   private taskRunProcess?: TaskRunProcess;
   private runToken?: RunTokenRefresher;
+  private telemetryToken?: RunTokenRefresher;
   private requiresRunToken = false;
   private usageJwt?: UsageJwtRefresher;
   private heartbeatInFlight?: ReturnType<RunExecution["performHeartbeat"]>;
   private snapshotPoller?: RunExecutionSnapshotPoller;
 
   private lastHeartbeat?: Date;
+  // The task process's heartbeat messages become one request at a time, and a restore's own
+  // report waits its turn behind one that names the restored snapshot.
+  private readonly heartbeatOnce = oneAtATime(
+    async (heartbeat: { trigger: RunTokenRefreshTrigger; snapshotId: string | undefined }) => {
+      if (heartbeat.trigger === "restore") {
+        await this.sendHeartbeat("restore", { reportUsageJwt: false });
+      } else {
+        await this.onHeartbeat();
+      }
+    }
+  );
   private isShuttingDown = false;
   private shutdownReason?: string;
   private cancelRequested = false;
@@ -228,7 +248,11 @@ export class RunExecution {
         return;
       }
 
-      const [error] = await tryCatch(this.onHeartbeat());
+      // A message that arrives while a heartbeat is in flight is dropped: the one in flight
+      // carries the same report, and the task process sends another within its interval.
+      const [error] = await tryCatch(
+        this.heartbeatOnce({ trigger: "heartbeat", snapshotId: this.snapshotManager?.snapshotId })
+      );
 
       if (error) {
         this.sendDebugLog("onTaskRunHeartbeat: failed", { error: error.message });
@@ -478,6 +502,7 @@ export class RunExecution {
       {
         isWarmStart,
         supportsRunTokenRefresh: true,
+        supportsTelemetryTokenRefresh: true,
         supportsUsageJwtRefresh: true,
         supportsRootKeyFreeExecution: true,
       }
@@ -498,6 +523,13 @@ export class RunExecution {
       start.data.snapshot.friendlyId,
       start.data.snapshot.executionStatus
     );
+
+    // The token the task process sends with its telemetry, in the one variable its exporters
+    // read: the attempt's telemetry token, or else the environment's long-lived token.
+    const envVars =
+      this.workerManifest.telemetry?.tokenInOtlpHeaders === false
+        ? withoutTelemetryTokenHeader(start.data.envVars)
+        : withTelemetryTokenVariable(start.data.envVars);
 
     // Also set or update the attempt number - we do this to detect illegal attempt number changes, e.g. from stalled runners coming back online
     const attemptNumber = start.data.run.attemptNumber;
@@ -527,6 +559,12 @@ export class RunExecution {
         initialToken: start.data.envVars.TRIGGER_RUN_TOKEN,
         install: (update) => this.installRunToken(update),
       });
+      this.telemetryToken = new RunTokenRefresher({
+        runId: this.runFriendlyId,
+        attemptNumber,
+        initialToken: envVars.TRIGGER_TELEMETRY_TOKEN,
+        install: (update) => this.installTelemetryToken(update),
+      });
     } else {
       this.sendDebugLog("error: invalid attempt number returned from start attempt", {
         attemptNumber: String(attemptNumber),
@@ -549,9 +587,11 @@ export class RunExecution {
       envVarCount: Object.keys(start.data.envVars).length,
     });
 
-    this.currentTaskRunEnv = forkEnvFromRunEnv(start.data.envVars);
+    this.currentTaskRunEnv = forkEnvFromRunEnv(envVars);
     this.attemptEnv?.zero();
-    this.attemptEnv = SecretEnv.takeFrom(start.data.envVars);
+    this.attemptEnv = SecretEnv.takeFrom(envVars);
+    // Placing the telemetry token can copy the variables, and the response's own are not kept.
+    if (start.data.envVars !== envVars) SecretEnv.takeFrom(start.data.envVars).zero();
     // A new attempt supersedes the last one's preload, even if this attempt never gets a process.
     this.preload?.env.zero();
     this.preload = undefined;
@@ -968,10 +1008,14 @@ export class RunExecution {
     // Process any env overrides
     await this.processEnvOverrides("restore");
 
-    // Continue assigns the restored runner to a new EXECUTING snapshot. Billing renewal checks
-    // that ownership before the EXECUTING handler below releases any waitpoints to user code.
-    // No billing report here: the restored runner does not own the suspended snapshot yet.
-    if (this.runToken?.isDue) await this.sendHeartbeat("restore", { reportUsageJwt: false });
+    // Install a fresh token before continuing, which releases waitpoints to the task. On failure
+    // the run continues and later heartbeats retry. No billing report here: the restored runner
+    // does not own the suspended snapshot yet, and continue assigns it a new EXECUTING snapshot.
+    // The telemetry token is always reported after a restore: the server decides whether it is
+    // due, so a restored clock that is still catching up can't hold an expired token back.
+    if (this.runToken?.isDue || this.telemetryToken?.hasToken) {
+      await this.reportTokensBeforeContinue(this.snapshotManager.snapshotId);
+    }
 
     let continuationResult = await this.httpClient.continueRunExecution(
       this.runFriendlyId,
@@ -1037,6 +1081,40 @@ export class RunExecution {
       }
 
       await this.fetchAndProcessSnapshotChanges("continue");
+    }
+  }
+
+  /**
+   * Reports the runner's tokens for the restored snapshot and installs what comes back. A
+   * heartbeat the task process asked for can already be in flight for that snapshot, and the
+   * platform answers only one of the two with a replacement telemetry token, so that one is
+   * waited for first: see `heartbeatBeforeContinue`.
+   */
+  private async reportTokensBeforeContinue(snapshotId: string) {
+    const telemetryToken = this.telemetryToken;
+    const replacementsAtRestore = telemetryToken?.replacements;
+    const inFlight = this.heartbeatOnce.inFlight();
+
+    const outcome = await heartbeatBeforeContinue({
+      // A heartbeat that names an earlier snapshot was sent before the run was suspended.
+      inFlight: inFlight?.label.snapshotId === snapshotId ? inFlight.finished : undefined,
+      stillNeeded: () =>
+        Boolean(this.runToken?.isDue) ||
+        (telemetryToken?.hasToken === true &&
+          telemetryToken.replacements === replacementsAtRestore),
+      send: () => this.heartbeatOnce({ trigger: "restore", snapshotId }),
+      // Its own request, not a share of the one in flight: that one may not be answered.
+      sendAlongside: async () => {
+        await this.performHeartbeat("restore", { reportUsageJwt: false });
+      },
+    });
+
+    if (outcome.waited !== "nothing_in_flight" || telemetryToken?.isExpired) {
+      this.sendDebugLog("restore: tokens reported before continuing", {
+        waitedForHeartbeatInFlight: outcome.waited,
+        sentOwnReport: outcome.sent,
+        telemetryTokenExpired: telemetryToken?.isExpired ?? false,
+      });
     }
   }
 
@@ -1216,11 +1294,16 @@ export class RunExecution {
     }
 
     const runToken = this.runToken;
+    const telemetryToken = this.telemetryToken;
     const report = runToken?.report(trigger);
+    // In `telemetryToken` for a telemetry token, in `environmentToken` for an environment's.
+    const telemetryReports = telemetryTokenReportFields(telemetryToken, trigger);
+    const telemetryReport = telemetryReports.telemetryToken ?? telemetryReports.environmentToken;
     const usageJwt = this.usageJwt;
     const usageReport = reportUsageJwt ? usageJwt?.report() : undefined;
     const response = await this.httpClient.heartbeatRun(runId, snapshotId, {
       runToken: report,
+      ...telemetryReports,
       usageJwt: usageReport,
     });
 
@@ -1244,7 +1327,24 @@ export class RunExecution {
       }
     }
 
+    if (response.success && telemetryToken) {
+      const outcome = await telemetryToken.handleHeartbeatResponse(
+        telemetryReport,
+        response.data.telemetryToken
+      );
+      if (outcome) {
+        this.sendDebugLog("telemetry token refresh", { trigger, ...outcome });
+      }
+    }
+
     return response;
+  }
+
+  private installTelemetryToken(update: RunTokenUpdate) {
+    if (!this.taskRunProcess) {
+      return Promise.resolve({ result: "failure" as const, reason: "no_child" as const });
+    }
+    return this.taskRunProcess.installTelemetryToken(update);
   }
 
   private installRunToken(update: RunTokenUpdate) {

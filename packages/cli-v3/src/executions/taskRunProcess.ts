@@ -434,21 +434,33 @@ export class TaskRunProcess {
   }
 
   /** Never throws, and never surfaces IPC errors: they can describe a payload carrying the token. */
-  async installRunToken(update: {
+  installRunToken(update: {
     runId: string;
     attemptNumber: number;
     token: string;
   }): Promise<RunTokenInstallResult> {
+    return this.#installToken("UPDATE_RUN_TOKEN", update);
+  }
+
+  /** As installRunToken, for the telemetry token the task process sends with its exports. */
+  installTelemetryToken(update: {
+    runId: string;
+    attemptNumber: number;
+    token: string;
+  }): Promise<RunTokenInstallResult> {
+    return this.#installToken("UPDATE_TELEMETRY_TOKEN", update);
+  }
+
+  async #installToken(
+    message: "UPDATE_RUN_TOKEN" | "UPDATE_TELEMETRY_TOKEN",
+    update: { runId: string; attemptNumber: number; token: string }
+  ): Promise<RunTokenInstallResult> {
     if (!this._ipc || !this._child?.connected || this.isBeingKilled) {
       return { result: "failure", reason: "no_child" };
     }
 
     try {
-      const ack = await this._ipc.sendWithAck(
-        "UPDATE_RUN_TOKEN",
-        update,
-        RUN_TOKEN_INSTALL_ACK_TIMEOUT_MS
-      );
+      const ack = await this._ipc.sendWithAck(message, update, RUN_TOKEN_INSTALL_ACK_TIMEOUT_MS);
       if (!ack) return { result: "failure", reason: "unsupported" };
       return ack.installed
         ? { result: "success" }

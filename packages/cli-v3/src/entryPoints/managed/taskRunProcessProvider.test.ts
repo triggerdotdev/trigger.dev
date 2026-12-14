@@ -86,6 +86,7 @@ const attemptEnv = {
   TRIGGER_API_URL: "http://127.0.0.1:9",
   TRIGGER_SECRET_KEY: "tr_prod_secret",
   TRIGGER_RUN_TOKEN: "run-token",
+  TRIGGER_TELEMETRY_TOKEN: "telemetry-token",
   TRIGGER_JWT: "usage-jwt",
   TRIGGER_RUN_ID: "run_previous",
   USAGE_EVENT_URL: "http://127.0.0.1:9/usage",
@@ -103,6 +104,21 @@ describe("preloadEnvFromAttemptEnv", () => {
       TRIGGER_API_URL: "http://127.0.0.1:9",
     });
     expect(TRIGGER_OTEL_RESOURCE_ATTRIBUTES).toBeDefined();
+  });
+
+  // Catches: the last attempt's telemetry token reaching a preload through the OTLP headers
+  // variable, where customer code could read it and the SDK would send it before any run exists.
+  it("drops the telemetry token from the OTLP headers variable and keeps the other headers", () => {
+    const env = preloadEnvFromAttemptEnv(
+      {
+        ...attemptEnv,
+        OTEL_EXPORTER_OTLP_HEADERS: "x-custom=kept,x-trigger-ingest-token=Bearer%20telemetry-token",
+      },
+      preloadTaskExecution()
+    );
+
+    expect(env?.OTEL_EXPORTER_OTLP_HEADERS).toBe("x-custom=kept");
+    expect(env?.TRIGGER_TELEMETRY_TOKEN).toBeUndefined();
   });
 
   // Catches: the preload's telemetry losing the attempt's resource attributes, or missing the

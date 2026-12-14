@@ -9,6 +9,7 @@ import { OWN_CGROUP_OOM_KILL_COUNTER } from "../../executions/oomKills.js";
 import type { RunnerEnv } from "./env.js";
 import type { RunLogger, SendDebugLogOptions } from "./logger.js";
 import type { SecretEnv } from "./secretEnv.js";
+import { withoutTelemetryTokenHeader } from "../telemetryTokenEnv.js";
 
 // Run env keys the task process needs in its fork env: it reads them before its first
 // EXECUTE_TASK_RUN message, or that message does not carry them. None of them are secrets.
@@ -77,6 +78,7 @@ export function forkEnvFromRunEnv(runEnv: Record<string, string>): Record<string
 // A preload runs before any run exists, so it never gets a run's credentials or identity.
 const PRELOAD_STRIPPED_ENV_KEYS = [
   "TRIGGER_RUN_TOKEN",
+  "TRIGGER_TELEMETRY_TOKEN",
   "TRIGGER_SECRET_KEY",
   "TRIGGER_JWT",
   "TRIGGER_RUN_ID",
@@ -119,13 +121,16 @@ export function preloadEnvFromAttemptEnv(
     env[key] = value;
   }
 
-  const resourceAttributes = env[RESOURCE_ATTRIBUTES_ENV_KEY];
-  env[RESOURCE_ATTRIBUTES_ENV_KEY] = JSON.stringify({
+  // The OTLP headers variable can carry the last attempt's telemetry token too.
+  const { TRIGGER_TELEMETRY_TOKEN: _token, ...preloadEnv } = withoutTelemetryTokenHeader(env);
+
+  const resourceAttributes = preloadEnv[RESOURCE_ATTRIBUTES_ENV_KEY];
+  preloadEnv[RESOURCE_ATTRIBUTES_ENV_KEY] = JSON.stringify({
     ...(resourceAttributes ? JSON.parse(resourceAttributes) : {}),
     ...taskRunResourceAttributes(execution),
   });
 
-  return env;
+  return preloadEnv;
 }
 
 export interface TaskRunProcessProviderOptions {

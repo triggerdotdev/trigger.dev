@@ -165,6 +165,13 @@ export const WorkerManifest = z.object({
       exclude: z.array(z.string()).optional(),
     })
     .optional(),
+
+  /** From the project config's `telemetry` options that the run controller applies. */
+  telemetry: z
+    .object({
+      tokenInOtlpHeaders: z.boolean().optional(),
+    })
+    .optional(),
 });
 
 export type WorkerManifest = z.infer<typeof WorkerManifest>;

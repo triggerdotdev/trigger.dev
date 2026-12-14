@@ -48,6 +48,10 @@ export type AuthenticatedEnvironment = {
   // Prisma JSON column. Specific flags read it with their own narrower
   // types. Pass-through for legacy override paths in marqs / sharedQueue.
   builtInEnvironmentVariableOverrides: unknown;
+  // When the environment's telemetry tokens were disabled, null when they are not. Optional:
+  // undefined means the source of this environment doesn't carry the column, and a consumer
+  // that needs it reads it itself.
+  telemetryTokensDisabledAt?: Date | null;
   // Prisma JSON column: the environment's skew protection thresholds (its own and its
   // tasks'). Read on every session append, so it rides here instead of costing a lookup.
   // Parsed by the webapp's session floor reader.

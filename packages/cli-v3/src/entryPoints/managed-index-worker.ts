@@ -225,6 +225,8 @@ await sendMessageInCatalog(
           : typeof processKeepAlive === "boolean"
             ? { enabled: processKeepAlive }
             : undefined,
+      telemetry:
+        config.telemetry?.tokenInOtlpHeaders === false ? { tokenInOtlpHeaders: false } : undefined,
       timings,
     },
     importErrors,

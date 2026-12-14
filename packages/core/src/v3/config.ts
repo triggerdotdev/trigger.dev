@@ -174,6 +174,22 @@ export type TriggerConfig = {
      * @see https://trigger.dev/docs/config/config-file#resource
      */
     resource?: Resource;
+
+    /**
+     * Whether deployed tasks get their run's telemetry token in the standard
+     * `OTEL_EXPORTER_OTLP_HEADERS` environment variable.
+     *
+     * With it there (the default), any OpenTelemetry SDK or child process in your task that reads
+     * that variable sends the token as a header on every export, wherever it exports to, so
+     * telemetry it sends to Trigger.dev is attached to the run.
+     *
+     * Set this to `false` to leave the token out of the variable. Telemetry from the Trigger.dev
+     * SDK, including your `instrumentations`, is not affected. Other OpenTelemetry SDKs in the
+     * task then send no token, and telemetry they export to Trigger.dev may not be stored.
+     *
+     * @default true
+     */
+    tokenInOtlpHeaders?: boolean;
   };
 
   /**
