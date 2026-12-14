@@ -145,7 +145,7 @@ export function RepositoryForm({
             <TextLink
               href={`https://github.com/${repositoryOwner}`}
               title={repositoryOwner}
-              className="min-w-0 max-w-[40%]"
+              className="min-w-0"
               target="_blank"
               rel="noreferrer"
             >
