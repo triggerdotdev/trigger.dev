@@ -5,6 +5,7 @@ import type {
   DeploymentCheckResult,
   DeploymentChecksController,
 } from "@trigger.dev/plugins";
+import { Logger } from "@trigger.dev/core/logger";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -1215,5 +1216,57 @@ describe("gateDeployment with a wait", () => {
         deps(p.controller, { failOpenAfterMsRange: { min: 1, max: 10 } }).value
       )
     ).toEqual(CHECKED);
+  });
+
+  it("says the wait in force on every result line of a decision with one", async () => {
+    // Catches: a wait that only shows once a deploy goes live, so a wait set in the settings can't
+    // be seen on gated deploys that answer in time; a went-live line that loses it; or one the gate
+    // doesn't use (out of range) logged as if it applied.
+    const resultLines: Record<string, unknown>[] = [];
+    const previousOnLog = Logger.onLog;
+    Logger.onLog = (log) => {
+      if (log.message === "deploymentChecks.result") resultLines.push(log);
+    };
+    const resultLine = () => resultLines[0];
+    const gate = async (
+      decision: DeploymentCheckDecision,
+      answer: DeploymentCheckResult,
+      overrides: Partial<DeploymentGateDependencies> = SHORT_WAITS
+    ) => {
+      resultLines.length = 0;
+      const p = slowPlugin(decision, { [DIGEST]: now(answer) });
+      const result = await gateDeployment(deployment, DIGEST, deps(p.controller, overrides).value);
+      return { result, line: resultLine() };
+    };
+    try {
+      const passed = await gate(WAITS, PASS);
+      expect(passed.result).toEqual(CHECKED);
+      expect(passed.line).toMatchObject({ outcome: "pass", failOpenAfterMs: 20 });
+
+      const failed = await gate(WAITS, FAILED);
+      expect(failed.result).toEqual(REFUSED);
+      expect(failed.line).toMatchObject({ outcome: "fail", failOpenAfterMs: 20 });
+
+      resultLines.length = 0;
+      const slow = held();
+      const live = slowPlugin(WAITS, { [DIGEST]: slow.answer });
+      expect(
+        await gateDeployment(deployment, DIGEST, deps(live.controller, SHORT_WAITS).value)
+      ).toEqual(WENT_LIVE);
+      expect(resultLine()).toMatchObject({ outcome: "went_live", failOpenAfterMs: 20 });
+      slow.give(PASS);
+      await settle();
+
+      const noWait = await gate({ plan: "gate", selectedBy: "paid_org" }, PASS);
+      expect(noWait.line).toMatchObject({ outcome: "pass" });
+      expect(noWait.line).not.toHaveProperty("failOpenAfterMs");
+
+      // Under finalize's own 30 s minimum: the gate waits for the answer, so the line has no wait.
+      const unused = await gate(WAITS, PASS, {});
+      expect(unused.line).toMatchObject({ outcome: "pass" });
+      expect(unused.line).not.toHaveProperty("failOpenAfterMs");
+    } finally {
+      Logger.onLog = previousOnLog;
+    }
   });
 });

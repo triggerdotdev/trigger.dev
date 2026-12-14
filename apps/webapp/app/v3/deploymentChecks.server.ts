@@ -1061,7 +1061,19 @@ export async function gateDeployment(
     });
   }
 
-  const gateLog = { ...log, mode: decision.plan, selectedBy: decision.selectedBy };
+  // A gated decision may have a wait (the plugin decides which do): once its images' checks have run
+  // that long with no answer but passes and flags, the deploy goes live pinned to the tag's digest
+  // and the check after the deploy checks it. Any other answer that came within the wait (a fail,
+  // or no answer) refuses it, as without a wait. Every line the gate logs for a decision with one
+  // carries it, whatever the outcome (a refusal before the checks start too), so a saved wait shows
+  // on the first gated deploy it applies to.
+  const failOpenAfterMs = failOpenAfterMsOf(decision, failOpenAfterMsRange);
+  const gateLog = {
+    ...log,
+    mode: decision.plan,
+    selectedBy: decision.selectedBy,
+    ...(failOpenAfterMs === undefined ? {} : { failOpenAfterMs }),
+  };
   // Counted under `counted`'s reason: the refusing image's, which may be a machine image's while
   // the line's top level is the deployment image's.
   const refuse = (
@@ -1083,11 +1095,6 @@ export async function gateDeployment(
     return refusal(outcome === "unavailable" && deployAgain);
   };
 
-  // A gated decision may have a wait (the plugin decides which do): once its images' checks have run
-  // that long with no answer but passes and flags, the deploy goes live pinned to the tag's digest
-  // and the check after the deploy checks it. Any other answer that came within the wait (a fail,
-  // or no answer) refuses it, as without a wait.
-  const failOpenAfterMs = failOpenAfterMsOf(decision, failOpenAfterMsRange);
   // `outcomes`: each image's answer by the end of the wait (pending for one still checking).
   const goLive = (imageDigest: string, outcomes: string[]): DeploymentGateResult => {
     const reason = "gate_wait";
@@ -1102,7 +1109,6 @@ export async function gateDeployment(
       ...gateLog,
       outcome: "went_live",
       reason,
-      failOpenAfterMs,
       imageDigest,
       outcomes,
     });
