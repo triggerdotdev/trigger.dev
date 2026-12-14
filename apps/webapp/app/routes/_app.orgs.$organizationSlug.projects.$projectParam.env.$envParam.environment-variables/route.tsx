@@ -1,7 +1,7 @@
 import {
   EditVaultValueButton,
   SealedInVault,
-  VaultBanner,
+  SecretProxyHeaderAction,
   VaultDomains,
   VaultValueDialog,
 } from "./SecretProxy";
@@ -13,7 +13,6 @@ import {
 } from "~/services/secretProxy/projectVault.server";
 import { parseProxyPolicyForm } from "~/services/secretProxy/placeholder.server";
 import { isInVault } from "~/services/secretProxy/variables.server";
-import { QuestionMarkIcon } from "~/assets/icons/QuestionMarkIcon";
 import * as Ariakit from "@ariakit/react";
 import { parseEnvironmentVariableForm } from "~/v3/environmentVariables/forms";
 import {
@@ -1260,23 +1259,14 @@ function EnvironmentVariablesListPage({ loaderData }: { loaderData: ListPageLoad
   return (
     <PageContainer>
       <NavBar>
-        <PageTitle
-          title="Environment variables"
-          accessory={
-            loaderData.canEnableVault || loaderData.vaultEnabled ? (
-              <SimpleTooltip
-                delayDuration={0}
-                button={
-                  <QuestionMarkIcon className="size-4 text-text-dimmed transition hover:text-text-bright" />
-                }
-                side="bottom"
-                className="max-w-sm p-3"
-                content="Secret Proxy keeps secrets out of task code. It adds the real values only to outbound requests to allowed domains."
-              />
-            ) : undefined
-          }
-        />
+        <PageTitle title="Environment variables" />
         <PageAccessories>
+          {(loaderData.canEnableVault || loaderData.vaultEnabled) && (
+            <SecretProxyHeaderAction
+              enabled={!!loaderData.vaultEnabled}
+              disable={loaderData.vaultDisable}
+            />
+          )}
           {auditLog ? (
             auditLog.canView ? (
               <LinkButton
@@ -1310,12 +1300,6 @@ function EnvironmentVariablesListPage({ loaderData }: { loaderData: ListPageLoad
         <ResizablePanelGroup orientation="horizontal" className="max-h-full">
           <ResizablePanel id="environment-variables-main" min={"100px"}>
             <div className={cn("flex h-full min-h-0 flex-col")}>
-              {(loaderData.canEnableVault || loaderData.vaultEnabled) && (
-                <VaultBanner
-                  enabled={!!loaderData.vaultEnabled}
-                  disable={loaderData.vaultDisable}
-                />
-              )}
               {availabilityEnabled && availabilityOlderCli && (
                 <OlderCliCallout
                   olderCli={availabilityOlderCli}

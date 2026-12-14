@@ -3,7 +3,9 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Dialog, DialogContent } from "~/components/primitives/Dialog";
 import { OperatingSystemContextProvider } from "~/components/primitives/OperatingSystemProvider";
+import { Popover, PopoverContent, PopoverTrigger } from "~/components/primitives/Popover";
 import { ShortcutsProvider } from "~/components/primitives/ShortcutsProvider";
 import { TextLink } from "~/components/primitives/TextLink";
 import { docsPath } from "~/utils/pathBuilder";
@@ -54,8 +56,9 @@ async function render(element: ReactNode) {
     container.remove();
   };
 
+  // Popovers and dialogs render in a portal, outside the container.
   const link = (text: string) =>
-    Array.from(container.querySelectorAll("a")).find((a) => a.textContent?.includes(text));
+    Array.from(document.querySelectorAll("a")).find((a) => a.textContent?.includes(text));
   // Reports whether the dashboard took over the click; stops jsdom from navigating either way.
   const click = async (text: string, init: MouseEventInit = {}) => {
     let prevented = false;
@@ -120,5 +123,35 @@ describe("docs links", () => {
     expect(page.link("Limits docs")!.getAttribute("href")).toBe(docsPath("/limits"));
     expect(page.link("Read the docs")!.getAttribute("href")).toBe(docsPath("triggering#options"));
     expect(await page.click("Limits docs")).toBe(false);
+  });
+
+  it("open the docs panel from a popover, but stay new-tab links in a modal dialog", async () => {
+    flags.hasDocsPanel = true;
+    const page = await render(
+      <DocsPanel docsOrigin="https://docs.test">
+        <Popover open>
+          <PopoverTrigger>Status</PopoverTrigger>
+          <PopoverContent>
+            <BodyLink />
+          </PopoverContent>
+        </Popover>
+      </DocsPanel>
+    );
+    // Catches: a popover (also role="dialog", but not modal) sending its docs link to a new tab.
+    expect(await page.click("Read the docs")).toBe(true);
+    expect(new URL(page.iframe()!.src).pathname).toBe("/docs/embed/triggering");
+    cleanup?.();
+
+    const modal = await render(
+      <DocsPanel docsOrigin="https://docs.test">
+        <Dialog open>
+          <DialogContent>
+            <BodyLink />
+          </DialogContent>
+        </Dialog>
+      </DocsPanel>
+    );
+    expect(await modal.click("Read the docs")).toBe(false);
+    expect(modal.iframe()).toBeNull();
   });
 });

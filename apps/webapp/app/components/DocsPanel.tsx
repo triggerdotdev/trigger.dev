@@ -47,8 +47,10 @@ export function useDocsLink() {
       onClick: panel
         ? (event: MouseEvent) => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            // A modal dialog covers the panel, so a link inside one stays a new-tab link.
-            if ((event.currentTarget as Element).closest('[role="dialog"]')) return;
+            // A modal dialog covers the panel, so a link inside one stays a new-tab link. A popover
+            // is also role="dialog" but isn't modal: it sits in a popper wrapper.
+            const dialog = (event.currentTarget as Element).closest('[role="dialog"]');
+            if (dialog && !dialog.closest("[data-radix-popper-content-wrapper]")) return;
             event.preventDefault();
             panel.open(path);
           }

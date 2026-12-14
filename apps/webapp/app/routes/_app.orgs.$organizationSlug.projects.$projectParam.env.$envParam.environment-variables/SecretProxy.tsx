@@ -12,6 +12,7 @@ import { Callout } from "~/components/primitives/Callout";
 import { Input } from "~/components/primitives/Input";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
+import { Popover, PopoverContent, PopoverTrigger } from "~/components/primitives/Popover";
 import { ShortcutKey } from "~/components/primitives/ShortcutKey";
 import { TextLink } from "~/components/primitives/TextLink";
 import { SimpleTooltip } from "~/components/primitives/Tooltip";
@@ -39,44 +40,21 @@ import {
 } from "./EnvironmentVariableControls";
 
 /**
- * Shown while Vault can be enabled, and after. The enable button goes once Vault is on; platform
- * admins get a disable button, refused while the project has Vault values.
+ * The NavBar's Secret Proxy control. Shown while Secret Proxy can be enabled, and after: an enable
+ * button while it is off, a quiet status button with a popover once it is on.
  */
-export function VaultBanner({
+export function SecretProxyHeaderAction({
   enabled,
   disable,
 }: {
   enabled: boolean;
   disable?: { blocked: boolean } | null;
 }) {
-  const secretProxyDocs = useDocsLink()("secret-proxy");
-  return (
-    <Callout
-      variant="docs"
-      icon={<AgentVaultIcon className="mt-0.5 size-5 shrink-0 text-callout-docs" />}
-      className="mx-2 mt-2 w-auto items-end"
-      cta={
-        enabled ? (
-          disable && <DisableVaultButton blocked={disable.blocked} />
-        ) : (
-          <EnableVaultButton />
-        )
-      }
-    >
-      <div className="text-sm">
-        <strong>Secret Proxy{enabled && " is enabled"}</strong>
-        <p className="text-text-dimmed">
-          Restrict secrets to specific domains at runtime.{" "}
-          <TextLink {...secretProxyDocs} target="_blank" rel="noreferrer">
-            Read the docs
-          </TextLink>
-        </p>
-      </div>
-    </Callout>
-  );
+  return enabled ? <SecretProxyStatus disable={disable} /> : <EnableVaultButton />;
 }
 
 function EnableVaultButton() {
+  const secretProxyDocs = useDocsLink()("secret-proxy");
   const fetcher = useFetcher<{ success?: boolean }>();
   const actionPath = useEnvironmentVariablesActionPath();
   const [isOpen, setIsOpen] = useState(false);
@@ -90,14 +68,36 @@ function EnableVaultButton() {
 
   return (
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
-      <DialogTrigger asChild>
-        <Button variant="secondary/small" className="shrink-0">
-          Enable Secret Proxy
-        </Button>
-      </DialogTrigger>
+      <SimpleTooltip
+        asChild
+        tabbable
+        side="bottom"
+        className="lg:hidden"
+        content="Enable Secret Proxy"
+        button={
+          <span className="flex">
+            <DialogTrigger asChild>
+              <Button
+                variant="secondary/small"
+                LeadingIcon={AgentVaultIcon}
+                leadingIconClassName="text-indigo-400"
+              >
+                <span className="max-lg:sr-only">Enable Secret Proxy</span>
+              </Button>
+            </DialogTrigger>
+          </span>
+        }
+      />
       <DialogContent>
         <DialogHeader>Enable Secret Proxy</DialogHeader>
         <div className="mt-3 grid gap-3 text-sm">
+          <Paragraph variant="small" className="font-normal">
+            Secret Proxy keeps secrets out of task code. It adds the real values only to outbound
+            requests to allowed domains.{" "}
+            <TextLink {...secretProxyDocs} target="_blank" rel="noreferrer">
+              Read the docs
+            </TextLink>
+          </Paragraph>
           <Paragraph variant="small">Enabling Secret Proxy for this project means:</Paragraph>
           <ul className="list-disc space-y-1 pl-5 text-text-dimmed">
             <li>
@@ -352,32 +352,93 @@ function PillListInput({
   );
 }
 
-/** Platform admins only. Turning Vault off is refused while the project has Vault values. */
-function DisableVaultButton({ blocked }: { blocked: boolean }) {
+/**
+ * Secret Proxy is on. Platform admins also get Disable, refused while the project has Secret
+ * Proxy values.
+ */
+function SecretProxyStatus({ disable }: { disable?: { blocked: boolean } | null }) {
+  const secretProxyDocs = useDocsLink()("secret-proxy");
   const organization = useOrganization();
   const project = useProject();
   const environment = useEnvironment();
   const fetcher = useFetcher<{ error?: string }>();
+  const [isOpen, setIsOpen] = useState(false);
   return (
-    <fetcher.Form
-      method="post"
-      action={`/resources/orgs/${organization.slug}/projects/${project.slug}/env/${environment.slug}/vault/disable`}
-      className="flex shrink-0"
-    >
-      <Button
-        type="submit"
-        variant="secondary/small"
-        disabled={blocked || fetcher.state !== "idle"}
-        tooltip={
-          fetcher.data?.error ??
-          (blocked
-            ? "Delete this project's Secret Proxy values before disabling Secret Proxy."
-            : "Admin only. Turns Secret Proxy off for this project.")
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
+      <SimpleTooltip
+        asChild
+        tabbable
+        side="bottom"
+        className="lg:hidden"
+        content="Secret Proxy on"
+        button={
+          <span className="flex">
+            <PopoverTrigger asChild>
+              <Button
+                variant="minimal/small"
+                LeadingIcon={AgentVaultIcon}
+                leadingIconClassName="text-indigo-400"
+              >
+                <span className="max-lg:sr-only">Secret Proxy on</span>
+              </Button>
+            </PopoverTrigger>
+          </span>
         }
-      >
-        Disable Secret Proxy
-      </Button>
-    </fetcher.Form>
+      />
+      <PopoverContent align="end" side="bottom" sideOffset={4} className="w-80 min-w-0 p-3">
+        <div className="flex items-center gap-2">
+          <AgentVaultIcon className="size-4 shrink-0 text-indigo-400" />
+          <p className="text-sm font-medium text-text-bright">Secret Proxy is on</p>
+        </div>
+        <p className="mt-2 text-sm text-text-dimmed">
+          Secret Proxy keeps secrets out of task code. It adds the real values only to outbound
+          requests to allowed domains.
+        </p>
+        <p className="mt-2 text-sm text-text-dimmed">
+          To protect a value, open its row menu and choose{" "}
+          <span className="text-text-bright">To Secret Proxy…</span>
+        </p>
+        {disable?.blocked && (
+          <p className="mt-2 text-xs text-text-dimmed">
+            Delete this project's Secret Proxy values before disabling Secret Proxy.
+          </p>
+        )}
+        {disable && fetcher.data?.error && (
+          <p role="alert" className="mt-2 text-xs text-error wrap-anywhere">
+            {fetcher.data.error}
+          </p>
+        )}
+        <div className="mt-3 flex items-center justify-between gap-2 text-sm">
+          <TextLink
+            {...secretProxyDocs}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => {
+              secretProxyDocs.onClick?.(event);
+              // The docs panel opens where the popover is, so get out of its way.
+              setIsOpen(false);
+            }}
+          >
+            Read the docs
+          </TextLink>
+          {disable && (
+            <fetcher.Form
+              method="post"
+              action={`/resources/orgs/${organization.slug}/projects/${project.slug}/env/${environment.slug}/vault/disable`}
+              className="flex shrink-0"
+            >
+              <Button
+                type="submit"
+                variant="secondary/small"
+                disabled={disable.blocked || fetcher.state !== "idle"}
+              >
+                Disable Secret Proxy
+              </Button>
+            </fetcher.Form>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
