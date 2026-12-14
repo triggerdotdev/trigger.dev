@@ -307,7 +307,7 @@ export class LogsListPresenter extends BasePresenter {
               }
             : {}),
           ...(searchPredicate && searchPredicate.kind !== "word"
-            ? { ignore_data_skipping_indices: "idx_search_text,idx_search_words" }
+            ? { ignore_data_skipping_indices: "idx_search_words" }
             : {}),
         },
       });
