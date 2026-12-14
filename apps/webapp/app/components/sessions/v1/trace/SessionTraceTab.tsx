@@ -1018,7 +1018,10 @@ function SessionTraceTree({
   // only Load all loads. Outside a search there's no Expand all: opening every run would load
   // every trace, so runs open one at a time.
   const allShown = hiddenRuns.size === 0;
-  const expandAll = () => setFilter((prev) => ({ ...prev, hiddenRuns: [] }));
+  const expandAll = () => {
+    track("expand_all");
+    setFilter((prev) => ({ ...prev, hiddenRuns: [] }));
+  };
   const anyRunExpanded = expandedRunIds.length > 0;
   const collapseAll = () => {
     if (!filtering) return collapseAllRuns();

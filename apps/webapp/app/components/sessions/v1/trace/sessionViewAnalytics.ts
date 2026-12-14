@@ -7,7 +7,8 @@ export type SessionViewAction =
   | "budget_reached"
   | "open_run_page"
   | "retry"
-  | "conversation_opened";
+  | "conversation_opened"
+  | "trace_opened";
 
 export type SessionViewer = "member" | "admin" | "impersonating";
 

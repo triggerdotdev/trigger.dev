@@ -316,6 +316,11 @@ function SessionLeftPane({
   }));
   if (!opened[view]) setOpened({ ...opened, [view]: true });
 
+  // Once per page view, the first time the Trace tab shows, including on load.
+  useEffect(() => {
+    if (opened.trace) track("trace_opened");
+  }, [opened.trace, track]);
+
   const showView = (next: SessionPageView) => {
     if (next === view) return;
     if (next === "conversation") track("conversation_opened");
