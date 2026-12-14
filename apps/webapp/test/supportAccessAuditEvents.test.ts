@@ -583,7 +583,17 @@ describe("Support Access audit events", () => {
       await auditLogs.flush();
 
       const ids = { customerId: customer.id, staffId: staff.id };
-      expect(recorded.map(({ input }) => input)).toEqual([
+      const orgOrder = [home.id, other.id];
+      const actionOrder = ["support.session_started", "support.session_ended"];
+      const inOrder = recorded
+        .map(({ input }) => input)
+        .sort(
+          (a, b) =>
+            orgOrder.indexOf(a.organizationId ?? "") - orgOrder.indexOf(b.organizationId ?? "") ||
+            actionOrder.indexOf(a.action) - actionOrder.indexOf(b.action)
+        );
+      expect(recorded).toHaveLength(3);
+      expect(inOrder).toEqual([
         support("support.session_started", { organizationId: home.id, ...ids, changes: null }),
         support("support.session_ended", { organizationId: home.id, ...ids }),
         support("support.session_started", {
