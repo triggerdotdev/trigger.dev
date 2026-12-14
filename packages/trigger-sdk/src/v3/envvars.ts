@@ -39,45 +39,31 @@ export function upload(
   params?: ImportEnvironmentVariablesParams,
   requestOptions?: ApiRequestOptions
 ): ApiPromise<EnvironmentVariableResponseBody> {
-  let $projectRef: string;
+  let $projectRef: string | undefined;
+  let $slug: string | undefined;
   let $params: ImportEnvironmentVariablesParams;
-  let $slug: string;
   const $requestOptions = overloadRequestOptions("upload", slugOrRequestOptions, requestOptions);
 
-  if (taskContext.ctx) {
-    if (typeof projectRefOrParams === "string") {
-      $projectRef = projectRefOrParams;
-      $slug =
-        typeof slugOrRequestOptions === "string"
-          ? slugOrRequestOptions
-          : taskContext.ctx.environment.slug;
-
-      if (!params) {
-        throw new Error("params is required");
-      }
-
-      $params = params;
-    } else {
-      $params = projectRefOrParams;
-      $projectRef = taskContext.ctx.project.ref;
-      $slug = taskContext.ctx.environment.slug;
-    }
+  if (typeof projectRefOrParams === "object" && projectRefOrParams !== null) {
+    $projectRef = taskContext.ctx?.project.ref;
+    $slug = taskContext.ctx?.environment.slug;
+    $params = projectRefOrParams;
   } else {
-    if (typeof projectRefOrParams !== "string") {
-      throw new Error("projectRef is required");
-    }
-
-    if (!slugOrRequestOptions || typeof slugOrRequestOptions !== "string") {
-      throw new Error("slug is required");
-    }
-
     if (!params) {
       throw new Error("params is required");
     }
 
     $projectRef = projectRefOrParams;
-    $slug = slugOrRequestOptions;
+    $slug = typeof slugOrRequestOptions === "string" ? slugOrRequestOptions : undefined;
     $params = params;
+  }
+
+  if (!$projectRef) {
+    throw new Error("projectRef is required");
+  }
+
+  if (!$slug) {
+    throw new Error("slug is required");
   }
 
   const apiClient = apiClientManager.clientOrThrow();
@@ -98,13 +84,18 @@ export function list(
   slug?: string,
   requestOptions?: ApiRequestOptions
 ): ApiPromise<EnvironmentVariableWithSecret[]> {
-  const $projectRef = !isRequestOptions(projectRefOrRequestOptions)
-    ? projectRefOrRequestOptions
-    : taskContext.ctx?.project.ref;
-  const $slug = slug ?? taskContext.ctx?.environment.slug;
-  let $requestOptions = isRequestOptions(projectRefOrRequestOptions)
-    ? projectRefOrRequestOptions
-    : requestOptions;
+  const inTaskForm = typeof projectRefOrRequestOptions !== "string" && slug === undefined;
+  const $projectRef = inTaskForm
+    ? taskContext.ctx?.project.ref
+    : typeof projectRefOrRequestOptions === "string"
+      ? projectRefOrRequestOptions
+      : undefined;
+  const $slug = inTaskForm ? taskContext.ctx?.environment.slug : slug;
+  const $requestOptions = overloadRequestOptions(
+    "list",
+    projectRefOrRequestOptions,
+    requestOptions
+  );
 
   if (!$projectRef) {
     throw new Error("projectRef is required");
@@ -113,15 +104,6 @@ export function list(
   if (!$slug) {
     throw new Error("slug is required");
   }
-
-  $requestOptions = mergeRequestOptions(
-    {
-      tracer,
-      name: "envvars.list()",
-      icon: "id-badge",
-    },
-    $requestOptions
-  );
 
   const apiClient = apiClientManager.clientOrThrow();
 
@@ -144,45 +126,31 @@ export function create(
   params?: CreateEnvironmentVariableParams,
   requestOptions?: ApiRequestOptions
 ): ApiPromise<EnvironmentVariableResponseBody> {
-  let $projectRef: string;
-  let $slug: string;
+  let $projectRef: string | undefined;
+  let $slug: string | undefined;
   let $params: CreateEnvironmentVariableParams;
   const $requestOptions = overloadRequestOptions("create", slugOrRequestOptions, requestOptions);
 
-  if (taskContext.ctx) {
-    if (typeof projectRefOrParams === "string") {
-      $projectRef = projectRefOrParams;
-      $slug =
-        typeof slugOrRequestOptions === "string"
-          ? slugOrRequestOptions
-          : taskContext.ctx.environment.slug;
-
-      if (!params) {
-        throw new Error("params is required");
-      }
-
-      $params = params;
-    } else {
-      $params = projectRefOrParams;
-      $projectRef = taskContext.ctx.project.ref;
-      $slug = taskContext.ctx.environment.slug;
-    }
+  if (typeof projectRefOrParams === "object" && projectRefOrParams !== null) {
+    $projectRef = taskContext.ctx?.project.ref;
+    $slug = taskContext.ctx?.environment.slug;
+    $params = projectRefOrParams;
   } else {
-    if (typeof projectRefOrParams !== "string") {
-      throw new Error("projectRef is required");
-    }
-
-    if (!slugOrRequestOptions || typeof slugOrRequestOptions !== "string") {
-      throw new Error("slug is required");
-    }
-
     if (!params) {
       throw new Error("params is required");
     }
 
     $projectRef = projectRefOrParams;
-    $slug = slugOrRequestOptions;
+    $slug = typeof slugOrRequestOptions === "string" ? slugOrRequestOptions : undefined;
     $params = params;
+  }
+
+  if (!$projectRef) {
+    throw new Error("projectRef is required");
+  }
+
+  if (!$slug) {
+    throw new Error("slug is required");
   }
 
   const apiClient = apiClientManager.clientOrThrow();
@@ -213,10 +181,7 @@ export function retrieve(
 
   if (typeof name === "string") {
     $projectRef = projectRefOrName;
-    $slug =
-      typeof slugOrRequestOptions === "string"
-        ? slugOrRequestOptions
-        : taskContext.ctx?.environment.slug;
+    $slug = typeof slugOrRequestOptions === "string" ? slugOrRequestOptions : undefined;
     $name = name;
   } else {
     $projectRef = taskContext.ctx?.project.ref;
@@ -260,10 +225,7 @@ export function del(
 
   if (typeof name === "string") {
     $projectRef = projectRefOrName;
-    $slug =
-      typeof slugOrRequestOptions === "string"
-        ? slugOrRequestOptions
-        : taskContext.ctx?.environment.slug;
+    $slug = typeof slugOrRequestOptions === "string" ? slugOrRequestOptions : undefined;
     $name = name;
   } else {
     $projectRef = taskContext.ctx?.project.ref;
@@ -303,39 +265,20 @@ export function update(
   params?: UpdateEnvironmentVariableParams,
   requestOptions?: ApiRequestOptions
 ): ApiPromise<EnvironmentVariableResponseBody> {
-  let $projectRef: string;
-  let $slug: string;
+  let $projectRef: string | undefined;
+  let $slug: string | undefined;
   let $name: string;
   let $params: UpdateEnvironmentVariableParams;
   const $requestOptions = overloadRequestOptions("update", nameOrRequestOptions, requestOptions);
 
-  if (taskContext.ctx) {
-    if (typeof slugOrParams === "string") {
-      $projectRef = slugOrParams;
-      $slug = slugOrParams ?? taskContext.ctx.environment.slug;
-      $name =
-        typeof nameOrRequestOptions === "string"
-          ? nameOrRequestOptions
-          : taskContext.ctx.environment.slug;
-
-      if (!params) {
-        throw new Error("params is required");
-      }
-
-      $params = params;
-    } else {
-      $params = slugOrParams;
-      $projectRef = taskContext.ctx.project.ref;
-      $slug = taskContext.ctx.environment.slug;
-      $name = projectRefOrName;
-    }
+  if (typeof slugOrParams === "object" && slugOrParams !== null) {
+    $projectRef = taskContext.ctx?.project.ref;
+    $slug = taskContext.ctx?.environment.slug;
+    $name = projectRefOrName;
+    $params = slugOrParams;
   } else {
-    if (typeof slugOrParams !== "string") {
-      throw new Error("slug is required");
-    }
-
-    if (!projectRefOrName) {
-      throw new Error("projectRef is required");
+    if (typeof nameOrRequestOptions !== "string") {
+      throw new Error("name is required");
     }
 
     if (!params) {
@@ -344,8 +287,16 @@ export function update(
 
     $projectRef = projectRefOrName;
     $slug = slugOrParams;
-    $name = name!;
+    $name = nameOrRequestOptions;
     $params = params;
+  }
+
+  if (!$projectRef) {
+    throw new Error("projectRef is required");
+  }
+
+  if (!$slug) {
+    throw new Error("slug is required");
   }
 
   const apiClient = apiClientManager.clientOrThrow();
