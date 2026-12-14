@@ -22,7 +22,7 @@ import { x } from "tinyexec";
 import { z } from "zod";
 import chalk from "chalk";
 import type { CliApiClient } from "../apiClient.js";
-import { buildWorker, writeContainerfile } from "../build/buildWorker.js";
+import { writeContainerfile } from "../build/buildWorker.js";
 import { resolveAlwaysExternal } from "../build/externals.js";
 import { createContextArchive, getArchiveSize } from "../deploy/archiveContext.js";
 import { createBundleArchive } from "../deploy/bundleArchive.js";
@@ -37,6 +37,7 @@ import {
   skippedSyncWarning,
   syncEnvVarsWithServer,
 } from "../deploy/buildEnvVars.js";
+import { bundleForDeploy, serverBundleEnv, stringBuildEnvVars } from "../deploy/bundleForDeploy.js";
 import {
   type BuildLogRenderer,
   BuildLogsMode,
@@ -596,41 +597,19 @@ async function _deployCommand(dir: string, options: DeployCommandOptions) {
 
   const destination = getTmpDir(resolvedConfig.workingDir, "build", options.dryRun);
 
-  const $buildSpinner = spinner({ plain: options.plain });
-
   const forcedExternals = await resolveAlwaysExternal(projectClient.client);
 
   const { features } = resolvedConfig;
 
-  const [error, buildManifest] = await tryCatch(
-    buildWorker({
-      target: "deploy",
-      environment: options.env,
-      branch,
-      destination: destination.path,
-      resolvedConfig,
-      rewritePaths: true,
-      envVars: serverEnvVars.variables,
-      allowEmptyEnvironmentVariableValues:
-        serverEnvVars.allowEmptyEnvironmentVariableValues === true,
-      forcedExternals,
-      plain: options.plain,
-      listener: {
-        onBundleStart() {
-          $buildSpinner.start("Building trigger code");
-        },
-        onBundleComplete(result) {
-          $buildSpinner.stop("Successfully built code");
-          logger.debug("Bundle result", result);
-        },
-      },
-    })
-  );
-
-  if (error) {
-    $buildSpinner.stop("Failed to build code");
-    throw error;
-  }
+  const buildManifest = await bundleForDeploy({
+    resolvedConfig,
+    environment: options.env,
+    branch,
+    destination: destination.path,
+    ...serverBundleEnv(serverEnvVars),
+    forcedExternals,
+    plain: options.plain,
+  });
 
   logger.debug("Successfully built project to", destination.path);
 
@@ -1689,50 +1668,22 @@ async function handleLocalBundleDeploy({
   const destination = getTmpDir(config.workingDir, "build", options.dryRun);
   const forcedExternals = await resolveAlwaysExternal(apiClient);
 
-  const $buildSpinner = spinner({ plain: options.plain });
-
   const envVarReport = createBuildEnvVarReport();
 
-  const [buildError, buildManifest] = await tryCatch(
-    buildWorker({
-      target: "deploy",
-      environment: options.env,
-      branch,
-      destination: destination.path,
-      resolvedConfig: config,
-      rewritePaths: true,
-      envVars: serverEnvVars.variables,
-      allowEmptyEnvironmentVariableValues:
-        serverEnvVars.allowEmptyEnvironmentVariableValues === true,
-      envVarReport,
-      forcedExternals,
-      plain: options.plain,
-      listener: {
-        onBundleStart() {
-          $buildSpinner.start("Building trigger code");
-        },
-        onBundleComplete(result) {
-          $buildSpinner.stop("Successfully built code");
-          logger.debug("Bundle result", result);
-        },
-      },
-    })
-  );
-
-  if (buildError) {
-    $buildSpinner.stop("Failed to build code");
-    throw buildError;
-  }
+  const buildManifest = await bundleForDeploy({
+    resolvedConfig: config,
+    environment: options.env,
+    branch,
+    destination: destination.path,
+    ...serverBundleEnv(serverEnvVars),
+    envVarReport,
+    forcedExternals,
+    plain: options.plain,
+  });
 
   const bundleManifest = buildManifest;
   const bundleOutputPath = destination.path;
-
-  // Extensions can set undefined values at runtime despite the manifest type
-  const bundleBuildEnvVars = Object.fromEntries(
-    Object.entries(buildManifest.build.env ?? {}).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string"
-    )
-  );
+  const bundleBuildEnvVars = stringBuildEnvVars(buildManifest.build.env);
 
   if (options.dryRun) {
     logger.info(`Dry run complete. View the built bundle at ${destination.path}`);
@@ -2374,12 +2325,7 @@ async function handleFromBundleDeploy({
 
     buildEnvVars = buildArgsResult.data.variables;
   } else if (bundleManifest.build.env && Object.keys(bundleManifest.build.env).length > 0) {
-    // Extensions can set undefined values at runtime despite the manifest type
-    buildEnvVars = Object.fromEntries(
-      Object.entries(bundleManifest.build.env).filter(
-        (entry): entry is [string, string] => typeof entry[1] === "string"
-      )
-    );
+    buildEnvVars = stringBuildEnvVars(bundleManifest.build.env);
   }
 
   if (!existingDeploymentId) {
