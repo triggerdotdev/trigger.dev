@@ -123,6 +123,12 @@ type EnsureRunForSessionParams = {
    */
   sessionInFirstSeq?: number;
   /**
+   * Start nothing when the session's current run was cancelled, and return that run: for a caller
+   * rechecking a run after its append, to whom a cancel is a decision to stop (the next append
+   * starts a run). Decided at the probe that triggers, including the one after a lost claim.
+   */
+  leaveCancelledRun?: boolean;
+  /**
    * @internal Recursion-guard counter for the lost-claim-race retry path.
    * Public callers should leave this unset; the function recurses with
    * an incremented value on the pathological "winner's run was already
@@ -175,6 +181,7 @@ export async function ensureRunForSession(
     payloadOverrides,
     probeOnWriter,
     sessionInFirstSeq,
+    leaveCancelledRun,
     _attempt = 1,
   } = params;
 
@@ -214,6 +221,9 @@ export async function ensureRunForSession(
         prisma
       );
     }
+    if (leaveCancelledRun && probe?.status === "CANCELED") {
+      return { runId: session.currentRunId, triggered: false, pendingVersion: false };
+    }
     // Under a floor a cancelled current run can be another append's move in flight: it cancelled
     // this run and claims its own once the run has stopped. Triggering here would skip that wait
     // and race the claim, so wait for the claim and use it.
@@ -225,6 +235,7 @@ export async function ensureRunForSession(
           environment,
           reason,
           payloadOverrides,
+          leaveCancelledRun,
           _attempt: _attempt + 1,
         });
       }
@@ -370,6 +381,7 @@ export async function ensureRunForSession(
         reason,
         payloadOverrides,
         probeOnWriter: true,
+        leaveCancelledRun,
         _attempt: _attempt + 1,
       });
     }
@@ -470,6 +482,9 @@ export async function ensureRunForSession(
         pendingVersion: isPendingVersionStatus(probe.status),
       };
     }
+    if (leaveCancelledRun && probe?.status === "CANCELED") {
+      return { runId: fresh.currentRunId, triggered: false, pendingVersion: false };
+    }
   }
 
   // Pathological: winner's run already terminal. Recurse with the fresh
@@ -482,6 +497,7 @@ export async function ensureRunForSession(
     reason,
     payloadOverrides,
     sessionInFirstSeq,
+    leaveCancelledRun,
     _attempt: _attempt + 1,
   });
 }
@@ -545,17 +561,29 @@ async function firstSeqForRevive(
 /**
  * Call after every `.in` append that followed an `ensureRunForSession` (one home for the rule).
  *
- * The ensure probed the run before the record landed, so a run that ended in between was reused as
- * if it were alive and will never read the record. Look at that run again now that the record is
+ * The ensure ran before the record landed, so the run it returned (reused, or started by it) can
+ * end in between and will never read the record: a reused run was alive at the probe, and a started
+ * one can boot while `.in` still ends at an earlier close, find nothing unread, exit, and finish
+ * its completion check before the record lands. Look at that run again now that the record is
  * durable, on the writer: a run still alive here ends after the record landed, so the completion
  * check (`continueSessionIfInputUnread`) reads it; a run already ended is replaced now, started for
  * the messages already on `.in` (`firstSeqForNewRun`, with the appended seq as the earliest known
  * one). A run that was cancelled is left alone: a cancel is a decision to stop (the run-end
  * handlers skip it for the same reason), so a cancel that lands before the record does not start a
- * run that answers it; the next append starts one, as it does after any ended run. Costs one
- * primary-key read per append that reused a run, and, only when it replaces a run, one `.out` tail
- * peek. Never throws: on a failure the append stands and the completion check or the next append
- * revives the session.
+ * run that answers it; the next append starts one, as it does after any ended run. The same goes
+ * for a successor another append started, when the reloaded row points at one that was cancelled.
+ * A run the append started that answered the record before ending (the `.out` cursor is at or past
+ * it) is not replaced either: the replacement would have nothing to answer. When a successor the
+ * reloaded row points at answered it instead, that successor is returned, as a reused run; one
+ * that has not started executing (queued, pending a version, or cancelled or expired while queued)
+ * cannot have answered it, so the run the append started is returned. A run the append started is
+ * left alone when the append wrote no record (a lost claim, a retried delivery whose earlier
+ * attempt wrote it): there is no seq to judge it by, and the append that wrote the record rechecks
+ * it. Costs one primary-key read per append (none for that last case), and, only when a run the
+ * ensure started has ended, one session read on the writer, then one `.out` tail peek before it
+ * replaces the run (or one more primary-key read, for whether a successor that answered the record
+ * has started). Never throws: on a failure the append stands and the completion check or the next
+ * append revives the session.
  *
  * The race that remains: appends are concurrent, so the one that wins the revive claim may not be
  * the first to land. The boot cursor, not the winner's own seq, keeps the first seq at or below an
@@ -569,38 +597,64 @@ export async function reviveReusedRunIfEnded(params: {
   reason: EnsureRunReason;
   ensured: EnsureRunResult;
   /**
-   * The seq the append wrote the record at; undefined when it wrote none (a lost claim) or got no
-   * seq back. The run is then started without a first seq: the winner's own revive carries it.
+   * The seq the append wrote the record at; undefined when it wrote none (a lost claim, a retried
+   * delivery). A run the append started is then left alone; a reused run that ended is replaced
+   * without a first seq, and the revive of the append that wrote the record carries it.
    */
   appendedSeq?: number;
 }): Promise<EnsureRunResult> {
   const { session, environment, reason, ensured, appendedSeq } = params;
-  if (ensured.triggered) return ensured;
+
+  // A run this append started is judged by the `.out` cursor against the appended seq. With no
+  // record written there is none to judge it by, and the attempt that wrote the record (the winner
+  // of the claim, or the delivery's earlier attempt) owns its revive.
+  if (ensured.triggered && appendedSeq === undefined) return ensured;
 
   const [error, revived] = await tryCatch(
     (async () => {
-      const probe = await runStore.findRun(
-        { id: ensured.runId },
-        { select: { status: true } },
-        prisma
-      );
-      if (!probe || !isFinalRunStatus(probe.status) || probe.status === "CANCELED") {
+      const status = (await readRunOnWriter(ensured.runId))?.status;
+      if (!status || !isFinalRunStatus(status) || status === "CANCELED") {
         return undefined;
       }
+      // A run this append started was claimed after `session` was read, so that row's
+      // `currentRunVersion` is stale: a replacement would lose its claim (a run started and
+      // cancelled for nothing), and a successor another append has claimed since would be judged
+      // from the old row. Reload it, closed or gone ends it. Any other run reuses `session`: it
+      // is the row the ensure read, and the ensure's own claim or move wait (which can leave its
+      // `currentRunVersion` behind) is not what a replacement is judged from.
+      const current = ensured.triggered
+        ? await readOpenSessionOnWriter(session.id)
+        : { ...session, currentRunId: ensured.runId };
+      if (!current) return undefined;
+      const sessionInFirstSeq =
+        appendedSeq !== undefined
+          ? await firstSeqForRevive(session, environment, appendedSeq)
+          : undefined;
+      // The record was answered before this look, by the run this append started or by a
+      // successor the reloaded row points at: the `.out` cursor then sits past the record and a
+      // replacement would have nothing to answer. Input after it is the completion check's, and
+      // its own append's recheck.
+      const recordAnswered =
+        ensured.triggered &&
+        appendedSeq !== undefined &&
+        sessionInFirstSeq !== undefined &&
+        sessionInFirstSeq > appendedSeq;
+      if (recordAnswered) return successorOf(ensured, current.currentRunId);
       return ensureRunForSession({
-        session: { ...session, currentRunId: ensured.runId },
+        session: current,
         environment,
         reason,
         probeOnWriter: true,
-        sessionInFirstSeq:
-          appendedSeq !== undefined
-            ? await firstSeqForRevive(session, environment, appendedSeq)
-            : undefined,
+        sessionInFirstSeq,
+        // The reloaded row can point at a successor another append started, and its cancel is a
+        // decision to stop just as the ensured run's is: leave it to the next append. Decided at
+        // the ensure's own probe, so a cancel that lands after this look is still seen.
+        leaveCancelledRun: ensured.triggered,
       });
     })()
   );
   if (error) {
-    logger.error("Failed to re-check the run an append reused", {
+    logger.error("Failed to re-check the run an append ensured", {
       sessionId: session.id,
       runId: ensured.runId,
       error,
@@ -608,6 +662,26 @@ export async function reviveReusedRunIfEnded(params: {
     return ensured;
   }
   return revived ?? ensured;
+}
+
+/**
+ * The session's current run, reused, when it is not the run the append ensured: a successor that
+ * answered the record is the run a caller (a webhook delivery) links to, not the one that ended
+ * without reading it. `.out` records carry no run id, so a successor that has not started executing
+ * (no `executedAt`: queued, pending a version, or cancelled or expired while queued) is taken to
+ * have answered nothing: the ensured run answered it, and another append started the successor
+ * after. A successor that has started is returned, though the ensured run may have answered before
+ * it started: the cursor cannot tell them apart. Undefined keeps the ensured run.
+ */
+async function successorOf(
+  ensured: EnsureRunResult,
+  currentRunId: string | null
+): Promise<EnsureRunResult | undefined> {
+  if (!currentRunId || currentRunId === ensured.runId) return undefined;
+  const successor = await readRunOnWriter(currentRunId);
+  if (successor && !successor.executedAt) return undefined;
+  // A run pending a version has not executed, so a successor returned here never is.
+  return { runId: currentRunId, triggered: false, pendingVersion: false };
 }
 
 /** Both version pins are forwarded; `TriggerTaskService` decides which governs. */
@@ -1128,6 +1202,25 @@ const ENSURE_SESSION_SELECT = {
   streamBasinName: true,
   closedAt: true,
 } as const satisfies Prisma.SessionSelect;
+
+/** The session row on the writer, or null when it is gone or closed (nothing left to ensure). */
+async function readOpenSessionOnWriter(sessionId: string) {
+  return prisma.session.findFirst({
+    where: { id: sessionId, closedAt: null },
+    select: ENSURE_SESSION_SELECT,
+  });
+}
+
+/**
+ * A run's status, and whether it has started executing, read on the writer; null when the run is
+ * gone. `executedAt` is stamped by the first attempt, in the write that moves the run to EXECUTING,
+ * and never cleared, so a run that ended without it (cancelled or expired while queued) never ran.
+ */
+async function readRunOnWriter(
+  runId: string
+): Promise<{ status: TaskRunStatus; executedAt: Date | null } | null> {
+  return runStore.findRun({ id: runId }, { select: { status: true, executedAt: true } }, prisma);
+}
 
 const CURRENT_RUN_PROBE_SELECT = {
   status: true,

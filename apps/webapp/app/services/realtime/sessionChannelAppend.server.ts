@@ -383,10 +383,12 @@ export async function ensureRunThenAppend({
     seq = appendedSeq ?? undefined;
   }
 
-  // An append that wrote no record (a lost claim) or returned no seq leaves `seq` unset. After a
-  // lost claim the winner's own revive carries the first seq; a run started here records none, and
-  // its ownership of a turn-complete falls back to `sessionInSeq` (the tail read at trigger, or 0
-  // for a session's first run).
+  // An append that wrote no record (a lost claim) leaves `seq` unset, and the winner's own revive
+  // carries the first seq. A reused run that ended is still replaced here, with no first seq: its
+  // ownership of a turn-complete falls back to `sessionInSeq` (the tail read at trigger, or 0 for a
+  // session's first run). A run this append started is left to the winner's recheck. With a seq,
+  // the run the ensure returned is looked at again either way: one it started can end before the
+  // record lands just as a reused one can.
   const settledEnsure: EnsureOutcome =
     io === "in" && ensure.ok
       ? {

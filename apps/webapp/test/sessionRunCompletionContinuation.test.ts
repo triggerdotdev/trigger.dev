@@ -15,6 +15,7 @@ import { postgresTest } from "@internal/testcontainers";
 import { createS2Container, type StartedS2Container } from "@internal/testcontainers/webapp";
 import { AppendInput, AppendRecord, S2 } from "@s2-dev/streamstore";
 import {
+  decodeSessionRecordOutput,
   SESSION_IN_EVENT_ID_HEADER,
   TRIGGER_CONTROL_HEADER,
   TRIGGER_CONTROL_SUBTYPE,
@@ -42,6 +43,8 @@ const s2 = vi.hoisted(() => ({
   afterAppendLands: undefined as undefined | ((io: string) => Promise<void>),
   /** `.out` cannot be read, as when S2 does not answer. */
   outUnreadable: false,
+  /** Runs inside `peekSessionOutTail`, before `.out` is read. */
+  beforeOutPeek: undefined as undefined | (() => Promise<void>),
   /** How many times `.in`/`.out` records were read (the bounded scan's cost). */
   readCalls: 0,
   /** The `.in` tail read throws, as when S2 does not answer. */
@@ -69,6 +72,7 @@ vi.mock("~/services/realtime/v1StreamsGlobal.server", async () => {
     override async peekSessionOutTail(
       ...args: Parameters<InstanceType<typeof S2RealtimeStreams>["peekSessionOutTail"]>
     ) {
+      await s2.beforeOutPeek?.();
       if (s2.outUnreadable) return { kind: "unknown" as const };
       return super.peekSessionOutTail(...args);
     }
@@ -103,12 +107,40 @@ vi.mock("~/services/realtime/v1StreamsGlobal.server", async () => {
   };
 });
 
+const waiters = vi.hoisted(() => ({
+  /** Waitpoints registered on the channel with the record opt-in, drained by the next append. */
+  recordFormatIds: [] as string[],
+  /** Whether an append wins its part claim; false is another attempt that wrote the record. */
+  claimWins: true,
+  /** Runs inside the part claim, before the append learns whether it won. */
+  onClaim: undefined as undefined | (() => Promise<void>),
+  /** What the engine was asked to complete each waitpoint with. */
+  completions: [] as Array<{ id: string; output: { value: string; type: string } }>,
+}));
+
 vi.mock("~/services/sessionStreamWaitpointCache.server", () => ({
   listSessionStreamWaitpoints: async () => [],
-  drainSessionStreamWaitpoints: async () => ({ ids: [], recordFormatIds: new Set() }),
+  drainSessionStreamWaitpoints: async () => {
+    const ids = waiters.recordFormatIds.splice(0);
+    return { ids, recordFormatIds: new Set(ids) };
+  },
   addSessionStreamWaitpoint: async () => undefined,
-  claimSessionStreamPart: async () => true,
+  claimSessionStreamPart: async () => {
+    await waiters.onClaim?.();
+    return waiters.claimWins;
+  },
   releaseSessionStreamPart: async () => undefined,
+}));
+
+// The engine boundary of the waiter completion: the waitpoint store off, so every waiter takes the
+// inline path, and each completion recorded as the engine receives it.
+vi.mock("~/v3/runEngine.server", () => ({
+  engine: {
+    waitpointSystem: { isWaitpointStoreEnabled: async () => false },
+    completeWaitpoint: async (params: (typeof waiters.completions)[number]) => {
+      waiters.completions.push(params);
+    },
+  },
 }));
 
 const triggerState = vi.hoisted(() => ({
@@ -146,6 +178,8 @@ vi.mock("~/db.server", () => {
 });
 
 vi.mock("~/v3/runStore.server", () => ({
+  // No memory-db store here, so a waiter's completion carries no guard (as on a plain deployment).
+  memoryDbStoreRegistered: () => false,
   runStore: new Proxy(
     {},
     {
@@ -180,9 +214,15 @@ vi.mock("~/v3/services/triggerTask.server", () => ({
   },
 }));
 
+const cancels = vi.hoisted(() => ({
+  /** Held cancels wait for this before the run is marked cancelled; unset lands them at once. */
+  hold: undefined as undefined | Promise<void>,
+}));
+
 vi.mock("~/v3/services/cancelTaskRun.server", () => ({
   CancelTaskRunService: class {
     async call(run: { id: string }) {
+      await cancels.hold;
       await primaryHolder.client.taskRun.update({
         where: { id: run.id },
         data: { status: "CANCELED", completedAt: new Date() },
@@ -302,10 +342,16 @@ async function setup(prisma: PrismaClient) {
   triggerState.seed = seed;
   s2.beforeAppendLands = undefined;
   s2.afterAppendLands = undefined;
+  cancels.hold = undefined;
   s2.outUnreadable = false;
+  s2.beforeOutPeek = undefined;
   s2.readCalls = 0;
   s2.inTailThrows = false;
   s2.inTailReads = 0;
+  waiters.recordFormatIds.length = 0;
+  waiters.claimWins = true;
+  waiters.onClaim = undefined;
+  waiters.completions.length = 0;
 
   // A stream key of its own, so tests that share the s2-lite container never see each other's records.
   return { suffix, seed, environment, key: `chat-${suffix}` };
@@ -485,6 +531,20 @@ async function finish(prisma: PrismaClient, runId: string, status = "COMPLETED_S
   });
 }
 
+/**
+ * A run moved along, as the engine moves it. Its first attempt stamps `executedAt` with the
+ * EXECUTING status, in one write (`runAttemptSystem.ts` `startAttempt`).
+ */
+async function setRunStatus(prisma: PrismaClient, runId: string, status: string) {
+  await prisma.taskRun.update({ where: { id: runId }, data: { status: status as never } });
+  if (status === "EXECUTING") {
+    await prisma.taskRun.updateMany({
+      where: { id: runId, executedAt: null },
+      data: { executedAt: new Date() },
+    });
+  }
+}
+
 async function runEnded(
   ctx: Ctx,
   run: { id: string; createdAt: Date; sessionInSeq?: number; sessionInFirstSeq?: number },
@@ -504,13 +564,14 @@ function recordedAnchors(options: Record<string, unknown>) {
   };
 }
 
-async function append(ctx: Ctx, session: any, part: object) {
+async function append(ctx: Ctx, session: any, part: object, partId?: string) {
   return ensureRunThenAppend({
     session,
     environment: ctx.environment,
     addressingKey: ctx.key,
     io: "in",
     part: JSON.stringify(part),
+    partId,
     reason: "continuation",
   });
 }
@@ -1955,6 +2016,8 @@ describe("the first .in seq of a run revived after an append", () => {
   // already answered it: the replacement's first seq then sits at a message an earlier run
   // consumed, so that run's turn-complete is taken as the replacement's own, and a replacement that
   // fails at boot is continued (a retry after a failure) instead of left to the user.
+  // characterization: it also pins that a reused run which answered the record is still replaced
+  // (one trigger); only a run the append started is spared when its answer is on `.out`.
   postgresTest(
     "a replacement revived after its predecessor answered the appended message is not continued when it fails at boot",
     async ({ prisma }) => {
@@ -2058,4 +2121,638 @@ describe("the first .in seq of a run revived after an append", () => {
       expect(triggerState.calls[0]!.options.sessionInFirstSeq).toBe(1);
     }
   );
+});
+
+describe("a run the append started, which ends before the record lands", () => {
+  const closeMessage = { kind: "message", payload: { chatId: CHAT_ID, trigger: "close" } };
+
+  /**
+   * A session whose last run answered a message and ended, leaving `lastRecord` (a close, a stop,
+   * or nothing) at the end of `.in`: the state an append finds when it has to start a run itself.
+   */
+  async function sessionAfterEndedRun(
+    prisma: PrismaClient,
+    ctx: Ctx,
+    lastRecord: object | undefined
+  ) {
+    const { session, run } = await sessionWithLiveRun(prisma, ctx);
+    await pushIn(ctx, message("m1"));
+    await pushTurnComplete(ctx, 0);
+    if (lastRecord) await pushIn(ctx, lastRecord);
+    await finish(prisma, run.id);
+    return { session, run };
+  }
+
+  /**
+   * The window the ticket describes, run inside the append's own S2 write: the run it started
+   * ensures the session, boots with nothing unread on `.in`, ends, and its completion check
+   * reads `.in` before the record lands.
+   */
+  function endStartedRunBeforeRecordLands(
+    prisma: PrismaClient,
+    ctx: Ctx,
+    sessionId: string,
+    outcome: { status: string; judged?: "failed" }
+  ) {
+    const state: { runId?: string; completion?: Awaited<ReturnType<typeof runEnded>> } = {};
+    s2.beforeAppendLands = async () => {
+      const claimed = await prisma.session.findFirstOrThrow({ where: { id: sessionId } });
+      state.runId = claimed.currentRunId!;
+      await finish(prisma, state.runId, outcome.status);
+      state.completion = await runEnded(
+        ctx,
+        {
+          id: state.runId,
+          createdAt: new Date(Date.now() - 1_000),
+          ...recordedAnchors(triggerState.calls[0]!.options),
+        },
+        outcome.judged
+      );
+    };
+    return state;
+  }
+
+  // Catches: the append rechecking only a run it reused, so a run it started that boots, ends and
+  // finishes its completion check before the record lands is never looked at again, and the
+  // message is stored but never answered until the next one.
+  const tails = [
+    ["a close", closeMessage],
+    ["a stop", { kind: "stop" }],
+    ["a turn-complete", undefined],
+  ] as const;
+  const endings = [
+    ["exits cleanly", { status: "COMPLETED_SUCCESSFULLY" }],
+    ["crashes at boot", { status: "CRASHED", judged: "failed" }],
+  ] as const;
+  for (const [tailName, lastRecord] of tails) {
+    for (const [endingName, outcome] of endings) {
+      postgresTest(
+        `starts a run for the message when the run the append started ${endingName} after ${tailName}`,
+        async ({ prisma }) => {
+          const db = prisma as unknown as PrismaClient;
+          const ctx = await setup(db);
+          const { session, run } = await sessionAfterEndedRun(db, ctx, lastRecord);
+          const started = endStartedRunBeforeRecordLands(db, ctx, session.id, outcome);
+
+          const appended = await append(ctx, session, message("m2"));
+
+          // The started run's own check found nothing to read: the window is open.
+          expect(started.completion).not.toBe("continued");
+          expect(appended.ok).toBe(true);
+          expect(triggerState.calls).toHaveLength(2);
+          const after = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+          expect(after.currentRunId).not.toBe(started.runId);
+          expect(after.currentRunId).not.toBe(run.id);
+          expect(appended.ok && appended.ensure.ok && appended.ensure.result.runId).toBe(
+            after.currentRunId
+          );
+        }
+      );
+    }
+  }
+
+  // Catches: the revive of a run the append started reusing the session row the append read before
+  // its own claim, whose `currentRunVersion` is stale: the replacement's claim loses, a run is
+  // started and cancelled for nothing, and a successor another append already started is judged
+  // from that stale row.
+  postgresTest(
+    "does not start a run over a successor another append started meanwhile",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      const started = endStartedRunBeforeRecordLands(db, ctx, session.id, {
+        status: "COMPLETED_SUCCESSFULLY",
+      });
+      const endStartedRun = s2.beforeAppendLands!;
+      s2.beforeAppendLands = async () => {
+        await endStartedRun("in");
+        // Another append finds the ended run and starts the successor, which is alive.
+        s2.beforeAppendLands = undefined;
+        const current = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+        await append(ctx, current, message("m3"));
+      };
+
+      const appended = await append(ctx, session, message("m2"));
+
+      expect(appended.ok).toBe(true);
+      expect(triggerState.calls).toHaveLength(2);
+      const after = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).not.toBe(started.runId);
+      expect(appended.ok && appended.ensure.ok && appended.ensure.result.runId).toBe(
+        after.currentRunId
+      );
+    }
+  );
+
+  // Catches: the revive replacing a successor another append started and that was then cancelled,
+  // because it only spares a cancelled run when it is the one it ensured. A cancel is a decision
+  // to stop: the next append starts a run, not this one's revive.
+  postgresTest(
+    "does not start a run over a successor another append started and that was cancelled",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      const started = endStartedRunBeforeRecordLands(db, ctx, session.id, {
+        status: "COMPLETED_SUCCESSFULLY",
+      });
+      const endStartedRun = s2.beforeAppendLands!;
+      let successorRunId: string | null = null;
+      s2.beforeAppendLands = async () => {
+        await endStartedRun("in");
+        s2.beforeAppendLands = undefined;
+        const current = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+        await append(ctx, current, message("m3"));
+        const successor = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+        successorRunId = successor.currentRunId;
+        await finish(db, successorRunId!, "CANCELED");
+      };
+
+      const appended = await append(ctx, session, message("m2"));
+
+      expect(appended.ok).toBe(true);
+      expect(triggerState.calls).toHaveLength(2);
+      expect(successorRunId).not.toBe(started.runId);
+      const after = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).toBe(successorRunId);
+      // Declining returns the session's current run, the cancelled successor, as a recheck that
+      // reuses a live successor returns it: the next append starts a run.
+      expect(appended.ok && appended.ensure.ok && appended.ensure.result).toEqual({
+        runId: successorRunId,
+        triggered: false,
+        pendingVersion: false,
+      });
+    }
+  );
+
+  // Catches: the revive reloading a session without its `closedAt: null` filter: a session closed
+  // before the record lands then reaches the claim, which refuses it only after a run was started
+  // and cancelled for nothing.
+  postgresTest(
+    "does not start a run for a session closed before the record lands",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      const started = endStartedRunBeforeRecordLands(db, ctx, session.id, {
+        status: "COMPLETED_SUCCESSFULLY",
+      });
+      const endStartedRun = s2.beforeAppendLands!;
+      s2.beforeAppendLands = async () => {
+        await endStartedRun("in");
+        await prisma.session.update({ where: { id: session.id }, data: { closedAt: new Date() } });
+      };
+
+      const appended = await append(ctx, session, message("m2"));
+
+      expect(appended.ok).toBe(true);
+      expect(triggerState.calls).toHaveLength(1);
+      const after = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).toBe(started.runId);
+    }
+  );
+
+  // Catches: the recheck replacing a run the append started that read the record, answered it and
+  // ended before the recheck: the replacement starts after the last message with nothing to
+  // answer, a run billed for nothing. The run that exits before the record lands is still
+  // replaced, and so is an answered one whose `.out` cannot be read (the fallback starts the run).
+  const startedRunEndings = [
+    ["answers the message after the record lands", { answers: true, unreadable: false }, false],
+    ["exits before the record lands", { answers: false, unreadable: false }, true],
+    ["answers the message, with .out unreadable", { answers: true, unreadable: true }, true],
+  ] as const;
+  for (const [endingName, ending, replaced] of startedRunEndings) {
+    postgresTest(
+      `${replaced ? "replaces" : "does not replace"} a run the append started that ${endingName}`,
+      async ({ prisma }) => {
+        const db = prisma as unknown as PrismaClient;
+        const ctx = await setup(db);
+        const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+        let startedRunId: string | null = null;
+        const endStartedRun = async () => {
+          const claimed = await db.session.findFirstOrThrow({ where: { id: session.id } });
+          startedRunId = claimed.currentRunId;
+          // `.in`: m1 at 0, the close at 1, so the appended message lands at 2.
+          if (ending.answers) await pushTurnComplete(ctx, 2);
+          await finish(db, startedRunId!);
+          s2.outUnreadable = ending.unreadable;
+        };
+        if (ending.answers) s2.afterAppendLands = endStartedRun;
+        else s2.beforeAppendLands = endStartedRun;
+
+        const appended = await append(ctx, session, message("m2"));
+
+        expect(appended.ok && appended.seq).toBe(2);
+        expect(triggerState.calls).toHaveLength(replaced ? 2 : 1);
+        const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+        expect(after.currentRunId === startedRunId).toBe(!replaced);
+        // The run that answered (or will answer) the message: a webhook delivery links to it.
+        expect(appended.ok && appended.ensure.ok && appended.ensure.result.runId).toBe(
+          after.currentRunId
+        );
+      }
+    );
+  }
+
+  // Catches: the recheck replacing a run the append started when the append wrote no record (a
+  // retried delivery whose record an earlier attempt wrote): with no seq there is no cursor to
+  // compare, so a run that answered the record and ended looks unanswered and a second run is
+  // billed for nothing. The attempt that wrote the record owns its revive.
+  postgresTest(
+    "does not replace a run the append started when the append wrote no record",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      // `.in`: m1 at 0, the close at 1, and the earlier attempt's m2 at 2.
+      await pushIn(ctx, message("m2"));
+      let startedRunId: string | null = null;
+
+      const delivered = await deliverPartToSession({
+        environment: ctx.environment,
+        session,
+        isCached: true,
+        part: JSON.stringify(message("m2")),
+        partId: "delivery-1",
+        claimPart: async () => {
+          // The run this attempt started reads m2, answers it and ends.
+          startedRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+            .currentRunId;
+          await pushTurnComplete(ctx, 2);
+          await finish(db, startedRunId!);
+          return "done";
+        },
+        commitPart: async () => undefined,
+        releasePart: async () => undefined,
+      });
+
+      expect(triggerState.calls).toHaveLength(1);
+      const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).toBe(startedRunId);
+      expect(delivered.ok && delivered.runId).toBe(startedRunId);
+    }
+  );
+
+  // Catches: the recheck returning the run the append started when it ended without reading the
+  // message and a successor another append started has answered it before the `.out` peek. The
+  // cursor covers the message, so nothing is started, but a webhook delivery stores the returned
+  // run as its own and would link to a run that never read it.
+  postgresTest(
+    "returns the successor that answered the message when the run the append started exited first",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      const started = endStartedRunBeforeRecordLands(db, ctx, session.id, {
+        status: "COMPLETED_SUCCESSFULLY",
+      });
+      const endStartedRun = s2.beforeAppendLands!;
+      let successorRunId: string | null = null;
+      s2.beforeAppendLands = async () => {
+        await endStartedRun("in");
+        s2.beforeAppendLands = undefined;
+        const current = await db.session.findFirstOrThrow({ where: { id: session.id } });
+        await append(ctx, current, message("m3"));
+        successorRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+          .currentRunId;
+        // `.in`: m1 at 0, the close at 1, m3 at 2, so m2 lands at 3. The successor starts
+        // executing and answers it before the recheck peeks `.out`.
+        s2.afterAppendLands = async () => {
+          s2.afterAppendLands = undefined;
+          await setRunStatus(db, successorRunId!, "EXECUTING");
+          await pushTurnComplete(ctx, 3);
+        };
+      };
+
+      const appended = await append(ctx, session, message("m2"));
+
+      expect(appended.ok && appended.seq).toBe(3);
+      expect(triggerState.calls).toHaveLength(2);
+      expect(successorRunId).not.toBe(started.runId);
+      const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).toBe(successorRunId);
+      expect(appended.ok && appended.ensure.ok && appended.ensure.result).toEqual({
+        runId: successorRunId,
+        triggered: false,
+        pendingVersion: false,
+      });
+    }
+  );
+
+  // Catches: the recheck returning a successor that has not started when the run the append
+  // started answered the message and ended, and another append started the successor before the
+  // recheck reloaded the session. `.out` records carry no run id, so the cursor cannot say which
+  // run answered; a successor that has not started never read `.in`, and a webhook delivery that
+  // links to it links to a run that never saw its message. A successor cancelled or expired while
+  // queued is final but never started, so "started" is not read off the status.
+  const successorStates = [
+    ["is queued", ["PENDING"], false],
+    ["is pending a version", ["PENDING_VERSION"], false],
+    ["is delayed", ["DELAYED"], false],
+    ["was dequeued and has not started", ["DEQUEUED"], false],
+    ["was cancelled before it started", ["CANCELED"], false],
+    ["expired before it started", ["EXPIRED"], false],
+    // Known limit: a successor that has started could have answered the message (the case
+    // above), so it is returned, though here the run the append started answered.
+    ["has started executing", ["EXECUTING"], true],
+    // Pin, the same known limit: a successor that started and then ended is still returned, so a
+    // "started" check read off the final status (CANCELED) would turn this row.
+    ["was cancelled after it started", ["EXECUTING", "CANCELED"], true],
+  ] as const;
+  for (const [stateName, successorStatuses, returnsSuccessor] of successorStates) {
+    postgresTest(
+      `returns ${returnsSuccessor ? "the successor" : "the run the append started"} when that run answered the message and the successor another append started ${stateName}`,
+      async ({ prisma }) => {
+        const db = prisma as unknown as PrismaClient;
+        const ctx = await setup(db);
+        const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+        let startedRunId: string | null = null;
+        let successorRunId: string | null = null;
+        s2.afterAppendLands = async () => {
+          s2.afterAppendLands = undefined;
+          startedRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+            .currentRunId;
+          // `.in`: m1 at 0, the close at 1, so m2 lands at 2. The run the append started
+          // answers it and ends.
+          await pushTurnComplete(ctx, 2);
+          await finish(db, startedRunId!);
+          // Another append finds that run ended and starts the successor before the recheck
+          // reloads the session.
+          const current = await db.session.findFirstOrThrow({ where: { id: session.id } });
+          await append(ctx, current, message("m3"));
+          successorRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+            .currentRunId;
+          for (const status of successorStatuses) await setRunStatus(db, successorRunId!, status);
+        };
+
+        const appended = await append(ctx, session, message("m2"));
+
+        expect(appended.ok && appended.seq).toBe(2);
+        expect(triggerState.calls).toHaveLength(2);
+        expect(successorRunId).not.toBe(startedRunId);
+        const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+        expect(after.currentRunId).toBe(successorRunId);
+        expect(appended.ok && appended.ensure.ok && appended.ensure.result).toEqual(
+          returnsSuccessor
+            ? { runId: successorRunId, triggered: false, pendingVersion: false }
+            : { runId: startedRunId, triggered: true, pendingVersion: false }
+        );
+      }
+    );
+  }
+
+  // Catches: the keep-cancelled rule read before the ensure's own probe instead of at it: a
+  // successor alive at the recheck's read and cancelled before the probe is judged ended by the
+  // probe, which starts a run over it.
+  postgresTest(
+    "does not start a run over a successor cancelled after the recheck found it alive",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      endStartedRunBeforeRecordLands(db, ctx, session.id, { status: "COMPLETED_SUCCESSFULLY" });
+      const endStartedRun = s2.beforeAppendLands!;
+      let successorRunId: string | null = null;
+      s2.beforeAppendLands = async () => {
+        await endStartedRun("in");
+        s2.beforeAppendLands = undefined;
+        const current = await db.session.findFirstOrThrow({ where: { id: session.id } });
+        await append(ctx, current, message("m3"));
+        successorRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+          .currentRunId;
+        // The `.out` peek runs after the recheck has looked at the successor and before the
+        // ensure probes it: the cancel lands in between.
+        s2.beforeOutPeek = async () => {
+          s2.beforeOutPeek = undefined;
+          await finish(db, successorRunId!, "CANCELED");
+        };
+      };
+
+      const appended = await append(ctx, session, message("m2"));
+
+      expect(appended.ok).toBe(true);
+      expect(s2.beforeOutPeek).toBeUndefined();
+      expect(triggerState.calls).toHaveLength(2);
+      const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).toBe(successorRunId);
+    }
+  );
+
+  // Catches: the recheck replacing a run the append started when the append lost its part claim:
+  // it wrote no record, so it has no seq to judge the run by, and the append that won the claim
+  // (and wrote the record) owns the recheck. A replacement here is a second run for one message.
+  postgresTest(
+    "does not replace a run the append started when the append lost its part claim",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      let startedRunId: string | null = null;
+      waiters.claimWins = false;
+      waiters.onClaim = async () => {
+        startedRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+          .currentRunId;
+        await finish(db, startedRunId!);
+      };
+
+      const appended = await append(ctx, session, message("m2"), "part-m2");
+
+      expect(appended.ok && appended.seq).toBeUndefined();
+      expect(triggerState.calls).toHaveLength(1);
+      const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).toBe(startedRunId);
+      expect(appended.ok && appended.ensure.ok && appended.ensure.result.runId).toBe(startedRunId);
+    }
+  );
+
+  // Catches: a webhook delivery skipping the recheck of a run it started, so its message waits for
+  // the next one, and the delivery links to a run that ended without reading it.
+  postgresTest(
+    "starts a run for a webhook delivery whose started run ended before the record landed",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      const started = endStartedRunBeforeRecordLands(db, ctx, session.id, {
+        status: "COMPLETED_SUCCESSFULLY",
+      });
+
+      const delivered = await deliverPartToSession({
+        environment: ctx.environment,
+        session,
+        isCached: true,
+        part: JSON.stringify(message("m2")),
+        partId: "delivery-1",
+        claimPart: async () => "append",
+        commitPart: async () => undefined,
+        releasePart: async () => undefined,
+      });
+
+      expect(started.completion).not.toBe("continued");
+      expect(triggerState.calls).toHaveLength(2);
+      const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).not.toBe(started.runId);
+      expect(delivered.ok && delivered.runId).toBe(after.currentRunId);
+    }
+  );
+
+  // Catches: the recheck peeking `.out` under a key the append did not write to. A row whose
+  // externalId uses the friendlyId prefix is keyed by its friendlyId; a peek under the externalId
+  // reads an empty stream, misses the answer, and replaces a run that already answered.
+  postgresTest(
+    "does not replace a run the append started that answered, on a row keyed by its friendlyId",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const base = await setup(db);
+      // `sessionWithLiveRun` names the row `session_<suffix>`: its friendlyId is the stream key.
+      const ctx = { ...base, key: `session_${base.suffix}` };
+      const { session: created } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      const session = await db.session.update({
+        where: { id: created.id },
+        data: { externalId: `session_legacy_${base.suffix}` },
+      });
+      let startedRunId: string | null = null;
+      s2.afterAppendLands = async () => {
+        s2.afterAppendLands = undefined;
+        startedRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+          .currentRunId;
+        // `.in`: m1 at 0, the close at 1, so m2 lands at 2.
+        await pushTurnComplete(ctx, 2);
+        await finish(db, startedRunId!);
+      };
+
+      const appended = await append(ctx, session, message("m2"));
+
+      expect(appended.ok && appended.seq).toBe(2);
+      expect(triggerState.calls).toHaveLength(1);
+      const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).toBe(startedRunId);
+    }
+  );
+
+  // Catches: two appends at the close leaving their messages behind an ended run: the one that
+  // started the run returning it ended, or the rechecks of both appends leaving two live runs on
+  // one `.in`.
+  //
+  // Both appends read the row before either claims, both trigger, and one claims; the other cancels
+  // its run and reuses the winner's. Their records land only once both have ensured, and the run
+  // the winner started has ended by then, so both rechecks find it ended and both trigger a
+  // replacement. One claim wins; every other run triggered on the way lost its claim, is never the
+  // session's, and is cancelled in the background (`cancelUnclaimedRun`). Those cancels are held
+  // until the race is over, so they cannot land early and hide a second claimed run, and the live
+  // runs are counted once they have landed.
+  postgresTest("answers two appends racing at the close with one live run", async ({ prisma }) => {
+    const db = prisma as unknown as PrismaClient;
+    const ctx = await setup(db);
+    const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+    let startedRunId: string | null = null;
+    let arrived = 0;
+    let releaseAppends!: () => void;
+    const bothEnsured = new Promise<void>((resolve) => (releaseAppends = resolve));
+    s2.beforeAppendLands = async () => {
+      if (++arrived === 2) {
+        try {
+          startedRunId = (await db.session.findFirstOrThrow({ where: { id: session.id } }))
+            .currentRunId;
+          await finish(db, startedRunId!);
+        } finally {
+          releaseAppends();
+        }
+      }
+      await bothEnsured;
+    };
+
+    let releaseCancels!: () => void;
+    cancels.hold = new Promise<void>((resolve) => (releaseCancels = resolve));
+
+    let after: { currentRunId: string | null };
+    let claimed: { runId: string }[];
+    try {
+      const results = await Promise.all([
+        append(ctx, session, message("m2")),
+        append(ctx, session, message("m3")),
+      ]);
+
+      after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).not.toBe(startedRunId);
+      // One replacement claimed: the session's runs are the one that ended and the one that answers.
+      claimed = await db.sessionRun.findMany({
+        where: { sessionId: session.id },
+        select: { runId: true },
+      });
+      expect(claimed.map((row) => row.runId).sort()).toEqual(
+        [startedRunId, after.currentRunId].sort()
+      );
+      for (const appended of results) {
+        expect(appended.ok && appended.ensure.ok && appended.ensure.result.runId).toBe(
+          after.currentRunId
+        );
+      }
+    } finally {
+      releaseCancels();
+    }
+
+    const unclaimed = triggerState.calls.length - claimed.length;
+    // The race happened: at least one triggered run lost its claim.
+    expect(unclaimed).toBeGreaterThan(0);
+    await expect
+      .poll(
+        () =>
+          db.taskRun.count({ where: { runtimeEnvironmentId: ctx.seed.envId, status: "CANCELED" } }),
+        { timeout: 5_000, message: "runs that lost their claim did not finish cancelling" }
+      )
+      .toBe(unclaimed);
+    const liveRuns = await db.taskRun.findMany({
+      where: { runtimeEnvironmentId: ctx.seed.envId, status: "PENDING" },
+      select: { id: true },
+    });
+    expect(liveRuns).toEqual([{ id: after.currentRunId }]);
+  });
+
+  // Catches: the recheck changing what an opted-in waiter on the session is completed with, or
+  // completing it again: the waiter gets the record the append wrote, once, while the run the
+  // append started is replaced.
+  postgresTest(
+    "completes an opted-in waiter once with the appended record when the recheck replaces the run",
+    async ({ prisma }) => {
+      const db = prisma as unknown as PrismaClient;
+      const ctx = await setup(db);
+      const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+      const started = endStartedRunBeforeRecordLands(db, ctx, session.id, {
+        status: "COMPLETED_SUCCESSFULLY",
+      });
+      waiters.recordFormatIds.push("waitpoint_opted_in");
+      const part = JSON.stringify(message("m2"));
+
+      const appended = await append(ctx, session, message("m2"), "part-m2");
+
+      expect(triggerState.calls).toHaveLength(2);
+      const after = await db.session.findFirstOrThrow({ where: { id: session.id } });
+      expect(after.currentRunId).not.toBe(started.runId);
+      expect(waiters.completions).toHaveLength(1);
+      const [completion] = waiters.completions;
+      expect(completion!.id).toBe("waitpoint_opted_in");
+      expect(decodeSessionRecordOutput(completion!.output.value, completion!.output.type)).toEqual({
+        seqNum: appended.ok ? appended.seq : -1,
+        id: "part-m2",
+        body: part,
+      });
+    }
+  );
+
+  // Catches: the extra look at a started run costing a run when the run is alive: the common case
+  // for every append that starts a run.
+  postgresTest("leaves a run the append started alone while it is alive", async ({ prisma }) => {
+    const db = prisma as unknown as PrismaClient;
+    const ctx = await setup(db);
+    const { session } = await sessionAfterEndedRun(db, ctx, closeMessage);
+
+    const appended = await append(ctx, session, message("m2"));
+
+    expect(appended.ok && appended.ensure.ok && appended.ensure.result.triggered).toBe(true);
+    expect(triggerState.calls).toHaveLength(1);
+    const after = await prisma.session.findFirstOrThrow({ where: { id: session.id } });
+    expect(after.currentRunVersion).toBe(session.currentRunVersion + 1);
+  });
 });
