@@ -158,7 +158,7 @@ export function PromoteDeploymentDialog({
       </DialogDescription>
       <DialogFooter>
         <DialogClose asChild>
-          <Button variant="tertiary/medium">Cancel</Button>
+          <Button variant="secondary/medium">Cancel</Button>
         </DialogClose>
         <Form
           action={`/resources/${projectId}/deployments/${deploymentShortCode}/promote`}
@@ -169,7 +169,7 @@ export function PromoteDeploymentDialog({
             name="redirectUrl"
             value={redirectPath}
             variant="primary/medium"
-            LeadingIcon={isLoading ? SpinnerWhite : ArrowPathIcon}
+            LeadingIcon={isLoading ? SpinnerWhite : undefined}
             disabled={isLoading}
             shortcut={{ modifiers: ["mod"], key: "enter" }}
           >

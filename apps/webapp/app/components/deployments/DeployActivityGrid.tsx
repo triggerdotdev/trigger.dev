@@ -1,8 +1,20 @@
-import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { Link } from "@remix-run/react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type KeyboardEvent,
+  type ReactNode,
+  type SetStateAction,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { DeploymentStatusIcon } from "~/components/runs/v3/DeploymentStatus";
 import { useLocales } from "~/components/primitives/LocaleProvider";
+import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion";
 import { cn } from "~/utils/cn";
 import { formatNumber } from "~/utils/numberFormatter";
 import { type ActivityDay, GRID_WEEKS, addDays, gridWeeks, parseDay } from "./deployActivityDays";
@@ -55,30 +67,49 @@ const LEVEL_BACKGROUND = [
 
 const LEVEL_LABEL = ["No deploys", "1 deploy", "2 to 3 deploys", "4 to 6 deploys", "7 or more"];
 
+/**
+ * Data arriving in the band fades in over the empty grid, slowly enough that the squares fill in
+ * rather than flash: 500ms, eased in and out so the change is spread across it (an ease-out does
+ * most of it in the first 100ms). `animation-duration-*`, not `duration-*`, which also sets
+ * `transition-duration`: with the default `transition-property: all`, the text would then also
+ * animate from the inherited 16px down to its own size.
+ */
+export const FADE_IN = "animate-in fade-in animation-duration-500 ease-in-out";
+
 function Square({
   size,
   filled,
   failed,
+  fadeIn,
   className,
 }: {
   size: number;
   /** 0 to 4. */
   filled: number;
   failed?: boolean;
+  /** Fade the colour in over the empty square, for squares filled as the data arrives. */
+  fadeIn?: boolean;
   className?: string;
 }) {
   return (
     <span
       aria-hidden
       className={cn("relative block overflow-hidden rounded-[2px]", className)}
-      style={{ width: size, height: size, background: LEVEL_BACKGROUND[filled] }}
+      style={{ width: size, height: size, background: LEVEL_BACKGROUND[0] }}
     >
-      {failed ? (
-        <>
-          {/* A cut in the surface colour keeps the red corner apart from the green. */}
-          <span className="absolute bottom-0 right-0 size-[82%] bg-background-bright [clip-path:polygon(100%_0,100%_100%,0_100%)]" />
-          <span className="absolute bottom-0 right-0 size-[64%] bg-error [clip-path:polygon(100%_0,100%_100%,0_100%)]" />
-        </>
+      {filled > 0 || failed ? (
+        <span
+          className={cn("absolute inset-0", fadeIn && FADE_IN)}
+          style={{ background: LEVEL_BACKGROUND[filled] }}
+        >
+          {failed ? (
+            <>
+              {/* A cut in the surface colour keeps the red corner apart from the green. */}
+              <span className="absolute bottom-0 right-0 size-[82%] bg-background-bright [clip-path:polygon(100%_0,100%_100%,0_100%)]" />
+              <span className="absolute bottom-0 right-0 size-[64%] bg-error [clip-path:polygon(100%_0,100%_100%,0_100%)]" />
+            </>
+          ) : null}
+        </span>
       ) : null}
     </span>
   );
@@ -136,6 +167,8 @@ type GridProps = {
   loadDay?: LoadDay;
   /** Names the grid for screen readers. */
   label: string;
+  /** Draw the empty grid while its data is on the way: the same frame, nothing to hover. */
+  loading?: boolean;
 };
 
 /** The grid of squares, a week per column with the oldest on the left, with keyboard movement
@@ -151,43 +184,65 @@ export function DeployGrid({
   highlighted,
   loadDay,
   label,
+  loading = false,
 }: GridProps) {
   const byDay = useMemo(() => new Map(days.map((entry) => [entry.day, entry])), [days]);
   const columns = useMemo(() => gridWeeks(today, weeks), [today, weeks]);
   const containerRef = useRef<HTMLDivElement>(null);
   // Days this grid has already read, so moving back over a square is instant.
   const [loadedDays, setLoadedDays] = useState<Record<string, DayDeployment[]>>({});
+  // The hovered or focused day, its square's middle and top and bottom edges in the viewport.
   const [hover, setHover] = useState<{
     day: string;
-    left: number;
+    x: number;
     top: number;
+    bottom: number;
   } | null>(null);
+  // The day whose square has focus. Screen readers get its card from a hidden copy, not the
+  // visible card: the pointer can move the visible one to another day while focus stays put.
+  const [focusedDay, setFocusedDay] = useState<string | null>(null);
+  const descriptionId = useId();
 
   const focusable = selectedDay ?? today;
 
-  // The hover card's deploys are read here, not in the card: Radix renders a tooltip's content
-  // twice (once hidden, for screen readers), which would ask for each day twice.
-  const hoverDay = hover?.day;
-  const hoverTotal = hoverDay ? (byDay.get(hoverDay)?.total ?? 0) : 0;
-  const hoverLoaded = hoverDay ? loadedDays[hoverDay] !== undefined : false;
-  useEffect(() => {
-    if (!loadDay || !hoverDay || hoverTotal === 0 || hoverLoaded) return;
-    // Passing over squares on the way somewhere else shouldn't ask for each of them.
-    const timer = setTimeout(() => {
-      loadDay(hoverDay)
-        .catch((): DayDeployment[] => [])
-        .then((result) => setLoadedDays((known) => ({ ...known, [hoverDay]: result })));
-    }, 120);
-    return () => clearTimeout(timer);
-  }, [loadDay, hoverDay, hoverTotal, hoverLoaded]);
+  // The cards' deploys are read here, not in the cards, so the visible card and the hidden copy
+  // share one request for a day.
+  // Days being read, so a day both cards show is asked for once.
+  const pendingDays = useRef(new Set<string>());
+  useDayDeployments(loadDay, hover?.day, byDay, loadedDays, setLoadedDays, pendingDays);
+  useDayDeployments(
+    loadDay,
+    focusedDay ?? undefined,
+    byDay,
+    loadedDays,
+    setLoadedDays,
+    pendingDays
+  );
 
   const show = (day: string, element: HTMLElement) => {
-    const container = containerRef.current;
-    if (!container) return;
     const box = element.getBoundingClientRect();
-    const origin = container.getBoundingClientRect();
-    setHover({ day, left: box.left - origin.left, top: box.top - origin.top });
+    setHover({ day, x: box.left + box.width / 2, top: box.top, bottom: box.bottom });
   };
+
+  // The card is placed from where the square was; once the page moves under it, it's somewhere
+  // else, so it goes until the pointer or focus picks a square again. Escape closes it too, on the
+  // window, since a hovered square doesn't have focus.
+  const cardOpen = hover !== null;
+  useEffect(() => {
+    if (!cardOpen) return;
+    const close = () => setHover(null);
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [cardOpen]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const current = (event.target as HTMLElement).dataset?.day;
@@ -206,12 +261,13 @@ export function DeployGrid({
     !!range && day >= range.from && day <= range.to;
 
   return (
-    <TooltipPrimitive.Provider delayDuration={0} disableHoverableContent>
+    <>
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The squares are the focusable elements; the group only moves focus between them on arrow keys and closes the hover card when the pointer leaves. */}
       <div
         ref={containerRef}
         role="group"
         aria-label={label}
+        aria-busy={loading || undefined}
         className="relative w-fit"
         onKeyDown={onKeyDown}
         onMouseLeave={() => setHover(null)}
@@ -226,7 +282,7 @@ export function DeployGrid({
           }}
         >
           {/* Down the side: weekday names. */}
-          {["Mon", "", "Wed", "", "Fri", "", ""].map((name, index) =>
+          {["Mon", "", "Wed", "", "Fri", "", "Sun"].map((name, index) =>
             name ? (
               <span
                 key={`weekday-${index}`}
@@ -260,6 +316,14 @@ export function DeployGrid({
           {columns.map((days, weekIndex) =>
             days.map((day, weekday) => {
               if (!day) return null;
+              const style = { gridColumn: weekIndex + 2, gridRow: weekday + 2 };
+              if (loading) {
+                return (
+                  <span key={day} aria-hidden style={style}>
+                    <Square size={cell} filled={0} />
+                  </span>
+                );
+              }
               const entry = byDay.get(day);
               const href = dayHref?.(entry ?? { day, total: 0 });
               const isSelected = day === selectedDay;
@@ -270,23 +334,28 @@ export function DeployGrid({
                 within(day, highlighted) && "outline outline-1 outline-warning",
                 isSelected && "outline outline-2 outline-text-bright"
               );
-              const style = { gridColumn: weekIndex + 2, gridRow: weekday + 2 };
               const common = {
                 "data-day": day,
                 "aria-label": describeDay(day, entry),
                 "aria-current": isSelected ? ("date" as const) : undefined,
+                "aria-describedby": day === focusedDay ? descriptionId : undefined,
                 tabIndex: day === focusable ? 0 : -1,
                 className,
                 style,
                 onMouseEnter: (event: { currentTarget: HTMLElement }) =>
                   show(day, event.currentTarget),
-                onFocus: (event: { currentTarget: HTMLElement }) => show(day, event.currentTarget),
+                onFocus: (event: { currentTarget: HTMLElement }) => {
+                  show(day, event.currentTarget);
+                  setFocusedDay(day);
+                },
+                onBlur: () => setFocusedDay((current) => (current === day ? null : current)),
               };
               const square = (
                 <Square
                   size={cell}
                   filled={level(entry?.deployed ?? 0)}
                   failed={(entry?.failed ?? 0) > 0}
+                  fadeIn
                 />
               );
               return href ? (
@@ -301,35 +370,144 @@ export function DeployGrid({
             })
           )}
         </div>
-        {hover ? (
-          <TooltipPrimitive.Root key={hover.day} open>
-            <TooltipPrimitive.Trigger asChild>
-              <span
-                aria-hidden
-                className="pointer-events-none absolute"
-                style={{ left: hover.left, top: hover.top, width: cell, height: cell }}
-              />
-            </TooltipPrimitive.Trigger>
-            <TooltipPrimitive.Portal>
-              <TooltipPrimitive.Content
-                side="top"
-                sideOffset={6}
-                collisionPadding={8}
-                className="pointer-events-none z-50 w-64 rounded border border-grid-bright bg-background-bright px-3 py-2.5 text-xs shadow-md"
-              >
-                <DayCard
-                  day={hover.day}
-                  entry={byDay.get(hover.day)}
-                  deployments={loadDay ? loadedDays[hover.day] : undefined}
-                  hasList={!!loadDay}
-                />
-              </TooltipPrimitive.Content>
-            </TooltipPrimitive.Portal>
-          </TooltipPrimitive.Root>
-        ) : null}
       </div>
-    </TooltipPrimitive.Provider>
+      {hover
+        ? createPortal(
+            <DayCardFrame x={hover.x} top={hover.top} bottom={hover.bottom}>
+              <DayCard
+                day={hover.day}
+                entry={byDay.get(hover.day)}
+                deployments={loadDay ? loadedDays[hover.day] : undefined}
+                hasList={!!loadDay}
+              />
+            </DayCardFrame>,
+            document.body
+          )
+        : null}
+      {focusedDay ? (
+        <div id={descriptionId} className="sr-only">
+          <DayCard
+            day={focusedDay}
+            entry={byDay.get(focusedDay)}
+            deployments={loadDay ? loadedDays[focusedDay] : undefined}
+            hasList={!!loadDay}
+          />
+        </div>
+      ) : null}
+    </>
   );
+}
+
+const CARD_WIDTH = 256;
+/** Between the square and the card. */
+const CARD_OFFSET = 6;
+/** The least room kept between the card and the window's sides. */
+const VIEWPORT_PADDING = 8;
+/** Quick, and the band's curve: a fast start that settles. */
+const CARD_MOTION = "150ms cubic-bezier(0.32, 0.72, 0, 1)";
+
+/**
+ * The day card: under its square, one card for the whole grid. Moving to another square glides it
+ * there and changes what's in it, and its height follows the new content, rather than a new card
+ * opening each time. Under the square, a change of height only moves the bottom edge.
+ * The pointer goes through it, so the squares under it can still be hovered, and so it can't be
+ * scrolled: where it would run past the bottom of the window it goes above the square, and where
+ * neither side has room it moves up until it fits.
+ */
+function DayCardFrame({
+  x,
+  top,
+  bottom,
+  children,
+}: {
+  x: number;
+  /** The square's top and bottom edges. */
+  top: number;
+  bottom: number;
+  children: ReactNode;
+}) {
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number>();
+  // Where it first opens it's just there; it glides only between squares.
+  const [settled, setSettled] = useState(false);
+  const reduceMotion = usePrefersReducedMotion();
+
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const measure = () => setHeight(content.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setSettled(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  const left = Math.max(
+    VIEWPORT_PADDING,
+    Math.min(x - CARD_WIDTH / 2, window.innerWidth - CARD_WIDTH - VIEWPORT_PADDING)
+  );
+  // Above, the top follows the height, so a change of height moves the top edge and the bottom
+  // stays by the square.
+  // The content's height and the 1px border above and below it.
+  const cardHeight = (height ?? 0) + 2;
+  const below = bottom + CARD_OFFSET;
+  const above = top - CARD_OFFSET - cardHeight;
+  const lowest = window.innerHeight - VIEWPORT_PADDING - cardHeight;
+  const y =
+    below <= lowest
+      ? below
+      : above >= VIEWPORT_PADDING
+        ? above
+        : Math.max(VIEWPORT_PADDING, lowest);
+
+  return (
+    <div
+      // Screen readers get the focused square's card from a hidden copy in the grid.
+      aria-hidden
+      className="pointer-events-none fixed left-0 top-0 z-50 box-content overflow-hidden rounded border border-grid-bright bg-background-bright shadow-md"
+      style={{
+        width: CARD_WIDTH,
+        height,
+        transform: `translate3d(${left}px, ${y}px, 0)`,
+        transition:
+          settled && !reduceMotion ? `transform ${CARD_MOTION}, height ${CARD_MOTION}` : "none",
+      }}
+    >
+      <div ref={contentRef} className="px-3 py-2.5 text-xs">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Reads a day's deploys for a card, once, and not for squares the pointer only passes over. */
+function useDayDeployments(
+  loadDay: LoadDay | undefined,
+  day: string | undefined,
+  byDay: Map<string, ActivityDay>,
+  loadedDays: Record<string, DayDeployment[]>,
+  setLoadedDays: Dispatch<SetStateAction<Record<string, DayDeployment[]>>>,
+  pendingDays: { current: Set<string> }
+) {
+  const total = day ? (byDay.get(day)?.total ?? 0) : 0;
+  const loaded = day ? loadedDays[day] !== undefined : false;
+  useEffect(() => {
+    if (!loadDay || !day || total === 0 || loaded) return;
+    const timer = setTimeout(() => {
+      if (pendingDays.current.has(day)) return;
+      pendingDays.current.add(day);
+      loadDay(day)
+        .catch((): DayDeployment[] => [])
+        .then((result) => setLoadedDays((known) => ({ ...known, [day]: result })))
+        .finally(() => pendingDays.current.delete(day));
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [loadDay, day, total, loaded, setLoadedDays, pendingDays]);
 }
 
 function firstDay(days: (string | null)[]) {

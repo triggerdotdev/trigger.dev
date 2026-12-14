@@ -255,7 +255,8 @@ export function TabButton({
   return (
     <button
       className={cn(
-        "group/tab flex flex-col items-center focus-custom",
+        // A <button>, so it needs the pointer set: Tailwind v4 gives buttons the default cursor.
+        "group/tab flex cursor-pointer flex-col items-center focus-custom",
         title ? "h-full" : "pt-1",
         className,
         props.disabled && "pointer-events-none opacity-50"

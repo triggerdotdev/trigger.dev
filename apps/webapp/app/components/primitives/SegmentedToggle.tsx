@@ -1,5 +1,6 @@
 import { motion } from "framer-motion";
-import { useId, useRef, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion";
 import { cn } from "~/utils/cn";
 
 export type SegmentedToggleSegment<T extends string> = {
@@ -29,23 +30,6 @@ const SIZES = {
   small: { group: "h-6 text-xs", segment: "h-5 px-1.5" },
   medium: { group: "h-8 text-sm", segment: "h-6 px-2" },
 };
-
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-
-function subscribeReducedMotion(onChange: () => void) {
-  if (typeof window === "undefined" || !window.matchMedia) return () => {};
-  const query = window.matchMedia(REDUCED_MOTION_QUERY);
-  query.addEventListener?.("change", onChange);
-  return () => query.removeEventListener?.("change", onChange);
-}
-
-function usePrefersReducedMotion(): boolean {
-  return useSyncExternalStore(
-    subscribeReducedMotion,
-    () => Boolean(window.matchMedia?.(REDUCED_MOTION_QUERY).matches),
-    () => false
-  );
-}
 
 const SECONDS = 0.2;
 

@@ -29,6 +29,18 @@ function daysBetween(from: string, to: string): number {
   return Math.round((parseDay(to).getTime() - parseDay(from).getTime()) / DAY_MS);
 }
 
+/** The calendar day (YYYY-MM-DD) it is in the time zone. Throws on a name the runtime doesn't know. */
+export function calendarDayIn(timeZone: string, now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((entry) => entry.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
 /** Monday first: deploys are weekday work, so the weekend sits together at the end of a week. */
 function weekdayIndex(day: string): number {
   return (parseDay(day).getUTCDay() + 6) % 7;

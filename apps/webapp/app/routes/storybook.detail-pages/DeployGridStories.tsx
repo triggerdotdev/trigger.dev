@@ -98,6 +98,11 @@ export function DeployGridStory() {
           />
         </div>
       </StorySubSection>
+      <StorySubSection title="While its data loads: the grid, labels and key, empty; the numbers fade in when it arrives">
+        <div className="overflow-hidden rounded-sm border border-grid-bright">
+          <DeployActivityBand today={TODAY} />
+        </div>
+      </StorySubSection>
       <StorySubSection title="An environment that hasn't deployed in the last 12 months">
         <div className="overflow-hidden rounded-sm border border-grid-bright">
           <DeployActivityBand today={TODAY} days={[]} />

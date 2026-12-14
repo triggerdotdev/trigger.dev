@@ -110,8 +110,12 @@ export function DeploymentFilters({
 }: {
   /** Whether the activity grid is shown above the list, and the switch that changes it. */
   showActivity: boolean;
-  onShowActivity: (show: boolean) => void;
+  /** `fromKeyboard` when the shortcut, Space or Enter flipped the switch rather than a pointer. */
+  onShowActivity: (show: boolean, fromKeyboard: boolean) => void;
 }) {
+  // A pointer's click counts its clicks; one from the keyboard or the shortcut has none. The
+  // switch's own click handler runs after this one and calls onCheckedChange.
+  const activityFromKeyboard = useRef(false);
   const location = useOptimisticLocation();
   const searchParams = new URLSearchParams(location.search);
   const day = searchParams.get("day");
@@ -144,7 +148,10 @@ export function DeploymentFilters({
         }
         checked={showActivity}
         shortcut={activityShortcut}
-        onCheckedChange={onShowActivity}
+        onClick={(event) => {
+          activityFromKeyboard.current = event.detail === 0;
+        }}
+        onCheckedChange={(checked) => onShowActivity(checked, activityFromKeyboard.current)}
       />
       {day && isCalendarDay(day) ? (
         <AppliedFilter

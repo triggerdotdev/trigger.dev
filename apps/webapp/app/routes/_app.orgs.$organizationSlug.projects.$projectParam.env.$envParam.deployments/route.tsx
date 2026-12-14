@@ -276,12 +276,16 @@ export default function Page() {
   const navigate = useNavigate();
 
   // The activity grid is hidden until asked for; the choice is saved in the UI preferences cookie.
-  // While the save is on its way the switch shows what was asked for.
+  // After that the switch is what counts, not the cookie: a reload of the list that was already
+  // on its way when the switch changed would bring back the old choice for a moment.
   const activityFetcher = useFetcher();
-  const requestedActivity = activityFetcher.formData?.get("show");
-  const showActivity =
-    typeof requestedActivity === "string" ? requestedActivity === "true" : savedShowActivity;
-  const setShowActivity = (show: boolean) =>
+  const [showActivity, setShowActivityState] = useState(savedShowActivity);
+  // The grid opens and closes with an animation, except from the keyboard: keyboard actions are
+  // repeated often, and an animation there only slows them down.
+  const [activityFromKeyboard, setActivityFromKeyboard] = useState(false);
+  const setShowActivity = (show: boolean, fromKeyboard: boolean) => {
+    setShowActivityState(show);
+    setActivityFromKeyboard(fromKeyboard);
     activityFetcher.submit(
       { show: String(show) },
       {
@@ -289,6 +293,7 @@ export default function Page() {
         action: `/resources${v3EnvironmentPath(organization, project, environment)}/deployments/activity`,
       }
     );
+  };
 
   useAutoRevalidate({ interval: autoReloadPollIntervalMs, onFocus: true });
 
@@ -341,7 +346,11 @@ export default function Page() {
                   showPageNumbers={false}
                 />
               </div>
-              {showActivity ? <DeploymentsActivityBand timeZone={timeZone} /> : null}
+              <DeploymentsActivityBand
+                open={showActivity}
+                instant={activityFromKeyboard}
+                timeZone={timeZone}
+              />
               <Table containerClassName="grow">
                 <TableHeader>
                   <TableRow>

@@ -55,9 +55,9 @@ type PageTitleProps = {
   accessory?: ReactNode;
 };
 
-// Plain text links, so a crumb's label sits in the same place whether it's a link or not.
-const crumbLinkClassName =
-  "text-text-dimmed underline-offset-2 transition focus-custom hover:text-text-bright hover:underline";
+// Plain text links, so a crumb's label sits in the same place whether it's a link or not. A hover
+// brightens it, without an underline.
+const crumbLinkClassName = "text-text-dimmed transition focus-custom hover:text-text-bright";
 
 export function PageTitle({
   title,

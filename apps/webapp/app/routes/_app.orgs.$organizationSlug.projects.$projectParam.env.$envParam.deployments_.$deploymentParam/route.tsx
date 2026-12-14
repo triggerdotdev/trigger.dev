@@ -395,7 +395,7 @@ export default function Page() {
             to: `${v3DeploymentsPath(organization, project, environment)}${
               page ? `?page=${page}` : ""
             }`,
-            text: "Deployments",
+            text: "Deploys",
           }}
         />
         <PageAccessories>
@@ -418,7 +418,6 @@ export default function Page() {
               tabs={DEPLOYMENT_TABS.filter((id) => tabIds.includes(id)).map((id) => ({
                 id,
                 label: TAB_LABELS[id],
-                count: id === "tasks" ? formatNumber(deployment.tasks?.length ?? 0) : undefined,
               }))}
               activeTab={tab}
               onTabChange={(next) => setTab(next, { cursor: undefined, direction: undefined })}
@@ -622,7 +621,7 @@ function DeploymentHeader({
     </DialogAction>
   ) : canBePromoted ? (
     <DialogAction
-      label="Promote"
+      label="Promote…"
       icon={PromoteIcon}
       allowed={canWriteDeployments}
       deniedReason="You don't have permission to promote deployments"
@@ -652,7 +651,8 @@ function DeploymentHeader({
   return (
     <DetailHeader
       icon={DeploymentsIcon}
-      iconClassName="text-deployments"
+      // One size up from the detail header's default.
+      iconClassName="size-6 text-deployments"
       title={deployment.version}
       badges={
         isCurrent ? (
@@ -675,10 +675,12 @@ function DeploymentHeader({
         />,
         ...(deployment.git
           ? [
-              <span key="git" className="inline-flex items-center gap-1">
-                <GitBranchIcon className="size-3" />
-                {deployment.git.branchName}
-                <code className="font-mono">{deployment.git.shortSha}</code>
+              // A long branch truncates, so the id and its copy button keep their room. When the line
+              // is narrower still, the slot clips rather than drawing over the next fact.
+              <span key="git" className="inline-flex min-w-0 items-center gap-1 overflow-hidden">
+                <GitBranchIcon className="size-3 flex-none" />
+                <span className="truncate">{deployment.git.branchName}</span>
+                <code className="flex-none font-mono">{deployment.git.shortSha}</code>
               </span>,
             ]
           : []),

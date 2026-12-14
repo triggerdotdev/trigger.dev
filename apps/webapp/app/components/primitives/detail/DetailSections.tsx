@@ -1,14 +1,13 @@
-import {
-  ArrowPathIcon,
-  CheckIcon,
-  ExclamationTriangleIcon,
-  XMarkIcon,
-} from "@heroicons/react/20/solid";
+import { ArrowPathIcon } from "@heroicons/react/20/solid";
 import { motion } from "framer-motion";
+import { CheckMarkCircleIcon } from "~/assets/icons/CheckMarkCircleIcon";
+import { DashCircleIcon } from "~/assets/icons/DashCircleIcon";
+import { XCircleIcon } from "~/assets/icons/XCircleIcon";
 import { type CSSProperties, type ReactNode } from "react";
 import { cn } from "~/utils/cn";
 import { formatNumber } from "~/utils/numberFormatter";
 import { Button } from "../Buttons";
+import { variantClasses as calloutVariants } from "../Callout";
 import { Header3 } from "../Headers";
 import { Paragraph } from "../Paragraph";
 import { Spinner } from "../Spinner";
@@ -193,10 +192,12 @@ export function ActivityTimeline({
         {steps.map((step, index) => (
           <li
             key={index}
-            className="relative grid grid-cols-[1.375rem_minmax(0,1fr)_auto] gap-3 pb-4 last:pb-0"
+            className="relative grid grid-cols-[1.125rem_minmax(0,1fr)_auto] gap-3 pb-4 last:pb-0"
           >
+            {/* From just under this step's mark to just above the next one's, 3px clear of each:
+                a mark starts 2px down its row and is 18px tall. */}
             {index < steps.length - 1 ? (
-              <span className="absolute bottom-0 left-[0.656rem] top-[1.375rem] w-px bg-grid-bright" />
+              <span className="absolute bottom-px left-[0.53125rem] top-[1.4375rem] w-px bg-grid-bright" />
             ) : null}
             <StepMark status={step.status} />
             <div className="min-w-0">
@@ -231,36 +232,22 @@ export function ActivityTimeline({
   );
 }
 
+/** An 18px mark, centred on the title's first line. */
 function StepMark({ status }: { status: ActivityStepStatus }) {
-  const base = "relative z-1 grid size-[1.3125rem] place-items-center rounded-full border";
+  const base = "mt-0.5 size-[1.125rem]";
   switch (status) {
     case "ok":
-      return (
-        <span className={cn(base, "border-success/50 bg-background-bright text-success")}>
-          <CheckIcon className="size-3.5" />
-        </span>
-      );
+      return <CheckMarkCircleIcon className={cn(base, "text-success")} />;
     case "fail":
-      return (
-        <span className={cn(base, "border-error/60 bg-error/10 text-error")}>
-          <XMarkIcon className="size-3.5" />
-        </span>
-      );
+      return <XCircleIcon className={cn(base, "text-error")} />;
     case "running":
-      return (
-        <span className={cn(base, "border-pending/60 bg-background-bright")}>
-          <Spinner className="size-3 text-pending" />
-        </span>
-      );
+      return <Spinner className={cn(base, "text-pending")} />;
     case "pending":
-      return (
-        <span className={cn(base, "border-border-bright bg-background-bright text-text-faint")}>
-          <span className="h-px w-2 bg-current" />
-        </span>
-      );
+      return <DashCircleIcon className={cn(base, "text-text-faint")} />;
   }
 }
 
+/** Styled as an error `Callout`, with a title over the message and room for an action. */
 function FailureCallout({
   title,
   description,
@@ -270,12 +257,24 @@ function FailureCallout({
   description?: ReactNode;
   action?: ReactNode;
 }) {
+  const error = calloutVariants.error;
   return (
-    <div className="flex items-start gap-2.5 rounded bg-error/8 px-3 py-2.5" role="alert">
-      <ExclamationTriangleIcon className="mt-0.5 size-4 flex-none text-error" />
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium text-error">{title}</div>
-        {description ? <div className="text-xs text-text-bright/80">{description}</div> : null}
+    <div
+      role="alert"
+      className={cn(
+        "flex w-full items-start gap-2 rounded-md border pl-2 pr-2 shadow-md backdrop-blur-xs",
+        action ? "py-2" : "py-2.5",
+        error.className
+      )}
+    >
+      {/* With an action, the icon and title drop 2px to sit centred on its small button, as in
+          Callout. */}
+      <div className={cn("flex min-w-0 flex-1 items-start gap-2.5", action && "pt-0.5")}>
+        {error.icon}
+        <div className={cn("min-w-0 flex-1", error.textColor)}>
+          <div className="text-sm font-medium leading-5">{title}</div>
+          {description ? <div className="text-xs">{description}</div> : null}
+        </div>
       </div>
       {action ? <div className="flex flex-none items-center gap-1.5">{action}</div> : null}
     </div>

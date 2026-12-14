@@ -209,22 +209,26 @@ export function DetailHeader({
             : "text-lg font-semibold leading-6 tracking-tight"
         )}
       />
-      {friendlyId ? <IdCopy value={friendlyId} /> : null}
       {badges ? <div className="flex flex-none items-center gap-1.5">{badges}</div> : null}
       {status ? <div className="flex flex-none items-center text-sm">{status}</div> : null}
     </div>
   );
 
+  // The facts, then the id in full. The id truncates when the line runs out of room, and its copy
+  // button doesn't.
+  const rowItems = friendlyId ? [...metaItems, <IdCopy key="id" value={friendlyId} />] : metaItems;
   const metaRow =
-    metaItems.length > 0 ? (
-      <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-xs text-text-dimmed">
-        {metaItems.map((item, index) => (
+    rowItems.length > 0 ? (
+      // The padding, cancelled by the margin, gives the id's copy button room inside the clip.
+      <div className="-my-1 flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap py-1 text-xs text-text-dimmed">
+        {rowItems.map((item, index) => (
           <Fragment key={index}>
             {index > 0 ? (
               <span className="size-[3px] flex-none rounded-full bg-surface-control-hover" />
             ) : null}
-            {/* Only an item that truncates gives way when the line runs out of room. */}
-            <span className="flex shrink-0 items-center gap-1 has-[.truncate]:min-w-0 has-[.truncate]:shrink">
+            {/* Only an item that truncates gives way when the line runs out of room, and never the
+                first: it's a short label for what kind of thing this is, such as its environment. */}
+            <span className="flex shrink-0 items-center gap-1 has-[.truncate]:min-w-0 has-[.truncate]:shrink first:has-[.truncate]:shrink-0">
               {item}
             </span>
           </Fragment>
@@ -257,7 +261,7 @@ export function DetailHeader({
   // Icon as tall as the title and facts beside it (46px); actions on the facts' line; a rule
   // separates the header from the tabs.
   return (
-    <div className="flex items-end gap-4 border-b border-grid-bright bg-background-bright px-4 pb-3 pt-3.5">
+    <div className="group/detail-header flex items-end gap-4 border-b border-grid-bright bg-background-bright px-4 pb-3 pt-3.5">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="grid size-[46px] flex-none place-items-center rounded-md bg-background-hover">
           <Icon icon={icon} className={cn("size-5", iconClassName)} />
@@ -272,41 +276,45 @@ export function DetailHeader({
   );
 }
 
-/** Click to copy; the tooltip shows the full id. */
+/**
+ * The id in full on the facts' line, with the same copy button as the rail's id. The button shows
+ * while the pointer is anywhere over the header, or while it has focus, and stays once copied.
+ */
 function IdCopy({ value }: { value: string }) {
   const { copy, copied } = useCopy(value);
   return (
-    <SimpleTooltip
-      asChild
-      tabbable
-      disableHoverableContent
-      button={
-        <button
-          type="button"
-          onClick={copy}
-          aria-label={`Copy ID ${value}`}
-          className={cn(
-            "flex flex-none items-center gap-1 rounded transition-colors focus-custom",
-            "size-6 justify-center text-text-faint hover:bg-background-hover hover:text-text-bright",
-            copied && "text-success hover:text-success"
-          )}
-        >
-          {copied ? (
-            <ClipboardCheckIcon className={"size-3.5"} />
-          ) : (
-            <ClipboardIcon className={"size-3.5"} />
-          )}
-        </button>
-      }
-      content={
-        <span className="flex flex-col gap-0.5">
-          <span className="font-mono text-xs text-text-bright">{value}</span>
-          <span className="text-[0.6875rem] text-text-dimmed">
-            {copied ? "Copied" : "Click to copy"}
-          </span>
-        </span>
-      }
-    />
+    <>
+      <span className="truncate font-mono">{value}</span>
+      <SimpleTooltip
+        asChild
+        tabbable
+        disableHoverableContent
+        delayDuration={0}
+        button={
+          <button
+            type="button"
+            onClick={copy}
+            aria-label={copied ? "Copied" : `Copy ID ${value}`}
+            className={cn(
+              // As tall as the line in the layout, so the row doesn't grow for it.
+              "-my-1 flex size-6 flex-none items-center justify-center rounded border border-border-bright bg-background-hover transition-opacity focus-custom",
+              "opacity-0 group-hover/detail-header:opacity-100 focus-visible:opacity-100",
+              copied
+                ? "text-green-500 opacity-100"
+                : "text-text-dimmed hover:bg-background-raised hover:text-text-bright"
+            )}
+          >
+            {copied ? (
+              <ClipboardCheckIcon className="size-3.5" />
+            ) : (
+              <ClipboardIcon className="size-3.5" />
+            )}
+          </button>
+        }
+        content={copied ? "Copied!" : "Copy"}
+        className="font-sans"
+      />
+    </>
   );
 }
 

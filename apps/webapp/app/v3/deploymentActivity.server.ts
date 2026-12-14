@@ -1,6 +1,6 @@
 import { CalendarDate } from "@internationalized/date";
 import { Prisma, WorkerDeploymentStatus } from "@trigger.dev/database";
-import { addDays } from "~/components/deployments/deployActivityDays";
+import { addDays, calendarDayIn } from "~/components/deployments/deployActivityDays";
 import type { PrismaClientOrTransaction } from "~/db.server";
 import { isValidTimeZone } from "~/utils/timezones.server";
 
@@ -37,18 +37,6 @@ export function safeTimeZone(timeZone: string | null | undefined): string {
  * that uses the system's zone data, `AT TIME ZONE 'Asia/Calcutta'` (what Chrome reports for India)
  * is an error. So the queries only ever get instants.
  */
-
-/** The calendar day (YYYY-MM-DD) it is in the time zone. */
-function calendarDayIn(timeZone: string, now: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
-  const part = (type: string) => parts.find((entry) => entry.type === type)?.value;
-  return `${part("year")}-${part("month")}-${part("day")}`;
-}
 
 /**
  * The instant a calendar day starts in the time zone. Where a clock change makes midnight happen
