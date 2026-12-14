@@ -313,6 +313,7 @@ export class RunEngine {
       masterQueueCooloffPeriodMs: options.queue?.masterQueueCooloffPeriodMs,
       masterQueueCooloffCountThreshold: options.queue?.masterQueueCooloffCountThreshold,
       masterQueueCooloffOverrides: options.queue?.masterQueueCooloffOverrides,
+      ckMaxRunsPerKey: options.queue?.ckMaxRunsPerKey,
       masterQueueConsumerDequeueCount: options.queue?.masterQueueConsumerDequeueCount,
       processWorkerQueueDebounceMs: options.queue?.processWorkerQueueDebounceMs,
       scriptMetricsEnabled: options.queue?.scriptMetricsEnabled,

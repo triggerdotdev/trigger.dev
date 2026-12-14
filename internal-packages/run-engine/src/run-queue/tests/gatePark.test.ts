@@ -1286,8 +1286,8 @@ describe("gate park", () => {
         expect(await dequeueUntilServed(queue, 3_000)).toEqual(["a0"]);
         expect(parkCalls).toEqual([]);
         expect(dequeueArgCounts.length).toBeGreaterThan(0);
-        // 13 keys; 17 args: 14 base, 2 worker queue push, metricsEnabled.
-        expect(new Set(dequeueArgCounts)).toEqual(new Set([13 + 17]));
+        // 13 keys; 18 args: 14 base, 2 worker queue push, max runs per key, metricsEnabled.
+        expect(new Set(dequeueArgCounts)).toEqual(new Set([13 + 18]));
 
         on = true;
         await ack(queue, "a0");
@@ -1630,6 +1630,36 @@ describe("gate park", () => {
       await parking.quit();
     }
   });
+
+  // Catches: a gate block during a top-up round counting none of the sub-queues still to be
+  // read in the call, so a backlog that should park takes the 1s retry without a waiter.
+  redisTest(
+    "a gate block during top-up counts the sub-queues still to be read",
+    async ({ redisContainer }) => {
+      const queue = createQueue(redisContainer, { rechecksPerSecond: 3 }, true, {
+        ckMaxRunsPerKey: () => 10,
+      });
+      try {
+        await queue.updateQueueConcurrencyLimits(env, QUEUE, 50);
+        await queue.updateQueueConcurrencyLimits(env, GATE, 6);
+        const t0 = Date.now() - 100_000;
+        for (let k = 0; k < 4; k++) {
+          for (let i = 0; i < 5; i++) {
+            await enqueue(queue, `s${k}-${i}`, `s${k}`, t0 + k * 10 + i, A);
+          }
+        }
+        // The first pass admits one run a key (4 of the pool's 6). The top-up round admits one
+        // more for s0 and s1, then s2 blocks with s3 still to read and s0, s1 due for another
+        // round: 3 waiting, at the rate, so s2 and s3 park on the pool, as do s0 and s1 when
+        // their next round finds the pool full.
+        const served = await dequeueDue(queue, redisContainer);
+        expect(served.sort()).toEqual(["s0-0", "s0-1", "s1-0", "s1-1", "s2-0", "s3-0"]);
+        expect(await raw(redisContainer, (redis) => redis.zcard(waiters()))).toBe(4);
+      } finally {
+        await queue.quit();
+      }
+    }
+  );
 });
 
 // A slot freed on another queue: a release schedules processing of its own queue only, so

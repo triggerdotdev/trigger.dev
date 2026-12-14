@@ -187,6 +187,9 @@ function createRunEngine() {
           periodMs: globalFlags?.[FEATURE_FLAG.masterQueueCooloffPeriodMs],
         };
       },
+      // Read on every concurrency-key dequeue from the in-memory flag snapshot. Unset takes one
+      // run a key per call.
+      ckMaxRunsPerKey: () => globalFlagsRegistry.current()?.[FEATURE_FLAG.ckDequeueMaxRunsPerKey],
       masterQueueConsumerDequeueCount: env.RUN_ENGINE_MASTER_QUEUE_CONSUMER_DEQUEUE_COUNT,
       concurrencySweeper: {
         scanSchedule: env.RUN_ENGINE_CONCURRENCY_SWEEPER_SCAN_SCHEDULE,

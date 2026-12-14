@@ -90,6 +90,7 @@ export const FEATURE_FLAG = {
   masterQueueConsumersIntervalMs: "masterQueueConsumersIntervalMs",
   masterQueueCooloffCountThreshold: "masterQueueCooloffCountThreshold",
   masterQueueCooloffPeriodMs: "masterQueueCooloffPeriodMs",
+  ckDequeueMaxRunsPerKey: "ckDequeueMaxRunsPerKey",
   enqueueFastPathRollout: "enqueueFastPathRollout",
   enqueueFastPathEnabled: "enqueueFastPathEnabled",
   deployCliVersionEnforcedFrom: "deployCliVersionEnforcedFrom",
@@ -350,6 +351,9 @@ export const FeatureFlagCatalog = {
   // same bounds.
   [FEATURE_FLAG.masterQueueCooloffCountThreshold]: z.coerce.number().int().min(1).max(100),
   [FEATURE_FLAG.masterQueueCooloffPeriodMs]: z.coerce.number().int().min(1_000).max(300_000),
+  // Global only. Most runs one concurrency key may take in a dequeue call; read per call so it
+  // changes without a restart. Unset: 1.
+  [FEATURE_FLAG.ckDequeueMaxRunsPerKey]: z.coerce.number().int().min(1).max(100),
   // Global only. Per worker group master queue, the percentage of deployed runs that may take the
   // enqueue fast path. An entry overrides that group's enableFastPath in both directions; a group
   // without an entry follows its own setting. Set one group at a time through the worker group
@@ -478,6 +482,8 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.masterQueueConsumersIntervalMs,
   FEATURE_FLAG.masterQueueCooloffCountThreshold,
   FEATURE_FLAG.masterQueueCooloffPeriodMs,
+  // Read per concurrency-key dequeue from the global flag snapshot only.
+  FEATURE_FLAG.ckDequeueMaxRunsPerKey,
   // Read per trigger from the global flag snapshot only.
   FEATURE_FLAG.enqueueFastPathRollout,
   // Read per deploy access check from the global flag snapshot only.
@@ -511,6 +517,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.masterQueueConsumersIntervalMs]: "ignored",
   [FEATURE_FLAG.masterQueueCooloffCountThreshold]: "ignored",
   [FEATURE_FLAG.masterQueueCooloffPeriodMs]: "ignored",
+  [FEATURE_FLAG.ckDequeueMaxRunsPerKey]: "ignored",
   [FEATURE_FLAG.enqueueFastPathRollout]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",

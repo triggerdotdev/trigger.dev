@@ -1888,6 +1888,14 @@ export type RunQueueOptions = {
       maxMs?: () => number | undefined;
     };
   };
+  /**
+   * Read on every concurrency-key dequeue: the most runs one concurrency key may take in a
+   * call. 1 (the default, and what an unset, non-finite or throwing read gives) takes one run a
+   * key. Above 1, the budget the first pass leaves goes to the keys that took a run in it, in
+   * even shares, so a queue with fewer busy keys than the call's budget is not held to one run a
+   * key per call. Clamped to 1-100.
+   */
+  ckMaxRunsPerKey?: () => number | undefined;
   workerOptions?: {
     pollIntervalMs?: number;
     immediatePollIntervalMs?: number;
@@ -4366,6 +4374,21 @@ export class RunQueue {
   }
 
   /** ARGV for workerQueuePushHelpersLua: the overrides JSON and the unprefixed worker queue key prefix. */
+  #ckMaxRunsPerKey(): number {
+    let value: number | undefined;
+    try {
+      value = this.options.ckMaxRunsPerKey?.();
+    } catch (error) {
+      this.logger.error("Failed to read the concurrency-key max runs per key", {
+        error,
+        service: this.name,
+      });
+      return 1;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+    return Math.min(100, Math.max(1, Math.floor(value)));
+  }
+
   #workerQueuePushArgs(): [string, string] {
     return [this.workerQueueResolver.overridesJson(), this.keys.workerQueueKey("")];
   }
@@ -5004,6 +5027,9 @@ export class RunQueue {
       const lengthCounterKey = this.keys.queueLengthCounterKeyFromQueue(ckWildcardQueue);
       const runningCounterKey = this.keys.queueRunningCounterKeyFromQueue(ckWildcardQueue);
 
+      const maxRunsPerKey = this.#ckMaxRunsPerKey();
+      span.setAttribute("max_runs_per_key", maxRunsPerKey);
+
       const metricsGaugeArg = this.#queueMetricsGaugeArg();
       // Only the parking script takes the park rate and longest park.
       const parking = this.#gateParkOn();
@@ -5045,6 +5071,7 @@ export class RunQueue {
         ...this.reconcileArgs,
         this.gateSkipAheadArg,
         ...this.#workerQueuePushArgs(),
+        String(maxRunsPerKey),
         ...argsTail
       );
 
@@ -7256,6 +7283,9 @@ local reconcileMaxPasses = tonumber(ARGV[13]) or 2
 -- Skip-ahead: how many candidate windows a call may read when gate-blocked sub-queues do
 -- not count against the window. 0 leaves the read and the window as they were.
 local skipAheadMult = tonumber(ARGV[14]) or 0
+-- Most runs one concurrency key may take in this call. 1 takes one run a key. Above 1, budget
+-- the first pass leaves goes to the keys that took a run in it (see __nextWork).
+local maxPerKey = math.max(1, math.floor(tonumber(ARGV[17]) or 1))
 ${workerQueuePushStateLua()}
 local __hints = nil
 if skipAheadMult > 0 and gatesEnabled then __hints = {} end
@@ -7278,7 +7308,7 @@ ${parkLua(`
 -- rate (its parkBusy marker, which wakes never remove), so the last keys of a draining backlog
 -- keep being woken as slots free. Parks below the rate do not extend the marker or the waiters'
 -- expiry, so a pool returns to the retry once that backlog is over.
-local parkRate, parkMaxMs = tonumber(ARGV[17]), tonumber(ARGV[18])
+local parkRate, parkMaxMs = tonumber(ARGV[18]), tonumber(ARGV[19])
 local parkedCount = nil
 local poolBusy = {}
 local envMarked = {}
@@ -7489,13 +7519,64 @@ ${gateParts.admit}
 local results = {}
 local dequeuedCount = 0
 
-for candidate, ckQueueName in ipairs(ckQueues) do
-  if dequeuedCount >= actualMaxCount or windowLeft <= 0 or candidate > readCount then
+-- Re-scores a sub-queue in the index at its oldest run, or drops it when it is empty.
+local function __rescore(fullQueueKey, ckQueueName)
+  local earliest = redis.call('ZRANGE', fullQueueKey, 0, 0, 'WITHSCORES')
+  if #earliest == 0 then
+    redis.call('ZREM', ckIndexKey, ckQueueName)
+  else
+    redis.call('ZADD', ckIndexKey, earliest[2], ckQueueName)
+  end
+end
+
+-- Top-up state. nextRound holds the keys that took every run they asked for, in the order they
+-- were read. takenByKey counts each key's runs in this call. A key waiting for another round is
+-- re-scored once, when it is done (rescoreLater), instead of after every read.
+local nextRound, takenByKey, rescoreLater, rescoreOrder = {}, {}, {}, {}
+local round, roundIndex, firstPassIndex, roundShare = nil, 0, 0, 0
+
+-- The next sub-queue to read and how many runs to ask it for, or nil when the call is done.
+-- The first pass reads the window in score order and asks each sub-queue for one run, as it
+-- always has. While budget is left, rounds over the keys that filled their ask follow. A round's
+-- share is fixed when it starts, so a key that takes less leaves the rest to the next round
+-- for every key, not only to the keys after it. Each key is capped at maxPerKey runs a call.
+-- The last value is how many read sub-queues are still due and unhandled, for parking.
+local function __nextWork()
+  if round == nil then
+    firstPassIndex = firstPassIndex + 1
+    local name = ckQueues[firstPassIndex]
+    if name and dequeuedCount < actualMaxCount and windowLeft > 0 and firstPassIndex <= readCount then
+      return firstPassIndex, name, 1, #ckQueues - firstPassIndex + 1
+    end
+    round = {}
+  end
+  while true do
+    roundIndex = roundIndex + 1
+    local entry = round[roundIndex]
+    if entry == nil then
+      if #nextRound == 0 or dequeuedCount >= actualMaxCount then return nil end
+      round, nextRound, roundIndex = nextRound, {}, 0
+      roundShare = math.max(1, math.floor((actualMaxCount - dequeuedCount) / #round))
+    else
+      local left = actualMaxCount - dequeuedCount
+      if left <= 0 then return nil end
+      local take = math.min(roundShare, left, maxPerKey - takenByKey[entry[2]])
+      if take > 0 then return entry[1], entry[2], take, #round - roundIndex + #nextRound end
+    end
+  end
+end
+
+while true do
+  local candidate, ckQueueName, takeCount, dueUnread = __nextWork()
+  if candidate == nil then
     break
-  end${parkLua(`
+  end
+  local inTopUp = round ~= nil${parkLua(`
   local admittedBefore = dequeuedCount`)}
 
   local fullQueueKey = keyPrefix .. ckQueueName
+  -- Every path below writes this sub-queue's score, except one that waits for another round.
+  rescoreLater[ckQueueName] = nil
   local blockedByGates = false
   -- Retry deadline of this variant's refused run, or false.
   local pushRetryAt = false
@@ -7519,11 +7600,22 @@ for candidate, ckQueueName in ipairs(ckQueues) do
   end
 
   if ckCurrentConcurrency < perKeyLimit then
-    local messages = redis.call('ZRANGEBYSCORE', fullQueueKey, '-inf', tostring(currentTime), 'WITHSCORES', 'LIMIT', 0, 1)
+    takeCount = math.min(takeCount, perKeyLimit - ckCurrentConcurrency)
+    -- With top-up on, read one run past the ask: a key with no further due run gets no round.
+    local readLimit = takeCount
+    if maxPerKey > 1 then readLimit = takeCount + 1 end
+    local messages = redis.call('ZRANGEBYSCORE', fullQueueKey, '-inf', tostring(currentTime), 'WITHSCORES', 'LIMIT', 0, readLimit)
+    local hasMoreDue = #messages > 2 * takeCount
+    local keyTaken = 0
 
     if #messages >= 2 then
-      local messageId = messages[1]
-      local messageScore = messages[2]
+      local messageScore
+      -- In order, stopping at the first run not admitted: a blocked, refused, expired or
+      -- missing run ends this key's turn, as it ends the single read of the first pass.
+      for messageIndex = 1, math.min(#messages, 2 * takeCount), 2 do
+      local messageId = messages[messageIndex]
+      messageScore = messages[messageIndex + 1]
+      local takenBefore = dequeuedCount
 
       if __hints and __hintBlocked(__hints, fullQueueKey, messageId, currentTime, envConcurrencyLimit, concurrencyKeyLimitsEnabled, messageKeyPrefix, keyPrefix, __reconcile) then
         blockedByGates = true
@@ -7608,29 +7700,32 @@ for candidate, ckQueueName in ipairs(ckQueues) do
       end
       end
 
+      if dequeuedCount == takenBefore then
+        break
+      end
+      keyTaken = keyTaken + 1
+      end
+      takenByKey[ckQueueName] = (takenByKey[ckQueueName] or 0) + keyTaken
+
       if blockedByGates then
-        ${parkLua("__park(candidate, ckQueueName, messageScore, #ckQueues - candidate + 1)") || "redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)"}
+        ${parkLua("__park(candidate, ckQueueName, messageScore, dueUnread)") || "redis.call('ZADD', ckIndexKey, currentTime + 1000, ckQueueName)"}
       elseif pushRetryAt then
         -- Same backoff as a blocked variant, so a refused push cannot pin the window. The index
         -- takes the run's own deadline, so variants refused in one call keep their order. The
         -- deadline is also kept on its own, so an enqueue into this variant keeps it.
         redis.pcall('ZADD', ckIndexKey, pushRetryAt, ckQueueName)
         redis.pcall('SET', keyPrefix .. '${CK_PUSH_RETRY_KEY_PREFIX}' .. ckQueueName, pushRetryAt, 'PX', pushRetryAt - currentTime)
+      elseif hasMoreDue and keyTaken == takeCount and takenByKey[ckQueueName] < maxPerKey
+        and ckCurrentConcurrency + keyTaken < perKeyLimit then
+        -- It took all it asked for and has room for more: it may get another round.
+        table.insert(nextRound, {candidate, ckQueueName})
+        rescoreLater[ckQueueName] = fullQueueKey
+        table.insert(rescoreOrder, ckQueueName)
       else
-        local earliest = redis.call('ZRANGE', fullQueueKey, 0, 0, 'WITHSCORES')
-        if #earliest == 0 then
-          redis.call('ZREM', ckIndexKey, ckQueueName)
-        else
-          redis.call('ZADD', ckIndexKey, earliest[2], ckQueueName)
-        end
+        __rescore(fullQueueKey, ckQueueName)
       end
     else
-      local any = redis.call('ZRANGE', fullQueueKey, 0, 0, 'WITHSCORES')
-      if #any == 0 then
-        redis.call('ZREM', ckIndexKey, ckQueueName)
-      else
-        redis.call('ZADD', ckIndexKey, any[2], ckQueueName)
-      end
+      __rescore(fullQueueKey, ckQueueName)
     end
   end
 ${parkLua(`  -- Its hint's pool had room that this run did not take: pass the slot to the next waiter there.
@@ -7638,7 +7733,16 @@ ${parkLua(`  -- Its hint's pool had room that this run did not take: pass the sl
     __poolWake(__parkRoom, keyPrefix, 1)
   end
   __parkPool, __parkTtl, __parkRoom = nil, nil, nil
-`)}  if __hints and blockedByGates then gateSkipped = gateSkipped + 1 else windowLeft = windowLeft - 1 end
+`)}  if not inTopUp then
+    if __hints and blockedByGates then gateSkipped = gateSkipped + 1 else windowLeft = windowLeft - 1 end
+  end
+end
+-- Keys still waiting for a round when the budget ran out.
+for _, name in ipairs(rescoreOrder) do
+  if rescoreLater[name] then
+    __rescore(rescoreLater[name], name)
+    rescoreLater[name] = nil
+  end
 end
 if gateSkipped > 0 and #ckQueues > readCount and dequeuedCount < actualMaxCount and windowLeft > 0 then
   __skipExhausted = true
@@ -8904,6 +9008,7 @@ declare module "@internal/redis" {
       gateSkipAheadMultiplier: string,
       workerQueueOverrides: string,
       workerQueueKeyPrefix: string,
+      maxRunsPerKey: string,
       // The parking variant takes the park rate and longest park before metricsEnabled.
       ...tail:
         | [metricsEnabled: string]
