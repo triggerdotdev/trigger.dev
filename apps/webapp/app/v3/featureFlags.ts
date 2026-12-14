@@ -69,6 +69,9 @@ export const FEATURE_FLAG = {
   // blockingPopDeadlineEnabled is on too: a reused connection can die silently, and only the
   // deadline gets a pop off it.
   blockingPopPoolPercent: "blockingPopPoolPercent",
+  // Global only, read each time a pooled blocking-pop connection is released. The most idle
+  // connections a process keeps, 0 to 5,000; 50 when unset.
+  blockingPopPoolMaxIdle: "blockingPopPoolMaxIdle",
   // Global only, read per blocking worker-queue pop. Give up on a pop with no reply by its timeout
   // plus a margin, so a dead connection or a lost reply can't hang the poll. Turn on before the pool.
   blockingPopDeadlineEnabled: "blockingPopDeadlineEnabled",
@@ -287,6 +290,7 @@ export const FeatureFlagCatalog = {
   [FEATURE_FLAG.gateParkEnabled]: z.boolean(),
   [FEATURE_FLAG.strandedRunReclaimEnabled]: z.boolean(),
   [FEATURE_FLAG.blockingPopPoolPercent]: z.coerce.number().int().min(0).max(100),
+  [FEATURE_FLAG.blockingPopPoolMaxIdle]: z.coerce.number().int().min(0).max(5000),
   [FEATURE_FLAG.blockingPopDeadlineEnabled]: z.boolean(),
   [FEATURE_FLAG.runQueuePlacementEnabled]: z.boolean(),
   // Pins every new environment in the org to this run-queue partition. 0 is today's node. Stored
@@ -464,6 +468,7 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.strandedRunReclaimEnabled,
   // Read per blocking worker-queue pop from the global flag snapshot only.
   FEATURE_FLAG.blockingPopPoolPercent,
+  FEATURE_FLAG.blockingPopPoolMaxIdle,
   FEATURE_FLAG.blockingPopDeadlineEnabled,
   // Read per environment creation from the global flag snapshot only.
   FEATURE_FLAG.runQueuePlacementEnabled,
@@ -498,6 +503,7 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.gateParkEnabled]: "ignored",
   [FEATURE_FLAG.strandedRunReclaimEnabled]: "ignored",
   [FEATURE_FLAG.blockingPopPoolPercent]: "ignored",
+  [FEATURE_FLAG.blockingPopPoolMaxIdle]: "ignored",
   [FEATURE_FLAG.blockingPopDeadlineEnabled]: "ignored",
   [FEATURE_FLAG.runQueuePlacementEnabled]: "ignored",
   [FEATURE_FLAG.gateParkMaxMs]: "ignored",

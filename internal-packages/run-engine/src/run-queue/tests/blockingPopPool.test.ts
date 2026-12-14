@@ -52,7 +52,7 @@ function setupBlockingPopTest(
   redisContainer: StartedRedisContainer,
   redisOverrides: Record<string, unknown> = {},
   // Read on every pop, so a test can switch them mid-test
-  flags = { pool: true, deadline: true }
+  flags: { pool: boolean; deadline: boolean; maxIdle?: number } = { pool: true, deadline: true }
 ) {
   const redisOptions = {
     keyPrefix: "runqueue:test:",
@@ -65,6 +65,7 @@ function setupBlockingPopTest(
     masterQueueConsumersDisabled: true,
     blockingPopPoolEnabled: () => flags.pool,
     blockingPopDeadlineEnabled: () => flags.deadline,
+    blockingPopPoolMaxIdle: () => flags.maxIdle,
     queueSelectionStrategy: new FairQueueSelectionStrategy({
       redis: redisOptions,
       keys: testOptions.keys,
@@ -229,6 +230,40 @@ describe("RunQueue blocking pop connection pool", () => {
           undefined,
           undefined,
         ]);
+        expect(await connectionsReceived()).toBe(before);
+      } finally {
+        await queue.quit();
+        await admin.quit();
+      }
+    }
+  );
+
+  // Catches: the max-idle setting ignored, or read once instead of on every release
+  redisTest(
+    "the pool keeps at most blockingPopPoolMaxIdle idle connections",
+    async ({ redisContainer }) => {
+      const flags = { pool: true, deadline: true, maxIdle: 1 };
+      const { queue, admin, pop, connectionsReceived, blpopClientIds } = setupBlockingPopTest(
+        redisContainer,
+        {},
+        flags
+      );
+      const threePops = async () => {
+        const pops = Promise.all([pop(2), pop(2), pop(2)]);
+        await vi.waitFor(async () => expect(new Set(await blpopClientIds()).size).toBe(3));
+        expect(await pops).toEqual([undefined, undefined, undefined]);
+      };
+      try {
+        await threePops();
+        // One kept, two closed: the next three pops open two new connections
+        let before = await connectionsReceived();
+        await threePops();
+        expect(await connectionsReceived()).toBe(before + 2);
+
+        flags.maxIdle = 3;
+        await threePops(); // one reused, two new, all three kept
+        before = await connectionsReceived();
+        await threePops();
         expect(await connectionsReceived()).toBe(before);
       } finally {
         await queue.quit();

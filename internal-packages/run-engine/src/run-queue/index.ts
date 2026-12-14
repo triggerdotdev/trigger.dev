@@ -89,9 +89,12 @@ const SemanticAttributes = {
 /** TTL for gate queued counters: refreshed on every delta and on every read, so an
  * active or observed gate never re-anchors; the Lua helper inlines the same value. */
 const GATE_QUEUED_COUNTER_TTL_SECONDS = 86400;
-/** Idle blocking-pop connections kept per RunQueue. Pops are not capped: one that finds no idle
- * connection opens a new one, and a release past this many closes it. */
-const MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS = 50;
+/** Idle blocking-pop connections kept per RunQueue when blockingPopPoolMaxIdle is unset. Pops are
+ * not capped: one that finds no idle connection opens a new one, and a release past the limit
+ * closes it. */
+const DEFAULT_MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS = 50;
+/** Upper bound for blockingPopPoolMaxIdle; the webapp flag uses the same bound. */
+const MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS_LIMIT = 5000;
 /** A pooled connection idle longer than this is closed, not reused: a link a NAT or load balancer
  * dropped silently still reports ready, and a BLPOP on it would hang until TCP gives up. */
 const MAX_IDLE_BLOCKING_DEQUEUE_CLIENT_MS = 30_000;
@@ -1902,6 +1905,13 @@ export type RunQueueOptions = {
    * have died silently, and only the deadline gets a pop off it.
    */
   blockingPopPoolEnabled?: () => boolean;
+  /**
+   * Read on every release of a pooled connection: the most idle connections to keep. Unset (or
+   * undefined) keeps 50. Clamped to 0 to MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS_LIMIT. Lowering it closes
+   * releases past the new limit; connections already idle above it close on the first sweep after
+   * they pass the idle timeout, so within about 45 s.
+   */
+  blockingPopPoolMaxIdle?: () => number | undefined;
   /**
    * Read on every blocking pop: give up on a pop with no reply by its timeout plus a margin, so a
    * connection whose link died silently doesn't hang it. A run whose reply still arrives after that
@@ -5748,19 +5758,29 @@ export class RunQueue {
   }
 
   #releaseBlockingDequeueClient(client: Redis, reusable: boolean) {
+    const poolFull =
+      this.#idleBlockingDequeueClients.length >= this.#maxIdleBlockingDequeueClients();
     if (
       reusable &&
       client.status === "ready" &&
       !this.abortController.signal.aborted &&
-      this.#idleBlockingDequeueClients.length < MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS
+      !poolFull
     ) {
       this.#idleBlockingDequeueClients.push({ client, idleSince: Date.now() });
       return;
     }
-    if (reusable && this.#idleBlockingDequeueClients.length >= MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS) {
+    if (reusable && poolFull) {
       this._blockingPopDiscards.add(1, { reason: "pool_full" });
     }
     client.quit().catch(() => client.disconnect());
+  }
+
+  #maxIdleBlockingDequeueClients(): number {
+    const configured = this.options.blockingPopPoolMaxIdle?.();
+    if (configured === undefined || !Number.isFinite(configured)) {
+      return DEFAULT_MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS;
+    }
+    return Math.min(MAX_IDLE_BLOCKING_DEQUEUE_CLIENTS_LIMIT, Math.max(0, Math.floor(configured)));
   }
 
   #blockingPopPoolEnabled(): boolean {

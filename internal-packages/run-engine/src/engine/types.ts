@@ -193,6 +193,8 @@ export type RunEngineOptions = {
     dequeueBlockingTimeoutSeconds?: number;
     /** See RunQueueOptions.blockingPopPoolEnabled. */
     blockingPopPoolEnabled?: () => boolean;
+    /** See RunQueueOptions.blockingPopPoolMaxIdle. */
+    blockingPopPoolMaxIdle?: () => number | undefined;
     /** See RunQueueOptions.blockingPopDeadlineEnabled. */
     blockingPopDeadlineEnabled?: () => boolean;
     concurrencySweeper?: {

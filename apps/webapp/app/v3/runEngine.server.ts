@@ -158,6 +158,9 @@ function createRunEngine() {
           env.RUN_ENGINE_BLOCKING_POP_POOL_ENABLED
         );
       },
+      // Unset: the run queue's default of 50.
+      blockingPopPoolMaxIdle: () =>
+        globalFlagsRegistry.current()?.[FEATURE_FLAG.blockingPopPoolMaxIdle],
       blockingPopDeadlineEnabled: () => {
         const flags = globalFlagsRegistry.current();
         if (!flags) return false;

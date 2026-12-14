@@ -318,6 +318,7 @@ export class RunEngine {
       scriptMetricsEnabled: options.queue?.scriptMetricsEnabled,
       dequeueBlockingTimeoutSeconds: options.queue?.dequeueBlockingTimeoutSeconds,
       blockingPopPoolEnabled: options.queue?.blockingPopPoolEnabled,
+      blockingPopPoolMaxIdle: options.queue?.blockingPopPoolMaxIdle,
       blockingPopDeadlineEnabled: options.queue?.blockingPopDeadlineEnabled,
       meter: options.meter,
       ttlSystem: options.queue?.ttlSystem?.disabled
