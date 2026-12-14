@@ -12,7 +12,8 @@ const ROUTE_GROUP_DEFINITIONS = [
   { name: "health", exact: ["/healthcheck"] },
   { name: "secret-proxy", prefixes: ["/engine/v1/secret-proxy"] },
   { name: "worker", prefixes: ["/engine/v1/worker-actions"] },
-  { name: "internal", prefixes: ["/internal/buffer", "/metrics"] },
+  { name: "internal", prefixes: ["/internal/buffer"] },
+  { name: "metrics", exact: ["/metrics"] },
   { name: "admin-api", prefixes: ["/admin/api"] },
   { name: "admin-ui", prefixes: ["/admin", "/storybook"] },
   // Socket.IO transport for managed workers (/worker) and `trigger dev` (/dev-worker).

@@ -115,6 +115,13 @@ describe("route groups", () => {
     expect(routeGroupFor("/webhooks/v1/ingest/abc")).toBe("webhooks");
   });
 
+  it("allows metrics scrapes without opening buffer ingestion", () => {
+    const config = parseRouteGroups("api,metrics", "enforce")!;
+    expect(routeGroupsAllow(config, "/metrics")).toBe(true);
+    expect(routeGroupsAllow(config, "/internal/buffer/items")).toBe(false);
+    expect(routeGroupFor("/internal/buffer/items")).toBe("internal");
+  });
+
   it("keeps browser assets out of the dashboard group", () => {
     const config = parseRouteGroups("admin-ui,auth,assets", undefined)!;
     expect(routeGroupsAllow(config, "/assets/entry.client-abc.js")).toBe(true);
