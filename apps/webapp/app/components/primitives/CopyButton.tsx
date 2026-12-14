@@ -30,6 +30,8 @@ type CopyButtonProps = {
   showTooltip?: boolean;
   buttonVariant?: "primary" | "secondary" | "tertiary" | "minimal";
   children?: React.ReactNode;
+  /** Called once the value is on the clipboard, not when the write fails. */
+  onCopy?: () => void;
 };
 
 export function CopyButton({
@@ -41,8 +43,12 @@ export function CopyButton({
   showTooltip = true,
   buttonVariant = "tertiary",
   children,
+  onCopy,
 }: CopyButtonProps) {
-  const { copy, copied } = useCopy(value);
+  const { copy: copyValue, copied } = useCopy(value);
+  const copy = async (event: React.MouseEvent) => {
+    if (await copyValue(event)) onCopy?.();
+  };
 
   const { icon: iconSize, button: buttonSize } = sizes[size];
 

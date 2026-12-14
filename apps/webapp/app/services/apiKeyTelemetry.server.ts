@@ -18,7 +18,8 @@ export type ApiKeyOperationReason =
   | "membership_removed"
   | "not_found_or_revoked"
   | "policy_rejected"
-  | "policy_error";
+  | "policy_error"
+  | "quarantined";
 
 export type PublicTokenMintResult = "success" | "rejected" | "error";
 export type PublicTokenMintReason =

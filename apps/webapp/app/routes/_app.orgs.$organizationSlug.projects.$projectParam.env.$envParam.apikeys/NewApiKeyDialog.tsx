@@ -1,33 +1,52 @@
 import { DialogClose } from "@radix-ui/react-dialog";
 import { type ApiKeyCapabilityCatalogue } from "@trigger.dev/plugins";
-import { type ApiKeyAccessPreset } from "~/utils/apiKeyAccess";
+import { type ApiKeyAccessPreset, summarizeCapabilities } from "~/utils/apiKeyAccess";
 import { useEffect, useState } from "react";
 import { useTypedFetcher } from "remix-typedjson";
-import { InlineCode } from "~/components/code/InlineCode";
-import { EnvironmentCombo } from "~/components/environments/EnvironmentLabel";
+import type { EnvironmentCombo } from "~/components/environments/EnvironmentLabel";
 import { ExpiryDatePicker, type ExpiryPreset } from "~/components/ExpiryDatePicker";
 import { Button } from "~/components/primitives/Buttons";
-import { Callout } from "~/components/primitives/Callout";
-import { ClipboardField } from "~/components/primitives/ClipboardField";
-import { Dialog, DialogContent, DialogHeader } from "~/components/primitives/Dialog";
-import { FormButtons } from "~/components/primitives/FormButtons";
+import { Dialog, DialogContent } from "~/components/primitives/Dialog";
 import { Hint } from "~/components/primitives/Hint";
 import { Input } from "~/components/primitives/Input";
 import { InputGroup } from "~/components/primitives/InputGroup";
+import { Badge } from "~/components/primitives/Badge";
 import { Label } from "~/components/primitives/Label";
+import { TruncatedText } from "~/components/primitives/TruncatedText";
 import {
   apiKeyExpiryDay,
+  apiKeyExpiryEndDay,
   apiKeyExpiryTimestamp,
   DEFAULT_API_KEY_EXPIRY_DAYS,
   isApiKeyExpiryDayExpired,
 } from "~/utils/apiKeyExpiry";
 import { cn } from "~/utils/cn";
+import { TaskScope } from "./ApiKeyAccessCell";
 import { ApiKeyAccessFields, ApiKeyAccessInputs, ApiKeyAccessPane } from "./ApiKeyAccessPicker";
-import { ApiKeyIpRangesField } from "./ApiKeyIpRanges";
+import { ApiKeyAllowedIps, ApiKeyIpRangesField } from "./ApiKeyIpRanges";
 import { ApiKeyNoteInput } from "./ApiKeyNote";
+import {
+  DefaultBadge,
+  NewApiKeyCreated,
+  NewApiKeyDialogHeader,
+  NewApiKeySummaryRow,
+  useCopyBeforeClose,
+} from "./DuplicateApiKey";
 import { isApiKeyNoteTooLong } from "~/utils/apiKeyNote";
 import type { action, ApiKeyActionData } from "./route";
-import { useApiKeyAccess } from "./useApiKeyAccess";
+import { type ApiKeyAccessState, defaultApiKeyPresetId, useApiKeyAccess } from "./useApiKeyAccess";
+
+const DEFAULT_EXPIRATION = "90-days";
+
+/** The form's values as submitted, for the created key's summary. */
+type SubmittedKey = {
+  name: string;
+  note: string;
+  expiration: string;
+  expiryDate: Date | undefined;
+  ipRanges: string[];
+  access: SubmittedAccess;
+};
 
 const API_KEY_EXPIRY_PRESETS: ExpiryPreset[] = [
   { value: "30-days", label: "In 30 days", days: 30 },
@@ -65,7 +84,7 @@ export function NewApiKeyDialog({
   const [showError, setShowError] = useState(false);
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
-  const [expiration, setExpiration] = useState("90-days");
+  const [expiration, setExpiration] = useState(DEFAULT_EXPIRATION);
   const [expiryDate, setExpiryDate] = useState<Date | undefined>(() =>
     apiKeyExpiryDay(new Date(), DEFAULT_API_KEY_EXPIRY_DAYS)
   );
@@ -80,6 +99,9 @@ export function NewApiKeyDialog({
   const [ipRanges, setIpRanges] = useState<string[]>([]);
   const [ipRangesDraftInvalid, setIpRangesDraftInvalid] = useState(false);
   const [createdApiKey, setCreatedApiKey] = useState<string>();
+  const check = useCopyBeforeClose(createdApiKey);
+  // The form stays editable while Create is pending, so the summary shows what was submitted.
+  const [submitted, setSubmitted] = useState<SubmittedKey>();
 
   useEffect(() => {
     if (fetcher.state !== "idle") {
@@ -95,11 +117,12 @@ export function NewApiKeyDialog({
   }, [actionData, fetcher.state]);
 
   function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && !check.canClose()) return;
     onOpenChange(nextOpen);
     if (nextOpen) {
       setName("");
       setNote("");
-      setExpiration("90-days");
+      setExpiration(DEFAULT_EXPIRATION);
       setExpiryDate(apiKeyExpiryDay(new Date(), DEFAULT_API_KEY_EXPIRY_DAYS));
       setExpiryError(false);
       access.reset();
@@ -123,47 +146,55 @@ export function NewApiKeyDialog({
       <DialogContent
         className={cn(
           "max-h-[80vh] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 pt-2.5",
-          showAccessControls ? "lg:max-w-[62rem]" : "lg:max-w-[40rem]"
+          // The access pane only sits beside the form; the created key's summary is narrow.
+          showAccessControls && !createdApiKey ? "lg:max-w-[62rem]" : "lg:max-w-[40rem]"
         )}
       >
-        <DialogHeader className="flex flex-row items-center gap-1.5 px-5 pb-3">
-          New API key
-          <EnvironmentCombo
+        <NewApiKeyDialogHeader environment={environment} />
+        {createdApiKey && submitted ? (
+          <NewApiKeyCreated
+            apiKey={createdApiKey}
             environment={environment}
-            className="text-base"
-            iconClassName="size-5"
-          />
-        </DialogHeader>
-        {createdApiKey ? (
-          <div className="flex flex-col gap-3 p-4">
-            <Callout variant="success">
-              Copy this API key and store it in a secure place. You won't be able to see it again.
-            </Callout>
-            <ClipboardField
-              secure
-              value={createdApiKey}
-              variant="secondary/medium"
-              className="w-full"
-            />
-            <Callout variant="warning">
-              Use <InlineCode variant="extra-small">@trigger.dev/sdk</InlineCode> v4.5.8 or later.
-              Older SDK versions mint an unusable token when{" "}
-              <InlineCode variant="extra-small">auth.createPublicToken()</InlineCode> is called with
-              this API key.
-            </Callout>
-            <FormButtons
-              confirmButton={
-                <DialogClose asChild>
-                  <Button variant="primary/medium">Done</Button>
-                </DialogClose>
-              }
-            />
-          </div>
+            name={submitted.name}
+            check={check}
+            onClose={() => onOpenChange(false)}
+          >
+            {submitted.note ? (
+              <NewApiKeySummaryRow label="Note">
+                <TruncatedText
+                  text={submitted.note}
+                  tooltip={<span className="block max-w-xs break-words">{submitted.note}</span>}
+                  className="min-w-0"
+                />
+              </NewApiKeySummaryRow>
+            ) : null}
+            <NewApiKeySummaryRow label="Access">
+              <CreatedKeyAccess access={submitted.access} />
+            </NewApiKeySummaryRow>
+            <NewApiKeySummaryRow label="Expires">
+              <CreatedKeyExpiry
+                expiration={submitted.expiration}
+                expiryDate={submitted.expiryDate}
+              />
+            </NewApiKeySummaryRow>
+            <NewApiKeySummaryRow label="Allowed IPs">
+              <ApiKeyAllowedIps ranges={submitted.ipRanges} focusable />
+              {submitted.ipRanges.length === 0 ? <DefaultBadge /> : null}
+            </NewApiKeySummaryRow>
+          </NewApiKeyCreated>
         ) : (
           <fetcher.Form
             method="post"
             onSubmit={(event) => {
               setShowError(false);
+              setSubmitted({
+                name: name.trim(),
+                note: note.trim(),
+                expiration,
+                expiryDate,
+                ipRanges,
+                access: submittedAccess(access),
+              });
               const expired = expiryDate !== undefined && isApiKeyExpiryDayExpired(expiryDate);
               setExpiryError(expired);
               if (expired) event.preventDefault();
@@ -294,5 +325,88 @@ export function NewApiKeyDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+type SubmittedAccess = {
+  /** Undefined without access controls: every key then gets full access. */
+  isCustom?: boolean;
+  text?: string;
+  /** Set when the key is scoped to tasks; `taskIdentifiers` undefined means all tasks. */
+  taskScope?: { taskIdentifiers?: string[] };
+  isDefault: boolean;
+};
+
+/** What the access fields grant, as plain values to keep with a submission. */
+function submittedAccess(access: ApiKeyAccessState): SubmittedAccess {
+  if (!access.showAccessControls) return { isDefault: false };
+  const { isCustom, catalogue, presets } = access;
+  return {
+    isCustom,
+    text: isCustom
+      ? catalogue
+        ? summarizeCapabilities(catalogue, access.customCapabilities, presets).text
+        : undefined
+      : access.selectedPreset?.label,
+    taskScope: access.usesTaskSelection
+      ? { taskIdentifiers: access.needsSelectedTask ? [...access.selectedTasks] : undefined }
+      : undefined,
+    isDefault: !isCustom && access.presetId === defaultApiKeyPresetId(presets),
+  };
+}
+
+/** What the new key can do: a preset's name, or Custom and a summary. */
+function CreatedKeyAccess({ access }: { access: SubmittedAccess }) {
+  // Without access controls, every key gets full access and there's nothing to choose.
+  if (access.isCustom === undefined) return <span>Full access</span>;
+
+  return (
+    <>
+      {access.isCustom ? (
+        <Badge variant="extra-small" className="shrink-0">
+          Custom
+        </Badge>
+      ) : null}
+      {access.text ? <TruncatedText text={access.text} className="min-w-0" /> : null}
+      {access.taskScope ? (
+        <TaskScope taskIdentifiers={access.taskScope.taskIdentifiers} focusable />
+      ) : null}
+      {access.isDefault ? <DefaultBadge /> : null}
+    </>
+  );
+}
+
+/** When the new key expires: the day it ends and how far off that is. */
+function CreatedKeyExpiry({
+  expiration,
+  expiryDate,
+}: {
+  expiration: string;
+  expiryDate: Date | undefined;
+}) {
+  if (!expiryDate) {
+    return (
+      <>
+        <span>Never</span>
+        <span className="shrink-0 text-text-dimmed">works until you revoke it</span>
+      </>
+    );
+  }
+
+  const preset = API_KEY_EXPIRY_PRESETS.find((candidate) => candidate.value === expiration);
+  // Both are local midnights standing for UTC days; rounding absorbs a DST hour.
+  const days = Math.round((expiryDate.getTime() - apiKeyExpiryDay().getTime()) / 86_400_000);
+  const relative = preset
+    ? preset.label.toLowerCase()
+    : days === 0
+      ? "ends today"
+      : `in ${days} ${days === 1 ? "day" : "days"}`;
+
+  return (
+    <>
+      <span>{apiKeyExpiryEndDay(apiKeyExpiryTimestamp(expiryDate))}</span>
+      <span className="shrink-0 text-text-dimmed">{relative}</span>
+      {expiration === DEFAULT_EXPIRATION ? <DefaultBadge /> : null}
+    </>
   );
 }

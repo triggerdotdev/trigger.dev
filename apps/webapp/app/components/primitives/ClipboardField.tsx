@@ -102,6 +102,8 @@ type ClipboardFieldProps = {
   icon?: React.ReactNode;
   iconButton?: boolean;
   fullWidth?: boolean;
+  /** Called when the whole value is copied, with the button or from the focused field. */
+  onCopy?: () => void;
 };
 
 export function ClipboardField({
@@ -114,6 +116,7 @@ export function ClipboardField({
   icon,
   iconButton = false,
   fullWidth = true,
+  onCopy,
 }: ClipboardFieldProps) {
   const [isSecure, setIsSecure] = useState(secure !== undefined && secure);
   const inputId = useId();
@@ -155,6 +158,13 @@ export function ClipboardField({
             setIsSecure(true);
           }
         }}
+        onCopy={(event) => {
+          // Only a copy of the whole, unmasked value counts, not part of it or the mask.
+          const field = event.currentTarget;
+          if (!isSecure && field.selectionStart === 0 && field.selectionEnd === value.length) {
+            onCopy?.();
+          }
+        }}
       />
       <CopyButton
         value={value}
@@ -163,6 +173,7 @@ export function ClipboardField({
         size={size}
         buttonClassName={button}
         showTooltip={false}
+        onCopy={onCopy}
       />
     </span>
   );

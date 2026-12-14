@@ -7,6 +7,7 @@ import { prisma } from "~/db.server";
 import { env } from "~/env.server";
 import {
   createEnvironmentApiKey,
+  duplicateEnvironmentApiKey,
   isApiKeyUserError,
   revokeEnvironmentApiKey,
   revokePreviousRootApiKey,
@@ -88,6 +89,7 @@ const ApiKeyActionSchema = z.discriminatedUnion("action", [
     action: z.literal("set-root-key-injection"),
     disabled: z.enum(["true", "false"]).transform((value) => value === "true"),
   }),
+  z.object({ action: z.literal("duplicate"), apiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("revoke"), apiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("revoke-previous-root-key"), revokedApiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("revoke-public-tokens") }),
@@ -119,6 +121,7 @@ const DIALOG_ACTIONS = new Set(["create", "update-access", "save-preset", "delet
 
 export type ApiKeyActionData =
   | { ok: true; action: "create"; apiKey: string }
+  | { ok: true; action: "duplicate"; apiKey: string; name: string }
   | { ok: true; action: "update-access"; apiKeyId: string }
   | { ok: true; action: "save-preset"; presetId: string }
   | { ok: true; action: "delete-preset"; presetId: string }
@@ -283,6 +286,24 @@ export const apiKeysAction = dashboardAction(
             },
             request,
             `Created ${submission.data.name} API key`
+          );
+        }
+        case "duplicate": {
+          const result = await duplicateEnvironmentApiKey({
+            environmentId: keyEnvironmentId,
+            userId: user.id,
+            apiKeyId: submission.data.apiKeyId,
+          });
+
+          return typedJsonWithSuccessMessage(
+            {
+              ok: true as const,
+              action: "duplicate" as const,
+              apiKey: result.plaintext,
+              name: result.apiKey.name,
+            },
+            request,
+            `Created ${result.apiKey.name} API key`
           );
         }
         case "update-access": {

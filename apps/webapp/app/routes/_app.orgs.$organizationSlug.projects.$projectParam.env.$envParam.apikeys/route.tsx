@@ -89,6 +89,11 @@ import { ApiKeyAllowedIps, ApiKeyLastUsed, EditApiKeyIpRangesButton } from "./Ap
 import { ApiKeyNameCell, EditApiKeyNoteButton } from "./ApiKeyNote";
 import { apiKeysAction, canManageOrganizationPresets } from "./apiKeysAction.server";
 import { EditApiKeyAccessDialog, type EditableApiKey } from "./EditApiKeyAccessDialog";
+import {
+  DuplicateApiKeyMenuItem,
+  DuplicatedApiKeyDialog,
+  useDuplicateApiKey,
+} from "./DuplicateApiKey";
 import { NewApiKeyDialog } from "./NewApiKeyDialog";
 import { $replica } from "~/db.server";
 import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
@@ -286,6 +291,11 @@ export default function Page() {
   const activityPath = (credential: string) =>
     organizationAuditLogCredentialPath(organization, credential);
 
+  const { duplicated, isDuplicating, duplicate, dismiss } = useDuplicateApiKey(
+    `${listPath}${location.search}`,
+    currentEnvironment.id
+  );
+
   const apiKeyEnvironmentLabel = {
     ...environment,
     branchName:
@@ -453,6 +463,11 @@ export default function Page() {
                           <NewApiKeyButton canWrite={canWriteApiKeys} variant="primary/small" />
                         )}
                       </div>
+                      <DuplicatedApiKeyDialog
+                        duplicated={duplicated}
+                        environment={apiKeyEnvironmentLabel}
+                        onDismiss={dismiss}
+                      />
 
                       <Table containerClassName="min-h-0 flex-1">
                         <ApiKeyTableHeader
@@ -758,9 +773,10 @@ export default function Page() {
                                   isSelected={isSelected}
                                   isSticky
                                   className="w-32"
-                                  popoverContent={
+                                  // oxlint-disable-next-line react/no-unstable-nested-components -- Render prop: the menu primitive passes its close handler so duplicating dismisses the menu.
+                                  popoverContent={(close) =>
                                     isActive ? (
-                                      <>
+                                      <ApiKeyRowMenu>
                                         <ViewApiKeyActivityMenuItem
                                           auditLog={auditLog}
                                           to={activityPath(`key:${apiKey.id}`)}
@@ -777,6 +793,14 @@ export default function Page() {
                                             Edit access…
                                           </Button>
                                         ) : null}
+                                        <DuplicateApiKeyMenuItem
+                                          canWrite={canWriteApiKeys}
+                                          isDuplicating={isDuplicating}
+                                          onDuplicate={() => {
+                                            close();
+                                            duplicate(apiKey.id);
+                                          }}
+                                        />
                                         <EditApiKeyIpRangesButton
                                           id={apiKey.id}
                                           name={apiKey.name}
@@ -797,11 +821,11 @@ export default function Page() {
                                           name={apiKey.name}
                                           canWrite={canWriteApiKeys}
                                         />
-                                      </>
+                                      </ApiKeyRowMenu>
                                     ) : status === "EXPIRED" || isQuarantined ? (
                                       // Expired keys can't be changed, but revoking takes them off the list.
                                       // A quarantined key can't be changed either; revoking stops it now.
-                                      <>
+                                      <ApiKeyRowMenu>
                                         <ViewApiKeyActivityMenuItem
                                           auditLog={auditLog}
                                           to={activityPath(`key:${apiKey.id}`)}
@@ -811,12 +835,14 @@ export default function Page() {
                                           name={apiKey.name}
                                           canWrite={canWriteApiKeys}
                                         />
-                                      </>
+                                      </ApiKeyRowMenu>
                                     ) : auditLog ? (
-                                      <ViewApiKeyActivityMenuItem
-                                        auditLog={auditLog}
-                                        to={activityPath(`key:${apiKey.id}`)}
-                                      />
+                                      <ApiKeyRowMenu>
+                                        <ViewApiKeyActivityMenuItem
+                                          auditLog={auditLog}
+                                          to={activityPath(`key:${apiKey.id}`)}
+                                        />
+                                      </ApiKeyRowMenu>
                                     ) : null
                                   }
                                 />
@@ -1149,4 +1175,9 @@ function NotTracked() {
       />
     </div>
   );
+}
+
+/** The menu primitive pads a node itself, but not what a render function returns. */
+function ApiKeyRowMenu({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-col gap-1 p-1">{children}</div>;
 }

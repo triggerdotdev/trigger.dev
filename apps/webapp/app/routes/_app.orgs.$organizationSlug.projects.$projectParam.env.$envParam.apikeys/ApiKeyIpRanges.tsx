@@ -323,7 +323,15 @@ export function ApiKeyIpRangesField({
   );
 }
 
-export function ApiKeyAllowedIps({ ranges }: { ranges: string[] }) {
+/** `focusable` makes the tooltip's trigger a button in the tab order, for places where the tooltip
+ * is the only way to read the full list. Table rows leave it off, so they gain no tab stops. */
+export function ApiKeyAllowedIps({
+  ranges,
+  focusable = false,
+}: {
+  ranges: string[];
+  focusable?: boolean;
+}) {
   // No colours of its own: the cell dims it and brightens it on row hover, like the other data.
   if (ranges.length === 0) {
     return <span className="text-xs">Any IP</span>;
@@ -345,9 +353,11 @@ export function ApiKeyAllowedIps({ ranges }: { ranges: string[] }) {
   if (ranges.length === 1) return label;
 
   return (
-    // asChild: the label is the trigger, so there's no button inside the row's link.
+    // asChild in table rows: the label is the trigger, so there's no button inside the row's link.
     <SimpleTooltip
-      asChild
+      asChild={!focusable}
+      tabbable={focusable}
+      buttonClassName={focusable ? "min-w-0 rounded-xs focus-custom" : undefined}
       button={label}
       disableHoverableContent
       content={

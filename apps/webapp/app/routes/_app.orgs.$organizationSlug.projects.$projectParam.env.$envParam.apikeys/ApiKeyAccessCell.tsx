@@ -102,17 +102,28 @@ export function ApiKeyAccessCell({
   );
 }
 
-function TaskScope({ taskIdentifiers }: { taskIdentifiers?: string[] }) {
+/** `focusable` makes the tooltip's trigger a button in the tab order, for places where the tooltip
+ * is the only way to read the full list. Table rows leave it off, so they gain no tab stops. */
+export function TaskScope({
+  taskIdentifiers,
+  focusable = false,
+}: {
+  taskIdentifiers?: string[];
+  focusable?: boolean;
+}) {
   const count = taskIdentifiers?.length ?? 0;
+  const hasList = taskIdentifiers !== undefined && count > 0;
   const scope = (
     <span className="shrink-0 whitespace-nowrap">
       · {taskIdentifiers === undefined ? "All tasks" : `${count} ${count === 1 ? "task" : "tasks"}`}
     </span>
   );
-  if (!taskIdentifiers || count === 0) return scope;
+  if (!hasList) return scope;
   return (
     <SimpleTooltip
-      asChild
+      asChild={!focusable}
+      tabbable={focusable}
+      buttonClassName={focusable ? "shrink-0 rounded-xs focus-custom" : undefined}
       side="top"
       disableHoverableContent
       button={scope}

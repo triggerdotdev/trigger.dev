@@ -3,7 +3,13 @@ import type {
   PrismaTransactionClient,
   RuntimeEnvironment,
 } from "@trigger.dev/database";
-import { parseIpRanges, type HostRbacController } from "@trigger.dev/rbac";
+import { CUSTOM_API_KEY_PRESET_ID } from "@trigger.dev/plugins";
+import {
+  FULL_ACCESS_PRESET_ID,
+  parseIpRanges,
+  scopesGrantFullAccess,
+  type HostRbacController,
+} from "@trigger.dev/rbac";
 import cuid from "cuid";
 import { customAlphabet } from "nanoid";
 import { MAX_API_KEY_TASK_IDENTIFIERS } from "~/consts";
@@ -451,6 +457,44 @@ export async function createEnvironmentApiKey(
     { prismaClient, rbacController, telemetryRecorder, buildEnvVarsCutoff }
   );
 
+  return issueEnvironmentApiKey(
+    {
+      environment,
+      userId,
+      name,
+      description: note,
+      expiresAt,
+      policy: prepared.policy,
+      allowedIpRanges: ipRanges.ranges,
+    },
+    { prismaClient, telemetryRecorder }
+  );
+}
+
+/** Stores a new key whose settings have already been validated, and returns its secret once. */
+async function issueEnvironmentApiKey(
+  {
+    environment,
+    userId,
+    name,
+    description,
+    expiresAt,
+    policy,
+    allowedIpRanges,
+  }: {
+    environment: AuditEnvironment;
+    userId: string;
+    name: string;
+    description: string | null;
+    expiresAt?: Date;
+    policy: { presetId: string | null; scopes: string[] };
+    allowedIpRanges: string[];
+  },
+  {
+    prismaClient,
+    telemetryRecorder,
+  }: { prismaClient: PrismaClient; telemetryRecorder: ApiKeyTelemetry }
+) {
   const generated = generateAdditionalApiKey(environment.type);
   // The id is chosen here so the key's fingerprint can name its row.
   const newApiKeyId = cuid();
@@ -472,15 +516,15 @@ export async function createEnvironmentApiKey(
           data: {
             id: newApiKeyId,
             name,
-            description: note,
+            description,
             keyHash: generated.keyHash,
             lastFour: generated.lastFour,
             runtimeEnvironmentId: environment.id,
             createdByUserId: userId,
             expiresAt,
-            presetId: prepared.policy.presetId,
-            scopes: prepared.policy.scopes,
-            allowedIpRanges: ipRanges.ranges,
+            presetId: policy.presetId,
+            scopes: policy.scopes,
+            allowedIpRanges,
           },
         });
       if (environment.type !== "DEVELOPMENT") {
@@ -534,6 +578,180 @@ export async function createEnvironmentApiKey(
   return { apiKey, plaintext: generated.apiKey };
 }
 
+const API_KEY_NAME_MAX_LENGTH = 64;
+const API_KEY_COPY_SUFFIX = " (copy)";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Creates a new key with the same access, tasks, note, allowed IP ranges and lifetime as an
+ * existing one. The access goes through the same policy check as a new key, and the copy is
+ * refused unless that check grants exactly what the original holds.
+ */
+export async function duplicateEnvironmentApiKey(
+  {
+    environmentId,
+    userId,
+    apiKeyId,
+  }: {
+    environmentId: string;
+    userId: string;
+    apiKeyId: string;
+  },
+  {
+    prismaClient = prisma,
+    rbacController = rbac,
+    telemetryRecorder = apiKeyTelemetry,
+    buildEnvVarsCutoff,
+  }: {
+    prismaClient?: PrismaClient;
+    rbacController?: Pick<HostRbacController, "prepareApiKeyPolicy" | "describeApiKeyPolicy">;
+    telemetryRecorder?: ApiKeyTelemetry;
+    buildEnvVarsCutoff?: Date;
+  } = {}
+) {
+  const environment = await prismaClient.runtimeEnvironment.findFirst({
+    where: {
+      id: environmentId,
+      organization: { members: { some: { userId } } },
+    },
+    select: { id: true, type: true, organizationId: true, projectId: true },
+  });
+
+  if (!environment) {
+    throw new Error("Environment not found");
+  }
+
+  const source = await prismaClient.apiKey.findFirst({
+    where: { id: apiKeyId, runtimeEnvironmentId: environment.id, issuedBy: "USER" },
+    select: {
+      name: true,
+      description: true,
+      createdAt: true,
+      expiresAt: true,
+      revokedAt: true,
+      quarantinedAt: true,
+      quarantineExpiresAt: true,
+      presetId: true,
+      scopes: true,
+      allowedIpRanges: true,
+    },
+  });
+  // Only a key that still works in full can be copied: a quarantined key keeps its stored
+  // scopes, so a copy would get back the access the quarantine took away.
+  const inactive = !source
+    ? ({ reason: "not_found_or_revoked", message: MISSING_API_KEY_MESSAGE } as const)
+    : source.revokedAt
+      ? ({
+          reason: "not_found_or_revoked",
+          message: "This key was revoked, so it can't be duplicated.",
+        } as const)
+      : source.quarantinedAt || source.quarantineExpiresAt
+        ? ({
+            reason: "quarantined",
+            message: "This key is quarantined, so it can't be duplicated.",
+          } as const)
+        : source.expiresAt && source.expiresAt.getTime() <= Date.now()
+          ? ({
+              reason: "expired",
+              message: "This key has expired, so it can't be duplicated.",
+            } as const)
+          : undefined;
+  if (!source || inactive) {
+    telemetryRecorder.recordOperation(
+      "create",
+      "rejected",
+      inactive?.reason ?? "not_found_or_revoked"
+    );
+    throw new Error(inactive?.message);
+  }
+
+  const policy = await prepareDuplicateApiKeyPolicy(
+    { environment, source },
+    { prismaClient, rbacController, telemetryRecorder, buildEnvVarsCutoff }
+  );
+
+  return issueEnvironmentApiKey(
+    {
+      environment,
+      userId,
+      name: duplicateApiKeyName(source.name),
+      description: source.description,
+      expiresAt: source.expiresAt
+        ? duplicateApiKeyExpiry(source.createdAt, source.expiresAt)
+        : undefined,
+      policy,
+      allowedIpRanges: source.allowedIpRanges,
+    },
+    { prismaClient, telemetryRecorder }
+  );
+}
+
+function duplicateApiKeyName(name: string): string {
+  const stem = name.slice(0, API_KEY_NAME_MAX_LENGTH - API_KEY_COPY_SUFFIX.length).trimEnd();
+  return `${stem}${API_KEY_COPY_SUFFIX}`;
+}
+
+/** The original's lifetime in whole days, counted from today and ending at a UTC midnight. */
+function duplicateApiKeyExpiry(createdAt: Date, expiresAt: Date, now = new Date()): Date {
+  const days = Math.max(0, Math.floor((expiresAt.getTime() - createdAt.getTime()) / DAY_MS));
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + days + 1));
+}
+
+async function prepareDuplicateApiKeyPolicy(
+  {
+    environment,
+    source,
+  }: {
+    environment: AuditEnvironment;
+    source: { presetId: string | null; scopes: string[] };
+  },
+  {
+    rbacController,
+    ...options
+  }: {
+    prismaClient: PrismaClient;
+    rbacController: Pick<HostRbacController, "prepareApiKeyPolicy" | "describeApiKeyPolicy">;
+    telemetryRecorder: ApiKeyTelemetry;
+    buildEnvVarsCutoff?: Date;
+  }
+) {
+  const candidates: Array<{
+    presetId: string;
+    taskIdentifiers?: string[];
+    capabilities?: Record<string, string>;
+  }> = [];
+  if (scopesGrantFullAccess(source.scopes)) {
+    candidates.push({ presetId: FULL_ACCESS_PRESET_ID });
+  } else {
+    const { taskIdentifiers, capabilities } = await rbacController.describeApiKeyPolicy(source);
+    // The key's preset first, then the same access as a custom key: the preset may have
+    // changed or been deleted since the key was made.
+    if (source.presetId && source.presetId !== CUSTOM_API_KEY_PRESET_ID) {
+      candidates.push({ presetId: source.presetId, taskIdentifiers });
+    }
+    candidates.push({ presetId: CUSTOM_API_KEY_PRESET_ID, taskIdentifiers, capabilities });
+  }
+
+  const wanted = sortedList(source.scopes);
+  let failure: unknown = new Error(
+    "This key's access can't be copied to a new key. Create a new API key instead."
+  );
+  for (const candidate of candidates) {
+    try {
+      const { policy } = await prepareEnvironmentApiKeyPolicy(
+        { environment, ...candidate },
+        { rbacController, ...options }
+      );
+      if (sortedList(policy.scopes) === wanted) {
+        return policy;
+      }
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
+}
+
 async function prepareEnvironmentApiKeyPolicy(
   {
     environment,
@@ -543,7 +761,8 @@ async function prepareEnvironmentApiKeyPolicy(
     capabilities,
   }: {
     environment: { id: string; organizationId: string; type: keyof typeof RuntimeEnvironmentType };
-    taskEnvironmentId: string;
+    /** The branch whose tasks can be selected. Left out, any environment the key works in counts. */
+    taskEnvironmentId?: string;
     presetId: string;
     taskIdentifiers?: string[];
     capabilities?: Record<string, string>;
@@ -566,7 +785,8 @@ async function prepareEnvironmentApiKeyPolicy(
     throw new Error(`You can select at most ${MAX_API_KEY_TASK_IDENTIFIERS} tasks for an API key`);
   }
   if (selectedTasks.length > 0) {
-    const matchingTasks = await prismaClient.taskIdentifier.count({
+    const matchingTasks = await prismaClient.taskIdentifier.groupBy({
+      by: ["slug"],
       where: {
         runtimeEnvironmentId: taskEnvironmentId,
         slug: { in: boundedIn(selectedTasks) },
@@ -576,7 +796,7 @@ async function prepareEnvironmentApiKeyPolicy(
       },
     });
 
-    if (matchingTasks !== selectedTasks.length) {
+    if (matchingTasks.length !== selectedTasks.length) {
       throw new Error("One or more selected tasks are not available in this environment");
     }
   }
