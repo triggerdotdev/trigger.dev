@@ -397,3 +397,43 @@ postgresTest(
     expect(await accepted(before)).toEqual(BOTH);
   }
 );
+
+/**
+ * Catches: removing a member leaving their development environments without keys (so signing and
+ * the waitpoint dashboard fail), or keeping the old keys (so their tokens outlive them).
+ */
+postgresTest(
+  "member removal replaces the server keys of the member's development environments",
+  async ({ prisma }) => {
+    db.client = prisma;
+    vi.stubEnv("ENVIRONMENT_ENCRYPTION_ENABLED", "true");
+    onTestFinished(() => vi.unstubAllEnvs());
+    const { organization, project, orgMember } = await createTestOrgProjectWithMember(prisma);
+    const environment = await createRuntimeEnvironment(prisma, {
+      projectId: project.id,
+      organizationId: organization.id,
+      orgMemberId: orgMember.id,
+      type: "DEVELOPMENT",
+    });
+    const { createServerSigningKeys } = await import("~/services/serverSigningKeys.server");
+    await createServerSigningKeys(environment.id, project.id);
+    const keysOf = () =>
+      prisma.runtimeEnvironment.findUniqueOrThrow({
+        where: { id: environment.id },
+        select: { publicJwtVerificationKey: true },
+      });
+    const before = (await keysOf()).publicJwtVerificationKey as { kid: string };
+    const { deleteOrgMember, prepareMemberRemovalKeys } =
+      await import("~/models/deleteOrgMember.server");
+    const member = { id: orgMember.id, organizationId: organization.id };
+
+    const newKeys = await prepareMemberRemovalKeys(prisma, member, null);
+    await prisma.$transaction((tx) => deleteOrgMember(tx, member, newKeys));
+
+    const after = (await keysOf()).publicJwtVerificationKey as { kid: string } | null;
+    expect(after?.kid).toBeDefined();
+    expect(after?.kid).not.toBe(before.kid);
+    const { serverSigningKeys } = await import("~/services/serverSigningKeys.server");
+    await expect(serverSigningKeys(environment)).resolves.toMatchObject({ kid: after!.kid });
+  }
+);

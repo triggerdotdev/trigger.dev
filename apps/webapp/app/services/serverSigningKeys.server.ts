@@ -166,6 +166,26 @@ async function loadKeys(
   return open(row.serverSigningSecrets, environmentId, projectId);
 }
 
+/** New keys for an environment, encrypted and ready to store in its two key columns. */
+export type SealedServerSigningKeys = {
+  serverSigningSecrets: unknown;
+  publicJwtVerificationKey: Record<string, unknown>;
+};
+
+/** Makes and encrypts new keys for an environment, without storing them. Not for branches. */
+export async function sealNewServerSigningKeys(
+  environmentId: string,
+  projectId: string
+): Promise<SealedServerSigningKeys> {
+  const { secrets, publicJwk } = await newKeyPair(
+    randomBytes(CALLBACK_SECRET_BYTES).toString("hex")
+  );
+  return {
+    serverSigningSecrets: await seal(secrets, environmentId, projectId),
+    publicJwtVerificationKey: publicJwk,
+  };
+}
+
 /**
  * Creates keys for an environment that has none, and returns whether it did. Pass the environment
  * itself, not a branch: branches sign with their parent's keys.
@@ -174,15 +194,12 @@ export async function createServerSigningKeys(
   environmentId: string,
   projectId: string
 ): Promise<boolean> {
-  const { secrets, publicJwk } = await newKeyPair(
-    randomBytes(CALLBACK_SECRET_BYTES).toString("hex")
-  );
-  const sealed = await seal(secrets, environmentId, projectId);
+  const sealed = await sealNewServerSigningKeys(environmentId, projectId);
   // Only fills empty columns, so the backfill and environment creation agree on one set of keys.
   const created = await prisma.$executeRaw`
     UPDATE "RuntimeEnvironment"
-    SET "serverSigningSecrets" = ${sealed}::jsonb,
-        "publicJwtVerificationKey" = ${publicJwk}::jsonb
+    SET "serverSigningSecrets" = ${sealed.serverSigningSecrets as object}::jsonb,
+        "publicJwtVerificationKey" = ${sealed.publicJwtVerificationKey}::jsonb
     WHERE "id" = ${environmentId} AND "serverSigningSecrets" IS NULL
   `;
   return created > 0;

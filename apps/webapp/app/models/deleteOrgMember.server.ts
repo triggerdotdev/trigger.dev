@@ -1,13 +1,24 @@
 import type { PrismaClientOrTransaction, PrismaTransactionClient } from "@trigger.dev/database";
 import type { AuditLogActor } from "@trigger.dev/plugins";
+import pMap from "p-map";
 import {
   type MemberRemovalCredentials,
   saveRootApiKeyFingerprints,
 } from "~/services/credentialFingerprints.server";
+import { env } from "~/env.server";
+import { logger } from "~/services/logger.server";
+import {
+  type SealedServerSigningKeys,
+  sealNewServerSigningKeys,
+} from "~/services/serverSigningKeys.server";
 import { generateRootApiKey } from "~/utils/apiKeys";
 
-/** New root keys for a member's development environments, by environment id. */
-export type MemberRemovalKeys = ReadonlyMap<string, string>;
+type MemberRemovalKeys = {
+  rootKeys: ReadonlyMap<string, string>;
+  signingKeys: ReadonlyMap<string, SealedServerSigningKeys>;
+};
+
+const SIGNING_KEYS_CONCURRENCY = 5;
 
 /**
  * Timeout for a transaction that calls `deleteOrgMember`. A member can own any number of
@@ -36,19 +47,40 @@ export async function prepareMemberRemovalKeys(
       orgMemberId: member.id,
       type: "DEVELOPMENT",
     },
-    select: { id: true, projectId: true },
+    select: { id: true, projectId: true, parentEnvironmentId: true, archivedAt: true },
   });
-  const keys = new Map(
+  const rootKeys = new Map(
     environments.map((environment) => [environment.id, generateRootApiKey("DEVELOPMENT").apiKey])
   );
   await saveRootApiKeyFingerprints(
     environments.map((environment) => ({
-      apiKey: keys.get(environment.id)!,
+      apiKey: rootKeys.get(environment.id)!,
       environment: { ...environment, organizationId: member.organizationId },
     })),
     createdBy
   );
-  return keys;
+  const signingKeys = new Map<string, SealedServerSigningKeys>();
+  if (!env.ENVIRONMENT_ENCRYPTION_ENABLED) return { rootKeys, signingKeys };
+
+  // Keep KMS calls outside the transaction. Branches use their parent's keys.
+  await pMap(
+    environments.filter((e) => !e.parentEnvironmentId && !e.archivedAt),
+    async (environment) => {
+      try {
+        signingKeys.set(
+          environment.id,
+          await sealNewServerSigningKeys(environment.id, environment.projectId)
+        );
+      } catch (error) {
+        logger.warn("Couldn't make server signing keys for a removed member's environment", {
+          environmentId: environment.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    { concurrency: SIGNING_KEYS_CONCURRENCY }
+  );
+  return { rootKeys, signingKeys };
 }
 
 /**
@@ -66,7 +98,7 @@ export async function prepareMemberRemovalKeys(
 export async function deleteOrgMember(
   tx: PrismaTransactionClient,
   member: { id: string; organizationId: string },
-  newKeys: MemberRemovalKeys
+  { rootKeys, signingKeys }: MemberRemovalKeys
 ) {
   // Prevent new development environments from being provisioned during removal.
   await tx.$queryRaw`
@@ -94,7 +126,7 @@ export async function deleteOrgMember(
     const rotatedAt = new Date();
     const projectIds = new Map<string, string>();
     for (const environment of environments) {
-      const preparedKey = newKeys.get(environment.id);
+      const preparedKey = rootKeys.get(environment.id);
       projectIds.set(environment.id, environment.projectId);
       credentials.rotatedRootApiKeys.push({
         environmentId: environment.id,
@@ -107,16 +139,26 @@ export async function deleteOrgMember(
     }
     const ids = credentials.rotatedRootApiKeys.map((rotated) => rotated.environmentId);
     const apiKeys = credentials.rotatedRootApiKeys.map((rotated) => rotated.apiKey);
+    const signingSecrets = ids.map((id) =>
+      JSON.stringify(signingKeys.get(id)?.serverSigningSecrets ?? null)
+    );
+    const verificationKeys = ids.map((id) =>
+      JSON.stringify(signingKeys.get(id)?.publicJwtVerificationKey ?? null)
+    );
 
-    // unnest pairs each environment with its own new key, so one UPDATE rotates them all. Dropping
-    // the server signing keys ends the member's server-signed public tokens and callback URLs too.
-    // Nothing should sign for them once the member is gone; anything that does gets a 503 until
-    // the backfill gives them new keys.
+    // unnest pairs each environment with its own new keys, so one UPDATE rotates them all.
+    // Replacing the server signing keys ends the member's server-signed public tokens and callback
+    // URLs too. Branches get none; archived environments, and any whose keys couldn't be made, get
+    // new ones from the backfill.
     await tx.$executeRaw`
       UPDATE "RuntimeEnvironment" e
-      SET "apiKey" = rotation.api_key, "serverSigningSecrets" = NULL,
-        "publicJwtVerificationKey" = NULL, "updatedAt" = ${rotatedAt}
-      FROM unnest(${ids}::text[], ${apiKeys}::text[]) AS rotation(id, api_key)
+      SET "apiKey" = rotation.api_key,
+        "serverSigningSecrets" = NULLIF(rotation.signing_secrets, 'null'::jsonb),
+        "publicJwtVerificationKey" = NULLIF(rotation.verification_key, 'null'::jsonb),
+        "updatedAt" = ${rotatedAt}
+      FROM unnest(
+        ${ids}::text[], ${apiKeys}::text[], ${signingSecrets}::jsonb[], ${verificationKeys}::jsonb[]
+      ) AS rotation(id, api_key, signing_secrets, verification_key)
       WHERE e.id = rotation.id AND e."orgMemberId" = ${member.id}
     `;
 

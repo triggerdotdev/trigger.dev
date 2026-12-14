@@ -657,9 +657,12 @@ describe("member removal fingerprints", () => {
     const rotated = await prisma.runtimeEnvironment.findUniqueOrThrow({
       where: { id: environment.id },
     });
-    expect(rotated.apiKey).toBe(newKeys.get(environment.id));
+    expect(rotated.apiKey).toBe(newKeys.rootKeys.get(environment.id));
     expect(credentials.rotatedRootApiKeys).toEqual([
-      expect.objectContaining({ apiKey: newKeys.get(environment.id), fingerprintSaved: true }),
+      expect.objectContaining({
+        apiKey: newKeys.rootKeys.get(environment.id),
+        fingerprintSaved: true,
+      }),
     ]);
     expect(saved).toHaveLength(1);
   });
@@ -695,8 +698,8 @@ describe("member removal fingerprints", () => {
         )
       );
       expect(savedBeforeRemoval).toBe(1);
-      expect(prepared.apiKey).toBe(newKeys.get(environment.id));
-      expect(newKeys.has(lateEnvironment.id)).toBe(false);
+      expect(prepared.apiKey).toBe(newKeys.rootKeys.get(environment.id));
+      expect(newKeys.rootKeys.has(lateEnvironment.id)).toBe(false);
       expect(saved.filter((input) => input.hash === hashApiKey(prepared.apiKey))).toHaveLength(1);
       expect(saved).toEqual(
         expect.arrayContaining([
@@ -771,7 +774,7 @@ describe("member removal fingerprints", () => {
           expect.objectContaining({
             hash: hashApiKey(environment.apiKey),
             reason: "member_removed",
-            replacedByHash: hashApiKey(newKeys.get(environment.id)!),
+            replacedByHash: hashApiKey(newKeys.rootKeys.get(environment.id)!),
           }),
           expect.objectContaining({ hash: additionalKey.keyHash, reason: "member_removed" }),
         ])
