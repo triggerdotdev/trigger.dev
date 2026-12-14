@@ -13,6 +13,7 @@ import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
 import { getMetricSeries } from "~/v3/services/alerts/alertSeries.server";
 import { createQueryRowRunner } from "~/v3/services/alerts/engine/productionEvaluateBinding.server";
 import type { QueryRowRunner } from "~/v3/services/alerts/evaluators/queryEvaluator.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const DEFAULT_WINDOW_MINUTES = 720;
 export const MAX_WINDOW_MINUTES = 1440;
@@ -138,7 +139,7 @@ export async function loadPreviewSeries(
   const dbUser = await db.user.findFirst({ where: { id: input.userId }, select: { admin: true } });
 
   const alertsEnabled = await canUseAlertsList({
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
     user: { admin: dbUser?.admin ?? false },
   });
   if (!alertsEnabled) {

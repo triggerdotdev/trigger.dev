@@ -98,6 +98,7 @@ export const handle: Handle = {
   agentPageContext: () => errorsAgentPageContext(),
 };
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta("Errors");
 
@@ -137,7 +138,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     directionRaw === "forward" || directionRaw === "backward" ? directionRaw : undefined;
 
   const alertsEnabled = await canUseAlertsList({
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
     userId,
   });
 

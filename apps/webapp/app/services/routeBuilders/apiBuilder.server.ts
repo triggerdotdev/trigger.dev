@@ -56,6 +56,7 @@ import { activeRunStoreUnavailableResponse } from "./activeRunStoreUnavailable.s
 import { tenantContext, tenantContextFromAuthEnvironment } from "~/services/tenantContext.server";
 import { organizationContext, type OrganizationContext } from "@internal/run-store";
 import { withRequestFeature, type RequestFeatureName } from "~/services/requestFeature.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 // Client aborts and service-level validation errors aren't bugs — they're
 // expected at API boundaries. Log them at `warn` so they stay in stdout
@@ -558,7 +559,7 @@ function organizationContextOf(environment: AuthenticatedEnvironment): Organizat
   return {
     organizationId: environment.organization.id,
     environmentId: environment.id,
-    featureFlags: environment.organization.featureFlags,
+    featureFlags: orgFlags(environment.organization),
   };
 }
 

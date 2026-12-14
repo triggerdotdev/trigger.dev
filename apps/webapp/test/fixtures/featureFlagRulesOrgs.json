@@ -1,0 +1,113 @@
+{
+  "_note": "Synthetic organizations, one per stored flag value a reader can meet today. Fake ids.",
+  "globals": [
+    {
+      "key": "hasComputeAccess",
+      "value": false
+    },
+    {
+      "key": "computeMigrationEnabled",
+      "value": true
+    },
+    {
+      "key": "computeMigrationFreePercentage",
+      "value": 25
+    },
+    {
+      "key": "unknownLegacyKey",
+      "value": "kept as is"
+    },
+    {
+      "key": "hasDocsPanel",
+      "value": "not-a-boolean"
+    },
+    {
+      "key": "bufferedTasks",
+      "value": false
+    }
+  ],
+  "orgs": [
+    {
+      "id": "org_fx_null",
+      "featureFlags": null
+    },
+    {
+      "id": "org_fx_empty",
+      "featureFlags": {}
+    },
+    {
+      "id": "org_fx_valid",
+      "featureFlags": {
+        "hasComputeAccess": true,
+        "hasDocsPanel": true
+      }
+    },
+    {
+      "id": "org_fx_invalid_value",
+      "featureFlags": {
+        "hasComputeAccess": "yes"
+      }
+    },
+    {
+      "id": "org_fx_unknown_key",
+      "featureFlags": {
+        "someRetiredFlag": true,
+        "nested": {
+          "a": [1, 2]
+        }
+      }
+    },
+    {
+      "id": "org_fx_null_value",
+      "featureFlags": {
+        "hasComputeAccess": null
+      }
+    },
+    {
+      "id": "org_fx_compute_only",
+      "featureFlags": {
+        "computeOnly": true
+      }
+    },
+    {
+      "id": "org_fx_graced",
+      "featureFlags": {
+        "runOpsMintKind": "v2",
+        "runOpsMintKindPrev": "v1",
+        "runOpsMintKindFlippedAt": "2026-11-01T00:00:00.000Z"
+      }
+    },
+    {
+      "id": "org_fx_placement_and_signing",
+      "featureFlags": {
+        "runQueuePartition": 1,
+        "runQueuePartitionEnvPins": "{\"cabcdefghijklmnopqrstuvwx\": 2}",
+        "deployKeysBuildEnvVarsOnlyFrom": "2027-01-01T00:00:00.000Z",
+        "enqueueFastPathEnabled": false,
+        "archiveStoreEnabled": true,
+        "signWithoutRootKeys": true,
+        "allowEmptyEnvironmentVariableValues": true,
+        "blockingPopPoolMaxIdle": 100,
+        "ckDequeueMaxRunsPerKey": 2
+      }
+    },
+    {
+      "id": "org_fx_array",
+      "featureFlags": [1, 2, 3]
+    },
+    {
+      "id": "org_fx_string",
+      "featureFlags": "on"
+    },
+    {
+      "id": "org_fx_group_member",
+      "featureFlags": null
+    },
+    {
+      "id": "org_fx_group_member_override",
+      "featureFlags": {
+        "hasDocsPanel": false
+      }
+    }
+  ]
+}

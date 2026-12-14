@@ -25,9 +25,9 @@ export async function apiKeyPresetOptions(
 
   const org = await prismaClient.organization.findFirst({
     where: { id: organizationId },
-    select: { featureFlags: true },
+    select: { id: true, featureFlags: true },
   });
-  const flags = org ?? { featureFlags: null };
+  const flags = org ?? { id: organizationId, featureFlags: null };
   return apiKeyPresetOptionsFor(flags, cutoff, {
     cliEnforcedFrom: deployCliVersionPolicy(flags)?.enforcedFrom,
     now,

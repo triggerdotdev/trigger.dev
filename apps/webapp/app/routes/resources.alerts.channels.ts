@@ -27,6 +27,7 @@ import {
   canAcrossEnvironments,
   requireAcrossEnvironments,
 } from "~/v3/services/dashboardResourceAccess.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const QuerySchema = z.object({
   projectId: z.string().min(1),
@@ -65,7 +66,7 @@ async function findMemberProject(request: Request, userId: string) {
     id: true,
     externalRef: true,
     organizationId: true,
-    organization: { select: { featureFlags: true } },
+    organization: { select: { id: true, featureFlags: true } },
   };
   const project =
     (await $replica.project.findFirst({ where, select })) ??
@@ -75,7 +76,7 @@ async function findMemberProject(request: Request, userId: string) {
   }
 
   const alertsEnabled = await canUseAlertsList({
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
     userId,
   });
   if (!alertsEnabled) {

@@ -21,6 +21,7 @@ import {
   validatePartialFeatureFlags,
 } from "~/v3/featureFlags";
 import { flags as getGlobalFlags, gracedFlagGraceMs } from "~/v3/featureFlags.server";
+import { updateOrganizationFlags } from "~/v3/featureFlagWrites.server";
 
 const ParamsSchema = z.object({
   organizationId: z.string(),
@@ -56,7 +57,7 @@ async function handleLoader({ request, params }: LoaderFunctionArgs) {
 }
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  const user = await requireAdminApiRequest(request);
 
   const { organizationId } = ParamsSchema.parse(params);
 
@@ -86,66 +87,53 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
     // is graced from the currently-effective global kind, not the hardcoded default "cuid".
     const globalFlags = (await getGlobalFlags()) as Record<string, unknown>;
 
-    // Lock the org row for the whole read -> merge -> stamp -> write so a concurrent flag save
-    // can't clobber the grace metadata (read-then-write race). PK lookup, one row, held to commit.
-    const updatedOrganization = await prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<{ featureFlags: unknown }[]>`
-        SELECT "featureFlags" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`;
+    // The org row stays locked for the whole read -> merge -> stamp -> write so a concurrent flag
+    // save can't clobber the grace metadata (read-then-write race).
+    const updated = await updateOrganizationFlags(
+      prisma,
+      organizationId,
+      { userId: user.id },
+      async (stored, tx) => {
+        const existingRaw = stored as Record<string, unknown> | null;
+        // Merge onto the raw object: keys this release doesn't know, or values that no longer
+        // validate, belong to the org and must survive an unrelated write.
+        const existingData = isPlainFlagObject(existingRaw) ? existingRaw : {};
 
-      if (rows.length === 0) {
-        return null;
+        // Stamp the flip from the control-plane DB clock so the grace-window cutover is anchored to
+        // one authoritative time source, not whichever webapp process handled this request.
+        const [{ now: controlPlaneNow }] = await tx.$queryRaw<{ now: Date }[]>`SELECT now() AS now`;
+
+        const mintStamped = stampMintKindFlip(
+          selectMintBaselineSource(existingRaw, globalFlags),
+          {
+            ...existingData,
+            ...requestedFlags,
+          },
+          controlPlaneNow.getTime(),
+          env.RUN_OPS_MINT_FLIP_GRACE_MS
+        );
+        const mergedFlags = stampBooleanFlagGroups(
+          existingRaw,
+          globalFlags,
+          mintStamped,
+          controlPlaneNow.getTime(),
+          gracedFlagGraceMs,
+          { replace: false }
+        );
+        const refusal = storeFlagChangeRefusal(
+          existingRaw,
+          mergedFlags,
+          globalFlags,
+          controlPlaneNow.getTime(),
+          gracedFlagGraceMs
+        );
+        if (refusal) throw refusal;
+
+        return { write: mergedFlags as Prisma.InputJsonValue, result: undefined };
       }
+    );
 
-      const existingRaw = rows[0].featureFlags as Record<string, unknown> | null;
-      // Merge onto the raw object: keys this release doesn't know, or values that no longer
-      // validate, belong to the org and must survive an unrelated write.
-      const existingData = isPlainFlagObject(existingRaw) ? existingRaw : {};
-
-      // Stamp the flip from the control-plane DB clock so the grace-window cutover is anchored to
-      // one authoritative time source, not whichever webapp process handled this request.
-      const [{ now: controlPlaneNow }] = await tx.$queryRaw<{ now: Date }[]>`SELECT now() AS now`;
-
-      const mintStamped = stampMintKindFlip(
-        selectMintBaselineSource(existingRaw, globalFlags),
-        {
-          ...existingData,
-          ...requestedFlags,
-        },
-        controlPlaneNow.getTime(),
-        env.RUN_OPS_MINT_FLIP_GRACE_MS
-      );
-      const mergedFlags = stampBooleanFlagGroups(
-        existingRaw,
-        globalFlags,
-        mintStamped,
-        controlPlaneNow.getTime(),
-        gracedFlagGraceMs,
-        { replace: false }
-      );
-      const refusal = storeFlagChangeRefusal(
-        existingRaw,
-        mergedFlags,
-        globalFlags,
-        controlPlaneNow.getTime(),
-        gracedFlagGraceMs
-      );
-      if (refusal) throw refusal;
-
-      return tx.organization.update({
-        where: {
-          id: organizationId,
-        },
-        data: {
-          featureFlags: mergedFlags as Prisma.InputJsonValue,
-        },
-        select: {
-          id: true,
-          slug: true,
-          featureFlags: true,
-        },
-      });
-    });
-
+    const updatedOrganization = updated?.organization;
     if (!updatedOrganization) {
       return json({ error: "Organization not found" }, { status: 404 });
     }
@@ -155,7 +143,7 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
 
     return json({
       success: true,
-      organizationId: updatedOrganization.id,
+      organizationId,
       organizationSlug: updatedOrganization.slug,
       featureFlags: parseStoredOrgFlags(updatedOrganization.featureFlags).valid,
     });

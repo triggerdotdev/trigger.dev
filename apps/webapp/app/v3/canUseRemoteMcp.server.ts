@@ -8,6 +8,7 @@ import type { ReloadingRegistry } from "~/utils/reloadingRegistry.server";
 import { FEATURE_FLAG, type FeatureFlagCatalog } from "~/v3/featureFlags";
 import { hasRemoteMcp } from "~/v3/remoteMcpFlag";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export async function canUseRemoteMcp(
   organizationId: string,
@@ -20,7 +21,10 @@ export async function canUseRemoteMcp(
       select: { value: true },
     }),
   ]);
-  return hasRemoteMcp(organization?.featureFlags, global?.value);
+  return hasRemoteMcp(
+    orgFlags({ id: organizationId, featureFlags: organization?.featureFlags }),
+    global?.value
+  );
 }
 
 /** Open to anyone only when a global flag says so; closed until the global flags have loaded. */
@@ -42,14 +46,12 @@ export async function userHasRemoteMcp(
   const [organizations, global] = await Promise.all([
     db.organization.findMany({
       where: { deletedAt: null, members: { some: { userId } } },
-      select: { featureFlags: true },
+      select: { id: true, featureFlags: true },
     }),
     db.featureFlag.findFirst({
       where: { key: FEATURE_FLAG.hasRemoteMcp },
       select: { value: true },
     }),
   ]);
-  return organizations.some((organization) =>
-    hasRemoteMcp(organization.featureFlags, global?.value)
-  );
+  return organizations.some((organization) => hasRemoteMcp(orgFlags(organization), global?.value));
 }

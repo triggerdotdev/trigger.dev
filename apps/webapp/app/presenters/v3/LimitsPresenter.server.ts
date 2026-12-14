@@ -24,6 +24,7 @@ import {
   BUFFER_INGEST_RATE_LIMIT_KEY_PREFIX,
   resolveBufferRateLimitConfig,
 } from "~/v3/buffer/bufferRateLimit.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 // Create a singleton Redis client for rate limit queries
 const rateLimitRedisClient = singleton("rateLimitQueryRedisClient", () =>
@@ -210,7 +211,7 @@ export class LimitsPresenter extends BasePresenter {
     // Resolve rate limit configs (org override or default)
     const apiRateLimitConfig = resolveApiRateLimitConfig(organization.apiRateLimiterConfig);
     const batchRateLimitConfig = resolveBatchRateLimitConfig(organization.batchRateLimitConfig);
-    const bufferRateLimitConfig = bufferedTasksEnabled(organization.featureFlags)
+    const bufferRateLimitConfig = bufferedTasksEnabled(orgFlags(organization))
       ? resolveBufferRateLimitConfig(organization.bufferRateLimitConfig)
       : null;
 

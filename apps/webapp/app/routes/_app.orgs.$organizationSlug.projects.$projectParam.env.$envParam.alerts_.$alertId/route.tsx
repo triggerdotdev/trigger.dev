@@ -111,6 +111,7 @@ import {
 } from "~/components/alerts/GroupMemberTiles";
 import { availableAlertChannelWhere } from "~/v3/services/alerts/validateNotifierChannels.server";
 import { EXPIRY_CHIPS } from "~/components/dashboard-agent/alert-creation/flow-state";
+import { orgFlags } from "~/v3/featureFlags.server";
 export const meta = pageMeta("Alert");
 
 function parseTimestamp(value: string | null): number | undefined {
@@ -145,7 +146,7 @@ export const loader = dashboardLoader(
     }
 
     const alertsListEnabled = await canUseAlertsList({
-      orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+      orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
       user,
     });
     if (!alertsListEnabled) {
@@ -372,7 +373,7 @@ export const action = dashboardAction(
     }
 
     const alertsListEnabled = await canUseAlertsList({
-      orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+      orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
       user,
     });
     if (!alertsListEnabled) {

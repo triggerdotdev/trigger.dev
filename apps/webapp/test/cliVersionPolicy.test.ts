@@ -49,6 +49,7 @@ describe("cliVersionPolicyFor", () => {
   // Catches: the org flag pulling enforcement earlier, or a malformed flag exempting the org.
   it("only moves the enforcement date later", () => {
     const org = (deployCliVersionEnforcedFrom: string) => ({
+      id: "org_cli_policy",
       featureFlags: { deployCliVersionEnforcedFrom },
     });
     const later = "2027-03-01T00:00:00.000Z";

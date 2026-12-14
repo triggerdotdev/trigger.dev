@@ -2,6 +2,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import { logger } from "~/services/logger.server";
 import { BoundedTtlCache } from "~/services/realtime/boundedTtlCache";
 import { FEATURE_FLAG, FeatureFlagCatalog } from "../featureFlags";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 // The per-organization flag cache of the snapshot store rollout: its default lifetime and its cap.
 const FLAGS_CACHE_TTL_MS = 5_000;
@@ -50,7 +51,7 @@ export function createOutflowDecision(deps: {
         }),
         timedOut,
       ]);
-      return row?.featureFlags ?? null;
+      return orgFlags({ id: organizationId, featureFlags: row?.featureFlags ?? null });
     } catch (error) {
       // Cached like an answer, so an outage costs one read and one line per org per lifetime.
       logger.error("Outflow flag decision: failed to read the organization's flags, not moving", {

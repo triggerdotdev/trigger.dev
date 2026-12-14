@@ -15,6 +15,7 @@ import { unroutableIdResponse } from "~/services/routeBuilders/unroutableId.serv
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
 import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const { action, loader } = createActionApiRoute(
   {
@@ -119,7 +120,7 @@ const { action, loader } = createActionApiRoute(
       // run store. The answer to this request is unchanged.
       Object.assign(
         completionInput,
-        completionGuard(authentication.environment.organization.featureFlags)
+        completionGuard(orgFlags(authentication.environment.organization))
       );
       const _result = await engine.completeWaitpoint(completionInput);
 

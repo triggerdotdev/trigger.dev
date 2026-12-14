@@ -93,6 +93,7 @@ import { useCurrentPlan } from "../_app.orgs.$organizationSlug/route";
 import { shouldRevalidateRunPage } from "./shouldRevalidateRunPage";
 import { SpanView } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.runs.$runParam.spans.$spanParam/route";
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta(({ params }) => [params.runParam ?? "Run", "Runs"]);
 
@@ -219,7 +220,7 @@ async function runAlertsEnabled(userId: string, organizationSlug: string, projec
   const project = await findProjectWithOrgFlagsBySlug(organizationSlug, projectParam, userId);
   const alertsEnabled = project
     ? await canUseAlertsList({
-        orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+        orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
         userId,
       })
     : false;

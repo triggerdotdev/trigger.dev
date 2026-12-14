@@ -6,7 +6,7 @@ import { z } from "zod";
 import { env } from "~/env.server";
 import { prisma } from "~/db.server";
 import { noteAdminRequest } from "~/services/adminAudit/adminAuditContext.server";
-import { requireUser } from "~/services/session.server";
+import { getImpersonatorUserId, requireUser } from "~/services/session.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import {
   selectMintBaselineSource,
@@ -16,6 +16,7 @@ import {
   withoutBooleanFlagStamps,
 } from "~/v3/runOpsMigration/mintFlipGrace";
 import { flags as getGlobalFlags, gracedFlagGraceMs } from "~/v3/featureFlags.server";
+import { updateOrganizationFlags } from "~/v3/featureFlagWrites.server";
 import {
   FEATURE_FLAG,
   getAllFlagControlTypes,
@@ -29,6 +30,11 @@ import { featuresForRequest } from "~/features.server";
 // Uses replace semantics: the action writes the full flag set (or null to clear).
 // Compare with v1 (admin.api.v1.orgs.$organizationId.feature-flags.ts) which
 // uses PAT auth and merge semantics for programmatic use.
+
+type SaveOutcome =
+  | { status: "rejected"; rejectedKeys: string[] }
+  | { status: "refused"; refusal: NonNullable<ReturnType<typeof storeFlagChangeRefusal>> }
+  | { status: "updated" };
 
 const ParamsSchema = z.object({
   organizationId: z.string(),
@@ -149,71 +155,67 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
   // is graced from the currently-effective global kind, not the hardcoded default "cuid".
   const globalFlags = (await getGlobalFlags()) as Record<string, unknown>;
 
-  // Lock the org row for the whole read -> stamp -> write so a concurrent flag save can't clobber
-  // the grace metadata (read-then-write race). PK lookup, one row, held to commit.
-  const updated = await prisma.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ featureFlags: unknown }[]>`
-      SELECT "featureFlags" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`;
+  // The org row stays locked for the whole read -> stamp -> write so a concurrent flag save can't
+  // clobber the grace metadata (read-then-write race).
+  const saved = await updateOrganizationFlags<SaveOutcome>(
+    prisma,
+    organizationId,
+    // While impersonating, the history names the admin, not the impersonated user.
+    { userId: (await getImpersonatorUserId(request)) ?? user.id },
+    async (stored, tx) => {
+      const existingRaw = stored as Record<string, unknown> | null;
 
-    if (rows.length === 0) {
-      return { status: "not_found" } as const;
-    }
+      // Validated against the stored row, so an unchanged invalid value can be sent back as is.
+      const merged = mergeReplacedOrgFlags(requestedBody, existingRaw);
+      if (!merged.success) {
+        return { result: { status: "rejected", rejectedKeys: merged.rejectedKeys } };
+      }
 
-    const existingRaw = rows[0].featureFlags as Record<string, unknown> | null;
+      // Derived grace-stamp fields are computed server-side; never trust them from the body.
+      const {
+        runOpsMintKindPrev: _ignoredPrev,
+        runOpsMintKindFlippedAt: _ignoredFlippedAt,
+        ...requestedFlags
+      } = withoutBooleanFlagStamps(merged.flags);
 
-    // Validated against the stored row, so an unchanged invalid value can be sent back as is.
-    const merged = mergeReplacedOrgFlags(requestedBody, existingRaw);
-    if (!merged.success) {
-      return { status: "rejected", rejectedKeys: merged.rejectedKeys } as const;
-    }
+      // Anchor the flip stamp to the control-plane DB clock (see the v1 route), not this process's.
+      const [{ now: controlPlaneNow }] = await tx.$queryRaw<{ now: Date }[]>`SELECT now() AS now`;
 
-    // Derived grace-stamp fields are computed server-side; never trust them from the body.
-    const {
-      runOpsMintKindPrev: _ignoredPrev,
-      runOpsMintKindFlippedAt: _ignoredFlippedAt,
-      ...requestedFlags
-    } = withoutBooleanFlagStamps(merged.flags);
+      const mintStamped = stampMintKindFlip(
+        selectMintBaselineSource(existingRaw, globalFlags),
+        requestedFlags,
+        controlPlaneNow.getTime(),
+        env.RUN_OPS_MINT_FLIP_GRACE_MS
+      );
+      const stamped = stampBooleanFlagGroups(
+        existingRaw,
+        globalFlags,
+        mintStamped,
+        controlPlaneNow.getTime(),
+        gracedFlagGraceMs,
+        { replace: true }
+      );
+      const refusal = storeFlagChangeRefusal(
+        existingRaw,
+        stamped,
+        globalFlags,
+        controlPlaneNow.getTime(),
+        gracedFlagGraceMs
+      );
+      if (refusal) return { result: { status: "refused", refusal } };
 
-    // Anchor the flip stamp to the control-plane DB clock (see the v1 route), not this process's.
-    const [{ now: controlPlaneNow }] = await tx.$queryRaw<{ now: Date }[]>`SELECT now() AS now`;
-
-    const mintStamped = stampMintKindFlip(
-      selectMintBaselineSource(existingRaw, globalFlags),
-      requestedFlags,
-      controlPlaneNow.getTime(),
-      env.RUN_OPS_MINT_FLIP_GRACE_MS
-    );
-    const stamped = stampBooleanFlagGroups(
-      existingRaw,
-      globalFlags,
-      mintStamped,
-      controlPlaneNow.getTime(),
-      gracedFlagGraceMs,
-      { replace: true }
-    );
-    const refusal = storeFlagChangeRefusal(
-      existingRaw,
-      stamped,
-      globalFlags,
-      controlPlaneNow.getTime(),
-      gracedFlagGraceMs
-    );
-    if (refusal) return { status: "refused", refusal } as const;
-
-    await tx.organization.update({
-      where: { id: organizationId },
-      data: {
-        featureFlags:
+      return {
+        write:
           Object.keys(stamped).length === 0 ? Prisma.JsonNull : (stamped as Prisma.InputJsonValue),
-      },
-    });
+        result: { status: "updated" },
+      };
+    }
+  );
 
-    return { status: "updated" } as const;
-  });
-
-  if (updated.status === "not_found") {
+  if (!saved) {
     throw new Response("Organization not found", { status: 404 });
   }
+  const updated = saved.result;
 
   if (updated.status === "rejected") {
     return json(

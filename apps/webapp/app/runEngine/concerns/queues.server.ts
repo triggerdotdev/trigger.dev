@@ -39,6 +39,7 @@ import {
   recordTaskMetaResolve,
   type TaskMetaResolveSource,
 } from "~/services/taskMetadataCacheTelemetry.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 // LRU cache for environment queue sizes to reduce Redis calls
 const queueSizeCache = singleton("queueSizeCache", () => {
@@ -619,7 +620,7 @@ export class DefaultQueueManager implements QueueManager {
       workerGroupService.getDefaultWorkerGroupForProject({
         projectId: environment.projectId,
         regionOverride,
-        organizationFeatureFlags: environment.organization.featureFlags,
+        organizationFeatureFlags: orgFlags(environment.organization),
       })
     );
 

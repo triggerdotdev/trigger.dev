@@ -826,12 +826,12 @@ export function validateSandboxTask(task: TaskResource, environment: Authenticat
       `Task "${task.id}" is a sandbox, but this CLI version dropped its sandbox configuration. Update the trigger.dev CLI and deploy again.`
     );
   }
-  if (task.sandbox && !sandboxTasksEnabled(environment.organization.featureFlags)) {
+  if (task.sandbox && !sandboxTasksEnabled(orgFlags(environment.organization))) {
     throw new ServiceValidationError(
       `Task "${task.id}" is a sandbox, but sandbox tasks are not enabled for this organization.`
     );
   }
-  if (task.machine?.name && !namedMachinesEnabled(environment.organization.featureFlags)) {
+  if (task.machine?.name && !namedMachinesEnabled(orgFlags(environment.organization))) {
     throw new ServiceValidationError(
       `Task "${task.id}" uses machine "${task.machine.name}" from machine(), but named machines are not enabled for this organization.`
     );
@@ -1845,6 +1845,7 @@ export async function createBackgroundFiles(
 }
 
 import { createHash } from "crypto";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 function hashContent(content: string): string {
   return createHash("sha256").update(content).digest("hex").slice(0, 16);

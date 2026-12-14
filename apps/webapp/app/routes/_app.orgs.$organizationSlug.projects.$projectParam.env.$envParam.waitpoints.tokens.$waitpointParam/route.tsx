@@ -29,6 +29,7 @@ import { organizationContext } from "~/services/organizationContext.server";
 import { waitpointsAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
 import type { Handle } from "~/utils/handle";
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta(({ params }) => [
   params.waitpointParam ?? "Waitpoint",
@@ -64,7 +65,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   organizationContext.enrich({
     organizationId: project.organizationId,
     environmentId: environment.id,
-    featureFlags: environment.organization.featureFlags,
+    featureFlags: orgFlags(environment.organization),
   });
 
   try {

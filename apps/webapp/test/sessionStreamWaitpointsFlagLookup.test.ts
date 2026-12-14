@@ -11,20 +11,21 @@ import { PrismaClient } from "@trigger.dev/database";
 import type { RedisOptions } from "ioredis";
 import { describe, expect, vi } from "vitest";
 import { createWaitpointStoreEnabledResolver } from "~/v3/utils/waitpointStoreEnabled.server";
-import { createOrganizationFlagsReader } from "~/v3/utils/organizationFlags.server";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-// The waitpoint cache builds its Redis client at import, so point it at the container first.
+// The waitpoint cache builds its Redis client at import, so point it at the container first. The
+// flags reader loads the env too, so it is imported here as well.
 async function load(redisOptions: RedisOptions) {
   process.env.CACHE_REDIS_HOST = redisOptions.host;
   process.env.CACHE_REDIS_PORT = String(redisOptions.port);
   process.env.CACHE_REDIS_TLS_DISABLED = "true";
-  const [append, cache] = await Promise.all([
+  const [append, cache, flags] = await Promise.all([
     import("~/services/realtime/sessionChannelAppend.server"),
     import("~/services/sessionStreamWaitpointCache.server"),
+    import("~/v3/utils/organizationFlags.server"),
   ]);
-  return { ...append, ...cache };
+  return { ...append, ...cache, ...flags };
 }
 
 async function closedPort(): Promise<number> {
@@ -62,7 +63,7 @@ describe("completeSessionStreamWaitpoints", () => {
         // The production resolver, reading org flags through a real client whose database is down.
         waitpointStoreEnabled: createWaitpointStoreEnabledResolver(
           () => undefined,
-          createOrganizationFlagsReader({ prisma: unreachable, ttlMs: 0, maxEntries: 1 }),
+          loaded.createOrganizationFlagsReader({ prisma: unreachable, ttlMs: 0, maxEntries: 1 }),
           0
         ),
       });

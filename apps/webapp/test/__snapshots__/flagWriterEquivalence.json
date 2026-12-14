@@ -1,0 +1,743 @@
+[
+  {
+    "step": "seed",
+    "result": null,
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": [
+          "not",
+          "an",
+          "object"
+        ],
+        "compute": {
+          "computeOnly": true,
+          "hasDocsPanel": false
+        },
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v1 org merge",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "organizationId": "<org:plain>",
+        "organizationSlug": "eq-plain",
+        "featureFlags": {
+          "hasDocsPanel": false,
+          "bufferedTasks": true
+        }
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": false,
+          "notInCatalog": "kept",
+          "bufferedTasks": true,
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": [
+          "not",
+          "an",
+          "object"
+        ],
+        "compute": {
+          "computeOnly": true,
+          "hasDocsPanel": false
+        },
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v1 org on null",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "organizationId": "<org:nullFlags>",
+        "organizationSlug": "eq-nullflags",
+        "featureFlags": {
+          "hasDocsPanel": true
+        }
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": false,
+          "notInCatalog": "kept",
+          "bufferedTasks": true,
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": {
+          "hasDocsPanel": true
+        },
+        "nonObject": [
+          "not",
+          "an",
+          "object"
+        ],
+        "compute": {
+          "computeOnly": true,
+          "hasDocsPanel": false
+        },
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v1 org on non-object",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "organizationId": "<org:nonObject>",
+        "organizationSlug": "eq-nonobject",
+        "featureFlags": {
+          "hasDocsPanel": true
+        }
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": false,
+          "notInCatalog": "kept",
+          "bufferedTasks": true,
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": {
+          "hasDocsPanel": true
+        },
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": {
+          "computeOnly": true,
+          "hasDocsPanel": false
+        },
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v1 org graced flip",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "organizationId": "<org:plain>",
+        "organizationSlug": "eq-plain",
+        "featureFlags": {
+          "hasDocsPanel": false,
+          "bufferedTasks": true,
+          "runOpsMintKind": "runOpsId",
+          "runOpsMintKindPrev": "cuid",
+          "runOpsMintKindFlippedAt": "<time>"
+        }
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": false,
+          "notInCatalog": "kept",
+          "bufferedTasks": true,
+          "runOpsMintKind": "runOpsId",
+          "runOpsMintKindPrev": "cuid",
+          "clickhouseFeedEnabled": "yes",
+          "runOpsMintKindFlippedAt": "<time>"
+        },
+        "nullFlags": {
+          "hasDocsPanel": true
+        },
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": {
+          "computeOnly": true,
+          "hasDocsPanel": false
+        },
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v1 org invalid",
+    "result": {
+      "status": 400,
+      "body": {
+        "error": "Invalid feature flags data",
+        "details": [
+          {
+            "code": "invalid_value",
+            "values": [
+              "off",
+              "dual-write",
+              "redis-read",
+              "redis-only"
+            ],
+            "path": [
+              "snapshotStoreMode"
+            ],
+            "message": "Invalid option: expected one of \"off\"|\"dual-write\"|\"redis-read\"|\"redis-only\""
+          }
+        ]
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": false,
+          "notInCatalog": "kept",
+          "bufferedTasks": true,
+          "runOpsMintKind": "runOpsId",
+          "runOpsMintKindPrev": "cuid",
+          "clickhouseFeedEnabled": "yes",
+          "runOpsMintKindFlippedAt": "<time>"
+        },
+        "nullFlags": {
+          "hasDocsPanel": true
+        },
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": {
+          "computeOnly": true,
+          "hasDocsPanel": false
+        },
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v2 org replace",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": {
+          "hasDocsPanel": true
+        },
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": {
+          "computeOnly": true,
+          "hasDocsPanel": false
+        },
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v2 org clear",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": {
+          "hasDocsPanel": true
+        },
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v2 org empty",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v2 org invalid",
+    "result": {
+      "status": 400,
+      "body": {
+        "error": "Invalid feature flags: bufferedTasks",
+        "details": [
+          {
+            "path": [
+              "bufferedTasks"
+            ],
+            "message": "Invalid value"
+          }
+        ]
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "mollifierEnabled": true,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v1 global merge",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "updatedFlags": [
+          {
+            "key": "hasDocsPanel",
+            "value": true
+          },
+          {
+            "key": "mollifierEnabled",
+            "value": false
+          }
+        ],
+        "message": "Updated 2 feature flag(s)"
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": true,
+        "mollifierEnabled": false,
+        "runOpsMintKind": "cuid"
+      }
+    }
+  },
+  {
+    "step": "v1 global graced flip",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true,
+        "updatedFlags": [
+          {
+            "key": "runOpsMintKind",
+            "value": "runOpsId"
+          },
+          {
+            "key": "runOpsMintKindPrev",
+            "value": "cuid"
+          },
+          {
+            "key": "runOpsMintKindFlippedAt",
+            "value": "<time>"
+          }
+        ],
+        "message": "Updated 3 feature flag(s)"
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": true,
+        "mollifierEnabled": false,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  },
+  {
+    "step": "global page replace",
+    "result": {
+      "status": 200,
+      "body": {
+        "success": true
+      }
+    },
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "alertsEnabled": true,
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": false,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  },
+  {
+    "step": "makeSetFlag",
+    "result": null,
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "alertsEnabled": true,
+        "bufferedTasks": true,
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": false,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  },
+  {
+    "step": "makeSetMultipleFlags",
+    "result": [
+      {
+        "key": "hasDocsPanel",
+        "value": true
+      },
+      {
+        "key": "alertsEnabled",
+        "value": false
+      }
+    ],
+    "state": {
+      "orgs": {
+        "plain": {
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "alertsEnabled": false,
+        "bufferedTasks": true,
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": true,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  },
+  {
+    "step": "computeOnly set",
+    "result": null,
+    "state": {
+      "orgs": {
+        "plain": {
+          "computeOnly": true,
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "alertsEnabled": false,
+        "bufferedTasks": true,
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": true,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  },
+  {
+    "step": "computeOnly set again",
+    "result": null,
+    "state": {
+      "orgs": {
+        "plain": {
+          "computeOnly": true,
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "alertsEnabled": false,
+        "bufferedTasks": true,
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": true,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  },
+  {
+    "step": "computeOnly clear without the flag",
+    "result": null,
+    "state": {
+      "orgs": {
+        "plain": {
+          "computeOnly": true,
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "alertsEnabled": false,
+        "bufferedTasks": true,
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": true,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  },
+  {
+    "step": "computeOnly plain deploy, no flag",
+    "result": null,
+    "state": {
+      "orgs": {
+        "plain": {
+          "computeOnly": true,
+          "hasDocsPanel": true,
+          "notInCatalog": "kept",
+          "clickhouseFeedEnabled": "yes"
+        },
+        "nullFlags": null,
+        "nonObject": {
+          "hasDocsPanel": true
+        },
+        "compute": null,
+        "untouched": {
+          "hasDocsPanel": true,
+          "bufferedTasks": true
+        }
+      },
+      "globals": {
+        "alertsEnabled": false,
+        "bufferedTasks": true,
+        "defaultWorkerInstanceGroupId": "clwg000000000000000000000",
+        "hasDocsPanel": true,
+        "runOpsMintKind": "runOpsId",
+        "runOpsMintKindFlippedAt": "<time>",
+        "runOpsMintKindPrev": "cuid"
+      }
+    }
+  }
+]

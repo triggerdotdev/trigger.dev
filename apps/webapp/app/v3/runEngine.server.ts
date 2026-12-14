@@ -1,5 +1,6 @@
 import { checkpointStoreEnabled, waitpointStoreEnabled } from "./engineOrganizationFlags.server";
 import { FEATURE_FLAG } from "./featureFlags";
+import { orgFlags } from "./featureFlags.server";
 import { globalFlagsRegistry } from "./globalFlagsRegistry.server";
 import { isBlockingPopPoolOn } from "./blockingPopPool";
 import { RunEngine, StoreWaitpointCoordinator } from "@internal/run-engine";
@@ -58,6 +59,8 @@ function createRunEngine() {
     // PostgresRunStore the engine would have defaulted to, so behavior is unchanged.
     store: runStore,
     controlPlaneResolver: runEngineControlPlaneResolver,
+    orgFlags: (organization) =>
+      orgFlags({ id: organization.id, featureFlags: organization.featureFlags }),
     logLevel: env.RUN_ENGINE_WORKER_LOG_LEVEL,
     treatProductionExecutionStallsAsOOM:
       env.RUN_ENGINE_TREAT_PRODUCTION_EXECUTION_STALLS_AS_OOM === "1",

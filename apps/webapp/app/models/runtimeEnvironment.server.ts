@@ -16,6 +16,7 @@ import {
 } from "@trigger.dev/rbac";
 import { recordQuarantinedRootKeyUse } from "~/services/quarantinedApiKey.server";
 import { rbac } from "~/services/rbac.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export type { RuntimeEnvironment };
 
@@ -96,7 +97,7 @@ export function toAuthenticated(
       runsEnabled: env.organization.runsEnabled,
       maximumDevQueueSize: env.organization.maximumDevQueueSize,
       maximumDeployedQueueSize: env.organization.maximumDeployedQueueSize,
-      featureFlags: env.organization.featureFlags,
+      featureFlags: orgFlags(env.organization),
       apiRateLimiterConfig: env.organization.apiRateLimiterConfig,
       batchRateLimitConfig: env.organization.batchRateLimitConfig,
       batchQueueConcurrencyConfig: env.organization.batchQueueConcurrencyConfig,
@@ -389,7 +390,7 @@ export async function resolvePrivateApiKeyRateLimitScope(
             organizationId: true,
             projectId: true,
             project: { select: { deletedAt: true } },
-            organization: { select: { apiRateLimiterConfig: true, featureFlags: true } },
+            organization: { select: { id: true, apiRateLimiterConfig: true, featureFlags: true } },
           },
         },
       },
@@ -404,7 +405,7 @@ export async function resolvePrivateApiKeyRateLimitScope(
       organizationId: match.runtimeEnvironment.organizationId,
       projectId: match.runtimeEnvironment.projectId,
       apiRateLimiterConfig: match.runtimeEnvironment.organization.apiRateLimiterConfig,
-      featureFlags: match.runtimeEnvironment.organization.featureFlags,
+      featureFlags: orgFlags(match.runtimeEnvironment.organization),
       allowedIpRanges: match.allowedIpRanges,
     };
   }
@@ -416,7 +417,7 @@ export async function resolvePrivateApiKeyRateLimitScope(
       organizationId: true,
       projectId: true,
       project: { select: { deletedAt: true } },
-      organization: { select: { apiRateLimiterConfig: true, featureFlags: true } },
+      organization: { select: { id: true, apiRateLimiterConfig: true, featureFlags: true } },
     },
   });
 
@@ -430,7 +431,7 @@ export async function resolvePrivateApiKeyRateLimitScope(
       organizationId: environment.organizationId,
       projectId: environment.projectId,
       apiRateLimiterConfig: environment.organization.apiRateLimiterConfig,
-      featureFlags: environment.organization.featureFlags,
+      featureFlags: orgFlags(environment.organization),
     };
   }
 
@@ -443,7 +444,7 @@ export async function resolvePrivateApiKeyRateLimitScope(
           organizationId: true,
           projectId: true,
           project: { select: { deletedAt: true } },
-          organization: { select: { apiRateLimiterConfig: true, featureFlags: true } },
+          organization: { select: { id: true, apiRateLimiterConfig: true, featureFlags: true } },
         },
       },
     },
@@ -459,7 +460,7 @@ export async function resolvePrivateApiKeyRateLimitScope(
     organizationId: revokedEnvironment.organizationId,
     projectId: revokedEnvironment.projectId,
     apiRateLimiterConfig: revokedEnvironment.organization.apiRateLimiterConfig,
-    featureFlags: revokedEnvironment.organization.featureFlags,
+    featureFlags: orgFlags(revokedEnvironment.organization),
   };
 }
 

@@ -22,6 +22,7 @@ import { mcpResource } from "./oauth/metadata.server";
 import { deploymentApiPaths } from "./deploymentApiPaths.server";
 import type { Duration } from "./rateLimiter.server";
 import { FEATURE_FLAG, FeatureFlagCatalog } from "~/v3/featureFlags";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const BATCH_STREAM_ITEMS_PATH = /^\/api\/v3\/batches\/([^/]+)\/items$/;
 
@@ -89,6 +90,8 @@ export async function resolveApiRateLimitOverride(
         organizationId: scope.organizationId,
         projectId: scope.projectId,
         environmentId: scope.environmentId,
+        // The scope carries flags already resolved through orgFlags.
+        // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- rate limit scope, not an org row.
         metricsEnabled: readApiRateLimitMetricsFlag(scope.featureFlags),
       },
       allowedIpRanges: scope.allowedIpRanges,
@@ -111,7 +114,7 @@ export async function resolveApiRateLimitOverride(
         organizationId: environment.organizationId,
         projectId: environment.projectId,
         environmentId: environment.id,
-        metricsEnabled: readApiRateLimitMetricsFlag(environment.organization.featureFlags),
+        metricsEnabled: readApiRateLimitMetricsFlag(orgFlags(environment.organization)),
       },
     };
   }
@@ -195,7 +198,7 @@ async function projectAccessTokenRateLimitOverride(
       organizationId: environment.organizationId,
       projectId: environment.projectId,
       environmentId,
-      metricsEnabled: readApiRateLimitMetricsFlag(environment.organization.featureFlags),
+      metricsEnabled: readApiRateLimitMetricsFlag(orgFlags(environment.organization)),
     },
   };
 }

@@ -3,7 +3,7 @@ import { $replica, prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { v3ProjectAlertsPath } from "~/utils/pathBuilder";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
+import { makeFlag, orgFlags } from "~/v3/featureFlags.server";
 import { computeCanUseAlertsList, isAlertsEnabledEnv } from "./canUseAlertsList";
 import { isAlertsConfigured } from "./services/alerts/alertsConfigured.server";
 
@@ -28,10 +28,10 @@ export async function isOrganizationAlertsEnabled(organizationId: string): Promi
 
   const org = await $replica.organization.findFirst({
     where: { id: organizationId },
-    select: { featureFlags: true },
+    select: { id: true, featureFlags: true },
   });
   const value = org
-    ? await isAlertsFlagEnabled(org.featureFlags as Record<string, unknown> | null)
+    ? await isAlertsFlagEnabled(orgFlags(org) as Record<string, unknown> | null)
     : false;
   if (orgFlagCache.size > 10_000) orgFlagCache.clear();
   orgFlagCache.set(organizationId, { value, expiresAt: Date.now() + ORG_FLAG_TTL_MS });
@@ -70,11 +70,11 @@ type AlertsGateParams = {
 export async function canUseAlertsListForSlug(userId: string, organizationSlug: string) {
   const org = await $replica.organization.findFirst({
     where: { slug: organizationSlug, members: { some: { userId } } },
-    select: { featureFlags: true },
+    select: { id: true, featureFlags: true },
   });
   if (!org) return false;
   return canUseAlertsList({
-    orgFeatureFlags: (org.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(org) as Record<string, unknown>) ?? {},
     userId,
   });
 }

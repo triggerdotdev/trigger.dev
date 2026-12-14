@@ -139,6 +139,7 @@ import type { SpanOverride } from "~/v3/eventRepository/eventRepository.types";
 import { type action as resetIdempotencyKeyAction } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.runs.$runParam.idempotencyKey.reset";
 import { RealtimeStreamViewer } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.runs.$runParam.streams.$streamKey/route";
 import { CompleteWaitpointForm } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.waitpoints.$waitpointFriendlyId.complete/route";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
@@ -151,7 +152,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   if (!project) throw new Response("Project not found", { status: 404 });
   organizationContext.enrich({
     organizationId: project.organizationId,
-    featureFlags: project.organization.featureFlags,
+    featureFlags: orgFlags(project.organization),
   });
 
   const auth = await rbac.authenticateSession(request, {
@@ -245,7 +246,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         ? await findCurrentVersion(runEnvironment, $replica)
         : undefined;
       const alertsEnabled = await canUseAlertsList({
-        orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+        orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
         userId,
       });
       return typedjson({

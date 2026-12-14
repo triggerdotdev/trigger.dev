@@ -594,6 +594,50 @@ export function lockedFlagsInPayload(
   );
 }
 
+// Store and compute migration routing: moving an org has its own rollout, so never a rule.
+// deployNowEnabled is also read straight from the stored column outside this app, so a rule
+// would make the two readers disagree. signWithoutRootKeys needs each environment's server
+// signing keys backfilled first, which a rule can't check, so its rollout stays per org.
+// hasComputeAccess lets a project save compute regions as its default and allowed regions, which
+// stay after the flag turns off, so pausing a rule couldn't take that access back.
+export const STORED_ONLY_FLAGS: readonly FeatureFlagKey[] = [
+  FEATURE_FLAG.activeRunStoreEnabled,
+  FEATURE_FLAG.snapshotStoreMode,
+  FEATURE_FLAG.waitpointStoreStandaloneTokens,
+  FEATURE_FLAG.clickhouseFeedEnabled,
+  FEATURE_FLAG.mollifierEnabled,
+  FEATURE_FLAG.outflowEnabled,
+  FEATURE_FLAG.archiveStoreEnabled,
+  FEATURE_FLAG.computeMigrationEnabled,
+  FEATURE_FLAG.computeMigrationFreePercentage,
+  FEATURE_FLAG.computeMigrationPaidPercentage,
+  FEATURE_FLAG.deployNowEnabled,
+  FEATURE_FLAG.signWithoutRootKeys,
+  FEATURE_FLAG.hasComputeAccess,
+];
+
+/**
+ * Keys a flag rules plugin may set. Graced groups flip through server-computed stamps so every
+ * process changes over together, globally locked flags are infrastructure or server-computed, and
+ * stored-only flags are read from the stored value (store routing, or by another service), so
+ * none of them may come from a rule.
+ */
+export function ruleEligibleFlagKeys(): FeatureFlagKey[] {
+  // ORG_LOCKED_FLAGS: their readers use the global value only, so a rule would do nothing.
+  const excluded = new Set<string>([
+    ...GLOBAL_LOCKED_FLAGS,
+    ...ORG_LOCKED_FLAGS,
+    ...STORED_ONLY_FLAGS,
+    // Read with no org at deploy time (global value, then the env default), so a rule does nothing.
+    FEATURE_FLAG.deploymentIndexCaptureEnabled,
+  ]);
+  for (const group of GRACED_FLAG_GROUPS) {
+    excluded.add(group.primary);
+    for (const key of group.derived) excluded.add(key);
+  }
+  return (Object.keys(FeatureFlagCatalog) as FeatureFlagKey[]).filter((key) => !excluded.has(key));
+}
+
 // Create a Zod schema from the existing catalog
 export const FeatureFlagCatalogSchema = z.object(FeatureFlagCatalog);
 export type FeatureFlagCatalog = z.infer<typeof FeatureFlagCatalogSchema>;
@@ -621,6 +665,21 @@ export type StoredOrgFlags = {
 
 export function isPlainFlagObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * An org's stored flags with rule values underneath. With no rule values the stored value comes
+ * back as it is, same reference, whatever it holds. With rule values, every stored key wins over
+ * a rule whatever its value, and a stored value that isn't a plain object counts as no keys.
+ * `undefined` means the caller never loaded the stored flags (a replayed buffered trigger), and
+ * stays `undefined` so the store resolvers still read the org's stored overrides.
+ */
+export function mergeRuleValues(
+  stored: unknown,
+  ruleValues: Readonly<Record<string, unknown>>
+): unknown {
+  if (stored === undefined || Object.keys(ruleValues).length === 0) return stored;
+  return { ...ruleValues, ...(isPlainFlagObject(stored) ? stored : {}) };
 }
 
 /**

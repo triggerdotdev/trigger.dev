@@ -2,6 +2,7 @@ import type { DeploymentAccessDecision } from "@trigger.dev/plugins";
 import type { PrismaClientOrTransaction } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import { FEATURE_FLAG, isPlainFlagObject } from "~/v3/featureFlags";
+import { overrideChange, reportFlagChanges } from "~/v3/featureFlagWrites.server";
 
 /** Whether the org's deployed runs must execute only on compute lanes. Runs on every trigger. */
 export function computeOnlyEnabled(orgFeatureFlags: unknown): boolean {
@@ -31,7 +32,8 @@ export async function loadOrgFeatureFlags(
  * sent, so a plain deploy costs nothing. A compute-only placement always sends its statement,
  * because a stale read that still shows the flag must never leave the org without it. The
  * conditional `WHERE` keeps that statement from rewriting a row that already has the flag. A
- * statement that changed the row logs `computeOnly set` or `computeOnly cleared` with `context`.
+ * statement that changed the row logs `computeOnly set` or `computeOnly cleared` with `context`,
+ * and is reported to the flag change history (its before value is the caller's read, when given).
  */
 export async function syncComputeOnlyFlag(
   client: PrismaClientOrTransaction,
@@ -54,5 +56,16 @@ export async function syncComputeOnlyFlag(
       WHERE id = ${organizationId} AND "featureFlags" ? 'computeOnly'`;
   if (changed > 0) {
     logger.info(wanted ? "computeOnly set" : "computeOnly cleared", { organizationId, ...context });
+    const read = isPlainFlagObject(currentFlags)
+      ? currentFlags[FEATURE_FLAG.computeOnly]
+      : undefined;
+    await reportFlagChanges([
+      overrideChange(
+        organizationId,
+        FEATURE_FLAG.computeOnly,
+        read ?? (wanted ? null : true),
+        wanted ? true : null
+      ),
+    ]);
   }
 }

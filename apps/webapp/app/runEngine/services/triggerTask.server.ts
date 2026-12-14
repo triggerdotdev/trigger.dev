@@ -107,6 +107,7 @@ import { runStore } from "~/v3/runStore.server";
 import type { ExternalDeploymentCache } from "~/services/externalDeploymentCache.server";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
 import { resolveExternalDeployment } from "~/v3/services/resolveExternalDeployment.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 class NoopTriggerRacepointSystem implements TriggerRacepointSystem {
   async waitForRacepoint(options: { racepoint: TriggerRacepoints; id: string }): Promise<void> {
@@ -251,7 +252,7 @@ export class RunEngineTriggerTaskService {
   ): Promise<string> {
     if (
       !parentRunFriendlyId &&
-      (await rootResidency.allowsRootRun(environment.organization.featureFlags, kind))
+      (await rootResidency.allowsRootRun(orgFlags(environment.organization), kind))
     ) {
       return mintFriendlyIdForKind({ kind: "runOpsId", shardChar: MEMORYDB_SHARD_KEY });
     }
@@ -260,7 +261,7 @@ export class RunEngineTriggerTaskService {
         environment: {
           organizationId: environment.organizationId,
           id: environment.id,
-          orgFeatureFlags: environment.organization.featureFlags,
+          orgFeatureFlags: orgFlags(environment.organization),
         },
         parentRunFriendlyId,
         region,
@@ -435,7 +436,7 @@ export class RunEngineTriggerTaskService {
               delayed: Boolean(body.options?.delay),
               debounced: Boolean(body.options?.debounce),
               isIdempotencyFlagOn: () =>
-                idempotencyStoreEnabled(environment.organization.featureFlags),
+                idempotencyStoreEnabled(orgFlags(environment.organization)),
             });
           }
 
@@ -637,7 +638,7 @@ export class RunEngineTriggerTaskService {
                 )
               )
             : undefined;
-          const orgFeatureFlags = environment.organization.featureFlags as Record<
+          const orgFeatureFlags = orgFlags(environment.organization) as Record<
             string,
             unknown
           > | null;
@@ -836,10 +837,8 @@ export class RunEngineTriggerTaskService {
                         orgId: environment.organizationId,
                         taskId,
                         orgFeatureFlags:
-                          (environment.organization.featureFlags as Record<
-                            string,
-                            unknown
-                          > | null) ?? null,
+                          (orgFlags(environment.organization) as Record<string, unknown> | null) ??
+                          null,
                         options: {
                           debounce: body.options?.debounce,
                           oneTimeUseToken: options.oneTimeUseToken,

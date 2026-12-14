@@ -335,7 +335,8 @@ export class ChangeCurrentDeploymentService extends BaseService {
     const flags =
       organizationFeatureFlags !== undefined
         ? organizationFeatureFlags
-        : (
+        : // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- computeOnly is written to the stored value and can't be set by a rule.
+          (
             await this._prisma.runtimeEnvironment.findFirst({
               where: { id: deployment.environmentId },
               select: { organization: { select: { featureFlags: true } } },

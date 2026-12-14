@@ -263,6 +263,7 @@ async function planChange(
     };
   }
   const { blockedForComputeOnly } = await import("~/v3/services/changeCurrentDeployment.server");
+  // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- computeOnly reader, like changeCurrentDeployment.
   if (blockedForComputeOnly(deployment, environment.organization.featureFlags)) {
     return {
       refuse: `Deployment ${target} has no compute template, and this organization's runs only run on compute, so it cannot be ${verb}. Deploy a new version instead; nothing changed.`,

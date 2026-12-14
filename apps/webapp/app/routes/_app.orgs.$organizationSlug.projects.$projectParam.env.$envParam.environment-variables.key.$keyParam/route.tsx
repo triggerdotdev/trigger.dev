@@ -338,6 +338,8 @@ export default function Page() {
   const displayKey = displayableKey(detail.key);
   // Only for a key set in a deployed environment: OIDC tokens aren't available in Development.
   const canUseOidc =
+    // The root loader's flags, already resolved through orgFlags on the server.
+    // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- client-side org from useOrganization.
     organization.featureFlags.oidcEnabled &&
     oidcServiceForKey(detail.key) !== undefined &&
     (detail.counts.branchesSet > 0 ||

@@ -3171,6 +3171,8 @@ const EnvironmentSchema = z
     PRIVATE_CONNECTIONS_AWS_ACCOUNT_IDS: z.string().optional(),
 
     REQUIRE_PLUGINS: z.string().optional(),
+    // "1" turns off flag rules from the feature flag rules plugin in this deploy.
+    FEATURE_FLAG_RULES_DISABLED: z.string().optional(),
 
     // Force RBAC to not use the plugin
     RBAC_FORCE_FALLBACK: BoolEnv.default(false),

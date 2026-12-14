@@ -18,6 +18,7 @@ import {
   type EnvironmentVariablesEnvironment,
 } from "./environmentVariablesEnvironments.server";
 import { getReadableVariableValues } from "./readableVariableValues.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const DEFAULT_COMPARE_PAGE_SIZE = 50;
 
@@ -80,7 +81,7 @@ export class EnvironmentVariablesComparePresenter {
     maxKeys: number;
   }) {
     const project = await this.#replicaClient.project.findFirst({
-      select: { id: true, organization: { select: { featureFlags: true } } },
+      select: { id: true, organization: { select: { id: true, featureFlags: true } } },
       where: { id: projectId, organization: { members: { some: { userId } } } },
     });
 
@@ -174,7 +175,7 @@ export class EnvironmentVariablesComparePresenter {
     }
 
     const emptyValuesAllowed = await emptyEnvironmentVariableValuesEnabled(
-      project.organization.featureFlags,
+      orgFlags(project.organization),
       this.#prismaClient
     );
     const base = {

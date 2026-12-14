@@ -33,6 +33,7 @@ import { engine } from "~/v3/runEngine.server";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { waitpointStoreStandaloneTokensEnabled } from "~/v3/utils/waitpointStoreEnabled.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const loader = createLoaderApiRoute(
   {
@@ -89,7 +90,7 @@ const { action } = createActionApiRoute(
       const mintKind = await resolveRunIdMintKind({
         organizationId: authentication.environment.organizationId,
         id: authentication.environment.id,
-        orgFeatureFlags: authentication.environment.organization.featureFlags,
+        orgFeatureFlags: orgFlags(authentication.environment.organization),
       });
       const residency = mintKind === "runOpsId" ? "NEW" : "LEGACY";
 
@@ -98,7 +99,7 @@ const { action } = createActionApiRoute(
         mintKind === "runOpsId"
           ? await resolveMintShard({
               id: authentication.environment.id,
-              orgFeatureFlags: authentication.environment.organization.featureFlags,
+              orgFeatureFlags: orgFlags(authentication.environment.organization),
             })
           : undefined;
 
@@ -138,7 +139,7 @@ const { action } = createActionApiRoute(
         standaloneResidency: residency,
         standaloneShardKey,
         standaloneStoreEligible: waitpointStoreStandaloneTokensEnabled(
-          authentication.environment.organization.featureFlags,
+          orgFlags(authentication.environment.organization),
           globalFlagsRegistry.current()
         ),
       });

@@ -7,6 +7,7 @@ import { FEATURE_FLAG } from "~/v3/featureFlags";
 import { DEFAULT_CP_CACHE_TTL_MS } from "./controlPlaneCache.server";
 import { effectiveMintKind, resolveMintFlag, type MintFlagResolution } from "./mintFlipGrace";
 import { isSplitEnabled } from "./splitMode.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export type RunIdMintKind = "cuid" | "runOpsId";
 
@@ -110,12 +111,15 @@ export async function resolveRunIdMintKind(environment: {
       const overrides =
         orgFeatureFlags !== undefined
           ? orgFeatureFlags
-          : (
-              await $replica.organization.findFirst({
-                where: { id: orgId },
-                select: { featureFlags: true },
-              })
-            )?.featureFlags;
+          : orgFlags({
+              id: orgId,
+              featureFlags: (
+                await $replica.organization.findFirst({
+                  where: { id: orgId },
+                  select: { featureFlags: true },
+                })
+              )?.featureFlags,
+            });
 
       const overridesRecord = (overrides as Record<string, unknown>) ?? {};
 

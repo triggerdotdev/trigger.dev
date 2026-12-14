@@ -75,7 +75,7 @@ export class DeploymentPresenter {
         id: true,
         organizationId: true,
         externalRef: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
       },
       where: {
         slug: projectSlug,

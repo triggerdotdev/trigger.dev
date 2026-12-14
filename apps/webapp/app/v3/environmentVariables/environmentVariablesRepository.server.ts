@@ -93,6 +93,7 @@ import {
   type Result,
   type SetValuesAvailabilityResult,
 } from "./repository";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 function secretKeyProjectPrefix(projectId: string) {
   return `environmentvariable:${projectId}:`;
@@ -920,7 +921,7 @@ export class EnvironmentVariablesRepository implements Repository {
       },
       select: {
         organizationId: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
         environments: {
           where: { id: { in: boundedIn(options.environmentIds) } },
           select: {
@@ -997,7 +998,7 @@ export class EnvironmentVariablesRepository implements Repository {
       values.some((v) => v.value.trim() === "") &&
       // Resolve the existing flag first, preserving its reads and failure behavior.
       (!(await emptyEnvironmentVariableValuesEnabled(
-        project.organization.featureFlags,
+        orgFlags(project.organization),
         this.prismaClient
       )) ||
         (options.lastUpdatedBy?.type === "integration" &&
@@ -1239,7 +1240,7 @@ export class EnvironmentVariablesRepository implements Repository {
       },
       select: {
         organizationId: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
         environments: {
           where: { id: { in: boundedIn(options.values.map((value) => value.environmentId)) } },
           select: {
@@ -1270,7 +1271,7 @@ export class EnvironmentVariablesRepository implements Repository {
     if (
       options.values.some((v) => v.value.trim() === "") &&
       !(await emptyEnvironmentVariableValuesEnabled(
-        project.organization.featureFlags,
+        orgFlags(project.organization),
         this.prismaClient
       ))
     ) {
@@ -1295,7 +1296,7 @@ export class EnvironmentVariablesRepository implements Repository {
       // Started first, so it overlaps the encryption setup.
       const recordsAuditEvents = this.#recordsAuditEvents(
         project.organizationId,
-        project.organization.featureFlags
+        orgFlags(project.organization)
       );
       const prepared = await this.#prepareWrites(projectId, project.environments);
       // Kept for the record step: a write that skipped the read records nothing, or a value it
@@ -1460,7 +1461,7 @@ export class EnvironmentVariablesRepository implements Repository {
       },
       select: {
         organizationId: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
         environments: {
           where: { id: options.environmentId },
           select: {
@@ -1511,7 +1512,7 @@ export class EnvironmentVariablesRepository implements Repository {
     if (
       value.trim() === "" &&
       !(await emptyEnvironmentVariableValuesEnabled(
-        project.organization.featureFlags,
+        orgFlags(project.organization),
         this.prismaClient
       ))
     ) {
@@ -1532,7 +1533,7 @@ export class EnvironmentVariablesRepository implements Repository {
       // Started first, so it overlaps the encryption setup.
       const recordsAuditEvents = this.#recordsAuditEvents(
         project.organizationId,
-        project.organization.featureFlags
+        orgFlags(project.organization)
       );
       const prepared = await this.#prepareWrites(projectId, project.environments);
       // Kept for the record step, as in `edit`.
@@ -2593,7 +2594,7 @@ export class EnvironmentVariablesRepository implements Repository {
       where: { id: projectId, deletedAt: null },
       select: {
         organizationId: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
         environments: {
           where: { id: { in: [sourceEnvironmentId, targetEnvironmentId] }, archivedAt: null },
           select: {
@@ -2617,7 +2618,7 @@ export class EnvironmentVariablesRepository implements Repository {
     }
 
     const emptyAllowed = await emptyEnvironmentVariableValuesEnabled(
-      project.organization.featureFlags,
+      orgFlags(project.organization),
       this.prismaClient
     );
 
@@ -2625,7 +2626,7 @@ export class EnvironmentVariablesRepository implements Repository {
       // Started first, so it overlaps the encryption setup.
       const recordsAuditEvents = this.#recordsAuditEvents(
         project.organizationId,
-        project.organization.featureFlags
+        orgFlags(project.organization)
       );
       const prepared = await this.#prepareWrites(projectId, [target]);
       // Kept for the record step, as in `edit`.

@@ -28,6 +28,7 @@ import { findCurrentVersion } from "~/v3/models/workerDeployment.server";
 import { engine } from "~/v3/runEngine.server";
 import { showsUpgradeSessions } from "~/presenters/v3/SkewProtectionThresholdPresenter.server";
 import { canWriteDeployments } from "~/services/canWriteDeployments.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const TaskPageParamsSchema = EnvironmentParamSchema.extend({
   taskParam: z.string(),
@@ -109,7 +110,7 @@ export async function loadTaskDetailPage({
         projectId: project.id,
       }),
       canUseAlertsList({
-        orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+        orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
         user,
       }),
       canAccessQueueMetricsUi({ request, userId, organizationSlug }),

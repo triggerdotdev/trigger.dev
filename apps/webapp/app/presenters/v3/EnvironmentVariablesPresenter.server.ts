@@ -32,6 +32,7 @@ type Result = Awaited<ReturnType<EnvironmentVariablesPresenter["call"]>>;
 import { agentVaultEnabled } from "~/v3/sandboxTasksFlag.server";
 import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
 import { configuredVaultPolicy } from "~/services/secretProxy/placeholder.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 import { effectiveAvailability } from "~/v3/environmentVariables/availability";
 import {
   availabilityValueSql,
@@ -117,7 +118,7 @@ export class EnvironmentVariablesPresenter {
       select: {
         id: true,
         secretProxyEnabled: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
       },
       where: {
         id: projectId,
@@ -362,9 +363,9 @@ export class EnvironmentVariablesPresenter {
 
     return {
       vaultEnabled: project.secretProxyEnabled,
-      vaultAvailable: agentVaultEnabled(project.organization.featureFlags),
+      vaultAvailable: agentVaultEnabled(orgFlags(project.organization)),
       allowEmptyEnvironmentVariableValues: await emptyEnvironmentVariableValuesEnabled(
-        project.organization.featureFlags,
+        orgFlags(project.organization),
         this.#prismaClient
       ),
       availabilityEnabled,

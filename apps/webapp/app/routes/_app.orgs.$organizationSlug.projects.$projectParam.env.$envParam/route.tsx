@@ -22,6 +22,7 @@ import { onlyDetailTabChanged } from "~/utils/detailTabRevalidation";
 import { EnvironmentParamSchema, v3ProjectPath } from "~/utils/pathBuilder";
 import { getPromotedDashboardAgentPrompt } from "~/components/dashboard-agent/suggested-prompts/promotedPrompt.server";
 import { canAccessDashboardAgent } from "~/v3/canAccessDashboardAgent.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 // A detail page tab switch: this loader doesn't read `?tab=`.
 export const shouldRevalidate: ShouldRevalidateFunction = (args) =>
@@ -90,7 +91,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   organizationContext.enrich({
     organizationId: project.organization.id,
     environmentId,
-    featureFlags: project.organization.featureFlags,
+    featureFlags: orgFlags(project.organization),
   });
 
   await updateCurrentProjectEnvironmentId({ user: user, projectId: project.id, environmentId });
@@ -120,7 +121,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     : undefined;
   const promotedDashboardAgentPrompt = hasDashboardAgentAccess
     ? await getPromotedDashboardAgentPrompt({
-        orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+        orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
       })
     : null;
 

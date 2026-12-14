@@ -1,3 +1,4 @@
+import { isCloud } from "./isCloud.server";
 import { err, errAsync, ok, type Result, type ResultAsync } from "neverthrow";
 import { MachinePresetName, tryCatch } from "@trigger.dev/core/v3";
 import type { RuntimeEnvironmentType } from "@trigger.dev/database";
@@ -1433,28 +1434,4 @@ export type {
   UpdateBillingLimitRequest,
 } from "~/services/billingLimit.schemas";
 
-export function isCloud(): boolean {
-  const acceptableHosts = [
-    "https://cloud.trigger.dev",
-    "https://test-cloud.trigger.dev",
-    "https://internal.trigger.dev",
-  ];
-
-  if (acceptableHosts.includes(env.LOGIN_ORIGIN)) {
-    return true;
-  }
-
-  if (env.LOGIN_ORIGIN?.endsWith(".triggerlabs.dev")) {
-    return true;
-  }
-
-  if (env.PUBLIC_APP_ORIGIN && acceptableHosts.includes(env.PUBLIC_APP_ORIGIN)) {
-    return true;
-  }
-
-  if (process.env.CLOUD_ENV === "development" && process.env.NODE_ENV === "development") {
-    return true;
-  }
-
-  return false;
-}
+export { isCloud };

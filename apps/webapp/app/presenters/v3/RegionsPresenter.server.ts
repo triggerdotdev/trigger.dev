@@ -2,7 +2,7 @@ import { type WorkloadType, boundedIn } from "@trigger.dev/database";
 import { type Project } from "~/models/project.server";
 import { type User } from "~/models/user.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
+import { makeFlag, orgFlags } from "~/v3/featureFlags.server";
 import { defaultVisibilityFilter, resolveComputeAccess } from "~/v3/regionAccess.server";
 import { BasePresenter } from "./basePresenter.server";
 import { getCurrentPlan } from "~/services/platform.v3.server";
@@ -37,7 +37,7 @@ export class RegionsPresenter extends BasePresenter {
         defaultWorkerGroupId: true,
         allowedWorkerQueues: true,
         organization: {
-          select: { featureFlags: true },
+          select: { id: true, featureFlags: true },
         },
       },
       where: {
@@ -67,7 +67,7 @@ export class RegionsPresenter extends BasePresenter {
 
     const hasComputeAccess = await resolveComputeAccess(
       this._replica,
-      project.organization.featureFlags
+      orgFlags(project.organization)
     );
 
     const visibleRegions = await this._replica.workerInstanceGroup.findMany({

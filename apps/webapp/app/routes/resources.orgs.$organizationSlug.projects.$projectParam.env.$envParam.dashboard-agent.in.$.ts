@@ -39,6 +39,7 @@ import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { canAccessDashboardAgent } from "~/v3/canAccessDashboardAgent.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 // Same-origin proxy for the chat append request. It mints a read-only delegated token scoped
 // to the environment in this URL, so the token never reaches the browser. The browser's token
@@ -228,7 +229,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         !actingUserId &&
         (await canUseAlertsList({
           userId: user.id,
-          orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+          orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
         }));
 
       let userActorToken: string;

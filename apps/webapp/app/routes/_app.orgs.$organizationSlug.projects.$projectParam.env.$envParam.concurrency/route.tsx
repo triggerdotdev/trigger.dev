@@ -124,6 +124,7 @@ import { queueMetricsMaxPeriodDays } from "~/components/queues/queueMetricsPerio
 import { isQueueAtCapacity } from "~/components/queues/queue-thresholds";
 import { pageMeta } from "~/utils/pageTitle";
 import { InlineCode } from "~/components/code/InlineCode";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const SearchParamsSchema = z.object({
   query: z.string().optional(),
@@ -179,7 +180,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   }
 
   const alertsEnabled = await canUseAlertsList({
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
     userId,
   });
 

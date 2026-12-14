@@ -12,7 +12,7 @@ import { taskMetadataCacheInstance } from "~/services/taskMetadataCacheInstance.
 import { defaultMachine, getEntitlement } from "~/services/platform.v3.server";
 import { singleton } from "~/utils/singleton";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
+import { makeFlag, orgFlags } from "~/v3/featureFlags.server";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { machinePresetFromConfig, machinePresetFromName } from "~/v3/machinePresets.server";
 import { resolveComputeAccess } from "~/v3/regionAccess.server";
@@ -591,7 +591,7 @@ export class TemplatePrebuildService {
     if (reason === "none") {
       return { mode: "skip", reason, diagnostics };
     }
-    const overrides = (project.organization.featureFlags as Record<string, unknown>) ?? {};
+    const overrides = (orgFlags(project.organization) as Record<string, unknown>) ?? {};
     // The rollout samples orgs without compute. Its own mode decides whether it holds their
     // deploys, so the wait flag of the orgs with compute never does.
     if (reason === "rollout") {
@@ -636,7 +636,7 @@ export class TemplatePrebuildService {
     if (backing) {
       const decision = {
         orgId: project.organization.id,
-        orgFeatureFlags: project.organization.featureFlags as Record<string, unknown> | null,
+        orgFeatureFlags: orgFlags(project.organization) as Record<string, unknown> | null,
         flags: globalFlagsRegistry.current(),
       };
       // Only the percentage path needs the plan, so look it up only when it could matter.
@@ -659,7 +659,7 @@ export class TemplatePrebuildService {
       }
     }
 
-    if (await resolveComputeAccess(this.prisma, project.organization.featureFlags)) {
+    if (await resolveComputeAccess(this.prisma, orgFlags(project.organization))) {
       return "compute-access";
     }
 

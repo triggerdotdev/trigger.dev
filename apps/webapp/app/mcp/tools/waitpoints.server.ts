@@ -26,6 +26,7 @@ import { plainError } from "./format/insights";
 import { ENVIRONMENT_NOT_FOUND } from "./format/toolErrors";
 import { READ_BUDGET_MS, startReadBudget, stoppedText } from "./readBudget.server";
 import { GetWaitpointTokenInput, ListWaitpointTokensInput } from "./schemas/waitpoints";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export type WaitpointEngine = Pick<
   RunEngine,
@@ -269,7 +270,7 @@ export function createWaitpointsTools({
                 id,
                 storeDateTime,
                 scope,
-                environment.organization.featureFlags,
+                orgFlags(environment.organization),
                 withRuns
               )),
             };

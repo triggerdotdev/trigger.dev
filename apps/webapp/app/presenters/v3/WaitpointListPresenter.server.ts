@@ -18,6 +18,7 @@ import { generateHttpCallbackUrl, httpCallbackKey } from "~/services/httpCallbac
 import { runStore as defaultRunStore } from "~/v3/runStore.server";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { waitpointStoreStandaloneTokensEnabled } from "~/v3/utils/waitpointStoreEnabled.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const DEFAULT_PAGE_SIZE = 25;
 // One list request issues at most 100 MemoryDB commands: the page list, then the empty-state probe.
@@ -217,7 +218,10 @@ export class WaitpointListPresenter extends BasePresenter {
     const standaloneTokens =
       nativeScope !== undefined &&
       waitpointStoreStandaloneTokensEnabled(
-        environment.organization?.featureFlags,
+        orgFlags({
+          id: nativeScope.organizationId,
+          featureFlags: environment.organization?.featureFlags,
+        }),
         globalFlagsRegistry.current()
       );
     // With the store enabled the cursor holds a separate position in each source.

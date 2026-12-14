@@ -7,6 +7,7 @@ import { z } from "zod";
 import { LockClosedIcon } from "@heroicons/react/20/solid";
 import { prisma } from "~/db.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
+import { getImpersonatorUserId } from "~/services/session.server";
 import {
   FEATURE_FLAG,
   GLOBAL_LOCKED_FLAGS,
@@ -86,7 +87,7 @@ export const loader = dashboardLoader(
 
 export const action = dashboardAction(
   { authorization: { requireSuper: true } },
-  async ({ request }) => {
+  async ({ request, user }) => {
     let body: unknown;
     try {
       body = await request.json();
@@ -134,6 +135,8 @@ export const action = dashboardAction(
         isManagedCloud,
         unlockLockedFlags: parsed.data.unlockLockedFlags ?? false,
         graceMsFor: gracedFlagGraceMs,
+        // While impersonating, the history names the admin, not the impersonated user.
+        writer: { userId: (await getImpersonatorUserId(request)) ?? user?.id },
       });
     } catch (error) {
       if (error instanceof StoreFlagChangeRefusedError) {

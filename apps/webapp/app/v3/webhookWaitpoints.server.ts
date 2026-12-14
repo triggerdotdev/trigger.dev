@@ -24,6 +24,7 @@ import {
   completionGuard,
   completionGuardForEnvironment,
 } from "~/v3/waitpointCompletionGuard.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const completionLimit = pLimit(env.WEBHOOK_WAITER_COMPLETION_CONCURRENCY);
 
@@ -35,7 +36,7 @@ async function environmentOrThrow(environmentId: string): Promise<AuthenticatedE
 
 function standaloneTokens(environment: AuthenticatedEnvironment) {
   return waitpointStoreStandaloneTokensEnabled(
-    environment.organization.featureFlags,
+    orgFlags(environment.organization),
     globalFlagsRegistry.current()
   );
 }
@@ -48,14 +49,14 @@ async function standalonePlacement(environment: AuthenticatedEnvironment) {
   const mintKind = await resolveRunIdMintKind({
     organizationId: environment.organizationId,
     id: environment.id,
-    orgFeatureFlags: environment.organization.featureFlags,
+    orgFeatureFlags: orgFlags(environment.organization),
   });
   const residency = mintKind === "runOpsId" ? ("NEW" as const) : ("LEGACY" as const);
   const shardKey =
     mintKind === "runOpsId"
       ? await resolveMintShard({
           id: environment.id,
-          orgFeatureFlags: environment.organization.featureFlags,
+          orgFeatureFlags: orgFlags(environment.organization),
         })
       : undefined;
   const isGen2 = shardKey !== undefined && shardKey !== "new" && shardKey !== "legacy";
@@ -169,7 +170,7 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
             output: packet.data
               ? { type: packet.dataType, value: packet.data, isError: false }
               : undefined,
-            ...completionGuard(environment.organization.featureFlags),
+            ...completionGuard(orgFlags(environment.organization)),
           };
           if (
             parsed &&

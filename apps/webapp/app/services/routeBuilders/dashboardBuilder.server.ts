@@ -136,6 +136,9 @@ export async function authenticateAndAuthorize<TParams, TSearchParams, TContext 
       // redirect away rather than render the panel. A redirect is also used by
       // routes that opt in via unauthorizedRedirect (credential endpoints with
       // no UI).
+      if (isSuperGate && options.notFoundWhenUnauthorized) {
+        return { ok: false, response: new Response("Not Found", { status: 404 }) };
+      }
       if (options.unauthorizedRedirect || isSuperGate) {
         return { ok: false, response: redirect(options.unauthorizedRedirect ?? "/") };
       }

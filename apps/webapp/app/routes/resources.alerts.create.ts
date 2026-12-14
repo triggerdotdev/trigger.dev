@@ -30,6 +30,7 @@ import { findValidNotifierChannelIds } from "~/v3/services/alerts/validateNotifi
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
 import { logger } from "~/services/logger.server";
 import { throwPermissionDenied } from "~/utils/permissionDenied";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const DOMAIN_ERRORS = [
   UnknownCapabilityError,
@@ -82,7 +83,11 @@ export const action = dashboardAction(
       select: { featureFlags: true },
     });
     const alertsEnabled = await canUseAlertsList({
-      orgFeatureFlags: (org?.featureFlags as Record<string, unknown>) ?? {},
+      orgFeatureFlags:
+        (orgFlags({ id: body.organizationId, featureFlags: org?.featureFlags }) as Record<
+          string,
+          unknown
+        >) ?? {},
       userId,
     });
     if (!alertsEnabled) {

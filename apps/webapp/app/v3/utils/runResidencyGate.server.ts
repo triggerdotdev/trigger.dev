@@ -10,8 +10,9 @@ import {
   OTHER_PROJECT_FLAGS,
   readFlagByName,
 } from "./runResidency.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
-type ResolvedEnvironment = { organization: { featureFlags: unknown } } | null;
+type ResolvedEnvironment = { organization: { id: string; featureFlags: unknown } } | null;
 
 type RunResidencyGateDeps = {
   readGlobalFlags: () => Partial<FeatureFlagCatalog> | undefined;
@@ -48,6 +49,8 @@ export function createRunResidencyGate(deps: RunResidencyGateDeps): MemoryDbGate
   // `undefined` when the context names no environment; otherwise the flags, `null` included.
   async function flagsOf(context: OrganizationContext | undefined): Promise<unknown> {
     if (!context?.environmentId) return undefined;
+    // The context carries flags its caller already resolved through orgFlags.
+    // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- organizationContext value, not an org row.
     if (context.featureFlags !== undefined) return context.featureFlags;
     let lookup = lookups.get(context);
     if (!lookup) {
@@ -55,7 +58,7 @@ export function createRunResidencyGate(deps: RunResidencyGateDeps): MemoryDbGate
       lookups.set(context, lookup);
     }
     const environment = await lookup;
-    return environment === null ? undefined : environment.organization.featureFlags;
+    return environment === null ? undefined : orgFlags(environment.organization);
   }
 
   return {

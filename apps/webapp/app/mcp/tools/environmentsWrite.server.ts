@@ -33,6 +33,7 @@ import {
   SetAutoArchiveInput,
   SetDefaultRegionInput,
 } from "./schemas/environments";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const REGION_NAME = /^[a-z0-9-]{1,64}$/;
 
@@ -349,7 +350,7 @@ async function planRegion(
     select: {
       defaultWorkerGroupId: true,
       allowedWorkerQueues: true,
-      organization: { select: { featureFlags: true } },
+      organization: { select: { id: true, featureFlags: true } },
     },
   });
   if (!project) return { refuse: PROJECT_NOT_FOUND };
@@ -360,7 +361,7 @@ async function planRegion(
   const globalDefault = await makeFlag(prisma)({ key: FEATURE_FLAG.defaultWorkerInstanceGroupId });
   if (!globalDefault) return { refuse: REGIONS_NOT_AVAILABLE };
 
-  const hasComputeAccess = await resolveComputeAccess(prisma, project.organization.featureFlags);
+  const hasComputeAccess = await resolveComputeAccess(prisma, orgFlags(project.organization));
   const matches = await prisma.workerInstanceGroup.findMany({
     where: {
       name: args.region,

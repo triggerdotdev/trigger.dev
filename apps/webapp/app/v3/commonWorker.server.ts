@@ -76,6 +76,12 @@ import {
   OrgProvisioningPayloadSchema,
   runOrgProvisioningJob,
 } from "./services/orgProvisioningJobs.server";
+import {
+  FEATURE_FLAG_GROUPS_REFRESH_JITTER_MS,
+  FEATURE_FLAG_GROUPS_REFRESH_SCHEDULE,
+  featureFlagRulesEnabled,
+  refreshFeatureFlagGroups,
+} from "./featureFlagRules.server";
 import { webhookEngine } from "./webhookEngine.server";
 import { runSignupConversionJob, signupConversionJob } from "~/services/signupConversions.server";
 
@@ -156,6 +162,19 @@ function initializeWorker() {
         cron: "17 * * * *",
         jitterInMs: 60_000,
         visibilityTimeoutMs: 60_000 * 5,
+        retry: { maxAttempts: 1 },
+      },
+      // Scheduled only when the feature flag rules plugin can load; without it there is nothing to do.
+      "featureFlags.refreshGroups": {
+        schema: CronSchema,
+        visibilityTimeoutMs: 60_000 * 5,
+        ...(featureFlagRulesEnabled()
+          ? {
+              cron: FEATURE_FLAG_GROUPS_REFRESH_SCHEDULE,
+              jitterInMs: FEATURE_FLAG_GROUPS_REFRESH_JITTER_MS,
+            }
+          : {}),
+        // A failed refresh (data source down) leaves the groups as they were until the next run.
         retry: { maxAttempts: 1 },
       },
       "personalAccessTokens.sendExpiryEmails": {
@@ -414,6 +433,9 @@ function initializeWorker() {
       "oauthClients.sweep": async () => {
         const result = await sweepOAuthClients(prisma);
         logger.info("Swept OAuth clients", result);
+      },
+      "featureFlags.refreshGroups": async () => {
+        await refreshFeatureFlagGroups();
       },
       "personalAccessTokens.sendExpiryEmails": async () => {
         // A run queued before the job was turned off still arrives once. Skip it, or with no

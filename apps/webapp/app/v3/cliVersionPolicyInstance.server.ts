@@ -1,4 +1,5 @@
 import { env } from "~/env.server";
+import type { FlagOrganization } from "~/v3/featureFlags.server";
 import {
   cliVersionPolicyFor,
   parseCliVersionPolicy,
@@ -10,7 +11,7 @@ const globalPolicy = parseCliVersionPolicy({
   enforcedFrom: env.DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM,
 });
 
-export function deployCliVersionPolicy(org: { featureFlags: unknown }) {
+export function deployCliVersionPolicy(org: FlagOrganization) {
   return cliVersionPolicyFor(org, globalPolicy);
 }
 

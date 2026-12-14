@@ -1,6 +1,7 @@
 import type { RbacResource, RbacSubject } from "@trigger.dev/plugins";
 import type { ApiAuthenticationResultSuccess } from "~/services/apiAuth.server";
 import { sandboxTasksEnabled } from "~/v3/sandboxTasksFlag.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 /**
  * Narrow session grants a sandbox run token holds for the session it was started for, in place of
@@ -15,7 +16,7 @@ export function acceptsSandboxedAgentGrants(
 ): boolean {
   return (
     subject.type === "runToken" &&
-    sandboxTasksEnabled(authentication.environment.organization.featureFlags)
+    sandboxTasksEnabled(orgFlags(authentication.environment.organization))
   );
 }
 

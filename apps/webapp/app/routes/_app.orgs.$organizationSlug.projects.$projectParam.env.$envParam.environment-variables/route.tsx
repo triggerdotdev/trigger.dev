@@ -195,6 +195,7 @@ export const handle: Handle = {
   agentPageContext: () => sectionAgentPageContext("envvars"),
 };
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta("Environment variables");
 
@@ -403,7 +404,7 @@ export const action = dashboardAction(
       select: {
         id: true,
         secretProxyEnabled: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
       },
     });
     if (!project) {
@@ -417,7 +418,7 @@ export const action = dashboardAction(
     const formData = await request.formData();
     if (formData.get("action") === "enable-vault") {
       if (
-        !agentVaultEnabled(project.organization.featureFlags) ||
+        !agentVaultEnabled(orgFlags(project.organization)) ||
         !ability.can("manage", { type: "project" })
       ) {
         throw new Response("Forbidden", { status: 403 });

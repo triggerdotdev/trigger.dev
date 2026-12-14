@@ -75,6 +75,7 @@ import {
   pickAgentClientMetadata,
   withChatScope,
 } from "./resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.dashboard-agent.in.$";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const ActionBody = z.object({
   intent: z.enum([
@@ -311,7 +312,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 
   const project = await findProjectWithOrgFlagsBySlug(organizationSlug, projectParam, userId);
   if (!project) return json({ error: "Project not found" }, { status: 404 });
-  const orgFeatureFlags = (project.organization.featureFlags as Record<string, unknown>) ?? {};
+  const orgFeatureFlags = (orgFlags(project.organization) as Record<string, unknown>) ?? {};
 
   const parsed = ActionBody.safeParse(Object.fromEntries(await request.formData()));
   if (!parsed.success) return json({ error: "Invalid request" }, { status: 400 });

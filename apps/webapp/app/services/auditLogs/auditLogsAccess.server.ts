@@ -21,7 +21,7 @@ export async function organizationHasAuditLogsAccess(
   return makeFlag(client)({
     key: FEATURE_FLAG.hasAuditLogsAccess,
     defaultValue: false,
-    overrides: (org?.featureFlags as Record<string, unknown>) ?? {},
+    org: { id: organizationId, featureFlags: org?.featureFlags },
   });
 }
 

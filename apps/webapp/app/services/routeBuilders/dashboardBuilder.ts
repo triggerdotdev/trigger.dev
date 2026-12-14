@@ -69,6 +69,9 @@ export type DashboardLoaderOptions<TParams, TSearchParams, TContext extends Auth
   // Where to send users who pass auth but fail the ability check. Defaults
   // to "/" (the home page).
   unauthorizedRedirect?: string;
+  // With `requireSuper`: answer a non-admin with 404 instead of the redirect home, so the route's
+  // loader and action don't reveal that they exist.
+  notFoundWhenUnauthorized?: boolean;
   // Opt-in metrics label for the request and its ClickHouse queries.
   feature?: RequestFeatureName;
 };

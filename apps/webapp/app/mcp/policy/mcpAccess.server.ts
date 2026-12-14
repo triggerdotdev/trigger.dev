@@ -5,6 +5,7 @@ import { hasRemoteMcp } from "~/v3/remoteMcpFlag";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import type { McpAccessDecision } from "../gate/accessRefusal.server";
 import type { McpIdentity } from "../types";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 type McpAccessRefusalReason = Extract<McpAccessDecision, { allowed: false }>["reason"];
 
@@ -68,7 +69,13 @@ function decide(row: AccessRow, identity: McpIdentity): McpAccessDecision {
     reason,
     organizationSlug: row.slug,
   });
-  if (!hasRemoteMcp(row.featureFlags, row.remoteMcpGlobal)) return refuse("remote_mcp_not_enabled");
+  if (
+    !hasRemoteMcp(
+      orgFlags({ id: row.organizationId, featureFlags: row.featureFlags }),
+      row.remoteMcpGlobal
+    )
+  )
+    return refuse("remote_mcp_not_enabled");
   if (!row.allowMcp) return refuse("org_mcp_disabled");
   if (identity.kind === "uat" && !row.allowConnections) return refuse("org_connections_disabled");
   if (identity.kind === "pat" && !row.allowPersonalTokens) return refuse("org_pat_disabled");

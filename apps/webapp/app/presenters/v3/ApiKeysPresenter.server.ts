@@ -17,6 +17,7 @@ import { obfuscateApiKey } from "~/utils/apiKeys";
 import { serverSigningEnabled } from "~/services/publicJwtSigning.server";
 import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
 import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 type ApiKeyPolicyPresenter = Pick<
   HostRbacController,
@@ -67,7 +68,7 @@ export class ApiKeysPresenter {
         },
         project: { select: { id: true, rootKeyInjectionDisabledAt: true } },
         organizationId: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
       },
       where: {
         project: { slug: projectSlug, organization: { slug: organizationSlug } },
@@ -137,7 +138,7 @@ export class ApiKeysPresenter {
         },
         select: { id: true },
       }),
-      rootKeyInjectionSettingsEnabled(environment.organization.featureFlags, this.#prismaClient),
+      rootKeyInjectionSettingsEnabled(orgFlags(environment.organization), this.#prismaClient),
     ]);
 
     const [accessOptions, policyDescriptions, revokedUserKey] = await Promise.all([

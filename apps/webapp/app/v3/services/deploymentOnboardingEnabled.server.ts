@@ -12,14 +12,13 @@ export async function deploymentOnboardingEnabled(
   try {
     const organization = await client.organization.findFirst({
       where: { id: organizationId },
-      select: { featureFlags: true },
+      select: { id: true, featureFlags: true },
     });
     if (!organization) return false;
-    const flags = organization.featureFlags;
     return await makeFlag(client)({
       key: FEATURE_FLAG.deployNowEnabled,
       defaultValue: false,
-      overrides: flags && typeof flags === "object" && !Array.isArray(flags) ? flags : undefined,
+      org: organization,
     });
   } catch (error) {
     logger.warn("Deployment onboarding flag unavailable; using legacy UI", {

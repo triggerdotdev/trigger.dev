@@ -2,6 +2,7 @@ import type { CliVersionPolicy } from "@trigger.dev/core/v3/schemas";
 import * as semver from "semver";
 import { logger } from "~/services/logger.server";
 import { FEATURE_FLAG, FeatureFlagCatalog, isPlainFlagObject } from "./featureFlags";
+import { type FlagOrganization, orgFlags } from "~/v3/featureFlags.server";
 
 export type DeployCliVersionPolicy = {
   minimum: string;
@@ -53,12 +54,13 @@ export function parseCliVersionPolicy(raw: {
 }
 
 export function cliVersionPolicyFor(
-  org: { featureFlags: unknown },
+  org: FlagOrganization,
   policy: DeployCliVersionPolicy | undefined
 ): DeployCliVersionPolicy | undefined {
-  if (!policy || !isPlainFlagObject(org.featureFlags)) return policy;
+  const flags = orgFlags(org);
+  if (!policy || !isPlainFlagObject(flags)) return policy;
 
-  const override = org.featureFlags[FEATURE_FLAG.deployCliVersionEnforcedFrom];
+  const override = flags[FEATURE_FLAG.deployCliVersionEnforcedFrom];
   if (override === undefined) return policy;
 
   const orgDate = parseDate(override);

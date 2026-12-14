@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // `featureFlags` left undefined means no flags in hand; `null` is flags in hand.
+// The caller puts the org's flags as its readers see them (the webapp's `orgFlags`), not the
+// stored column: a store decision read from here must match the rest of the request.
 export type OrganizationContext = {
   organizationId?: string;
   environmentId?: string;

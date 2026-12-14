@@ -3,6 +3,7 @@ import { BaseService, ServiceValidationError } from "./baseService.server";
 import { logger } from "~/services/logger.server";
 import { getMollifierBuffer } from "~/v3/mollifier/mollifierBuffer.server";
 import { resolveRunIdMintKind } from "~/v3/engineVersion.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export class ResetIdempotencyKeyService extends BaseService {
   public async call(
@@ -19,7 +20,7 @@ export class ResetIdempotencyKeyService extends BaseService {
       const mintKind = await resolveRunIdMintKind({
         organizationId: authenticatedEnv.organizationId,
         id: authenticatedEnv.id,
-        orgFeatureFlags: authenticatedEnv.organization.featureFlags,
+        orgFeatureFlags: orgFlags(authenticatedEnv.organization),
       });
       residency = mintKind === "runOpsId" ? "NEW" : "LEGACY";
     }

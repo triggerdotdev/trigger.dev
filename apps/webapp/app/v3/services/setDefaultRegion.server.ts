@@ -2,6 +2,7 @@ import { tryCatch } from "@trigger.dev/core/utils";
 import { RegionsPresenter } from "~/presenters/v3/RegionsPresenter.server";
 import { isComputeRegionAccessible, resolveComputeAccess } from "~/v3/regionAccess.server";
 import { BaseService, ServiceValidationError } from "./baseService.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const DEFAULT_REGION_CHANGED = "The project's default region changed in the meantime.";
 
@@ -76,7 +77,7 @@ export class SetDefaultRegionService extends BaseService {
         id: projectId,
       },
       include: {
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
       },
     });
 
@@ -98,7 +99,7 @@ export class SetDefaultRegionService extends BaseService {
         if (workerGroup.workloadType === "MICROVM") {
           const hasComputeAccess = await resolveComputeAccess(
             this._prisma,
-            project.organization.featureFlags
+            orgFlags(project.organization)
           );
 
           if (!isComputeRegionAccessible(workerGroup, hasComputeAccess)) {

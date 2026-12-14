@@ -39,6 +39,7 @@ import { BaseService, ServiceValidationError } from "./baseService.server";
 import { OutOfEntitlementError, TriggerTaskService } from "./triggerTask.server";
 import { stringifyPayload } from "~/runEngine/concerns/payloads.server";
 import { checkBatchContextDepth } from "~/runEngine/concerns/triggerContextDepth.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const PROCESSING_BATCH_SIZE = 50;
 const IDEMPOTENCY_KEY_LOOKUP_CHUNK_SIZE = 50;
@@ -213,7 +214,7 @@ export class BatchTriggerV3Service extends BaseService {
             environment: {
               organizationId: environment.organizationId,
               id: environment.id,
-              orgFeatureFlags: environment.organization.featureFlags,
+              orgFeatureFlags: orgFlags(environment.organization),
             },
             parentRunFriendlyId: body.parentRunId,
           });
@@ -406,7 +407,7 @@ export class BatchTriggerV3Service extends BaseService {
           kind: await this.resolveMintKind({
             organizationId: environment.organizationId,
             id: environment.id,
-            orgFeatureFlags: environment.organization.featureFlags,
+            orgFeatureFlags: orgFlags(environment.organization),
           }),
         };
 

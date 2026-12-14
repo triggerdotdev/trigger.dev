@@ -2,6 +2,7 @@ import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import { memoryDbStoreRegistered } from "~/v3/runStore.server";
 import { memoryDbOpensFor } from "~/v3/utils/runResidencyGate.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 /**
  * What a token completion adds to its `engine.completeWaitpoint` input: `{ armGuard: true }` for an
@@ -32,7 +33,7 @@ export async function completionGuardForEnvironment(
   if (!memoryDbStoreRegistered()) return {};
   try {
     const environment = await controlPlaneResolver.resolveAuthenticatedEnv(environmentId);
-    return environment ? completionGuard(environment.organization.featureFlags) : {};
+    return environment ? completionGuard(orgFlags(environment.organization)) : {};
   } catch {
     return {};
   }

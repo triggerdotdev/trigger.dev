@@ -165,6 +165,7 @@ export class UpsertBranchService {
         };
       }
 
+      // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- only feeds run-queue placement, whose pins are globally locked, never a rule value.
       const { featureFlags: orgFeatureFlags, ...organization } = parentEnvironment.organization;
 
       let limits = await checkBranchLimit({

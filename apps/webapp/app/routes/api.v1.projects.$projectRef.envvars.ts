@@ -17,6 +17,7 @@ import { envvarAvailabilityCliVersion } from "~/v3/cliVersionPolicyInstance.serv
 import { cliVersionLabel } from "~/v3/environmentVariables/cliVersionLabel";
 import { environmentVariablesForApiKeyResponse } from "~/v3/environmentVariables/environmentVariablesForApiKeyResponse.server";
 import { resolveVariablesForEnvironment } from "~/v3/environmentVariables/environmentVariablesRepository.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const ParamsSchema = z.object({
   projectRef: z.string(),
@@ -68,7 +69,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const { projectRef } = parsedParams.data;
 
   const project = await prisma.project.findFirst({
-    include: { organization: { select: { featureFlags: true } } },
+    include: { organization: { select: { id: true, featureFlags: true } } },
     where: {
       externalRef: projectRef,
       environments: {
@@ -90,7 +91,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     include: {
       parentEnvironment: true,
       // Feeds resolveProdApiOrigin; only loaded when internal-origin routing is possible.
-      ...(env.INTERNAL_API_ORIGIN ? { organization: { select: { featureFlags: true } } } : {}),
+      ...(env.INTERNAL_API_ORIGIN
+        ? { organization: { select: { id: true, featureFlags: true } } }
+        : {}),
     },
   });
 
@@ -114,7 +117,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   return json({
     allowEmptyEnvironmentVariableValues: await emptyEnvironmentVariableValuesEnabled(
-      project.organization.featureFlags
+      orgFlags(project.organization)
     ),
     variables: environmentVariablesForApiKeyResponse(
       variables,

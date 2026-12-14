@@ -88,6 +88,7 @@ export function buildSideMenuSections({
   environment,
   isAdmin,
   alertsConfigured,
+  // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- the root loader's resolved flags, not an org row.
   featureFlags,
   isManagedCloud,
   logsAvailable,

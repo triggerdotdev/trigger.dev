@@ -126,7 +126,9 @@ import {
 } from "@internal/run-store";
 import {
   type ControlPlaneResolver,
+  type OrgFlags,
   PassthroughControlPlaneResolver,
+  storedOrgFlags,
 } from "./controlPlaneResolver.js";
 import { TtlSystem } from "./systems/ttlSystem.js";
 import { WaitpointSystem } from "./systems/waitpointSystem.js";
@@ -206,9 +208,11 @@ export class RunEngine {
   raceSimulationSystem: RaceSimulationSystem = new RaceSimulationSystem();
 
   private readonly billingCache: BillingCache;
+  private readonly orgFlags: OrgFlags;
 
   constructor(private readonly options: RunEngineOptions) {
     this.logger = options.logger ?? new Logger("RunEngine", this.options.logLevel ?? "info");
+    this.orgFlags = options.orgFlags ?? storedOrgFlags;
     this.prisma = options.prisma;
     this.readOnlyPrisma = options.readOnlyPrisma ?? this.prisma;
     this.runStore =
@@ -228,6 +232,7 @@ export class RunEngine {
       options.controlPlaneResolver ??
       new PassthroughControlPlaneResolver({
         prisma: this.prisma,
+        orgFlags: this.orgFlags,
       });
     this.runLockRedis = createRedisClient(
       {
@@ -1080,7 +1085,7 @@ export class RunEngine {
         // Forward the bare caller tx so the routing store picks the owning DB by id.
         const taskRun = await this.runStore.createCancelledRun(
           {
-            organizationFlags: snapshot.environment.organization.featureFlags,
+            organizationFlags: this.orgFlags(snapshot.environment.organization),
             data: {
               id,
               engine: "V2",
@@ -1476,7 +1481,7 @@ export class RunEngine {
             ? this.waitpointSystem.isStoreRoutingWired &&
               (await this.waitpointSystem.isStoreRoutingEnabled(
                 environment.organization.id,
-                environment.organization.featureFlags
+                this.orgFlags(environment.organization)
               )) &&
               (!batch ||
                 (nativeBatchWaitpointId = await this.waitpointSystem.nativeBatchWaitpointId(
@@ -1488,7 +1493,7 @@ export class RunEngine {
                   anchorRunId: taskRunId,
                   parentRunId: parentTaskRunId,
                   organizationId: environment.organization.id,
-                  organizationFlags: environment.organization.featureFlags,
+                  organizationFlags: this.orgFlags(environment.organization),
                 })).plan.data
               : this.waitpointSystem.buildRunAssociatedWaitpoint({
                   projectId: environment.project.id,
@@ -1520,7 +1525,7 @@ export class RunEngine {
         // A legacy eager child has no store recovery job. Refuse owed parent cleanup before
         // committing its run/idempotency key; the edge write re-checks the fence under the parent lock.
         const createRunInput: Parameters<RunStore["createRun"]>[0] = {
-          organizationFlags: environment.organization.featureFlags,
+          organizationFlags: this.orgFlags(environment.organization),
           data: {
             id: taskRunId,
             engine: "V2",
@@ -2174,7 +2179,7 @@ export class RunEngine {
             ? this.waitpointSystem.isStoreRoutingWired &&
               (await this.waitpointSystem.isStoreRoutingEnabled(
                 environment.organization.id,
-                environment.organization.featureFlags
+                this.orgFlags(environment.organization)
               )) &&
               (!batch || (await this.waitpointSystem.nativeBatchWaitpointId(batch.id)))
               ? (runWaitpointPlan = await this.waitpointSystem.planRunAssociatedWaitpoint({
@@ -2183,7 +2188,7 @@ export class RunEngine {
                   anchorRunId: taskRunId,
                   parentRunId: parentTaskRunId,
                   organizationId: environment.organization.id,
-                  organizationFlags: environment.organization.featureFlags,
+                  organizationFlags: this.orgFlags(environment.organization),
                 })).plan.data
               : this.waitpointSystem.buildRunAssociatedWaitpoint({
                   projectId: environment.project.id,

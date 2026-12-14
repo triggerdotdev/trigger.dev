@@ -19,6 +19,7 @@ import { useEnvironment } from "~/hooks/useEnvironment";
 import { sectionAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
 import type { Handle } from "~/utils/handle";
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta("Query");
 
@@ -65,7 +66,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     isAdmin,
     maxRows: env.QUERY_CLICKHOUSE_MAX_RETURNED_ROWS,
     canWatch: await canUseAlertsList({
-      orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+      orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
       user,
     }),
   });

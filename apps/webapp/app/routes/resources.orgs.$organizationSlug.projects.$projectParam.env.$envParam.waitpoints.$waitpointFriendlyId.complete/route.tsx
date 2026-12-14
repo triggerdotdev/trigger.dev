@@ -36,6 +36,7 @@ import {
 } from "~/services/dashboardDateTimeWaitpoint.server";
 import { engine } from "~/v3/runEngine.server";
 import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const CompleteWaitpointFormData = z.discriminatedUnion("type", [
   z.object({
@@ -175,7 +176,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
                 isError: true,
               },
               organizationId: environment.organization.id,
-              ...completionGuard(environment.organization.featureFlags),
+              ...completionGuard(orgFlags(environment.organization)),
             });
 
             return redirectWithSuccessMessage(
@@ -222,7 +223,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
               ? { type: finalData.dataType, value: finalData.data, isError: false }
               : undefined,
             organizationId: environment.organization.id,
-            ...completionGuard(environment.organization.featureFlags),
+            ...completionGuard(orgFlags(environment.organization)),
           });
 
           return redirectWithSuccessMessage(

@@ -99,6 +99,7 @@ vi.mock("~/services/dashboardAgentMessageQuota.server", () => ({
 
 vi.mock("~/v3/featureFlags.server", () => ({
   makeFlag: () => async () => false,
+  orgFlags: (org: { featureFlags: unknown }) => org.featureFlags,
 }));
 
 vi.mock("~/env.server", () => ({

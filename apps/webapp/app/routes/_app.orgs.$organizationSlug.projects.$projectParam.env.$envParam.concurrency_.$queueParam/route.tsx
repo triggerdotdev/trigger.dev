@@ -97,6 +97,7 @@ import { InlineCode } from "~/components/code/InlineCode";
 import { ConcurrencyIcon } from "~/assets/icons/ConcurrencyIcon";
 import { BellAlertIcon, BookOpenIcon } from "@heroicons/react/20/solid";
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const handle: Handle = {
   agentPageContext: (data) => queueAgentPageContext(data),
@@ -129,7 +130,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     throw new Response(undefined, { status: 404, statusText: "Environment not found" });
 
   const alertsEnabled = await canUseAlertsList({
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
     userId,
   });
 

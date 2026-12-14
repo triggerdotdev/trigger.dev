@@ -107,6 +107,7 @@ export function serverSigningEnabled(environment: {
 }): boolean {
   return (
     env.ENVIRONMENT_ENCRYPTION_ENABLED &&
+    // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- stored-only key: environments need their signing keys backfilled first.
     signWithoutRootKeys(environment.organization?.featureFlags)
   );
 }

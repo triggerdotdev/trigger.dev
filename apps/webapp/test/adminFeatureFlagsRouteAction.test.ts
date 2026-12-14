@@ -17,6 +17,10 @@ vi.mock("~/services/routeBuilders/dashboardBuilder", () => ({
   dashboardLoader: (_options: unknown, handler: unknown) => handler,
 }));
 
+vi.mock("~/services/session.server", () => ({
+  getImpersonatorUserId: async () => undefined,
+}));
+
 vi.mock("~/db.server", () => ({
   get prisma() {
     return db.client;

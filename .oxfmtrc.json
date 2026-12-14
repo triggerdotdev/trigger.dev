@@ -22,6 +22,8 @@
     "**/.changeset/",
     "**/dist/",
     "**/.worktrees/",
+    // Written byte for byte by vitest's toMatchFileSnapshot
+    "apps/webapp/test/__snapshots__/",
     "internal-packages/tsql/src/grammar/",
     "internal-packages/llm-model-catalog/src/defaultPrices.ts",
     "internal-packages/llm-model-catalog/src/modelCatalog.ts",

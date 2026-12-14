@@ -40,6 +40,7 @@ import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { splitIpRangesInput } from "~/utils/ipRangeEntries";
 import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
 import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const CapabilitiesField = z
   .string()
@@ -201,7 +202,7 @@ export const apiKeysAction = dashboardAction(
               ? !ability.can("manage", { type: "project" })
               : project.rootKeyInjectionDisabledAt !== null) ||
             environment.parentEnvironmentId ||
-            !(await rootKeyInjectionSettingsEnabled(environment.organization.featureFlags)) ||
+            !(await rootKeyInjectionSettingsEnabled(orgFlags(environment.organization))) ||
             (await getImpersonationState(request, user.id)).isImpersonating
           ) {
             return redirectWithErrorMessage(

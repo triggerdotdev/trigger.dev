@@ -26,6 +26,7 @@ vi.mock("~/db.server", async () => {
 
 vi.mock("~/services/session.server", () => ({
   requireUser: async () => ({ id: "user_admin", admin: true }),
+  getImpersonatorUserId: async () => undefined,
 }));
 
 vi.mock("~/services/personalAccessToken.server", () => ({

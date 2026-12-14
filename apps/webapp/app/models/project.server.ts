@@ -219,7 +219,7 @@ export async function findProjectWithOrgFlagsBySlug(
         members: { some: { userId } },
       },
     },
-    include: { organization: { select: { featureFlags: true } } },
+    include: { organization: { select: { id: true, featureFlags: true } } },
   });
 }
 

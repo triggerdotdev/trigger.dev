@@ -27,6 +27,7 @@ import { validateAlertDraft } from "~/v3/services/alerts/validateAlertDraft.serv
 import { findValidNotifierChannelIds } from "~/v3/services/alerts/validateNotifierChannels.server";
 import { throwPermissionDenied } from "~/utils/permissionDenied";
 import { v3AlertPath } from "~/utils/pathBuilder";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const GroupRequestSchema = z
   .object({
@@ -212,14 +213,17 @@ export const action = dashboardAction(
         slug: true,
         branchName: true,
         project: {
-          select: { slug: true, organization: { select: { slug: true, featureFlags: true } } },
+          select: {
+            slug: true,
+            organization: { select: { id: true, slug: true, featureFlags: true } },
+          },
         },
       },
     });
     if (!environment) return json({ error: "No access to this environment" }, { status: 403 });
     const { project } = environment;
     const alertsEnabled = await canUseAlertsList({
-      orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+      orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
       userId: user.id,
     });
     if (!alertsEnabled) return json({ error: "Alerts not enabled" }, { status: 403 });

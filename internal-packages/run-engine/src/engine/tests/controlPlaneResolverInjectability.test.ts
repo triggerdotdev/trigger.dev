@@ -111,6 +111,46 @@ describe("RunEngine controlPlaneResolver injectability", () => {
     }
   );
 
+  // Catches: the engine dropping its orgFlags option, so a flag rule value never reaches the
+  // environment the engine resolves and a member org's run sees only its stored overrides.
+  containerTest(
+    "an orgFlags option resolves a rule value into the environment's flags",
+    async ({ prisma, redisOptions }) => {
+      const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+      await prisma.organization.update({
+        where: { id: environment.organizationId },
+        data: { featureFlags: { storedKey: "override" } },
+      });
+      const members = new Set([environment.organizationId]);
+      const engine = new RunEngine({
+        ...createEngineOptions(redisOptions, prisma),
+        orgFlags: (organization) =>
+          members.has(organization.id)
+            ? { ruleKey: "rule", ...(organization.featureFlags as object) }
+            : organization.featureFlags,
+      });
+      const plain = new RunEngine(createEngineOptions(redisOptions, prisma));
+
+      try {
+        const resolved = await engine.controlPlaneResolver.resolveAuthenticatedEnv(environment.id);
+        expect(resolved!.organization.featureFlags).toEqual({
+          ruleKey: "rule",
+          storedKey: "override",
+        });
+
+        members.clear();
+        const nonMember = await engine.controlPlaneResolver.resolveAuthenticatedEnv(environment.id);
+        expect(nonMember!.organization.featureFlags).toEqual({ storedKey: "override" });
+
+        const stored = await plain.controlPlaneResolver.resolveAuthenticatedEnv(environment.id);
+        expect(stored!.organization.featureFlags).toEqual({ storedKey: "override" });
+      } finally {
+        await engine.quit();
+        await plain.quit();
+      }
+    }
+  );
+
   containerTest(
     "the default passthrough resolveAuthenticatedEnv returns the slim env + git, null for a missing id",
     async ({ prisma, redisOptions }) => {

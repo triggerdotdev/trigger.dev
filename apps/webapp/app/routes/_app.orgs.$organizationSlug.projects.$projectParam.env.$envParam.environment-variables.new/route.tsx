@@ -113,6 +113,7 @@ import {
 } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.environment-variables/SecretProxy";
 import { DEFAULT_PROXY_ALLOWED_HEADERS } from "~/services/secretProxy/proxyPolicy";
 import { parseProxyPolicyForm, type ProxyPolicy } from "~/services/secretProxy/placeholder.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta("New environment variable");
 
@@ -229,7 +230,7 @@ export const action = dashboardAction(
       select: {
         id: true,
         secretProxyEnabled: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
       },
     });
     if (!project) {
@@ -312,7 +313,7 @@ export const action = dashboardAction(
 
     if (
       submission.value.variables.some((v) => v.value.trim() === "") &&
-      !(await emptyEnvironmentVariableValuesEnabled(project.organization.featureFlags))
+      !(await emptyEnvironmentVariableValuesEnabled(orgFlags(project.organization)))
     ) {
       return json(submission.reply({ formErrors: [EMPTY_ENV_VALUES_DISABLED] }));
     }

@@ -19,6 +19,7 @@ import type { IEventRepository } from "~/v3/eventRepository/eventRepository.type
 import { PerformTaskRunAlertsService } from "~/v3/services/alerts/performTaskRunAlerts.server";
 import { DefaultQueueManager } from "../concerns/queues.server";
 import type { TriggerTaskRequest } from "../types";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export type TriggerFailedTaskRequest = {
   /** The task identifier (e.g. "my-task") */
@@ -150,7 +151,7 @@ export class TriggerFailedTaskService {
       const failedRunFriendlyId = await this.mintFailedRunFriendlyId({
         organizationId: request.environment.organizationId,
         environmentId: request.environment.id,
-        orgFeatureFlags: request.environment.organization.featureFlags,
+        orgFeatureFlags: orgFlags(request.environment.organization),
         parentRunFriendlyId: request.parentRunId,
         runFriendlyId: request.runFriendlyId,
         batch: request.batch,

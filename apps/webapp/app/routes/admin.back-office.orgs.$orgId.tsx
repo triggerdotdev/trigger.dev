@@ -68,9 +68,11 @@ import { Header1 } from "~/components/primitives/Headers";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { prisma } from "~/db.server";
 import {
-  getOrganizationAdminPanel,
-  performOrganizationAdminAction,
-} from "~/services/accessPolicy.server";
+  organizationPluginPanels,
+  performOrganizationPluginAction,
+  pluginActionFields,
+  requirePluginAdmin,
+} from "~/services/adminPluginPages.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 
 const SAVED_QUERY_KEY = "saved";
@@ -109,7 +111,7 @@ export const loader = dashboardLoader(
     const bufferEffective = resolveEffectiveBufferRateLimit(org.bufferRateLimitConfig);
 
     const webhookLimits = webhookLimitsFromConfig(org.webhookLimitsConfig);
-    const pluginPanel = await getOrganizationAdminPanel(org.id);
+    const pluginSections = await organizationPluginPanels(org.id);
     const allowedRegionsProjects = await loadAllowedRegionsProjects(org.id);
 
     return typedjson({
@@ -119,13 +121,14 @@ export const loader = dashboardLoader(
       batchEffective,
       bufferEffective,
       webhookLimits,
-      pluginPanel,
+      pluginSections,
     });
   }
 );
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true }, params: ParamsSchema },
+  // A non-admin's action gets a 404, as on the plugin pages: never a hint the route exists.
+  { authorization: { requireSuper: true }, notFoundWhenUnauthorized: true, params: ParamsSchema },
   async ({ user, params, request }) => {
     const orgId = params.orgId;
 
@@ -133,25 +136,28 @@ export const action = dashboardAction(
     const intent = formData.get("intent");
 
     if (typeof intent === "string" && intent.startsWith(PLUGIN_INTENT_PREFIX)) {
-      const fields: Record<string, string> = {};
-      for (const [name, value] of formData) {
-        if (name !== "intent" && typeof value === "string") fields[name] = value;
-      }
-      const result = await performOrganizationAdminAction({
+      // Plugins act as the real admin, never as a user being impersonated.
+      const adminUserId = await requirePluginAdmin(request, user);
+      const pluginId = String(formData.get("plugin") ?? "");
+      const result = await performOrganizationPluginAction({
+        pluginId,
         organizationId: orgId,
-        adminUserId: user.id,
+        adminUserId,
         intent: intent.slice(PLUGIN_INTENT_PREFIX.length),
-        fields,
+        fields: pluginActionFields(formData),
       });
       if (!result.ok) {
         return typedjson(
-          { section: PLUGIN_PANEL_SAVED_VALUE, errors: result.errors },
+          {
+            section: PLUGIN_PANEL_SAVED_VALUE,
+            actionKey: String(formData.get("actionKey") ?? ""),
+            errors: result.errors,
+          },
           { status: 400 }
         );
       }
-      return redirect(
-        `/admin/back-office/orgs/${orgId}?${SAVED_QUERY_KEY}=${PLUGIN_PANEL_SAVED_VALUE}`
-      );
+      const saved = encodeURIComponent(`${PLUGIN_PANEL_SAVED_VALUE}:${pluginId}`);
+      return redirect(`/admin/back-office/orgs/${orgId}?${SAVED_QUERY_KEY}=${saved}`);
     }
 
     if (intent === SUPPORT_ACCESS_INTENT) {
@@ -257,7 +263,7 @@ export default function BackOfficeOrgPage() {
     batchEffective,
     bufferEffective,
     webhookLimits,
-    pluginPanel,
+    pluginSections,
   } = useTypedLoaderData<typeof loader>();
   const actionData = useTypedActionData<typeof action>();
   const navigation = useNavigation();
@@ -284,6 +290,11 @@ export default function BackOfficeOrgPage() {
   const errors =
     actionData && "errors" in actionData
       ? (actionData.errors as Record<string, string[] | undefined>)
+      : null;
+
+  const pluginResult =
+    errors && actionData && "actionKey" in actionData
+      ? { actionKey: String(actionData.actionKey), errors }
       : null;
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -322,13 +333,21 @@ export default function BackOfficeOrgPage() {
         </LinkButton>
       </div>
 
-      {pluginPanel && (
-        <PluginPanelSection
-          panel={pluginPanel}
-          errors={errorSection === PLUGIN_PANEL_SAVED_VALUE ? errors : null}
-          savedJustNow={savedSection === PLUGIN_PANEL_SAVED_VALUE}
-          isSubmitting={isSubmittingPlugin}
-        />
+      {pluginSections.map(({ pluginId, panels }) =>
+        panels.map((panel, index) => (
+          <PluginPanelSection
+            key={`${pluginId}-${index}`}
+            panel={panel}
+            pluginId={pluginId}
+            result={pluginResult}
+            savedMessage={
+              index === 0 && savedSection === `${PLUGIN_PANEL_SAVED_VALUE}:${pluginId}`
+                ? "Saved."
+                : null
+            }
+            isSubmitting={isSubmittingPlugin}
+          />
+        ))
       )}
 
       <SupportAccessSection

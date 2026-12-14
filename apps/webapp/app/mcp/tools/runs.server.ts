@@ -61,6 +61,7 @@ import {
   ListRunTagsInput,
   WaitForRunInput,
 } from "./schemas/runs";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const MAX_WAIT_MS = 60_000;
 const INITIAL_POLL_MS = 500;
@@ -216,7 +217,7 @@ async function loadSpan(
     {
       organizationId: environment.organizationId,
       environmentId: environment.id,
-      featureFlags: environment.organization.featureFlags,
+      featureFlags: orgFlags(environment.organization),
     },
     () =>
       runStore.findRuns(

@@ -256,13 +256,21 @@ function workerVersionWheres(filter: WorkerVersionDispatchFilter): WorkerVersion
   };
 }
 
+/** An organization's flags as readers should see them, from its stored `featureFlags`. */
+export type OrgFlags = (organization: { id: string; featureFlags?: unknown }) => unknown;
+
+/** The default: the stored value as it is. */
+export const storedOrgFlags: OrgFlags = (organization) => organization.featureFlags;
+
 export class PassthroughControlPlaneResolver implements ControlPlaneResolver {
   readonly #prisma: PrismaClient;
+  readonly #orgFlags: OrgFlags;
 
-  constructor(opts: { prisma: PrismaClient }) {
+  constructor(opts: { prisma: PrismaClient; orgFlags?: OrgFlags }) {
     // Reads go through the primary client to stay snapshot-consistent with the run row the
     // consumers read on `prisma`/tx, so passthrough is byte-identical to the prior in-DB include.
     this.#prisma = opts.prisma;
+    this.#orgFlags = opts.orgFlags ?? storedOrgFlags;
   }
 
   async resolveEnv(environmentId: string): Promise<ResolvedEngineEnv | null> {
@@ -403,7 +411,7 @@ export class PassthroughControlPlaneResolver implements ControlPlaneResolver {
         runsEnabled: env.organization.runsEnabled,
         maximumDevQueueSize: env.organization.maximumDevQueueSize,
         maximumDeployedQueueSize: env.organization.maximumDeployedQueueSize,
-        featureFlags: env.organization.featureFlags,
+        featureFlags: this.#orgFlags(env.organization),
         apiRateLimiterConfig: env.organization.apiRateLimiterConfig,
         batchRateLimitConfig: env.organization.batchRateLimitConfig,
         batchQueueConcurrencyConfig: env.organization.batchQueueConcurrencyConfig,

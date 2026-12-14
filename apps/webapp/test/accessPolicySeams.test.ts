@@ -389,17 +389,17 @@ describe("back office organization plugin actions", () => {
   const ORG_ID = "org_plugin_route";
   const ADMIN_ID = "admin_plugin_route";
 
-  async function post(fields: Record<string, string>) {
+  async function post(fields: Record<string, string>, user = { id: ADMIN_ID, admin: true }) {
     const request = new Request(`https://localhost/admin/back-office/orgs/${ORG_ID}`, {
       method: "POST",
-      body: new URLSearchParams(fields),
+      body: new URLSearchParams({ plugin: "access-policy", ...fields }),
       headers: { "content-type": "application/x-www-form-urlencoded" },
     });
     try {
       return (await (action as any)({
         request,
         params: { orgId: ORG_ID },
-        user: { id: ADMIN_ID },
+        user,
         context: {},
       })) as Response;
     } catch (thrown) {
@@ -415,7 +415,7 @@ describe("back office organization plugin actions", () => {
 
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe(
-      `/admin/back-office/orgs/${ORG_ID}?saved=plugin-panel`
+      `/admin/back-office/orgs/${ORG_ID}?saved=plugin-panel%3Aaccess-policy`
     );
     expect(controller.performOrganizationAdminAction).toHaveBeenCalledWith({
       organizationId: ORG_ID,
@@ -436,6 +436,16 @@ describe("back office organization plugin actions", () => {
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.json ?? body).toMatchObject({ section: "plugin-panel", errors });
+  });
+
+  // Catches: a plugin action run for a signed-in user who isn't an admin, or answered with
+  // anything but a 404 that would show the route exists.
+  it("gives a non-admin a 404 and never reaches the plugin", async () => {
+    const controller = fakeController();
+    const res = await post({ intent: "plugin:lock" }, { id: "user_not_admin", admin: false });
+
+    expect(res.status).toBe(404);
+    expect(controller.performOrganizationAdminAction).not.toHaveBeenCalled();
   });
 
   // Catches: a plugin intent silently succeeding on an instance without the plugin.

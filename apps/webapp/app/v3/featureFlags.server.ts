@@ -1,4 +1,5 @@
 import { type z } from "zod";
+import type { FeatureFlagChange } from "@trigger.dev/plugins";
 import type { PrismaClient } from "@trigger.dev/database";
 import {
   FEATURE_FLAG,
@@ -7,8 +8,16 @@ import {
   FeatureFlagCatalog,
   GLOBAL_LOCKED_FLAGS,
   GRACED_FLAG_GROUPS,
-  validatePartialFeatureFlags,
+  mergeRuleValues,
+  parseStoredOrgFlags,
 } from "~/v3/featureFlags";
+import { ruleValuesFor } from "~/v3/featureFlagRules.server";
+import {
+  deleteGlobalFlags,
+  type FlagWriter,
+  reportFlagChanges,
+  upsertGlobalFlags,
+} from "~/v3/featureFlagWrites.server";
 import { env } from "~/env.server";
 import { isAlertsEnabledEnv } from "~/v3/canUseAlertsList";
 import {
@@ -21,10 +30,33 @@ import {
 import { stampMintShardSetFlip } from "~/v3/runOpsMigration/mintShardGrace";
 import { $transaction, boundedIn, prisma, type PrismaClientOrTransaction } from "~/db.server";
 
+/** The organization fields flag resolution reads. */
+export type FlagOrganization = { id: string; featureFlags: unknown };
+
+/**
+ * An org's flags as every reader should see them: its stored overrides, with any flag rule values
+ * underneath. Without rule values for the org this is `org.featureFlags` itself, unchanged, and
+ * so is an `undefined` (not loaded) `featureFlags`. Global values are not merged in.
+ */
+export function orgFlags(org: FlagOrganization): unknown {
+  return mergeRuleValues(org.featureFlags, ruleValuesFor(org.id));
+}
+
+function overridesFor(opts: {
+  overrides?: Record<string, unknown>;
+  org?: FlagOrganization;
+}): Record<string, unknown> | undefined {
+  if (opts.overrides !== undefined) return opts.overrides;
+  // Indexing a non-object stored value finds no key, the same as passing it as overrides today.
+  return opts.org ? (orgFlags(opts.org) as Record<string, unknown> | undefined) : undefined;
+}
+
 export type FlagsOptions<T extends FeatureFlagKey> = {
   key: T;
   defaultValue?: z.infer<(typeof FeatureFlagCatalog)[T]>;
   overrides?: Record<string, unknown>;
+  /** Resolves through orgFlags(org). Ignored when `overrides` is passed. */
+  org?: FlagOrganization;
 };
 
 export function makeFlag(_prisma: PrismaClientOrTransaction = prisma) {
@@ -39,7 +71,7 @@ export function makeFlag(_prisma: PrismaClientOrTransaction = prisma) {
   ): Promise<z.infer<(typeof FeatureFlagCatalog)[T]> | undefined> {
     const flagSchema = FeatureFlagCatalog[opts.key];
 
-    const override = opts.overrides?.[opts.key];
+    const override = overridesFor(opts)?.[opts.key];
 
     if (override !== undefined) {
       const parsed = flagSchema.safeParse(override);
@@ -80,7 +112,7 @@ const cachedFlagStore = new Map<string, { value: unknown; expiresAt: number }>()
  * by the type: a scoped resolution must never be reused across scopes.
  */
 export async function cachedFlag<T extends FeatureFlagKey>(
-  opts: Omit<FlagsOptions<T>, "overrides"> & {
+  opts: Omit<FlagsOptions<T>, "overrides" | "org"> & {
     defaultValue: z.infer<(typeof FeatureFlagCatalog)[T]>;
   },
   ttlMs = 30_000
@@ -99,26 +131,18 @@ export async function cachedFlag<T extends FeatureFlagKey>(
 
 export function makeSetFlag(_prisma: PrismaClientOrTransaction = prisma) {
   return async function setFlag<T extends FeatureFlagKey>(
-    opts: FlagsOptions<T> & { value: z.infer<(typeof FeatureFlagCatalog)[T]> }
+    opts: FlagsOptions<T> & { value: z.infer<(typeof FeatureFlagCatalog)[T]>; writer?: FlagWriter }
   ): Promise<void> {
-    await _prisma.featureFlag.upsert({
-      where: {
-        key: opts.key,
-      },
-      create: {
-        key: opts.key,
-        value: opts.value,
-      },
-      update: {
-        value: opts.value,
-      },
-    });
+    const { changes } = await upsertGlobalFlags(_prisma, { [opts.key]: opts.value });
+    await reportFlagChanges(changes, opts.writer);
   };
 }
 
 type AllFlagsOptions = {
   defaultValues?: Partial<FeatureFlagCatalog>;
   overrides?: Record<string, unknown>;
+  /** Resolves through orgFlags(org). Ignored when `overrides` is passed. */
+  org?: FlagOrganization;
 };
 
 function makeFlags(_prisma: PrismaClientOrTransaction = prisma) {
@@ -132,14 +156,15 @@ function makeFlags(_prisma: PrismaClientOrTransaction = prisma) {
     }
 
     const result: Partial<FeatureFlagCatalog> = {};
+    const overrides = options ? overridesFor(options) : undefined;
 
     // Process each flag in the catalog
     for (const key of Object.keys(FeatureFlagCatalog) as FeatureFlagKey[]) {
       const schema = FeatureFlagCatalog[key];
 
       // Priority: overrides > database > defaultValues
-      if (options?.overrides?.[key] !== undefined) {
-        const parsed = schema.safeParse(options.overrides[key]);
+      if (overrides?.[key] !== undefined) {
+        const parsed = schema.safeParse(overrides[key]);
         if (parsed.success) {
           (result as any)[key] = parsed.data;
           continue;
@@ -170,24 +195,16 @@ export const flag = makeFlag();
 export const flags = makeFlags();
 
 // Utility function to set multiple feature flags at once
-export function makeSetMultipleFlags(_prisma: PrismaClientOrTransaction = prisma) {
+export function makeSetMultipleFlags(
+  _prisma: PrismaClientOrTransaction = prisma,
+  writer: FlagWriter = {}
+) {
   return async function setMultipleFlags(
     flags: Partial<z.infer<typeof FeatureFlagCatalogSchema>>
   ): Promise<{ key: string; value: any }[]> {
-    const setFlag = makeSetFlag(_prisma);
-    const updatedFlags: { key: string; value: any }[] = [];
-
-    for (const [key, value] of Object.entries(flags)) {
-      if (value !== undefined) {
-        await setFlag({
-          key: key as any,
-          value: value as any,
-        });
-        updatedFlags.push({ key, value });
-      }
-    }
-
-    return updatedFlags;
+    const { written, changes } = await upsertGlobalFlags(_prisma, flags);
+    await reportFlagChanges(changes, writer);
+    return written;
   };
 }
 
@@ -324,7 +341,8 @@ function refuseStoreFlagChangeInGrace(
 export async function applyGlobalGracedFlips(
   client: PrismaClient,
   requestedFlags: Partial<z.infer<typeof FeatureFlagCatalogSchema>>,
-  graceMsFor: GraceMsFor
+  graceMsFor: GraceMsFor,
+  writer: FlagWriter = {}
 ): Promise<{ key: string; value: any }[]> {
   const applied = await $transaction(client, "applyGlobalGracedFlips", async (tx) => {
     await lockGracedGroups(tx);
@@ -341,7 +359,7 @@ export async function applyGlobalGracedFlips(
       nowMs,
       graceMsFor
     );
-    return makeSetMultipleFlags(tx)(stamped as Partial<z.infer<typeof FeatureFlagCatalogSchema>>);
+    return upsertGlobalFlags(tx, stamped);
   });
 
   // The helper resolves undefined rather than throwing when Prisma swallows an infrastructure
@@ -349,7 +367,8 @@ export async function applyGlobalGracedFlips(
   if (!applied) {
     throw new Error("applyGlobalGracedFlips: transaction did not complete");
   }
-  return applied;
+  await reportFlagChanges(applied.changes, writer);
+  return applied.written;
 }
 
 // Replace-semantics write for the global admin flags page: submitted flags upsert, omitted ones
@@ -371,6 +390,7 @@ export async function replaceGlobalFeatureFlags(
     isManagedCloud: boolean;
     unlockLockedFlags: boolean;
     graceMsFor: GraceMsFor;
+    writer?: FlagWriter;
   }
 ): Promise<void> {
   const requestedFlags = withoutDerivedKeys(params.requestedFlags);
@@ -430,9 +450,11 @@ export async function replaceGlobalFeatureFlags(
       params.graceMsFor
     );
 
+    const changes: FeatureFlagChange[] = [];
+
     // One round trip to learn the stored values, then a write only for what actually differs.
-    // makeSetMultipleFlags upserts sequentially, so an unchanged flag costs a round trip for
-    // nothing, and this transaction is interactive and holds a pooled connection.
+    // The upserts run sequentially, so an unchanged flag costs a round trip for nothing, and this
+    // transaction is interactive and holds a pooled connection.
     const writeKeys = Object.keys(toWrite);
     if (writeKeys.length > 0) {
       const storedRows = await tx.featureFlag.findMany({
@@ -444,22 +466,21 @@ export async function replaceGlobalFeatureFlags(
         stored[row.key] = row.value;
       }
 
-      await makeSetMultipleFlags(tx)(
-        flagsNeedingWrite(toWrite, stored) as Partial<z.infer<typeof FeatureFlagCatalogSchema>>
-      );
+      changes.push(...(await upsertGlobalFlags(tx, flagsNeedingWrite(toWrite, stored))).changes);
     }
 
     if (keysToDelete.length > 0) {
-      await tx.featureFlag.deleteMany({ where: { key: { in: boundedIn(keysToDelete) } } });
+      changes.push(...(await deleteGlobalFlags(tx, keysToDelete)));
     }
 
-    return true;
+    return { changes };
   });
 
   // This write deletes flags, so a transaction that did not run must reach the caller.
   if (!applied) {
     throw new Error("replaceGlobalFeatureFlags: transaction did not complete");
   }
+  await reportFlagChanges(applied.changes, params.writer);
 }
 
 /** The global flag set, with the env-var defaults this app applies. */
@@ -471,15 +492,15 @@ export async function globalFeatureFlags() {
   });
 }
 
-/** The global set with one org's overrides on top. */
+/**
+ * The global set with one org's overrides on top. Overrides are read key by key, like flag(), so
+ * one invalid stored value falls back to the global for that key only.
+ */
 export function mergeOrgFeatureFlags(
   globalFlags: Partial<FeatureFlagCatalog>,
   orgFeatureFlags: unknown
 ) {
-  const parsed = orgFeatureFlags
-    ? validatePartialFeatureFlags(orgFeatureFlags as Record<string, unknown>)
-    : ({ success: false } as const);
-  return { ...globalFlags, ...(parsed.success ? parsed.data : {}) };
+  return { ...globalFlags, ...parseStoredOrgFlags(orgFeatureFlags).valid };
 }
 
 /**
@@ -487,6 +508,6 @@ export function mergeOrgFeatureFlags(
  * same set the side menu sees should use this rather than assembling their own,
  * so a partial set can't silently disagree with it.
  */
-export async function resolveOrganizationFeatureFlags(orgFeatureFlags: unknown) {
-  return mergeOrgFeatureFlags(await globalFeatureFlags(), orgFeatureFlags);
+export async function resolveOrganizationFeatureFlags(org: FlagOrganization) {
+  return mergeOrgFeatureFlags(await globalFeatureFlags(), orgFlags(org));
 }

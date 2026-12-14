@@ -46,7 +46,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const hasAccess = await makeFlag()({
     key: FEATURE_FLAG.hasSlackSupportAccess,
     defaultValue: false,
-    overrides: (organization.featureFlags as Record<string, unknown>) ?? {},
+    org: organization,
   });
   const secretKey = env.SLACK_SUPPORT_INVITE_SECRET_KEY;
   if (!hasAccess || !secretKey) {

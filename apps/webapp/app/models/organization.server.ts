@@ -256,6 +256,7 @@ export async function createEnvironment({
   // run-queue partition. With no pin, or placement switched off, this writes nothing.
   let placement: CreationPlacement | undefined;
   if (await runQueuePlacement.isEnabledWhenReady()) {
+    /* oxlint-disable trigger-flags/no-raw-org-flags -- run-queue pins are globally locked, never a rule value. */
     const orgFeatureFlags =
       organization.featureFlags !== undefined
         ? organization.featureFlags
@@ -265,6 +266,7 @@ export async function createEnvironment({
               select: { featureFlags: true },
             })
           )?.featureFlags;
+    /* oxlint-enable trigger-flags/no-raw-org-flags */
     placement = await runQueuePlacement.placeAtCreation(prismaClient, {
       environmentId,
       organizationId: organization.id,

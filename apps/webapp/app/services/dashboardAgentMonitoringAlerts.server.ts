@@ -4,6 +4,7 @@ import { canUseMonitoringAlerts } from "~/services/monitoringAlertsApi.server";
 import { rbac } from "~/services/rbac.server";
 import { authenticateUatOrApiRequest } from "~/services/uatRoutePreamble.server";
 import type { AlertReadAbility } from "~/v3/services/alerts/agentAlertScope.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export async function authenticateDashboardAgent(
   request: Request
@@ -32,7 +33,7 @@ export async function gateMonitoringAlerts(environment: AuthenticatedEnvironment
       organizationId: environment.organizationId,
       organizationSlug: environment.organization.slug,
       organizationFeatureFlags:
-        (environment.organization.featureFlags as Record<string, unknown> | null) ?? null,
+        (orgFlags(environment.organization) as Record<string, unknown> | null) ?? null,
     },
     userId
   );

@@ -43,6 +43,7 @@ vi.mock("~/services/rbac.server", () => ({
 
 vi.mock("~/services/session.server", () => ({
   requireUser: async () => ({ id: "user_admin", admin: true }),
+  getImpersonatorUserId: async () => undefined,
 }));
 
 import { loader as patLoader } from "~/routes/admin.api.v1.orgs.$organizationId.feature-flags";

@@ -38,6 +38,7 @@ import { refuseMemoryDbBatch } from "~/v3/runOpsMigration/memoryDbRejection.serv
 import { stringifyPayload } from "../concerns/payloads.server";
 import { checkBatchContextDepth } from "../concerns/triggerContextDepth.server";
 import { TriggerFailedTaskService } from "./triggerFailedTask.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const PROCESSING_BATCH_SIZE = 50;
 const ASYNC_BATCH_PROCESS_SIZE_THRESHOLD = 20;
@@ -113,7 +114,7 @@ export class RunEngineBatchTriggerService extends WithRunEngine {
 
           const { friendlyId } =
             !body.parentRunId &&
-            (await rootResidency.allowsRootBatch(environment.organization.featureFlags, {
+            (await rootResidency.allowsRootBatch(orgFlags(environment.organization), {
               endpoint: "v2",
               token: Boolean(options.oneTimeUseToken),
               itemKeyed: () => body.items.some((item) => Boolean(item.options?.idempotencyKey)),
@@ -123,7 +124,7 @@ export class RunEngineBatchTriggerService extends WithRunEngine {
                   environment: {
                     organizationId: environment.organizationId,
                     id: environment.id,
-                    orgFeatureFlags: environment.organization.featureFlags,
+                    orgFeatureFlags: orgFlags(environment.organization),
                   },
                   parentRunFriendlyId: body.parentRunId,
                 });

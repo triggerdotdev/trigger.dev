@@ -76,14 +76,10 @@ async function requireSettingsEnabled(organizationId: string) {
   });
   if (org?.supportAccessMode === "REQUIRES_REQUEST" || org?.supportAccessMode === "DISALLOW")
     return;
-  const overrides = org?.featureFlags;
   const enabled = await makeFlag(prisma)({
     key: FEATURE_FLAG.supportAccessSettingsEnabled,
     defaultValue: false,
-    overrides:
-      overrides && typeof overrides === "object" && !Array.isArray(overrides)
-        ? overrides
-        : undefined,
+    org: { id: organizationId, featureFlags: org?.featureFlags },
   });
   if (!enabled) {
     throw new Response("Not Found", { status: 404 });

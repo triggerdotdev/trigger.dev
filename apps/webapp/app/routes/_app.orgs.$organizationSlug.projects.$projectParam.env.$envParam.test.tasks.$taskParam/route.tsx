@@ -115,6 +115,7 @@ import { Header2 } from "~/components/primitives/Headers";
 import { testAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
 import type { Handle } from "~/utils/handle";
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta(({ params }) => [params.taskParam ?? "Task", "Test"]);
 
@@ -352,7 +353,7 @@ export const action: ActionFunction = async ({ request, params }) => {
       if (environment.archivedAt) {
         return redirectBackWithErrorMessage(request, "Can't run a test on an archived environment");
       }
-      if (!bufferedTasksEnabled(environment.organization.featureFlags)) {
+      if (!bufferedTasksEnabled(orgFlags(environment.organization))) {
         return redirectBackWithErrorMessage(
           request,
           "Buffered tasks aren't enabled for this organization yet."

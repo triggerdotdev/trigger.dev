@@ -122,6 +122,8 @@ export class InitializeDeploymentService extends BaseService {
         {
           controller: this._deploymentAccess,
           client: this._prisma,
+          // The computeOnly writer compares with the stored value it may update.
+          // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- computeOnly writer input.
           organizationFeatureFlags: environment.organization.featureFlags,
         }
       );

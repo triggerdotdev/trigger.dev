@@ -13,6 +13,7 @@ import {
 } from "~/v3/services/alerts/alertActions.server";
 import { alertDisplayName } from "~/v3/services/alerts/alertDisplayName";
 import { appendCreatedMessage, ownsChat } from "~/v3/services/alerts/createdCardChat.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const ActionRequestSchema = z.object({
   organizationId: z.string().min(1),
@@ -56,13 +57,13 @@ export const action = dashboardAction(
       where: { id: body.environmentId },
       select: {
         type: true,
-        project: { select: { organization: { select: { featureFlags: true } } } },
+        project: { select: { organization: { select: { id: true, featureFlags: true } } } },
       },
     });
     if (!environment) return json({ error: "No access to this environment" }, { status: 403 });
     const alertsEnabled = await canUseAlertsList({
       orgFeatureFlags:
-        (environment.project.organization.featureFlags as Record<string, unknown>) ?? {},
+        (orgFlags(environment.project.organization) as Record<string, unknown>) ?? {},
       userId: user.id,
     });
     if (!alertsEnabled) return json({ error: "Alerts not enabled" }, { status: 403 });

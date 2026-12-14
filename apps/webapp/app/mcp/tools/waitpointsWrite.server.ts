@@ -32,6 +32,7 @@ import {
   type WaitpointToolsDeps,
 } from "./waitpoints.server";
 import { READ_BUDGET_MS, startReadBudget } from "./readBudget.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const RUN_ID = /^run_[A-Za-z0-9]{1,64}$/;
 const SHOWN_RUNS = 5;
@@ -318,7 +319,7 @@ async function write(
     ...onlyIfPending,
     output,
     organizationId,
-    ...completionGuard(environment.organization.featureFlags),
+    ...completionGuard(orgFlags(environment.organization)),
   });
   return {
     won:
@@ -389,7 +390,7 @@ export function createWaitpointsWriteTools({
                 projectId: environment.projectId,
                 environmentId: environment.id,
               },
-              environment.organization.featureFlags
+              orgFlags(environment.organization)
             )
           );
         } catch (error) {

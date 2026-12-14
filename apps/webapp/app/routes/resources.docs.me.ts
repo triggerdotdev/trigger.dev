@@ -10,7 +10,7 @@ import {
   docsPreflight,
   docsReaderUserId,
 } from "~/services/docsReader.server";
-import { globalFeatureFlags, mergeOrgFeatureFlags } from "~/v3/featureFlags.server";
+import { globalFeatureFlags, mergeOrgFeatureFlags, orgFlags } from "~/v3/featureFlags.server";
 
 // Read by apps/docs/lib/reader.ts (MeResponse there): keep the two in step.
 /** What the docs site gets for a signed-in reader. Never a secret key: that's a separate call. */
@@ -42,6 +42,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     where: { deletedAt: null, members: { some: { userId: user.id } } },
     orderBy: { title: "asc" },
     select: {
+      id: true,
       slug: true,
       title: true,
       featureFlags: true,
@@ -63,8 +64,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // One read of the global flags, merged with each org's own (resolveOrganizationFeatureFlags per org
   // would read them once per org).
   const globalFlags = await globalFeatureFlags();
-  const orgFlags = organizations.map((org) => mergeOrgFeatureFlags(globalFlags, org.featureFlags));
-  const docsFlags = DOCS_FLAGS.filter((flag) => orgFlags.some((flags) => flags[flag] === true));
+  const resolved = organizations.map((org) => mergeOrgFeatureFlags(globalFlags, orgFlags(org)));
+  const docsFlags = DOCS_FLAGS.filter((flag) => resolved.some((flags) => flags[flag] === true));
 
   const reader: DocsReader = {
     user: { id: user.id, name: user.displayName ?? user.name, avatarUrl: user.avatarUrl },

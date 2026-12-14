@@ -14,6 +14,7 @@ import {
 } from "~/models/runtimeEnvironment.server";
 import { anyResource } from "~/services/routeBuilders/apiBuilder.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export type MonitoringAlertsProject = {
   id: string;
@@ -37,7 +38,7 @@ export async function findMonitoringAlertsProject(
       id: true,
       externalRef: true,
       organizationId: true,
-      organization: { select: { slug: true, featureFlags: true } },
+      organization: { select: { id: true, slug: true, featureFlags: true } },
     },
   });
 
@@ -49,7 +50,7 @@ export async function findMonitoringAlertsProject(
     organizationId: project.organizationId,
     organizationSlug: project.organization.slug,
     organizationFeatureFlags:
-      (project.organization.featureFlags as Record<string, unknown> | null) ?? null,
+      (orgFlags(project.organization) as Record<string, unknown> | null) ?? null,
   };
 }
 

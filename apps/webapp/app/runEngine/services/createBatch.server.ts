@@ -22,6 +22,7 @@ import { DefaultTriggerTaskValidator } from "../validators/triggerTaskValidator"
 import { resolveBatchParentRun } from "./resolveBatchParentRun.server";
 import { refuseMemoryDbBatch } from "~/v3/runOpsMigration/memoryDbRejection.server";
 import { runStoreRoutesByShard } from "~/v3/runStore.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export type CreateBatchServiceOptions = {
   triggerVersion?: string;
@@ -72,7 +73,7 @@ export class CreateBatchService extends WithRunEngine {
         async (span) => {
           const { id, friendlyId } =
             !body.parentRunId &&
-            (await rootResidency.allowsRootBatch(environment.organization.featureFlags, {
+            (await rootResidency.allowsRootBatch(orgFlags(environment.organization), {
               endpoint: "streaming",
             }))
               ? batchIdForMintKind({ kind: "runOpsId", shardChar: MEMORYDB_SHARD_KEY })
@@ -80,7 +81,7 @@ export class CreateBatchService extends WithRunEngine {
                   environment: {
                     organizationId: environment.organizationId,
                     id: environment.id,
-                    orgFeatureFlags: environment.organization.featureFlags,
+                    orgFeatureFlags: orgFlags(environment.organization),
                   },
                   parentRunFriendlyId: body.parentRunId,
                 });

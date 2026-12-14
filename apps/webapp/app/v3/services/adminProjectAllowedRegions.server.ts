@@ -1,6 +1,6 @@
 import { boundedIn } from "@trigger.dev/database";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
+import { type FlagOrganization, makeFlag, orgFlags } from "~/v3/featureFlags.server";
 import { defaultVisibilityFilter, resolveComputeAccess } from "~/v3/regionAccess.server";
 import { BaseService } from "./baseService.server";
 import { ServiceValidationError } from "./common.server";
@@ -131,7 +131,7 @@ export class AdminProjectAllowedRegionsService extends BaseService {
       select: {
         id: true,
         allowedWorkerQueues: true,
-        organization: { select: { featureFlags: true } },
+        organization: { select: { id: true, featureFlags: true } },
         defaultWorkerGroup: { select: { id: true, masterQueue: true } },
       },
     });
@@ -178,12 +178,12 @@ export class AdminProjectAllowedRegionsService extends BaseService {
 
   private async visibleRegions(project: {
     id: string;
-    organization: { featureFlags: unknown };
+    organization: FlagOrganization;
     defaultWorkerGroup: { masterQueue: string } | null;
   }): Promise<string[]> {
     const hasComputeAccess = await resolveComputeAccess(
       this._prisma,
-      project.organization.featureFlags
+      orgFlags(project.organization)
     );
 
     const visible = await this._prisma.workerInstanceGroup.findMany({

@@ -34,6 +34,9 @@ vi.mock("~/services/routeBuilders/apiBuilder.server", () => ({
   },
 }));
 vi.mock("~/v3/buffer/bufferedTasksFlag.server", () => ({ bufferedTasksEnabled: () => true }));
+vi.mock("~/v3/featureFlags.server", () => ({
+  orgFlags: (org: { featureFlags: unknown }) => org.featureFlags,
+}));
 vi.mock("~/v3/buffer/bufferRefusals.server", () => ({ rememberBufferRefusal: vi.fn() }));
 vi.mock("~/v3/buffer/bufferTaskItems.server", () => ({
   bufferTaskItems: () => H.taskItems(),

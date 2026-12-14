@@ -9,7 +9,10 @@ vi.mock("~/env.server", () => ({
     },
   },
 }));
-vi.mock("~/v3/featureFlags.server", () => ({ makeFlag: () => async () => STATE.flag }));
+vi.mock("~/v3/featureFlags.server", () => ({
+  makeFlag: () => async () => STATE.flag,
+  orgFlags: (org: { featureFlags: unknown }) => org.featureFlags,
+}));
 vi.mock("~/db.server", () => ({
   prisma: { user: { findFirst: async () => ({ admin: STATE.admin }) } },
   $replica: {

@@ -24,6 +24,7 @@ import {
 } from "./environmentVariablesAttention.server";
 import { loadEnvironmentVariablesEnvironments } from "./environmentVariablesEnvironments.server";
 import { getReadableVariableValues } from "./readableVariableValues.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 import { effectiveVaultPolicies } from "~/services/secretProxy/variables.server";
 import { effectiveAvailability } from "~/v3/environmentVariables/availability";
 import {
@@ -126,7 +127,7 @@ export class EnvironmentVariablesAttentionPresenter {
     availabilityEnabled?: boolean;
   }) {
     const project = await this.#replicaClient.project.findFirst({
-      select: { id: true, organization: { select: { featureFlags: true } } },
+      select: { id: true, organization: { select: { id: true, featureFlags: true } } },
       where: { id: projectId, organization: { members: { some: { userId } } } },
     });
     if (!project) {
@@ -157,7 +158,7 @@ export class EnvironmentVariablesAttentionPresenter {
 
     const writableEnvironmentIds = environments.filter((e) => canWrite(e.type)).map((e) => e.id);
     const allowEmptyEnvironmentVariableValues = await emptyEnvironmentVariableValuesEnabled(
-      project.organization.featureFlags,
+      orgFlags(project.organization),
       this.#prismaClient
     );
     // What the create dialog over the key panel reads, as from the list filtered to the target.

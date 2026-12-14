@@ -34,22 +34,21 @@ export function createAuditRecordingFlag(options: {
     organizationId: string | null,
     known: KnownOrganizationFlags | undefined
   ): Promise<boolean> {
-    const overrides = !organizationId
+    const org = !organizationId
       ? undefined
-      : known
-        ? known.featureFlags
-        : (
-            await options.prisma.organization.findFirst({
-              where: { id: organizationId },
-              select: { featureFlags: true },
-            })
-          )?.featureFlags;
+      : {
+          id: organizationId,
+          featureFlags: known
+            ? known.featureFlags
+            : (
+                await options.prisma.organization.findFirst({
+                  where: { id: organizationId },
+                  select: { featureFlags: true },
+                })
+              )?.featureFlags,
+        };
 
-    return flag({
-      key: FEATURE_FLAG.auditLogsRecording,
-      defaultValue: false,
-      overrides: (overrides as Record<string, unknown> | null | undefined) ?? {},
-    });
+    return flag({ key: FEATURE_FLAG.auditLogsRecording, defaultValue: false, org });
   }
 
   async function lookUp(

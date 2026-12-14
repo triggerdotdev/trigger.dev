@@ -14,7 +14,8 @@ import { validatePartialFeatureFlags } from "~/v3/featureFlags";
 import { StoreFlagChangeRefusedError } from "~/v3/runOpsMigration/mintFlipGrace";
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  const user = await requireAdminApiRequest(request);
+  const writer = { userId: user.id };
 
   try {
     // Parse the request body
@@ -40,8 +41,8 @@ async function handleAction({ request }: ActionFunctionArgs) {
     >;
 
     const updatedFlags = touchesGracedGroup(requestedFlags)
-      ? await applyGlobalGracedFlips(prisma, requestedFlags, gracedFlagGraceMs)
-      : await makeSetMultipleFlags(prisma)(requestedFlags);
+      ? await applyGlobalGracedFlips(prisma, requestedFlags, gracedFlagGraceMs, writer)
+      : await makeSetMultipleFlags(prisma, writer)(requestedFlags);
 
     return json({
       success: true,

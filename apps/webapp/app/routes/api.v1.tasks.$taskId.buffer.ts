@@ -9,6 +9,7 @@ import { BufferResponseError } from "~/v3/buffer/bufferStore.server";
 import { bufferTaskItems } from "~/v3/buffer/bufferTaskItems.server";
 import { BufferRateLimitError } from "~/v3/buffer/bufferTrigger.server";
 import { ServiceValidationError } from "~/v3/services/baseService.server";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 const ParamsSchema = z.object({
   taskId: z.string(),
@@ -50,7 +51,7 @@ const { action, loader } = createActionApiRoute(
       );
     }
 
-    if (!bufferedTasksEnabled(authentication.environment.organization.featureFlags)) {
+    if (!bufferedTasksEnabled(orgFlags(authentication.environment.organization))) {
       return json(
         { error: "Buffered tasks aren't enabled for this organization yet." },
         { status: 403, headers: { "x-should-retry": "false" } }

@@ -24,7 +24,7 @@ import {
   type WorkerConcurrencyOptions,
   type GlobalRateLimiter,
 } from "@trigger.dev/redis-worker";
-import type { ControlPlaneResolver } from "./controlPlaneResolver.js";
+import type { ControlPlaneResolver, OrgFlags } from "./controlPlaneResolver.js";
 import type { WaitpointStoreCoordinator } from "./waitpointCoordinator/storeCoordinator.js";
 import type { WaitpointSystemOptions } from "./systems/waitpointSystem.js";
 import type { FairQueueSelectionStrategyOptions } from "../run-queue/fairQueueSelectionStrategy.js";
@@ -93,6 +93,11 @@ export type RunEngineOptions = {
     organizationId: string,
     organizationFlags?: unknown
   ) => boolean | Promise<boolean>;
+  /**
+   * An organization's flags as readers should see them, given its stored `featureFlags`. Omitted
+   * means the stored value as it is. The engine reads org flags only through this.
+   */
+  orgFlags?: OrgFlags;
   /** Read once per suspend of a MemoryDB-only run. Omitted means every checkpoint is written to Postgres. */
   checkpointStoreEnabled?: (organizationId: string) => boolean | Promise<boolean>;
   prisma: PrismaClient;

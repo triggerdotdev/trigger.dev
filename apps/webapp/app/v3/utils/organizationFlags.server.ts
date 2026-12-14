@@ -1,8 +1,9 @@
 import type { PrismaClient, PrismaReplicaClient } from "@trigger.dev/database";
 import { logger } from "~/services/logger.server";
 import { BoundedTtlCache } from "~/services/realtime/boundedTtlCache";
+import { orgFlags } from "~/v3/featureFlags.server";
 
-/** An organization's stored feature flag overrides; `null` when it has none or doesn't exist. */
+/** An organization's flags as `orgFlags` resolves them; `null` when it has none or doesn't exist. */
 export type ReadOrganizationFlags = (organizationId: string) => Promise<unknown>;
 
 /**
@@ -26,7 +27,7 @@ export function createOrganizationFlagsReader(options: {
       where: { id: organizationId },
       select: { featureFlags: true },
     });
-    return row?.featureFlags ?? null;
+    return orgFlags({ id: organizationId, featureFlags: row?.featureFlags ?? null });
   }
 
   return (organizationId) => {

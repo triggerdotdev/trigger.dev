@@ -18,6 +18,7 @@ import { isSplitEnabled } from "~/v3/runOpsMigration/splitMode.server";
 import { resolveRunIdMintKind } from "~/v3/engineVersion.server";
 import { clientForShardKey, resolveIdempotencyDedupClient } from "./idempotencyResidency.server";
 import type { TraceEventConcern, TriggerTaskRequest } from "../types";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 // In-memory per-org mollifier-enabled check, shared with `evaluateGate`
 // (same `Organization.featureFlags` JSON, no DB read). Used to gate the
@@ -88,7 +89,10 @@ function dedupClientFor(request: IdempotencyLookup, fallbackClient: PrismaClient
       environmentForMint: {
         organizationId: request.environment.organizationId,
         id: request.environment.id,
-        orgFeatureFlags: request.environment.organization?.featureFlags,
+        orgFeatureFlags: orgFlags({
+          id: request.environment.organizationId,
+          featureFlags: request.environment.organization?.featureFlags,
+        }),
       },
       parentRunFriendlyId: request.body.options?.parentRunId,
     },
@@ -366,10 +370,10 @@ export class IdempotencyKeyConcern {
             orgId: request.environment.organizationId,
             taskId: request.taskId,
             orgFeatureFlags:
-              (request.environment.organization?.featureFlags as
-                | Record<string, unknown>
-                | null
-                | undefined) ?? null,
+              (orgFlags({
+                id: request.environment.organizationId,
+                featureFlags: request.environment.organization?.featureFlags,
+              }) as Record<string, unknown> | null | undefined) ?? null,
           }))));
     if (claimEligible) {
       const ttlSeconds = computeClaimTtlSeconds({

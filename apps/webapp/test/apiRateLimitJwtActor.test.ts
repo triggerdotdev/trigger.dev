@@ -37,6 +37,9 @@ vi.mock("~/services/oidc/runTokenAuth.server", () => ({
 vi.mock("~/services/apiAuth.server", () => ({
   authenticateAuthorizationHeader: mocks.authenticateAuthorizationHeader,
 }));
+vi.mock("~/v3/featureFlags.server", () => ({
+  orgFlags: (org: { featureFlags: unknown }) => org.featureFlags,
+}));
 vi.mock("~/services/apiRateLimitMetrics.server", () => ({
   recordApiRateLimitObservation: vi.fn(),
   initApiRateLimitMetrics: vi.fn(),

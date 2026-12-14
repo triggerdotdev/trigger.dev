@@ -98,6 +98,7 @@ export const handle: Handle = {
   agentPageContext: (data) => errorAgentPageContext(data),
 };
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta(({ params }) => [
   params.fingerprint ? ErrorId.toFriendlyId(params.fingerprint) : "Error",
@@ -317,7 +318,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     : { canCancelRuns: true, canReplayRuns: true };
 
   const alertsEnabled = await canUseAlertsList({
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
     userId,
   });
 

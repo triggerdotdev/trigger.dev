@@ -251,7 +251,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       project: { slug: project.slug },
       environment: { slug: environment.slug },
       featureFlags: {
-        ...(await resolveOrganizationFeatureFlags(organization.featureFlags)),
+        ...(await resolveOrganizationFeatureFlags(organization)),
         oidcEnabled: await isExternalOidcEnabled(),
         trustedDeploysEnabled: isTrustedDeploysEnabled(),
       },

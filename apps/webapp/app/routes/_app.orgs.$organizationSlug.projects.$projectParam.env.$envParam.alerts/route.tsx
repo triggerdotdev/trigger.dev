@@ -81,6 +81,7 @@ export const handle: Handle = {
   agentPageContext: (data) => alertsAgentPageContext(data),
 };
 import { pageMeta } from "~/utils/pageTitle";
+import { orgFlags } from "~/v3/featureFlags.server";
 
 export const meta = pageMeta("Alerts");
 
@@ -138,7 +139,7 @@ export const loader = dashboardLoader(
     }
 
     const alertsListEnabled = await canUseAlertsList({
-      orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+      orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
       user,
     });
 
@@ -242,7 +243,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   // Legacy channel enable/disable/delete only apply to the legacy channel list this route
   // renders when the new alerts UI is off; resolve is the opposite -- new-alerts only.
   const alertsListEnabled = await canUseAlertsList({
-    orgFeatureFlags: (project.organization.featureFlags as Record<string, unknown>) ?? {},
+    orgFeatureFlags: (orgFlags(project.organization) as Record<string, unknown>) ?? {},
     userId,
   });
   const isV2Id = isV2AlertId(submission.value.id);

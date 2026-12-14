@@ -1,6 +1,6 @@
 import { prisma, type PrismaClient } from "~/db.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
+import { makeFlag, orgFlags } from "~/v3/featureFlags.server";
 
 export const EMPTY_ENV_VALUES_DISABLED = "Environment variable values can't be empty.";
 
@@ -25,9 +25,9 @@ export async function emptyEnvironmentVariableValuesEnabledForProject(
 ): Promise<boolean> {
   const project = await client.project.findFirst({
     where: { id: projectId, deletedAt: null },
-    select: { organization: { select: { featureFlags: true } } },
+    select: { organization: { select: { id: true, featureFlags: true } } },
   });
   return project
-    ? emptyEnvironmentVariableValuesEnabled(project.organization.featureFlags, client)
+    ? emptyEnvironmentVariableValuesEnabled(orgFlags(project.organization), client)
     : false;
 }
