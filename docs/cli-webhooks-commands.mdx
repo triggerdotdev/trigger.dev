@@ -78,6 +78,10 @@ npx trigger.dev@latest webhooks generate-secret github --env prod --to-env GITHU
 
 The command writes `GITHUB_WEBHOOK_SECRET` to `.env.local`, creating the file if needed, and prints only where it saved the value. Or pipe it straight into the provider's CLI with `--print`, which outputs the secret and nothing else.
 
+<Warning>
+  `trigger init` adds only `.trigger` to `.gitignore`. Check that `.gitignore` also covers `.env.local` (or the file you pass to `--to-file`) before you commit, so the secret stays out of git.
+</Warning>
+
 When the output isn't a terminal, the command refuses to print the secret unless you pass `--to-env` or `--print`, so an AI agent running it doesn't capture the value by accident.
 
 <ParamField body="To env" type="--to-env">

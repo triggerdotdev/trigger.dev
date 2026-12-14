@@ -24,6 +24,26 @@ import RunDevAndNextConcurrently from "/snippets/run-dev-and-next-concurrently.m
 
 <Prerequisites framework="Next.js" />
 
+To start from a new Next.js app, create one with `create-next-app`:
+
+<CodeGroup>
+
+```bash npm
+npx create-next-app@latest my-app --yes --src-dir
+```
+
+```bash pnpm
+pnpm create next-app@latest my-app --yes --src-dir
+```
+
+```bash bun
+bun create next-app@latest my-app --yes --src-dir
+```
+
+</CodeGroup>
+
+`--yes` accepts the defaults (TypeScript, the App Router, and the `@/*` import alias), and `--src-dir` puts the app in `src/`, next to the `src/trigger` directory that `trigger init` creates.
+
 ## Initial setup
 
 <Steps>
@@ -37,13 +57,23 @@ import RunDevAndNextConcurrently from "/snippets/run-dev-and-next-concurrently.m
 
 ## Create an API key for local development
 
-Open the API Keys page for your Development environment and create a named key with **Trigger only** access. Set the key as `TRIGGER_SECRET_KEY` in `.env.local` when using the App Router or `.env` when using the Pages Router.
+In the Trigger.dev dashboard, select your project and its **Development** environment, then open **Security** → **API keys** in the sidebar. Click **Create API key**, give it a name, and select **Trigger only** access.
+
+Copy the key, which starts with `tr_dev_`. The dashboard shows the full key only once. Set it as `TRIGGER_SECRET_KEY` in `.env.local` when using the App Router or `.env` when using the Pages Router:
+
+```bash .env.local
+TRIGGER_SECRET_KEY="tr_dev_sk_…"
+```
 
 For more information on authenticating with Trigger.dev, see the [API keys page](/apikeys).
 
 ## Triggering your task in Next.js
 
 Here are the steps to trigger your task in the Next.js App and Pages router and Server Actions.
+
+<Note>
+  The file paths below assume your project uses a `src/` directory, as the app created above does, so routes go in `src/app` or `src/pages` and `@/trigger/example` resolves to `src/trigger/example.ts` (`@/*` maps to `./src/*`). Without `src/`, drop the `src/` prefix from the paths (`app/api/hello-world/route.ts`), and because `@/*` maps to `./*` while `trigger init` still creates `src/trigger`, import from `@/src/trigger/example` instead. Don't add a root `app` or `pages` directory next to `src/app`: Next.js ignores `src/app` when one exists.
+</Note>
 
 <Tabs>
 
@@ -53,7 +83,7 @@ Here are the steps to trigger your task in the Next.js App and Pages router and 
 
   <Step title="Create a Route Handler">
 
-      Add a Route Handler by creating a `route.ts` file (or `route.js` file) in the `app/api` directory like this: `app/api/hello-world/route.ts`.
+      Add a Route Handler by creating a `route.ts` file (or `route.js` file) in the `src/app/api` directory like this: `src/app/api/hello-world/route.ts`.
 
   </Step>
 
@@ -61,7 +91,7 @@ Here are the steps to trigger your task in the Next.js App and Pages router and 
 
       Add this code to your `route.ts` file which imports your task along with `NextResponse` to handle the API route response:
 
-      ```ts app/api/hello-world/route.ts
+      ```ts src/app/api/hello-world/route.ts
       // Next.js API route support: https://nextjs.org/docs/api-routes/introduction
       import type { helloWorldTask } from "@/trigger/example";
       import { tasks } from "@trigger.dev/sdk";
@@ -98,9 +128,9 @@ Here are the steps to trigger your task in the Next.js App and Pages router and 
 
     <Step title="Create an `actions.ts` file">
 
-      Create an `actions.ts` file in the `app` directory and add this code which imports your `helloWorldTask()` task. Make sure to include `"use server";` at the top of the file.
+      Create an `actions.ts` file in the `src/app` directory and add this code which imports your `helloWorldTask()` task. Make sure to include `"use server";` at the top of the file.
 
-      ```ts app/actions.ts
+      ```ts src/app/actions.ts
         "use server";
 
         import type { helloWorldTask } from "@/trigger/example";
@@ -129,7 +159,7 @@ Here are the steps to trigger your task in the Next.js App and Pages router and 
 
       For the purposes of this guide, we'll create a button with an `onClick` event that triggers your task. We'll add this to the `page.tsx` file so we can trigger the task by clicking the button. Make sure to import your task and include `"use client";` at the top of your file.
 
-      ```ts app/page.tsx
+      ```ts src/app/page.tsx
       "use client";
 
       import { myTask } from "./actions";
@@ -212,11 +242,11 @@ Here are the steps to trigger your task in the Next.js App and Pages router and 
 
     <Step title="Create an API route">
 
-      Create an API route in the `pages/api` directory. Then create a `hello-world .ts` (or `hello-world.js`) file for your task and copy this code example:
+      Create an API route in the `src/pages/api` directory. Then create a `hello-world .ts` (or `hello-world.js`) file for your task and copy this code example:
 
-      ```ts pages/api/hello-world.ts
+      ```ts src/pages/api/hello-world.ts
       // Next.js API route support: https://nextjs.org/docs/api-routes/introduction
-      import { helloWorldTask } from "@/trigger/example";
+      import type { helloWorldTask } from "@/trigger/example";
       import { tasks } from "@trigger.dev/sdk";
       import type { NextApiRequest, NextApiResponse } from "next";
 
@@ -293,9 +323,9 @@ The handlers are slightly different for the App and Pages router:
 
 #### Revalidation handler: App Router
 
-If you are using the App router, create a new revalidation route at `app/api/revalidate/path/route.ts`:
+If you are using the App router, create a new revalidation route at `src/app/api/revalidate/path/route.ts`:
 
-```ts app/api/revalidate/path/route.ts
+```ts src/app/api/revalidate/path/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 
@@ -323,9 +353,9 @@ export async function POST(request: NextRequest) {
 
 #### Revalidation handler: Pages Router
 
-If you are using the Pages router, create a new revalidation route at `pages/api/revalidate/path.ts`:
+If you are using the Pages router, create a new revalidation route at `src/pages/api/revalidate/path.ts`:
 
-```ts pages/api/revalidate/path.ts
+```ts src/pages/api/revalidate/path.ts
 import type { NextApiRequest, NextApiResponse } from "next";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -366,7 +396,7 @@ To run this task in production, you will need to set the `REVALIDATION_SECRET` e
 
 </Note>
 
-```ts trigger/revalidate-path.ts
+```ts src/trigger/revalidate-path.ts
 import { logger, task } from "@trigger.dev/sdk";
 
 const NEXTJS_APP_URL = process.env.NEXTJS_APP_URL; // e.g. "http://localhost:3000" or "https://my-nextjs-app.vercel.app"

@@ -546,19 +546,20 @@ const svixFamilySetupPrompt = [
  */
 export const webhookSetupPrompts: Partial<Record<WebhookPresetId | WebhookProviderId, string>> = {
   stripe: [
-    "Stripe issues a signing secret (it starts with whsec_) for each webhook endpoint.",
-    "Create the endpoint with the Stripe CLI or API to read the secret from the response:",
-    '  stripe webhook_endpoints create -d url="<webhook URL>" -d "enabled_events[]=<event type>"',
-    "or POST https://api.stripe.com/v1/webhook_endpoints with `url` and `enabled_events[]`. The response's `secret` field is the signing secret.",
-    "In the Stripe Dashboard, the user can instead open the Webhooks tab in Workbench, choose Create an event destination with the Snapshot payload format and the webhook URL, then choose Reveal secret on the destination's settings page.",
+    "Stripe issues a signing secret (it starts with whsec_) for each webhook endpoint, and returns it only when the endpoint is created.",
+    "Create the endpoint with the Stripe CLI and save the secret from the response straight to .env.local as TRIGGER_STRIPE_WEBHOOK_SECRET, so it's never printed (`umask 077` keeps a new .env.local readable only by you):",
+    `  (umask 077; stripe webhook_endpoints create -d url="<webhook URL>" -d "enabled_events[]=<event type>" | jq -er '.secret | strings | "\\nTRIGGER_STRIPE_WEBHOOK_SECRET=" + .' >> .env.local)`,
+    "Then store it with the set-secret command under Trigger.dev tools. If the create command fails, check `stripe webhook_endpoints list` before running it again, so you don't create a second endpoint. With the API instead, POST https://api.stripe.com/v1/webhook_endpoints with `url` and `enabled_events[]` and save the response's `secret` field the same way.",
+    "In the Stripe Dashboard, the user can instead open the Webhooks tab in Workbench, choose Create an event destination with the Snapshot payload format and the webhook URL, then choose Reveal secret on the destination's settings page. Ask them to save the secret as TRIGGER_STRIPE_WEBHOOK_SECRET in .env.local rather than pasting it into the chat.",
     "Choose enabled_events from the subscribers' filters, which compare `event.type`. Use `*` only when a subscriber has no filter.",
     "Use a test mode key for dev and staging environments and a live mode key for production.",
   ].join("\n"),
   github: [
     "You choose the secret for a GitHub webhook, so generate it on Trigger.dev first and then give it to GitHub.",
-    "For a repository webhook, with the gh CLI:",
-    '  gh api repos/OWNER/REPO/hooks -f name=web -f "config[url]=<webhook URL>" -f "config[content_type]=json" -f "config[secret]=<secret>" -f "events[]=<event>" -F active=true',
+    "The generate-secret command under Trigger.dev tools saves it as TRIGGER_GITHUB_WEBHOOK_SECRET in .env.local. For a repository webhook, pipe it from that file to the gh CLI on stdin (`-F config[secret]=@-`), so it never appears in a command line or the transcript:",
+    `  grep '^TRIGGER_GITHUB_WEBHOOK_SECRET=' .env.local | cut -d= -f2- | tr -d '\\n' | gh api repos/OWNER/REPO/hooks -f name=web -f "config[url]=<webhook URL>" -f "config[content_type]=json" -F "config[secret]=@-" -f "events[]=<event>" -F active=true --jq .id`,
     "Use orgs/ORG/hooks for an organization webhook. For a GitHub App, set the webhook URL and secret in the app's settings.",
+    "If you generated the secret with `generate_webhook_secret` because you can't run shell commands, direct the user to the settings for the webhook they're configuring: Settings > Webhooks > Add webhook for a repository or organization, or the webhook section of the GitHub App's settings for an app. Have them enter the webhook URL and the secret, and choose application/json as the content type where GitHub offers one.",
     "`content_type` must be json. GitHub sends the event name in the x-github-event header; choose events from the subscribers' filters, or `*` for all.",
     "If the repository or organization isn't clear from the workspace (for example its git remote), ask the user.",
   ].join("\n"),

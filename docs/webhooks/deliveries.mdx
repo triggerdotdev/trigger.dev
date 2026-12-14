@@ -33,14 +33,16 @@ curl -X POST "https://api.trigger.dev/api/v1/webhooks/endpoints/stripe/disable" 
 
 ## Delivery status
 
-| Status | Meaning |
-| --- | --- |
-| `PENDING` | Waiting to be routed, including after a retryable error at a subscriber. |
-| `PROCESSING` | Being routed. A delivery that resumes many waiting runs stays here until they have all been resumed. |
-| `SUCCEEDED` | At least one subscriber or waiting run received it, and nothing failed. |
-| `FAILED` | A subscriber failed after its retries. The delivery's error names it. |
-| `FILTERED` | No subscriber's filter matched, or the endpoint has no subscribers. The reason shows the failed clause. |
-| `UNMATCHED` | Runs were waiting on the endpoint, but none matched and no subscriber took it. |
+The dashboard shows each status as a label, and the REST API and MCP server use the lowercase value:
+
+| Dashboard | API and MCP | Meaning |
+| --- | --- | --- |
+| **Pending** | `pending` | Waiting to be routed, including after a retryable error at a subscriber. |
+| **Processing** | `processing` | Being routed. A delivery that resumes many waiting runs stays here until they have all been resumed. |
+| **Succeeded** | `succeeded` | At least one subscriber or waiting run received it, and nothing failed. |
+| **Failed** | `failed` | A subscriber failed after its retries. The delivery's error names it. |
+| **Filtered** | `filtered` | No subscriber's filter matched, or the endpoint has no subscribers. The reason shows the failed clause. |
+| **Unmatched** | `unmatched` | Runs were waiting on the endpoint, but none matched and no subscriber took it. |
 
 For example, a run waits for a GitHub pull request to close, and GitHub sends that pull request's `opened` event first. The waiter doesn't match `opened`, so if no other waiter or subscriber takes it, the delivery is `UNMATCHED`.
 
@@ -48,7 +50,7 @@ Delivery status tracks routing. Each run it started has its own status and retry
 
 ## Where a delivery went
 
-Open a delivery to see its payload and headers, and a row per subscriber with its result (`SUCCEEDED`, `FILTERED` with the reason, or `FAILED` with the error) and a link to the run it started. Waiting runs are summarized in one row: how many waiters matched, how many were resumed, and how many failed to resume.
+Open a delivery to see its payload and headers, and a row per subscriber with its result (**Succeeded**, **Filtered** with the reason, or **Failed** with the error; `succeeded`, `filtered` or `failed` in the API) and a link to the run it started. Waiting runs are summarized in one row: how many waiters matched, how many were resumed, and how many failed to resume.
 
 <DashboardFigure name="webhook-delivery" highlight="targets-tab:1, target-run:2" />
 
@@ -71,7 +73,7 @@ The [MCP server](/mcp-introduction) has `list_webhook_deliveries` (filter by end
 
 | Request | What it does |
 | --- | --- |
-| [`GET /api/v1/webhooks/deliveries`](/management/webhooks/list-deliveries) | Lists deliveries, newest first. Filter with `filter[endpoint]` (declared or `wh_` ids), `filter[status]`, and `filter[period]` or `filter[from]`/`filter[to]`. |
+| [`GET /api/v1/webhooks/deliveries`](/management/webhooks/list-deliveries) | Lists deliveries, newest first. Filter with `filter[endpoint]` (declared or `wh_` ids), `filter[status]` (lowercase, comma-separated, such as `failed,filtered`), and `filter[period]` or `filter[from]`/`filter[to]`. |
 | [`GET /api/v1/webhooks/deliveries/{deliveryId}`](/management/webhooks/retrieve-delivery) | Reads a delivery, with a `targets` entry per subscriber and one for waiting runs. |
 | [`POST /api/v1/webhooks/deliveries/{deliveryId}/replay`](/management/webhooks/replay-delivery) | Replays it, as above. The key needs permission to trigger every task the replay starts, and to write sessions if it reaches an agent's subscriber. |
 

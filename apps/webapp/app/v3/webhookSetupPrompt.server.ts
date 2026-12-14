@@ -2,6 +2,7 @@ import type { Prisma } from "@trigger.dev/database";
 import { env } from "~/env.server";
 import { v3WebhookEndpointPath } from "~/utils/pathBuilder";
 import { webhookIngressUrl } from "~/utils/webhookIngressUrl.server";
+import { currentWebhookSetupPrompt } from "./webhookSetupPromptLegacy.server";
 import {
   mcpEnvironmentName,
   renderWebhookSetupPrompt,
@@ -43,7 +44,7 @@ export function buildWebhookSetupPrompt(
       source: endpoint.source,
       secretProvisioning: endpoint.secretProvisioning,
       hasSigningSecret: endpoint.signingSecretKey != null && endpoint.signingSecretKey !== "",
-      setupPrompt: endpoint.setupPrompt,
+      setupPrompt: currentWebhookSetupPrompt(endpoint.source, endpoint.setupPrompt),
       tenantId: endpoint.endpointTenantId || null,
       routingTargets: endpoint.routingTargets,
       verifierArtifact: endpoint.verifierArtifact,
