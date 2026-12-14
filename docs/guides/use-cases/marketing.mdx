@@ -40,7 +40,7 @@ Build marketing workflows from email drip sequences to orchestrating full multi-
 
 **Delays without idle costs:** Wait hours or weeks between steps. Waits over 5 seconds are automatically checkpointed and don't count towards compute usage. Perfect for drip campaigns and scheduled follow-ups.
 
-**Guaranteed delivery:** Messages send exactly once, even after retries. Personalized content isn't regenerated on failure.
+**Reliable delivery:** Failed sends retry automatically. To stop a retry sending the same message twice, pass your email provider's idempotency key (see [Side effects inside `run()`](/idempotency#side-effects-inside-run)). To keep a retry from generating personalized content again, generate it in a child task triggered with an idempotency key, so the retry gets the original run back instead of starting a new one.
 
 **Scale without limits:** Process thousands in parallel while respecting rate limits. Send to entire segments without overwhelming APIs.
 
