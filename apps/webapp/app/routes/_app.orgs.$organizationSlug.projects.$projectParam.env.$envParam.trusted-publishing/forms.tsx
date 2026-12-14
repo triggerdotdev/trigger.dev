@@ -335,11 +335,17 @@ export function EnvironmentForm({
           title="Scope by"
           description={scopeDescriptions[defaults.scope]}
           action={
-            <span className="flex max-w-64 items-center gap-2 break-all text-sm text-text-bright">
+            <span className="flex min-w-0 max-w-80 items-center gap-2 text-sm text-text-bright">
               {defaults.scopeValue ? (
                 <>
-                  <span className="text-text-dimmed">{scopeLabel(defaults.scope)}</span>
-                  <InlineCode variant="small">{defaults.scopeValue}</InlineCode>
+                  <span className="shrink-0 whitespace-nowrap text-text-dimmed">
+                    {scopeLabel(defaults.scope)}
+                  </span>
+                  <span title={defaults.scopeValue} className="flex min-w-0">
+                    <InlineCode variant="small" className="truncate text-nowrap">
+                      {defaults.scopeValue}
+                    </InlineCode>
+                  </span>
                 </>
               ) : (
                 scopeLabel(defaults.scope)
