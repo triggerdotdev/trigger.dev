@@ -6,6 +6,7 @@
 // itself, so it is never duplicated on the wire).
 
 import type { Prisma } from "@trigger.dev/database";
+import { parseWaitpointId } from "@trigger.dev/core/v3/isomorphic";
 
 /** A run's fixed storage residency. */
 export type SnapshotResidency = "postgres" | "mirrored" | "redis-primary";
@@ -45,6 +46,36 @@ export function metadataWithSnapshotResidency(
     throw new Error("Snapshot storage metadata requires an object");
   }
   return { ...metadata, snapshotStore: { version: 1, residency } };
+}
+
+/** Stamped on a snapshot that links store-format completed waitpoints, so reads can find them without the org flag. */
+export function metadataWithStoreCompletedWaitpoints(metadata: unknown): unknown {
+  if (
+    metadata !== undefined &&
+    metadata !== null &&
+    (typeof metadata !== "object" || Array.isArray(metadata))
+  ) {
+    return metadata;
+  }
+  return { ...metadata, storeCompletedWaitpoints: true };
+}
+
+/** Stamps only when some completed waitpoint is store-format; otherwise returns the metadata as is. */
+export function metadataForCompletedWaitpoints(
+  metadata: unknown,
+  completedWaitpointIds: readonly string[] | undefined
+): unknown {
+  return completedWaitpointIds?.some((id) => parseWaitpointId(id).format !== "legacy")
+    ? metadataWithStoreCompletedWaitpoints(metadata)
+    : metadata;
+}
+
+export function snapshotLinksStoreWaitpoints(metadata: unknown): boolean {
+  return (
+    typeof metadata === "object" &&
+    metadata !== null &&
+    (metadata as { storeCompletedWaitpoints?: unknown }).storeCompletedWaitpoints === true
+  );
 }
 
 /**

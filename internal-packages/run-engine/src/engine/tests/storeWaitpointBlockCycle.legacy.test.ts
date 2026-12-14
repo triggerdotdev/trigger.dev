@@ -125,97 +125,111 @@ describe("Store waitpoint block cycle: legacy", () => {
     }
   );
 
-  containerTestWithIsolatedRedis(
-    "SUCCESS DARK PATH: a disabled marked run preserves advanced legacy edges and arms no cleanup obligation",
-    async ({ prisma, redisOptions }) => {
-      const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
-      // A store that fails loudly on any block-lifecycle call, behind a never-enabling predicate.
-      const store = await createTestStore(redisOptions);
-      await disableStoreAccess(store);
-      const engine = makeEngine(
-        prisma,
-        redisOptions,
-        store,
-        snapshotStore,
-        new StoreWaitpointCoordinator({ store }),
-        () => false
-      );
-      try {
-        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
-        const taskIdentifier = "test-task";
-        await setupBackgroundWorker(engine, env, taskIdentifier);
-        const orgId = env.organization.id;
-        const run = await runToExecuting(engine, env, taskIdentifier, prisma, "run_succdark");
-        const snap = await engine.getRunExecutionData({ runId: run.id });
-
-        // Rollback keeps the legacy skip even for a run marked by earlier store use.
-        await new PostgresRunStore({ prisma, readOnlyPrisma: prisma }).markRunWaitpointsOnStore(
-          run.id
+  // Catches: a disabled unmarked run touching the store, or a disabled marked run losing its
+  // completed legacy edge or failing to finish once its store work drains.
+  for (const marked of [false, true]) {
+    containerTestWithIsolatedRedis(
+      `SUCCESS DARK PATH: a disabled ${marked ? "marked run drains through the store" : "unmarked run never touches the store"}, preserves advanced legacy edges and arms no cleanup obligation`,
+      async ({ prisma, redisOptions }) => {
+        const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
+        // Unmarked: a store that fails loudly on any call, behind a never-enabling predicate.
+        const store = await createTestStore(redisOptions);
+        if (!marked) await disableStoreAccess(store);
+        const engine = makeEngine(
+          prisma,
+          redisOptions,
+          store,
+          snapshotStore,
+          new StoreWaitpointCoordinator({ store }),
+          () => false
         );
-        // An already-advanced run retains its completed legacy edge while disabled.
-        const legacy = await prisma.waitpoint.create({
-          data: {
-            ...WaitpointId.generate(),
-            type: "MANUAL",
-            status: "COMPLETED",
-            completedAt: new Date(),
-            idempotencyKey: "dark-resume",
-            userProvidedIdempotencyKey: false,
-            projectId: env.project.id,
-            environmentId: env.id,
-          },
-        });
-        const edge = await prisma.taskRunWaitpoint.create({
-          data: { taskRunId: run.id, waitpointId: legacy.id, projectId: env.project.id },
-        });
-        expect(
-          await engine.waitpointSystem.continueRunIfUnblocked({
+        try {
+          const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+          const taskIdentifier = "test-task";
+          await setupBackgroundWorker(engine, env, taskIdentifier);
+          const orgId = env.organization.id;
+          const run = await runToExecuting(engine, env, taskIdentifier, prisma, "run_succdark");
+          const snap = await engine.getRunExecutionData({ runId: run.id });
+
+          // A run marked by earlier store use keeps its store routing after rollback.
+          if (marked)
+            await new PostgresRunStore({ prisma, readOnlyPrisma: prisma }).markRunWaitpointsOnStore(
+              run.id
+            );
+          // An already-advanced run retains its completed legacy edge while disabled.
+          const legacy = await prisma.waitpoint.create({
+            data: {
+              ...WaitpointId.generate(),
+              type: "MANUAL",
+              status: "COMPLETED",
+              completedAt: new Date(),
+              idempotencyKey: "dark-resume",
+              userProvidedIdempotencyKey: false,
+              projectId: env.project.id,
+              environmentId: env.id,
+            },
+          });
+          const edge = await prisma.taskRunWaitpoint.create({
+            data: { taskRunId: run.id, waitpointId: legacy.id, projectId: env.project.id },
+          });
+          expect(
+            await engine.waitpointSystem.continueRunIfUnblocked({
+              runId: run.id,
+              organizationId: orgId,
+            })
+          ).toMatchObject({ status: "skipped" });
+          expect(
+            await prisma.taskRunWaitpoint.findUnique({ where: { id: edge.id } })
+          ).not.toBeNull();
+
+          // The pre-commit arm observes no block (unmarked: WITHOUT touching MemoryDB, the throwing store proves it).
+          const armed = await engine.waitpointSystem.armBlockerCleanupObligation({
             runId: run.id,
             organizationId: orgId,
-          })
-        ).toMatchObject({ status: "skipped" });
-        expect(await prisma.taskRunWaitpoint.findUnique({ where: { id: edge.id } })).not.toBeNull();
+            transitionId: SnapshotId.generate().id,
+          });
+          expect(armed).toBeUndefined();
 
-        // The pre-commit arm observes no block WITHOUT touching MemoryDB (the throwing store proves it).
-        const armed = await engine.waitpointSystem.armBlockerCleanupObligation({
-          runId: run.id,
-          organizationId: orgId,
-          transitionId: SnapshotId.generate().id,
-        });
-        expect(armed).toBeUndefined();
-
-        // A normal successful completion never reaches the store: if the dark gate leaked, the throwing
-        // store would reject and this would fail.
-        await engine.completeRunAttempt({
-          runId: run.id,
-          snapshotId: snap!.snapshot.id,
-          completion: { ok: true, id: run.id, output: "{}", outputType: "application/json" },
-        });
-        await vi.waitFor(
-          async () => {
-            const ed = await engine.getRunExecutionData({ runId: run.id });
-            expect(
-              ed?.snapshot.executionStatus,
-              "run never reached the expected execution status"
-            ).toBe("FINISHED");
-          },
-          { timeout: 10_000, interval: 100 }
-        );
-      } finally {
-        await engine.quit();
-        await quitTestStore(store);
-        await snapshotStore.quit();
+          // Unmarked: a normal successful completion never reaches the store; if the dark gate leaked,
+          // the throwing store would reject and this would fail.
+          await engine.completeRunAttempt({
+            runId: run.id,
+            snapshotId: snap!.snapshot.id,
+            completion: { ok: true, id: run.id, output: "{}", outputType: "application/json" },
+          });
+          await vi.waitFor(
+            async () => {
+              const ed = await engine.getRunExecutionData({ runId: run.id });
+              expect(
+                ed?.snapshot.executionStatus,
+                "run never reached the expected execution status"
+              ).toBe("FINISHED");
+            },
+            { timeout: 10_000, interval: 100 }
+          );
+        } finally {
+          await engine.quit();
+          await quitTestStore(store);
+          await snapshotStore.quit();
+        }
       }
-    }
-  );
+    );
+  }
 
-  for (const enabled of [false, true]) {
+  // Catches: a disabled unmarked parent taking the store-aware lock or touching MemoryDB, or a
+  // disabled marked parent skipping the cleanup fence its store-era blocks still need.
+  for (const { enabled, marked } of [
+    { enabled: false, marked: false },
+    { enabled: true, marked: false },
+    { enabled: false, marked: true },
+  ]) {
+    const serialize = enabled || marked;
     containerTestWithIsolatedRedis(
-      `CLEANUP FENCE: ${enabled ? "enabled unmarked parents serialize" : "disabled marked parents stay lockless"} without MemoryDB`,
+      `CLEANUP FENCE: ${enabled ? "enabled unmarked parents serialize without MemoryDB" : marked ? "disabled marked parents serialize" : "disabled unmarked parents stay lockless without MemoryDB"}`,
       async ({ prisma, redisOptions }) => {
         const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
         const store = await createTestStore(redisOptions);
-        await disableStoreAccess(store);
+        if (!marked) await disableStoreAccess(store);
         const engine = makeEngine(
           prisma,
           redisOptions,
@@ -231,7 +245,7 @@ describe("Store waitpoint block cycle: legacy", () => {
           const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
           await setupBackgroundWorker(engine, env, "test-task");
           const run = await runToExecuting(engine, env, "test-task", prisma, "run_cleanupdark");
-          if (!enabled) await engine.runStore.markRunWaitpointsOnStore(run.id);
+          if (marked) await engine.runStore.markRunWaitpointsOnStore(run.id);
           const common = {
             runId: run.id,
             projectId: env.project.id,
@@ -270,7 +284,7 @@ describe("Store waitpoint block cycle: legacy", () => {
             .then(() => {
               settled = true;
             });
-          if (enabled) {
+          if (serialize) {
             await new Promise((resolve) => setTimeout(resolve, 100));
             expect(settled).toBe(false);
             release.resolve();
@@ -319,8 +333,10 @@ describe("Store waitpoint block cycle: legacy", () => {
     );
   }
 
+  // Catches: a disabled organization's unmarked run touching the store, or store-era work (a store
+  // id, an accepted store part, a cleanup obligation) refused or sent to Postgres once the flag is off.
   containerTestWithIsolatedRedis(
-    "disabled organization delegates persisted blockers to legacy and skips store cleanup discovery",
+    "disabled organization delegates an unmarked run's blockers to legacy and still routes store-era work to the store",
     async ({ prisma, redisOptions }) => {
       const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
       const store = await createTestStore(redisOptions);
@@ -332,6 +348,7 @@ describe("Store waitpoint block cycle: legacy", () => {
         new StoreWaitpointCoordinator({ store }),
         () => false
       );
+      // A closed store: the unmarked run below must never reach it, and store-era work must.
       await quitTestStore(store);
       try {
         const runStore = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
@@ -345,18 +362,20 @@ describe("Store waitpoint block cycle: legacy", () => {
           mintPolicy: { resolveMintMode: () => "redis", isCapabilityReady: () => true },
           isStoreEnabled: () => false,
           markStoreWaitpoints: (runId) => runStore.markRunWaitpointsOnStore(runId),
+          // As the engine wires it: the run's durable marker, a missing run counting as marked.
+          mightHaveStoreBlockers: async ({ runId }) => {
+            const row = await prisma.taskRun.findUnique({ where: { id: runId } });
+            return row ? hasStoreWaitpoints(row.annotations) : true;
+          },
         });
         const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
         await setupBackgroundWorker(engine, env, "test-task");
         const run = await runToExecuting(engine, env, "test-task", prisma, "run_disabledlegacy");
-        // Disabled routing must preserve existing Postgres rows even when their IDs look native.
-        const storeId = generateWaitpointId("RUN");
         const legacy = await prisma.waitpoint.create({
           data: {
-            id: storeId,
-            friendlyId: WaitpointId.toFriendlyId(storeId),
-            type: "RUN",
-            idempotencyKey: storeId,
+            ...WaitpointId.generate(),
+            type: "MANUAL",
+            idempotencyKey: "disabled-legacy",
             userProvidedIdempotencyKey: false,
             projectId: env.project.id,
             environmentId: env.id,
@@ -366,7 +385,7 @@ describe("Store waitpoint block cycle: legacy", () => {
           runId: run.id,
           organizationId: env.organization.id,
           projectId: env.project.id,
-          waitpointIds: [storeId],
+          waitpointIds: [legacy.id],
           client: prisma,
           blockId: "B",
           absorptionId: "a",
@@ -379,7 +398,7 @@ describe("Store waitpoint block cycle: legacy", () => {
         expect(await routing.registerBlockers(absorbed.registration)).toEqual({ pendingCount: 1 });
         expect(
           await prisma.taskRunWaitpoint.count({
-            where: { taskRunId: run.id, waitpointId: storeId },
+            where: { taskRunId: run.id, waitpointId: legacy.id },
           })
         ).toBe(1);
         expect(
@@ -395,15 +414,41 @@ describe("Store waitpoint block cycle: legacy", () => {
         });
         expect(blocked.executionStatus).toBe("EXECUTING_WITH_WAITPOINTS");
         const completed = await routing.complete({
-          waitpointId: storeId,
+          waitpointId: legacy.id,
           organizationId: env.organization.id,
           output: { value: "legacy completion", type: "text/plain", isError: false },
         });
         expect(completed.waitpoint).toMatchObject({
-          id: storeId,
+          id: legacy.id,
           status: "COMPLETED",
           output: "legacy completion",
         });
+
+        // Store-era work routes by id or marker, never by the flag: each reaches the closed store.
+        const storeId = generateWaitpointId("RUN");
+        await expect(
+          routing.complete({
+            waitpointId: storeId,
+            organizationId: env.organization.id,
+            output: { value: "store completion", type: "text/plain", isError: false },
+          })
+        ).rejects.toThrow("Connection is closed");
+        expect(await prisma.waitpoint.count({ where: { id: storeId } })).toBe(0);
+        // A new block on a store id goes to the store too, and fails loud rather than writing a
+        // Postgres edge nothing would ever complete.
+        await expect(
+          routing.absorbBlockers({
+            runId: run.id,
+            organizationId: env.organization.id,
+            projectId: env.project.id,
+            waitpointIds: [storeId],
+            client: prisma,
+            blockId: "B2",
+            absorptionId: "b",
+            parentResidency: "redis-primary",
+          })
+        ).rejects.toThrow("Connection is closed");
+        expect(await prisma.taskRunWaitpoint.count({ where: { waitpointId: storeId } })).toBe(0);
         await expect(
           routing.registerBlockers({
             kind: "routing",
@@ -420,7 +465,7 @@ describe("Store waitpoint block cycle: legacy", () => {
               },
             ],
           })
-        ).rejects.toThrow("Store waitpoint registration is disabled for this organization");
+        ).rejects.toThrow("Connection is closed");
         await expect(
           routing.compensateAbsorption({
             runId: "disabled_missing_run",
@@ -428,8 +473,8 @@ describe("Store waitpoint block cycle: legacy", () => {
             blockId: "B",
             absorptionId: "a",
           })
-        ).resolves.toBeUndefined();
-        // No such run or snapshot exists. A disabled handler must return before locking or discovering it.
+        ).rejects.toThrow("Connection is closed");
+        // Cleanup obligations exist only for store blocks; a missing run counts as marked.
         await expect(
           engine.waitpointSystem.ensureBlockersCleanedUp({
             runId: "disabled_missing_run",
@@ -437,7 +482,7 @@ describe("Store waitpoint block cycle: legacy", () => {
             blockId: "B",
             transitionId: "missing_transition",
           })
-        ).resolves.toBeUndefined();
+        ).rejects.toThrow("Connection is closed");
         await expect(
           engine.waitpointSystem.ensureAbsorptionCompensated({
             runId: "disabled_missing_run",
@@ -445,15 +490,14 @@ describe("Store waitpoint block cycle: legacy", () => {
             blockId: "B",
             absorptionId: "a",
           })
-        ).resolves.toBeUndefined();
-        // Old queued payloads carry no org: do not discover one through run SQL.
+        ).rejects.toThrow("Connection is closed");
         await expect(
           engine.waitpointSystem.ensureAbsorptionCompensated({
             runId: "disabled_missing_run",
             blockId: "B",
             absorptionId: "a",
           })
-        ).resolves.toBeUndefined();
+        ).rejects.toThrow("Connection is closed");
       } finally {
         await engine.quit();
         await snapshotStore.quit();

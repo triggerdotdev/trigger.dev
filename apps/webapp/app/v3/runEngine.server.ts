@@ -1,4 +1,8 @@
-import { checkpointStoreEnabled, waitpointStoreEnabled } from "./engineOrganizationFlags.server";
+import {
+  checkpointStoreEnabled,
+  waitpointStoreEnabled,
+  waitpointStoreMayHaveMarkedRuns,
+} from "./engineOrganizationFlags.server";
 import { FEATURE_FLAG } from "./featureFlags";
 import { orgFlags } from "./featureFlags.server";
 import { globalFlagsRegistry } from "./globalFlagsRegistry.server";
@@ -50,6 +54,7 @@ function createRunEngine() {
         }
       : undefined,
     waitpointStoreEnabled,
+    waitpointStoreMayHaveMarkedRuns,
     checkpointStoreEnabled,
     prisma,
     readOnlyPrisma: $replica,

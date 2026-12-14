@@ -211,10 +211,8 @@ export class RunEngineBatchTriggerService extends WithRunEngine {
     // Both creation arms must reject owed parent cleanup before consuming the batch token.
     if (body.items.length <= ASYNC_BATCH_PROCESS_SIZE_THRESHOLD) {
       let batch;
-      if (
-        parentRunInternalId &&
-        (await this._engine.waitpointSystem.isWaitpointStoreEnabled(environment.organizationId))
-      ) {
+      // The engine decides under the lock whether the parent needs the guard (flag on or run marked).
+      if (parentRunInternalId && this._engine.waitpointSystem.isStoreRoutingWired) {
         const admitBatch = async () => {
           const batch = await this._engine.runStore.createBatchTaskRun({
             id: BatchId.fromFriendlyId(batchId),
@@ -341,10 +339,8 @@ export class RunEngineBatchTriggerService extends WithRunEngine {
       }
     } else {
       let batch;
-      if (
-        parentRunInternalId &&
-        (await this._engine.waitpointSystem.isWaitpointStoreEnabled(environment.organizationId))
-      ) {
+      // The engine decides under the lock whether the parent needs the guard (flag on or run marked).
+      if (parentRunInternalId && this._engine.waitpointSystem.isStoreRoutingWired) {
         const admitBatch = async () => {
           const batch = await this._engine.runStore.createBatchTaskRun({
             id: BatchId.fromFriendlyId(batchId),

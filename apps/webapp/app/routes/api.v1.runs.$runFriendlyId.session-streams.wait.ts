@@ -3,7 +3,7 @@ import {
   CreateSessionStreamWaitpointRequestBody,
   type CreateSessionStreamWaitpointResponseBody,
 } from "@trigger.dev/core/v3";
-import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
+import { WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { z } from "zod";
 import { $replica } from "~/db.server";
 import { processStreamWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
@@ -200,11 +200,8 @@ const { action, loader } = createActionApiRoute(
             if (records.length > 0) {
               const record = records[0]!;
               const storeDateTime =
-                (await engine.waitpointSystem.isWaitpointStoreEnabled(
-                  authentication.environment.organization.id
-                )) &&
-                (result.waitpoint.type === "DATETIME" || result.waitpoint.type === "MANUAL") &&
-                parseWaitpointId(result.waitpoint.id).format !== "legacy";
+                engine.waitpointSystem.ownsStoreWaitpoint(result.waitpoint.id) &&
+                (result.waitpoint.type === "DATETIME" || result.waitpoint.type === "MANUAL");
               const recordOutput =
                 body.outputFormat === "record"
                   ? sessionRecordOutput(record.data, appendedRecord(record.seqNum, record.id))

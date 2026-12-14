@@ -925,13 +925,16 @@ export class RunAttemptSystem {
             // (a completion racing an in-flight block). FINISHED is terminal for that block, but store
             // watcher keys have no TTL, so without an explicit release the block leaks forever. Arm a
             // write-ahead cleanup obligation for the EXACT observed block BEFORE the terminal transition, so a
-            // crash after FINISHED commits but before the inline release still converges. Dark by
-            // construction: a never-enabled org resolves no block and a run with no store block arms nothing,
-            // adding no MemoryDB read or new Postgres cleanup while disabled. Enabled successful completions
-            // may release legacy edges as part of the terminal cleanup.
-            const waitpointStoreEnabledAtSuccess =
-              await this.waitpointSystem.isWaitpointStoreEnabled(latestSnapshot.organizationId);
-            const successCleanupObligation = waitpointStoreEnabledAtSuccess
+            // crash after FINISHED commits but before the inline release still converges. Gated on the run's
+            // marker, not the org flag, so a store-era run is still released after the flag is turned off; an
+            // unmarked run arms nothing and adds no MemoryDB read or new Postgres cleanup. The marker can't
+            // change while this run's lock is held, so the decision holds for the whole completion.
+            const runMayHaveStoreState = await this.waitpointSystem.runMayHaveStoreState(
+              runId,
+              latestSnapshot.organizationId,
+              currentRun.annotations
+            );
+            const successCleanupObligation = runMayHaveStoreState
               ? await this.waitpointSystem.armBlockerCleanupObligation({
                   runId,
                   organizationId: latestSnapshot.organizationId,
@@ -948,11 +951,8 @@ export class RunAttemptSystem {
             let storeAssociationLookedUp = false;
             let storeAssociatedWaitpointId: string | undefined;
             try {
-              if (
-                this.waitpointSystem.isStoreRoutingWired &&
-                waitpointStoreEnabledAtSuccess &&
-                (await this.waitpointSystem.isStoreRoutingEnabled(latestSnapshot.organizationId))
-              ) {
+              // Found by the child's marker, not the org flag, so it still completes after a rollback.
+              if (runMayHaveStoreState) {
                 storeAssociatedWaitpointId =
                   await this.waitpointSystem.resolveAssociatedRunWaitpointId({
                     runId,
@@ -1060,19 +1060,10 @@ export class RunAttemptSystem {
             // association-discovery helper; the completion then routes to the owning store by id shape.
             let associatedWaitpointId = run.associatedWaitpoint?.id;
             if (!associatedWaitpointId && storeAssociationLookedUp) {
-              // Found before the write; routing is still rechecked after it.
-              associatedWaitpointId =
-                storeAssociatedWaitpointId &&
-                (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
-                  ? storeAssociatedWaitpointId
-                  : undefined;
-            } else if (
-              !associatedWaitpointId &&
-              this.waitpointSystem.isStoreRoutingWired &&
-              // Reuse only the disabled decision; enabled work must recheck after the terminal write.
-              waitpointStoreEnabledAtSuccess &&
-              (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
-            ) {
+              // Found before the write, under this run's lock.
+              associatedWaitpointId = storeAssociatedWaitpointId;
+            } else if (!associatedWaitpointId && runMayHaveStoreState) {
+              // The lookup before the write failed: ask again now.
               associatedWaitpointId = await this.waitpointSystem.resolveAssociatedRunWaitpointId({
                 runId,
                 organizationId: env.organizationId,
@@ -1085,8 +1076,7 @@ export class RunAttemptSystem {
                 // Keep the existing truthiness behavior for legacy waitpoints.
                 output: (
                   classifyWaitpointCoordinator(associatedWaitpointId) === "store" &&
-                  this.waitpointSystem.isStoreRoutingWired &&
-                  (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
+                  this.waitpointSystem.isStoreRoutingWired
                     ? completion.output != null
                     : completion.output
                 )
@@ -1123,12 +1113,7 @@ export class RunAttemptSystem {
               },
             });
 
-            await this.#finalizeRun(
-              run,
-              latestSnapshot.organizationId,
-              waitpointStoreEnabledAtSuccess,
-              true
-            );
+            await this.#finalizeRun(run, latestSnapshot.organizationId, runMayHaveStoreState, true);
 
             // Release the store block terminal-first AFTER the durable FINISHED transition and every success
             // side effect, and only if the pre-commit arm observed a block. Gated on the obligation so a
@@ -1230,10 +1215,12 @@ export class RunAttemptSystem {
 
           span.setAttribute("completionStatus", completion.ok);
 
-          const waitpointStoreEnabled = await this.waitpointSystem.isWaitpointStoreEnabled(
+          // By the run's marker, not the org flag: a store-era run keeps its fenced cleanup after a rollback.
+          let runMayHaveStoreState = await this.waitpointSystem.runMayHaveStoreState(
+            runId,
             latestSnapshot.organizationId
           );
-          if (!waitpointStoreEnabled) {
+          if (!runMayHaveStoreState) {
             // Preserve the legacy failure boundary: blockers are cleared in the caller's client BEFORE
             // retry settings are read or a forced-requeue failure event is emitted. The ordinary caller
             // passes a real client here, so a later lookup failure must not leave its edges behind.
@@ -1254,6 +1241,15 @@ export class RunAttemptSystem {
               attemptNumber: latestSnapshot.attemptNumber,
             }
           );
+          // The cached marker read can be a lagging replica's. The retry read came from the primary, so a
+          // run marked there still fences and abandons its old block. A repeat legacy delete is a no-op.
+          if (!runMayHaveStoreState && retryResult.outcome === "retry") {
+            runMayHaveStoreState = await this.waitpointSystem.runMayHaveStoreState(
+              runId,
+              latestSnapshot.organizationId,
+              retryResult.annotations
+            );
+          }
 
           // Force requeue means it was crashed so the attempt span needs to be closed
           if (forceRequeue) {
@@ -1296,10 +1292,10 @@ export class RunAttemptSystem {
             });
           }
 
-          // Enabled store/mixed runs retain their write-ahead fence and exact transition identity.
-          // Legacy-only enabled runs still clear before the transition through the existing helper.
-          // OFF already cleared above and must neither delete twice nor mint a cleanup transition id.
-          const cleanupTransitionId = waitpointStoreEnabled ? SnapshotId.generate().id : undefined;
+          // Marked store/mixed runs retain their write-ahead fence and exact transition identity.
+          // Marked runs with no current store block still clear before the transition through the helper.
+          // Unmarked runs already cleared above and must neither delete twice nor mint a transition id.
+          const cleanupTransitionId = runMayHaveStoreState ? SnapshotId.generate().id : undefined;
           const cleanupObligation = cleanupTransitionId
             ? await this.waitpointSystem.prepareFailedAttemptCleanup({
                 runId,
@@ -1354,7 +1350,6 @@ export class RunAttemptSystem {
                 workerId,
                 runnerId,
                 attemptDurationMs: completion.usage?.durationMs,
-                waitpointStoreEnabled,
                 suppressAlerts,
               });
               // Terminal-first cleanup, AFTER the durable terminal transition and outside the tx.
@@ -2350,17 +2345,16 @@ export class RunAttemptSystem {
         // holds an observed store block, so legacy/never-enabled cancellations arm nothing and stay on
         // their current path), unless the caller owns cleanup. A crash after the transition but before the
         // inline release is then re-driven; the handler releases on durable terminal status.
-        // One flag decision per direct cancellation; #finalizeRun below reuses only a disabled one.
-        const waitpointStoreEnabledAtCancellation = delegateStoreCleanup
-          ? undefined
-          : await this.waitpointSystem.isWaitpointStoreEnabled(latestSnapshot.organizationId);
-        const cancelCleanupObligation = !waitpointStoreEnabledAtCancellation
-          ? undefined
-          : await this.waitpointSystem.armBlockerCleanupObligation({
-              runId,
-              organizationId: latestSnapshot.organizationId,
-              transitionId: SnapshotId.generate().id,
-            });
+        // Gated on the run's marker, not the org flag, so a store-era run is still released after a rollback.
+        const cancelCleanupObligation =
+          delegateStoreCleanup ||
+          !(await this.waitpointSystem.runMayHaveStoreState(runId, latestSnapshot.organizationId))
+            ? undefined
+            : await this.waitpointSystem.armBlockerCleanupObligation({
+                runId,
+                organizationId: latestSnapshot.organizationId,
+                transitionId: SnapshotId.generate().id,
+              });
 
         const reuseStoredReason =
           reason === undefined && latestSnapshot.executionStatus === "PENDING_CANCEL";
@@ -2434,6 +2428,7 @@ export class RunAttemptSystem {
               delayUntil: true,
               updatedAt: true,
               runtimeEnvironmentId: true,
+              annotations: true,
               associatedWaitpoint: {
                 select: {
                   id: true,
@@ -2534,13 +2529,17 @@ export class RunAttemptSystem {
           runnerId,
         });
 
+        // By the run's marker, not the org flag, so a store-era run is still finalized after a rollback.
+        const runMayHaveStoreState = await this.waitpointSystem.runMayHaveStoreState(
+          runId,
+          latestSnapshot.organizationId,
+          run.annotations
+        );
+
         // Complete the associated RUN waitpoint (legacy row or store-derived) if the run has one.
         const cancelledWaitpointId =
           run.associatedWaitpoint?.id ??
-          (this.waitpointSystem.isStoreRoutingWired &&
-          // Delegated cleanup has no earlier decision; otherwise only a known false skips discovery.
-          waitpointStoreEnabledAtCancellation !== false &&
-          (await this.waitpointSystem.isStoreRoutingEnabled(latestSnapshot.organizationId))
+          (runMayHaveStoreState
             ? await this.waitpointSystem.resolveAssociatedRunWaitpointId({
                 runId,
                 organizationId: latestSnapshot.organizationId,
@@ -2550,23 +2549,14 @@ export class RunAttemptSystem {
           await this.waitpointSystem.completeWaitpoint({
             id: cancelledWaitpointId,
             output: {
-              value:
-                classifyWaitpointCoordinator(cancelledWaitpointId) === "store" &&
-                this.waitpointSystem.isStoreRoutingWired &&
-                (await this.waitpointSystem.isStoreRoutingEnabled(latestSnapshot.organizationId))
-                  ? this.waitpointSystem.serializeRunError(cancelledWaitpointId, error)
-                  : JSON.stringify(error),
+              value: this.waitpointSystem.serializeRunError(cancelledWaitpointId, error),
               isError: true,
             },
             organizationId: latestSnapshot.organizationId,
           });
         }
 
-        await this.#finalizeRun(
-          run,
-          latestSnapshot.organizationId,
-          waitpointStoreEnabledAtCancellation
-        );
+        await this.#finalizeRun(run, latestSnapshot.organizationId, runMayHaveStoreState);
 
         // FINISHED is terminal for the store block: release it terminal-first (fenced) after the durable
         // transition, and ack the obligation. Only when this run held a store block.
@@ -2674,7 +2664,6 @@ export class RunAttemptSystem {
     workerId,
     runnerId,
     attemptDurationMs,
-    waitpointStoreEnabled,
     suppressAlerts,
   }: {
     runId: string;
@@ -2685,8 +2674,6 @@ export class RunAttemptSystem {
     runnerId?: string;
     attemptDurationMs?: number;
     suppressAlerts?: boolean;
-    // attemptFailed's flag decision, made under the same run lock; #finalizeRun reuses only `false`.
-    waitpointStoreEnabled: boolean;
   }): Promise<CompleteRunAttemptResult> {
     const prisma = this.$.prisma;
 
@@ -2754,6 +2741,7 @@ export class RunAttemptSystem {
             taskEventStore: true,
             createdAt: true,
             completedAt: true,
+            annotations: true,
           },
         },
         this.$.prisma
@@ -2789,11 +2777,17 @@ export class RunAttemptSystem {
         }
       );
 
+      // By the run's marker, not the org flag, so a store-era run is still finalized after a rollback.
+      const runMayHaveStoreState = await this.waitpointSystem.runMayHaveStoreState(
+        runId,
+        env.organizationId,
+        run.annotations
+      );
+
       // Complete the associated RUN waitpoint (legacy row or store-derived) if the run has one.
       const failedWaitpointId =
         run.associatedWaitpoint?.id ??
-        (this.waitpointSystem.isStoreRoutingWired &&
-        (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
+        (runMayHaveStoreState
           ? await this.waitpointSystem.resolveAssociatedRunWaitpointId({
               runId,
               organizationId: env.organizationId,
@@ -2803,12 +2797,7 @@ export class RunAttemptSystem {
         await this.waitpointSystem.completeWaitpoint({
           id: failedWaitpointId,
           output: {
-            value:
-              classifyWaitpointCoordinator(failedWaitpointId) === "store" &&
-              this.waitpointSystem.isStoreRoutingWired &&
-              (await this.waitpointSystem.isStoreRoutingEnabled(env.organizationId))
-                ? this.waitpointSystem.serializeRunError(failedWaitpointId, truncatedError)
-                : JSON.stringify(truncatedError),
+            value: this.waitpointSystem.serializeRunError(failedWaitpointId, truncatedError),
             isError: true,
           },
           organizationId: env.organizationId,
@@ -2842,7 +2831,7 @@ export class RunAttemptSystem {
         ...(suppressAlerts ? { suppressAlerts } : {}),
       });
 
-      await this.#finalizeRun(run, env.organizationId, waitpointStoreEnabled);
+      await this.#finalizeRun(run, env.organizationId, runMayHaveStoreState);
 
       return {
         attemptStatus: "RUN_FINISHED",
@@ -2866,10 +2855,9 @@ export class RunAttemptSystem {
       organizationId?: string | null;
     },
     trustedOrganizationId: string,
-    // The caller's flag decision, made earlier under this run's lock. Only a disabled decision is
-    // reused: the run is already terminal and no store blocker can attach under that lock. An enabled
-    // decision is rechecked after the terminal write.
-    waitpointStoreEnabled?: boolean,
+    // The run's store marker, never the org flag: only a marked run releases store blockers here, so an
+    // unmarked run gains no extra legacy delete.
+    runMayHaveStoreState: boolean,
     // The run completed successfully: its Postgres edges stay, as with the store off.
     succeeded = false
   ) {
@@ -2885,10 +2873,7 @@ export class RunAttemptSystem {
     //cancel the heartbeats
     await this.$.worker.ack(`heartbeatSnapshot.${id}`);
 
-    if (
-      waitpointStoreEnabled !== false &&
-      (await this.waitpointSystem.isWaitpointStoreEnabled(organizationId))
-    ) {
+    if (runMayHaveStoreState) {
       await this.#cleanupTerminalWaitpointResults({ id, organizationId, succeeded });
     }
     await this.$.worker.ack(`ensureRunFinalized:${id}`);
@@ -2958,6 +2943,7 @@ export class RunAttemptSystem {
             batchId: true,
             runtimeEnvironmentId: true,
             organizationId: true,
+            annotations: true,
             associatedWaitpoint: {
               select: {
                 id: true,
@@ -3065,11 +3051,17 @@ export class RunAttemptSystem {
         });
       }
 
+      // By the run's marker, not the org flag, so a store-era run is still finalized after a rollback.
+      const runMayHaveStoreState = await this.waitpointSystem.runMayHaveStoreState(
+        runId,
+        run.organizationId ?? undefined,
+        run.annotations
+      );
+
       // Carry the owning org from this same run read for gated association discovery and completion.
       const finalizeWaitpointId =
         run.associatedWaitpoint?.id ??
-        (this.waitpointSystem.isStoreRoutingWired &&
-        (await this.waitpointSystem.isStoreRoutingEnabled(run.organizationId ?? undefined))
+        (runMayHaveStoreState
           ? await this.waitpointSystem.resolveAssociatedRunWaitpointId({
               runId,
               organizationId: run.organizationId ?? undefined,
@@ -3091,9 +3083,7 @@ export class RunAttemptSystem {
           id: finalizeWaitpointId,
           output: this.waitpointSystem.buildWaitpointOutputFromRun(
             run,
-            classifyWaitpointCoordinator(finalizeWaitpointId) === "store" &&
-              this.waitpointSystem.isStoreRoutingWired &&
-              (await this.waitpointSystem.isStoreRoutingEnabled(run.organizationId ?? undefined))
+            this.waitpointSystem.ownsStoreWaitpoint(finalizeWaitpointId)
               ? finalizeWaitpointId
               : undefined
           ),
@@ -3101,7 +3091,7 @@ export class RunAttemptSystem {
         });
       }
 
-      if (await this.waitpointSystem.isWaitpointStoreEnabled(env?.organizationId)) {
+      if (runMayHaveStoreState) {
         await this.#cleanupTerminalWaitpointResults({
           id: run.id,
           organizationId: env?.organizationId,

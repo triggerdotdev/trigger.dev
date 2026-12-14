@@ -115,8 +115,9 @@ async function blockedRun(engine: RunEngine, env: Env, prisma: PrismaClient) {
   return { run, blocked };
 }
 
-// Each terminal operation, run for a flag-off org and an enabled one. A flag-off org resolves the flag
-// once; an enabled org rechecks after the terminal write, so its count is unchanged at 2.
+// Each terminal operation, run for a flag-off org and an enabled one on an engine with no store wired.
+// Neither resolves the flag: terminal store cleanup is gated on the run's marker, which is false with
+// no store wired, and completion routes by the waitpoint id.
 const operations = [
   {
     name: "successful attempt completion",
@@ -164,9 +165,9 @@ const operations = [
 ] as const;
 
 describe("waitpoint flag lookups per operation", () => {
-  // Catches: completion, failure or cancel resolving a flag-off org's flag again in #finalizeRun.
+  // Catches: completion, failure or cancel resolving a flag-off org's flag on an unwired engine.
   containerTest.for(operations)(
-    "a flag-off org resolves the flag once per $name",
+    "a flag-off org resolves no flag per $name",
     async (operation, { prisma, postgresContainer, redisOptions }) => {
       const counter = organizationQueryCounter(postgresContainer.getConnectionUri());
       const env = await environment(prisma, false);
@@ -176,7 +177,7 @@ describe("waitpoint flag lookups per operation", () => {
       try {
         const act = await operation.run(engine, env, prisma);
         const measured = await counter.measure(act);
-        expect(measured.lookups).toBe(1);
+        expect(measured.lookups).toBe(0);
       } finally {
         await engine.quit();
         await counter.client.$disconnect();
@@ -184,9 +185,9 @@ describe("waitpoint flag lookups per operation", () => {
     }
   );
 
-  // Catches: reusing an enabled decision across the terminal write, so #finalizeRun skips its recheck.
+  // Catches: terminal cleanup going back to the org flag instead of the run's marker.
   containerTest.for(operations)(
-    "an enabled org still rechecks the flag per $name",
+    "an enabled org resolves no flag per $name",
     async (operation, { prisma, postgresContainer, redisOptions }) => {
       const counter = organizationQueryCounter(postgresContainer.getConnectionUri());
       const env = await environment(prisma, true);
@@ -196,7 +197,7 @@ describe("waitpoint flag lookups per operation", () => {
       try {
         const act = await operation.run(engine, env, prisma);
         const measured = await counter.measure(act);
-        expect(measured.lookups).toBe(2);
+        expect(measured.lookups).toBe(0);
       } finally {
         await engine.quit();
         await counter.client.$disconnect();
@@ -204,11 +205,10 @@ describe("waitpoint flag lookups per operation", () => {
     }
   );
 
-  // Catches: the reused disabled decision leaking into an enabled org's terminal cleanup. An enabled
-  // org's finalization runs the terminal cleanup; a flag-off org's does not. Either way a successful
-  // completion leaves the run's Postgres edges: unblocking deletes them.
+  // Catches: terminal blocker release keyed on the org flag. Only a marked run releases its blockers at
+  // finalization; an unmarked run keeps its legacy edge in either org, as a never-enabled org always did.
   containerTest.for([true, false])(
-    "a successful completion still runs the enabled terminal cleanup (org enabled=%s)",
+    "a successful completion of an unmarked run keeps its legacy edge (org enabled=%s)",
     async (orgEnabled, { prisma, postgresContainer, redisOptions }) => {
       const counter = organizationQueryCounter(postgresContainer.getConnectionUri());
       const env = await environment(prisma, orgEnabled);
@@ -224,7 +224,7 @@ describe("waitpoint flag lookups per operation", () => {
           completion: { id: run.id, ok: true, output: '{"ok":1}', outputType: "application/json" },
         });
         expect(completed.snapshot.executionStatus).toBe("FINISHED");
-        expect(cleanup.mock.calls.length > 0, "terminal cleanup ran").toBe(orgEnabled);
+        expect(cleanup.mock.calls.length, "an unmarked run ran the terminal cleanup").toBe(0);
         expect(await prisma.taskRunWaitpoint.count({ where: { taskRunId: run.id } })).toBe(1);
       } finally {
         await engine.quit();

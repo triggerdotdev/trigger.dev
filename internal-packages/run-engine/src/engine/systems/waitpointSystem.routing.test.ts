@@ -20,11 +20,18 @@ async function continuation(engine: RunEngine, runId: string) {
 }
 
 describe("WaitpointSystem production routing", () => {
+  // Catches: a flag-off org's unmarked run touching the store during terminal cleanup, or a failing
+  // marker reader being read as "unmarked" and dropping store edges.
   containerTest(
-    "disabled cleanup clears real legacy edges with an unavailable store and marker reader",
+    "disabled cleanup of an unmarked run skips an unavailable store; a failing marker reader is conservative",
     async ({ prisma, redisOptions }) => {
       const store = new WaitpointStoreCoordinator({ redisOptions });
+      // The production marker reader: the run row's annotations.
       const instance = engine(prisma, redisOptions, {
+        waitpointStore: store,
+        waitpointStoreEnabled: () => false,
+      });
+      const failingMarker = engine(prisma, redisOptions, {
         waitpointStore: store,
         waitpointStoreEnabled: () => false,
         waitpointRouting: {
@@ -36,6 +43,16 @@ describe("WaitpointSystem production routing", () => {
         const { args } = await seedMixed(prisma, store);
         await store.quit();
         const run = await prisma.taskRun.findUniqueOrThrow({ where: { id: args.runId } });
+        // A marker that cannot be read is treated as marked, so the store is consulted and the
+        // cleanup fails loudly, keeping the legacy edge for the replay.
+        await expect(
+          failingMarker.waitpointSystem.cleanupBlockersAfterAttemptFailure({
+            runId: args.runId,
+            organizationId: run.organizationId!,
+            outcome: "terminal",
+          })
+        ).rejects.toThrow("Connection is closed");
+        expect(await prisma.taskRunWaitpoint.count()).toBe(1);
         await instance.waitpointSystem.cleanupBlockersAfterAttemptFailure({
           runId: args.runId,
           organizationId: run.organizationId!,
@@ -44,6 +61,7 @@ describe("WaitpointSystem production routing", () => {
         expect(await prisma.taskRunWaitpoint.count()).toBe(0);
       } finally {
         await instance.quit();
+        await failingMarker.quit();
         await store.quit();
       }
     }
@@ -82,7 +100,7 @@ describe("WaitpointSystem production routing", () => {
 
   for (const withOrganization of [true, false]) {
     containerTest(
-      `disabled completion retains the legacy payload ${withOrganization ? "with caller organization" : "without caller organization"}`,
+      `disabled completion of a legacy waitpoint continues ${withOrganization ? "with the caller organization" : "without caller organization"}`,
       async ({ prisma, redisOptions }) => {
         const store = new WaitpointStoreCoordinator({ redisOptions });
         const instance = engine(prisma, redisOptions, {
@@ -97,9 +115,11 @@ describe("WaitpointSystem production routing", () => {
             id: legacyId,
             organizationId: withOrganization ? run.organizationId! : undefined,
           });
-          expect((await continuation(instance, args.runId))?.item).toEqual({
-            runId: args.runId,
-          });
+          expect((await continuation(instance, args.runId))?.item).toEqual(
+            withOrganization
+              ? { runId: args.runId, organizationId: run.organizationId! }
+              : { runId: args.runId }
+          );
           expect(
             await prisma.waitpoint.findUniqueOrThrow({ where: { id: legacyId } })
           ).toMatchObject({ status: "COMPLETED" });
@@ -139,7 +159,7 @@ describe("WaitpointSystem production routing", () => {
   );
 
   containerTest(
-    "disabled block-and-complete retains the legacy continuation payload",
+    "disabled block-and-complete continues with the caller organization without the store",
     async ({ prisma, redisOptions }) => {
       const store = new WaitpointStoreCoordinator({ redisOptions });
       const instance = engine(prisma, redisOptions, {
@@ -159,7 +179,10 @@ describe("WaitpointSystem production routing", () => {
           output: { value: "failed", isError: true },
         });
         expect(await prisma.taskRunWaitpoint.count()).toBe(1);
-        expect((await continuation(instance, args.runId))?.item).toEqual({ runId: args.runId });
+        expect((await continuation(instance, args.runId))?.item).toEqual({
+          runId: args.runId,
+          organizationId: run.organizationId!,
+        });
       } finally {
         await instance.quit();
         await store.quit();

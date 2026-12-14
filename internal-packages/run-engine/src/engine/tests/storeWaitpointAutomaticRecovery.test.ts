@@ -6,6 +6,7 @@ import { RedisSnapshotStore, type SnapshotStoreDial } from "@internal/run-store"
 import {
   deriveWaitpointIdFromAnchor,
   generateRunOpsId,
+  generateWaitpointId,
   parseWaitpointId,
   RunId,
 } from "@trigger.dev/core/v3/isomorphic";
@@ -266,62 +267,24 @@ describe("storeWaitpointAutomaticRecovery", () => {
     );
   });
 
+  // Catches: a disabled organization's recovery touching the store for an unmarked run, or
+  // store-era recovery (a missing child, a DATETIME or fanout source) stranding once the flag is off.
   containerTest(
-    "disabled organization acknowledges recovery work before any run or waitpoint lookup",
+    "disabled organization acknowledges unmarked-run recovery without the store and still drains store-era recovery",
     async ({ prisma, redisOptions }) => {
       const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
-      const store = new WaitpointStoreCoordinator({ redisOptions });
+      let commands = 0;
+      const store = new WaitpointStoreCoordinator({
+        redisOptions,
+        beforeCommand: async () => {
+          commands++;
+        },
+      });
       const engine = makeEngine(prisma, redisOptions, { store, snapshotStore, enabled: false });
-      try {
-        const runId = generateRunOpsId();
-        const parentRunId = generateRunOpsId();
-        const waitpointId = deriveWaitpointIdFromAnchor(runId, "RUN")!;
-        const operation = {
-          id: `block:${parentRunId}:absent`,
-          absorptionId: "absent",
-          cycleAnchor: "absent",
-        };
-        const organizationId = "disabled-recovery-org";
-        await engine["worker"].enqueue({
-          id: "disabled-run-recovery",
-          job: "recoverRunWaitpoint",
-          payload: { runId, parentRunId, waitpointId, organizationId, blockOperation: operation },
-        });
-        await engine["worker"].enqueue({
-          id: "disabled-block-recovery",
-          job: "recoverWaitpointBlock",
-          payload: {
-            runId: parentRunId,
-            waitpoints: [waitpointId],
-            organizationId,
-            projectId: "absent",
-            blockOperation: operation,
-          },
-        });
-        await engine["worker"].enqueue({
-          id: "disabled-datetime-recovery",
-          job: "recoverDateTimeWaitpoint",
-          payload: {
-            waitpointId,
-            organizationId,
-            projectId: "absent",
-            environmentId: "absent",
-            completedAfter: new Date(),
-          },
-        });
-        await engine["worker"].enqueue({
-          id: "disabled-fanout-recovery",
-          job: "deliverWaitpointFanout",
-          payload: { waitpointId, organizationId },
-        });
-        await vi.waitFor(
+      const jobsGone = (ids: string[]) =>
+        vi.waitFor(
           async () => {
-            for (const id of [
-              "disabled-run-recovery",
-              "disabled-block-recovery",
-              "disabled-datetime-recovery",
-              "disabled-fanout-recovery",
-            ]) {
+            for (const id of ids) {
               expect(
                 await engine["worker"].queue.getJob(id),
                 "recovery job never left the worker queue"
@@ -330,8 +293,105 @@ describe("storeWaitpointAutomaticRecovery", () => {
           },
           { timeout: 5000 }
         );
+      try {
+        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        const organizationId = env.organization.id;
+        await setupBackgroundWorker(engine, env, ["parent-task", "child-task"]);
+        const parent = await triggerRun(engine, env, prisma, {
+          friendlyId: `run_${generateRunOpsId()}`,
+          taskIdentifier: "parent-task",
+        });
+        await dequeueAndStart(engine, "disabled-recovery-parent");
+        const child = await triggerRun(engine, env, prisma, {
+          friendlyId: `run_${generateRunOpsId()}`,
+          taskIdentifier: "child-task",
+          parentTaskRunId: parent.id,
+          resumeParentOnCompletion: true,
+        });
+        const waitpointId = deriveWaitpointIdFromAnchor(child.id, "RUN")!;
+        const operation = {
+          id: `block:${parent.id}:absent`,
+          absorptionId: "absent",
+          cycleAnchor: "absent",
+        };
+
+        // An unmarked child: the marker read acknowledges its recovery before any store command.
+        commands = 0;
+        await engine["worker"].enqueue({
+          id: "disabled-run-recovery",
+          job: "recoverRunWaitpoint",
+          payload: {
+            runId: child.id,
+            parentRunId: parent.id,
+            waitpointId,
+            organizationId,
+            blockOperation: operation,
+          },
+        });
+        await jobsGone(["disabled-run-recovery"]);
+        expect(commands, "store commands for an unmarked run in a disabled org").toBe(0);
+
+        // A block on a store id is recovered in the store whatever the flag or marker: an unmarked
+        // parent attaching to an existing store waitpoint enqueues this before it is marked.
+        await engine["worker"].enqueue({
+          id: "disabled-block-recovery",
+          job: "recoverWaitpointBlock",
+          payload: {
+            runId: parent.id,
+            waitpoints: [waitpointId],
+            organizationId,
+            projectId: env.project.id,
+            blockOperation: operation,
+          },
+        });
+        await jobsGone(["disabled-block-recovery"]);
+        expect(commands, "the store-id block recovery never consulted the store").toBeGreaterThan(
+          0
+        );
         expect(await store.probeWaitpointPresence(waitpointId)).toBe("absent");
-        expect(await prisma.taskRun.count({ where: { id: runId } })).toBe(0);
+
+        // Store-era work drains whatever the flag: a child that never committed (a missing run
+        // counts as marked) retires past its commit window, and missing published DATETIME
+        // sources retire through the store without being recreated.
+        const missingRunId = generateRunOpsId();
+        const dateTimeId = generateWaitpointId("DATETIME");
+        await engine["worker"].enqueue({
+          id: "disabled-missing-run-recovery",
+          job: "recoverRunWaitpoint",
+          payload: {
+            runId: missingRunId,
+            parentRunId: parent.id,
+            waitpointId: deriveWaitpointIdFromAnchor(missingRunId, "RUN")!,
+            organizationId,
+            blockOperation: operation,
+            armedAt: new Date(Date.now() - RUN_WAITPOINT_RECOVERY_COMMIT_WINDOW_MS - 1_000),
+          },
+        });
+        await engine["worker"].enqueue({
+          id: "disabled-datetime-recovery",
+          job: "recoverDateTimeWaitpoint",
+          payload: {
+            waitpointId: dateTimeId,
+            organizationId,
+            projectId: env.project.id,
+            environmentId: env.id,
+            completedAfter: new Date(),
+            creationAcceptUntil: Date.now() - 1,
+          },
+        });
+        await engine["worker"].enqueue({
+          id: "disabled-fanout-recovery",
+          job: "deliverWaitpointFanout",
+          payload: { waitpointId: dateTimeId, organizationId },
+        });
+        await jobsGone([
+          "disabled-missing-run-recovery",
+          "disabled-datetime-recovery",
+          "disabled-fanout-recovery",
+        ]);
+        expect(commands, "store-era recovery never reached the store").toBeGreaterThan(0);
+        expect(await store.probeWaitpointPresence(dateTimeId)).toBe("absent");
+        expect(await prisma.taskRun.count({ where: { id: missingRunId } })).toBe(0);
       } finally {
         await engine.quit();
         await store.quit();

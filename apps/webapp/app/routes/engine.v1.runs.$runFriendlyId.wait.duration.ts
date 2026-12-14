@@ -74,9 +74,7 @@ const { action } = createActionApiRoute(
 
       // A store-format DATETIME waitpoint needs the caller-owned block-operation identity; undefined for a
       // legacy waitpoint, which ignores it (the dark default).
-      const blockOperation = (await engine.waitpointSystem.isWaitpointStoreEnabled(
-        authentication.environment.organization.id
-      ))
+      const blockOperation = engine.waitpointSystem.ownsStoreWaitpoint(waitpoint.id)
         ? await engine.waitpointSystem.buildStoreBlockOperation({
             runId: run.id,
             waitpointId: waitpoint.id,

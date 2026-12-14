@@ -29,8 +29,9 @@ export class ApiWaitpointPresenter extends BasePresenter {
     private readonly getStoreWaitpoint = (
       scope: Parameters<typeof engine.getStoreDateTimeWaitpoint>[0]
     ) => engine.getStoreDateTimeWaitpoint(scope),
-    private readonly isWaitpointStoreEnabled = (organizationId?: string) =>
-      engine.waitpointSystem.isWaitpointStoreEnabled(organizationId)
+    // Existing tokens route by id shape once the store is wired, never by the org flag.
+    private readonly isStoreWired: () => boolean | Promise<boolean> = () =>
+      engine.waitpointSystem.isStoreRoutingWired
   ) {
     super(prismaClient, replicaClient);
   }
@@ -76,9 +77,7 @@ export class ApiWaitpointPresenter extends BasePresenter {
         tags: true,
       } as const;
 
-      const parsed = (await this.isWaitpointStoreEnabled(environment.organizationId))
-        ? parseWaitpointId(waitpointId)
-        : undefined;
+      const parsed = (await this.isStoreWired()) ? parseWaitpointId(waitpointId) : undefined;
       let waitpoint;
       if (
         parsed &&

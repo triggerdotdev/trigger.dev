@@ -238,7 +238,7 @@ async function buildPlan(
   if ("refuse" in parsed) return unchanged(parsed.refuse);
 
   const id = WaitpointId.toId(args.waitpointId);
-  const storeDateTime = await isStoreWaitpoint(engine, id, scope.organizationId);
+  const storeDateTime = isStoreWaitpoint(engine, id);
   const where = { id, projectId: scope.projectId, environmentId: scope.environmentId };
   const select = { id: true, type: true, status: true, outputIsError: true, completedAfter: true };
   // Status and waiting runs come from the primary, so replica lag cannot hide a run that started

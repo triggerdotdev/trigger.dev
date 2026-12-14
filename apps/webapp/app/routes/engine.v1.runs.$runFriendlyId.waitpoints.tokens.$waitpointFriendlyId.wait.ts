@@ -11,7 +11,6 @@ import {
 } from "~/services/routeBuilders/apiBuilder.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
-import { waitpointStoreEnabled } from "~/v3/engineOrganizationFlags.server";
 
 const { action } = createActionApiRoute(
   {
@@ -50,7 +49,8 @@ const { action } = createActionApiRoute(
         throw new Response("You don't have permissions for this run", { status: 401 });
       }
 
-      const parsed = (await waitpointStoreEnabled(authentication.environment.organization.id))
+      // Routed by id shape, not the org flag, so a token minted before the flag went off still resolves.
+      const parsed = engine.waitpointSystem.isStoreRoutingWired
         ? parseWaitpointId(waitpointId)
         : undefined;
       const storeDateTime =

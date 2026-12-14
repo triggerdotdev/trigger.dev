@@ -109,6 +109,8 @@ export async function storeBatchHarness(
     lockRetry?: LockRetryConfig;
     /** One environment per database: pass the first harness's to the next. */
     env?: Awaited<ReturnType<typeof setupAuthenticatedEnvironment>>;
+    /** False for an organization that never enabled the store, as the webapp's resolver answers. */
+    mayHaveMarkedRuns?: () => boolean;
   } = {}
 ) {
   const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
@@ -136,6 +138,7 @@ export async function storeBatchHarness(
     runLockRetryConfig: opts.lockRetry,
     isWaitpointStoreEnabled,
     isCapabilityReady,
+    mayHaveMarkedRuns: opts.mayHaveMarkedRuns,
   });
   const engine = makeEngine(prisma, redisOptions, {
     store,
@@ -143,6 +146,7 @@ export async function storeBatchHarness(
     recoveryDelayMs,
     isWaitpointStoreEnabled,
     isCapabilityReady,
+    mayHaveMarkedRuns: opts.mayHaveMarkedRuns,
   });
   const redis = createRedisClient(redisOptions);
   const failed: EventBusEventArgs<"runFailed">[0][] = [];
@@ -293,7 +297,7 @@ export function createFailedItem(
 }
 
 /** The parent's batch position fields: `@header#index` in its block's refs hash. */
-export async function positionFields(h: StoreBatchHarness, parentRunId: string) {
+async function positionFields(h: StoreBatchHarness, parentRunId: string) {
   return (await h.redis.hkeys(runBlockKeys(parentRunId).refs)).filter((f) => f.startsWith("@"));
 }
 

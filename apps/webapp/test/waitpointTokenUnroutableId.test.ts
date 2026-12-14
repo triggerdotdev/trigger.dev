@@ -488,7 +488,13 @@ describe("token completion when the in-memory run store may hold a waiter", () =
 
         for (const waiter of waiters) expect((await status(waiter)).waitpoint).toBe("COMPLETED");
         expect(completions.mock.calls.map(([input]) => input.armGuard)).toEqual([true, undefined]);
-        expect(Object.keys(completions.mock.calls[1]![0]).sort()).toEqual(["id", "output"]);
+        // No guard for a plain organisation. The organisation is always passed, so the resume job
+        // reads the run marker from the replica cache rather than the primary.
+        expect(Object.keys(completions.mock.calls[1]![0]).sort()).toEqual([
+          "id",
+          "organizationId",
+          "output",
+        ]);
 
         expect(await untilRunning(fixture, waiters[0]!)).toEqual(RESUMED);
         expect(await status(waiters[1]!)).toEqual(STRANDED);

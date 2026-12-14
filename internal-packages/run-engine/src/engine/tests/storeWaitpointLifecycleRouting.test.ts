@@ -329,10 +329,14 @@ describe("storeWaitpointLifecycleRouting", () => {
           }
           expect(await prisma.waitpoint.count({ where: { id: sharedId } })).toBe(0);
           options.enabled = false;
-          await store.quit();
-          // Rollback may abandon store-era work, but disabled reads must never touch the store.
-          // Catches: disabled-org snapshot reads still routed to the waitpoint store.
-          expect(await engine.getRunExecutionData({ runId: parents[1]!.run.id })).not.toBeNull();
+          // Catches: a rollback that stops marked parents reading their store-completed waitpoints.
+          for (const { run } of parents.slice(0, 2)) {
+            expect(
+              (await engine.getRunExecutionData({ runId: run.id }))!.completedWaitpoints
+            ).toMatchObject([
+              { id: sharedId, output: '{"shared":true}', completedByTaskRun: { id: child.id } },
+            ]);
+          }
         } finally {
           await engine.quit();
           await store.quit();
@@ -343,7 +347,7 @@ describe("storeWaitpointLifecycleRouting", () => {
     );
 
     containerTest(
-      "rollback leaves old store associations alone and gives new runs Postgres waitpoints",
+      "rollback keeps old store associations in the store and gives new runs Postgres waitpoints",
       async ({ prisma, redisOptions }) => {
         const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
         const store = new WaitpointStoreCoordinator({ redisOptions });
@@ -366,28 +370,29 @@ describe("storeWaitpointLifecycleRouting", () => {
           const storeId = deriveWaitpointIdFromAnchor(child.id, "RUN")!;
           expect(await store.probeWaitpointPresence(storeId)).toBe("present");
           options.enabled = false;
-          // A disconnected real coordinator makes any accidental store use fail.
-          await store.quit();
           const lookup = {
             projectId: env.project.id,
             environmentId: env.id,
             blockingParentRunId: parent.id,
             organizationId: env.organization.id,
           };
-          await expect(
-            engine.getOrCreateRunWaitpoint({ ...lookup, runId: child.id })
-          ).rejects.toThrow("Existing store waitpoint association is disabled");
+          // Catches: a rollback that strands or replaces a marked child's store association.
+          expect((await engine.getOrCreateRunWaitpoint({ ...lookup, runId: child.id })).id).toBe(
+            storeId
+          );
           await expect(
             engine.waitpointSystem.buildStoreBlockOperation({
               runId: parent.id,
               waitpointId: storeId,
               organizationId: env.organization.id,
             })
-          ).resolves.toBeUndefined();
+          ).resolves.toMatchObject({ id: expect.stringMatching(`^block:${parent.id}:`) });
           expect(await prisma.waitpoint.count({ where: { completedByTaskRunId: child.id } })).toBe(
             0
           );
 
+          // A disconnected real coordinator makes any store use by the new unmarked run fail.
+          await store.quit();
           const fresh = await triggerRun(engine, env, prisma, {
             friendlyId: `run_${generateRunOpsId()}`,
             taskIdentifier: "child-task",
@@ -705,7 +710,7 @@ describe("storeWaitpointLifecycleRouting", () => {
   });
 
   containerTest(
-    "batch scheduling preserves disabled payloads and enabled trusted org context with an unavailable native store",
+    "batch scheduling carries trusted org context whatever the flag, with an unavailable native store",
     async ({ prisma, redisOptions }) => {
       const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
       const store = new WaitpointStoreCoordinator({ redisOptions });
@@ -735,11 +740,14 @@ describe("storeWaitpointLifecycleRouting", () => {
             organizationId,
             availableAt: new Date(Date.now() + 60_000),
           });
+          // Catches: a flag-off batch job losing the org its store-era batch drains under.
           expect((await engine["worker"].getJob(`tryCompleteBatch:${batchId}`))!.item).toEqual({
             batchId,
+            organizationId,
           });
           expect((await engine["worker"].getJob(`expireBatch:${batchId}`))!.item).toEqual({
             batchId,
+            organizationId,
           });
         }
         enabledOrganizations.add(env.organization.id);
@@ -756,14 +764,14 @@ describe("storeWaitpointLifecycleRouting", () => {
             organizationId: env.organization.id,
           });
         }
-        // Enabling one org must not enroll an unaffected control org in stored job context.
+        // Enabling one org leaves a control org's job context unchanged.
         await engine.tryCompleteBatch({
           batchId: "batch-control-after",
           organizationId: controlOrg.id,
         });
         expect(
           (await engine["worker"].getJob("tryCompleteBatch:batch-control-after"))!.item
-        ).toEqual({ batchId: "batch-control-after" });
+        ).toEqual({ batchId: "batch-control-after", organizationId: controlOrg.id });
       } finally {
         await engine.quit();
         await snapshotStore.quit();
@@ -773,7 +781,7 @@ describe("storeWaitpointLifecycleRouting", () => {
 
   describe("Store DATETIME waitpoint lifecycle (real RunEngine + MemoryDB)", () => {
     containerTest(
-      "disabled creation and scheduled legacy completion preserve payloads with unavailable native store",
+      "disabled creation and scheduled legacy completion carry the org with an unavailable native store",
       async ({ prisma, redisOptions }) => {
         const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
         const store = new WaitpointStoreCoordinator({ redisOptions });
@@ -789,8 +797,10 @@ describe("storeWaitpointLifecycleRouting", () => {
             timeout,
           });
           const manualJob = await engine["worker"].getJob(`finishWaitpoint.${manual.waitpoint.id}`);
+          // Timeout jobs always carry the org, so the resume they trigger reads the run marker by org.
           expect(manualJob!.item).toEqual({
             waitpointId: manual.waitpoint.id,
+            organizationId: env.organization.id,
             error: expect.any(String),
           });
           const dateTime = await engine.createDateTimeWaitpoint({
@@ -800,7 +810,10 @@ describe("storeWaitpointLifecycleRouting", () => {
             completedAfter: timeout,
           });
           const dateJob = await engine["worker"].getJob(`finishWaitpoint.${dateTime.waitpoint.id}`);
-          expect(dateJob!.item).toEqual({ waitpointId: dateTime.waitpoint.id });
+          expect(dateJob!.item).toEqual({
+            waitpointId: dateTime.waitpoint.id,
+            organizationId: env.organization.id,
+          });
           // Present org context on an old finish job must also remain on the legacy path.
           await engine["worker"].enqueue({
             id: `finish-off-org:${dateTime.waitpoint.id}`,
@@ -1576,10 +1589,10 @@ describe("storeWaitpointLifecycleRouting", () => {
       );
     }
 
-    // Catches: a child success that completes its store waitpoint although the waitpoint store
-    // flag was off at the success.
+    // Catches: a child success that strands its store waitpoint, or drops its empty output, because
+    // the waitpoint store flag was off at the success.
     containerTest(
-      "with the waitpoint store flag off at a child's success, an empty output leaves its store waitpoint pending",
+      "with the waitpoint store flag off at a child's success, an empty output still completes its store waitpoint and resumes the parent",
       async ({ prisma, redisOptions }) => {
         let enabled = true;
         const h = await outputReads(prisma, redisOptions, "redis-only", () => enabled);
@@ -1587,24 +1600,20 @@ describe("storeWaitpointLifecycleRouting", () => {
         try {
           const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
           await setupBackgroundWorker(h.engine, env, ["parent-task", "child-task"]);
-          const { child, childAttempt } = await h.waitingParent(env, "continued", "flag_off");
+          const { parent, child, childAttempt } = await h.waitingParent(
+            env,
+            "continued",
+            "flag_off"
+          );
           enabled = false;
           await h.engine.completeRunAttempt({
             runId: child.id,
             snapshotId: childAttempt.snapshot.id,
             completion: { id: child.id, ok: true, output: "", outputType: "text/plain" },
           });
-          let seen = -1;
-          let quietSince = Date.now();
           await vi.waitFor(
-            () => {
-              if (complete.mock.calls.length !== seen) {
-                seen = complete.mock.calls.length;
-                quietSince = Date.now();
-              }
-              expect(Date.now()).toBeGreaterThanOrEqual(quietSince + 500);
-            },
-            { timeout: 30_000, interval: 50 }
+            async () => expect((await h.head(parent.id)).executionStatus).toBe("EXECUTING"),
+            { timeout: 10_000, interval: 100 }
           );
           const described = await h.store.describeWaitpoint(child.waitpointId);
           expect({
@@ -1618,9 +1627,14 @@ describe("storeWaitpointLifecycleRouting", () => {
                 ?.completion ?? null,
           }).toEqual({
             output: "",
-            completeCalled: false,
-            described: ["exists", "PENDING"],
-            completion: null,
+            completeCalled: true,
+            described: ["exists", "COMPLETED"],
+            completion: {
+              completedAt: expect.any(String),
+              output: { inline: "" },
+              outputIsError: false,
+              outputType: "text/plain",
+            },
           });
         } finally {
           await h.quit();

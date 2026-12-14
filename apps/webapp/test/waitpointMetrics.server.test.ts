@@ -122,13 +122,13 @@ describe("waitpointMetrics.server", () => {
           const exports = memory.getMetrics();
           return exports[exports.length - 1]!.scopeMetrics.flatMap((scope) => scope.metrics);
         };
-        await worker.jobs.deliverWaitpointFanout({ payload });
-        await provider.forceFlush();
-        expect(flagLookups).toBe(1);
-        expect(await commandCounts()).toEqual(beforeCommands);
-        expect(latest().some((metric) => metric.descriptor.name.startsWith("waitpoint."))).toBe(
-          false
+        // Delivery acts on existing store state, so the org flag never gates it: with the flag off and
+        // no committed completion yet, it retries rather than dropping the job.
+        await expect(worker.jobs.deliverWaitpointFanout({ payload })).rejects.toThrow(
+          "Waitpoint completion has not committed"
         );
+        expect(flagLookups).toBe(0);
+        beforeCommands = await commandCounts();
         enabled = true;
         const now = new Date().toISOString();
         await connection.store.createIfAbsent({
@@ -225,14 +225,12 @@ describe("waitpointMetrics.server", () => {
           for (const point of metric.dataPoints)
             expect(Object.values(point.attributes)).not.toContain(payload.organizationId);
         }
+        // After rollback a redelivery still converges on the store without consulting the flag.
         enabled = false;
         const beforeRollback = flagLookups;
-        beforeCommands = await commandCounts();
         await worker.jobs.deliverWaitpointFanout({ payload });
         await provider.forceFlush();
-        await provider.forceFlush();
-        expect(flagLookups).toBe(beforeRollback + 1);
-        expect(await commandCounts()).toEqual(beforeCommands);
+        expect(flagLookups).toBe(beforeRollback);
       } finally {
         await provider.shutdown();
         await engine?.quit();

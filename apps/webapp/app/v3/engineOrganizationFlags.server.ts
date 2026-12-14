@@ -8,7 +8,10 @@ import {
   createOrganizationFlagsReader,
   isOrganizationFlagsGraceTooShort,
 } from "./utils/organizationFlags.server";
-import { createWaitpointStoreEnabledResolver } from "./utils/waitpointStoreEnabled.server";
+import {
+  createWaitpointStoreEnabledResolver,
+  createWaitpointStoreMayHaveMarkedRunsResolver,
+} from "./utils/waitpointStoreEnabled.server";
 
 /** One cached replica read of an organization's flags, shared by the engine's store flags. */
 export const readEngineOrganizationFlags = singleton("engineOrganizationFlags", () => {
@@ -43,6 +46,15 @@ export const waitpointStoreEnabled = singleton("engineWaitpointStoreEnabled", ()
     readEngineOrganizationFlags,
     env.RUN_ENGINE_STORE_FLAGS_GRACE_MS
   )
+);
+
+export const waitpointStoreMayHaveMarkedRuns = singleton(
+  "engineWaitpointStoreMayHaveMarkedRuns",
+  () =>
+    createWaitpointStoreMayHaveMarkedRunsResolver(
+      () => globalFlagsRegistry.current(),
+      readEngineOrganizationFlags
+    )
 );
 
 export const checkpointStoreEnabled = singleton("engineCheckpointStoreEnabled", () =>

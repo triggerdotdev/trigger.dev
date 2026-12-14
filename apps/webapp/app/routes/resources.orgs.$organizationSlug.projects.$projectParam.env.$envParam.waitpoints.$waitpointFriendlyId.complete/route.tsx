@@ -100,8 +100,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
     const waitpointId = WaitpointId.toId(waitpointFriendlyId);
 
     const storeDateTime =
-      (await engine.waitpointSystem.isWaitpointStoreEnabled(environment.organization.id)) &&
-      isStoreDateTimeWaitpoint(waitpointId);
+      engine.waitpointSystem.isStoreRoutingWired && isStoreDateTimeWaitpoint(waitpointId);
     let waitpoint = storeDateTime
       ? await resolveDashboardDateTimeWaitpoint(
           {

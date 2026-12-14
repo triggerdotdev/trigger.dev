@@ -159,11 +159,7 @@ const { action } = createActionApiRoute(
           url: generateHttpCallbackUrl(
             result.waitpoint.id,
             await httpCallbackKey(authentication.environment, authentication.environment.apiKey),
-            (await engine.waitpointSystem.isWaitpointStoreEnabled(
-              authentication.environment.organization.id
-            ))
-              ? { environmentId: authentication.environment.id }
-              : undefined
+            { environmentId: authentication.environment.id }
           ),
         },
         { status: 200, headers: $responseHeaders }

@@ -25,12 +25,12 @@ type Resolver = {
 
 describe("waitpoint rollout snapshots", () => {
   containerTest(
-    "Redis-primary TRES retains the original Postgres resolver when waitpoints are disabled",
+    "Redis-primary TRES keeps the Postgres resolver for legacy ids and reads store ids from the store when waitpoints are disabled",
     async ({ prisma, redisOptions }) => {
       const delegate = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
       const snapshots = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
       const waitpoints = new WaitpointStoreCoordinator({ redisOptions });
-      // A real, closed waitpoint connection: disabled organisations must not depend on its availability.
+      // A real, closed waitpoint connection: legacy-only resolution must not depend on its availability.
       await waitpoints.quit();
       const writer = new TaskRunExecutionSnapshotStore(delegate, {
         store: snapshots,
@@ -84,16 +84,26 @@ describe("waitpoint rollout snapshots", () => {
           });
           ids.push(row.id);
         }
-        // Disabled resolution keeps the original Postgres query and ignores IDs with no row.
+        // Disabled resolution of legacy ids keeps the original Postgres query and never touches the
+        // closed store.
         const disabledRecords = await system.resolveResumeCompletedWaitpointRecords(
           runId,
-          [...ids, generateWaitpointId("RUN")].map((id) => ({ waitpoint: { id } })),
+          ids.map((id) => ({ waitpoint: { id } })),
           env.organizationId
         );
         expect(disabledRecords.map((record) => record.id).sort()).toEqual([...ids].sort());
         for (const record of disabledRecords) {
           expect(record.output).toEqual({ inline: JSON.stringify(record.type) });
         }
+        // A store id is read from the store whatever the flag says now, so it still drains after a
+        // rollback; here the closed connection proves the store was consulted.
+        await expect(
+          system.resolveResumeCompletedWaitpointRecords(
+            runId,
+            [...ids, generateWaitpointId("RUN")].map((id) => ({ waitpoint: { id } })),
+            env.organizationId
+          )
+        ).rejects.toThrow("Connection is closed");
         const completedWaitpoints = [...ids, ids[0]!].map((id, index) => ({ id, index }));
         const transitionId = generateInternalId();
         await writer.createExecutionSnapshot({

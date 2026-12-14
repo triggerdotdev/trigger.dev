@@ -103,7 +103,11 @@ vi.mock("~/services/realtime/sessionRunManager.server", () => ({
 vi.mock("~/v3/runEngine.server", () => ({
   engine: {
     // Existing legacy-route fixture remains on its disabled waitpoint path.
-    waitpointSystem: { isWaitpointStoreEnabled: async () => false },
+    waitpointSystem: {
+      isWaitpointStoreEnabled: async () => false,
+      isStoreRoutingWired: false,
+      ownsStoreWaitpoint: () => false,
+    },
     completeWaitpoint: vi.fn(async (args: any) => {
       H.engine.calls.push(args);
       return { id: args.id };

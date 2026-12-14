@@ -59,6 +59,7 @@ export function makeEngine(
     runLockRetryConfig?: LockRetryConfig;
     isCapabilityReady?: () => boolean;
     isCheckpointStoreEnabled?: (organizationId: string) => boolean | Promise<boolean>;
+    mayHaveMarkedRuns?: (organizationId: string) => boolean | Promise<boolean>;
   }
 ) {
   return new RunEngine({
@@ -90,6 +91,7 @@ export function makeEngine(
     waitpointStoreEnabled:
       opts.isWaitpointStoreEnabled ?? (opts.store ? () => opts.enabled ?? true : undefined),
     checkpointStoreEnabled: opts.isCheckpointStoreEnabled,
+    waitpointStoreMayHaveMarkedRuns: opts.mayHaveMarkedRuns,
     ...(opts.store
       ? {
           waitpointRouting: {

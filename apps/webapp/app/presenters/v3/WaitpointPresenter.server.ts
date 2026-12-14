@@ -47,16 +47,8 @@ export class WaitpointPresenter extends BasePresenter {
     super(prisma, replica);
   }
 
-  async #findWaitpoint(
-    friendlyId: string,
-    environmentId: string,
-    projectId: string,
-    organizationId?: string
-  ) {
-    if (
-      (await this.engine.waitpointSystem.isWaitpointStoreEnabled(organizationId)) &&
-      isStoreDateTimeWaitpoint(friendlyId)
-    ) {
+  async #findWaitpoint(friendlyId: string, environmentId: string, projectId: string) {
+    if (this.engine.waitpointSystem.isStoreRoutingWired && isStoreDateTimeWaitpoint(friendlyId)) {
       const environment = await this.controlPlaneResolver.resolveAuthenticatedEnv(environmentId);
       if (!environment || environment.project.id !== projectId) return null;
       return resolveDashboardDateTimeWaitpoint(
@@ -123,12 +115,7 @@ export class WaitpointPresenter extends BasePresenter {
     environmentId: string;
     projectId: string;
   }) {
-    const waitpoint = await this.#findWaitpoint(
-      friendlyId,
-      environmentId,
-      projectId,
-      organizationId
-    );
+    const waitpoint = await this.#findWaitpoint(friendlyId, environmentId, projectId);
 
     if (!waitpoint) {
       logger.error(`WaitpointPresenter: Waitpoint not found`, {
@@ -163,8 +150,7 @@ export class WaitpointPresenter extends BasePresenter {
 
     // Native subscription history survives watcher delivery/withdrawal, just like PG connections.
     const storeDateTime =
-      (await this.engine.waitpointSystem.isWaitpointStoreEnabled(environment.organizationId)) &&
-      isStoreDateTimeWaitpoint(waitpoint.id);
+      this.engine.waitpointSystem.isStoreRoutingWired && isStoreDateTimeWaitpoint(waitpoint.id);
     const connectedRunIds = storeDateTime
       ? await resolveDashboardWaitpointRelatedRuns(
           {

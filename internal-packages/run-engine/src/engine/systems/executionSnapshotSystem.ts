@@ -541,7 +541,7 @@ export async function getExecutionSnapshotsSince(
   // Step 4: Fetch waitpoints in chunks to avoid NAPI string conversion limits
   // Store completions have no Postgres Waitpoint row. Resolve the selected snapshot through the
   // shared result adapter using its own trusted organization/environment, preserving legacy polling.
-  // A snapshot with no completed waitpoints has nothing to route, so it skips the flag lookup.
+  // Routed by id format when the store is wired, never by the org flag, so results survive a rollback.
   const hasStoreWaitpoints =
     waitpointIds.length > 0 &&
     (await waitpointStoreEnabled?.(latestSnapshot.organizationId)) === true &&

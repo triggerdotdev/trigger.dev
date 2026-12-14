@@ -45,7 +45,11 @@ import type {
 } from "./types.js";
 
 /** Identity passed to the durable per-run waitpoint storage reader. */
-export type WaitpointRunKey = RunKeyedRoutingContext & { runId: string };
+export type WaitpointRunKey = RunKeyedRoutingContext & {
+  runId: string;
+  /** The org flag when the caller has just read it, so the marker read skips a second lookup. */
+  storeEnabled?: boolean;
+};
 
 export type RoutingWaitpointCoordinatorMintPolicy = {
   /** The mint residency permitted by the organization's `waitpointStoreEnabled` flag. Never consulted for an existing id — only at mint. */
@@ -66,15 +70,27 @@ export type RoutingWaitpointCoordinatorOptions = {
    */
   store?: WaitpointCoordinator;
   mintPolicy: RoutingWaitpointCoordinatorMintPolicy;
-  /** Checked before run discovery. Disabled organizations never consult the marker or store. */
+  /**
+   * The organization's `waitpointStoreEnabled` flag. It gates only ADMISSION of new store state (mint,
+   * first marking). Existing store state is found by id format or the run's marker, never this flag, so
+   * turning it off cannot strand a run already waiting on the store.
+   */
   isStoreEnabled?: (organizationId: string | undefined) => boolean | Promise<boolean>;
   /**
    * Read the individual run's durable waitpoint storage marker. Never derive this from its org's
    * current or historical enrollment. False skips MemoryDB; unavailable/missing readers are conservative.
    */
   mightHaveStoreBlockers?: (runKey: WaitpointRunKey) => boolean | Promise<boolean>;
-  /** Persist the run marker BEFORE the first store mutation; failure must abort the operation. */
-  markStoreWaitpoints?: (runId: string, organizationId?: string) => Promise<void>;
+  /**
+   * Persist the run marker BEFORE the first store mutation; failure must abort the operation.
+   * `blocksOnExisting`: the run blocks on store waitpoints that already exist, so it is marked even
+   * with the org flag off. Otherwise only the flag may mark it.
+   */
+  markStoreWaitpoints?: (
+    runId: string,
+    organizationId?: string,
+    options?: { blocksOnExisting?: boolean }
+  ) => Promise<void>;
   /** Serialize marked parents' lockless legacy writes with their cross-store cleanup. */
   withLegacyRegistrationLock?: <T>(runId: string, operation: () => Promise<T>) => Promise<T>;
   logger?: Logger;
@@ -97,7 +113,7 @@ export type RoutingWaitpointCoordinatorOptions = {
 export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
   readonly #legacy: WaitpointCoordinator;
   readonly #store: WaitpointCoordinator | undefined;
-  readonly #markStoreWaitpoints?: (runId: string, organizationId?: string) => Promise<void>;
+  readonly #markStoreWaitpoints?: RoutingWaitpointCoordinatorOptions["markStoreWaitpoints"];
   readonly #withLegacyRegistrationLock?: RoutingWaitpointCoordinatorOptions["withLegacyRegistrationLock"];
   readonly #mintPolicy: RoutingWaitpointCoordinatorMintPolicy;
   readonly #isStoreEnabled?: RoutingWaitpointCoordinatorOptions["isStoreEnabled"];
@@ -176,18 +192,33 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     return partition.legacy.map((e) => e.item);
   }
 
-  // Whether a run-keyed read/clear must consult MemoryDB. With no store or a disabled org, never.
-  // Once enabled, the caller's
-  // durable per-run marker decides; absent OR throwing, it is conservative (consult the store),
+  // Whether a run-keyed read/clear must consult MemoryDB. With no store, never. Otherwise the run's
+  // durable marker decides, NOT the org flag: a run marked while the flag was on keeps its store edges
+  // after the flag is turned off. Absent OR throwing, it is conservative (consult the store),
   // so a routing-state failure can never produce a false negative that loses store edges.
   async #runMightHaveStoreBlockers(runKey: WaitpointRunKey): Promise<boolean> {
-    if (!(await this.isStoreRoutingEnabled(runKey.organizationId))) return false;
+    if (!this.#store) return false;
     if (!this.#mightHaveStoreBlockers) return true;
     try {
       return await this.#mightHaveStoreBlockers(runKey);
     } catch {
       return true;
     }
+  }
+
+  // Registration takes the store-aware path when the flag is on, when the run is already marked
+  // (a store-era run keeps its cleanup fence and its store blocks after the flag is turned off), or
+  // when it names a store id, which lives only in the store whatever the flag says.
+  async #registrationUsesStore(
+    runKey: WaitpointRunKey,
+    waitpointIds: readonly (string | undefined)[] = []
+  ): Promise<boolean> {
+    return (
+      (!!this.#store &&
+        waitpointIds.some((id) => !!id && classifyWaitpointCoordinator(id) === "store")) ||
+      (await this.isStoreRoutingEnabled(runKey.organizationId)) ||
+      (await this.#runMightHaveStoreBlockers({ ...runKey, storeEnabled: false }))
+    );
   }
 
   async clearRunBlockState(params: ClearRunBlockStateParams): Promise<{ count: number }> {
@@ -221,9 +252,12 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     runId: string,
     context?: CurrentBlockContext
   ): Promise<string | undefined> {
-    if (
-      !(await this.#runMightHaveStoreBlockers({ runId, organizationId: context?.organizationId }))
-    ) {
+    const marked = await this.#runMightHaveStoreBlockers({
+      runId,
+      organizationId: context?.organizationId,
+    });
+    if (context?.storeMarkerProbe && !marked) context.storeMarkerProbe.sawUnmarked = true;
+    if (!marked) {
       return undefined;
     }
     return this.#store!.currentStoreBlockId(runId, context);
@@ -375,7 +409,8 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     unacceptedEvidence?: string;
     organizationId?: string;
   }): Promise<void> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) return;
+    // Not flag-gated: compensates an absorption accepted while the flag was on.
+    if (!this.#store) return;
     // Store-only concern: the failed mixed absorption's legacy half wrote nothing (store went first).
     await this.#store!.compensateAbsorption(params);
   }
@@ -384,12 +419,12 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     runId: string,
     context?: RunKeyedRoutingContext
   ): Promise<RunBlockEdge[]> {
-    if (
-      !(await this.#runMightHaveStoreBlockers({
-        runId,
-        organizationId: context?.organizationId,
-      }))
-    ) {
+    const marked = await this.#runMightHaveStoreBlockers({
+      runId,
+      organizationId: context?.organizationId,
+    });
+    if (context?.storeMarkerProbe && !marked) context.storeMarkerProbe.sawUnmarked = true;
+    if (!marked) {
       return this.#legacy.readRunBlockState(runId, context);
     }
     const [legacyEdges, storeEdges] = await Promise.all([
@@ -400,7 +435,7 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
   }
 
   async registerBlocks(params: RegisterBlocksParams): Promise<{ pendingCount: number }> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) {
+    if (!(await this.#registrationUsesStore(params, params.waitpointIds))) {
       return this.#legacy.registerBlocks(params);
     }
     // Store-format blockers are refused inside the guard; only legacy ids reach a write.
@@ -413,7 +448,7 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
   }
 
   async registerBlocksLockless(params: RegisterBlocksLocklessParams): Promise<void> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) {
+    if (!(await this.#registrationUsesStore(params, params.waitpointIds))) {
       return this.#legacy.registerBlocksLockless(params);
     }
     const legacyIds = this.#legacyRegistrationSubset(params);
@@ -431,7 +466,7 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
   ): Promise<T> {
     if (
       !this.#store ||
-      (this.#isStoreEnabled && !(await this.#isStoreEnabled(context?.organizationId)))
+      !(await this.#registrationUsesStore({ runId, organizationId: context?.organizationId }))
     ) {
       return operation();
     }
@@ -467,18 +502,24 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     }
   }
 
+  // Not flag-gated: both act on a store block that was already admitted.
   async finalizeBlockers(params: AbsorbedBlockersParams): Promise<void> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) return;
-    await this.#store!.finalizeBlockers(params);
+    if (!this.#store) return;
+    await this.#store.finalizeBlockers(params);
   }
 
   async hasAbsorbedBlockers(params: AbsorbedBlockersParams): Promise<boolean> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) return false;
-    return this.#store!.hasAbsorbedBlockers(params);
+    if (!this.#store) return false;
+    return this.#store.hasAbsorbedBlockers(params);
   }
 
   async absorbBlockers(params: AbsorbBlockersParams): Promise<AbsorbBlockersResult> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) {
+    if (
+      !(await this.#registrationUsesStore(params, [
+        ...params.waitpointIds,
+        params.requirePendingWaitpointId,
+      ]))
+    ) {
       return this.#legacy.absorbBlockers(params);
     }
     const partition = partitionByResidency(params.waitpointIds, (id) => id);
@@ -504,7 +545,11 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
 
     // Commit the discovery marker first. A crash after it leaves only a harmless extra lookup;
     // a crash after absorption can never leave Redis edges hidden from a restarted/rolled-back process.
-    if (hasStoreAdmission) await this.#markStoreWaitpoints?.(params.runId, params.organizationId);
+    if (hasStoreAdmission) {
+      await this.#markStoreWaitpoints?.(params.runId, params.organizationId, {
+        blocksOnExisting: true,
+      });
+    }
 
     // Store CAS FIRST, then legacy — the two mutating absorptions never run concurrently. A stale/refused
     // store operation throws here BEFORE any legacy edge is written. It cannot change the active store
@@ -573,17 +618,8 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
       );
     }
 
-    // Validate every store part before dispatching either store or legacy mutations.
-    for (const part of registration.parts) {
-      if (
-        part.kind === "store" &&
-        this.#isStoreEnabled &&
-        !(await this.#isStoreEnabled(part.organizationId))
-      ) {
-        throw new Error("Store waitpoint registration is disabled for this organization");
-      }
-    }
-
+    // No flag check: a store part exists only because its absorption was already accepted, and
+    // refusing it after the flag is turned off would strand that block.
     // Dispatch each part to the coordinator that produced it, concurrently: `noop` is the legacy half,
     // `store` the MemoryDB half. Their pending counts sum to the run's post-registration pending set.
     const results = await Promise.all(
@@ -600,10 +636,9 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     };
   }
 
+  // Routed by the id alone: the coordinator that holds the waitpoint completes it, whatever the flag
+  // says now. A store id with no store wired still fails loud rather than reaching Postgres.
   async complete(params: CompleteParams): Promise<CompleteResult> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) {
-      return this.#legacy.complete(params);
-    }
     return this.#coordinatorForId(params.waitpointId).complete(params);
   }
 
@@ -640,9 +675,10 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
   }
   async createBatchWaitpoint(params: CreateBatchWaitpointParams): Promise<CreateWaitpointResult> {
     const owner =
-      (await this.#decideMintResidency("BATCH", params.mintContext)) === "store"
+      (params.committed && this.#store) ||
+      ((await this.#decideMintResidency("BATCH", params.mintContext)) === "store"
         ? this.#store!
-        : this.#legacy;
+        : this.#legacy);
     if (params.requireStore && owner === this.#legacy)
       throw new Error("Native BATCH waitpoint creation is disabled");
     return owner.createBatchWaitpoint(params);
@@ -692,7 +728,8 @@ export class RoutingWaitpointCoordinator implements WaitpointCoordinator {
     organizationId?: string;
     requireStore?: boolean;
   }): Promise<Waitpoint> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) {
+    // A child already marked keeps publishing its store association after the flag is turned off.
+    if (!(await this.#registrationUsesStore(params))) {
       if (params.requireStore) {
         throw new Error("Existing store waitpoint association is disabled for this organization");
       }

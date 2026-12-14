@@ -1,4 +1,3 @@
-import { classifyWaitpointCoordinator } from "../waitpointCoordinator/routing.js";
 import { parseNaturalLanguageDuration } from "@trigger.dev/core/v3/isomorphic";
 import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import type { PrismaClientOrTransaction, TaskRunStatus } from "@trigger.dev/database";
@@ -176,8 +175,12 @@ export class TtlSystem {
       // Complete the associated RUN waitpoint (legacy row or store-derived) if the run has one.
       const expiredWaitpointId =
         updatedRun.associatedWaitpoint?.id ??
-        (this.waitpointSystem.isStoreRoutingWired &&
-        (await this.waitpointSystem.isStoreRoutingEnabled(snapshot.organizationId))
+        // By the run's marker, not the org flag, so a store-era run still completes after a rollback.
+        ((await this.waitpointSystem.runMayHaveStoreState(
+          runId,
+          snapshot.organizationId,
+          run.annotations
+        ))
           ? await this.waitpointSystem.resolveAssociatedRunWaitpointId({
               runId,
               organizationId: snapshot.organizationId,
@@ -187,12 +190,7 @@ export class TtlSystem {
         await this.waitpointSystem.completeWaitpoint({
           id: expiredWaitpointId,
           output: {
-            value:
-              classifyWaitpointCoordinator(expiredWaitpointId) === "store" &&
-              this.waitpointSystem.isStoreRoutingWired &&
-              (await this.waitpointSystem.isStoreRoutingEnabled(snapshot.organizationId))
-                ? this.waitpointSystem.serializeRunError(expiredWaitpointId, error)
-                : JSON.stringify(error),
+            value: this.waitpointSystem.serializeRunError(expiredWaitpointId, error),
             isError: true,
           },
           organizationId: snapshot.organizationId,
@@ -260,6 +258,7 @@ export class TtlSystem {
             taskEventStore: true,
             createdAt: true,
             associatedWaitpoint: { select: { id: true } },
+            annotations: true,
             organizationId: true,
             projectId: true,
             runtimeEnvironmentId: true,
@@ -422,8 +421,11 @@ export class TtlSystem {
             // store completion — discovered by the shared helper, never a Postgres row lookup.
             const batchWaitpointId =
               run.associatedWaitpoint?.id ??
-              (this.waitpointSystem.isStoreRoutingWired &&
-              (await this.waitpointSystem.isStoreRoutingEnabled(run.organizationId ?? undefined))
+              ((await this.waitpointSystem.runMayHaveStoreState(
+                run.id,
+                run.organizationId ?? undefined,
+                run.annotations
+              ))
                 ? await this.waitpointSystem.resolveAssociatedRunWaitpointId({
                     runId: run.id,
                     organizationId: run.organizationId ?? undefined,
@@ -437,14 +439,7 @@ export class TtlSystem {
                 payload: {
                   waitpointId: batchWaitpointId,
                   organizationId: run.organizationId ?? undefined,
-                  error:
-                    classifyWaitpointCoordinator(batchWaitpointId) === "store" &&
-                    this.waitpointSystem.isStoreRoutingWired &&
-                    (await this.waitpointSystem.isStoreRoutingEnabled(
-                      run.organizationId ?? undefined
-                    ))
-                      ? this.waitpointSystem.serializeRunError(batchWaitpointId, error)
-                      : JSON.stringify(error),
+                  error: this.waitpointSystem.serializeRunError(batchWaitpointId, error),
                 },
               });
             }

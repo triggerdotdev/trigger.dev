@@ -12,7 +12,7 @@ describe("storeDateTimeTokenCompatibility", () => {
   vi.setConfig({ testTimeout: 60_000 });
 
   containerTest(
-    "existing DATETIME token callbacks authenticate before store access and retain tenant/disabled fences",
+    "existing DATETIME token callbacks authenticate before store access, retain tenant fences and keep working with the flag off",
     async ({ prisma, redisOptions }) => {
       const store = new WaitpointStoreCoordinator({ redisOptions });
       const adapter = new StoreWaitpointCoordinator({ store });
@@ -48,9 +48,6 @@ describe("storeDateTimeTokenCompatibility", () => {
           env.apiKey
         );
         const deps = {
-          isWaitpointStoreEnabled: engine.waitpointSystem.isWaitpointStoreEnabled.bind(
-            engine.waitpointSystem
-          ),
           resolveEnvironment: (id: string) =>
             prisma.runtimeEnvironment.findFirst({
               where: { id },
@@ -203,6 +200,20 @@ describe("storeDateTimeTokenCompatibility", () => {
         ).toMatchObject({ status: "COMPLETED", output: winner });
         expect(await prisma.waitpoint.count({ where: { id: waitpointId } })).toBe(0);
 
+        // Flag off: the id routes an existing token, so a valid callback still reads its result.
+        enabled = false;
+        expect(await resolveScopedWaitpointCallback(waitpointId, hash, deps)).toMatchObject({
+          waitpoint: { id: waitpointId, status: "COMPLETED", output: winner },
+        });
+        expect(await resolveScopedWaitpointCallback(waitpointId, foreignHash, deps)).toMatchObject({
+          status: 404,
+        });
+        expect(await resolveScopedWaitpointCallback(waitpointId, isolatedHash, deps)).toMatchObject(
+          {
+            status: 404,
+          }
+        );
+
         await store.quit();
         // These must return their normal rejection while the real store is unavailable.
         const badSignature = `${hash.slice(0, -1)}${hash.endsWith("0") ? "1" : "0"}`;
@@ -216,17 +227,6 @@ describe("storeDateTimeTokenCompatibility", () => {
             status: 401,
           }
         );
-
-        expect(await resolveScopedWaitpointCallback(waitpointId, isolatedHash, deps)).toMatchObject(
-          {
-            status: 404,
-          }
-        );
-
-        enabled = false;
-        expect(await resolveScopedWaitpointCallback(waitpointId, hash, deps)).toMatchObject({
-          status: 404,
-        });
         const manual = await engine.createManualWaitpoint({
           environmentId: env.id,
           projectId: env.project.id,

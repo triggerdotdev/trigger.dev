@@ -33,6 +33,7 @@ import {
 } from "../errors.js";
 import { registrationEvidence } from "../waitpointCoordinator/keys.js";
 import { classifyWaitpointCoordinator } from "../waitpointCoordinator/routing.js";
+import { RunStoreMarkerReader } from "../waitpointCoordinator/runStoreMarkerReader.js";
 import { buildCompletedWaitpointRecords } from "./completedWaitpointResolver.js";
 import { resolveCompletedWaitpointRecords } from "./completedWaitpointRecordAdapter.js";
 import { CONTINUED_WHILST_EXECUTING_DESCRIPTION } from "../consts.js";
@@ -65,6 +66,7 @@ import type {
   AssociatedWaitpointPlan,
   CreateWaitpointResult,
   CreateDateTimeWaitpointParams,
+  StoreMarkerProbe,
   WaitpointCoordinator,
 } from "../waitpointCoordinator/types.js";
 import type { EnqueueSystem } from "./enqueueSystem.js";
@@ -90,6 +92,7 @@ export type WaitpointSystemOptions = {
     organizationId: string,
     organizationFlags?: unknown
   ) => boolean | Promise<boolean>;
+  waitpointStoreMayHaveMarkedRuns?: (organizationId: string) => boolean | Promise<boolean>;
   resources: SystemResources;
   executionSnapshotSystem: ExecutionSnapshotSystem;
   enqueueSystem: EnqueueSystem;
@@ -239,6 +242,7 @@ export class WaitpointSystem {
   // association discovery short-circuit to legacy WITHOUT resolving the parent's residency or making any
   // MemoryDB call, so the dark production path keeps its exact current cost.
   readonly #storeWired: boolean;
+  readonly #storeMarker: RunStoreMarkerReader;
   // Batch id -> the header's store waitpoint id. markBatchWaitpointOnStore sets that id at most
   // once and nothing clears it, so a hit never goes stale. A miss is not kept: the parent can mark
   // the header after a child's first read. Without this, every batch item's trigger read the header.
@@ -259,6 +263,27 @@ export class WaitpointSystem {
     this.enqueueSystem = options.enqueueSystem;
     this.#waitpointStore = options.waitpointStore;
     this.#storeWired = !!options.waitpointRouting?.store;
+    const readMarker = async (run: { annotations: unknown } | null) =>
+      run ? hasStoreWaitpoints(run.annotations) : undefined;
+    this.#storeMarker = new RunStoreMarkerReader({
+      isFlagOn: (organizationId) => this.isWaitpointStoreEnabled(organizationId),
+      mayHaveMarkedRuns: options.waitpointStoreMayHaveMarkedRuns,
+      readPrimary: async (id) => {
+        const marked = await readMarker(
+          await this.$.runStore.findRunOnPrimary({ id }, { select: { annotations: true } })
+        );
+        // A primary negative holds for the rest of the run lock it was read under.
+        const heldLock = marked === false ? this.$.runLock.heldLockFor(id) : undefined;
+        if (heldLock) {
+          const unmarked = this.#runsUnmarkedInLock.get(heldLock) ?? new Set<string>();
+          unmarked.add(id);
+          this.#runsUnmarkedInLock.set(heldLock, unmarked);
+        }
+        return marked;
+      },
+      readReplica: async (id) =>
+        readMarker(await this.$.runStore.findRun({ id }, { select: { annotations: true } })),
+    });
     this.completionGuardDelayMs =
       options.completionGuardDelayMs ?? DEFAULT_COMPLETION_GUARD_DELAY_MS;
     const legacyCoordinator = new LegacyPostgresWaitpointCoordinator({
@@ -285,60 +310,45 @@ export class WaitpointSystem {
             isCapabilityReady:
               options.waitpointRouting?.mintPolicy?.isCapabilityReady ?? (() => false),
           },
-          markStoreWaitpoints: async (runId, organizationId) => {
-            // Only runs that use the store are marked: a store RUN child in its INSERT, any other run
-            // here at its first store wait. A run this process already knows is marked (at mint, or by
-            // an earlier mark or primary read) skips the UPDATE: the marker is sticky. The flag refusal
-            // stays. A process that has not seen the run issues the UPDATE; most runs reaching here are
-            // unmarked, so reading the marker first would add a statement for nearly all of them.
-            if (this.#knownStoreMarkedRuns.has(runId)) {
-              if (!(await this.isWaitpointStoreEnabled(organizationId))) {
-                throw new Error("Waitpoint store was disabled before marking the run");
-              }
-              return;
-            }
-            await this.$.runLock.lock("markRunWaitpointsOnStore", [runId], async () => {
-              // Reuse the run lock for registration and association creation.
-              // Child marking also takes the start-attempt lock, even if the flag changes.
-              if (!(await this.isWaitpointStoreEnabled(organizationId))) {
-                throw new Error("Waitpoint store was disabled before marking the run");
-              }
-              await this.$.runStore.markRunWaitpointsOnStore(runId);
-            });
-            this.#runsUnmarkedUnderLock.delete(runId);
-            const heldLock = this.$.runLock.heldLockFor(runId);
-            if (heldLock) this.#runsUnmarkedInLock.get(heldLock)?.delete(runId);
-            this.rememberStoreMarkedRun(runId);
-          },
+          markStoreWaitpoints: (runId, organizationId, markOptions) =>
+            this.#markStoreWaitpoints(runId, organizationId, markOptions),
           withLegacyRegistrationLock: (runId, operation) =>
             this.$.runLock.lockQueued("registerLegacyWaitpoint", runId, operation),
           mightHaveStoreBlockers:
-            options.waitpointRouting?.mightHaveStoreBlockers ??
-            (async ({ runId }) => {
-              // A known-marked run needs no read: the marker is never removed.
-              if (this.#knownStoreMarkedRuns.has(runId)) return true;
-              // Proven unmarked by a primary read taken under the run lock that is still held.
-              if (this.#runsUnmarkedUnderLock.has(runId)) return false;
-              const heldLock = this.$.runLock.heldLockFor(runId);
-              if (heldLock && this.#runsUnmarkedInLock.get(heldLock)?.has(runId)) return false;
-              const run = await this.$.runStore.findRunOnPrimary(
-                { id: runId },
-                { select: { annotations: true } }
-              );
-              // Missing runs stay conservative for delayed cleanup; never use a replica here.
-              if (!run) return true;
-              // A positive answer is remembered. An unmarked run can become marked later, so a negative
-              // one is kept only for the rest of the run lock this read was taken under.
-              const marked = this.observeRunAnnotations(runId, run.annotations);
-              if (!marked && heldLock) {
-                const unmarked = this.#runsUnmarkedInLock.get(heldLock) ?? new Set<string>();
-                unmarked.add(runId);
-                this.#runsUnmarkedInLock.set(heldLock, unmarked);
-              }
-              return marked;
-            }),
+            options.waitpointRouting?.mightHaveStoreBlockers ?? this.isRunMarked,
         })
       : legacyCoordinator;
+  }
+
+  async #markStoreWaitpoints(
+    runId: string,
+    organizationId?: string,
+    { blocksOnExisting = false }: { blocksOnExisting?: boolean } = {}
+  ): Promise<void> {
+    // Only runs that use the store are marked: a store RUN child in its INSERT, any other run here
+    // at its first store wait. The marker is sticky, so a run known to be marked needs no UPDATE.
+    if (!this.#knownStoreMarkedRuns.has(runId)) {
+      await this.$.runLock.lock("markRunWaitpointsOnStore", [runId], async () => {
+        // Reuse the run lock for registration and association creation.
+        // Child marking also takes the start-attempt lock, even if the flag changes.
+        // A new store mint needs the flag. A run that blocks on store waitpoints that already exist
+        // is marked regardless, or nothing would ever resume it. Another process may still read it
+        // as unmarked from its cache for up to the marker TTL.
+        if (!blocksOnExisting && !(await this.isWaitpointStoreEnabled(organizationId))) {
+          const run = await this.$.runStore.findRunOnPrimary(
+            { id: runId },
+            { select: { annotations: true } }
+          );
+          if (run && hasStoreWaitpoints(run.annotations)) return;
+          throw new Error("Waitpoint store was disabled before marking the run");
+        }
+        await this.$.runStore.markRunWaitpointsOnStore(runId);
+      });
+    }
+    this.#runsUnmarkedUnderLock.delete(runId);
+    const heldLock = this.$.runLock.heldLockFor(runId);
+    if (heldLock) this.#runsUnmarkedInLock.get(heldLock)?.delete(runId);
+    this.rememberStoreMarkedRun(runId);
   }
 
   /**
@@ -348,6 +358,7 @@ export class WaitpointSystem {
    */
   public rememberStoreMarkedRun(runId: string): void {
     if (!this.#storeWired) return;
+    this.#storeMarker.noteMarked(runId);
     const known = this.#knownStoreMarkedRuns;
     known.delete(runId);
     known.set(runId, true);
@@ -377,6 +388,64 @@ export class WaitpointSystem {
 
   public get isStoreRoutingWired(): boolean {
     return this.#storeWired;
+  }
+
+  /** Whether the store holds this id. Existing store state routes by this, never by the org flag. */
+  public ownsStoreWaitpoint(waitpointId: string): boolean {
+    return this.#storeWired && classifyWaitpointCoordinator(waitpointId) === "store";
+  }
+
+  /**
+   * Whether a run may hold store state, by its durable marker, never by the org flag. Pass the run's
+   * annotations when they are already loaded, to skip the read. A marked result is recorded, so the
+   * router's later marker reads in this flow cannot hit a stale cached negative.
+   */
+  public async runMayHaveStoreState(
+    runId: string,
+    organizationId: string | undefined,
+    annotations?: unknown
+  ): Promise<boolean> {
+    if (!this.#storeWired) return false;
+    if (annotations === undefined)
+      return this.#knownMarker(runId) ?? this.#storeMarker.isMarked(runId, organizationId);
+    return this.observeRunAnnotations(runId, annotations);
+  }
+
+  /** An exact answer this process already holds: a sticky positive, or a negative under a held lock. */
+  #knownMarker(runId: string): boolean | undefined {
+    if (this.#knownStoreMarkedRuns.has(runId)) return true;
+    if (this.#runsUnmarkedUnderLock.has(runId)) return false;
+    const heldLock = this.$.runLock.heldLockFor(runId);
+    if (heldLock && this.#runsUnmarkedInLock.get(heldLock)?.has(runId)) return false;
+    return undefined;
+  }
+
+  /** The router's run marker read: replica and cached while the org flag is off. */
+  readonly isRunMarked = async (key: WaitpointRunKey): Promise<boolean> =>
+    this.#knownMarker(key.runId) ??
+    this.#storeMarker.isMarked(key.runId, key.organizationId, key.storeEnabled);
+
+  /**
+   * Whether work for this run takes the store-aware path: the org flag is on, or the run is already
+   * marked (a store-era run keeps its store blocks and cleanup fence after the flag is turned off).
+   */
+  public async runUsesStore(runId: string, organizationId: string | undefined): Promise<boolean> {
+    if (!this.#storeWired) return false;
+    if (await this.isWaitpointStoreEnabled(organizationId)) return true;
+    return this.#knownMarker(runId) ?? this.#storeMarker.isMarked(runId, organizationId, false);
+  }
+
+  /**
+   * {@link runUsesStore} for registering these waitpoints. A store id always takes the store path,
+   * whatever the flag: it lives only in the store, so a Postgres edge to it would never resolve.
+   */
+  async #runUsesStoreToRegister(
+    runId: string,
+    organizationId: string | undefined,
+    waitpointIds: string[]
+  ): Promise<boolean> {
+    if (waitpointIds.some((id) => this.ownsStoreWaitpoint(id))) return true;
+    return this.runUsesStore(runId, organizationId);
   }
 
   public isStoreRoutingEnabled(
@@ -574,7 +643,8 @@ export class WaitpointSystem {
     blockId: string;
     transitionId: string;
   }): Promise<void> {
-    if (!(await this.isWaitpointStoreEnabled(organizationId))) return;
+    // Not flag-gated: the obligation exists only for a store block, and the router's marker decides.
+    if (!this.#storeWired) return;
     await this.$.runLock.lock("ensureBlockersCleanedUp", [runId], async () => {
       const currentBlockId = await this.coordinator.currentStoreBlockId(runId, { organizationId });
       const snapshot = await getLatestExecutionSnapshot(
@@ -692,7 +762,7 @@ export class WaitpointSystem {
     absorptionId: string;
     organizationId?: string;
   }): Promise<void> {
-    if (!(await this.isWaitpointStoreEnabled(organizationId))) return;
+    if (!this.#storeWired) return;
     await this.$.runLock.lock("ensureAbsorptionCompensated", [runId], async () => {
       await this.coordinator.compensateAbsorption({ runId, blockId, absorptionId, organizationId });
     });
@@ -721,11 +791,12 @@ export class WaitpointSystem {
     },
     completionLockHeld = false
   ): Promise<Waitpoint> {
-    // Keep this pre-check outside guard scheduling and its error handling. The router owns its
-    // mutation gate, so an armed call checks again after the durable guard has been persisted.
+    // Routed by the id alone, never the org flag: a store id is completed through the store even after
+    // the flag is turned off, and a legacy id never depends on a flag lookup.
     const storeRoutingEnabled =
       this.coordinator instanceof RoutingWaitpointCoordinator &&
-      (await this.coordinator.isStoreRoutingEnabled(organizationId));
+      organizationId !== undefined &&
+      classifyWaitpointCoordinator(id) === "store";
 
     if (storeRoutingEnabled && !completionLockHeld) {
       const parsed = parseWaitpointId(id);
@@ -748,11 +819,7 @@ export class WaitpointSystem {
     // Armed before the first mutation, so a committed completion always has a durable watcher. An
     // arm failure is not wrapped, so the caller cannot mistake it for one the guard will replay.
     if (armGuard) {
-      await this.#scheduleCompletionGuard(
-        id,
-        output,
-        storeRoutingEnabled ? organizationId : undefined
-      );
+      await this.#scheduleCompletionGuard(id, output, organizationId);
     }
 
     // From here the guard owns eventual completion. A failure is wrapped as
@@ -797,8 +864,8 @@ export class WaitpointSystem {
           // The fixed job id debounces repeat enqueues.
           id: jobId,
           job: "continueRunIfUnblocked",
-          // Pass the organisation to the resume job. Without it, use Postgres routing.
-          payload: storeRoutingEnabled
+          // Always pass the org when known: without it the resume job's marker read goes to the primary.
+          payload: organizationId
             ? { runId: run.taskRunId, organizationId }
             : { runId: run.taskRunId },
           availableAt,
@@ -862,9 +929,14 @@ export class WaitpointSystem {
   public async listStoreManualWaitpoints(
     params: ManualWaitpointCatalogListInput
   ): Promise<{ waitpoints: Waitpoint[]; continueCursor?: string }> {
-    if (!this.#storeWired || !(await this.isWaitpointStoreEnabled(params.organizationId)))
+    // A lookup by store id is served after the flag is turned off; listing stays flag-gated.
+    const byStoreId = params.id !== undefined && this.ownsStoreWaitpoint(params.id);
+    if (
+      !byStoreId &&
+      !(this.#storeWired && (await this.isWaitpointStoreEnabled(params.organizationId)))
+    )
       return { waitpoints: [] };
-    if (params.id && classifyWaitpointCoordinator(params.id) !== "store") return { waitpoints: [] };
+    if (params.id && !byStoreId) return { waitpoints: [] };
     if (!this.#waitpointStore?.manualCatalog) throw new Error("MANUAL catalog is not wired");
     const { records, continueCursor } = await this.#waitpointStore.manualCatalog.list(params);
     return {
@@ -953,6 +1025,18 @@ export class WaitpointSystem {
       (await this.isWaitpointStoreEnabled(organizationId))
     );
     let result: CreateWaitpointResult;
+    const enabledEraKeyed = enabled
+      ? null
+      : await this.#readEnabledEraKeyedWaitpoint({
+          runId,
+          projectId,
+          environmentId,
+          organizationId,
+          idempotencyKey,
+        });
+    if (enabledEraKeyed) {
+      return { waitpoint: enabledEraKeyed, isCached: true };
+    }
     if (!enabled) {
       result = await this.legacyCoordinator.createDateTimeWaitpoint({
         runId,
@@ -1044,7 +1128,8 @@ export class WaitpointSystem {
     await this.$.worker.enqueue({
       id: `finishWaitpoint.${result.waitpoint.id}`,
       job: "finishWaitpoint",
-      payload: enabled
+      // Always carry the org when known: the resume it triggers reads the run marker by org.
+      payload: organizationId
         ? { waitpointId: result.waitpoint.id, organizationId }
         : { waitpointId: result.waitpoint.id },
       availableAt: completedAfter,
@@ -1247,13 +1332,10 @@ export class WaitpointSystem {
     standaloneShardKey?: ShardKey;
     standaloneStoreEligible?: boolean;
   }): Promise<Waitpoint | null> {
-    if (
-      !this.#storeWired ||
-      !this.#waitpointStore?.readIdempotencyKey ||
-      !params.organizationId ||
-      !(await this.isWaitpointStoreEnabled(params.organizationId))
-    )
+    if (!this.#storeWired || !this.#waitpointStore?.readIdempotencyKey || !params.organizationId)
       return null;
+    if (!(await this.isWaitpointStoreEnabled(params.organizationId)))
+      return this.#readEnabledEraKeyedWaitpoint(params);
     const owner = this.#keyClaimOwner(params);
     const scope = `${params.environmentId}:${this.$.runStore.getWaitpointKeyScope(owner)}`;
     const id = await this.#waitpointStore.readIdempotencyKey(scope, params.idempotencyKey);
@@ -1262,6 +1344,92 @@ export class WaitpointSystem {
       : null;
     if (waitpoint || !params.standaloneStoreEligible) return waitpoint;
     return this.#readKeyUnderOtherPlacements(params, params.idempotencyKey, owner);
+  }
+
+  /**
+   * With the flag off, a key the store reserved while it was on still names its waitpoint, so a
+   * retry does not create a second one. Orgs that never enabled the store make no store call.
+   */
+  async #readEnabledEraKeyedWaitpoint(params: {
+    runId?: string;
+    projectId: string;
+    environmentId: string;
+    organizationId?: string;
+    idempotencyKey?: string;
+    standaloneResidency?: "NEW" | "LEGACY";
+    standaloneShardKey?: ShardKey;
+  }): Promise<Waitpoint | null> {
+    const lowLevel = this.#waitpointStore;
+    const key = params.idempotencyKey;
+    if (
+      !key ||
+      !params.organizationId ||
+      !this.#storeWired ||
+      !lowLevel?.readIdempotencyKey ||
+      !((await this.options.waitpointStoreMayHaveMarkedRuns?.(params.organizationId)) ?? true)
+    )
+      return null;
+    // A run's key lives in its run's placement. A standalone key may be under any placement, so its
+    // own placement goes first: another placement can hold the same raw key for a different waitpoint.
+    const own = this.$.runStore.getWaitpointKeyScope(this.#keyClaimOwner(params));
+    const scopes = params.runId
+      ? [own]
+      : [own, ...this.$.runStore.getWaitpointKeyScopes().filter((scope) => scope !== own)];
+    try {
+      for (const scope of scopes) {
+        const id = await lowLevel.readIdempotencyKey(`${params.environmentId}:${scope}`, key);
+        const waitpoint = id
+          ? await this.#readStoreDateTimeWaitpoint({
+              waitpointId: id,
+              environmentId: params.environmentId,
+              projectId: params.projectId,
+            })
+          : null;
+        if (
+          waitpoint &&
+          (!waitpoint.idempotencyKeyExpiresAt ||
+            waitpoint.idempotencyKeyExpiresAt.getTime() >= Date.now())
+        )
+          return waitpoint;
+      }
+      return null;
+    } catch (error) {
+      // A store outage must not block a key Postgres already holds: reuse that row as found.
+      const postgres = await this.#livePostgresKeyedWaitpoint(params, key);
+      if (postgres) return postgres;
+      throw error;
+    }
+  }
+
+  /** The legacy creators' own key lookup, on the same placement they would read. */
+  async #livePostgresKeyedWaitpoint(
+    params: {
+      runId?: string;
+      environmentId: string;
+      standaloneResidency?: "NEW" | "LEGACY";
+      standaloneShardKey?: ShardKey;
+    },
+    idempotencyKey: string
+  ): Promise<Waitpoint | null> {
+    const gen2Standalone =
+      !params.runId &&
+      params.standaloneShardKey !== undefined &&
+      params.standaloneShardKey !== "new" &&
+      params.standaloneShardKey !== "legacy";
+    const existing = await this.$.runStore.findWaitpoint(
+      { where: { environmentId: params.environmentId, idempotencyKey } },
+      undefined,
+      params.runId
+        ? { coLocateWithRunId: params.runId }
+        : !gen2Standalone && params.standaloneResidency
+          ? { residency: params.standaloneResidency }
+          : undefined
+    );
+    return existing &&
+      (!existing.idempotencyKeyExpiresAt ||
+        existing.idempotencyKeyExpiresAt.getTime() >= Date.now())
+      ? existing
+      : null;
   }
 
   /** A live MemoryDB reservation for the key under another placement's namespace. */
@@ -1335,10 +1503,11 @@ export class WaitpointSystem {
     projectId: string;
     organizationId?: string;
   }): Promise<Waitpoint | null> {
+    // Routed by id, not the org flag, so a token created while the flag was on stays readable.
     if (
       !this.#waitpointStore ||
       !params.organizationId ||
-      !(await this.isWaitpointStoreEnabled(params.organizationId))
+      !this.ownsStoreWaitpoint(params.waitpointId)
     )
       return null;
     return this.#readStoreDateTimeWaitpoint(params);
@@ -1418,6 +1587,8 @@ export class WaitpointSystem {
     });
     if (!(await this.isStoreRoutingEnabled(params.organizationId)))
       throw new Error("Native batch publication is disabled");
+    // Mark the parent first: recovery after a flag flip routes the block by this marker.
+    await this.#markStoreWaitpoints(params.runId, params.organizationId);
     await this.$.runStore.markBatchWaitpointOnStore(params.batchId, id);
     // The mark succeeded, so the header holds `id` from now on.
     this.#rememberNativeBatchWaitpointId(params.batchId, id);
@@ -1429,22 +1600,24 @@ export class WaitpointSystem {
   async recoverBatchWaitpoint(
     payload: z.infer<typeof workerCatalog.recoverBatchWaitpoint.schema>
   ): Promise<void> {
-    if (!(await this.isWaitpointStoreEnabled(payload.organizationId))) return;
+    if (!this.#storeWired) return;
     const batch = await this.$.runStore.findBatchTaskRunById(payload.batchId);
     if (!batch || batch.runtimeEnvironmentId !== payload.environmentId)
       throw new Error("Batch recovery ownership conflict");
     if (batch.resumedAt) return;
     if (batchStoreWaitpointId(batch.options) !== deriveBatchWaitpointId(payload.batchId))
       throw new Error("Batch publication not committed");
-    await this.#publishNativeBatch(payload);
+    await this.#publishNativeBatch(payload, true);
   }
 
   async #publishNativeBatch(
-    payload: z.infer<typeof workerCatalog.recoverBatchWaitpoint.schema>
+    payload: z.infer<typeof workerCatalog.recoverBatchWaitpoint.schema>,
+    committed = false
   ): Promise<Waitpoint> {
     const result = await this.coordinator.createBatchWaitpoint({
       ...payload,
       requireStore: true,
+      committed,
       mintContext: {
         organizationId: payload.organizationId,
         eligibleTypes: new Set(["BATCH"] as const),
@@ -1496,12 +1669,10 @@ export class WaitpointSystem {
     organizationId?: string;
     output: { value: string; isError: boolean };
   }): Promise<boolean> {
-    // Read the internal identity only after rollout admission. Disabled paths preserve the PG lookup.
-    const enabled =
-      this.coordinator instanceof RoutingWaitpointCoordinator &&
-      (await this.coordinator.isStoreRoutingEnabled(params.organizationId));
-    const id = enabled ? batchStoreWaitpointId(params.options) : undefined;
-    if (id) {
+    // Routed by the header's own store id, not the org flag: a batch published natively completes
+    // natively after the flag is turned off. Unmarked headers keep the PG lookup.
+    const id = batchStoreWaitpointId(params.options);
+    if (id && params.organizationId && this.ownsStoreWaitpoint(id)) {
       await this.completeWaitpoint({
         id,
         organizationId: params.organizationId,
@@ -1611,6 +1782,20 @@ export class WaitpointSystem {
       (await this.isWaitpointStoreEnabled(organizationId))
     );
     let result: CreateWaitpointResult;
+    const enabledEraKeyed = enabled
+      ? null
+      : await this.#readEnabledEraKeyedWaitpoint({
+          runId,
+          projectId,
+          environmentId,
+          organizationId,
+          idempotencyKey,
+          standaloneResidency,
+          standaloneShardKey,
+        });
+    if (enabledEraKeyed) {
+      return { waitpoint: enabledEraKeyed, isCached: true };
+    }
     if (!enabled) {
       result = await this.legacyCoordinator.createManualWaitpoint({
         runId,
@@ -1727,7 +1912,7 @@ export class WaitpointSystem {
       await this.$.worker.enqueue({
         id: `finishWaitpoint.${result.waitpoint.id}`,
         job: "finishWaitpoint",
-        payload: enabled
+        payload: organizationId
           ? {
               waitpointId: result.waitpoint.id,
               organizationId,
@@ -1821,9 +2006,14 @@ export class WaitpointSystem {
         { skipCompletedWaitpoints: true, skipCheckpoint: true }
       );
 
+      // A store id, or a marked parent, keeps the store-aware path after the flag is turned off.
+      // Only an unmarked parent waiting on legacy ids with the flag off stays legacy.
       const storeRoutingEnabled =
         this.coordinator instanceof RoutingWaitpointCoordinator &&
-        (await this.coordinator.isStoreRoutingEnabled(organizationId));
+        (await this.#runUsesStoreToRegister(runId, organizationId, [
+          ...$waitpoints,
+          ...(requirePendingWaitpointId ? [requirePendingWaitpointId] : []),
+        ]));
       if (storeRoutingEnabled && batch && !requirePendingWaitpointId) {
         const owner = await this.nativeBatchWaitpointId(batch.id);
         // The header publishes its own edge. All later items, including cached legacy
@@ -2050,7 +2240,7 @@ export class WaitpointSystem {
           await this.$.worker.enqueue({
             id: `finishWaitpoint.${waitpoint}`,
             job: "finishWaitpoint",
-            payload: storeRoutingEnabled
+            payload: organizationId
               ? {
                   waitpointId: waitpoint,
                   organizationId,
@@ -2067,7 +2257,7 @@ export class WaitpointSystem {
           // The fixed job id debounces rapid repeat blocks.
           id: `continueRunIfUnblocked:${runId}`,
           job: "continueRunIfUnblocked",
-          payload: storeRoutingEnabled ? { runId, organizationId } : { runId },
+          payload: organizationId ? { runId, organizationId } : { runId },
           availableAt: new Date(Date.now() + 50),
         });
       }
@@ -2197,7 +2387,7 @@ export class WaitpointSystem {
       if (
         batch &&
         classifyWaitpointCoordinator(waitpointId) === "store" &&
-        (await this.isStoreRoutingEnabled(organizationId))
+        (await this.#runUsesStoreToRegister(runId, organizationId, [waitpointId]))
       ) {
         await this.blockBatchChild({ runId, waitpointId, projectId, organizationId, batch });
       } else {
@@ -2325,13 +2515,15 @@ export class WaitpointSystem {
 
     await this.$.raceSimulationSystem.waitForRacepoint({ runId });
 
-    // The org flag gates store discovery; enabled operations then consult this run's durable marker.
+    // Store discovery follows this run's durable marker, not the org flag.
     let routingOrganizationId = organizationId;
 
     return await this.$.runLock.lock("continueRunIfUnblocked", [runId], async () => {
-      // 1. Disabled orgs use the legacy reader; enabled orgs consult the durable run marker.
+      // 1. Unmarked runs use the legacy reader; marked runs also read the store.
+      const storeMarkerProbe: StoreMarkerProbe = {};
       let blockingWaitpoints = await this.coordinator.readRunBlockState(runId, {
         organizationId: routingOrganizationId,
+        storeMarkerProbe,
       });
 
       // OBSERVE the exact store block this continuation is about to resume, before the resume transition,
@@ -2343,6 +2535,7 @@ export class WaitpointSystem {
         this.coordinator instanceof RoutingWaitpointCoordinator
           ? await this.coordinator.currentStoreBlockId(runId, {
               organizationId: routingOrganizationId,
+              storeMarkerProbe,
             })
           : undefined;
 
@@ -2386,14 +2579,19 @@ export class WaitpointSystem {
         );
       }
 
+      // By the run's marker, never the org flag, so turning the flag off cannot strand the run.
+      const markedOnPrimary = this.#storeWired && hasStoreWaitpoints(run.annotations);
+      const mayHoldStoreState = markedOnPrimary || (this.#storeWired && !!observedStoreBlockId);
+      // A lagging replica can have cached this run as unmarked, so the reads above skipped the store.
+      // Decided from the probe, not the cache entry, which unrelated runs may have evicted meanwhile.
+      if (markedOnPrimary) this.rememberStoreMarkedRun(runId);
+      const readUnderStaleMarker = markedOnPrimary && !!storeMarkerProbe.sawUnmarked;
+
       // A pre-deployment job may carry no org while its legacy batch parent subsequently
       // acquired reused store children. The environment was already loaded by the ordinary
-      // continuation; only an enabled org re-reads the complete blocker set before resuming.
-      if (
-        routingOrganizationId === undefined &&
-        (await this.isWaitpointStoreEnabled(env.organizationId))
-      ) {
-        routingOrganizationId = env.organizationId;
+      // continuation; only a run that may hold store state re-reads the complete blocker set.
+      if ((routingOrganizationId === undefined || readUnderStaleMarker) && mayHoldStoreState) {
+        routingOrganizationId ??= env.organizationId;
         blockingWaitpoints = await this.coordinator.readRunBlockState(runId, {
           organizationId: routingOrganizationId,
         });
@@ -2404,6 +2602,7 @@ export class WaitpointSystem {
           return { status: "blocked", waitpoints: blockingWaitpoints.map((w) => w.waitpoint) };
         }
       }
+      const storeResume = routingOrganizationId !== undefined && mayHoldStoreState;
 
       //4. Continue the run whether it's executing or not
       let snapshot: Awaited<ReturnType<typeof getLatestExecutionSnapshot>>;
@@ -2423,7 +2622,7 @@ export class WaitpointSystem {
         this.$.logger.warn("continueRunIfUnblocked: snapshot state expired, run already finished", {
           runId,
         });
-        if (await this.isWaitpointStoreEnabled(routingOrganizationId)) {
+        if (storeResume) {
           await this.#convergeAdvancedResumeHandoff({
             runId,
             observedStoreBlockId,
@@ -2443,8 +2642,7 @@ export class WaitpointSystem {
       if (
         (snapshot.executionStatus === "EXECUTING_WITH_WAITPOINTS" ||
           snapshot.executionStatus === "SUSPENDED") &&
-        (observedStoreBlockId || hasStoreWaitpoints(run.annotations)) &&
-        (await this.isWaitpointStoreEnabled(routingOrganizationId))
+        storeResume
       ) {
         const intent = await this.coordinator.prepareResume({
           runId,
@@ -2495,7 +2693,7 @@ export class WaitpointSystem {
           });
 
           // Advanced status alone is not resume proof; converge only a durably consumed exact block.
-          if (await this.isWaitpointStoreEnabled(routingOrganizationId)) {
+          if (storeResume) {
             await this.#convergeAdvancedResumeHandoff({
               runId,
               observedStoreBlockId,
@@ -2520,7 +2718,7 @@ export class WaitpointSystem {
           });
 
           // The run was torn down; release this exact block terminal-first rather than acknowledge it.
-          if (await this.isWaitpointStoreEnabled(routingOrganizationId)) {
+          if (storeResume) {
             await this.#convergeAdvancedResumeHandoff({
               runId,
               observedStoreBlockId,
@@ -2665,7 +2863,7 @@ export class WaitpointSystem {
       }
 
       if (blockingWaitpoints.length > 0) {
-        if (await this.isWaitpointStoreEnabled(routingOrganizationId)) {
+        if (storeResume) {
           // 5. The resume snapshot above is now durable, so acknowledge the store handoff and drain the
           // consumed edges under the block-id fence. Until this boundary, the store keeps completed
           // receipts so a transient TRES failure retries rather than losing them.
@@ -2782,11 +2980,13 @@ export class WaitpointSystem {
     blockingWaitpoints: { waitpoint: { id: string } }[],
     organizationId?: string
   ) {
-    // Without a store, or for a disabled org, read Postgres only and do not classify ids.
+    // Without a store, or with no store ids and a disabled org, read Postgres only and do not classify
+    // ids. A store id is read from the store whatever the flag says now.
     const organizationEnabled =
       this.#waitpointStore !== undefined &&
       organizationId !== undefined &&
-      (await this.options.waitpointStoreEnabled?.(organizationId)) === true;
+      (blockingWaitpoints.some((b) => this.ownsStoreWaitpoint(b.waitpoint.id)) ||
+        (await this.options.waitpointStoreEnabled?.(organizationId)) === true);
     if (!organizationEnabled) {
       const rows = await this.$.runStore.findManyWaitpoints(
         { where: { id: { in: boundedIn(blockingWaitpoints.map((b) => b.waitpoint.id)) } } },
@@ -2879,7 +3079,7 @@ export class WaitpointSystem {
   }
 
   public async recoverRunWaitpoint(payload: RecoverRunWaitpoint): Promise<"retired" | void> {
-    if (!(await this.isWaitpointStoreEnabled(payload.organizationId))) return;
+    if (!(await this.runUsesStore(payload.runId, payload.organizationId))) return;
     const run = await this.$.runStore.findRunOnPrimary(
       { id: payload.runId },
       {
@@ -2991,7 +3191,7 @@ export class WaitpointSystem {
   }
 
   public async recoverWaitpointBlock(payload: RecoverWaitpointBlock): Promise<void> {
-    if (!(await this.isWaitpointStoreEnabled(payload.organizationId))) return;
+    if (!this.#storeWired) return;
     try {
       await this.blockRunWithWaitpoint({ ...payload, recoverOnly: true });
     } catch (error) {
@@ -3013,7 +3213,7 @@ export class WaitpointSystem {
   // Existing DATETIME helper/job names and diagnostics also cover MANUAL deadlines and allocation
   // recovery. Keep the persisted job identity compatible with already queued work.
   public async recoverDateTimeWaitpoint(payload: RecoverDateTimeWaitpoint): Promise<void> {
-    if (!(await this.isWaitpointStoreEnabled(payload.organizationId))) return;
+    if (!this.#storeWired) return;
     if (payload.keyedCreation) {
       const store = this.#waitpointStore;
       if (!store?.recoverIdempotencyCandidate || !store.acknowledgeIdempotencyCandidate) {
@@ -3067,10 +3267,7 @@ export class WaitpointSystem {
           });
         };
         if (payload.manual && !pendingAllocation) {
-          await this.withWaitpointCompletionLock(payload.waitpointId, async () => {
-            if (!(await this.isWaitpointStoreEnabled(payload.organizationId))) return;
-            await acknowledge();
-          });
+          await this.withWaitpointCompletionLock(payload.waitpointId, acknowledge);
         } else await acknowledge();
       };
       const manual = payload.manual ? await this.#readStoreDateTimeWaitpoint(payload) : undefined;
@@ -3085,7 +3282,6 @@ export class WaitpointSystem {
         if (Date.now() <= candidate.acceptUntil)
           throw new Error("MANUAL allocation publication is not yet fenced");
         await this.withWaitpointCompletionLock(payload.waitpointId, async () => {
-          if (!(await this.isWaitpointStoreEnabled(payload.organizationId))) return;
           await recover(true);
           // Settled before its timeout: the same job id, now unkeyed, times the token out on time.
           // Only a standalone token gets here before its timeout; a run-bound one reads nothing more.
@@ -3152,7 +3348,7 @@ export class WaitpointSystem {
     data: AssociatedWaitpointData;
     organizationId?: string;
   }): Promise<void> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) {
+    if (!(await this.runUsesStore(params.runId, params.organizationId))) {
       throw new Error("Existing store waitpoint association is disabled for this organization");
     }
     await this.coordinator.createAssociatedWaitpoint({ ...params, requireStore: true });
@@ -3220,9 +3416,14 @@ export class WaitpointSystem {
     runId: string;
     legacyAssociatedWaitpointId?: string;
     organizationId?: string;
+    /** The run's annotations from a read the caller already made: a marked run is recorded first. */
+    annotations?: unknown;
   }): Promise<string | undefined> {
     if (params.legacyAssociatedWaitpointId) {
       return params.legacyAssociatedWaitpointId;
+    }
+    if (params.annotations !== undefined) {
+      await this.runMayHaveStoreState(params.runId, params.organizationId, params.annotations);
     }
     return this.coordinator.findAssociatedRunWaitpointId(params.runId, {
       organizationId: params.organizationId,
@@ -3242,8 +3443,8 @@ export class WaitpointSystem {
     waitpointId: string;
     organizationId?: string;
   }): Promise<{ id: string; absorptionId: string; cycleAnchor: string } | undefined> {
-    if (!(await this.isStoreRoutingEnabled(params.organizationId))) return undefined;
-    if (classifyWaitpointCoordinator(params.waitpointId) !== "store") return undefined;
+    // By id, not the org flag: registration refuses a store id for an unmarked parent with the flag off.
+    if (!this.ownsStoreWaitpoint(params.waitpointId)) return undefined;
     // Pass the org so the snapshot store resolves its dial instead of first probing Postgres for a
     // TaskRunExecutionSnapshot row, which a redis-primary run never has. Only the anchor is read.
     const snapshot = await getLatestExecutionSnapshot(
@@ -3348,14 +3549,7 @@ export class WaitpointSystem {
       return run.associatedWaitpoint;
     }
 
-    // Enabled organizations reuse the existing store association before choosing a new mint.
-    // Rollback may abandon store-era runs, but must never create a replacement PG association.
-    if (
-      hasStoreWaitpoints(run.annotations) &&
-      !(await this.isWaitpointStoreEnabled(organizationId ?? run.organizationId ?? undefined))
-    ) {
-      throw new Error("Existing store waitpoint association is disabled for this organization");
-    }
+    // A marked run reuses its existing store association, whatever the org flag says now.
     const existingStore = hasStoreWaitpoints(run.annotations)
       ? await this.coordinator.readAssociatedRunWaitpoint(runId, {
           organizationId: organizationId ?? run.organizationId ?? undefined,
@@ -3383,15 +3577,6 @@ export class WaitpointSystem {
       if (runAfterLock.associatedWaitpoint) {
         return runAfterLock.associatedWaitpoint;
       }
-      // Rollback may abandon store-era runs, but must never create a replacement PG association.
-      if (
-        hasStoreWaitpoints(runAfterLock.annotations) &&
-        !(await this.isWaitpointStoreEnabled(
-          organizationId ?? runAfterLock.organizationId ?? undefined
-        ))
-      ) {
-        throw new Error("Existing store waitpoint association is disabled for this organization");
-      }
       const storeAfterLock = hasStoreWaitpoints(runAfterLock.annotations)
         ? await this.coordinator.readAssociatedRunWaitpoint(runId, {
             organizationId: organizationId ?? runAfterLock.organizationId ?? undefined,
@@ -3399,6 +3584,16 @@ export class WaitpointSystem {
         : undefined;
       if (storeAfterLock) {
         return storeAfterLock;
+      }
+      // A marked run without its store association must never get a replacement PG one, and only
+      // the flag admits a new store one.
+      if (
+        hasStoreWaitpoints(runAfterLock.annotations) &&
+        !(await this.isWaitpointStoreEnabled(
+          organizationId ?? runAfterLock.organizationId ?? undefined
+        ))
+      ) {
+        throw new Error("Existing store waitpoint association is disabled for this organization");
       }
 
       // Mint by the organization's waitpoint rollout; a lazy create with no known parent stays

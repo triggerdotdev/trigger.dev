@@ -5,7 +5,12 @@ import {
 } from "@trigger.dev/core/v3/isomorphic";
 import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import { tryCatch } from "@trigger.dev/core/utils";
-import { MEMORYDB_SHARD_KEY, toWireRoute, type SnapshotRouteWire } from "@internal/run-store";
+import {
+  hasStoreWaitpoints,
+  MEMORYDB_SHARD_KEY,
+  toWireRoute,
+  type SnapshotRouteWire,
+} from "@internal/run-store";
 import type { MinimalAuthenticatedEnvironment } from "../../shared/index.js";
 import type { EnqueueSystem } from "./enqueueSystem.js";
 import {
@@ -51,8 +56,12 @@ export type PendingVersionSystemOptions = {
     runId: string;
     legacyAssociatedWaitpointId?: string;
     organizationId?: string;
+    annotations?: unknown;
   }) => Promise<string | undefined>;
-  /** Check the same organisation flag before constructing association-discovery work. */
+  /**
+   * Present only when the store is wired. Existing store state routes by the run's marker and the
+   * waitpoint id, so park expiry never calls it: the org flag only gates admission.
+   */
   waitpointStoreEnabled?: (organizationId?: string) => boolean | Promise<boolean>;
   /** Uses the same late-bound WaitpointSystem as association resolution; bare harnesses stay legacy. */
   serializeRunError?: (waitpointId: string, error: unknown) => string;
@@ -614,7 +623,7 @@ export class PendingVersionSystem {
     const now = new Date();
 
     // Resolve the associated waitpoint id BEFORE the terminal commit. Discovery is deterministic (the run
-    // anchor + the monotonic org signal) and does not need the run to be expired, so doing it here means a
+    // anchor + the run's store marker) and does not need the run to be expired, so doing it here means a
     // MemoryDB lookup failure rejects the job while the run is still PENDING_VERSION and the redelivery
     // re-runs it. Resolving after the commit would strand the parent: the retry's status guard sees EXPIRED
     // and returns before the waitpoint is ever completed. A parked child of a redis-primary parent can hold
@@ -623,10 +632,11 @@ export class PendingVersionSystem {
       run.associatedWaitpoint?.id ??
       (this.options.resolveAssociatedRunWaitpointId &&
       this.options.waitpointStoreEnabled &&
-      (await this.options.waitpointStoreEnabled(run.organizationId ?? undefined))
+      hasStoreWaitpoints(run.annotations)
         ? await this.options.resolveAssociatedRunWaitpointId({
             runId,
             organizationId: run.organizationId ?? undefined,
+            annotations: run.annotations,
           })
         : undefined);
 
@@ -635,8 +645,7 @@ export class PendingVersionSystem {
     const needsFinalizationGuard =
       parkedWaitpointId &&
       this.options.waitpointStoreEnabled &&
-      classifyWaitpointCoordinator(parkedWaitpointId) === "store" &&
-      (await this.options.waitpointStoreEnabled(run.organizationId ?? undefined));
+      classifyWaitpointCoordinator(parkedWaitpointId) === "store";
     if (needsFinalizationGuard) {
       await this.$.worker.enqueue({
         id: `ensureRunFinalized:${runId}`,
@@ -688,8 +697,7 @@ export class PendingVersionSystem {
           organizationId: run.organizationId ?? undefined,
           error:
             this.options.waitpointStoreEnabled &&
-            classifyWaitpointCoordinator(parkedWaitpointId) === "store" &&
-            (await this.options.waitpointStoreEnabled(run.organizationId ?? undefined))
+            classifyWaitpointCoordinator(parkedWaitpointId) === "store"
               ? (this.options.serializeRunError?.(parkedWaitpointId, error) ??
                 JSON.stringify(error))
               : JSON.stringify(error),

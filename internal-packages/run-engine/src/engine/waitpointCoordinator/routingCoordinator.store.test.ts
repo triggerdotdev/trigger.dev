@@ -107,21 +107,64 @@ describe("RoutingWaitpointCoordinator with production Postgres and Redis coordin
     }
   );
 
+  // Catches: a resume deciding its stale-marker reread from a cache entry that unrelated runs evicted,
+  // instead of from the marker decision its own reads actually used.
   containerTest(
-    "disabled run reads and clears succeed with a closed store and closed marker reader",
+    "run-keyed reads report an unmarked decision through the marker probe",
     async ({ prisma, redisOptions }) => {
       const store = new WaitpointStoreCoordinator({ redisOptions });
+      let marked = false;
       const coordinator = routing(prisma, store, {
+        isStoreEnabled: () => false,
+        mightHaveStoreBlockers: async () => marked,
+      });
+      try {
+        const unmarkedProbe: { sawUnmarked?: boolean } = {};
+        await coordinator.readRunBlockState("run_probe", { storeMarkerProbe: unmarkedProbe });
+        expect(unmarkedProbe.sawUnmarked, "an unmarked read was not reported").toBe(true);
+
+        const blockProbe: { sawUnmarked?: boolean } = {};
+        await coordinator.currentStoreBlockId("run_probe", { storeMarkerProbe: blockProbe });
+        expect(blockProbe.sawUnmarked, "an unmarked block read was not reported").toBe(true);
+
+        marked = true;
+        const markedProbe: { sawUnmarked?: boolean } = {};
+        await coordinator.readRunBlockState("run_probe", { storeMarkerProbe: markedProbe });
+        await coordinator.currentStoreBlockId("run_probe", { storeMarkerProbe: markedProbe });
+        expect(markedProbe.sawUnmarked, "a marked read was reported as unmarked").toBeUndefined();
+      } finally {
+        await store.quit();
+      }
+    }
+  );
+
+  // Catches: an unmarked run in a flag-off org reaching the store on a run-keyed read or clear, or a
+  // failing marker reader being read as "unmarked" (a false negative that would lose store edges).
+  containerTest(
+    "disabled unmarked run reads and clears skip a closed store; a failing marker reader consults it",
+    async ({ prisma, redisOptions }) => {
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      const unmarked = routing(prisma, store, {
+        isStoreEnabled: () => false,
+        mightHaveStoreBlockers: async () => false,
+      });
+      const failingMarker = routing(prisma, store, {
         isStoreEnabled: () => false,
         mightHaveStoreBlockers: async () =>
           (await coordinatorRedis(store).get("disabled-marker")) !== null,
       });
       try {
         await store.quit();
-        expect(await coordinator.readRunBlockState("run_never_enabled")).toEqual([]);
-        expect(await coordinator.clearRunBlockState({ runId: "run_never_enabled" })).toEqual({
+        expect(await unmarked.readRunBlockState("run_never_enabled")).toEqual([]);
+        expect(await unmarked.clearRunBlockState({ runId: "run_never_enabled" })).toEqual({
           count: 0,
         });
+        await expect(failingMarker.readRunBlockState("run_never_enabled")).rejects.toThrow(
+          "Connection is closed"
+        );
+        await expect(
+          failingMarker.clearRunBlockState({ runId: "run_never_enabled" })
+        ).rejects.toThrow("Connection is closed");
       } finally {
         await store.quit();
       }

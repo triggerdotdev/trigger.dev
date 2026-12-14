@@ -36,7 +36,7 @@ export type WaitpointEngine = Pick<
   | "getStoreWaitpointRelatedRunIdsSnapshot"
   | "listStoreManualWaitpoints"
   | "canReadStoreManualWaitpoints"
-> & { waitpointSystem: Pick<RunEngine["waitpointSystem"], "isWaitpointStoreEnabled"> };
+> & { waitpointSystem: Pick<RunEngine["waitpointSystem"], "isStoreRoutingWired"> };
 
 export type WaitpointToolsDeps = {
   engine?: () => Promise<WaitpointEngine>;
@@ -59,15 +59,9 @@ export function logWaitpointToolError(tool: string, error: unknown) {
 
 export type WaitpointScope = { organizationId: string; projectId: string; environmentId: string };
 
-export async function isStoreWaitpoint(
-  engine: WaitpointEngine,
-  waitpointId: string,
-  organizationId: string
-) {
-  return (
-    (await engine.waitpointSystem.isWaitpointStoreEnabled(organizationId)) &&
-    isStoreDateTimeWaitpoint(waitpointId)
-  );
+// Routed by id shape, not the org flag, so a token minted before the flag went off stays readable.
+export function isStoreWaitpoint(engine: WaitpointEngine, waitpointId: string) {
+  return engine.waitpointSystem.isStoreRoutingWired && isStoreDateTimeWaitpoint(waitpointId);
 }
 
 async function connectedRuns(
@@ -258,11 +252,7 @@ export function createWaitpointsTools({
                 throw error;
               });
             if (!token) return null;
-            const storeDateTime = await isStoreWaitpoint(
-              waitpointEngine,
-              id,
-              environment.organizationId
-            );
+            const storeDateTime = isStoreWaitpoint(waitpointEngine, id);
             return {
               token,
               ...(await connectedRuns(

@@ -35,9 +35,7 @@ export class BatchSystem {
       //this will debounce the call
       id: `tryCompleteBatch:${batchId}`,
       job: "tryCompleteBatch",
-      payload: (await this.waitpointSystem.isWaitpointStoreEnabled(organizationId))
-        ? { batchId, organizationId }
-        : { batchId },
+      payload: { batchId, organizationId },
       availableAt: new Date(Date.now() + 200),
     });
   }
@@ -64,9 +62,7 @@ export class BatchSystem {
     await this.$.worker.enqueue({
       id: `expireBatch:${batchId}`,
       job: "expireBatch",
-      payload: (await this.waitpointSystem.isWaitpointStoreEnabled(organizationId))
-        ? { batchId, organizationId }
-        : { batchId },
+      payload: { batchId, organizationId },
       availableAt,
     });
   }
@@ -143,10 +139,9 @@ export class BatchSystem {
         }
       }
 
+      // The batch's own store id, not the org flag, so a store batch still expires after a rollback.
       const native =
-        this.waitpointSystem.isStoreRoutingWired &&
-        (await this.waitpointSystem.isStoreRoutingEnabled(organizationId)) &&
-        batchStoreWaitpointId(batch.options);
+        this.waitpointSystem.isStoreRoutingWired && batchStoreWaitpointId(batch.options);
       const waitpoint = native
         ? undefined
         : await this.$.runStore.findWaitpoint(
@@ -285,10 +280,8 @@ export class BatchSystem {
     organizationId?: string,
     options?: unknown
   ): Promise<void> {
-    const native =
-      this.waitpointSystem.isStoreRoutingWired &&
-      (await this.waitpointSystem.isStoreRoutingEnabled(organizationId)) &&
-      batchStoreWaitpointId(options);
+    // The batch's own store id, not the org flag, so a store batch still resumes after a rollback.
+    const native = this.waitpointSystem.isStoreRoutingWired && batchStoreWaitpointId(options);
     if (native) {
       if (
         !(await this.waitpointSystem.completeBatchWaitpoint({

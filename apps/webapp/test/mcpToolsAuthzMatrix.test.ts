@@ -54,7 +54,11 @@ vi.mock("~/db.server", async () => {
 });
 vi.mock("~/v3/runEngine.server", () => ({
   engine: {
-    waitpointSystem: { isWaitpointStoreEnabled: async () => false },
+    waitpointSystem: {
+      isWaitpointStoreEnabled: async () => false,
+      isStoreRoutingWired: false,
+      ownsStoreWaitpoint: () => false,
+    },
     canReadStoreManualWaitpoints: () => false,
     lengthOfQueues: async () => ({}),
     currentConcurrencyOfQueues: async () => ({}),

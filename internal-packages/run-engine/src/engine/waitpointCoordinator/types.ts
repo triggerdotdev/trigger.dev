@@ -32,8 +32,12 @@ export type WaitpointMintContext = {
  * Optional trusted org context for a run-keyed operation. The router checks the organization's current
  * flag before consulting the individual run's durable storage marker. Legacy coordinators ignore it.
  */
+/** Receives the marker decision a run-keyed read actually used: true if any read treated the run as unmarked. */
+export type StoreMarkerProbe = { sawUnmarked?: boolean };
+
 export type RunKeyedRoutingContext = {
   organizationId?: string;
+  storeMarkerProbe?: StoreMarkerProbe;
 };
 
 /** Identify the registration to check. Hold the parent run lock when reading its proof. */
@@ -353,6 +357,7 @@ export type AcknowledgeResumeParams = {
 /** Context a run-keyed store-block read forwards, so a routing coordinator can skip a unmarked run. */
 export type CurrentBlockContext = {
   organizationId?: string;
+  storeMarkerProbe?: StoreMarkerProbe;
 };
 
 /**
@@ -575,6 +580,8 @@ export type AssociatedWaitpointData = {
 
 export type CreateBatchWaitpointParams = {
   requireStore?: boolean;
+  /** The batch's store id is already committed: finish publishing it even with the org flag off. */
+  committed?: boolean;
   batchId: string;
   environmentId: string;
   projectId: string;

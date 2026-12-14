@@ -92,9 +92,10 @@ describe("dashboardDateTimeWaitpoint.server", () => {
         expect(
           await resolveDashboardDateTimeWaitpoint({ ...scope, projectId: "other-project" }, engine)
         ).toBeNull();
+        // Environment and project are the tenant fence; the org flag no longer gates existing tokens.
         expect(
           await resolveDashboardDateTimeWaitpoint({ ...scope, organizationId: "other-org" }, engine)
-        ).toBeNull();
+        ).toMatchObject({ id: waitpoint.id });
 
         await skipDashboardDateTimeWaitpoint(waitpoint.id, env.organization.id, engine);
         const skipped = await resolveDashboardDateTimeWaitpoint(scope, engine);
@@ -217,15 +218,17 @@ describe("dashboardDateTimeWaitpoint.server", () => {
         expect(
           await prisma.waitpoint.findFirst({ where: { id: legacy.waitpoint.id } })
         ).toMatchObject({ status: "COMPLETED", completedAfter: deadline });
-        // Disabled/cross-org rejection must work even after the real store is unavailable.
-        await store.quit();
-        expect(await resolveDashboardDateTimeWaitpoint(scope, engine)).toBeNull();
+        // With the flag off, an existing store token is still served by its id.
+        expect(await resolveDashboardDateTimeWaitpoint(scope, engine)).toMatchObject({
+          id: waitpoint.id,
+          status: "COMPLETED",
+        });
         expect(await resolveDashboardWaitpointRelatedRuns(relationScope, engine, runStore)).toEqual(
           []
         );
-        expect(
-          await resolveDashboardDateTimeWaitpoint({ ...scope, organizationId: "other-org" }, engine)
-        ).toBeNull();
+        // An unavailable store fails closed: the read throws rather than returning a token.
+        await store.quit();
+        await expect(resolveDashboardDateTimeWaitpoint(scope, engine)).rejects.toThrow();
       } finally {
         await engine.quit();
         await store.quit();

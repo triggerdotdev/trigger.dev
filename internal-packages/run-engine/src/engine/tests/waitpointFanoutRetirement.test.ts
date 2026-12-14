@@ -441,18 +441,20 @@ describe("durable DATETIME fanout retirement", () => {
     }
   );
 
+  // Catches: delivery of an existing store source stopping, or completing through Postgres, once
+  // the waitpoint store flag is turned off, or a missing RUN publication being retired early.
   containerTestWithIsolatedRedis(
-    "disabled delivery issues zero native commands and missing RUN publication still retries",
+    "delivery drains store sources whatever the flag and missing RUN publication still retries",
     async ({ prisma, redisOptions }) => {
       const off = await harness(prisma, redisOptions, false);
       const id = generateWaitpointId("DATETIME");
       try {
         await off.arm(id);
         await off.deliver(await off.worker.queue.getJob(off.jobId(id)));
-        // Native-shaped completion stays on its original disabled legacy/error path.
-        expect(await off.complete(id)).toBeInstanceOf(Error);
-        await off.probe.ping(); // Drain preceding server command observations.
-        expect(off.nativeCommands()).toBe(0);
+        // A missing published DATETIME source is retired, exactly as with the flag on.
+        expect(await off.worker.queue.getJob(off.jobId(id))).toBeNull();
+        // A store-format id completes in the store, never in Postgres.
+        expect(await off.complete(id)).toBeInstanceOf(WaitpointNotFoundError);
       } finally {
         await off.close();
       }
@@ -477,7 +479,6 @@ describe("durable DATETIME fanout retirement", () => {
           entered = true;
           await blocked;
         });
-        const nativeBefore = on.nativeCommands();
         let delivery: Promise<void> | undefined;
         try {
           await expect
@@ -486,21 +487,12 @@ describe("durable DATETIME fanout retirement", () => {
               message: "DATETIME admission lock was never held",
             })
             .toBe(true);
-          const before = on.flagEvaluations();
           delivery = on.deliver(item);
-          await expect
-            .poll(on.flagEvaluations, {
-              timeout: 2_000,
-              message: "queued delivery never checked its enabled gate",
-            })
-            .toBeGreaterThan(before);
+          // Turning the flag off while a delivery is queued does not stop it draining.
           on.setEnabled(false);
           release();
           await holder;
           await delivery;
-          await on.probe.ping();
-          expect(on.nativeCommands()).toBe(nativeBefore);
-          await on.worker.queue.ack(item.id, item.deduplicationKey);
           expect(await on.worker.queue.getJob(on.jobId(dateTime))).toBeNull();
         } finally {
           release();

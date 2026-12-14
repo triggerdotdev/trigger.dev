@@ -88,11 +88,20 @@ export type CrossSeamGuardHook = (input: {
 export type DeploymentStatusMode = "off" | "shadow" | "enforce";
 
 export type RunEngineOptions = {
-  /** Independent of snapshot residency. Omitted means the existing Postgres waitpoint behavior. */
+  /**
+   * Gates admission only: new store mints and marking an unmarked run. Existing store state is routed
+   * by waitpoint id or the run's marker, so turning this off never strands waiting runs. Independent
+   * of snapshot residency. Omitted means the existing Postgres waitpoint behavior.
+   */
   waitpointStoreEnabled?: (
     organizationId: string,
     organizationFlags?: unknown
   ) => boolean | Promise<boolean>;
+  /**
+   * False only for an org that can hold no store-marked run, so its run-keyed work reads no marker
+   * while the flag is off. Omitted means every org may.
+   */
+  waitpointStoreMayHaveMarkedRuns?: (organizationId: string) => boolean | Promise<boolean>;
   /**
    * An organization's flags as readers should see them, given its stored `featureFlags`. Omitted
    * means the stored value as it is. The engine reads org flags only through this.

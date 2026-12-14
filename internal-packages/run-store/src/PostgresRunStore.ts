@@ -47,6 +47,7 @@ import { isReadReplicaClient } from "./readReplicaClient.js";
 import type { TaskRunError } from "@trigger.dev/core/v3/schemas";
 import type { ShardKey } from "@trigger.dev/core/v3/isomorphic";
 import type { SnapshotReadContext, SnapshotRoute, SnapshotRouteWire } from "./snapshotResidency.js";
+import { metadataForCompletedWaitpoints } from "./snapshotResidency.js";
 
 // Loose delegate method shape: each generated client types delegate methods as
 // `<T>(args: PackageLocalArgs<T>) => PrismaPromise<…>` against its own nominal
@@ -1233,7 +1234,12 @@ export class PostgresRunStore implements RunStore {
             environmentType: data.snapshot.environmentType,
             projectId: data.snapshot.projectId,
             organizationId: data.snapshot.organizationId,
-            metadata: data.snapshot.snapshotMetadata,
+            // A checkpoint resume carries store results forward; the stamp keeps them readable after
+            // the org flag is turned off.
+            metadata: metadataForCompletedWaitpoints(
+              data.snapshot.snapshotMetadata,
+              data.snapshot.completedWaitpointIds
+            ) as Prisma.InputJsonValue | undefined,
             checkpointId: data.snapshot.checkpointId ?? undefined,
             batchId: data.snapshot.batchId ?? undefined,
             // Completed-waitpoint links are inserted FK-free after create (below) for BOTH schemas.
@@ -2000,6 +2006,13 @@ export class PostgresRunStore implements RunStore {
       .sort((a, b) => a.index! - b.index!)
       .map((w) => w.id);
 
+    // Store-format completed waitpoints have no Postgres row for the join; the stamp lets reads
+    // hydrate them without consulting the org flag.
+    const snapshotMetadata = metadataForCompletedWaitpoints(
+      input.snapshotMetadata ?? snapshot.metadata,
+      completedWaitpoints?.map((w) => w.id)
+    ) as Prisma.InputJsonValue | undefined;
+
     // Redis-only: no row is written and the decorator owns the document. Echo the input in the shape
     // the caller expects, so every caller of this method keeps working while Postgres holds nothing.
     if (!this.#writesSnapshot(input.writeSnapshotRow)) {
@@ -2027,7 +2040,7 @@ export class PostgresRunStore implements RunStore {
         checkpointId: checkpointId ?? null,
         workerId: workerId ?? null,
         runnerId: runnerId ?? null,
-        metadata: input.snapshotMetadata ?? snapshot.metadata ?? null,
+        metadata: snapshotMetadata ?? null,
         completedWaitpointOrder: completedWaitpointOrder ?? [],
         isValid: !error,
         error: error ?? null,
@@ -2061,7 +2074,7 @@ export class PostgresRunStore implements RunStore {
       checkpointId,
       workerId,
       runnerId,
-      metadata: input.snapshotMetadata ?? snapshot.metadata ?? undefined,
+      metadata: snapshotMetadata ?? undefined,
       // Completed-waitpoint links are inserted FK-free after create (below) for BOTH schemas, so a
       // cross-DB (NEW-resident) token can be recorded without a Prisma `connect` existence check.
       completedWaitpointOrder,

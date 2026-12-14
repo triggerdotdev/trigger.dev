@@ -99,9 +99,9 @@ describe("storeRunWaitpointLifecycle", () => {
                 console.log(
                   `legacy flag SQL wired=${wired} associated=${associated} outcome=${outcome}: ${count}`
                 );
-                expect(count).toBe(
-                  wired ? (outcome === "success" ? 2 : 1) + Number(associated) : 1
-                );
+                // Unwired: none (the marker check short-circuits and completion never reads the
+                // flag). Wired: one hydrating latest-snapshot read; association adds none.
+                expect(count).toBe(wired ? 1 : 0);
                 if (waitpoint) {
                   const completed = await prisma.waitpoint.findUniqueOrThrow({
                     where: { id: waitpoint.id },
@@ -507,7 +507,8 @@ describe("storeRunWaitpointLifecycle", () => {
             taskIdentifier: "child-task",
           });
           if (window === "lazy") {
-            // Enable planning and prearm; rollback at the router's publication check.
+            // Enable planning and prearm; rollback before the unmarked child is marked, so the
+            // marking step refuses it (the router no longer rechecks the flag for a marked run).
             allowedFlagReads = 3;
             await expect(
               engine.getOrCreateRunWaitpoint({
@@ -517,7 +518,7 @@ describe("storeRunWaitpointLifecycle", () => {
                 organizationId: env.organization.id,
                 blockingParentRunId: parent.id,
               })
-            ).rejects.toThrow("Existing store waitpoint association is disabled");
+            ).rejects.toThrow("Waitpoint store was disabled before marking the run");
           } else {
             const { plan } = await engine.waitpointSystem.planRunAssociatedWaitpoint({
               anchorRunId: child.id,

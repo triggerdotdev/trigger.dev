@@ -527,6 +527,72 @@ describe("DATETIME/MANUAL waitpoint co-location with the owning run (two physica
     }
   );
 
+  // Catches: after the flag is off, a standalone token retry returning another placement's waitpoint
+  // (a run-owned timer) that reserved the same raw key, instead of the token's own.
+  twoDbEngineTest(
+    "a standalone token retry after the flag is off reads its own placement before others",
+    async ({ prisma14, prisma17, uri14, uri17, redisOptions }) => {
+      const p14 = prisma14 as unknown as PrismaClient;
+      const legacyLane = registerTestKeyLane(p14, uri14);
+      const runOpsUrl = new URL(uri17);
+      runOpsUrl.searchParams.set("connection_limit", String(WAITPOINT_KEY_TRANSACTION_POOL_SIZE));
+      const runOpsLane = new WaitpointKeyTransactionLane(
+        () =>
+          new RunOpsPrismaClient({ datasources: { db: { url: runOpsUrl.toString() } } }) as never
+      );
+      registerWaitpointKeyTransactionLane(prisma17, runOpsLane);
+      const router = makeRouter(p14, prisma17);
+      const snapshots = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60000 });
+      const store = new WaitpointStoreCoordinator({ redisOptions });
+      let enabled = true;
+      const engine = makeEngine(p14, redisOptions, {
+        runStore: router,
+        store,
+        snapshotStore: snapshots,
+        workerDisabled: true,
+        isWaitpointStoreEnabled: () => enabled,
+      });
+      try {
+        const runId = `run_${"q".repeat(24)}01`;
+        const env = await seedExecutingRunOpsRun(p14, router, runId, "order");
+        const scope = {
+          environmentId: env.environment.id,
+          projectId: env.project.id,
+          organizationId: env.organization.id,
+        };
+        const token = () =>
+          engine.createManualWaitpoint({
+            ...scope,
+            idempotencyKey: "shared",
+            standaloneResidency: "LEGACY",
+            standaloneStoreEligible: true,
+          });
+        const original = await token();
+        const timer = await engine.createDateTimeWaitpoint({
+          ...scope,
+          runId,
+          completedAfter: new Date(Date.now() + 60_000),
+          idempotencyKey: "shared",
+        });
+        expect(timer.waitpoint.id).not.toBe(original.waitpoint.id);
+
+        enabled = false;
+
+        const retried = await token();
+        expect(retried.waitpoint.id, "the token retry got another placement's waitpoint").toBe(
+          original.waitpoint.id
+        );
+        expect(retried.isCached).toBe(true);
+      } finally {
+        await engine.quit();
+        await store.quit();
+        await snapshots.quit();
+        await legacyLane.close();
+        await runOpsLane.close();
+      }
+    }
+  );
+
   twoDbEngineTest(
     "the keyed store read finds a waiter under another placement only when W1 is on",
     async ({ prisma14, prisma17, uri14, uri17, redisOptions }) => {

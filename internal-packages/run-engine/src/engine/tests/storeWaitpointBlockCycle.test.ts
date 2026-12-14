@@ -24,8 +24,9 @@ import {
 } from "./utils/storeWaitpointBlockCycle.setup.js";
 
 describe("Store waitpoint block cycle: identity", () => {
+  // Catches: a rollback that strands a marked run's store block, or lets an unmarked run touch the store.
   containerTestWithIsolatedRedis(
-    "RUN MARKER: rollback restores the legacy path without touching existing store state",
+    "RUN MARKER: rollback drains a marked run through the store and keeps unmarked runs off it",
     async ({ prisma, redisOptions }) => {
       const snapshotStore = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60_000 });
       const store = await createTestStore(redisOptions);
@@ -72,27 +73,50 @@ describe("Store waitpoint block cycle: identity", () => {
         ).toBe(true);
         const beforeRollback = await store.readBlockState(run.id);
         enabled = false;
+        // The unmarked run stays on the dark path: the denied store proves it is never touched.
         await disableStoreAccess(store);
         await engine.waitpointSystem.continueRunIfUnblocked({
           runId: other.id,
           organizationId: env.organization.id,
         });
+        await restoreStoreAccess(store);
+        // The marked run keeps its store block after rollback and drains through the store.
         await engine.waitpointSystem.continueRunIfUnblocked({
           runId: run.id,
           organizationId: env.organization.id,
         });
-        await expect(
-          engine.waitpointSystem.completeWaitpoint({
-            id: wp,
-            organizationId: env.organization.id,
-          })
-        ).rejects.toThrow("Waitpoint not found");
-        await expect(blockStore(engine, block)).rejects.toThrow("foreign key constraint");
+        expect(await store.readBlockState(run.id)).toEqual(beforeRollback);
+        await engine.waitpointSystem.completeWaitpoint({
+          id: wp,
+          organizationId: env.organization.id,
+        });
+        // This harness wires no fanout worker; deliver as the worker would, then resume.
+        await store.deliverCompletion({
+          runId: run.id,
+          blockId: "marker_block",
+          waitpointId: wp,
+          completion: {
+            completedAt: new Date().toISOString(),
+            outputType: "application/json",
+            outputIsError: false,
+            output: null,
+          },
+        });
+        await engine.waitpointSystem.continueRunIfUnblocked({
+          runId: run.id,
+          organizationId: env.organization.id,
+        });
+        expect((await store.readBlockState(run.id)).blockId).toBeUndefined();
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await engine.getRunExecutionData({ runId: run.id }))?.snapshot.executionStatus
+            ).toBe("EXECUTING"),
+          { timeout: 10_000, interval: 100 }
+        );
         expect(await prisma.waitpoint.count({ where: { id: wp } })).toBe(0);
         expect(await prisma.taskRunWaitpoint.count({ where: { taskRunId: run.id } })).toBe(0);
-        await restoreStoreAccess(store);
-        expect(await store.readBlockState(run.id)).toEqual(beforeRollback);
-        // Retain existing data, but disabled routing does not drain it or mark unrelated runs.
+        // Rollback never marks an unrelated run.
         expect(
           hasStoreWaitpoints(
             (await prisma.taskRun.findFirstOrThrow({ where: { id: other.id } })).annotations

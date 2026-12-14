@@ -122,9 +122,7 @@ const { action } = createActionApiRoute(
     // Get first, complete, then delete — so the mapping survives if completeWaitpoint throws
     const waitpointId = await getInputStreamWaitpoint(params.runId, params.streamId);
     if (waitpointId) {
-      const parsed = (await engine.waitpointSystem.isWaitpointStoreEnabled(
-        authentication.environment.organization.id
-      ))
+      const parsed = engine.waitpointSystem.isStoreRoutingWired
         ? parseWaitpointId(waitpointId)
         : undefined;
       const storeToken =

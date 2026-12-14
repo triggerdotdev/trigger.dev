@@ -74,6 +74,7 @@ vi.mock("~/services/routeBuilders/apiBuilder.server", () => ({
 
 vi.mock("~/v3/runEngine.server", () => ({
   engine: {
+    waitpointSystem: { isStoreRoutingWired: false },
     blockRunWithWaitpoint: vi.fn(async (args: Record<string, unknown>) => {
       H.engineCalls.push(args);
       return {};

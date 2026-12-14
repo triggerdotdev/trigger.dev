@@ -16,7 +16,7 @@ import {
   executionResultFromSnapshot,
 } from "./executionSnapshotSystem.js";
 import type { SystemResources } from "./systems.js";
-import { snapshotRouteFromSnapshot } from "@internal/run-store";
+import { hasStoreWaitpoints, snapshotRouteFromSnapshot } from "@internal/run-store";
 import { LatestExecutionSnapshotNotFoundError, ServiceValidationError } from "../errors.js";
 import type { EnqueueSystem } from "./enqueueSystem.js";
 import { cycleAnchorSnapshotId } from "./waitpointSystem.js";
@@ -292,28 +292,29 @@ export class CheckpointSystem {
           checkpoint: taskRunCheckpoint,
         } satisfies CreateCheckpointResult;
       } else {
-        // An unwired capability check returns false synchronously.
-        const storeEnabled =
+        // Keep the cycle anchor whenever registration may take the store path: the flag is on, or the
+        // run is already marked (it keeps its store waits after the flag is turned off).
+        const keepCycleAnchor =
           (snapshot.executionStatus === "EXECUTING_WITH_WAITPOINTS" ||
             snapshot.executionStatus === "SUSPENDED") &&
-          this.options.waitpointStoreEnabled?.(env.organizationId);
+          (hasStoreWaitpoints(run.annotations) ||
+            (await this.options.waitpointStoreEnabled?.(env.organizationId)) === true);
         //create a new execution snapshot, with the checkpoint
         const newSnapshot = await this.executionSnapshotSystem.createExecutionSnapshot(prisma, {
           run,
           snapshot: {
             executionStatus: "SUSPENDED",
             description: "Run was suspended after creating a checkpoint.",
-            metadata:
-              storeEnabled && (await storeEnabled) === true
-                ? {
-                    ...(snapshot.metadata &&
-                    typeof snapshot.metadata === "object" &&
-                    !Array.isArray(snapshot.metadata)
-                      ? snapshot.metadata
-                      : {}),
-                    waitpointCycleAnchor: cycleAnchorSnapshotId(snapshot),
-                  }
-                : snapshot.metadata,
+            metadata: keepCycleAnchor
+              ? {
+                  ...(snapshot.metadata &&
+                  typeof snapshot.metadata === "object" &&
+                  !Array.isArray(snapshot.metadata)
+                    ? snapshot.metadata
+                    : {}),
+                  waitpointCycleAnchor: cycleAnchorSnapshotId(snapshot),
+                }
+              : snapshot.metadata,
           },
           previousSnapshotId: snapshot.id,
           previousSnapshot: snapshot,

@@ -39,9 +39,8 @@ const { action, loader } = createActionApiRoute(
       //check permissions
       // The store routes by the waitpointId's residency (id shape) and probes both stores, so a
       // standalone token and a run-owned co-located waitpoint both resolve off the owning replica.
-      const parsed = (await engine.waitpointSystem.isWaitpointStoreEnabled(
-        authentication.environment.organization.id
-      ))
+      // Routed by id shape, not the org flag, so a token minted before the flag went off still resolves.
+      const parsed = engine.waitpointSystem.isStoreRoutingWired
         ? parseWaitpointId(waitpointId)
         : undefined;
       let waitpoint;

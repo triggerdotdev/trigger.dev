@@ -8,7 +8,16 @@ import type {
   RunStore,
   SnapshotReadWaitpoint,
 } from "./types.js";
-import { snapshotRouteFromSnapshot, type SnapshotReadContext } from "./snapshotResidency.js";
+import {
+  snapshotLinksStoreWaitpoints,
+  snapshotRouteFromSnapshot,
+  type SnapshotReadContext,
+} from "./snapshotResidency.js";
+
+type HydrationTarget = Pick<
+  LatestExecutionSnapshotRead,
+  "id" | "runId" | "organizationId" | "environmentId" | "metadata"
+> & { completedWaitpoints: readonly { id: string }[] };
 
 export type WaitpointResultReadContext = {
   runId: string;
@@ -33,12 +42,25 @@ export class CompletedWaitpointHydratingRunStore extends DelegatingRunStore {
     super(delegate);
   }
 
-  async #hydrate(snapshot: LatestExecutionSnapshotRead): Promise<void> {
-    // Disabled reads skip residency parsing as well as all hydration queries and processing.
-    if (!(await this.options.isEnabled(snapshot.organizationId))) return;
+  async #hydrate(snapshot: LatestExecutionSnapshotRead, force = false): Promise<void> {
+    // Disabled reads skip residency parsing as well as all hydration queries and processing. A
+    // snapshot stamped with store completed waitpoints still hydrates after the flag is turned off.
+    if (
+      !force &&
+      !snapshotLinksStoreWaitpoints(snapshot.metadata) &&
+      !(await this.options.isEnabled(snapshot.organizationId))
+    )
+      return;
+    const recovered = await this.#missingStoreResults(snapshot);
+    if (recovered.length > 0) {
+      snapshot.completedWaitpoints = [...snapshot.completedWaitpoints, ...recovered];
+    }
+  }
+
+  async #missingStoreResults(snapshot: HydrationTarget): Promise<SnapshotReadWaitpoint[]> {
     const route = snapshotRouteFromSnapshot(snapshot);
     // MemoryDB-primary reads already resolve their complete authoritative cycle.
-    if (route.residency === "redis-primary") return;
+    if (route.residency === "redis-primary") return [];
     const present = new Set(snapshot.completedWaitpoints.map((w) => w.id));
     const ids = await this.delegate.findSnapshotCompletedWaitpointIds(
       snapshot.id,
@@ -51,7 +73,7 @@ export class CompletedWaitpointHydratingRunStore extends DelegatingRunStore {
     const missing = [...new Set(ids)].filter(
       (id) => !present.has(id) && parseWaitpointId(id).format !== "legacy"
     );
-    if (missing.length === 0) return;
+    if (missing.length === 0) return [];
     const recovered = await this.options.resolve(missing, {
       runId: snapshot.runId,
       organizationId: snapshot.organizationId,
@@ -61,10 +83,7 @@ export class CompletedWaitpointHydratingRunStore extends DelegatingRunStore {
     if (byId.size !== missing.length || missing.some((id) => !byId.has(id))) {
       throw new Error(`Incomplete shared waitpoint results for snapshot ${snapshot.id}`);
     }
-    snapshot.completedWaitpoints = [
-      ...snapshot.completedWaitpoints,
-      ...missing.map((id) => byId.get(id)!),
-    ];
+    return missing.map((id) => byId.get(id)!);
   }
 
   override async findLatestExecutionSnapshot(
@@ -86,6 +105,17 @@ export class CompletedWaitpointHydratingRunStore extends DelegatingRunStore {
     return snapshot;
   }
 
+  /**
+   * The store results a marked run's pre-stamp snapshot lacks, which a flag-off read skips; none if
+   * it is stamped. Ignores the flag, so a flip between the read and this cannot skip both.
+   */
+  async storeResultsMissingFromUnstampedSnapshot(
+    snapshot: HydrationTarget
+  ): Promise<SnapshotReadWaitpoint[]> {
+    if (snapshotLinksStoreWaitpoints(snapshot.metadata)) return [];
+    return this.#missingStoreResults(snapshot);
+  }
+
   override async findExecutionSnapshot<T extends Prisma.TaskRunExecutionSnapshotFindFirstArgs>(
     args: Prisma.SelectSubset<T, Prisma.TaskRunExecutionSnapshotFindFirstArgs>,
     client?: ReadClient,
@@ -93,8 +123,9 @@ export class CompletedWaitpointHydratingRunStore extends DelegatingRunStore {
   ): Promise<Prisma.TaskRunExecutionSnapshotGetPayload<T> | null> {
     const snapshot = await this.delegate.findExecutionSnapshot(args, client, organizationId);
     // Full include preserves the snapshot's own tenant context; scalar/select queries pass through.
+    // Only polling reads a full include, after finding store links, so hydrate even unstamped ones.
     if (snapshot && args.include?.completedWaitpoints === true && !args.select) {
-      await this.#hydrate(snapshot as unknown as LatestExecutionSnapshotRead);
+      await this.#hydrate(snapshot as unknown as LatestExecutionSnapshotRead, true);
     }
     return snapshot;
   }

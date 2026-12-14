@@ -45,6 +45,8 @@ export type RetryOutcome =
       usageDurationMs: number;
       costInCents: number;
       machinePreset: string | null;
+      // From the same primary read, so attemptFailed can correct a stale cached store marker.
+      annotations: unknown;
     };
 
 export async function retryOutcomeFromCompletion(
@@ -82,6 +84,7 @@ export async function retryOutcomeFromCompletion(
       usageDurationMs: oomResult.usageDurationMs,
       costInCents: oomResult.costInCents,
       machinePreset: oomResult.machinePreset,
+      annotations: oomResult.annotations,
     };
   }
 
@@ -152,6 +155,7 @@ export async function retryOutcomeFromCompletion(
       usageDurationMs: run.usageDurationMs,
       costInCents: run.costInCents,
       machinePreset: run.machinePreset,
+      annotations: run.annotations,
     };
   }
 
@@ -163,6 +167,7 @@ export async function retryOutcomeFromCompletion(
     usageDurationMs: run.usageDurationMs,
     costInCents: run.costInCents,
     machinePreset: run.machinePreset,
+    annotations: run.annotations,
   };
 }
 
@@ -201,6 +206,7 @@ async function retryOOMOnMachine(
       usageDurationMs: number;
       costInCents: number;
       machinePreset: string | null;
+      annotations: unknown;
     }
   | undefined
 > {
@@ -215,6 +221,7 @@ async function retryOOMOnMachine(
           lockedRetryConfig: true,
           usageDurationMs: true,
           costInCents: true,
+          annotations: true,
         },
       },
       prisma
@@ -251,6 +258,7 @@ async function retryOOMOnMachine(
       usageDurationMs: run.usageDurationMs,
       costInCents: run.costInCents,
       machinePreset: run.machinePreset,
+      annotations: run.annotations,
     };
   } catch (error) {
     console.error("[FailedTaskRunRetryHelper] Failed to get execution retry", {

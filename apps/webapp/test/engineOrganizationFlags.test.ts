@@ -9,7 +9,10 @@ import {
   createOrganizationFlagsReader,
   isOrganizationFlagsGraceTooShort,
 } from "~/v3/utils/organizationFlags.server";
-import { createWaitpointStoreEnabledResolver } from "~/v3/utils/waitpointStoreEnabled.server";
+import {
+  createWaitpointStoreEnabledResolver,
+  createWaitpointStoreMayHaveMarkedRunsResolver,
+} from "~/v3/utils/waitpointStoreEnabled.server";
 
 const TTL_MS = 5_000;
 const GRACE_MS = 90_000;
@@ -216,5 +219,64 @@ describe("grace boot check", () => {
     expect(check(10_001)).toBe(false);
     expect(check(10_000)).toBe(true);
     expect(check(0)).toBe(true);
+  });
+});
+
+describe("waitpoint store marked-run gate", () => {
+  function gate(orgFlags: Record<string, unknown>, globalFlags: Record<string, unknown> = {}) {
+    const db = fakeOrganizations(orgFlags);
+    const read = createOrganizationFlagsReader({
+      prisma: db.prisma,
+      ttlMs: TTL_MS,
+      maxEntries: 10,
+    });
+    return {
+      db,
+      enabled: createWaitpointStoreEnabledResolver(() => globalFlags, read, GRACE_MS),
+      mayHaveMarkedRuns: createWaitpointStoreMayHaveMarkedRunsResolver(() => globalFlags, read),
+    };
+  }
+
+  test("an org with no waitpoint store flag anywhere can hold no marked run", async () => {
+    const { mayHaveMarkedRuns } = gate({ org: { someOtherFlag: true } });
+    expect(await mayHaveMarkedRuns("org")).toBe(false);
+  });
+
+  test.each([
+    ["an explicit off override", { waitpointStoreEnabled: false }],
+    ["an on override", { waitpointStoreEnabled: true }],
+    [
+      "stamps left after its override was removed",
+      {
+        waitpointStoreEnabledPrev: false,
+        waitpointStoreEnabledFlippedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+  ])("an org with %s may hold marked runs", async (_, flags) => {
+    const { mayHaveMarkedRuns } = gate({ org: flags });
+    expect(await mayHaveMarkedRuns("org")).toBe(true);
+  });
+
+  test("any global waitpoint store flag makes every org conservative", async () => {
+    const { mayHaveMarkedRuns } = gate({ org: {} }, { waitpointStoreEnabled: false });
+    expect(await mayHaveMarkedRuns("org")).toBe(true);
+  });
+
+  test("global flags not loaded yet make every org conservative", async () => {
+    const db = fakeOrganizations({ org: {} });
+    const read = createOrganizationFlagsReader({
+      prisma: db.prisma,
+      ttlMs: TTL_MS,
+      maxEntries: 10,
+    });
+    const mayHaveMarkedRuns = createWaitpointStoreMayHaveMarkedRunsResolver(() => undefined, read);
+    expect(await mayHaveMarkedRuns("org")).toBe(true);
+  });
+
+  test("shares the enabled resolver's cached flags read", async () => {
+    const { db, enabled, mayHaveMarkedRuns } = gate({ org: {} });
+    await enabled("org");
+    await mayHaveMarkedRuns("org");
+    expect(db.state.lookups).toBe(1);
   });
 });

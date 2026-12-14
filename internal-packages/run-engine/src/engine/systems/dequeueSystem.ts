@@ -48,6 +48,7 @@ import type {
   WorkerQueueDequeueOptions,
 } from "../types.js";
 import {
+  enhanceExecutionSnapshotWithWaitpoints,
   getLatestExecutionSnapshotOrFinishedRun,
   type EnhancedExecutionSnapshot,
   type ExecutionSnapshotSystem,
@@ -57,6 +58,8 @@ import type { RunAttemptSystem } from "./runAttemptSystem.js";
 import type { PendingVersionSystem } from "./pendingVersionSystem.js";
 import type { SystemResources } from "./systems.js";
 import {
+  CompletedWaitpointHydratingRunStore,
+  hasStoreWaitpoints,
   parseSnapshotRoute,
   snapshotRouteFromSnapshot,
   type SnapshotReadContext,
@@ -583,6 +586,27 @@ export class DequeueSystem {
                   default: {
                     assertExhaustive(result);
                   }
+                }
+              }
+
+              // A checkpoint resume from a pre-stamp snapshot of a run with store waitpoints still
+              // needs its results. Plain retries carry none, so they skip the lookup.
+              if (
+                snapshot.checkpointId &&
+                this.$.runStore instanceof CompletedWaitpointHydratingRunStore &&
+                hasStoreWaitpoints(result.run.annotations)
+              ) {
+                const recovered =
+                  await this.$.runStore.storeResultsMissingFromUnstampedSnapshot(snapshot);
+                if (recovered.length > 0) {
+                  snapshot.completedWaitpoints = [
+                    ...snapshot.completedWaitpoints,
+                    ...enhanceExecutionSnapshotWithWaitpoints(
+                      snapshot,
+                      recovered,
+                      snapshot.completedWaitpointOrder
+                    ).completedWaitpoints,
+                  ];
                 }
               }
 

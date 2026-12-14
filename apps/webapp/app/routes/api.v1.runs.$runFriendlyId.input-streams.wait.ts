@@ -4,7 +4,7 @@ import {
   CreateInputStreamWaitpointRequestBody,
   type CreateInputStreamWaitpointResponseBody,
 } from "@trigger.dev/core/v3";
-import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
+import { WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { $replica } from "~/db.server";
 import { processStreamWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import { runStore } from "~/v3/runStore.server";
@@ -157,11 +157,8 @@ const { action, loader } = createActionApiRoute(
 
             // Record data is the raw user payload — no wrapper to unwrap
             const storeDateTime =
-              (await engine.waitpointSystem.isWaitpointStoreEnabled(
-                authentication.environment.organization.id
-              )) &&
-              (result.waitpoint.type === "DATETIME" || result.waitpoint.type === "MANUAL") &&
-              parseWaitpointId(result.waitpoint.id).format !== "legacy";
+              engine.waitpointSystem.ownsStoreWaitpoint(result.waitpoint.id) &&
+              (result.waitpoint.type === "DATETIME" || result.waitpoint.type === "MANUAL");
             const packet = storeDateTime
               ? await processStreamWaitpointCompletionPacket(
                   result.waitpoint.id,

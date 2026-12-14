@@ -11,7 +11,7 @@ import type { Prisma, PrismaClient } from "@trigger.dev/database";
 import { describe, expect } from "vitest";
 import { setTimeout } from "node:timers/promises";
 import { RunEngine } from "../index.js";
-import { UnclassifiableWaitpointId } from "../errors.js";
+import { StoreWaitpointWithoutStoreCoordinator, UnclassifiableWaitpointId } from "../errors.js";
 import { setupAuthenticatedEnvironment, setupBackgroundWorker } from "../tests/setup.js";
 import { WaitpointSystem } from "./waitpointSystem.js";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
@@ -261,7 +261,7 @@ describe("WaitpointSystem create/block write routing", () => {
   );
 
   containerTestWithIsolatedRedis(
-    "unwired and disabled routing preserve legacy completion, registration and continuation payloads",
+    "unwired and disabled routing keep legacy registration, route completion by id and carry the organization on continuations",
     async ({ prisma, redisOptions }) => {
       const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
       const controlOrg = await prisma.organization.create({
@@ -326,6 +326,8 @@ describe("WaitpointSystem create/block write routing", () => {
             mintPolicy: { resolveMintMode: () => "redis", isCapabilityReady: () => true },
             withLegacyRegistrationLock: (runId, operation) =>
               resources.runLock.lock("routing-test", [runId], operation),
+            // The production marker reader, as the system wires its own router.
+            mightHaveStoreBlockers: (key) => system.isRunMarked(key),
           });
           const system = new WaitpointSystem({
             ...engine.waitpointSystem["options"],
@@ -366,14 +368,14 @@ describe("WaitpointSystem create/block write routing", () => {
               client: prisma,
             };
             let beforeFlagChecks = checkedOrganizations.length;
-            if (mode === "enabled" && native) {
+            if (wired && native) {
+              // A store id routes to the store by its format, whatever the flag: no flag lookup,
+              // and the single-call seam refuses it instead of writing a Postgres edge.
               await expect(router.registerBlocks(params)).rejects.toThrow("three-step barrier");
-              expectFlagChecks(beforeFlagChecks);
-              beforeFlagChecks = checkedOrganizations.length;
               await expect(router.registerBlocksLockless(params)).rejects.toThrow(
                 "three-step barrier"
               );
-              expectFlagChecks(beforeFlagChecks);
+              expect(checkedOrganizations.slice(beforeFlagChecks)).toEqual([]);
               expect(legacyStore.calls).toEqual([]);
             } else {
               expect(await router.registerBlocks(params)).toEqual({ pendingCount: 1 });
@@ -406,10 +408,10 @@ describe("WaitpointSystem create/block write routing", () => {
             legacyStore.calls.length = 0;
             beforeFlagChecks = checkedOrganizations.length;
             const result = await system.completeWaitpoint({ id, organizationId });
-            // Native DATETIME rechecks after lock admission, before the router's mutation gate.
-            expectFlagChecks(beforeFlagChecks, native ? 3 : 2);
+            // Completion never resolves the org flag: it routes by the id.
+            expect(checkedOrganizations.slice(beforeFlagChecks)).toEqual([]);
             expect(result.status).toBe("COMPLETED");
-            const nativeDispatch = mode === "enabled" && native;
+            const nativeDispatch = wired && native;
             expect(nativeDispatch ? legacyStore.calls : destinationStore.calls).toEqual([]);
             const used = nativeDispatch ? destinationStore : legacyStore;
             expect(used.calls).toEqual([
@@ -418,9 +420,7 @@ describe("WaitpointSystem create/block write routing", () => {
               "findManyTaskRunWaitpoints",
             ]);
             const job = await resources.worker.getJob(`continueRunIfUnblocked:${run.id}`);
-            expect(job?.item).toEqual(
-              mode === "enabled" ? { runId: run.id, organizationId } : { runId: run.id }
-            );
+            expect(job?.item).toEqual({ runId: run.id, organizationId });
             await resources.worker.ack(`continueRunIfUnblocked:${run.id}`);
             if (!nativeDispatch) {
               // Complete-before-register uses the same gated payload on the immediate unblock path.
@@ -436,27 +436,32 @@ describe("WaitpointSystem create/block write routing", () => {
               });
               expectFlagChecks(beforeFlagChecks, 2);
               const immediate = await resources.worker.getJob(`continueRunIfUnblocked:${run.id}`);
-              expect(immediate?.item).toEqual(
-                mode === "enabled" ? { runId: run.id, organizationId } : { runId: run.id }
-              );
+              expect(immediate?.item).toEqual({ runId: run.id, organizationId });
               await resources.worker.ack(`continueRunIfUnblocked:${run.id}`);
               if (mode === "enabled") {
                 beforeFlagChecks = checkedOrganizations.length;
                 await system.completeWaitpoint({ id, organizationId });
-                expectFlagChecks(beforeFlagChecks);
+                expect(checkedOrganizations.slice(beforeFlagChecks)).toEqual([]);
                 const disabledJob = await resources.worker.getJob(
                   `continueRunIfUnblocked:${run.id}`
                 );
-                expect(disabledJob?.item).toEqual({ runId: run.id });
+                expect(disabledJob?.item).toEqual({ runId: run.id, organizationId });
                 await resources.worker.ack(`continueRunIfUnblocked:${run.id}`);
                 flagDisabled = false;
               }
             }
-            // Direct callers retain their own gate; the system decision is never reusable authority.
+            // Direct router completion routes by the id alone, with no flag check; a store id with
+            // no store wired fails loud rather than reaching Postgres.
             beforeFlagChecks = checkedOrganizations.length;
-            const direct = await router.complete({ waitpointId: id, organizationId });
-            expect(direct.waitpoint.status).toBe("COMPLETED");
-            expectFlagChecks(beforeFlagChecks);
+            if (!wired && native) {
+              await expect(
+                router.complete({ waitpointId: id, organizationId })
+              ).rejects.toBeInstanceOf(StoreWaitpointWithoutStoreCoordinator);
+            } else {
+              const direct = await router.complete({ waitpointId: id, organizationId });
+              expect(direct.waitpoint.status).toBe("COMPLETED");
+            }
+            expect(checkedOrganizations.slice(beforeFlagChecks)).toEqual([]);
             const missing = generateWaitpointId("DATETIME");
             legacyStore.calls.length = 0;
             destinationStore.calls.length = 0;
@@ -464,9 +469,9 @@ describe("WaitpointSystem create/block write routing", () => {
             await expect(system.completeWaitpoint({ id: missing, organizationId })).rejects.toThrow(
               "Waitpoint not found"
             );
-            // Missing native DATETIME identities follow the same admission and mutation gates.
-            expectFlagChecks(beforeFlagChecks, 3);
-            expect(mode === "enabled" ? legacyStore.calls : destinationStore.calls).toEqual([]);
+            // A missing store id routes to the store by its format, with no flag lookup.
+            expect(checkedOrganizations.slice(beforeFlagChecks)).toEqual([]);
+            expect(wired ? legacyStore.calls : destinationStore.calls).toEqual([]);
             // Unknown org and old payloads restore the original Postgres route without discovery.
             await router.clearRunBlockState({ runId: run.id, organizationId });
             expect(await router.readRunBlockState(run.id, { organizationId })).toEqual([]);

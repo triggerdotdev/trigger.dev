@@ -542,8 +542,6 @@ describe("standalone token, tag and webhook waiter placement", () => {
         shardKey: placement.shardKey,
       });
 
-      // The store look-up runs only with the waitpoint flag on, so turn it on to see its placement.
-      H.storeEnabled = true;
       await webhookWaitpoints.find({ environmentId: H.environment.id, idempotencyKey: "key_1" });
 
       expect(H.findWaitpoint.mock.calls[0][2]).toEqual(
@@ -555,5 +553,28 @@ describe("standalone token, tag and webhook waiter placement", () => {
         shardKey: lookup.standaloneShardKey,
       }).toEqual({ residency: placement.residency, shardKey: placement.shardKey });
     }
+  });
+
+  // Catches: a webhook waiter retried after the flag is off missing its enabled-era store token,
+  // so it registers a second waiter under the same key.
+  it("webhook waiter find returns an enabled-era store token after the flag is off", async () => {
+    resetPlacement(PLACEMENTS[0]);
+    H.storeEnabled = false;
+    H.readExistingStoreDateTimeWaitpointByKey = vi.fn(async () => ({
+      id: "06h52e3r4udc6e37aduloa9hmw",
+      status: "WAITING",
+      completedAfter: null,
+      tags: ["webhook:ep"],
+    }));
+
+    const found = await webhookWaitpoints.find({
+      environmentId: H.environment.id,
+      idempotencyKey: "key_1",
+    });
+
+    expect(found?.id, "the flag-off lookup missed the enabled-era token").toBe(
+      "waitpoint_06h52e3r4udc6e37aduloa9hmw"
+    );
+    expect(found?.status).toBe("PENDING");
   });
 });

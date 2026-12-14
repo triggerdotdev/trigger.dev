@@ -291,11 +291,6 @@ const RETIRE_SOURCE = `
     end
     return 'held'
   end
-  if ARGV[9] == '1' then
-    -- A catalogued standalone MANUAL token, waiting or completed, is removed with all its slot keys.
-    redis.call('UNLINK',record,watchers,queue,fanout,KEYS[6])
-    return 'absent'
-  end
   if status == 'PENDING' then
     if ARGV[5] == 'discard-candidate' then
       local time = redis.call('TIME')
@@ -341,20 +336,13 @@ const RETIRE_SOURCE = `
   return 'retained'
 `;
 
-/** A catalogued standalone MANUAL token: rollback removes it. Run-bound tokens keep their retention. */
-function isCatalogedManual(source: z.infer<typeof sourceSchema>) {
-  if (!source.catalogMetadata || !source.record) return false;
-  const record = JSON.parse(source.record);
-  return record.type === "MANUAL" && record.standalone === true;
-}
-
 const WAITPOINT_STORE_FLAG_KEYS = [
   "waitpointStoreEnabled",
   "waitpointStoreEnabledPrev",
   "waitpointStoreEnabledFlippedAt",
 ] as const;
 
-/** Only explicit invocations construct this service; no production lifecycle caller imports it. */
+/** Explicit invocations only; cleans store state the engine's flag-off drain leaves behind. */
 export class ManualWaitpointRollbackRecovery {
   constructor(
     private readonly deps: {
@@ -489,9 +477,7 @@ export class ManualWaitpointRollbackRecovery {
     plan.sources = sources;
     plan.coverage = "bounded organization registry and completed-source discovery page";
     plan.unhandled = [
-      sources.some(isCatalogedManual)
-        ? "Only this discovery page is covered; continue all sixteen run, pending-sources and due/quarantine partitions to exhaustion. Future pending sources and live watchers are retained; permanent keyed record retention is preserved, except that standalone MANUAL tokens with a catalog entry, waiting or completed, are removed with all their records."
-        : "Only this discovery page is covered; continue all sixteen run, pending-sources and due/quarantine partitions to exhaustion. Future pending sources and live watchers are retained; permanent keyed record retention is preserved.",
+      "Only this discovery page is covered; continue all sixteen run, pending-sources and due/quarantine partitions to exhaustion. Future pending sources and live watchers are retained; permanent keyed record retention is preserved.",
       ...unknown,
     ];
     return {
@@ -777,7 +763,7 @@ export class ManualWaitpointRollbackRecovery {
                   ? "pending"
                   : "active-requires-cancellation";
               reason =
-                "Cancel through normal run lifecycle and wait for terminal status, then inspect again; age is not abandonment";
+                "Live run drains on its own with the flag off; wait for terminal status, then inspect again; age is not abandonment";
             }
           } catch (error) {
             reason = `Unknown native state; no cleanup: ${error instanceof Error ? error.message : String(error)}`;
@@ -992,8 +978,8 @@ export class ManualWaitpointRollbackRecovery {
             action = "datetime";
           else if ((await this.deps.redis.pttl(key)) > 0) action = "finite";
           else if (elapsedDeadline) action = "datetime";
-          else if (record.type === "MANUAL")
-            action = source.catalogMetadata ? "pending-manual" : "datetime";
+          // A future MANUAL token stays completable with the flag off; never complete it early.
+          else if (record.type === "MANUAL" && source.catalogMetadata) action = "pending-manual";
           else if (record.type === "BATCH" && record.completedByBatchId) {
             const batch = await this.deps.runStore.findBatchTaskRunById(record.completedByBatchId);
             if (!batch || batch.status === "COMPLETED" || batch.status === "ABORTED")
@@ -1014,13 +1000,7 @@ export class ManualWaitpointRollbackRecovery {
           }
         }
       }
-      // A removed standalone token keeps no finite catalog, so it needs no retirement job.
-      if (
-        source.catalogMetadata &&
-        source.record &&
-        action !== "discard-candidate" &&
-        !isCatalogedManual(source)
-      ) {
+      if (source.catalogMetadata && source.record && action !== "discard-candidate") {
         const keyUntil = await this.deps.redis.hget(waitpointKeys(source.waitpointId).record, "ku");
         const ttl = await this.deps.redis.pttl(waitpointKeys(source.waitpointId).record);
         const pendingPreserved =
@@ -1040,8 +1020,6 @@ export class ManualWaitpointRollbackRecovery {
           );
         }
       }
-      // Only a standalone source sends ARGV[9]; every other source sends the arguments it did before.
-      const removeManual = isCatalogedManual(source) && action !== "discard-candidate" ? ["1"] : [];
       const completion = this.naturalCompletion(plan, source);
       // A rerun can find the record already removed with its catalog; there is nothing to publish.
       if (
@@ -1070,8 +1048,7 @@ export class ManualWaitpointRollbackRecovery {
         action,
         completion,
         String(Date.parse(plan.inspectedAt)),
-        receipt ? String(receipt.acceptUntil) : "",
-        ...removeManual
+        receipt ? String(receipt.acceptUntil) : ""
       );
       if (outcome === "pending" || outcome === "live-watchers" || outcome === "held") continue;
       if (outcome !== "retained" && outcome !== "absent")
@@ -1296,7 +1273,6 @@ export class ManualWaitpointRollbackRecovery {
           if (
             !source.catalogMetadata ||
             !source.record ||
-            isCatalogedManual(source) ||
             (await this.deps.redis.pttl(waitpointKeys(source.waitpointId).record)) === -2
           )
             continue;
@@ -1467,8 +1443,7 @@ export class ManualWaitpointRollbackRecovery {
       const intentionalPending = Boolean(
         catalog && status === "PENDING" && record && JSON.parse(record).type === "MANUAL"
       );
-      const removed = isCatalogedManual(source);
-      if (catalog && ttl >= 0 && !removed && !this.deps.catalogMaintenance)
+      if (catalog && ttl >= 0 && !this.deps.catalogMaintenance)
         throw new Error(
           "Finite MANUAL catalog retention requires workerQueue scheduler configuration for verification"
         );
@@ -1487,7 +1462,6 @@ export class ManualWaitpointRollbackRecovery {
             Boolean(maintenanceAvailableAt && maintenanceAvailableAt.getTime() > Date.now())));
 
       const retained =
-        !removed &&
         record === source.record &&
         (status === source.status ||
           (source.pendingRegistryOwned &&
@@ -1504,7 +1478,8 @@ export class ManualWaitpointRollbackRecovery {
             }
           : {}),
         verified:
-          (removed ? absent === 1 && !catalog : (absent === 1 || retained) && catalogVerified) &&
+          (absent === 1 || retained) &&
+          catalogVerified &&
           (await this.deps.redis.zscore(index.due, source.waitpointId)) === null &&
           (await this.deps.redis.zscore(index.quarantine, source.waitpointId)) === null &&
           (await this.deps.redis.zscore(

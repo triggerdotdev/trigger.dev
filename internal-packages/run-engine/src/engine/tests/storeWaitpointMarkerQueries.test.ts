@@ -366,7 +366,8 @@ describe("waitpoint store run marker", () => {
     "issues no marker SQL when the organization's store is off",
     async ({ postgresContainer, redisOptions }) => {
       const { prisma, seen } = loggingPrisma(postgresContainer.getConnectionUri());
-      const h = await storeBatchHarness(prisma, redisOptions);
+      // An organization that never enabled the store, as the webapp resolves it.
+      const h = await storeBatchHarness(prisma, redisOptions, { mayHaveMarkedRuns: () => false });
       try {
         h.setStoreEnabled(false);
         const b = await setupBatchParent(h, 3);

@@ -134,8 +134,6 @@ describe("waitpoint presenter native callback URL", () => {
               callbackHash,
               {
                 resolveEnvironment: (id) => resolver.resolveAuthenticatedEnv(id),
-                isWaitpointStoreEnabled: (org) =>
-                  engine.waitpointSystem.isWaitpointStoreEnabled(org),
                 getWaitpoint: (scope) => engine.getStoreDateTimeWaitpoint(scope),
               }
             );
@@ -217,15 +215,14 @@ describe("waitpoint presenter native callback URL", () => {
       });
       try {
         const runStore = new PostgresRunStore({ prisma, readOnlyPrisma: prisma });
-        const isWaitpointStoreEnabled = (organizationId?: string) =>
-          engine.waitpointSystem.isWaitpointStoreEnabled(organizationId);
+        const isStoreWired = () => engine.waitpointSystem.isStoreRoutingWired;
         const retrieve = new ApiWaitpointPresenter(
           prisma,
           prisma,
           undefined,
           runStore,
           (scope) => engine.getStoreDateTimeWaitpoint(scope),
-          isWaitpointStoreEnabled
+          isStoreWired
         );
         // The unflagged organisation's reads must never reach MemoryDB.
         const postgresRetrieve = new ApiWaitpointPresenter(
@@ -236,7 +233,7 @@ describe("waitpoint presenter native callback URL", () => {
           () => {
             throw new Error("unflagged retrieve read MemoryDB");
           },
-          isWaitpointStoreEnabled
+          isStoreWired
         );
         const detail = new WaitpointPresenter(
           prisma,

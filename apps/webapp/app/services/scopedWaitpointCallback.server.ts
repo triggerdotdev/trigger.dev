@@ -11,12 +11,11 @@ type CallbackEnvironment = {
   organization: { id: string };
 };
 
-/** Authenticate the signed scope and gate its organization before preparing the native read. */
+/** Authenticate the signed scope before the native read. The id routes it, not the org flag. */
 export async function resolveScopedWaitpointCallback<T extends CallbackEnvironment>(
   waitpointId: string,
   hash: string,
   deps: {
-    isWaitpointStoreEnabled: (organizationId: string) => Promise<boolean>;
     resolveEnvironment: (environmentId: string) => Promise<T | null>;
     /** The environment's callback secret, tried before its root API keys. */
     serverCallbackKey?: (environment: T) => Promise<string | undefined>;
@@ -56,9 +55,6 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
     !(await verifiesWithServerKey())
   ) {
     return { error: "Invalid URL, hash doesn't match", status: 401 };
-  }
-  if (!(await deps.isWaitpointStoreEnabled(environment.organization.id))) {
-    return { error: "Waitpoint not found", status: 404 };
   }
   const waitpoint = await deps.getWaitpoint({
     waitpointId,

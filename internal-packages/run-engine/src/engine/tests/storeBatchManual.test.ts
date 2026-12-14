@@ -11,7 +11,6 @@ import {
   isStandaloneStoreWaitpoint,
 } from "../waitpointCoordinator/storeWaitpointCoordinator.js";
 import {
-  idempotencyClaimKey,
   idempotencyKey,
   idempotencyReceiptKey,
   organizationSourceReceiptKey,
@@ -243,7 +242,8 @@ describe("native batch and run-bound manual lifecycle", () => {
               catalogRetention: "finite",
             });
             expect(applied.sources[0].maintenanceAvailableAt).toBeDefined();
-            // A disabled ordinary callback is allowed to ACK. Catalog ownership must survive it.
+            // With the flag off the retire job still runs for existing store state and re-arms
+            // itself at the record's expiry, so catalog ownership stays verified.
             enabled = false;
             const consumed = await engine["worker"].getJob(maintenanceId);
             await engine["worker"]["jobs"].retireManualWaitpointCatalog({
@@ -252,7 +252,9 @@ describe("native batch and run-bound manual lifecycle", () => {
               deduplicationKey: consumed!.deduplicationKey,
             });
             await engine["worker"].queue.ack(maintenanceId, consumed!.deduplicationKey);
-            expect((await withScheduler.verify(inspected.plan)).sources[0].verified).toBe(false);
+            const reverified = (await withScheduler.verify(inspected.plan)).sources[0];
+            expect(reverified).toMatchObject({ verified: true, catalogRetention: "finite" });
+            expect(reverified.maintenanceAvailableAt).toBeDefined();
           }
           if (!permanent)
             await expect
@@ -481,9 +483,9 @@ describe("native batch and run-bound manual lifecycle", () => {
       }
     }
   );
-  // Catches: rollback completing a not-yet-due timed MANUAL with a future-dated timeout error.
+  // Catches: rollback completing a not-yet-due MANUAL early, while it is still reachable with the flag off.
   containerTest(
-    "rollback keeps success for a future MANUAL deadline seen without a catalog manifest",
+    "rollback keeps a future MANUAL deadline seen without a catalog manifest pending and completable",
     async ({ prisma, redisOptions }) => {
       const redis = createRedisClient(redisOptions);
       const store = new WaitpointStoreCoordinator({ redisOptions });
@@ -523,11 +525,23 @@ describe("native batch and run-bound manual lifecycle", () => {
         expect(await redis.pttl(waitpointKeys(id).record)).toBe(-1);
         const result = await recovery.apply(plan, [], true, [id]);
         expect(result.errors).toEqual([]);
-        expect(result.sources.find((source) => source.waitpointId === id)?.verified).toBe(true);
-        expect(await redis.hget(waitpointKeys(id).record, "status")).toBe("COMPLETED");
+        // Kept as it was, so cleanup stays outstanding.
+        expect(result.sources.find((source) => source.waitpointId === id)?.verified).toBe(false);
+        expect(await redis.hget(waitpointKeys(id).record, "status")).toBe("PENDING");
+        expect(await redis.pttl(waitpointKeys(id).record)).toBe(-1);
+        await store.complete({
+          waitpointId: id,
+          organizationId: env.organization.id,
+          completion: {
+            completedAt: new Date().toISOString(),
+            outputType: "application/json",
+            outputIsError: false,
+            output: { inline: '{"done":true}' },
+          },
+        });
         expect((await store.readCompletedRecords([id])).get(id)?.completion).toMatchObject({
           outputIsError: false,
-          output: null,
+          output: { inline: '{"done":true}' },
         });
       } finally {
         await store.quit();
@@ -808,9 +822,9 @@ describe("native batch and run-bound manual lifecycle", () => {
       }
     }
   );
-  // Catches: rollback keeping a waiting store token, or a completed one for 14 days, so it comes back on re-enable.
+  // Catches: rollback destroying a live standalone token (waiting or completed) or touching another organization.
   containerTest(
-    "rollback removes standalone MANUAL tokens with all their records and leaves other organizations unchanged",
+    "rollback keeps standalone MANUAL tokens, waiting ones completable with the flag off, and leaves other organizations unchanged",
     async ({ prisma, redisOptions }) => {
       const snapshots = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60000 });
       const store = new WaitpointStoreCoordinator({ redisOptions });
@@ -905,9 +919,9 @@ describe("native batch and run-bound manual lifecycle", () => {
         const b1 = await unkeyed(scopeB);
         const b2 = await unkeyed(scopeB);
         await complete(b2, organizationB.id);
-        const removed = [u1, u2, u3, y1, y2];
+        const tokensA = [u1, u2, u3, y1, y2];
         const manifests = new Map<string, ManualWaitpointCatalogManifest>();
-        for (const id of [...removed, b1, b2])
+        for (const id of [...tokensA, b1, b2])
           manifests.set(
             id,
             (await store.manualCatalog.getManifest(
@@ -946,7 +960,7 @@ describe("native batch and run-bound manual lifecycle", () => {
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
         enabledA = false;
-        const windowEnd = Math.max(...removed.map((id) => manifests.get(id)!.acceptUntil));
+        const windowEnd = Math.max(...tokensA.map((id) => manifests.get(id)!.acceptUntil));
         await expect
           .poll(
             async () => {
@@ -985,7 +999,7 @@ describe("native batch and run-bound manual lifecycle", () => {
             },
           },
         });
-        const cleaned: string[] = [];
+        const retention = new Map<string, { verified: boolean; catalogRetention?: string }>();
         for (let partition = 0; partition < 16; partition++) {
           let cursor: Parameters<typeof recovery.discover>[0] | null = {
             organizationId: env.organization.id,
@@ -997,50 +1011,65 @@ describe("native batch and run-bound manual lifecycle", () => {
               await recovery.discover(cursor);
             const ids = page.plan.sources.map((source) => source.waitpointId);
             if (ids.length) {
-              expect(page.plan.unhandled[0]).toContain("standalone MANUAL tokens");
-              const applied = await recovery.apply(page.plan, [], true, ids);
-              expect(applied.errors).toEqual([]);
-              expect(applied.sources.map((source) => source.verified)).toEqual(ids.map(() => true));
+              expect(page.plan.unhandled[0]).toContain(
+                "Future pending sources and live watchers are retained"
+              );
+              expect(page.plan.unhandled[0]).not.toContain("standalone MANUAL tokens");
+              // A second apply of the same plan converges to the same result.
+              for (let run = 0; run < 2; run++) {
+                const applied = await recovery.apply(page.plan, [], true, ids);
+                expect(applied.errors).toEqual([]);
+                for (const source of applied.sources) retention.set(source.waitpointId, source);
+              }
               const verified = await recovery.verify(page.plan);
               expect(verified.errors).toEqual([]);
               expect(verified.sources.map((source) => source.verified)).toEqual(
                 ids.map(() => true)
               );
-              cleaned.push(...ids);
             }
             cursor = page.next;
           }
         }
-        expect(cleaned.sort()).toEqual([...removed].sort());
+        expect([...retention.keys()].sort()).toEqual([...tokensA].sort());
+        const waitingA = [u1, u2, y1];
+        const completedA = [u3, y2];
+        for (const id of waitingA)
+          expect(retention.get(id)).toMatchObject({
+            verified: true,
+            catalogRetention: "intentional",
+          });
+        for (const id of completedA)
+          expect(retention.get(id)).toMatchObject({ verified: true, catalogRetention: "finite" });
 
-        // T1: only per-attempt receipts remain, each with a finite expiry of at most 14 days.
-        const remaining = async (id: string) => {
-          for (const line of await leftovers(redis, [id])) {
-            const key = line.split(" ")[0]!;
-            const manifest = manifests.get(id)!;
-            expect(key, line).toBe(
-              idempotencyReceiptKey(keyScope, manifest.idempotencyKey ?? "", id)
-            );
-            const ttl = await redis.pttl(key);
-            expect(ttl).toBeGreaterThan(0);
-            expect(ttl).toBeLessThanOrEqual(DEFAULT_TERMINAL_RETENTION_MS);
-          }
-        };
-        for (const id of removed) {
-          await remaining(id);
-          expect(await store.manualCatalog.getManifest(env.organization.id, id)).toBeUndefined();
+        // T1: org A keeps every token with its catalog entry and keys. Waiting tokens stay PENDING
+        // with no expiry; completed ones keep their result for the terminal retention.
+        const read = (id: string) =>
+          engine.getStoreDateTimeWaitpoint({ ...scopeA, waitpointId: id });
+        for (const id of tokensA)
+          expect(await store.manualCatalog.getManifest(env.organization.id, id)).toEqual(
+            manifests.get(id)
+          );
+        for (const id of waitingA) {
+          expect(await read(id)).toMatchObject({ status: "PENDING" });
+          expect(await redis.pttl(waitpointKeys(id).record)).toBe(-1);
         }
-        for (const key of ["rollback-y1", "rollback-y2"]) {
-          expect(await redis.exists(idempotencyKey(keyScope, key))).toBe(0);
-          expect(await redis.exists(idempotencyClaimKey(keyScope, key))).toBe(0);
+        for (const id of completedA) {
+          expect(await read(id)).toMatchObject({ status: "COMPLETED", output: '{"done":true}' });
+          const ttl = await redis.pttl(waitpointKeys(id).record);
+          expect(ttl).toBeGreaterThan(0);
+          expect(ttl).toBeLessThanOrEqual(DEFAULT_TERMINAL_RETENTION_MS);
         }
+        for (const key of ["rollback-y1", "rollback-y2"])
+          expect(await redis.exists(idempotencyKey(keyScope, key))).toBe(1);
         const catalogA = await store.manualCatalog.list({
           organizationId: env.organization.id,
           environmentId: env.id,
           direction: "forward",
           limit: 10,
         });
-        expect(catalogA.records).toEqual([]);
+        expect(catalogA.records.map((stored) => stored.record.id).sort()).toEqual(
+          [...tokensA].sort()
+        );
 
         // T2: the other organization's records are identical.
         const afterB = await snapshotB();
@@ -1055,49 +1084,15 @@ describe("native batch and run-bound manual lifecycle", () => {
         }
         expect(afterB.list).toEqual(beforeB.list);
 
-        // T3: on again, each removed token is unknown and new tokens work.
-        enabledA = true;
-        for (const id of removed)
-          expect(await engine.getStoreDateTimeWaitpoint({ ...scopeA, waitpointId: id })).toBeNull();
-        const waiting: string[] = [];
-        let cursor: string | undefined;
-        for (let page = 0; page < 100; page++) {
-          const listed = await engine.listStoreManualWaitpoints({
-            organizationId: env.organization.id,
-            environmentId: env.id,
-            statuses: ["PENDING"],
-            direction: "forward",
-            limit: 10,
-            cursor,
-          });
-          waiting.push(...listed.waitpoints.map((waitpoint) => waitpoint.id));
-          cursor = listed.continueCursor;
-          if (!cursor) break;
+        // T3: with the flag still off, each waiting token completes once with its result.
+        for (const id of waitingA) {
+          await complete(id, env.organization.id);
+          expect(await read(id)).toMatchObject({ status: "COMPLETED", output: '{"done":true}' });
         }
-        expect(waiting.filter((id) => removed.includes(id))).toEqual([]);
-        const fresh = await engine.createManualWaitpoint({
-          ...scopeA,
-          standaloneStoreEligible: true,
-        });
-        expect(fresh.isCached).toBe(false);
-        expect(
-          await engine.getStoreDateTimeWaitpoint({ ...scopeA, waitpointId: fresh.waitpoint.id })
-        ).toMatchObject({ status: "PENDING" });
-        await complete(fresh.waitpoint.id, env.organization.id);
-        expect(
-          await engine.getStoreDateTimeWaitpoint({ ...scopeA, waitpointId: fresh.waitpoint.id })
-        ).toMatchObject({ status: "COMPLETED" });
-        const rekeyed = await engine.createManualWaitpoint({
-          ...scopeA,
-          idempotencyKey: "rollback-y1",
-          standaloneStoreEligible: true,
-          standaloneResidency: "LEGACY",
-        });
-        expect(rekeyed.isCached).toBe(false);
-        expect(rekeyed.waitpoint.id).not.toBe(y1);
 
+        // T4: leftover recovery and retirement jobs keep every token and its result.
         let leftoverJobs = 0;
-        for (const id of removed) {
+        for (const id of tokensA) {
           const recover = await engine["worker"].getJob(`recoverDateTimeWaitpoint:${id}`);
           if (recover) {
             leftoverJobs++;
@@ -1117,10 +1112,13 @@ describe("native batch and run-bound manual lifecycle", () => {
           }
         }
         expect(leftoverJobs).toBeGreaterThan(0);
-        for (const id of removed) {
-          await remaining(id);
-          expect(await engine.getStoreDateTimeWaitpoint({ ...scopeA, waitpointId: id })).toBeNull();
+        for (const id of tokensA) {
+          expect(await read(id)).toMatchObject({ status: "COMPLETED", output: '{"done":true}' });
+          expect(await store.manualCatalog.getManifest(env.organization.id, id)).toBeDefined();
         }
+
+        // T5: on again, the keyed token is still returned for its key.
+        enabledA = true;
         expect(
           await engine.createManualWaitpoint({
             ...scopeA,
@@ -1128,7 +1126,7 @@ describe("native batch and run-bound manual lifecycle", () => {
             standaloneStoreEligible: true,
             standaloneResidency: "LEGACY",
           })
-        ).toMatchObject({ isCached: true, waitpoint: { id: rekeyed.waitpoint.id } });
+        ).toMatchObject({ isCached: true, waitpoint: { id: y1, status: "COMPLETED" } });
       } finally {
         vi.useRealTimers();
         await engine.quit();
@@ -1139,11 +1137,11 @@ describe("native batch and run-bound manual lifecycle", () => {
     }
   );
 
-  // Catches: a rerun of the same plan failing on an elapsed standalone token the first run removed,
-  // and removal still requiring the workerQueue scheduler.
+  // Catches: a rerun of the same plan failing on an elapsed or completed standalone token, cleanup
+  // starting without the scheduler that retires the kept token's catalog, or an elapsed token not completing.
   for (const kind of ["elapsed", "completed"] as const)
     containerTest(
-      `rollback removes the ${kind} standalone token without a scheduler and the same plan reruns cleanly`,
+      `rollback keeps the ${kind} standalone token, needs the scheduler and the same plan reruns cleanly`,
       async ({ prisma, redisOptions }) => {
         const snapshots = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60000 });
         const store = new WaitpointStoreCoordinator({ redisOptions });
@@ -1187,15 +1185,40 @@ describe("native batch and run-bound manual lifecycle", () => {
             .toBe(true);
 
           enabled = false;
-          const recovery = new ManualWaitpointRollbackRecovery({
+          const deps = {
             flagFlipGraceMs: 90_000,
             target: "isolated-test",
             controlPlane: prisma,
             runStore: new PostgresRunStore({ prisma, readOnlyPrisma: prisma }),
             redis,
             store,
+          };
+          const noScheduler = new ManualWaitpointRollbackRecovery(deps);
+          const retireId = `retireManualWaitpointCatalog:${id}`;
+          const recovery = new ManualWaitpointRollbackRecovery({
+            ...deps,
+            catalogMaintenance: {
+              schedule: async (item, availableAt) =>
+                engine["worker"].enqueue({
+                  id: retireId,
+                  job: "retireManualWaitpointCatalog",
+                  payload: item,
+                  availableAt,
+                }),
+              scheduledAt: async (item) => {
+                const scheduled = await engine["worker"].getJob(
+                  `retireManualWaitpointCatalog:${item.waitpointId}`
+                );
+                return scheduled?.job === "retireManualWaitpointCatalog" &&
+                  scheduled.item.waitpointId === item.waitpointId &&
+                  scheduled.item.organizationId === item.organizationId &&
+                  scheduled.timestamp.getTime() > Date.now()
+                  ? scheduled.timestamp
+                  : undefined;
+              },
+            },
           });
-          const { plan } = await recovery.discover({
+          const { plan } = await noScheduler.discover({
             organizationId: env.organization.id,
             kind: "pending-sources",
             partition: fanoutPartition(id),
@@ -1203,18 +1226,39 @@ describe("native batch and run-bound manual lifecycle", () => {
           expect(plan.sources.find((source) => source.waitpointId === id)?.status).toBe(
             kind === "elapsed" ? "PENDING" : "COMPLETED"
           );
+          // The kept token's catalog needs a finite retirement, so cleanup refuses before any change.
+          const untouched = await redis.dump(waitpointKeys(id).record);
+          const rejected = await noScheduler.apply(plan, [], true, [id]);
+          expect(rejected.errors).toEqual([
+            { stage: "preflight", error: expect.stringContaining("workerQueue scheduler") },
+          ]);
+          expect(await redis.dump(waitpointKeys(id).record)).toEqual(untouched);
           for (let run = 0; run < 2; run++) {
             const applied = await recovery.apply(plan, [], true, [id]);
             expect(applied.errors).toEqual([]);
-            expect(applied.sources.find((source) => source.waitpointId === id)?.verified).toBe(
-              true
-            );
+            expect(applied.sources.find((source) => source.waitpointId === id)).toMatchObject({
+              verified: true,
+              catalogRetention: "finite",
+            });
           }
           const verified = await recovery.verify(plan);
           expect(verified.errors).toEqual([]);
           expect(verified.sources.find((source) => source.waitpointId === id)?.verified).toBe(true);
-          expect(await redis.exists(waitpointKeys(id).record)).toBe(0);
-          expect(await store.manualCatalog.getManifest(env.organization.id, id)).toBeUndefined();
+          // An elapsed token completes with its timeout; a completed one keeps its result.
+          expect(
+            await engine.getStoreDateTimeWaitpoint({ ...scope, waitpointId: id })
+          ).toMatchObject(
+            kind === "elapsed"
+              ? { status: "COMPLETED", outputIsError: true }
+              : { status: "COMPLETED", output: "done", outputIsError: false }
+          );
+          const ttl = await redis.pttl(waitpointKeys(id).record);
+          expect(ttl).toBeGreaterThan(0);
+          expect(ttl).toBeLessThanOrEqual(DEFAULT_TERMINAL_RETENTION_MS);
+          expect(await store.manualCatalog.getManifest(env.organization.id, id)).toBeDefined();
+          expect((await engine["worker"].getJob(retireId))?.timestamp.getTime()).toBeGreaterThan(
+            Date.now()
+          );
         } finally {
           vi.useRealTimers();
           await engine.quit();

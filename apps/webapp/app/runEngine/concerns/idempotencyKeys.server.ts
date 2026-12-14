@@ -600,16 +600,15 @@ export class IdempotencyKeyConcern {
 
           // A store-format waitpoint (reused or minted) needs the caller-owned block-operation identity;
           // undefined for a legacy waitpoint, which ignores it.
-          const idempotentBlockOperation =
-            (await this.engine.waitpointSystem.isWaitpointStoreEnabled(
-              request.environment.organizationId
-            ))
-              ? await this.engine.waitpointSystem.buildStoreBlockOperation({
-                  runId: parentRunInternalId,
-                  waitpointId: associatedWaitpoint!.id,
-                  organizationId: request.environment.organizationId,
-                })
-              : undefined;
+          const idempotentBlockOperation = this.engine.waitpointSystem.ownsStoreWaitpoint(
+            associatedWaitpoint!.id
+          )
+            ? await this.engine.waitpointSystem.buildStoreBlockOperation({
+                runId: parentRunInternalId,
+                waitpointId: associatedWaitpoint!.id,
+                organizationId: request.environment.organizationId,
+              })
+            : undefined;
           const blockInput: Parameters<typeof this.engine.blockRunWithWaitpoint>[0] = {
             runId: parentRunInternalId,
             waitpoints: associatedWaitpoint!.id,

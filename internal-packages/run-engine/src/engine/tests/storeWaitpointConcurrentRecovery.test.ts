@@ -23,7 +23,7 @@ vi.setConfig({ testTimeout: 60_000 });
 
 describe("storeWaitpointConcurrentRecovery", () => {
   containerTest(
-    "keyed creation and native reuse resolve the real DB flag before owning the only PG connection",
+    "keyed creation resolves the real DB flag on the only PG connection, and native reuse after rollback reads by id with no PG query",
     async ({ prisma, postgresContainer, redisOptions }) => {
       const url = new URL(postgresContainer.getConnectionUri());
       url.searchParams.set("connection_limit", "1");
@@ -76,22 +76,21 @@ describe("storeWaitpointConcurrentRecovery", () => {
         expect(cached.waitpoint.completedAfter).toEqual(args.completedAfter);
         expect(await prisma.waitpoint.count({ where: { environmentId: env.id } })).toBe(0);
 
-        // Explicit native reads refuse disabled/missing orgs before either native or PG reads.
+        // After a rollback, an existing native token is still read by its id, with no PG query at
+        // all (not even the flag); a missing org is still refused before any read.
         await prisma.organization.update({
           where: { id: env.organization.id },
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
+        queries.length = 0;
+        const drained = await engine.getStoreDateTimeWaitpoint({
+          ...args,
+          waitpointId: first.waitpoint.id,
+        });
+        expect(drained?.id).toBe(first.waitpoint.id);
+        expect(drained?.completedAfter).toEqual(args.completedAfter);
+        expect(queries).toEqual([]);
         await store.quit();
-        queries.length = 0;
-        expect(
-          await engine.getStoreDateTimeWaitpoint({
-            ...args,
-            waitpointId: first.waitpoint.id,
-          })
-        ).toBeNull();
-        expect(queries.length).toBeGreaterThan(0);
-        expect(queries.every((query) => query.includes('"Organization"'))).toBe(true);
-        queries.length = 0;
         expect(
           await engine.getStoreDateTimeWaitpoint({
             ...args,

@@ -7,6 +7,11 @@ import type { RunEngineOptions } from "../../types.js";
 // A PrismaClient whose Organization queries are counted from its query events. Prisma emits them in
 // execution order, so once a marker query's event arrives every earlier query has been counted.
 export function organizationQueryCounter(uri: string) {
+  return queryCounter(uri, (query) => query.includes('"Organization"'));
+}
+
+// A PrismaClient counting the queries `counts` matches, settled the same way.
+export function queryCounter(uri: string, counts: (query: string) => boolean) {
   const client = new PrismaClient({
     datasources: { db: { url: uri } },
     log: [{ emit: "event", level: "query" }],
@@ -14,7 +19,7 @@ export function organizationQueryCounter(uri: string) {
   let organizationQueries = 0;
   const markers = new Set<string>();
   client.$on("query", (event: Prisma.QueryEvent) => {
-    if (event.query.includes('"Organization"')) organizationQueries++;
+    if (counts(event.query)) organizationQueries++;
     for (const marker of markers) if (event.query.includes(marker)) markers.delete(marker);
   });
   async function settle() {

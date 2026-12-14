@@ -83,8 +83,6 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
         !waitpoint ||
         (waitpoint.idempotencyKeyExpiresAt && waitpoint.idempotencyKeyExpiresAt < new Date())
       ) {
-        if (!(await engine.waitpointSystem.isWaitpointStoreEnabled(environment.organizationId)))
-          return undefined;
         waitpoint = await engine.readExistingStoreDateTimeWaitpointByKey({
           environmentId,
           projectId: environment.projectId,
@@ -139,11 +137,10 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
 
   async complete({ environmentId, waitpointIds, output, deliveryFriendlyId }) {
     const environment = await environmentOrThrow(environmentId);
-    const storeEnabled = await engine.waitpointSystem.isWaitpointStoreEnabled(
-      environment.organizationId
-    );
+    // Existing tokens route by id shape once the store is wired, never by the org flag.
+    const storeWired = engine.waitpointSystem.isStoreRoutingWired;
     const hasNativeDateTime =
-      storeEnabled &&
+      storeWired &&
       waitpointIds.some((id) => {
         const parsed = parseWaitpointId(WaitpointId.toId(id));
         return (
@@ -163,10 +160,10 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
       waitpointIds.map((id) =>
         completionLimit(async () => {
           const waitpointId = WaitpointId.toId(id);
-          const parsed = storeEnabled ? parseWaitpointId(waitpointId) : undefined;
+          const parsed = storeWired ? parseWaitpointId(waitpointId) : undefined;
           const completionInput: Parameters<typeof engine.completeWaitpoint>[0] = {
             id: waitpointId,
-            ...(storeEnabled ? { organizationId: environment.organizationId } : {}),
+            organizationId: environment.organizationId,
             output: packet.data
               ? { type: packet.dataType, value: packet.data, isError: false }
               : undefined,
@@ -197,8 +194,7 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
 
   async fail({ environmentId, organizationId, waitpointId, error }) {
     const id = WaitpointId.toId(waitpointId);
-    const storeEnabled = await engine.waitpointSystem.isWaitpointStoreEnabled(organizationId);
-    const parsed = storeEnabled ? parseWaitpointId(id) : undefined;
+    const parsed = engine.waitpointSystem.isStoreRoutingWired ? parseWaitpointId(id) : undefined;
     if (
       parsed &&
       parsed.format !== "legacy" &&
@@ -224,7 +220,7 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
     }
     await engine.completeWaitpoint({
       id,
-      ...(storeEnabled ? { organizationId } : {}),
+      organizationId,
       output: { value: JSON.stringify(error), isError: true },
       ...(await completionGuardForEnvironment(environmentId)),
     });

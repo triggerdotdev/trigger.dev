@@ -356,10 +356,9 @@ export class RunEngine {
       logger: new Logger("RunEngineWorker", options.logLevel ?? "info"),
       jobs: {
         retireManualWaitpointCatalog: async ({ id, payload, deduplicationKey }) => {
-          if (!(await this.waitpointSystem.isWaitpointStoreEnabled(payload.organizationId))) return;
+          // Existing store state: keep retiring after org rollback.
+          if (!this.waitpointSystem.isStoreRoutingWired) return;
           return this.waitpointSystem.withWaitpointCompletionLock(payload.waitpointId, async () => {
-            if (!(await this.waitpointSystem.isWaitpointStoreEnabled(payload.organizationId)))
-              return;
             const next = await this.waitpointSystem.retireManualCatalog(payload);
             if (next !== undefined)
               await this.worker.enqueue({
@@ -372,7 +371,8 @@ export class RunEngine {
           });
         },
         deliverWaitpointFanout: async ({ id, payload, deduplicationKey, attempt }) => {
-          if (!(await this.waitpointSystem.isWaitpointStoreEnabled(payload.organizationId))) return;
+          // Existing store state: keep delivering after org rollback, or waiting runs strand.
+          if (!this.waitpointSystem.isStoreRoutingWired) return;
           const parsed = parseWaitpointId(payload.waitpointId);
           const completionLockedSource =
             parsed.format === "b32hexW" &&
@@ -403,11 +403,7 @@ export class RunEngine {
               enabled: false,
               maxPagesPerVisit: 1,
               onResumable: async ({ runId, organizationId }) => {
-                if (
-                  !organizationId ||
-                  !(await this.waitpointSystem.isWaitpointStoreEnabled(organizationId))
-                )
-                  return;
+                if (!organizationId) return;
                 await this.worker.enqueue({
                   id: `continueRunIfUnblocked:${runId}`,
                   job: "continueRunIfUnblocked",
@@ -456,12 +452,7 @@ export class RunEngine {
           };
           try {
             return await (completionLockedSource
-              ? this.waitpointSystem.withWaitpointCompletionLock(payload.waitpointId, async () => {
-                  // Admission may have waited behind a producer while the org was disabled.
-                  if (!(await this.waitpointSystem.isWaitpointStoreEnabled(payload.organizationId)))
-                    return;
-                  return deliver();
-                })
+              ? this.waitpointSystem.withWaitpointCompletionLock(payload.waitpointId, deliver)
               : deliver());
           } catch (error) {
             // Attempt WAITPOINT_FANOUT_REPORT_ATTEMPT (about 30-60 seconds of backoff) reports a stuck
@@ -476,7 +467,8 @@ export class RunEngine {
           }
         },
         recoverRunWaitpoint: async ({ payload }) => {
-          if (!(await this.waitpointSystem.isWaitpointStoreEnabled(payload.organizationId))) return;
+          if (!(await this.waitpointSystem.runUsesStore(payload.runId, payload.organizationId)))
+            return;
           // A child committing after retirement stays unpublished, so stop before child publication.
           if ((await this.waitpointSystem.recoverRunWaitpoint(payload)) === "retired") return;
           await this.runLock.lock("recoverChildPublish", [payload.runId], async () => {
@@ -569,10 +561,7 @@ export class RunEngine {
           await this.waitpointSystem.recoverDateTimeWaitpoint(payload);
         },
         finishWaitpoint: async ({ payload }) => {
-          if (
-            this.waitpointSystem.isStoreRoutingWired &&
-            (await this.waitpointSystem.isStoreRoutingEnabled(payload.organizationId))
-          ) {
+          if (this.waitpointSystem.ownsStoreWaitpoint(payload.waitpointId)) {
             const parsed = parseWaitpointId(payload.waitpointId);
             await this.waitpointSystem.completeWaitpoint({
               id: payload.waitpointId,
@@ -821,6 +810,7 @@ export class RunEngine {
 
     this.waitpointSystem = new WaitpointSystem({
       waitpointStoreEnabled: options.waitpointStoreEnabled,
+      waitpointStoreMayHaveMarkedRuns: options.waitpointStoreMayHaveMarkedRuns,
       resources,
       executionSnapshotSystem: this.executionSnapshotSystem,
       enqueueSystem: this.enqueueSystem,
@@ -1219,8 +1209,8 @@ export class RunEngine {
     if (!rejected) return;
 
     try {
-      // A rollback during child creation leaves cleanup to the explicit manual recovery path.
-      if (!(await this.waitpointSystem.isStoreRoutingEnabled(organizationId))) return;
+      // Only store-minted children reach here; retire their recovery even after org rollback.
+      if (!this.waitpointSystem.isStoreRoutingWired) return;
       // A decorator may fail after creating the child, and a same-ID retry shares its recovery job.
       // Use the owning primary, never a replica. Unknown write outcomes keep the recovery evidence.
       const existing = await this.runStore.findRunOnPrimary(
@@ -1354,7 +1344,14 @@ export class RunEngine {
                 });
               }
 
-              if (await this.waitpointSystem.isWaitpointStoreEnabled(environment.organization.id)) {
+              // A marked parent, or a wait on a store id, keeps the store-aware path after rollback.
+              if (
+                this.waitpointSystem.ownsStoreWaitpoint(waitpoint.id) ||
+                (await this.waitpointSystem.runUsesStore(
+                  parentTaskRunId,
+                  environment.organization.id
+                ))
+              ) {
                 // Native traces must not persist a partial span before registration can reject an
                 // advanced cycle. Let the trace callback await registration before it publishes. The
                 // promise also keeps the return-span fallback from registering a second time.
@@ -1475,6 +1472,10 @@ export class RunEngine {
         // and debounced children; later parents can reuse either home through mixed-store blocking.
         // A batch header fixes new child residency. Standalone triggers mint lazily.
         let nativeBatchWaitpointId: string | undefined;
+        // One header read per trigger, also when it finds no store waitpoint (a Postgres header).
+        let nativeBatchHeaderRead: Promise<string | undefined> | undefined;
+        const readNativeBatchHeader = (batchId: string) =>
+          (nativeBatchHeaderRead ??= this.waitpointSystem.nativeBatchWaitpointId(batchId));
         let runWaitpointPlan: { plan: AssociatedWaitpointPlan } | undefined;
         const waitpointData =
           resumeParentOnCompletion && parentTaskRunId
@@ -1483,10 +1484,7 @@ export class RunEngine {
                 environment.organization.id,
                 this.orgFlags(environment.organization)
               )) &&
-              (!batch ||
-                (nativeBatchWaitpointId = await this.waitpointSystem.nativeBatchWaitpointId(
-                  batch.id
-                )))
+              (!batch || (nativeBatchWaitpointId = await readNativeBatchHeader(batch.id)))
               ? (runWaitpointPlan = await this.waitpointSystem.planRunAssociatedWaitpoint({
                   projectId: environment.project.id,
                   environmentId: environment.id,
@@ -1636,8 +1634,8 @@ export class RunEngine {
           waitpointData &&
           runWaitpointPlan?.plan.residency !== "store" &&
           parentTaskRunId &&
-          this.waitpointSystem.isStoreRoutingWired &&
-          (await this.waitpointSystem.isStoreRoutingEnabled(environment.organization.id))
+          // A marked parent keeps its cleanup fence after rollback; the marker read is cached.
+          (await this.waitpointSystem.runUsesStore(parentTaskRunId, environment.organization.id))
         ) {
           const createAndBlockRun = async () => {
             if (!queueTimestamp && !delayUntil) createRunInput.data.queueTimestamp = new Date();
@@ -1707,6 +1705,9 @@ export class RunEngine {
               let admitted = true;
               try {
                 if (batch) {
+                  // With the flag off the header was not resolved above; a marked parent's native
+                  // header must still guard each position.
+                  nativeBatchWaitpointId ??= await readNativeBatchHeader(batch.id);
                   // The batch header fixes child storage; native headers guard each additive admission.
                   // Disabled registration is lockless; enabled registration takes the parent lock
                   // around the edge write to protect the cleanup fence.
@@ -2262,8 +2263,8 @@ export class RunEngine {
           waitpointData &&
           runWaitpointPlan?.plan.residency !== "store" &&
           parentTaskRunId &&
-          this.waitpointSystem.isStoreRoutingWired &&
-          (await this.waitpointSystem.isStoreRoutingEnabled(environment.organization.id))
+          // A marked parent keeps its cleanup fence after rollback; the marker read is cached.
+          (await this.waitpointSystem.runUsesStore(parentTaskRunId, environment.organization.id))
         ) {
           const createAndBlockFailedRun = async () => {
             createFailedRunInput.data.completedAt = new Date();
@@ -2938,58 +2939,33 @@ export class RunEngine {
         projectId,
       },
     };
-    if (await this.waitpointSystem.isWaitpointStoreEnabled(organizationId)) {
-      return this.waitpointSystem.withLegacyRegistrationLock(runId, organizationId, async () => {
-        try {
-          const waitpoint = await this.runStore.createWaitpoint(createWaitpointInput, tx);
+    // The router takes the parent lock only when the flag is on or the parent is marked.
+    return this.waitpointSystem.withLegacyRegistrationLock(runId, organizationId, async () => {
+      try {
+        const waitpoint = await this.runStore.createWaitpoint(createWaitpointInput, tx);
 
-          await this.blockRunWithWaitpoint({
-            runId,
-            waitpoints: waitpoint.id,
-            projectId,
-            organizationId,
-            batch: { id: batchId },
-            // No tx: the block edge routes to the run's owning DB, not the control-plane tx.
-          });
+        await this.blockRunWithWaitpoint({
+          runId,
+          waitpoints: waitpoint.id,
+          projectId,
+          organizationId,
+          batch: { id: batchId },
+          // No tx: the block edge routes to the run's owning DB, not the control-plane tx.
+        });
 
-          return waitpoint;
-        } catch (error) {
-          if (error instanceof Prisma.PrismaClientKnownRequestError) {
-            // duplicate idempotency key
-            if (error.code === "P2002") {
-              return null;
-            } else {
-              throw error;
-            }
+        return waitpoint;
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError) {
+          // duplicate idempotency key
+          if (error.code === "P2002") {
+            return null;
+          } else {
+            throw error;
           }
-          throw error;
         }
-      });
-    }
-
-    try {
-      const waitpoint = await this.runStore.createWaitpoint(createWaitpointInput, tx);
-
-      await this.blockRunWithWaitpoint({
-        runId,
-        waitpoints: waitpoint.id,
-        projectId,
-        organizationId,
-        batch: { id: batchId },
-        // No tx: the block edge routes to the run's owning DB, not the control-plane tx.
-      });
-
-      return waitpoint;
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError) {
-        if (error.code === "P2002") {
-          return null;
-        } else {
-          throw error;
-        }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 
   async tryCompleteBatch({
@@ -3107,7 +3083,7 @@ export class RunEngine {
 
   /**
    * Ids of the waitpoints the run is blocked on now (not yet completed), from both stores.
-   * An organization without the waitpoint store gets [] after the flag check and nothing else.
+   * A run neither flag-enabled nor marked gets [] after the flag and cached marker checks.
    */
   async getStoreRunBlockingWaitpointIds({
     runId,
@@ -3116,7 +3092,7 @@ export class RunEngine {
     runId: string;
     organizationId: string;
   }): Promise<string[]> {
-    if (!(await this.waitpointSystem.isStoreRoutingEnabled(organizationId))) return [];
+    if (!(await this.waitpointSystem.runUsesStore(runId, organizationId))) return [];
     const edges = await this.waitpointSystem.readRunBlockState(runId, organizationId);
     return edges.flatMap((edge) =>
       edge.waitpoint.status === "PENDING" ? [edge.waitpoint.id] : []
@@ -3204,10 +3180,8 @@ export class RunEngine {
     const block = () => this.waitpointSystem.blockRunWithWaitpoint(params);
     try {
       const waitpointId = [params.waitpoints].flat()[0]!;
-      if (
-        classifyWaitpointCoordinator(waitpointId) === "store" &&
-        (await this.waitpointSystem.isStoreRoutingEnabled(params.organizationId))
-      ) {
+      // By id, not flag: a marked parent may still block on a store waitpoint after rollback.
+      if (this.waitpointSystem.ownsStoreWaitpoint(waitpointId)) {
         await this.#admitStoreChild(cachedRun.id, block);
       } else {
         await block();
@@ -3554,7 +3528,7 @@ export class RunEngine {
         repairClient,
         environmentId,
         organizationId,
-        this.options.waitpointStoreEnabled
+        () => this.waitpointSystem.isStoreRoutingWired
       );
       return snapshots.map(executionDataFromSnapshot);
     };
@@ -4346,7 +4320,10 @@ export class RunEngine {
           break;
         }
         case "SUSPENDED": {
-          const result = await this.waitpointSystem.continueRunIfUnblocked({ runId });
+          const result = await this.waitpointSystem.continueRunIfUnblocked({
+            runId,
+            organizationId: latestSnapshot.organizationId,
+          });
 
           this.logger.info("handleStalledSnapshot SUSPENDED continueRunIfUnblocked", {
             runId,

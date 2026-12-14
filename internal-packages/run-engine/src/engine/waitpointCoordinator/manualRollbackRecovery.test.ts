@@ -315,7 +315,7 @@ describe("manual rollback recovery", () => {
   );
 
   containerTest(
-    "discovers native publications after disabled RUN/deadline jobs disappear and reclaims only reviewed eligible sources",
+    "discovers native publications after lost deadline jobs, drains the rest with the flag off and reclaims only reviewed eligible sources",
     async ({ prisma, redisOptions }) => {
       let enabled = true;
       const redis = createRedisClient(redisOptions);
@@ -454,6 +454,9 @@ describe("manual rollback recovery", () => {
           where: { id: env.organization.id },
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
+        // The keyed deadline jobs are lost (e.g. a worker queue loss); the plain one still runs.
+        for (const id of [keyed.waitpoint.id, completedBeforeRollback.waitpoint.id])
+          await engine.worker.ack(`recoverDateTimeWaitpoint:${id}`);
         await engine.cancelRun({
           runId: child.id,
           organizationId: env.organization.id,
@@ -470,18 +473,26 @@ describe("manual rollback recovery", () => {
             interval: 50,
           })
           .toBeNull();
-        for (const id of [
-          plain.waitpoint.id,
-          keyed.waitpoint.id,
-          completedBeforeRollback.waitpoint.id,
-        ])
-          await expect
-            .poll(() => engine.worker.getJob(`recoverDateTimeWaitpoint:${id}`), {
-              timeout: 10000,
-              interval: 50,
-            })
-            .toBeNull();
-        for (const id of owned.filter((id) => id !== completedBeforeRollback.waitpoint.id))
+        await expect
+          .poll(() => engine.worker.getJob(`recoverDateTimeWaitpoint:${plain.waitpoint.id}`), {
+            timeout: 10000,
+            interval: 50,
+          })
+          .toBeNull();
+        // The flag-off drain completes the cancelled child's RUN source and the plain deadline,
+        // and retires both from the registry; only the sources of lost jobs are left for review.
+        const drainedSources = [runSource, plain.waitpoint.id];
+        const left = owned.filter((id) => !drainedSources.includes(id));
+        for (const id of drainedSources) {
+          expect(await redis.hget(waitpointKeys(id).record, "status")).toBe("COMPLETED");
+          expect(
+            await redis.zscore(
+              organizationPendingSourceIndexKey(env.organization.id, fanoutPartition(id)),
+              id
+            )
+          ).toBeNull();
+        }
+        for (const id of [keyed.waitpoint.id, future.waitpoint.id])
           expect(await redis.hget(waitpointKeys(id).record, "status")).toBe("PENDING");
         const recovery = new ManualWaitpointRollbackRecovery({
           flagFlipGraceMs: 90_000,
@@ -491,17 +502,20 @@ describe("manual rollback recovery", () => {
           redis,
           store,
         });
-        // Organization discovery first withdraws the terminal parent's watcher, without source IDs.
+        // The flag-off cancel already withdrew the terminal parent's watcher and retired its registry.
+        const drained = await recovery.discover({
+          organizationId: env.organization.id,
+          kind: "runs",
+          partition: fanoutPartition(parent.id),
+        });
+        expect(drained.plan.entries).toEqual([]);
+        // Native state already converged but final registry retirement was interrupted.
+        await store.publishRunOwnership(parent.id, env.organization.id);
         const parentPlan = await recovery.discover({
           organizationId: env.organization.id,
           kind: "runs",
           partition: fanoutPartition(parent.id),
         });
-        expect((await recovery.apply(parentPlan.plan, [parent.id], true)).results[0]).toMatchObject(
-          { verified: true }
-        );
-        // Native state already converged but final registry retirement was interrupted.
-        await store.publishRunOwnership(parent.id, env.organization.id);
         expect(
           (await recovery.verify(parentPlan.plan)).results.find(
             (result) => result.runId === parent.id
@@ -580,7 +594,7 @@ describe("manual rollback recovery", () => {
             ).toBe(true);
           }
         }
-        expect(found.sort()).toEqual(owned.sort());
+        expect(found.sort()).toEqual(left.sort());
         expect(interruptedReceiptCleanup).toBe(true);
         for (const [id, key] of receipts) {
           expect(await redis.pttl(key)).toBeGreaterThan(0);
@@ -599,8 +613,11 @@ describe("manual rollback recovery", () => {
         await redis.wpCompleteIdemReceipt(retainedReceipt, keyed.waitpoint.id);
         expect(await redis.pttl(retainedReceipt)).toBeGreaterThan(0);
         expect(await redis.pttl(retainedReceipt)).toBeLessThanOrEqual(receiptTtl);
-        expect(await redis.hget(waitpointKeys(runSource).record, "status")).toBe("PENDING");
-        expect(await redis.hget(waitpointKeys(runSource).record, "c")).toBeNull();
+        // The cancelled child's RUN source carries its cancellation, not a rollback completion.
+        expect((await store.readCompletedRecords([runSource])).get(runSource)).toMatchObject({
+          status: "COMPLETED",
+          completion: { outputIsError: true },
+        });
         expect(await redis.pttl(waitpointKeys(runSource).record)).toBeGreaterThan(0);
         for (const id of [plain.waitpoint.id, keyed.waitpoint.id]) {
           const source = (await store.readCompletedRecords([id])).get(id)!;
@@ -1258,7 +1275,7 @@ describe("manual rollback recovery", () => {
   );
 
   containerTest(
-    "lost disabled fanout jobs retain reviewed sources, refuse shared watchers and replay an interrupted index cleanup",
+    "lost fanout jobs retain reviewed sources, refuse shared watchers and replay an interrupted index cleanup",
     async ({ prisma, redisOptions }) => {
       let enabled = true;
       const redis = createRedisClient(redisOptions);
@@ -1345,16 +1362,9 @@ describe("manual rollback recovery", () => {
           where: { id: env.organization.id },
           data: { featureFlags: { waitpointStoreEnabled: false } },
         });
+        // The fanout job is lost (e.g. a worker queue loss), so every watcher stays registered.
         const jobId = `deliverWaitpointFanout:${wp}`;
-        await engine.worker.enqueue({
-          id: jobId,
-          job: "deliverWaitpointFanout",
-          payload: { waitpointId: wp, organizationId: env.organization.id },
-          availableAt: new Date(),
-        });
-        await expect
-          .poll(() => engine.worker.getJob(jobId), { timeout: 10000, interval: 50 })
-          .toBeNull();
+        expect(await engine.worker.getJob(jobId)).toBeNull();
         await engine.cancelRun({
           runId: run.id,
           organizationId: env.organization.id,

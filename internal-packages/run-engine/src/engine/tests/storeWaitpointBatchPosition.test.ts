@@ -17,7 +17,6 @@ import {
   fireRecoveryNow,
   itemPayload,
   newFriendlyId,
-  positionFields,
   setupBatchParent,
   storeBatchHarness,
   triggerItem,
@@ -1221,29 +1220,31 @@ describe("store triggerAndWait recovery", () => {
 });
 
 describe("store batch positions with the waitpoint store disabled", () => {
-  // Catches: a disabled organization's batch items still issuing waitpoint store commands.
+  // Catches: a native batch created while enabled stranding, losing or double-resolving an item
+  // once its organization's waitpoint store flag is turned off.
   containerTest(
-    "items of a native batch created while enabled issue no store commands once disabled",
+    "items of a native batch created while enabled still resolve once through the store after disabling",
     async ({ prisma, redisOptions }) => {
       const h = await storeBatchHarness(prisma, redisOptions);
       try {
         const { env } = h;
         const b = await setupBatchParent(h, count);
-        const positionsBefore = await positionFields(h, b.parent.id);
         const cached = await triggerRun(h.engine, env, prisma, {
           friendlyId: newFriendlyId(),
           taskIdentifier: "child-task",
           idempotencyKey: `cached-${b.batchId}`,
+          payload: itemPayload(2),
         });
 
         h.setStoreEnabled(false);
-        h.faults.arm({ at: 0, mode: "throw" });
-        await triggerItem(h, h.producer, b, 0);
-        await triggerItem(h, h.producer, b, 0);
+        const first = await triggerItem(h, h.producer, b, 0);
+        const redelivered = await triggerItem(h, h.producer, b, 0);
+        expect(redelivered.id, "the redelivery did not resolve to the position's child").toBe(
+          first.id
+        );
         await createFailedItem(h, h.producer, b, 1);
         await attachCachedRun(h, h.producer, b, 2, cached);
-        expect(h.faults.commands, "store commands issued while the store was disabled").toBe(0);
-        expect(await positionFields(h, b.parent.id)).toEqual(positionsBefore);
+        await expectBatchResolvedOnce(h, b, { failedIndexes: [1], extraRunIds: [cached.id] });
       } finally {
         await h.close();
       }

@@ -31,7 +31,8 @@ async function harness(
   prisma: PrismaClient,
   redisOptions: RedisOptions,
   enabled = true,
-  nativeSnapshots = false
+  nativeSnapshots = false,
+  marked = true
 ) {
   const env = await seedSnapshotEnvironment(prisma);
   const runId = generateInternalId();
@@ -60,7 +61,7 @@ async function harness(
       ...buildCreateRunData(runId, env),
       status: "EXECUTING",
       attemptNumber: 1,
-      annotations: { waitpointsOnStore: true },
+      annotations: marked ? { waitpointsOnStore: true } : {},
     },
     snapshot: {
       id: generateInternalId(),
@@ -195,10 +196,16 @@ async function harness(
   };
 }
 
-containerTestWithIsolatedRedis.for([false, true])(
-  "uncommitted legacy block retains its edge on a marked run (enabled=%s)",
-  async (enabled, { prisma, redisOptions }) => {
-    const h = await harness(prisma, redisOptions, enabled);
+// Catches: an uncommitted legacy block losing its edge, or a disabled unmarked run touching the store
+// (a disabled marked run may: its store state drains whatever the flag).
+containerTestWithIsolatedRedis.for([
+  { enabled: false, marked: true },
+  { enabled: true, marked: true },
+  { enabled: false, marked: false },
+])(
+  "uncommitted legacy block retains its edge (enabled=$enabled, marked=$marked)",
+  async ({ enabled, marked }, { prisma, redisOptions }) => {
+    const h = await harness(prisma, redisOptions, enabled, false, marked);
     try {
       const id = await h.legacy();
       await prisma.$executeRawUnsafe(
@@ -215,7 +222,7 @@ containerTestWithIsolatedRedis.for([false, true])(
       await h.resume();
       expect(await h.data()).toEqual(before);
       expect(await h.edges()).toBe(1);
-      if (!enabled) expect(h.commands()).toBe(0);
+      if (!enabled && !marked) expect(h.commands()).toBe(0);
     } finally {
       await h.close();
     }

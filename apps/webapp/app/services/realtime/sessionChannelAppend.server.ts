@@ -141,48 +141,6 @@ export async function completeSessionStreamWaitpoints(
     return;
   }
 
-  const [flagError, storeEnabled] = await tryCatch(
-    runEngine.waitpointSystem.isWaitpointStoreEnabled(environment.organizationId)
-  );
-  if (flagError) {
-    logger.error("Failed to resolve waitpoint store flag for session stream waitpoints", {
-      ...context,
-      addressingKey,
-      io,
-      error: flagError,
-    });
-  }
-
-  // An unresolved flag takes the flag-off path, exactly as when the flag is off.
-  if (flagError || !storeEnabled) {
-    await Promise.all(
-      waitpointIds.map(async (waitpointId) => {
-        const output = outputFor(waitpointId);
-        const [completeError] = await tryCatch(
-          runEngine.completeWaitpoint({
-            id: waitpointId,
-            output: {
-              value: output.data,
-              type: output.dataType,
-              isError: false,
-            },
-            ...completionGuard(orgFlags(environment.organization)),
-          })
-        );
-        if (completeError) {
-          logger.error("Failed to complete session stream waitpoint", {
-            ...context,
-            addressingKey,
-            io,
-            waitpointId,
-            error: completeError,
-          });
-        }
-      })
-    );
-    return;
-  }
-
   // Native waiters share one packet of the raw body, so at most one upload. PG waiters keep the
   // inline packet.
   let rawNativePacket: Promise<IOPacket> | undefined;
@@ -198,8 +156,11 @@ export async function completeSessionStreamWaitpoints(
   await Promise.all(
     waitpointIds.map(async (waitpointId) => {
       const parsed = parseWaitpointId(waitpointId);
+      // Routed by id shape, not the org flag, so a token minted before the flag went off still completes.
       const isNativeToken =
-        parsed.format !== "legacy" && (parsed.type === "DATETIME" || parsed.type === "MANUAL");
+        runEngine.waitpointSystem.isStoreRoutingWired &&
+        parsed.format !== "legacy" &&
+        (parsed.type === "DATETIME" || parsed.type === "MANUAL");
       const [packetError, packet] = isNativeToken
         ? await tryCatch(nativePacketFor(waitpointId))
         : [undefined, outputFor(waitpointId)];

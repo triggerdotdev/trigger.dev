@@ -48,8 +48,6 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const storeDateTime = hash.startsWith("wp1.");
     if (storeDateTime) {
       const resolved = await resolveScopedWaitpointCallback(waitpointId, hash, {
-        isWaitpointStoreEnabled: (organizationId) =>
-          engine.waitpointSystem.isWaitpointStoreEnabled(organizationId),
         resolveEnvironment: (id) => controlPlaneResolver.resolveAuthenticatedEnv(id),
         serverCallbackKey: serverHttpCallbackKey,
         getWaitpoint: (scope) => engine.getStoreDateTimeWaitpoint(scope),

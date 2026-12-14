@@ -24,6 +24,34 @@ export function createWaitpointStoreEnabledResolver(
     );
 }
 
+const WAITPOINT_STORE_FLAG_KEYS = [
+  FEATURE_FLAG.waitpointStoreEnabled,
+  FEATURE_FLAG.waitpointStoreEnabledPrev,
+  FEATURE_FLAG.waitpointStoreEnabledFlippedAt,
+];
+
+const hasWaitpointStoreFlag = (flags: unknown) =>
+  typeof flags === "object" &&
+  flags !== null &&
+  WAITPOINT_STORE_FLAG_KEYS.some((key) => Object.hasOwn(flags, key));
+
+/**
+ * False only for an org that can hold no store-marked run: neither it nor the global flags have ever
+ * set the store flag. Setting it leaves its grace stamps, which survive removing the override, so any
+ * key counts. Reads the same cached flags as the enabled resolver.
+ */
+export function createWaitpointStoreMayHaveMarkedRunsResolver(
+  readFlags: () => Record<string, unknown> | undefined,
+  readOrganizationFlags: ReadOrganizationFlags
+) {
+  return async (organizationId: string): Promise<boolean> => {
+    const globalFlags = readFlags();
+    // Before the first global load the global value is unknown, so stay conservative.
+    if (globalFlags === undefined || hasWaitpointStoreFlag(globalFlags)) return true;
+    return hasWaitpointStoreFlag(await readOrganizationFlags(organizationId));
+  };
+}
+
 /**
  * Whether new standalone wait tokens may go to the waitpoint store (the store flag must be on as
  * well): the organization override from its loaded flags, then the global value, then off. No query.

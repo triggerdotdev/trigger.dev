@@ -1010,7 +1010,8 @@ describe("list_waitpoint_tokens and get_waitpoint_token", () => {
         const base = {
           listsRun: true,
           statements: WAITPOINT_TOOL_STATEMENTS,
-          waitpointStoreFlagLookups: 2,
+          // A store waitpoint is recognised by its id, so the tool reads no flag.
+          waitpointStoreFlagLookups: 0,
         };
         expect(outcomes).toEqual({ plain: base, "run record flag off": base });
       } finally {

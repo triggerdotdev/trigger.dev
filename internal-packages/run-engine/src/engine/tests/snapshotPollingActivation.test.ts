@@ -11,6 +11,7 @@ import {
 import { resolveCompletedWaitpointRecords } from "../systems/completedWaitpointRecordAdapter.js";
 import { getExecutionSnapshotsSince } from "../systems/executionSnapshotSystem.js";
 import { WaitpointStoreCoordinator } from "../waitpointCoordinator/storeCoordinator.js";
+import { StoreWaitpointCoordinator } from "../waitpointCoordinator/storeWaitpointCoordinator.js";
 import {
   organizationFlagResolver,
   organizationQueryCounter,
@@ -22,7 +23,7 @@ import {
 
 describe("snapshot polling activation", () => {
   containerTestWithIsolatedRedis(
-    "snapshot polling returns legacy results by default and OFF, and hydrates enabled mixed results",
+    "snapshot polling returns legacy results when unwired, and hydrates stamped or unstamped mixed results with the flag off or on when wired",
     async ({ prisma, redisOptions }) => {
       // db-push fixtures retain this FK; production migration drops it for shared native links.
       await prisma.$executeRawUnsafe(
@@ -57,20 +58,34 @@ describe("snapshot polling activation", () => {
           );
         },
       });
-      const engine = new RunEngine({
-        prisma,
-        store,
-        waitpointStoreEnabled: isEnabled,
-        worker: { redis: redisOptions, disabled: true },
-        queue: { redis: redisOptions, masterQueueConsumersDisabled: true },
-        runLock: { redis: redisOptions },
-        machines: {
-          defaultMachine: "small-1x",
-          machines: { "small-1x": { name: "small-1x", cpu: 0.5, memory: 0.5, centsPerMs: 0.0001 } },
-          baseCostInCents: 0.0001,
-        },
-        tracer: trace.getTracer("snapshot-polling-activation"),
-      });
+      const engineWith = (wired: boolean) =>
+        new RunEngine({
+          prisma,
+          store,
+          waitpointStoreEnabled: isEnabled,
+          ...(wired
+            ? {
+                waitpointStore: native,
+                waitpointRouting: {
+                  store: new StoreWaitpointCoordinator({ store: native }),
+                  mintPolicy: { resolveMintMode: () => "redis", isCapabilityReady: () => true },
+                },
+              }
+            : {}),
+          worker: { redis: redisOptions, disabled: true },
+          queue: { redis: redisOptions, masterQueueConsumersDisabled: true },
+          runLock: { redis: redisOptions },
+          machines: {
+            defaultMachine: "small-1x",
+            machines: {
+              "small-1x": { name: "small-1x", cpu: 0.5, memory: 0.5, centsPerMs: 0.0001 },
+            },
+            baseCostInCents: 0.0001,
+          },
+          tracer: trace.getTracer("snapshot-polling-activation"),
+        });
+      const engine = engineWith(false);
+      const wiredEngine = engineWith(true);
       try {
         // An existing PG parent can observe an independently native shared child completion.
         const runId = generateInternalId();
@@ -149,27 +164,44 @@ describe("snapshot polling activation", () => {
         expect(defaultResult[0]!.completedWaitpoints.map((w) => w.output)).toEqual([
           "legacy-output",
         ]);
-        const off = await engine.getSnapshotsSince({ runId, snapshotId: birthId });
-        expect(off?.[0]!.completedWaitpoints.map((w) => w.output)).toEqual(["legacy-output"]);
-        enabled = true;
-        const on = await engine.getSnapshotsSince({ runId, snapshotId: birthId });
-        expect(on?.[0]!.snapshot.id).toBe(selectedId);
-        expect(on?.[0]!.completedWaitpoints.map((w) => [w.id, w.index, w.output])).toEqual([
-          [legacy.id, 0, "legacy-output"],
-          [nativeId, 1, "native-output"],
-          [nativeId, 2, "native-output"],
+        // Unwired: legacy results only, whatever the flag. Wired: the stamped snapshot hydrates its
+        // store results whatever the flag, so a resume after a rollback keeps them.
+        for (const flag of [false, true]) {
+          enabled = flag;
+          const unwired = await engine.getSnapshotsSince({ runId, snapshotId: birthId });
+          expect(unwired?.[0]!.completedWaitpoints.map((w) => w.output)).toEqual(["legacy-output"]);
+          const wired = await wiredEngine.getSnapshotsSince({ runId, snapshotId: birthId });
+          expect(wired?.[0]!.snapshot.id).toBe(selectedId);
+          expect(wired?.[0]!.completedWaitpoints.map((w) => [w.id, w.index, w.output])).toEqual([
+            [legacy.id, 0, "legacy-output"],
+            [nativeId, 1, "native-output"],
+            [nativeId, 2, "native-output"],
+          ]);
+        }
+
+        // The previous writer did not stamp; its resume snapshot must still hydrate with the flag off.
+        enabled = false;
+        await prisma.taskRunExecutionSnapshot.update({
+          where: { id: selectedId },
+          data: { metadata: {} },
+        });
+        const unstamped = await wiredEngine.getSnapshotsSince({ runId, snapshotId: birthId });
+        expect(unstamped?.[0]!.completedWaitpoints.map((w) => [w.id, w.output])).toEqual([
+          [legacy.id, "legacy-output"],
+          [nativeId, "native-output"],
+          [nativeId, "native-output"],
         ]);
       } finally {
         await engine.quit();
+        await wiredEngine.quit();
         await native.quit();
       }
     }
   );
 
-  // Catches: polling a snapshot with no completed waitpoints resolving the org flag, or a poll
-  // resolving it more than once.
+  // Catches: snapshot polling resolving the org flag; it routes by id format and store wiring.
   containerTestWithIsolatedRedis(
-    "snapshot polling resolves the flag only when the snapshot has completed waitpoints",
+    "snapshot polling never resolves the org flag",
     async ({ prisma, postgresContainer, redisOptions }) => {
       const counter = organizationQueryCounter(postgresContainer.getConnectionUri());
       const env = await seedSnapshotEnvironment(prisma);
@@ -244,7 +276,7 @@ describe("snapshot polling activation", () => {
         const polledLegacy = await counter.measure(() => engine.getSnapshotsSince(withLegacy));
         const polledNone = await counter.measure(() => engine.getSnapshotsSince(withNone));
         expect({ legacy: polledLegacy.lookups, none: polledNone.lookups }).toEqual({
-          legacy: 1,
+          legacy: 0,
           none: 0,
         });
         expect(polledLegacy.result?.[0]!.completedWaitpoints.map((w) => w.output)).toEqual([

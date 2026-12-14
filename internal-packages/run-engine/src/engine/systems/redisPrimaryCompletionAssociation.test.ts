@@ -191,11 +191,12 @@ describe("redis-primary resume keeps its completion associations (engine boundar
           },
         });
         expect(await reader.findLatestExecutionSnapshot(runId)).toEqual(baseline);
-        const args = { where: { runId }, include: { completedWaitpoints: true } } as const;
-        expect(await reader.findExecutionSnapshot(args)).toEqual(
-          await delegate.findExecutionSnapshot(args)
-        );
-        expect(checkedOrganizations).toEqual([env.organization.id, env.organization.id]);
+        expect(checkedOrganizations).toEqual([env.organization.id]);
+        // Polling's full-include read hydrates whatever the flag; polling parses this route first.
+        await expect(
+          reader.findExecutionSnapshot({ where: { runId }, include: { completedWaitpoints: true } })
+        ).rejects.toThrow("Unsupported snapshot storage metadata");
+        expect(checkedOrganizations).toEqual([env.organization.id]);
         enabledOrganization = env.organization.id;
         await expect(reader.findLatestExecutionSnapshot(runId)).rejects.toThrow(
           "Unsupported snapshot storage metadata"

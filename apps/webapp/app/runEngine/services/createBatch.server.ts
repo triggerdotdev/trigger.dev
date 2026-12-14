@@ -144,10 +144,8 @@ export class CreateBatchService extends WithRunEngine {
           await controlPlaneResolver.assertEnvExists(environment.id);
 
           // Reject owed parent cleanup before creating the batch consumes its keys or token.
-          if (
-            parentRunInternalId &&
-            (await this._engine.waitpointSystem.isWaitpointStoreEnabled(environment.organizationId))
-          ) {
+          // The engine decides under the lock whether the parent needs the guard (flag on or run marked).
+          if (parentRunInternalId && this._engine.waitpointSystem.isStoreRoutingWired) {
             const admitBatch = async () => {
               // Created PENDING; sealed (status -> PROCESSING) once items are streamed.
               const batch = await this._engine.runStore.createBatchTaskRun({

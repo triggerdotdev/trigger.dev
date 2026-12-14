@@ -253,7 +253,8 @@ export const snapshotStoreRuntime = singleton("SnapshotStoreRuntime", () => {
       readEngineOrganizationFlags
     ),
     getRunStore: () => runStore,
-    waitpointStoreEnabled,
+    // Existing store results resolve by id format whenever the store is wired, never by the org flag.
+    waitpointStoreEnabled: waitpointStoreConnection ? () => true : undefined,
     metrics: metrics.decorator,
   });
 });
