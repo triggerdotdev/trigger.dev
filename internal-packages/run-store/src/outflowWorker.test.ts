@@ -58,8 +58,9 @@ const SETTINGS = {
 const BACKOFF = { backoffFloorMs: 20, maxBackoffMs: 160 };
 const backoffMs = (failures: number, maxBackoffMs = BACKOFF.maxBackoffMs) =>
   Math.min(BACKOFF.backoffFloorMs * 2 ** (failures - 1), maxBackoffMs);
-// How late a probe, or the round after a failed round, may come after its backoff.
-const GAP_MARGIN_MS = 60;
+// How late a probe, or the round after a failed round, may come after its backoff. A gap includes
+// both passes' own calls; it stays under a backoff doubled past the cap, so no ceiling still fails.
+const GAP_MARGIN_MS = 120;
 const ROUND_MARGIN_MS = 100;
 const WRITE_TIMEOUT_MS = 500;
 const PARTITIONS = Array.from({ length: PENDING_PARTITION_COUNT }, (_, partition) => partition);
