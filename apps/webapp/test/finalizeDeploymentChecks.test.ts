@@ -88,7 +88,10 @@ describe("finalize and deployment checks", () => {
         const queued = (async () => {
           const row = await prisma.workerDeployment.findFirst({ where: { id: deploymentId } });
           calls.push({ deploymentId, status: row?.status });
-          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], () => true);
+          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], {
+            wentLive: false,
+            canRun: () => true,
+          });
         })();
         pending.push(queued);
         return queued;
@@ -139,7 +142,10 @@ describe("finalize and deployment checks", () => {
         const queued = (async () => {
           const row = await prisma.workerDeployment.findFirst({ where: { id: deploymentId } });
           calls.push({ deploymentId, status: row?.status });
-          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], () => true);
+          await loaded.enqueueDeploymentCheck(queue, deploymentId, [], {
+            wentLive: false,
+            canRun: () => true,
+          });
         })();
         pending.push(queued);
         return queued;
@@ -198,6 +204,58 @@ describe("finalize and deployment checks", () => {
       expect(row.status).toBe("FAILED");
       expect(row.promotions).toEqual([]);
       expect(queued).toEqual([]);
+    }
+  );
+
+  containerTest(
+    "queues the check of a deploy that went live on the gate wait marked, and others unmarked",
+    async ({ prisma, redisOptions }) => {
+      // Catches: a deploy that went live on the gate wait checked like an unchecked one, which
+      // follows the settings of the moment and can skip it, or stored with the client's digest
+      // instead of the one its tag pointed to.
+      const TAG_DIGEST = `sha256:${"f".repeat(64)}`;
+      const loaded = await load(redisOptions);
+      const queued: Array<{ deploymentId: string; options: unknown }> = [];
+      const queueCheck = async (
+        deploymentId: string,
+        _machineIds: string[],
+        options: { wentLive: boolean }
+      ) => {
+        queued.push({ deploymentId, options });
+      };
+      const wentLive = new loaded.FinalizeDeploymentService(prisma, queueCheck, async () => ({
+        kind: "proceed",
+        checked: false,
+        imageDigest: TAG_DIGEST,
+        wentLive: true,
+        machineImageReferences: [],
+      }));
+      const unchecked = new loaded.FinalizeDeploymentService(prisma, queueCheck, async () => ({
+        kind: "proceed",
+        checked: false,
+      }));
+
+      const first = await seed(prisma, loaded, "DEPLOYING");
+      await wentLive.call(first.authenticated, first.deployment.friendlyId, {
+        skipPromotion: true,
+        imageDigest: DIGEST,
+      });
+      const second = await seed(prisma, loaded, "DEPLOYING");
+      await unchecked.call(second.authenticated, second.deployment.friendlyId, {
+        skipPromotion: true,
+        imageDigest: DIGEST,
+      });
+
+      const firstRow = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: first.deployment.id },
+      });
+      expect(firstRow.imageReference).toBe(
+        `registry.example.com/deployments/proj_test:20260101.1.prod@${TAG_DIGEST}`
+      );
+      expect(queued).toEqual([
+        { deploymentId: first.deployment.id, options: { wentLive: true } },
+        { deploymentId: second.deployment.id, options: { wentLive: false } },
+      ]);
     }
   );
 
@@ -326,6 +384,39 @@ describe("finalize and deployment checks", () => {
         include: { deployment: true },
       });
       expect(uncheckedRow.deployment.status).toBe("FAILED");
+
+      // The same while a deploy that went live on the gate wait was waiting, with the gate run by
+      // finalize itself: an overlapping finalize stores a machine image during the wait. It never
+      // had a check at finalize, so the deploy can't go live with it.
+      const wentLive = await seed(prisma, loaded, "DEPLOYING");
+      await expect(
+        serviceWith(async (input) => {
+          await prisma.workerDeploymentMachine.create({
+            data: {
+              deploymentId: wentLive.deployment.id,
+              machineId: "gpu",
+              imageReference: `registry.example.com/deployments/proj_test:20260101.1.prod.gpu@${CHECKED}`,
+            },
+          });
+          return {
+            kind: "proceed",
+            checked: false,
+            imageDigest: CHECKED,
+            wentLive: true,
+            machineImageReferences: (input.machineImages ?? []).map(
+              (machine) => machine.imageReference
+            ),
+          };
+        }).call(wentLive.authenticated, wentLive.deployment.friendlyId, {
+          skipPromotion: true,
+          imageDigest: DIGEST,
+        })
+      ).rejects.toThrow(loaded.DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE);
+      const wentLiveRow = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: wentLive.deployment.id },
+      });
+      expect(wentLiveRow.status).toBe("FAILED");
+      expect(queued).toEqual([]);
     }
   );
 

@@ -35,6 +35,12 @@ import {
 
 const MODULE_NAME = "@triggerdotdev/plugins/deployment-checks";
 const JOB = "deployments.check";
+/**
+ * The check after a deploy that went live on the gate wait. Its own job type, so a release from
+ * before it (after a rollback) can't run it as an ordinary check that follows the settings: such a
+ * worker has no schema for it and leaves it queued until a release that has it runs it.
+ */
+const WENT_LIVE_JOB = "deployments.checkWentLive";
 const MAX_ATTEMPTS = 5;
 // A missing or unconfigured plugin is looked for again after this long.
 const RELOAD_AFTER_MS = 5 * 60_000;
@@ -218,10 +224,22 @@ export function getDeploymentChecksController(): Promise<DeploymentChecksControl
 type DeploymentCheckQueue = {
   enqueueOnce(options: {
     id: string;
-    job: typeof JOB;
+    job: typeof JOB | typeof WENT_LIVE_JOB;
     payload: { deploymentId: string; machineId?: string };
+    availableAt?: Date;
   }): Promise<unknown>;
 };
+
+/**
+ * When the check of a deploy that went live on the gate wait starts: by then finalize's own check of
+ * the same image has usually ended (the plugin's gate retries, then at most one more ask), so a
+ * checker slow enough to need the wait is rarely asked twice at once. A failed answer from
+ * finalize's check in the meantime is counted as late_fail.
+ */
+const WENT_LIVE_CHECK_DELAY_MS = 5 * 60_000;
+
+/** The selector the check of a deploy that went live on the gate wait is counted under. */
+const WENT_LIVE_SELECTOR = "went_live";
 
 /** Whether deployment checks are enabled: on Cloud, or wherever plugins are required. */
 function deploymentChecksCanRun({
@@ -236,14 +254,26 @@ function deploymentChecksCanRun({
 
 /**
  * Queues one check per deployment image: the deployment's own, and each named machine's. Job ids
- * are stable. Queues checks wherever checks are enabled. Never throws.
+ * are stable. Queues checks wherever checks are enabled. Never throws. A deploy that went live on
+ * the gate wait (`wentLive`) is checked as gated, a little later.
  */
 export async function enqueueDeploymentCheck(
   queue: DeploymentCheckQueue,
   deploymentId: string,
-  machineIds: string[] = [],
-  canRun: () => boolean = () =>
-    deploymentChecksCanRun({ requirePlugins: env.REQUIRE_PLUGINS === "1", cloud: isCloud() })
+  machineIds: string[],
+  {
+    wentLive,
+    canRun = () =>
+      deploymentChecksCanRun({ requirePlugins: env.REQUIRE_PLUGINS === "1", cloud: isCloud() }),
+    now = () => new Date(),
+    telemetry = defaultTelemetry,
+  }: {
+    /** Required, so no caller drops it by mistake: a lost mark runs the check as an ordinary one. */
+    wentLive: boolean;
+    canRun?: () => boolean;
+    now?: () => Date;
+    telemetry?: DeploymentCheckTelemetry;
+  }
 ): Promise<void> {
   let enabled: boolean;
   try {
@@ -256,6 +286,10 @@ export async function enqueueDeploymentCheck(
     return;
   }
   if (!enabled) return;
+  const job = wentLive ? WENT_LIVE_JOB : JOB;
+  const availableAt = wentLive
+    ? { availableAt: new Date(now().getTime() + WENT_LIVE_CHECK_DELAY_MS) }
+    : {};
   const jobs = [
     { id: `deploymentCheck:${deploymentId}`, payload: { deploymentId } },
     ...machineIds.map((machineId) => ({
@@ -266,15 +300,49 @@ export async function enqueueDeploymentCheck(
   await Promise.all(
     jobs.map(async ({ id, payload }) => {
       try {
-        await queue.enqueueOnce({ id, job: JOB, payload });
+        await queue.enqueueOnce({ id, job, payload, ...availableAt });
       } catch (error) {
         logger.error("Failed to queue the deployment check", {
           ...payload,
+          wentLive,
           error: errorMessage(error),
         });
+        if (wentLive) wentLiveUnchecked(telemetry);
       }
     })
   );
+}
+
+/** The worker's handler for each job type: one, so they differ only in whether the deploy went live. */
+export function deploymentCheckJobHandlers(dependencies?: DeploymentCheckJobDependencies) {
+  const runJob = runJobWith(dependencies);
+  return { [JOB]: runJob(false), [WENT_LIVE_JOB]: runJob(true) };
+}
+
+function runJobWith(dependencies: DeploymentCheckJobDependencies | undefined) {
+  return (wentLive: boolean) =>
+    async ({
+      payload,
+      attempt,
+    }: {
+      payload: z.infer<typeof deploymentCheckJob.schema>;
+      attempt: number;
+    }) => {
+      try {
+        await runDeploymentCheck(
+          { deploymentId: payload.deploymentId, machineId: payload.machineId, wentLive, attempt },
+          dependencies
+        );
+      } catch (error) {
+        // A check of a deploy that went live on the gate wait that still throws on its last attempt
+        // (the plugin didn't load, the database is down) goes to the dead-letter queue: count it
+        // first, as one that can't run, which alerts: the deploy is live and unchecked.
+        if (wentLive && attempt >= MAX_ATTEMPTS - 1) {
+          wentLiveUnchecked(dependencies?.telemetry ?? defaultTelemetry);
+        }
+        throw error;
+      }
+    };
 }
 
 export function createDeploymentChecksWorker({
@@ -295,19 +363,27 @@ export function createDeploymentChecksWorker({
   return new RedisWorker({
     name: "deployment-checks-worker",
     redisOptions,
-    catalog: { [JOB]: deploymentCheckJob },
-    jobs: {
-      [JOB]: async ({ payload, attempt }) => {
-        await runDeploymentCheck(
-          { deploymentId: payload.deploymentId, machineId: payload.machineId, attempt },
-          dependencies
-        );
-      },
-    },
+    catalog: { [JOB]: deploymentCheckJob, [WENT_LIVE_JOB]: deploymentCheckJob },
+    jobs: deploymentCheckJobHandlers(dependencies),
     concurrency,
     shutdownTimeoutMs,
     pollIntervalMs,
     logger: new Logger("DeploymentChecksWorker", logLevel),
+  });
+}
+
+/**
+ * Counts the check of a deploy that went live on the gate wait as a gated check after the deploy
+ * without an answer (reason webapp_error), for when it can't be queued or run: that pages, since
+ * the deploy is live and unchecked.
+ */
+function wentLiveUnchecked(telemetry: DeploymentCheckTelemetry) {
+  telemetry.decisions.add(1, {
+    mode: "gate",
+    selected_by: WENT_LIVE_SELECTOR,
+    outcome: "unavailable",
+    stage: "job",
+    reason: "webapp_error",
   });
 }
 
@@ -382,8 +458,9 @@ export async function runDeploymentCheck(
   {
     deploymentId,
     machineId,
+    wentLive = false,
     attempt,
-  }: { deploymentId: string; machineId?: string; attempt: number },
+  }: { deploymentId: string; machineId?: string; wentLive?: boolean; attempt: number },
   {
     prisma = defaultPrisma,
     controller: injectedController,
@@ -395,8 +472,10 @@ export async function runDeploymentCheck(
   const controller =
     injectedController === undefined ? await getDeploymentChecksController() : injectedController;
   if (!controller) {
-    // A queued check this worker cannot run is counted.
+    // A queued check this worker cannot run is counted. One of a deploy that went live on the gate
+    // wait is also counted as a gated check without an answer, which alerts: it is live, unchecked.
     telemetry.noPlugin.add(1);
+    if (wentLive) wentLiveUnchecked(telemetry);
     return "no_plugin";
   }
   const reasons = pluginReasons(controller);
@@ -424,9 +503,14 @@ export async function runDeploymentCheck(
   const organizationId = deployment.project.organizationId;
   let decision: DeploymentCheckDecision;
   try {
-    decision = validDecision(
-      await controller.decide({ organizationId, deploymentId: deployment.id, stage: "job" })
-    );
+    // A deploy that went live on the gate wait is checked as gated, under its own selector, even
+    // if the settings changed since (a gate switched to shadow while checks can't answer would
+    // otherwise skip it).
+    decision = wentLive
+      ? { plan: "gate", selectedBy: WENT_LIVE_SELECTOR }
+      : validDecision(
+          await controller.decide({ organizationId, deploymentId: deployment.id, stage: "job" })
+        );
   } catch (error) {
     // Retried like any other error; the last attempt records it.
     if (attempt < MAX_ATTEMPTS - 1) throw error;
@@ -738,7 +822,18 @@ const REFUSED_ERROR_NAME = "DeploymentFailed";
 
 export type DeploymentGateResult =
   /** The deploy goes on, with the tag's digest when the digest check enforces it. */
-  | { kind: "proceed"; checked: false; imageDigest?: string }
+  | { kind: "proceed"; checked: false; imageDigest?: string; wentLive?: undefined }
+  /**
+   * It went live on the gate wait without an answer, pinned to the tag's digest, with exactly these
+   * machine images, and is checked after.
+   */
+  | {
+      kind: "proceed";
+      checked: false;
+      imageDigest: string;
+      wentLive: true;
+      machineImageReferences: string[];
+    }
   /** The deploy goes on with the resolved digest, and exactly these machine images. */
   | { kind: "proceed"; checked: true; imageDigest: string; machineImageReferences: string[] }
   | { kind: "refuse"; error: { name: string; message: string } };
@@ -757,6 +852,8 @@ export function withResolvedDigest<T extends { imageDigest?: string }>(
 }
 
 export type DeploymentGateDependencies = {
+  /** The waits a decision may ask for, in ms; one outside them is ignored. Tests use shorter ones. */
+  failOpenAfterMsRange?: { min: number; max: number };
   /** Null means no plugin. Loaded when left out. */
   controller?: DeploymentChecksController | null;
   canRun?: () => boolean;
@@ -808,6 +905,40 @@ const SHA256_DIGEST = /^sha256:[a-f0-9]{64}$/;
 const UNREADABLE_SETTINGS: ReadonlySet<string> = new Set(["settings_unavailable", "org_not_found"]);
 
 /**
+ * The gate waits finalize accepts: from 30 s, so a plugin bug can't let gated deploys go live at
+ * once, to 240 s, about as long as one check may take.
+ */
+const FAIL_OPEN_AFTER_MS_RANGE = { min: 30_000, max: 240_000 };
+
+/** The wait a gated decision asks for, if it is one finalize can use; else none (wait as before). */
+function failOpenAfterMsOf(
+  decision: DeploymentCheckDecision,
+  range: { min: number; max: number }
+): number | undefined {
+  const ms = decision.failOpenAfterMs;
+  return typeof ms === "number" && Number.isFinite(ms) && ms >= range.min && ms <= range.max
+    ? ms
+    : undefined;
+}
+
+const WAIT_ENDED = Symbol("wait ended");
+
+/** `promise`, or WAIT_ENDED when it hasn't settled within `ms`. Rejects when it rejects in time. */
+async function waitAtMost<T>(promise: Promise<T>, ms: number): Promise<T | typeof WAIT_ENDED> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<typeof WAIT_ENDED>((resolve) => {
+        timer = setTimeout(() => resolve(WAIT_ENDED), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * The finalize-time step. Says whether the deploy goes on, and with which image digest. Never
  * throws. A refusal carries a generic message; the reason stays in the logs.
  */
@@ -832,6 +963,7 @@ export async function gateDeployment(
     extendTimeout = extendDeployingTimeout,
     telemetry = defaultTelemetry,
     digestLookupTimeoutMs = DIGEST_LOOKUP_TIMEOUT_MS,
+    failOpenAfterMsRange = FAIL_OPEN_AFTER_MS_RANGE,
   }: DeploymentGateDependencies = {}
 ): Promise<DeploymentGateResult> {
   if (!canRun()) return { kind: "proceed", checked: false };
@@ -949,6 +1081,74 @@ export async function gateDeployment(
     // The line carries the reason it's counted under, so queries group refusals as the metric does.
     logger.warn("deploymentChecks.result", { ...gateLog, outcome, ...details, countedReason });
     return refusal(outcome === "unavailable" && deployAgain);
+  };
+
+  // A gated decision may have a wait (the plugin decides which do): once its images' checks have run
+  // that long with no answer but passes and flags, the deploy goes live pinned to the tag's digest
+  // and the check after the deploy checks it. Any other answer that came within the wait (a fail,
+  // or no answer) refuses it, as without a wait.
+  const failOpenAfterMs = failOpenAfterMsOf(decision, failOpenAfterMsRange);
+  // `outcomes`: each image's answer by the end of the wait (pending for one still checking).
+  const goLive = (imageDigest: string, outcomes: string[]): DeploymentGateResult => {
+    const reason = "gate_wait";
+    telemetry.decisions.add(1, {
+      mode: "gate",
+      selected_by: decision.selectedBy,
+      outcome: "went_live",
+      stage: "finalize",
+      reason,
+    });
+    logger.warn("deploymentChecks.result", {
+      ...gateLog,
+      outcome: "went_live",
+      reason,
+      failOpenAfterMs,
+      imageDigest,
+      outcomes,
+    });
+    return {
+      kind: "proceed",
+      checked: false,
+      imageDigest,
+      wentLive: true,
+      machineImageReferences: (deployment.machineImages ?? []).map(
+        (machine) => machine.imageReference
+      ),
+    };
+  };
+  // Each image's answer that comes after the deploy went live, as it comes: logged with that
+  // image's own details, and the deploy's first failed one counted (late_fail), so it can page
+  // before the check after the deploy has run, whatever the other images answer.
+  const noteLateAnswers = (late: { answer: Promise<GateImageAnswer>; machineId?: string }[]) => {
+    let failCounted = false;
+    for (const { answer, machineId } of late) {
+      const imageLog = machineId ? { ...gateLog, machineId } : gateLog;
+      void answer.then(
+        (answered) => {
+          if (answered.outcome === "fail" && !failCounted) {
+            failCounted = true;
+            telemetry.decisions.add(1, {
+              mode: "gate",
+              selected_by: decision.selectedBy,
+              outcome: "late_fail",
+              stage: "finalize",
+              reason: reasonLabel(answered.details, reasons),
+            });
+          }
+          logger.warn("deploymentChecks.answerAfterWentLive", {
+            ...imageLog,
+            outcome: answered.outcome,
+            ...answered.details,
+          });
+        },
+        (error: unknown) => {
+          logger.warn("deploymentChecks.answerAfterWentLive", {
+            ...imageLog,
+            error: errorMessage(error),
+          });
+        }
+      );
+    }
   };
 
   // Once, so the finalize steps fit in the DEPLOYING timeout.
@@ -1097,11 +1297,61 @@ export async function gateDeployment(
       return refuse(worst.outcome, worst.deployAgain, worst.details);
     }
 
-    const [deploymentAnswer, ...machineAnswers] = await Promise.all([
-      checkImage({ imageReference, imageDigest: resolved.digest }),
-      ...machineImages.map(checkImage),
-    ]);
-    const answers = [deploymentAnswer!, ...machineAnswers];
+    const images: { imageReference: string; imageDigest: string; machineId?: string }[] = [
+      { imageReference, imageDigest: resolved.digest },
+      ...machineImages,
+    ];
+    // Each image's answer as it comes, so the end of a wait sees the ones that came in time.
+    const settled: (GateImageAnswer | undefined)[] = images.map(() => undefined);
+    const imageAnswers = images.map((image, i) =>
+      checkImage(image).then((answer) => (settled[i] = answer))
+    );
+    const allAnswered = Promise.all(imageAnswers);
+    let answers: GateImageAnswer[];
+    if (failOpenAfterMs === undefined) {
+      answers = await allAnswered;
+    } else {
+      const answered = await waitAtMost(allAnswered, failOpenAfterMs);
+      if (answered === WAIT_ENDED) {
+        // Whatever happens next, an error in an image still checking must not go unhandled.
+        allAnswered.catch(() => undefined);
+        // An image that failed, or had no answer, within the wait refuses the deploy even when
+        // another is still checking. A busy or unreachable checker is asked again for longer than
+        // the longest wait, so its no answer comes after the wait; a checker that answers at once
+        // without a verdict (it refused the request, or the image couldn't be read) refuses here.
+        const refused = images.flatMap((image, i) => {
+          const answer = settled[i];
+          return answer && isRefusal(answer) ? [{ image, answer }] : [];
+        });
+        if (refused.length > 0) {
+          const worst = mostFinalRefusal(refused.map(({ answer }) => answer));
+          const { image } = refused.find(({ answer }) => answer === worst)!;
+          return refuse(
+            worst.outcome,
+            worst.deployAgain,
+            {
+              ...worst.details,
+              ...(image.machineId ? { machineId: image.machineId } : {}),
+              imageDigest: image.imageDigest,
+            },
+            worst.details
+          );
+        }
+        noteLateAnswers(
+          images.flatMap((image, i) =>
+            settled[i] === undefined
+              ? [{ answer: imageAnswers[i]!, machineId: image.machineId }]
+              : []
+          )
+        );
+        return goLive(
+          resolved.digest,
+          settled.map((answer) => answer?.outcome ?? "pending")
+        );
+      }
+      answers = answered;
+    }
+    const [deploymentAnswer, ...machineAnswers] = answers;
     // The deployment image's details stay at the top level; each machine image's go in a list.
     const details = {
       ...deploymentAnswer!.details,

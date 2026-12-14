@@ -27,6 +27,13 @@ export type DeploymentCheckDecision = {
   /** A short, low-cardinality label for logs and metrics. */
   selectedBy: string;
   digestCheck?: DeploymentDigestCheckMode;
+  /**
+   * Only with plan `gate`: how long finalize waits for the check, from 30 000 to 240 000 ms (any
+   * other value is ignored). If its images have answered only `pass` or `flagged` by then, the
+   * deployment goes on unchecked and is checked again after it went live; any other answer before
+   * then refuses it as usual. Left out: finalize waits for the answer.
+   */
+  failOpenAfterMs?: number;
 };
 
 /**

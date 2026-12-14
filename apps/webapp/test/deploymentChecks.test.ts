@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { containerTestWithIsolatedRedis, postgresTest, redisTest } from "@internal/testcontainers";
+import { Logger } from "@trigger.dev/core/logger";
 import type { PrismaClient } from "@trigger.dev/database";
+import { Worker as RedisWorker } from "@trigger.dev/redis-worker";
 import type {
   DeploymentCheckDecision,
   DeploymentCheckDecisionInput,
@@ -14,6 +16,7 @@ import {
   checksBillingPlanOf,
   createDeploymentChecksWorker,
   deploymentCheckJob,
+  deploymentCheckJobHandlers,
   deploymentCheckTelemetry,
   enqueueDeploymentCheck,
   getDeploymentChecksController,
@@ -602,6 +605,121 @@ describe("deployment checks", () => {
     }
   );
 
+  postgresTest(
+    "checks a deploy that went live on the gate wait as gated, whatever the plugin decides now",
+    async ({ prisma }) => {
+      // Catches: a deploy that went live unchecked then skipped, or checked only in shadow, because
+      // the gate was turned down since (while checks couldn't answer, say), or counted under
+      // another selector.
+      const metrics = createInMemoryMetrics();
+      const telemetry = deploymentCheckTelemetry(metrics.meter);
+      const plugin = testPlugin({
+        decision: { plan: "skip", selectedBy: "not_sampled" },
+        result: { outcome: "fail", id: "check_1", retryable: false, reason: "test_blocked" },
+      });
+      const { deployment } = await createDeployment(prisma);
+      const outcome = await runCheck(
+        { deploymentId: deployment.id, wentLive: true, attempt: 0 },
+        { prisma, controller: plugin.controller, telemetry }
+      );
+      expect(outcome).toBe("fail");
+      expect(plugin.decisions).toEqual([]);
+      expect(plugin.checks).toEqual([
+        expect.objectContaining({
+          decision: { plan: "gate", selectedBy: "went_live" },
+          stage: "job",
+        }),
+      ]);
+      expect(
+        metricSum(await latestMetrics(metrics), "deployment_checks.decisions_total", {
+          mode: "gate",
+          selected_by: "went_live",
+          outcome: "fail",
+          stage: "job",
+        })
+      ).toBe(1);
+      // A check that ran isn't also counted as one that couldn't, which would page every time.
+      expect(
+        metricSum(await latestMetrics(metrics), "deployment_checks.decisions_total", {
+          selected_by: "went_live",
+          outcome: "unavailable",
+        })
+      ).toBe(0);
+    }
+  );
+
+  postgresTest(
+    "records a went-live check's no answer on its last attempt, and counts one that still can't run before it is dropped",
+    async ({ prisma }) => {
+      // Catches: the job handler not passing the attempt on, so a went-live check whose checker
+      // stays busy is retried into the dead-letter queue instead of recorded; a went-live check
+      // that throws on every attempt (the plugin didn't load, the database is down) dropped with
+      // nothing counted, so the deploy stays live and unchecked without an alert; or one counted on
+      // an earlier attempt that a later one may still answer.
+      const metrics = createInMemoryMetrics();
+      const telemetry = deploymentCheckTelemetry(metrics.meter);
+      // Went-live checks without an answer, for one reason or all of them.
+      const wentLive = (reason?: string) =>
+        latestMetrics(metrics).then((latest) =>
+          metricSum(latest, "deployment_checks.decisions_total", {
+            mode: "gate",
+            selected_by: "went_live",
+            outcome: "unavailable",
+            stage: "job",
+            ...(reason ? { reason } : {}),
+          })
+        );
+      const { deployment } = await createDeployment(prisma);
+      const payload = { deploymentId: deployment.id };
+
+      const busy = testPlugin({
+        result: { outcome: "unavailable", id: "check_1", retryable: true, reason: "test_busy" },
+      });
+      const handlers = deploymentCheckJobHandlers({
+        prisma,
+        controller: busy.controller,
+        telemetry,
+        readImage: async () => READ,
+        lookupTag: async () => TAG,
+      });
+      await expect(
+        handlers["deployments.checkWentLive"]({ payload, attempt: LAST_ATTEMPT })
+      ).resolves.toBeUndefined();
+      expect(busy.checks).toHaveLength(1);
+      expect(await wentLive("test_busy")).toBe(1);
+      expect(await wentLive("webapp_error")).toBe(0);
+
+      const databaseDown = {
+        workerDeployment: {
+          findFirst: async () => {
+            throw new Error("database down");
+          },
+        },
+      } as unknown as PrismaClient;
+      const broken = deploymentCheckJobHandlers({
+        prisma: databaseDown,
+        controller: busy.controller,
+        telemetry,
+      });
+      // Not on an attempt before the last: a later one may still answer.
+      for (const attempt of [0, LAST_ATTEMPT - 1]) {
+        await expect(broken["deployments.checkWentLive"]({ payload, attempt })).rejects.toThrow(
+          "database down"
+        );
+      }
+      expect(await wentLive("webapp_error")).toBe(0);
+      await expect(
+        broken["deployments.checkWentLive"]({ payload, attempt: LAST_ATTEMPT })
+      ).rejects.toThrow("database down");
+      expect(await wentLive("webapp_error")).toBe(1);
+      // An ordinary check's last attempt isn't counted as a went-live one.
+      await expect(broken["deployments.check"]({ payload, attempt: LAST_ATTEMPT })).rejects.toThrow(
+        "database down"
+      );
+      expect(await wentLive("webapp_error")).toBe(1);
+    }
+  );
+
   postgresTest("checks what the plugin chose, labelled with its mode", async ({ prisma }) => {
     // Catches: a gate or shadow deploy not checked, a skipped one checked, an image reference
     // the checker can't use sent, the plugin asked about the wrong org or deployment, an org id
@@ -914,29 +1032,94 @@ describe("deployment checks", () => {
       const canRun = () => true;
       const cannotRun = () => false;
       try {
-        await enqueueDeploymentCheck(worker, "deployment_a", [], canRun);
-        await enqueueDeploymentCheck(worker, "deployment_a", [], canRun);
-        await enqueueDeploymentCheck(worker, "deployment_b", [], canRun);
-        await enqueueDeploymentCheck(worker, "deployment_c", [], cannotRun);
+        await enqueueDeploymentCheck(worker, "deployment_a", [], { wentLive: false, canRun });
+        await enqueueDeploymentCheck(worker, "deployment_a", [], { wentLive: false, canRun });
+        await enqueueDeploymentCheck(worker, "deployment_b", [], { wentLive: false, canRun });
+        await enqueueDeploymentCheck(worker, "deployment_c", [], {
+          wentLive: false,
+          canRun: cannotRun,
+        });
         expect(await worker.queue.size()).toBe(2);
         // One more per named machine, also once.
-        await enqueueDeploymentCheck(worker, "deployment_a", ["gpu", "cpu"], canRun);
-        await enqueueDeploymentCheck(worker, "deployment_a", ["gpu"], canRun);
+        await enqueueDeploymentCheck(worker, "deployment_a", ["gpu", "cpu"], {
+          wentLive: false,
+          canRun,
+        });
+        await enqueueDeploymentCheck(worker, "deployment_a", ["gpu"], { wentLive: false, canRun });
         expect(await worker.queue.size()).toBe(4);
       } finally {
         await worker.stop();
       }
 
       await expect(
-        enqueueDeploymentCheck(worker, "deployment_d", [], canRun)
+        enqueueDeploymentCheck(worker, "deployment_d", [], { wentLive: false, canRun })
       ).resolves.toBeUndefined();
     }
   );
 
+  it("marks the checks of a deploy that went live on the gate wait, and starts them five minutes later", async () => {
+    // Catches: such a deploy's check queued as an ordinary one, which an older release (after a
+    // rollback) would run as such, following the settings of the moment; its check run like any
+    // other (it would follow the settings of the
+    // moment, not the gate), or started while finalize's own check of the same image may still run.
+    const calls: Array<{ id: string; job: string; payload: unknown; availableAt?: Date }> = [];
+    const queue = {
+      enqueueOnce: async (options: {
+        id: string;
+        job: string;
+        payload: unknown;
+        availableAt?: Date;
+      }) => {
+        calls.push({
+          id: options.id,
+          job: options.job,
+          payload: options.payload,
+          availableAt: options.availableAt,
+        });
+      },
+    } as unknown as Parameters<typeof enqueueDeploymentCheck>[0];
+    const now = new Date("2026-12-11T12:00:00Z");
+    await enqueueDeploymentCheck(queue, "deployment_a", ["gpu"], {
+      wentLive: true,
+      canRun: () => true,
+      now: () => now,
+    });
+    const later = new Date(now.getTime() + 5 * 60_000);
+    expect(calls).toEqual([
+      {
+        id: "deploymentCheck:deployment_a",
+        job: "deployments.checkWentLive",
+        payload: { deploymentId: "deployment_a" },
+        availableAt: later,
+      },
+      {
+        id: "deploymentCheck:deployment_a:gpu",
+        job: "deployments.checkWentLive",
+        payload: { deploymentId: "deployment_a", machineId: "gpu" },
+        availableAt: later,
+      },
+    ]);
+
+    calls.length = 0;
+    await enqueueDeploymentCheck(queue, "deployment_b", [], {
+      wentLive: false,
+      canRun: () => true,
+    });
+    expect(calls).toEqual([
+      {
+        id: "deploymentCheck:deployment_b",
+        job: "deployments.check",
+        payload: { deploymentId: "deployment_b" },
+        availableAt: undefined,
+      },
+    ]);
+  });
+
   containerTestWithIsolatedRedis(
     "runs a queued check on the deployment checks worker",
     async ({ prisma, redisOptions }) => {
-      // Catches: the job not registered on the worker, so queued checks never run.
+      // Catches: the job not registered on the worker, so queued checks never run, or an ordinary
+      // check run as a went-live one (gated whatever the plugin decided).
       const plugin = testPlugin();
       const worker = createDeploymentChecksWorker({
         redisOptions,
@@ -953,7 +1136,10 @@ describe("deployment checks", () => {
       try {
         const { deployment } = await createDeployment(prisma);
         worker.start();
-        await enqueueDeploymentCheck(worker, deployment.id, [], () => true);
+        await enqueueDeploymentCheck(worker, deployment.id, [], {
+          wentLive: false,
+          canRun: () => true,
+        });
 
         const deadline = performance.now() + 10_000;
         while (plugin.checks.length === 0 && performance.now() < deadline) await setTimeout(20);
@@ -961,11 +1147,151 @@ describe("deployment checks", () => {
           plugin.checks.map((check) => check.deploymentId),
           "check never ran"
         ).toEqual([deployment.id]);
+        // An ordinary check follows the plugin's decision, not the went-live one.
+        expect(plugin.decisions).toHaveLength(1);
+        expect(plugin.checks[0]!.decision).toEqual(SHADOW);
       } finally {
         await worker.stop();
       }
     }
   );
+
+  containerTestWithIsolatedRedis(
+    "runs a went-live check as gated on the worker, and an older worker leaves it queued",
+    async ({ prisma, redisOptions }) => {
+      // Catches: the went-live job not registered (it would never run), run without asking for a
+      // gated check or on the wrong image (a named machine's), or one that a release without the
+      // job type (after a rollback) takes off the queue and drops.
+      const fiveMinutesAgo = () => new Date(Date.now() - 5 * 60_000);
+      const MACHINE_DIGEST = `sha256:${"e".repeat(64)}`;
+      const { deployment: first } = await createDeployment(prisma);
+      const { deployment: second } = await createDeployment(prisma);
+      const machineImage = `${IMAGE}.gpu@${MACHINE_DIGEST}`;
+      await prisma.workerDeploymentMachine.create({
+        data: { deploymentId: second.id, machineId: "gpu", imageReference: machineImage },
+      });
+
+      const plugin = testPlugin({ decision: { plan: "skip", selectedBy: "not_sampled" } });
+      // The current release; not started yet, so it only queues.
+      const worker = createDeploymentChecksWorker({
+        redisOptions,
+        concurrency: { workers: 1, tasksPerWorker: 1, limit: 1 },
+        shutdownTimeoutMs: 1_000,
+        pollIntervalMs: 50,
+        dependencies: {
+          prisma,
+          controller: plugin.controller,
+          readImage: async () => READ,
+          lookupTag: async ({ imageReference }) =>
+            imageReference === machineImage ? { kind: "found", digest: MACHINE_DIGEST } : TAG,
+        },
+      });
+      // A release from before the went-live job: only the ordinary check in its catalog.
+      const older: string[] = [];
+      const olderWorker = new RedisWorker({
+        name: "deployment-checks-worker",
+        redisOptions,
+        catalog: { "deployments.check": deploymentCheckJob },
+        jobs: {
+          "deployments.check": async ({ payload }) => {
+            older.push(payload.deploymentId);
+          },
+        },
+        concurrency: { workers: 1, tasksPerWorker: 1, limit: 1 },
+        shutdownTimeoutMs: 1_000,
+        pollIntervalMs: 20,
+        logger: new Logger("OlderDeploymentChecksWorker", "error"),
+      });
+      try {
+        await enqueueDeploymentCheck(worker, first.id, [], {
+          wentLive: true,
+          canRun: () => true,
+          now: fiveMinutesAgo,
+        });
+        olderWorker.start();
+        // Until the older worker has taken it: then it is hidden until its visibility timeout, but
+        // still queued, because that worker can't run it.
+        const taken = performance.now() + 10_000;
+        while ((await olderWorker.queue.size()) > 0 && performance.now() < taken) {
+          await setTimeout(20);
+        }
+        expect(await olderWorker.queue.size(), "the older worker never took it").toBe(0);
+        expect(await olderWorker.queue.size({ includeFuture: true })).toBe(1);
+        expect(older).toEqual([]);
+        await olderWorker.stop();
+
+        worker.start();
+        await enqueueDeploymentCheck(worker, second.id, ["gpu"], {
+          wentLive: true,
+          canRun: () => true,
+          now: fiveMinutesAgo,
+        });
+        const checked = performance.now() + 10_000;
+        while (plugin.checks.length < 2 && performance.now() < checked) await setTimeout(20);
+        expect(plugin.checks.map((check) => [check.imageDigest, check.decision])).toEqual(
+          expect.arrayContaining([
+            [DIGEST, { plan: "gate", selectedBy: "went_live" }],
+            [MACHINE_DIGEST, { plan: "gate", selectedBy: "went_live" }],
+          ])
+        );
+        expect(plugin.checks).toHaveLength(2);
+        expect(plugin.decisions).toEqual([]);
+      } finally {
+        await olderWorker.stop();
+        await worker.stop();
+      }
+    }
+  );
+
+  it("counts a went-live check it can't queue or run as a gated check without an answer, which pages", async () => {
+    // Catches: a deploy that went live on the gate wait and then never checked (a queue write that
+    // failed, or a worker without the plugin) with nothing counted for the alerts.
+    const metrics = createInMemoryMetrics();
+    const telemetry = deploymentCheckTelemetry(metrics.meter);
+    const failing = {
+      enqueueOnce: async () => {
+        throw new Error("queue down");
+      },
+    } as unknown as Parameters<typeof enqueueDeploymentCheck>[0];
+    const unanswered = () =>
+      latestMetrics(metrics).then((latest) =>
+        metricSum(latest, "deployment_checks.decisions_total", {
+          mode: "gate",
+          selected_by: "went_live",
+          outcome: "unavailable",
+          stage: "job",
+          reason: "webapp_error",
+        })
+      );
+
+    await enqueueDeploymentCheck(failing, "deployment_a", [], {
+      wentLive: false,
+      canRun: () => true,
+      telemetry,
+    });
+    expect(await unanswered()).toBe(0);
+    await enqueueDeploymentCheck(failing, "deployment_a", ["gpu"], {
+      wentLive: true,
+      canRun: () => true,
+      telemetry,
+    });
+    expect(await unanswered()).toBe(2);
+
+    expect(
+      await runDeploymentCheck(
+        { deploymentId: "deployment_a", wentLive: true, attempt: 0 },
+        { controller: null, telemetry }
+      )
+    ).toBe("no_plugin");
+    expect(await unanswered()).toBe(3);
+    expect(
+      await runDeploymentCheck(
+        { deploymentId: "deployment_a", attempt: 0 },
+        { controller: null, telemetry }
+      )
+    ).toBe("no_plugin");
+    expect(await unanswered()).toBe(3);
+  });
 
   it("shares one load between callers", async () => {
     // Catches: concurrent first checks each creating a controller with its own database pools.

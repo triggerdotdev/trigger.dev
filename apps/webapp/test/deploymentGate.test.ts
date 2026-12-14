@@ -5,7 +5,8 @@ import type {
   DeploymentCheckResult,
   DeploymentChecksController,
 } from "@trigger.dev/plugins";
-import { describe, expect, it } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
   deploymentCheckTelemetry,
@@ -831,5 +832,388 @@ describe("withResolvedDigest", () => {
     expect(withResolvedDigest(body, enforced)).toEqual(resolved);
     expect(withResolvedDigest(body, { kind: "proceed", checked: false })).toBe(body);
     expect(withResolvedDigest(body, REFUSED as DeploymentGateResult)).toBe(body);
+  });
+});
+
+describe("gateDeployment with a wait", () => {
+  /** An answer the test gives, or a check that throws, when it chooses. */
+  function held() {
+    let give!: (answer: DeploymentCheckResult) => void;
+    let fail!: (error: Error) => void;
+    const answer = new Promise<DeploymentCheckResult>((resolve, reject) => {
+      give = resolve;
+      fail = reject;
+    });
+    return { answer: () => answer, give, fail };
+  }
+  /** An answer given at once. */
+  const now = (answer: DeploymentCheckResult) => async () => answer;
+  /** Lets every callback already queued run, so an answer given after the deploy went live lands. */
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  /** A plugin whose checks answer per image digest, each when its answer function resolves. */
+  function slowPlugin(
+    decision: DeploymentCheckDecision,
+    answers: Record<string, () => Promise<DeploymentCheckResult>>
+  ) {
+    const controller: DeploymentChecksController = {
+      reasons: ["test_busy", "test_blocked"],
+      async decide() {
+        return decision;
+      },
+      async check(input) {
+        return answers[input.imageDigest]!();
+      },
+    };
+    return { controller };
+  }
+  // Waits this short only with a range that allows them; finalize's own starts at 30 s.
+  const SHORT_WAITS = { failOpenAfterMsRange: { min: 1, max: 600_000 } };
+  const WAITS: DeploymentCheckDecision = {
+    plan: "gate",
+    selectedBy: "paid_org",
+    failOpenAfterMs: 20,
+  };
+  const FAILED: DeploymentCheckResult = {
+    outcome: "fail",
+    id: "check_1",
+    retryable: false,
+    reason: "test_blocked",
+  };
+  const BUSY: DeploymentCheckResult = {
+    outcome: "unavailable",
+    id: "check_1",
+    retryable: true,
+    reason: "test_busy",
+  };
+  const WENT_LIVE = {
+    kind: "proceed",
+    checked: false,
+    imageDigest: DIGEST,
+    wentLive: true,
+    machineImageReferences: [],
+  };
+
+  it("lets the deploy go live, pinned to the tag's image, when the check outlasts the wait", async () => {
+    // Catches: a slow check holding or refusing a deploy the plugin gave a wait, the deploy not
+    // pinned to the image the tag pointed to (no digest reported here), or it counted as checked
+    // or not marked, so the check after the deploy isn't queued as gated.
+    const answer = held();
+    const d = deps(slowPlugin(WAITS, { [DIGEST]: answer.answer }).controller, SHORT_WAITS);
+    expect(await gateDeployment(deployment, undefined, d.value)).toEqual(WENT_LIVE);
+    expect(
+      await decisions(d.metrics, {
+        mode: "gate",
+        selected_by: "paid_org",
+        outcome: "went_live",
+        stage: "finalize",
+        reason: "gate_wait",
+      })
+    ).toBe(1);
+    answer.give(PASS);
+  });
+
+  it("still refuses a deploy with an image that failed within the wait, even if another hasn't answered", async () => {
+    // Catches: a slow image letting a deploy go live although another of its images already failed.
+    const machineTag = `${deployment.imageReference}.gpu`;
+    const machineDeployment = {
+      ...deployment,
+      machineImages: [{ machineId: "gpu", imageReference: `${machineTag}@${OTHER}` }],
+    };
+    const slow = held();
+    const d = deps(slowPlugin(WAITS, { [DIGEST]: slow.answer, [OTHER]: now(FAILED) }).controller, {
+      ...SHORT_WAITS,
+      resolveImage: async ({ imageReference }) => ({
+        kind: "found",
+        digest: imageReference === machineTag ? OTHER : DIGEST,
+        mediaType: OCI,
+      }),
+    });
+    expect(await gateDeployment(machineDeployment, DIGEST, d.value)).toEqual(REFUSED);
+    // A late failure of the slow image: the deploy was refused, so it isn't one that is live.
+    slow.give(FAILED);
+    await settle();
+    expect(await decisions(d.metrics, { outcome: "fail", stage: "finalize" })).toBe(1);
+    expect(await decisions(d.metrics, { outcome: "went_live" })).toBe(0);
+    expect(await decisions(d.metrics, { outcome: "late_fail" })).toBe(0);
+  });
+
+  it("refuses a deploy whose images answer no answer or a failure within the wait, as without one", async () => {
+    // Catches: a no answer that came within the wait (a rejected request, an image that can't be
+    // read, a check that can't finish) letting the deploy go live at once, which an image built
+    // to make the check fail fast would use; or a failed image let through.
+    // A long wait, so the answers below come well within it.
+    const longWait: DeploymentCheckDecision = { ...WAITS, failOpenAfterMs: 60_000 };
+    for (const answer of [BUSY, { ...BUSY, retryable: false }]) {
+      const d = deps(slowPlugin(longWait, { [DIGEST]: now(answer) }).controller, SHORT_WAITS);
+      expect(await gateDeployment(deployment, DIGEST, d.value)).toEqual(
+        answer.retryable ? TRY_AGAIN : expect.objectContaining({ kind: "refuse" })
+      );
+      expect(await decisions(d.metrics, { outcome: "went_live" })).toBe(0);
+      expect(await decisions(d.metrics, { outcome: "unavailable", stage: "finalize" })).toBe(1);
+    }
+
+    const failed = deps(slowPlugin(longWait, { [DIGEST]: now(FAILED) }).controller, SHORT_WAITS);
+    expect(await gateDeployment(deployment, DIGEST, failed.value)).toEqual(REFUSED);
+    expect(await decisions(failed.metrics, { outcome: "went_live" })).toBe(0);
+  });
+
+  it("counts a failed answer after the deploy went live on its own, never as a refusal", async () => {
+    // Catches: a deploy that is already running counted as refused, a failed check on a live
+    // deploy left uncounted, or a late pass counted as checked.
+    const late = held();
+    const d = deps(slowPlugin(WAITS, { [DIGEST]: late.answer }).controller, SHORT_WAITS);
+    expect(await gateDeployment(deployment, DIGEST, d.value)).toEqual(WENT_LIVE);
+    late.give(FAILED);
+    await settle();
+    expect(await decisions(d.metrics, { outcome: "fail" })).toBe(0);
+    expect(await decisions(d.metrics, { outcome: "went_live" })).toBe(1);
+    expect(
+      await decisions(d.metrics, {
+        mode: "gate",
+        selected_by: "paid_org",
+        outcome: "late_fail",
+        stage: "finalize",
+        reason: "test_blocked",
+      })
+    ).toBe(1);
+
+    const latePass = held();
+    const p = deps(slowPlugin(WAITS, { [DIGEST]: latePass.answer }).controller, SHORT_WAITS);
+    expect(await gateDeployment(deployment, DIGEST, p.value)).toEqual(WENT_LIVE);
+    latePass.give(PASS);
+    await settle();
+    expect(await decisions(p.metrics, { outcome: "pass" })).toBe(0);
+    expect(await decisions(p.metrics, { outcome: "late_fail" })).toBe(0);
+  });
+
+  it("refuses when one image has no answer and another failed, and checks a deploy whose images all pass in time", async () => {
+    // Catches: a failed machine image hidden by the main image's no answer (some instead of every),
+    // or a deploy whose images all passed within the wait going live unchecked.
+    const machineTag = `${deployment.imageReference}.gpu`;
+    const machineDeployment = {
+      ...deployment,
+      machineImages: [{ machineId: "gpu", imageReference: `${machineTag}@${OTHER}` }],
+    };
+    const longWait: DeploymentCheckDecision = { ...WAITS, failOpenAfterMs: 60_000 };
+    const mixed = deps(
+      slowPlugin(longWait, { [DIGEST]: now(BUSY), [OTHER]: now(FAILED) }).controller,
+      {
+        ...SHORT_WAITS,
+        resolveImage: async ({ imageReference }) => ({
+          kind: "found",
+          digest: imageReference === machineTag ? OTHER : DIGEST,
+          mediaType: OCI,
+        }),
+      }
+    );
+    expect(await gateDeployment(machineDeployment, DIGEST, mixed.value)).toEqual(REFUSED);
+    expect(await decisions(mixed.metrics, { outcome: "fail", stage: "finalize" })).toBe(1);
+    expect(await decisions(mixed.metrics, { outcome: "went_live" })).toBe(0);
+
+    const passing = deps(slowPlugin(longWait, { [DIGEST]: now(PASS) }).controller, SHORT_WAITS);
+    expect(await gateDeployment(deployment, DIGEST, passing.value)).toEqual(CHECKED);
+    expect(await decisions(passing.metrics, { outcome: "pass", stage: "finalize" })).toBe(1);
+    expect(await decisions(passing.metrics, { outcome: "went_live" })).toBe(0);
+  });
+
+  it("refuses at the end of the wait when an image had no answer in time, even while another is still checking", async () => {
+    // Catches: a no answer that came within the wait ignored because another image is slow, which
+    // would let an image the check can't read go live behind a slow one.
+    const machineTag = `${deployment.imageReference}.gpu`;
+    const machineDeployment = {
+      ...deployment,
+      machineImages: [{ machineId: "gpu", imageReference: `${machineTag}@${OTHER}` }],
+    };
+    const slow = held();
+    const d = deps(slowPlugin(WAITS, { [DIGEST]: slow.answer, [OTHER]: now(BUSY) }).controller, {
+      ...SHORT_WAITS,
+      resolveImage: async ({ imageReference }) => ({
+        kind: "found",
+        digest: imageReference === machineTag ? OTHER : DIGEST,
+        mediaType: OCI,
+      }),
+    });
+    expect(await gateDeployment(machineDeployment, DIGEST, d.value)).toEqual(TRY_AGAIN);
+    expect(await decisions(d.metrics, { outcome: "went_live" })).toBe(0);
+    expect(await decisions(d.metrics, { outcome: "unavailable", stage: "finalize" })).toBe(1);
+    slow.give(FAILED);
+    await settle();
+    expect(await decisions(d.metrics, { outcome: "late_fail" })).toBe(0);
+  });
+
+  it("refuses when an image's check throws within the wait, even while another is still checking", async () => {
+    // Catches: an error in one image's check ending the wait at once and letting the deploy go live
+    // unchecked, instead of refusing as it does without a wait.
+    const machineTag = `${deployment.imageReference}.gpu`;
+    const machineDeployment = {
+      ...deployment,
+      machineImages: [{ machineId: "gpu", imageReference: `${machineTag}@${OTHER}` }],
+    };
+    const longWait: DeploymentCheckDecision = { ...WAITS, failOpenAfterMs: 60_000 };
+    const slow = held();
+    const d = deps(
+      slowPlugin(longWait, {
+        [DIGEST]: async () => {
+          throw new Error("check failed");
+        },
+        [OTHER]: slow.answer,
+      }).controller,
+      {
+        ...SHORT_WAITS,
+        resolveImage: async ({ imageReference }) => ({
+          kind: "found",
+          digest: imageReference === machineTag ? OTHER : DIGEST,
+          mediaType: OCI,
+        }),
+      }
+    );
+    expect(await gateDeployment(machineDeployment, DIGEST, d.value)).toEqual(TRY_AGAIN);
+    expect(await decisions(d.metrics, { outcome: "went_live" })).toBe(0);
+    slow.give(PASS);
+    await settle();
+  });
+
+  it("doesn't go live before the wait ends", async () => {
+    // Catches: the wait ending early (a unit slip, a constant timer), which would let every gated
+    // deploy of a trusted org go live without waiting for its check.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const failOpenAfterMs = 30_000;
+      const answer = held();
+      let gate: DeploymentGateResult | undefined;
+      const result = gateDeployment(
+        deployment,
+        DIGEST,
+        deps(slowPlugin({ ...WAITS, failOpenAfterMs }, { [DIGEST]: answer.answer }).controller)
+          .value
+      ).then((outcome) => (gate = outcome));
+      await vi.advanceTimersByTimeAsync(failOpenAfterMs - 1);
+      expect(gate).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toEqual(WENT_LIVE);
+      answer.give(PASS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts only a failed answer after the deploy went live as a late failure", async () => {
+    // Catches: a late no answer or flag counted as a live deploy that failed its check, which pages
+    // on-call each time a busy checker answers after the wait, the case the wait exists for.
+    for (const late of [
+      BUSY,
+      { ...BUSY, retryable: false },
+      { outcome: "flagged", id: "check_1", retryable: false, reason: "test_busy" },
+    ] as DeploymentCheckResult[]) {
+      const answer = held();
+      const d = deps(slowPlugin(WAITS, { [DIGEST]: answer.answer }).controller, SHORT_WAITS);
+      expect(await gateDeployment(deployment, DIGEST, d.value)).toEqual(WENT_LIVE);
+      answer.give(late);
+      await settle();
+      expect(await decisions(d.metrics, { outcome: "late_fail" }), late.outcome).toBe(0);
+    }
+  });
+
+  it("takes waits from 30 s to 240 s with finalize's own range", async () => {
+    // Catches: finalize's range off by a unit or at its edges, so the 30 to 240 s the settings
+    // allow are ignored (the wait silently off) or a value outside them used. Fake timers, so no
+    // wait runs for real.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const [failOpenAfterMs, goesLive] of [
+        [30_000, true],
+        [240_000, true],
+        [29_999, false],
+        [240_001, false],
+      ] as const) {
+        const answer = held();
+        const result = gateDeployment(
+          deployment,
+          DIGEST,
+          deps(slowPlugin({ ...WAITS, failOpenAfterMs }, { [DIGEST]: answer.answer }).controller)
+            .value
+        );
+        await vi.advanceTimersByTimeAsync(failOpenAfterMs);
+        answer.give(PASS);
+        expect(await result, String(failOpenAfterMs)).toEqual(goesLive ? WENT_LIVE : CHECKED);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts a machine image's late failure on its own, whatever the other images answer", async () => {
+    // Catches: a late machine failure held back until every image answers, lost when another
+    // image's check errors, counted under another image's reason, or counted once per image.
+    const THIRD = `sha256:${"d".repeat(64)}`;
+    const gpuTag = `${deployment.imageReference}.gpu`;
+    const cpuTag = `${deployment.imageReference}.cpu`;
+    const machineDeployment = {
+      ...deployment,
+      machineImages: [
+        { machineId: "gpu", imageReference: `${gpuTag}@${OTHER}` },
+        { machineId: "cpu", imageReference: `${cpuTag}@${THIRD}` },
+      ],
+    };
+    const resolveImage: DeploymentGateDependencies["resolveImage"] = async ({
+      imageReference,
+    }) => ({
+      kind: "found",
+      digest: imageReference === gpuTag ? OTHER : imageReference === cpuTag ? THIRD : DIGEST,
+      mediaType: OCI,
+    });
+    for (const cpu of ["never answers", "throws", "also fails"] as const) {
+      const gpuAnswer = held();
+      const cpuAnswer = held();
+      const d = deps(
+        slowPlugin(WAITS, {
+          [DIGEST]: now(PASS),
+          [OTHER]: gpuAnswer.answer,
+          [THIRD]: cpuAnswer.answer,
+        }).controller,
+        { ...SHORT_WAITS, resolveImage }
+      );
+      expect(await gateDeployment(machineDeployment, DIGEST, d.value), cpu).toEqual({
+        ...WENT_LIVE,
+        machineImageReferences: [`${gpuTag}@${OTHER}`, `${cpuTag}@${THIRD}`],
+      });
+      if (cpu === "throws") cpuAnswer.fail(new Error("check failed"));
+      gpuAnswer.give(FAILED);
+      if (cpu === "also fails") cpuAnswer.give({ ...FAILED, reason: "test_busy" });
+      await settle();
+      expect(
+        await decisions(d.metrics, { outcome: "late_fail", reason: "test_blocked" }),
+        cpu
+      ).toBe(1);
+      expect(await decisions(d.metrics, { outcome: "late_fail" }), cpu).toBe(1);
+    }
+  });
+
+  it("waits for the answer when the decision has no wait it can use", async () => {
+    // Catches: a missing, broken or out-of-range wait letting gated deploys go live unchecked,
+    // including one under finalize's own 30 s minimum (a plugin sending seconds as ms) or over the
+    // range's maximum.
+    const decisionWith = (failOpenAfterMs: number | undefined): DeploymentCheckDecision =>
+      failOpenAfterMs === undefined
+        ? { plan: "gate", selectedBy: "paid_org" }
+        : { plan: "gate", selectedBy: "paid_org", failOpenAfterMs };
+    // The answer comes after a 20 ms wait would have ended.
+    const afterTheWait = async () => {
+      await sleep(60);
+      return PASS;
+    };
+    for (const failOpenAfterMs of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, 20]) {
+      const p = slowPlugin(decisionWith(failOpenAfterMs), { [DIGEST]: afterTheWait });
+      expect(await gateDeployment(deployment, DIGEST, deps(p.controller).value)).toEqual(CHECKED);
+    }
+    const p = slowPlugin(decisionWith(20), { [DIGEST]: afterTheWait });
+    expect(
+      await gateDeployment(
+        deployment,
+        DIGEST,
+        deps(p.controller, { failOpenAfterMsRange: { min: 1, max: 10 } }).value
+      )
+    ).toEqual(CHECKED);
   });
 });

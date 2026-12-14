@@ -31,7 +31,8 @@ export class FinalizeDeploymentService extends BaseService {
     prisma?: PrismaClientOrTransaction,
     private readonly queueCheck: (
       deploymentId: string,
-      machineIds: string[]
+      machineIds: string[],
+      options: { wentLive: boolean }
     ) => Promise<void> = queueDeploymentCheck,
     private readonly gate: typeof gateDeployment = gateDeployment
   ) {
@@ -188,28 +189,36 @@ export class FinalizeDeploymentService extends BaseService {
         template
       );
     }
-    // An overlapping finalize may have stored machine images after the gate ran.
-    if (
-      gate.kind === "proceed" &&
-      gate.checked &&
-      !sameReferences(
-        gate.machineImageReferences,
-        deployment.machines.map((machine) => machine.imageReference)
-      )
-    ) {
-      logger.warn("Finalize refused: machine images changed after the deployment check", {
-        deploymentId: deployment.id,
-      });
-      await failRefusedDeployment(
-        this._prisma,
-        authenticatedEnv,
-        deployment.friendlyId,
-        {
-          name: "DeploymentFailed",
-          message: DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
-        },
-        template
-      );
+    // An overlapping finalize may have stored machine images after the gate ran, also while a
+    // deploy that went live on the gate wait was waiting. A route that ran the gate first read them
+    // after it, above; when the gate ran here, they are read again now.
+    if (gate.kind === "proceed" && "machineImageReferences" in gate) {
+      const stored = gated
+        ? deployment.machines
+        : await this._prisma.workerDeploymentMachine.findMany({
+            where: { deploymentId: deployment.id },
+            select: { imageReference: true },
+          });
+      if (
+        !sameReferences(
+          gate.machineImageReferences,
+          stored.map((machine) => machine.imageReference)
+        )
+      ) {
+        logger.warn("Finalize refused: machine images changed after the deployment check", {
+          deploymentId: deployment.id,
+        });
+        await failRefusedDeployment(
+          this._prisma,
+          authenticatedEnv,
+          deployment.friendlyId,
+          {
+            name: "DeploymentFailed",
+            message: DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
+          },
+          template
+        );
+      }
     }
 
     // The resolved digest when the gate or the digest check gives one, else the client's.
@@ -246,11 +255,13 @@ export class FinalizeDeploymentService extends BaseService {
       throw new ServiceValidationError("Worker deployment is not in DEPLOYING status");
     }
 
-    // Queue the follow-up check unless it already ran.
+    // Queue the follow-up check unless it already ran. One that went live on the gate wait is
+    // checked as gated whatever the settings say by then.
     if (!(gate.kind === "proceed" && gate.checked)) {
       void this.queueCheck(
         deployment.id,
-        deployment.machines.map((machine) => machine.machineId)
+        deployment.machines.map((machine) => machine.machineId),
+        { wentLive: "wentLive" in gate && gate.wentLive === true }
       );
     }
 
