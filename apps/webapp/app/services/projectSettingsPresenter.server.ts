@@ -3,6 +3,7 @@ import { prisma } from "~/db.server";
 import { BranchTrackingConfigSchema } from "~/v3/github";
 import { env } from "~/env.server";
 import { findProjectBySlug } from "~/models/project.server";
+import { listGitHubAppInstallations } from "~/presenters/v3/gitHubRepositories.server";
 import { err, fromPromise, ok, ResultAsync } from "neverthrow";
 import { BuildSettingsSchema } from "~/v3/buildSettings";
 
@@ -97,42 +98,10 @@ export class ProjectSettingsPresenter {
       });
 
     const listGithubAppInstallations = (organizationId: string) =>
-      fromPromise(
-        this.#prismaClient.githubAppInstallation.findMany({
-          where: {
-            organizationId,
-            deletedAt: null,
-            suspendedAt: null,
-          },
-          select: {
-            id: true,
-            accountHandle: true,
-            targetType: true,
-            appInstallationId: true,
-            repositories: {
-              select: {
-                id: true,
-                name: true,
-                fullName: true,
-                htmlUrl: true,
-                private: true,
-              },
-              // Most installations will only have a couple of repos so loading them here should be fine.
-              // However, there might be outlier organizations so it's best to expose the installation repos
-              // via a resource endpoint and filter on user input.
-              take: 200,
-            },
-          },
-          take: 20,
-          orderBy: {
-            createdAt: "desc",
-          },
-        }),
-        (error) => ({
-          type: "other" as const,
-          cause: error,
-        })
-      );
+      fromPromise(listGitHubAppInstallations(this.#prismaClient, organizationId), (error) => ({
+        type: "other" as const,
+        cause: error,
+      }));
 
     const isPreviewEnvironmentEnabled = (projectId: string) =>
       fromPromise(

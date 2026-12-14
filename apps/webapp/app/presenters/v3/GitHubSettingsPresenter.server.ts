@@ -4,6 +4,7 @@ import { env } from "~/env.server";
 import { BranchTrackingConfigSchema, BuildFiltersSchema } from "~/v3/github";
 import { ignorePatternLimits } from "~/v3/github/ignorePatternLimits.server";
 import { BasePresenter } from "./basePresenter.server";
+import { listGitHubAppInstallations } from "./gitHubRepositories.server";
 
 type GitHubSettingsOptions = {
   projectId: string;
@@ -87,33 +88,7 @@ export class GitHubSettingsPresenter extends BasePresenter {
 
     const listGithubAppInstallations = () =>
       fromPromise(
-        (this._replica as PrismaClient).githubAppInstallation.findMany({
-          where: {
-            organizationId,
-            deletedAt: null,
-            suspendedAt: null,
-          },
-          select: {
-            id: true,
-            accountHandle: true,
-            targetType: true,
-            appInstallationId: true,
-            repositories: {
-              select: {
-                id: true,
-                name: true,
-                fullName: true,
-                htmlUrl: true,
-                private: true,
-              },
-              take: 200,
-            },
-          },
-          take: 20,
-          orderBy: {
-            createdAt: "desc",
-          },
-        }),
+        listGitHubAppInstallations(this._replica as PrismaClient, organizationId),
         (error) => ({
           type: "other" as const,
           cause: error,

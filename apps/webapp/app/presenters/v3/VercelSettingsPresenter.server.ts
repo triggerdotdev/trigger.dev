@@ -13,6 +13,7 @@ import { isReservedForExternalSync } from "~/v3/environmentVariableRules.server"
 import type { VercelProjectIntegrationData } from "~/v3/vercel/vercelProjectIntegrationSchema";
 import { VercelProjectIntegrationDataSchema } from "~/v3/vercel/vercelProjectIntegrationSchema";
 import { BasePresenter } from "./basePresenter.server";
+import { listGitHubAppInstallations } from "./gitHubRepositories.server";
 
 type VercelSettingsOptions = {
   projectId: string;
@@ -474,33 +475,7 @@ export class VercelSettingsPresenter extends BasePresenter {
     const result = await ResultAsync.fromPromise(
       (async (): Promise<VercelOnboardingData | null> => {
         const [gitHubInstallations, connectedGitHubRepo] = await Promise.all([
-          (this._replica as PrismaClient).githubAppInstallation.findMany({
-            where: {
-              organizationId,
-              deletedAt: null,
-              suspendedAt: null,
-            },
-            select: {
-              id: true,
-              accountHandle: true,
-              targetType: true,
-              appInstallationId: true,
-              repositories: {
-                select: {
-                  id: true,
-                  name: true,
-                  fullName: true,
-                  htmlUrl: true,
-                  private: true,
-                },
-                take: 200,
-              },
-            },
-            take: 20,
-            orderBy: {
-              createdAt: "desc",
-            },
-          }),
+          listGitHubAppInstallations(this._replica as PrismaClient, organizationId),
           (this._replica as PrismaClient).connectedGithubRepository.findFirst({
             where: {
               projectId,

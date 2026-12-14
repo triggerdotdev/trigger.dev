@@ -96,6 +96,8 @@ import {
   ignorePatternsSchema,
 } from "~/v3/github";
 import { sanitizeGitHubSettingsRedirect } from "~/v3/github/githubSettingsRedirect.server";
+import { type RepositorySearchStatus } from "~/v3/github/repositorySearch";
+import { useRepositorySearch } from "~/v3/github/useRepositorySearch";
 
 // ============================================================================
 // Types
@@ -490,6 +492,20 @@ export function gitHubResourcePath(
   return `/resources/orgs/${organizationSlug}/projects/${projectSlug}/env/${environmentSlug}/github`;
 }
 
+function gitHubRepositorySearchPath(
+  organizationSlug: string,
+  projectSlug: string,
+  environmentSlug: string
+) {
+  return `${gitHubResourcePath(organizationSlug, projectSlug, environmentSlug)}-repositories`;
+}
+
+const REPOSITORY_SEARCH_EMPTY_TEXT: Record<RepositorySearchStatus, string> = {
+  idle: "No matching repositories",
+  searching: "Searching…",
+  failed: "Couldn't search repositories",
+};
+
 // ============================================================================
 // Components
 // ============================================================================
@@ -525,6 +541,12 @@ export function ConnectGitHubRepoModal({
   const [selectedRepository, setSelectedRepository] = useState<GitHubRepository | undefined>(
     undefined
   );
+  const [repositorySearch, setRepositorySearch] = useState("");
+  const { repositories, status: repositorySearchStatus } = useRepositorySearch({
+    installation: selectedInstallation,
+    search: repositorySearch,
+    searchPath: gitHubRepositorySearchPath(organizationSlug, projectSlug, environmentSlug),
+  });
 
   const navigation = useNavigation();
   const isConnectRepositoryLoading =
@@ -670,30 +692,41 @@ export function ConnectGitHubRepoModal({
                   value={selectedRepository ? selectedRepository.id : undefined}
                   setValue={(value) => {
                     if (Array.isArray(value)) return;
-                    const repository = selectedInstallation?.repositories.find(
-                      (r) => r.id === value
-                    );
+                    const repository = repositories.find((r) => r.id === value);
                     setSelectedRepository(repository);
                   }}
                   variant="secondary/medium"
                   placeholder="Select repository"
                   heading="Filter repositories"
                   dropdownIcon
-                  items={selectedInstallation?.repositories ?? []}
+                  items={repositories}
+                  // Narrows the first page at once while the server searches the rest.
                   filter={{ keys: ["name"] }}
+                  onSearchChange={setRepositorySearch}
+                  empty={
+                    <SelectItem disabled>
+                      {REPOSITORY_SEARCH_EMPTY_TEXT[repositorySearchStatus]}
+                    </SelectItem>
+                  }
                   disabled={!selectedInstallation || selectedInstallation.repositories.length === 0}
                   text={selectedRepository ? selectedRepository.name : null}
                 >
-                  {(matches) =>
-                    matches.map((repo) => (
-                      <SelectItem key={repo.id} value={repo.id}>
-                        <div className="flex items-center gap-1">
-                          {repo.name}
-                          {repo.private && <LockClosedIcon className="size-3 text-text-dimmed" />}
-                        </div>
-                      </SelectItem>
-                    ))
-                  }
+                  {(matches) => (
+                    <>
+                      {matches.map((repo) => (
+                        <SelectItem key={repo.id} value={repo.id}>
+                          <div className="flex items-center gap-1">
+                            {repo.name}
+                            {repo.private && <LockClosedIcon className="size-3 text-text-dimmed" />}
+                          </div>
+                        </SelectItem>
+                      ))}
+                      {/* The matches above come from the first page only, so say the list may be partial. */}
+                      {repositorySearchStatus === "failed" && (
+                        <SelectItem disabled>{REPOSITORY_SEARCH_EMPTY_TEXT.failed}</SelectItem>
+                      )}
+                    </>
+                  )}
                 </Select>
                 <Hint className={cn("invisible", selectedInstallation && "visible")}>
                   Configure repository access in{" "}
