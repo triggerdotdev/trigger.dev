@@ -21,6 +21,10 @@ import {
 } from "~/services/environmentVariableApiAccess.server";
 import { refuseBuildScopedAvailability } from "~/v3/environmentVariables/availabilityApi.server";
 import { EnvironmentVariablesRepository } from "~/v3/environmentVariables/environmentVariablesRepository.server";
+import {
+  VALUE_NOT_FOUND_ERROR,
+  VARIABLE_NOT_FOUND_ERROR,
+} from "~/v3/environmentVariables/repository";
 
 const ParamsSchema = z.object({
   projectRef: z.string(),
@@ -88,7 +92,15 @@ export async function action({ params, request }: ActionFunctionArgs) {
         if (result.success) {
           return json({ success: true });
         } else {
-          return json({ error: result.error }, { status: failureStatus(result) });
+          return json(
+            { error: result.error },
+            {
+              status:
+                result.error === VALUE_NOT_FOUND_ERROR || result.error === VARIABLE_NOT_FOUND_ERROR
+                  ? 404
+                  : failureStatus(result),
+            }
+          );
         }
       }
       case "PUT":

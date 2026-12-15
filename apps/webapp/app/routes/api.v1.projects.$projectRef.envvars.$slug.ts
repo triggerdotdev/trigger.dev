@@ -26,6 +26,10 @@ const ParamsSchema = z.object({
   slug: z.string(),
 });
 
+const CreateBody = CreateEnvironmentVariableRequestBody.extend({
+  createOnly: z.boolean().optional(),
+});
+
 export async function action({ params, request }: ActionFunctionArgs) {
   const parsedParams = ParamsSchema.safeParse(params);
 
@@ -62,7 +66,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
   // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
   const jsonBody = await request.json().catch(() => undefined);
 
-  const body = CreateEnvironmentVariableRequestBody.safeParse(jsonBody);
+  const body = CreateBody.safeParse(jsonBody);
 
   if (!body.success) {
     return json({ error: "Invalid request body", issues: body.error.issues }, { status: 400 });
@@ -79,6 +83,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
 
   const result = await repository.create(environment.project.id, {
     override: true,
+    createOnly: body.data.createOnly,
     environmentIds: [environment.id],
     isSecret: body.data.isSecret,
     availability: body.data.availability,

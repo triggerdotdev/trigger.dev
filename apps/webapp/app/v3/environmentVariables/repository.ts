@@ -23,6 +23,7 @@ const EnvironmentVariableAvailabilitySchema = z.object({ runs: z.boolean(), buil
 
 export const CreateEnvironmentVariables = z.object({
   override: z.boolean(),
+  createOnly: z.boolean().optional(),
   environmentIds: z.array(z.string()),
   isSecret: z.boolean().optional(),
   /** With `isSecret` unset: the kind of a new value that has no secret parent value. */
@@ -62,6 +63,9 @@ type Failure = {
   /** Refused with `fromBuild` because builds cannot read the value. */
   hiddenFromBuilds?: true;
 };
+
+export const VALUE_NOT_FOUND_ERROR = "Environment variable value not found";
+export const VARIABLE_NOT_FOUND_ERROR = "Environment variable not found";
 
 export const HIDDEN_FROM_BUILDS_ERROR =
   "This variable is not available in builds, so a key that can only read build variables cannot change it.";

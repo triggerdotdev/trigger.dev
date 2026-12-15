@@ -89,6 +89,8 @@ import {
   type EnvironmentVariableWithSecret,
   type ProjectEnvironmentVariable,
   HIDDEN_FROM_BUILDS_ERROR,
+  VALUE_NOT_FOUND_ERROR,
+  VARIABLE_NOT_FOUND_ERROR,
   type Repository,
   type Result,
   type SetValuesAvailabilityResult,
@@ -485,6 +487,12 @@ function overlongKeyFailure(keys: string[]): CreateResult {
 const CHANGED_MEANWHILE_ERROR =
   "This environment variable was changed by someone else while your change was being saved. Try again.";
 
+class VariableAlreadyHasValue extends Error {
+  constructor(readonly key: string) {
+    super(`Environment variable ${key} already has a value in this environment.`);
+  }
+}
+
 function writeFailure(error: unknown, operation: string, projectId: string) {
   if (!(error instanceof Error) || !error.name.startsWith("PrismaClient")) {
     return {
@@ -708,7 +716,9 @@ export class EnvironmentVariablesRepository implements Repository {
       prepared,
       unchanged,
       clearsIgnoredEmpty = true,
+      createOnly = false,
     }: {
+      createOnly?: boolean;
       key: string;
       value: string;
       environments: Array<{ id: string; parentEnvironmentId: string | null }>;
@@ -792,6 +802,10 @@ export class EnvironmentVariablesRepository implements Repository {
           environmentId,
         },
       });
+
+      if (existingValueRecord && createOnly) {
+        throw new VariableAlreadyHasValue(variableKey);
+      }
 
       // Check if value already exists and is the same, and no metadata change (e.g. isSecret toggle)
       if (existingValueRecord && unchanged?.(environmentId, existingValueRecord)) {
@@ -1160,6 +1174,7 @@ export class EnvironmentVariablesRepository implements Repository {
             parentEnvironmentId: options.parentEnvironmentId,
             lastUpdatedBy: options.lastUpdatedBy,
             prepared,
+            createOnly: options.createOnly,
             // Left as it is when it already holds this value, unchanged since it was read above.
             unchanged: (environmentId, existingValueRecord) =>
               !options.vaultPolicy &&
@@ -1225,6 +1240,14 @@ export class EnvironmentVariablesRepository implements Repository {
 
       return succeeded();
     } catch (error) {
+      if (error instanceof VariableAlreadyHasValue) {
+        return {
+          success: false as const,
+          conflict: true as const,
+          error: error.message,
+          variableErrors: [{ key: error.key, error: error.message }],
+        };
+      }
       return writeFailure(error, "create", projectId);
     }
   }
@@ -2284,9 +2307,7 @@ export class EnvironmentVariablesRepository implements Repository {
 
     return {
       success: false as const,
-      error: environmentVariable
-        ? "Environment variable value not found"
-        : "Environment variable not found",
+      error: environmentVariable ? VALUE_NOT_FOUND_ERROR : VARIABLE_NOT_FOUND_ERROR,
     };
   }
 
