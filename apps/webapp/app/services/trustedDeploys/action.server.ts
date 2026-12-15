@@ -28,6 +28,7 @@ import { ServiceValidationError } from "~/v3/services/baseService.server";
 import { cliVersionPolicyBody } from "~/v3/cliVersionPolicy.server";
 import { deployCliVersionPolicy } from "~/v3/cliVersionPolicyInstance.server";
 import { logger } from "../logger.server";
+import { trustedDeployEnvironmentTypes } from "./api.server";
 import { verifyGithubDeployToken } from "./github.server";
 import { findTrustedPreviewBranch } from "./findPreviewBranch.server";
 import { isTrustedDeploysEnabled } from "./enabled.server";
@@ -76,10 +77,9 @@ const environmentLimiter = new RateLimiter({
   logFailure: false,
 });
 const PreparedArtifact = z.object({ binding: z.string(), environmentId: z.string() });
-const environmentTypes = { staging: "STAGING", preview: "PREVIEW", prod: "PRODUCTION" } as const;
 const responseHeaders = { "Cache-Control": "no-store" };
 
-type TrustedTarget = { projectRef: string; env: keyof typeof environmentTypes };
+type TrustedTarget = { projectRef: string; env: keyof typeof trustedDeployEnvironmentTypes };
 
 type TrustedContext<T> = {
   request: Request;
@@ -126,7 +126,7 @@ function trustedDeployRoute<T extends TrustedTarget>(
           runtimeEnvironment: {
             project: { externalRef: input.projectRef, deletedAt: null },
             organization: { deletedAt: null },
-            type: environmentTypes[input.env],
+            type: trustedDeployEnvironmentTypes[input.env],
             parentEnvironmentId: null,
             archivedAt: null,
           },

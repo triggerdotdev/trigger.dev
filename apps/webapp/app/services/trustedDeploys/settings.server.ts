@@ -77,7 +77,7 @@ export async function saveTrustedDeployRepository(
       }
       return { identityChanged };
     },
-    { isolationLevel: "Serializable" }
+    { isolationLevel: "Serializable", maxRetries: 3 }
   );
   if (!result) throw new Error("Could not save trusted repository.");
   return result;
@@ -158,7 +158,7 @@ export async function saveTrustedDeployEnvironment(
       });
       return { saved: true };
     },
-    { isolationLevel: "Serializable" }
+    { isolationLevel: "Serializable", maxRetries: 3 }
   );
   if (!result) throw new Error("Could not save trusted deploy grant.");
 }
