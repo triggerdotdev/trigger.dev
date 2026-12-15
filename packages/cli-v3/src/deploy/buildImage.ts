@@ -376,100 +376,13 @@ async function localBuildImage(options: SelfHostedBuildImageOptions): Promise<Bu
     forceCompression,
   } = options;
 
-  // Ensure multi-platform build is supported on the local machine
-  let builderExists = false;
-  const lsLogs: string[] = [];
-
-  // List existing builders
-  const lsProcess = x("docker", ["buildx", "ls", "--format", "{{.Name}}"]);
-  for await (const line of lsProcess) {
-    lsLogs.push(line);
-    logger.debug(line);
-
-    if (line === builder) {
-      builderExists = true;
-    }
-  }
-  if (lsProcess.exitCode !== 0) {
-    return {
-      ok: false as const,
-      error: `Failed to list buildx builders`,
-      logs: lsLogs.join("\n"),
-    };
-  }
-
-  if (builderExists && options.network) {
-    // We need to ensure the current builder network matches
-    const inspectProcess = x("docker", ["buildx", "inspect", builder]);
-    const inspectLogs: string[] = [];
-
-    let hasCorrectNetwork = false;
-    for await (const line of inspectProcess) {
-      inspectLogs.push(line);
-
-      if (line.match(/Driver Options:\s+network="([^"]+)"/)?.at(1) === options.network) {
-        hasCorrectNetwork = true;
-      }
-    }
-
-    if (inspectProcess.exitCode !== 0) {
-      return {
-        ok: false as const,
-        error: `Failed to inspect buildx builder '${builder}'`,
-        logs: inspectLogs.join("\n"),
-      };
-    }
-
-    if (!hasCorrectNetwork) {
-      // Delete the existing builder and signal to create a new one
-      const deleteProcess = x("docker", ["buildx", "rm", builder]);
-      const deleteLogs: string[] = [];
-
-      for await (const line of deleteProcess) {
-        deleteLogs.push(line);
-      }
-
-      if (deleteProcess.exitCode !== 0) {
-        return {
-          ok: false as const,
-          error: `Failed to delete buildx builder '${builder}'`,
-          logs: deleteLogs.join("\n"),
-        };
-      }
-
-      builderExists = false;
-    }
-  }
-
-  // If the builder does not exist, create it and is compatible with multi-platform builds
-  if (!builderExists) {
-    const createLogs: string[] = [];
-
-    const args = (
-      [
-        "buildx",
-        "create",
-        "--name",
-        builder,
-        "--driver",
-        "docker-container",
-        options.network ? `--driver-opt=network=${options.network}` : undefined,
-      ] satisfies (string | undefined)[]
-    ).filter(Boolean) as string[];
-
-    const createProcess = x("docker", args);
-    for await (const line of createProcess) {
-      createLogs.push(line);
-      logger.debug(line);
-      options.onLog?.(line);
-    }
-    if (createProcess.exitCode !== 0) {
-      return {
-        ok: false as const,
-        error: `Failed to create buildx builder '${builder}'`,
-        logs: [...lsLogs, ...createLogs].join("\n"),
-      };
-    }
+  const builderReady = await ensureBuildxBuilder({
+    builder,
+    network: options.network,
+    onLog: options.onLog,
+  });
+  if (!builderReady.ok) {
+    return builderReady;
   }
 
   const envBuildArgs = buildArgsFromEnv(
@@ -768,6 +681,118 @@ async function localBuildImage(options: SelfHostedBuildImageOptions): Promise<Bu
   };
 }
 
+/**
+ * Makes sure the named buildx builder exists: a local docker-container builder, which can build
+ * other platforms, on `network` when one is given.
+ */
+export async function ensureBuildxBuilder({
+  builder,
+  network,
+  onLog,
+}: {
+  builder: string;
+  network?: string;
+  onLog?: (log: string) => void;
+}): Promise<{ ok: true } | BuildImageFailure> {
+  // Ensure multi-platform build is supported on the local machine
+  let builderExists = false;
+  const lsLogs: string[] = [];
+
+  // List existing builders
+  const lsProcess = x("docker", ["buildx", "ls", "--format", "{{.Name}}"]);
+  for await (const line of lsProcess) {
+    lsLogs.push(line);
+    logger.debug(line);
+
+    if (line === builder) {
+      builderExists = true;
+    }
+  }
+  if (lsProcess.exitCode !== 0) {
+    return {
+      ok: false as const,
+      error: `Failed to list buildx builders`,
+      logs: lsLogs.join("\n"),
+    };
+  }
+
+  if (builderExists && network) {
+    // We need to ensure the current builder network matches
+    const inspectProcess = x("docker", ["buildx", "inspect", builder]);
+    const inspectLogs: string[] = [];
+
+    let hasCorrectNetwork = false;
+    for await (const line of inspectProcess) {
+      inspectLogs.push(line);
+
+      if (line.match(/Driver Options:\s+network="([^"]+)"/)?.at(1) === network) {
+        hasCorrectNetwork = true;
+      }
+    }
+
+    if (inspectProcess.exitCode !== 0) {
+      return {
+        ok: false as const,
+        error: `Failed to inspect buildx builder '${builder}'`,
+        logs: inspectLogs.join("\n"),
+      };
+    }
+
+    if (!hasCorrectNetwork) {
+      // Delete the existing builder and signal to create a new one
+      const deleteProcess = x("docker", ["buildx", "rm", builder]);
+      const deleteLogs: string[] = [];
+
+      for await (const line of deleteProcess) {
+        deleteLogs.push(line);
+      }
+
+      if (deleteProcess.exitCode !== 0) {
+        return {
+          ok: false as const,
+          error: `Failed to delete buildx builder '${builder}'`,
+          logs: deleteLogs.join("\n"),
+        };
+      }
+
+      builderExists = false;
+    }
+  }
+
+  // If the builder does not exist, create it and is compatible with multi-platform builds
+  if (!builderExists) {
+    const createLogs: string[] = [];
+
+    const args = (
+      [
+        "buildx",
+        "create",
+        "--name",
+        builder,
+        "--driver",
+        "docker-container",
+        network ? `--driver-opt=network=${network}` : undefined,
+      ] satisfies (string | undefined)[]
+    ).filter(Boolean) as string[];
+
+    const createProcess = x("docker", args);
+    for await (const line of createProcess) {
+      createLogs.push(line);
+      logger.debug(line);
+      onLog?.(line);
+    }
+    if (createProcess.exitCode !== 0) {
+      return {
+        ok: false as const,
+        error: `Failed to create buildx builder '${builder}'`,
+        logs: [...lsLogs, ...createLogs].join("\n"),
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
 // Names the docker, buildx and depot clients read for their own configuration.
 const CLIENT_ENV_NAME =
   /^(DOCKER_|BUILDX_|BUILDKIT_|DEPOT_|XDG_|LD_)|^(HOME|PATH|TMPDIR|SSL_CERT_FILE|SSL_CERT_DIR|SSH_AUTH_SOCK)$/;
@@ -828,7 +853,35 @@ export type GenerateContainerfileOptions = {
     entryPoints: string[];
   };
   compileCacheDir?: string;
+  /** Only `trigger build --image` sets it: deploy's index step is `DEPLOY_INDEX_STEP`. */
+  indexStep?: ContainerfileIndexStep;
 };
+
+/**
+ * How the index stage declares and runs its step: the ARG and ENV lines it adds (the ENV half in
+ * the backslash-continued form the stages use) and the RUN line for the index command.
+ */
+export type ContainerfileIndexStep = {
+  apiArgs: string;
+  apiEnv: string;
+  run: (command: string[]) => string;
+};
+
+// Deploy's index step reports to the API with these, written so a deploy Containerfile stays
+// byte-identical
+const DEPLOY_INDEX_STEP: ContainerfileIndexStep = {
+  apiArgs: `ARG TRIGGER_SECRET_KEY
+ARG TRIGGER_API_URL
+`,
+  apiEnv: `    TRIGGER_SECRET_KEY=\${TRIGGER_SECRET_KEY} \
+    TRIGGER_API_URL=\${TRIGGER_API_URL} \
+`,
+  run: (command) => `RUN ${execForm(command)}`,
+};
+
+export function execForm(command: string[]) {
+  return `[ ${command.map((arg) => `"${arg}"`).join(", ")} ]`;
+}
 
 /** Set in a named machine's image, so its runners only take warm starts for that machine. */
 const NAMED_MACHINE_ENV = "TRIGGER_NAMED_MACHINE";
@@ -1101,6 +1154,7 @@ RUN ${JSON.stringify(bunCompileArgs(compiledRunWorker))}
 async function generateBunContainerfile(options: GenerateContainerfileOptions) {
   const { baseImage, buildStage, buildArgs, buildEnvVars, postInstallCommands, customization } =
     parseGenerateOptions(options);
+  const indexer = options.indexStep ?? DEPLOY_INDEX_STEP;
 
   // The node-less images have no node binary, so the run controller itself runs under bun.
   // The legacy node + bun image keeps the controller on node.
@@ -1152,9 +1206,7 @@ ARG TRIGGER_DEPLOYMENT_VERSION
 ARG TRIGGER_CONTENT_HASH
 ARG TRIGGER_PROJECT_REF
 ARG NODE_EXTRA_CA_CERTS
-ARG TRIGGER_SECRET_KEY
-ARG TRIGGER_API_URL
-ARG TRIGGER_PREVIEW_BRANCH
+${indexer.apiArgs}ARG TRIGGER_PREVIEW_BRANCH
 ARG ${BUILDS_MACHINE_IMAGES_ARG}
 
 ENV TRIGGER_PROJECT_ID=\${TRIGGER_PROJECT_ID} \
@@ -1162,9 +1214,7 @@ ENV TRIGGER_PROJECT_ID=\${TRIGGER_PROJECT_ID} \
     TRIGGER_DEPLOYMENT_VERSION=\${TRIGGER_DEPLOYMENT_VERSION} \
     TRIGGER_PROJECT_REF=\${TRIGGER_PROJECT_REF} \
     TRIGGER_CONTENT_HASH=\${TRIGGER_CONTENT_HASH} \
-    TRIGGER_SECRET_KEY=\${TRIGGER_SECRET_KEY} \
-    TRIGGER_API_URL=\${TRIGGER_API_URL} \
-    TRIGGER_PREVIEW_BRANCH=\${TRIGGER_PREVIEW_BRANCH} \
+${indexer.apiEnv}    TRIGGER_PREVIEW_BRANCH=\${TRIGGER_PREVIEW_BRANCH} \
     ${BUILDS_MACHINE_IMAGES_ARG}=\${${BUILDS_MACHINE_IMAGES_ARG}} \
     NODE_EXTRA_CA_CERTS=\${NODE_EXTRA_CA_CERTS} \
     NODE_ENV=production
@@ -1174,7 +1224,7 @@ ARG BUILDPLATFORM
 ENV BUILDPLATFORM=$BUILDPLATFORM TARGETPLATFORM=$TARGETPLATFORM
 
 # Run the indexer
-RUN [ "bun", "run", "${options.indexScript}" ]
+${indexer.run(["bun", "run", options.indexScript])}
 
 # Development or production stage builds upon the base stage
 FROM base AS final
@@ -1217,6 +1267,7 @@ async function generateNodeContainerfile(options: GenerateContainerfileOptions) 
     postInstallCommands,
     customization,
   } = parseGenerateOptions(options);
+  const indexer = options.indexStep ?? DEPLOY_INDEX_STEP;
 
   return `# syntax=docker/dockerfile:1
 # check=skip=SecretsUsedInArgOrEnv
@@ -1270,9 +1321,7 @@ ARG TRIGGER_DEPLOYMENT_VERSION
 ARG TRIGGER_CONTENT_HASH
 ARG TRIGGER_PROJECT_REF
 ARG NODE_EXTRA_CA_CERTS
-ARG TRIGGER_SECRET_KEY
-ARG TRIGGER_API_URL
-ARG TRIGGER_PREVIEW_BRANCH
+${indexer.apiArgs}ARG TRIGGER_PREVIEW_BRANCH
 ARG ${BUILDS_MACHINE_IMAGES_ARG}
 
 ENV TRIGGER_PROJECT_ID=\${TRIGGER_PROJECT_ID} \
@@ -1280,9 +1329,7 @@ ENV TRIGGER_PROJECT_ID=\${TRIGGER_PROJECT_ID} \
     TRIGGER_DEPLOYMENT_VERSION=\${TRIGGER_DEPLOYMENT_VERSION} \
     TRIGGER_PROJECT_REF=\${TRIGGER_PROJECT_REF} \
     TRIGGER_CONTENT_HASH=\${TRIGGER_CONTENT_HASH} \
-    TRIGGER_SECRET_KEY=\${TRIGGER_SECRET_KEY} \
-    TRIGGER_API_URL=\${TRIGGER_API_URL} \
-    TRIGGER_PREVIEW_BRANCH=\${TRIGGER_PREVIEW_BRANCH} \
+${indexer.apiEnv}    TRIGGER_PREVIEW_BRANCH=\${TRIGGER_PREVIEW_BRANCH} \
     ${BUILDS_MACHINE_IMAGES_ARG}=\${${BUILDS_MACHINE_IMAGES_ARG}} \
     TRIGGER_LOG_LEVEL=debug \
     NODE_EXTRA_CA_CERTS=\${NODE_EXTRA_CA_CERTS} \
@@ -1294,7 +1341,7 @@ ARG BUILDPLATFORM
 ENV BUILDPLATFORM=$BUILDPLATFORM TARGETPLATFORM=$TARGETPLATFORM
 
 # Run the indexer
-RUN [ "node", "${options.indexScript}" ]
+${indexer.run(["node", options.indexScript])}
 
 # Development or production stage builds upon the base stage
 FROM base AS final

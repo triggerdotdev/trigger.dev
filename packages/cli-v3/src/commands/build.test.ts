@@ -121,6 +121,26 @@ describe("trigger build options", () => {
     await expect(parsing).rejects.toMatchObject({ code: "commander.unknownOption" });
   });
 
+  // Catches: an image option silently ignored, so the user thinks an image was built and tagged
+  it.each([[["--tag", "app:ci"]], [["--builder", "mine"]], [["--tag", "app:ci", "--skip-index"]]])(
+    "refuses %j without --image",
+    async (args) => {
+      const parsing = parseBuildArgs(args);
+
+      await expect(parsing).rejects.toBeInstanceOf(CommanderError);
+      await expect(parsing).rejects.toMatchObject({
+        message: expect.stringMatching(/--(tag|builder) only applies to --image/),
+      });
+    }
+  );
+
+  it("takes --tag and --builder with --image, and the default builder without it", async () => {
+    expect(
+      (await parseBuildArgs(["--image", "--tag", "app:ci", "--builder", "mine"])).options
+    ).toMatchObject({ image: true, tag: "app:ci", builder: "mine" });
+    expect((await parseBuildArgs([])).options).toMatchObject({ builder: "trigger" });
+  });
+
   it("takes --prod and --env production as deploy does", async () => {
     expect((await parseBuildArgs(["--prod"])).options.prod).toBe(true);
     expect(resolveBuildEnvironment({ prod: true })).toBe("prod");

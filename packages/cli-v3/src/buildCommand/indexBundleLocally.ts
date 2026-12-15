@@ -293,6 +293,10 @@ export async function installBundleDependencies(
 const PRISMA_GENERATE_COMMAND =
   /^(?:node|bun) node_modules\/prisma\/build\/index\.js generate(?: --schema=\.\/prisma\/schema\.prisma)?(?: --generator=[\w-]+| --sql)*\s*$/;
 
+export function isPrismaGenerateCommand(command: string): boolean {
+  return PRISMA_GENERATE_COMMAND.test(command);
+}
+
 /**
  * Splits the manifest's build commands, which the image runs after its install, into prisma's
  * generate steps, as arguments for the runtime, and the rest, described by their program alone.
@@ -302,7 +306,7 @@ export function selectBuildCommands(commands: string[] = []) {
   const notRun: string[] = [];
 
   for (const command of commands) {
-    if (PRISMA_GENERATE_COMMAND.test(command)) {
+    if (isPrismaGenerateCommand(command)) {
       prismaGenerate.push(command.trim().split(/\s+/).slice(1));
     } else {
       notRun.push(programWithArgumentCount(command));
@@ -510,8 +514,11 @@ function runStagedCommand(
   });
 }
 
-/** Kills the package manager and every process it started, which a plain kill would orphan. */
-function killProcessTree(child: ChildProcess) {
+/**
+ * Kills a child spawned `detached` off Windows and every process it started, which a plain kill
+ * would orphan: the package manager's scripts, docker's buildx plugin.
+ */
+export function killProcessTree(child: ChildProcess) {
   if (child.pid === undefined) {
     return;
   }
@@ -528,7 +535,7 @@ function killProcessTree(child: ChildProcess) {
     }
   } catch (error) {
     // The group already exited
-    logger.debug("Couldn't kill the install", { error });
+    logger.debug("Couldn't kill the process group", { error });
   }
 }
 

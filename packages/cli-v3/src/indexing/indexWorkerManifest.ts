@@ -1,4 +1,8 @@
-import { execPathForRuntime, isBunRuntime } from "@trigger.dev/core/v3/build";
+import {
+  execOptionsForRuntime,
+  execPathForRuntime,
+  isBunRuntime,
+} from "@trigger.dev/core/v3/build";
 import {
   DuplicateTaskIdsError,
   WebhookIndexingError,
@@ -7,6 +11,7 @@ import {
   UncaughtExceptionError,
 } from "@trigger.dev/core/v3/errors";
 import {
+  type BuildManifest,
   type BuildRuntime,
   INDEXER_COLLECTS_MACHINES_ENV,
   indexerToWorkerMessages,
@@ -38,6 +43,28 @@ export type IndexWorkerManifestOptions = {
   /** How long the worker gets to report before it is killed. For tests: callers keep the default. */
   timeoutMs?: number;
 };
+
+/**
+ * Indexes a deploy bundle as an image's index step does, with what its build manifest sets: the
+ * runtime, its node options and the OTel import hooks. Deploy's index step and `trigger build
+ * --image`'s share it, so the two can't drift apart.
+ */
+export async function indexDeployBundle(
+  buildManifest: BuildManifest,
+  options: Pick<
+    IndexWorkerManifestOptions,
+    "buildManifestPath" | "env" | "handleStdout" | "handleStderr"
+  >
+) {
+  return await indexWorkerManifest({
+    runtime: buildManifest.runtime,
+    indexWorkerPath: buildManifest.indexWorkerEntryPoint,
+    nodeOptions: execOptionsForRuntime(buildManifest.runtime, buildManifest),
+    otelHookExclude: buildManifest.otelImportHook?.exclude,
+    otelHookInclude: buildManifest.otelImportHook?.include,
+    ...options,
+  });
+}
 
 export async function indexWorkerManifest({
   runtime,

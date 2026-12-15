@@ -14,18 +14,26 @@ import {
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { createGunzip, createZstdDecompress } from "node:zlib";
+import * as tar from "tar";
 import { expect } from "vitest";
 import { bunLineForRuntime } from "../src/buildCommand/bunLineForRuntime.js";
 import { loadConfig } from "../src/config.js";
 import { bundleForDeploy } from "../src/deploy/bundleForDeploy.js";
+import { prepareDeploymentError } from "@trigger.dev/core/v3/errors";
+import { INDEX_ERROR_MARKER, indexErrorFromLog } from "../src/buildCommand/indexErrorLine.js";
+import { bundleImageIndexController, IMAGE_INDEX_SCRIPT } from "../src/buildCommand/localImage.js";
 import { xdgAppPaths } from "../src/imports/xdg-app-paths.js";
 import { getTmpDir, getTmpRoot } from "../src/utilities/tempDirectories.js";
 import { VERSION } from "../src/version.js";
-import type { BuildIndexingCheck } from "./fixtures.js";
+import type { BuildImageCheck, BuildIndexingCheck } from "./fixtures.js";
 
 // The CLI runs from source, never dist: CI doesn't build the CLI before the e2e, and a stale
 // local dist would test old code. The forked index and skill-discovery workers inherit the
@@ -137,7 +145,8 @@ async function runBuildCommand(
   workspaceDir: string,
   args: string[],
   env: Record<string, string>,
-  projectPath = workspaceDir
+  projectPath = workspaceDir,
+  timeoutMs = COMMAND_TIMEOUT_MS
 ) {
   return await execa(
     "node",
@@ -156,7 +165,7 @@ async function runBuildCommand(
       env,
       extendEnv: false,
       reject: false,
-      timeout: COMMAND_TIMEOUT_MS,
+      timeout: timeoutMs,
     }
   );
 }
@@ -267,6 +276,8 @@ export async function checkBuildCommand(workspaceDir: string) {
       indexed: true,
       tasks: 1,
     });
+    // As before --image existed: only an --image build has an image to report
+    expect(summary).not.toHaveProperty("image");
     expect(buildManifest.config.project).toBe("<fixture project>");
     // Debug runs keep the staging directory, with the bundle's dependencies installed in it
     const stagingDir = keptStagingDir(result.stdout);
@@ -447,7 +458,10 @@ export async function checkBuildIndexing(workspaceDir: string, check: BuildIndex
 
       if (process.platform !== "win32") {
         await checkInterruptRemovesStaging(workspaceDir, scratch, apiUrl);
+        await checkInterruptRemovesImageWorkDir(workspaceDir, scratch, apiUrl);
       }
+
+      await checkImageIndexFailure(workspaceDir, scratch, apiUrl);
 
       const duplicates = await build("duplicates", [
         "--config",
@@ -715,6 +729,30 @@ async function checkBunLine(build: FixtureBuild, scratch: string) {
   expect(await otherLine.calls()).toEqual([RESOLVE_EXEC_PATH_CALL, "--version"]);
   expect(outputOf(refused.result)).not.toContain(BUNDLED_MESSAGE);
 
+  // With --image the image indexes on its own Bun, so this machine's isn't checked: the build gets
+  // past bundling to docker. Skill discovery runs the runtime's default bun, as deploy's does,
+  // never one the check resolved.
+  const otherLineImage = await fakeBun(
+    path.join(fakeBunsDir, "other-line-image"),
+    `${major}.${minor! + 1}.0`
+  );
+  const refusingDocker = await writeRefusingDocker(path.join(scratch, "refusing-docker"));
+  const imaged = await build(
+    "bun-other-line-image",
+    ["--config", "trigger.bun.config.ts", "--image", "--log-level", "log"],
+    {
+      BUN_INSTALL: otherLineImage.dir,
+      PATH: `${refusingDocker.dir}${path.delimiter}${process.env.PATH ?? ""}`,
+    }
+  );
+  // The image step is the one that fails, on the stand-in docker
+  await expectFailedCheck(imaged.result, [BUNDLED_MESSAGE], imaged.outputDir);
+  expect(outputOf(imaged.result)).not.toContain("deploys with Bun");
+  expect(await refusingDocker.calls(), outputOf(imaged.result)).not.toEqual([]);
+  const imageBunCalls = await otherLineImage.calls();
+  expect(imageBunCalls).not.toContain(RESOLVE_EXEC_PATH_CALL);
+  expect(imageBunCalls).not.toContain("--version");
+
   const sameLine = await fakeBun(path.join(fakeBunsDir, "same-line"), `${imageLine}.99`);
   const probed = await build(
     "bun-same-line",
@@ -916,15 +954,29 @@ async function writeNpmEnvProbe(dir: string) {
   };
 }
 
+type InterruptedBuild = {
+  name: string;
+  args: string[];
+  env: Record<string, string>;
+  // The temp directory the run creates, which the signal must not leave behind
+  tempDirPrefix: string;
+  // Whether the run has reached the step the signal is meant to land in
+  isMidBuild: (tmpDir: string) => Promise<boolean>;
+};
+
 /**
- * Interrupts a build once it has staged the bundle and checks the staging directory is gone.
+ * Interrupts a build mid-way and checks the temp directory it was using is gone.
  * POSIX only: Windows has no signal a process can handle, a kill there ends it outright.
  */
-async function checkInterruptRemovesStaging(workspaceDir: string, scratch: string, apiUrl: string) {
-  // Its own temp directory, so only this run's staging directory is watched
-  const tmpDir = path.join(scratch, "interrupt-tmp");
+async function checkInterruptRemovesTempDir(
+  workspaceDir: string,
+  scratch: string,
+  { name, args, env, tempDirPrefix, isMidBuild }: InterruptedBuild
+) {
+  // Its own temp directory, so only this run's directories are watched
+  const tmpDir = path.join(scratch, `${name}-tmp`);
   await mkdir(tmpDir);
-  const outputDir = path.join(scratch, "interrupted");
+  const outputDir = path.join(scratch, name);
   const build = execa(
     "node",
     [
@@ -937,10 +989,11 @@ async function checkInterruptRemovesStaging(workspaceDir: string, scratch: strin
       outputDir,
       "--log-level",
       "log",
+      ...args,
     ],
     {
       cwd: workspaceDir,
-      env: isolatedEnv(scratch, { TRIGGER_API_URL: apiUrl, ...tempDirEnv(tmpDir) }),
+      env: isolatedEnv(scratch, { ...env, ...tempDirEnv(tmpDir) }),
       extendEnv: false,
       reject: false,
       timeout: COMMAND_TIMEOUT_MS,
@@ -953,18 +1006,482 @@ async function checkInterruptRemovesStaging(workspaceDir: string, scratch: strin
   });
 
   const deadline = Date.now() + COMMAND_TIMEOUT_MS;
-  while (!exited && (await stagingDirsIn(tmpDir)).length === 0 && Date.now() < deadline) {
+  while (!exited && !(await isMidBuild(tmpDir)) && Date.now() < deadline) {
     await sleep(POLL_INTERVAL_MS);
   }
-  // Still running with its staging directory in place, so the signal lands mid-build
-  expect(exited).toBe(false);
-  expect(await stagingDirsIn(tmpDir)).toHaveLength(1);
+  // Still running with its temp directory in place, so the signal lands mid-build
+  expect(exited, name).toBe(false);
+  expect(await stagingDirsIn(tmpDir, tempDirPrefix)).toHaveLength(1);
 
   build.kill("SIGINT");
-  await result;
+  const interrupted = await result;
 
-  expect(await stagingDirsIn(tmpDir)).toEqual([]);
+  expect(await stagingDirsIn(tmpDir, tempDirPrefix), outputOf(interrupted)).toEqual([]);
   expect(existsSync(path.join(outputDir, "trigger-build.json"))).toBe(false);
+}
+
+async function checkInterruptRemovesStaging(workspaceDir: string, scratch: string, apiUrl: string) {
+  await checkInterruptRemovesTempDir(workspaceDir, scratch, {
+    name: "interrupted",
+    args: [],
+    env: { TRIGGER_API_URL: apiUrl },
+    tempDirPrefix: STAGING_DIR_PREFIX,
+    isMidBuild: async (tmpDir) => (await stagingDirsIn(tmpDir)).length > 0,
+  });
+}
+
+// buildLocalImage's work dir, which holds the --env-file values the image's index step reads
+const IMAGE_WORK_DIR_PREFIX = "trigger-build-image-";
+
+// How long a killed child may take to be gone once the CLI has exited
+const CHILD_EXIT_DEADLINE_MS = 5_000;
+
+/**
+ * Interrupts `build --image` while docker builds the image, then while it creates the container
+ * the index is read from: the work dir, with the --env-file values in it, must go too, and so must
+ * the docker call, which would go on reading the bundle and loading an image nobody asked for
+ * anymore, and the container a create in flight may still make. A stand-in docker, so no Docker is
+ * needed.
+ */
+async function checkInterruptRemovesImageWorkDir(
+  workspaceDir: string,
+  scratch: string,
+  apiUrl: string
+) {
+  for (const hangAt of ["buildx build", "create"] as const) {
+    const name = `image-interrupted-${hangAt.replace(" ", "-")}`;
+    const fakeDocker = await writeFakeDocker(path.join(scratch, `fake-docker-${name}`), hangAt);
+    let hungPid: number | undefined;
+    try {
+      await checkInterruptRemovesTempDir(workspaceDir, scratch, {
+        name,
+        args: ["--image", "--tag", "trigger-build-test-interrupted:e2e"],
+        env: {
+          TRIGGER_API_URL: apiUrl,
+          PATH: `${fakeDocker.dir}${path.delimiter}${process.env.PATH ?? ""}`,
+        },
+        tempDirPrefix: IMAGE_WORK_DIR_PREFIX,
+        isMidBuild: async () => existsSync(fakeDocker.hangStarted),
+      });
+
+      hungPid = Number(await readFile(fakeDocker.hangStarted, "utf8"));
+      const deadline = Date.now() + CHILD_EXIT_DEADLINE_MS;
+      while (isRunning(hungPid) && Date.now() < deadline) {
+        await sleep(POLL_INTERVAL_MS);
+      }
+      expect(isRunning(hungPid), `docker ${hangAt} outlived the interrupted CLI`).toBe(false);
+
+      if (hangAt === "create") {
+        const calls = (await readFile(fakeDocker.calls, "utf8")).trim().split("\n");
+        const container = /^create --name (\S+) /.exec(
+          calls.find((call) => call.startsWith("create ")) ?? ""
+        )?.[1];
+        expect(container, calls.join("\n")).toBeDefined();
+        expect(calls).toContain(`rm -f ${container}`);
+      }
+    } finally {
+      if (hungPid !== undefined && isRunning(hungPid)) {
+        process.kill(hungPid, "SIGKILL");
+      }
+    }
+  }
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// Stands in for docker on PATH and records each call's arguments: every call succeeds, a build
+// writes an image digest to its --metadata-file, image inspect finds the digest it is given, and
+// the `hangAt` call writes its pid to mark that it started, then runs for 90 s unless it is killed
+async function writeFakeDocker(dir: string, hangAt: "buildx build" | "create") {
+  await mkdir(dir);
+  const hangStarted = path.join(dir, "hang-started");
+  const calls = path.join(dir, "calls");
+  const metadata = JSON.stringify({ "containerimage.config.digest": `sha256:${"0f".repeat(32)}` });
+  await writeFile(
+    path.join(dir, "docker"),
+    [
+      "#!/bin/sh",
+      `echo "$*" >> "${calls}"`,
+      'case "$1 $2" in',
+      `  "${hangAt}"*)`,
+      `    echo "$$" > "${hangStarted}.tmp" && mv "${hangStarted}.tmp" "${hangStarted}"`,
+      "    i=0",
+      '    while [ "$i" -lt 900 ]; do sleep 0.1; i=$((i + 1)); done ;;',
+      '  "buildx build")',
+      "    previous=",
+      '    for arg in "$@"; do',
+      `      [ "$previous" = --metadata-file ] && printf %s '${metadata}' > "$arg"`,
+      '      previous="$arg"',
+      "    done ;;",
+      '  "image inspect") echo "$5" ;;',
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+
+  return { dir, hangStarted, calls };
+}
+
+// Stands in for docker on PATH: records each call's arguments and fails it
+async function writeRefusingDocker(dir: string) {
+  await mkdir(dir);
+  const callsFile = path.join(dir, "calls");
+  await writeFile(
+    path.join(dir, "docker"),
+    `#!/bin/sh\necho "$*" >> "${callsFile}"\necho "fake docker refuses: $*" >&2\nexit 1\n`,
+    { mode: 0o755 }
+  );
+
+  return {
+    dir,
+    calls: async () =>
+      existsSync(callsFile) ? (await readFile(callsFile, "utf8")).split("\n").filter(Boolean) : [],
+  };
+}
+
+// A cold build pulls the base images, installs from the registry and, on an arm machine, runs
+// under emulation
+export const IMAGE_COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
+const DOCKER_PROBE_TIMEOUT_MS = 20_000;
+
+// Docker that builds linux images with buildx: not on Windows runners, nor where docker isn't
+// installed or its daemon isn't running
+async function dockerCanBuildImages(): Promise<boolean> {
+  if (process.platform === "win32") {
+    return false;
+  }
+
+  const probes = await Promise.all(
+    [["buildx", "version"], ["info"]].map((args) =>
+      execa("docker", args, { reject: false, timeout: DOCKER_PROBE_TIMEOUT_MS })
+    )
+  );
+  return probes.every((probe) => probe.exitCode === 0);
+}
+
+async function docker(args: string[]) {
+  return await execa("docker", args, { reject: false, timeout: DOCKER_PROBE_TIMEOUT_MS });
+}
+
+// A tag and a builder no other run uses, removed by the check that made them
+function testImageNames() {
+  const suffix = randomUUID().slice(0, 8);
+  return { tag: `trigger-build-test-${suffix}:e2e`, builder: `trigger-build-test-${suffix}` };
+}
+
+async function removeTestImage({ tag, builder }: { tag: string; builder: string }) {
+  await docker(["image", "rm", "--force", tag]);
+  await docker(["buildx", "rm", "--force", builder]);
+}
+
+// The real Docker config, so the client finds its plugins and daemon; the HOME stays fresh
+function dockerConfigEnv() {
+  return { DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? path.join(homedir(), ".docker") };
+}
+
+/**
+ * The image's index step failing on a task file that throws at import. Without Docker: the step's
+ * script on the bundle the local index step staged and installed, as the image runs it after its
+ * install. With Docker: `build --image` fails, names the file, and leaves no summary.
+ */
+async function checkImageIndexFailure(workspaceDir: string, scratch: string, apiUrl: string) {
+  // Its own temp directory: a debug run keeps its staging directory, which `build` checks for
+  const keptDir = path.join(scratch, "image-index-tmp");
+  await mkdir(keptDir);
+  const kept = await runBuildCommand(
+    workspaceDir,
+    ["--output", path.join(scratch, "image-index-staged"), "--log-level", "debug"],
+    isolatedEnv(scratch, { TRIGGER_API_URL: apiUrl, ...tempDirEnv(keptDir) })
+  );
+  expect(kept.exitCode, outputOf(kept)).not.toBe(0);
+  const stagingDir = keptStagingDir(kept.stdout);
+
+  const indexScript = path.join(stagingDir, IMAGE_INDEX_SCRIPT);
+  await bundleImageIndexController(indexScript);
+  // The build secret's file: the --env-file values, none here
+  const envFile = path.join(scratch, "image-index-env.json");
+  await writeFile(envFile, "{}");
+  const indexed = await execa("node", [indexScript, envFile], {
+    cwd: stagingDir,
+    env: { PATH: process.env.PATH ?? "" },
+    extendEnv: false,
+    reject: false,
+    timeout: COMMAND_TIMEOUT_MS,
+  });
+  expect(indexed.exitCode, outputOf(indexed)).toBe(1);
+  expect(outputOf(indexed)).toContain("src/trigger/throwsAtImport.ts");
+  // The line the CLI prints the error from, as buildx prefixes it in the step's log
+  const indexError = indexErrorFromLog(
+    outputOf(indexed)
+      .split("\n")
+      .map((line) => `#25 6.478 ${line}`),
+    "25"
+  );
+  expect(indexError && prepareDeploymentError(indexError)?.stack, outputOf(indexed)).toBe(
+    "x This task file throws when it is imported in src/trigger/throwsAtImport.ts"
+  );
+  expect(existsSync(path.join(stagingDir, "index.json"))).toBe(false);
+  await rm(keptDir, { recursive: true, force: true });
+
+  if (!(await dockerCanBuildImages())) {
+    console.warn("Skipping the build --image index failure check: docker can't build images here");
+    return;
+  }
+
+  const image = testImageNames();
+  try {
+    const outputDir = path.join(scratch, "image-index-fails");
+    const result = await runBuildCommand(
+      workspaceDir,
+      ["--image", "--tag", image.tag, "--builder", image.builder, "--output", outputDir],
+      isolatedEnv(scratch, { TRIGGER_API_URL: apiUrl, ...dockerConfigEnv() }),
+      workspaceDir,
+      IMAGE_COMMAND_TIMEOUT_MS
+    );
+    // As deploy prints it: the file named on its own line, not inside the index step's JSON
+    await expectFailedCheck(
+      result,
+      ["x This task file throws when it is imported in src/trigger/throwsAtImport.ts"],
+      outputDir
+    );
+    // Docker worked: the hint for a missing Docker would send the user the wrong way
+    expect(outputOf(result)).not.toContain("needs Docker");
+    // What the CLI printed after the error's header: --log-level debug streams the whole build log
+    // before it, which has the index step's own "Failed to index the bundle: <header>" line too
+    const printed = outputOf(result).split("There was an error importing task files").at(-1)!;
+    for (const fromTheLog of [INDEX_ERROR_MARKER, '"name"', "Containerfile"]) {
+      expect(printed).not.toContain(fromTheLog);
+    }
+    const logPath = /Full build logs have been saved to (\S+)/.exec(outputOf(result))?.[1];
+    expect(logPath, outputOf(result)).toBeDefined();
+    try {
+      expect(await readFile(logPath!, "utf8")).toContain(INDEX_ERROR_MARKER);
+    } finally {
+      await rm(path.dirname(logPath!), { recursive: true, force: true });
+    }
+  } finally {
+    await removeTestImage(image);
+  }
+}
+
+/**
+ * `build --image` offline: the image builds with no request to the API, the step that needs the
+ * --env-file's sentinel value gets it (the index step for a task file that throws at import
+ * without it, prisma generate as secret env), the image's index.json lists the task, and neither a
+ * credential nor the sentinel reaches the image. Skipped without Docker.
+ */
+export async function checkBuildImage(
+  workspaceDir: string,
+  { envVar, taskId, config, warnings = [] }: BuildImageCheck
+) {
+  if (!(await dockerCanBuildImages())) {
+    console.warn("Skipping the build --image check: docker can't build images here");
+    return;
+  }
+
+  const { tag, builder } = testImageNames();
+  const sentinel = `sentinel-${randomUUID()}`;
+  let api: Awaited<ReturnType<typeof startRecordingApi>> | undefined;
+  let scratchDir: string | undefined;
+
+  try {
+    api = await startRecordingApi();
+    scratchDir = await mkdtemp(path.join(tmpdir(), "trigger-build-image-e2e-"));
+    const outputDir = path.join(scratchDir, "output");
+    const envFile = path.join(scratchDir, "image.env");
+    await writeFile(envFile, `${envVar}=${sentinel}\n`);
+
+    const result = await runBuildCommand(
+      workspaceDir,
+      [
+        ...(config ? ["--config", config] : []),
+        "--image",
+        "--tag",
+        tag,
+        "--builder",
+        builder,
+        "--env-file",
+        envFile,
+        "--output",
+        outputDir,
+      ],
+      isolatedEnv(scratchDir, { TRIGGER_API_URL: api.url, ...dockerConfigEnv() }),
+      workspaceDir,
+      IMAGE_COMMAND_TIMEOUT_MS
+    );
+
+    expect(result.exitCode, outputOf(result)).toBe(0);
+    expect(api.requests).toEqual([]);
+    expectNoCredentialsIn(outputOf(result));
+    expect(outputOf(result)).not.toContain(sentinel);
+
+    const summary = await readJson(path.join(outputDir, "trigger-build.json"));
+    expect(summary).toMatchObject({
+      indexed: true,
+      image: { tag, id: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) },
+    });
+    expect(summary.tasks).toBeGreaterThan(0);
+    expect(summary.warnings).toEqual(expect.arrayContaining(warnings));
+    // The id Docker gives the image the build's metadata names is the one it gives the loaded image
+    const loadedId = await docker(["image", "inspect", "--format", "{{.Id}}", tag]);
+    expect(loadedId.exitCode, loadedId.stderr).toBe(0);
+    expect(summary.image.id).toBe(loadedId.stdout.trim());
+
+    const index = await docker([
+      "run",
+      "--rm",
+      "--platform",
+      "linux/amd64",
+      "--entrypoint",
+      "cat",
+      tag,
+      "/app/index.json",
+    ]);
+    expect(index.exitCode, index.stderr).toBe(0);
+    const taskIds = JSON.parse(index.stdout).tasks.map((task: { id: string }) => task.id);
+    expect(taskIds).toContain(taskId);
+    expect(taskIds).toHaveLength(summary.tasks);
+
+    // Neither the job's credentials, the API URL nor the --env-file's value in the image's env or
+    // its layers' history
+    const image = await docker(["image", "inspect", tag]);
+    const history = await docker(["history", "--no-trunc", tag]);
+    expect(image.exitCode, image.stderr).toBe(0);
+    expect(history.exitCode, history.stderr).toBe(0);
+    for (const recorded of [image.stdout, history.stdout]) {
+      expectNoCredentialsIn(recorded);
+      expect(recorded).not.toContain(api.url);
+      expect(recorded).not.toContain(sentinel);
+    }
+
+    // Nor in any file of any layer: what the steps given it (the index, prisma generate) wrote.
+    // In the scratch dir, so the clean-up below removes it.
+    const savedImage = path.join(scratchDir, "image.tar");
+    const saved = await execa("docker", ["save", "--output", savedImage, tag], {
+      reject: false,
+      timeout: IMAGE_COMMAND_TIMEOUT_MS,
+    });
+    expect(saved.exitCode, saved.stderr).toBe(0);
+    const entries = await savedImageEntriesHolding(savedImage, sentinel);
+    expect(entries.layers).toBeGreaterThan(0);
+    expect(entries.unrecognized).toEqual([]);
+    expect(entries.holding).toEqual([]);
+  } finally {
+    await removeTestImage({ tag, builder });
+    await api?.close();
+    if (scratchDir) {
+      await rm(scratchDir, { recursive: true, force: true });
+    }
+  }
+}
+
+/**
+ * The entries of a `docker save` tar whose bytes hold `needle`, each layer unpacked first. A layer
+ * is a tar stored as is, or gzip- or zstd-compressed, depending on the Docker that saved it; a tar
+ * keeps its files' bytes as they are, so scanning the unpacked layer scans every file in it.
+ */
+async function savedImageEntriesHolding(tarFile: string, needle: string) {
+  const results: { path: string; kind: EntryKind; held: boolean }[] = [];
+  await tar.t({
+    file: tarFile,
+    // tar awaits this before it reads the next entry, which ends the body of this one: the scan
+    // has to finish here
+    onReadEntry: async (entry) => {
+      const scan = await bytesHold(entry.body, Buffer.from(needle));
+      results.push({ path: entry.path, ...scan });
+    },
+  });
+
+  return {
+    // Layers the scan could read inside: a layer in a format it doesn't know would be scanned as
+    // raw bytes and pass without being looked into, so it is listed as unrecognized instead
+    layers: results.filter((r) => r.kind === "layer").length,
+    unrecognized: results.filter((r) => r.kind === "unrecognized").map((r) => r.path),
+    holding: results.filter((r) => r.held).map((r) => r.path),
+  };
+}
+
+type EntryKind = "layer" | "json" | "empty" | "unrecognized";
+
+async function bytesHold(
+  entry: AsyncIterable<Uint8Array>,
+  needle: Buffer
+): Promise<{ kind: EntryKind; held: boolean }> {
+  const chunks = entry[Symbol.asyncIterator]();
+  const first = await chunks.next();
+  if (first.done) {
+    return { kind: "empty", held: false };
+  }
+
+  const head = Buffer.from(first.value.buffer, first.value.byteOffset, first.value.byteLength);
+  const kind = entryKind(head);
+  let held = false;
+  let tail = Buffer.alloc(0);
+  await pipeline(
+    Readable.from(
+      (async function* () {
+        yield head;
+        yield* { [Symbol.asyncIterator]: () => chunks };
+      })()
+    ),
+    decompressorFor(kind),
+    async function (decoded: AsyncIterable<Buffer>) {
+      for await (const chunk of decoded) {
+        // With the end of the previous chunk, for a needle split across two
+        const joined = Buffer.concat([tail, chunk]);
+        held ||= joined.includes(needle);
+        tail = joined.subarray(Math.max(0, joined.length - needle.length + 1));
+      }
+    }
+  );
+
+  return { kind: kind === "gzip" || kind === "zstd" || kind === "tar" ? "layer" : kind, held };
+}
+
+function entryKind(head: Buffer): "gzip" | "zstd" | "tar" | "json" | "unrecognized" {
+  if (head[0] === 0x1f && head[1] === 0x8b) {
+    return "gzip";
+  }
+  if (head.length >= 4 && head.readUInt32LE(0) === 0xfd2fb528) {
+    return "zstd";
+  }
+  // A layer stored as is: a tar, whose first header carries "ustar" at offset 257
+  if (head.length >= 262 && head.toString("latin1", 257, 262) === "ustar") {
+    return "tar";
+  }
+  // A layer with no files (a WORKDIR on an existing directory, say): only tar's end-of-archive
+  // blocks, all zeros
+  if (head.length >= 512 && head.subarray(0, 512).every((byte) => byte === 0)) {
+    return "tar";
+  }
+  // Docker 24 and older save a VERSION file ("1.0") beside each layer
+  if (/^\d+(\.\d+)*\s*$/.test(head.toString("utf8", 0, 16))) {
+    return "json";
+  }
+  // The manifest, the image config, the index and the layout files
+  if (/^\s*[[{]/.test(head.toString("utf8", 0, 64))) {
+    return "json";
+  }
+  return "unrecognized";
+}
+
+function decompressorFor(kind: ReturnType<typeof entryKind>) {
+  if (kind === "gzip") {
+    return createGunzip();
+  }
+  if (kind === "zstd") {
+    return createZstdDecompress();
+  }
+  return new PassThrough();
 }
 
 function isInside(parent: string, child: string): boolean {

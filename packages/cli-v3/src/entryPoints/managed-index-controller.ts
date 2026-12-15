@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { env } from "std-env";
 import { CliApiClient } from "../apiClient.js";
 import { fillCompileCache } from "../indexing/fillCompileCache.js";
-import { indexWorkerManifest } from "../indexing/indexWorkerManifest.js";
+import { indexDeployBundle } from "../indexing/indexWorkerManifest.js";
 import { writeJSONFile } from "../utilities/fileSystem.js";
 import { resolveSourceFiles } from "../utilities/sourceFiles.js";
 import { warmupCommand } from "./warmupCommand.js";
@@ -70,14 +70,9 @@ async function indexDeployment({
       throw new Error(`Failed to fetch environment variables: ${$env.error}`);
     }
 
-    const workerManifest = await indexWorkerManifest({
-      runtime: buildManifest.runtime,
-      indexWorkerPath: buildManifest.indexWorkerEntryPoint,
+    const workerManifest = await indexDeployBundle(buildManifest, {
       buildManifestPath: "./build.json",
-      nodeOptions: execOptionsForRuntime(buildManifest.runtime, buildManifest),
       env: $env.data.variables,
-      otelHookExclude: buildManifest.otelImportHook?.exclude,
-      otelHookInclude: buildManifest.otelImportHook?.include,
       handleStdout(data) {
         stdout.push(data);
       },

@@ -13,7 +13,12 @@ import { writeJSONFile } from "../src/utilities/fileSystem.js";
 import { logger } from "../src/utilities/logger.js";
 import { normalizeImportPath } from "../src/utilities/normalizeImportPath.js";
 import { getTmpDir } from "../src/utilities/tempDirectories.js";
-import { checkBuildCommand, checkBuildIndexing } from "./buildCommand.js";
+import {
+  checkBuildCommand,
+  checkBuildImage,
+  checkBuildIndexing,
+  IMAGE_COMMAND_TIMEOUT_MS,
+} from "./buildCommand.js";
 import type { TestCase } from "./fixtures.js";
 import { fixturesConfig } from "./fixtures.js";
 import type { E2EOptions } from "./schemas.js";
@@ -282,7 +287,13 @@ describe("buildWorker", async () => {
       },
     })(
       `fixture ${testCase.id}`,
-      { timeout: TIMEOUT },
+      {
+        // The import-error check also builds an image whose index step fails
+        timeout:
+          testCase.checkBuildImage || testCase.checkBuildIndexing === "import-error"
+            ? TIMEOUT + IMAGE_COMMAND_TIMEOUT_MS
+            : TIMEOUT,
+      },
       async ({
         id,
         tempDir,
@@ -299,6 +310,7 @@ describe("buildWorker", async () => {
         runs,
         checkDeployBundleParity,
         checkBuildCommand: shouldCheckBuildCommand,
+        checkBuildImage: shouldCheckBuildImage,
         checkBuildIndexing: buildIndexingCheck,
       }) => {
         let resolvedConfig: Awaited<ReturnType<typeof loadConfig>>;
@@ -396,6 +408,10 @@ describe("buildWorker", async () => {
 
         if (shouldCheckBuildCommand) {
           await checkBuildCommand(workspaceDir);
+        }
+
+        if (shouldCheckBuildImage) {
+          await checkBuildImage(workspaceDir, shouldCheckBuildImage);
         }
 
         if (buildIndexingCheck) {

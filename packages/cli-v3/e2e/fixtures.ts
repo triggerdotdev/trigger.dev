@@ -43,11 +43,24 @@ export interface TestCase {
   checkDeployBundleParity?: boolean;
   /** Also run the CLI's credential-free `build` command against the fixture */
   checkBuildCommand?: boolean;
+  /** Also build the fixture's image with `build --image`, when Docker can (see e2e/buildCommand.ts) */
+  checkBuildImage?: BuildImageCheck;
   /** Also check how `build` reports the fixture's indexing failures (see e2e/buildCommand.ts) */
   checkBuildIndexing?: BuildIndexingCheck;
 }
 
 export type BuildIndexingCheck = "import-error" | "env-at-load" | "extensions";
+
+export type BuildImageCheck = {
+  /** A variable the image build needs, given a sentinel value through --env-file */
+  envVar: string;
+  /** A task the image's index lists */
+  taskId: string;
+  /** The fixture's config to build, when not its default one */
+  config?: string;
+  /** Warnings trigger-build.json has, among others */
+  warnings?: string[];
+};
 
 export const fixturesConfig: TestCase[] = [
   {
@@ -233,9 +246,21 @@ export const fixturesConfig: TestCase[] = [
       ],
     },
     checkBuildIndexing: "env-at-load",
+    // The task file needs it at import, so only the image's index step gets it
+    checkBuildImage: { envVar: "REQUIRED_AT_LOAD", taskId: "needsEnvAtLoad" },
   },
   {
     id: "build-extensions",
     checkBuildIndexing: "extensions",
+    // prisma generate fails without it, and the task file needs the client generate wrote
+    checkBuildImage: {
+      envVar: "DATABASE_URL",
+      taskId: "usesGeneratedClient",
+      config: "trigger.prisma-image.config.ts",
+      warnings: [
+        "prisma migrate deploy was left out of the image: trigger build never migrates a database.",
+        "Build env vars from extensions were passed to prisma generate only: DATABASE_URL.",
+      ],
+    },
   },
 ];

@@ -1,4 +1,5 @@
 import type { BuildManifest } from "@trigger.dev/core/v3/schemas";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, sep, win32 } from "node:path";
@@ -199,4 +200,54 @@ describe("writeContainerfile", () => {
       await rm(outputPath, { recursive: true, force: true });
     }
   });
+
+  // characterization: the Containerfile deploy writes for a bundle, byte for byte, as it was before
+  // trigger build --image read the same options through containerfileOptions
+  it.each([
+    {
+      runtime: "node",
+      sha256: "af520ec6aec4ab88683adb00a3d1e4038fe0635134182d806bec1d92fa7a5403",
+      manifest: { compileCacheDir: "/app/.trigger/compile-cache" },
+    },
+    {
+      runtime: "bun",
+      sha256: "2e9b518686c3ea153c83761a6e2e240135a2d7b616a0794310e23906a5dd8169",
+      manifest: {},
+    },
+    {
+      runtime: "bun-1.4",
+      sha256: "b591366c04c9a57393733c0e347ca45f3fe920b80e80c0f6aab66e8f800501b1",
+      manifest: {
+        initEntryPoint: "/app/src/trigger/init.mjs",
+        compiledRunWorkerPath: "/app/.trigger/worker/run-worker",
+      },
+    },
+  ])(
+    "keeps deploy's Containerfile for a $runtime bundle",
+    async ({ runtime, sha256, manifest }) => {
+      const outputPath = await mkdtemp(join(tmpdir(), "trigger-containerfile-"));
+
+      try {
+        await writeContainerfile(outputPath, {
+          runtime,
+          runControllerEntryPoint: "/app/run-controller.mjs",
+          indexControllerEntryPoint: "/app/index-controller.mjs",
+          runWorkerEntryPoint: "/app/run-worker.mjs",
+          configPath: "/app/trigger.config.mjs",
+          files: [{ entry: "src/trigger/a.ts", out: "/app/src/trigger/a.mjs" }],
+          build: {
+            env: { BUILD_VAR: "x" },
+            commands: ["node node_modules/prisma/build/index.js generate"],
+          },
+          image: { pkgs: ["ffmpeg"], instructions: ["RUN echo image-instruction"] },
+          ...manifest,
+        } as unknown as BuildManifest);
+
+        const containerfile = await readFile(join(outputPath, "Containerfile"));
+        expect(createHash("sha256").update(containerfile).digest("hex")).toBe(sha256);
+      } finally {
+        await rm(outputPath, { recursive: true, force: true });
+      }
+    }
+  );
 });

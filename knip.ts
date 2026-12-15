@@ -98,6 +98,7 @@ export default {
       entry: [
         "src/index.ts",
         "src/entryPoints/**/*.ts",
+        "src/buildCommand/image-index-controller.ts",
         "src/**/*-cjs.cts",
         "src/dev/devWatchdog.ts",
         "src/shims/esm.ts",

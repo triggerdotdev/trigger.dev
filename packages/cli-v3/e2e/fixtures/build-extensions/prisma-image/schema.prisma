@@ -1,0 +1,14 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Stands in for prisma-client-js, the generator that needs a database URL with `generate --sql`
+generator client {
+  provider = "node /app/prisma/generator.cjs"
+  output   = "../generated"
+}
+
+model Fixture {
+  id Int @id
+}

@@ -3,9 +3,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { UncaughtExceptionError } from "@trigger.dev/core/v3/errors";
+import type { BuildManifest } from "@trigger.dev/core/v3/schemas";
 import { describe, expect, it, type MockInstance, vi } from "vitest";
-import { INDEX_WORKER_TIMEOUT_MESSAGE, indexWorkerManifest } from "./indexWorkerManifest.js";
+import {
+  INDEX_WORKER_TIMEOUT_MESSAGE,
+  indexDeployBundle,
+  indexWorkerManifest,
+} from "./indexWorkerManifest.js";
 
 const INDEX_COMPLETE = {
   type: "INDEX_COMPLETE",
@@ -307,6 +313,91 @@ describe("indexWorkerManifest's timeout", () => {
       }
     }
   );
+});
+
+describe("indexDeployBundle", () => {
+  // characterization: what deploy's index step (managed-index-controller.ts) gave the index worker
+  // before it called indexDeployBundle, read from inside the worker: its runtime, its env, the build
+  // manifest's node options and OTel import hooks, and its output reaching the handlers
+  it.each([
+    {
+      name: "a loader, conditions and OTel hooks",
+      manifest: {
+        customConditions: ["custom-condition"],
+        otelImportHook: { include: ["openai", "pg"], exclude: ["fs"] },
+      },
+      expected: (loaderUrl: string) => ({
+        NODE_OPTIONS: `--import=${loaderUrl} --conditions=custom-condition`,
+        OTEL_IMPORT_HOOK_INCLUDES: "openai,pg",
+        OTEL_IMPORT_HOOK_EXCLUDES: "fs",
+      }),
+    },
+    {
+      name: "none of them",
+      manifest: { loaderEntryPoint: undefined },
+      expected: () => ({ NODE_OPTIONS: "" }),
+    },
+  ])("forks the index worker as deploy did, with $name", async ({ manifest, expected }) => {
+    const dir = await mkdtemp(join(tmpdir(), "trigger-index-"));
+    const loaderPath = join(dir, "loader.mjs");
+    const seenPath = join(dir, "seen.json");
+    // The worker's NODE_OPTIONS start from this process's own
+    vi.stubEnv("NODE_OPTIONS", "");
+
+    try {
+      await writeFile(loaderPath, "");
+      const workerPath = join(dir, "index-worker.mjs");
+      await writeFile(
+        workerPath,
+        [
+          `import { writeFileSync } from "node:fs";`,
+          `const { FROM_ENV, NODE_OPTIONS, OTEL_IMPORT_HOOK_INCLUDES, OTEL_IMPORT_HOOK_EXCLUDES,`,
+          `  TRIGGER_BUILD_MANIFEST_PATH, TRIGGER_INDEXING, PATH } = process.env;`,
+          `writeFileSync(${JSON.stringify(seenPath)}, JSON.stringify({ execPath: process.execPath,`,
+          `  env: { FROM_ENV, NODE_OPTIONS, OTEL_IMPORT_HOOK_INCLUDES, OTEL_IMPORT_HOOK_EXCLUDES,`,
+          `    TRIGGER_BUILD_MANIFEST_PATH, TRIGGER_INDEXING, hasPath: PATH !== undefined } }));`,
+          `process.stdout.write("to-stdout");`,
+          `process.stderr.write("to-stderr");`,
+          `process.send(${JSON.stringify({ ...INDEX_COMPLETE, version: "v1" })});`,
+          `setInterval(() => {}, 1000);`,
+        ].join("\n")
+      );
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+
+      const workerManifest = await indexDeployBundle(
+        {
+          runtime: "node",
+          indexWorkerEntryPoint: workerPath,
+          loaderEntryPoint: loaderPath,
+          ...manifest,
+        } as unknown as BuildManifest,
+        {
+          buildManifestPath: "./build.json",
+          env: { FROM_ENV: "from-env" },
+          handleStdout: (data) => stdout.push(data),
+          handleStderr: (data) => stderr.push(data),
+        }
+      );
+
+      expect(workerManifest.configPath).toBe("trigger.config.ts");
+      expect(JSON.parse(readFileSync(seenPath, "utf8"))).toEqual({
+        execPath: process.execPath,
+        env: {
+          FROM_ENV: "from-env",
+          TRIGGER_BUILD_MANIFEST_PATH: "./build.json",
+          TRIGGER_INDEXING: "1",
+          hasPath: false,
+          ...expected(pathToFileURL(loaderPath).href),
+        },
+      });
+      await expect.poll(() => stdout.join("")).toBe("to-stdout");
+      await expect.poll(() => stderr.join("")).toBe("to-stderr");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 type KillSpy = MockInstance<ChildProcess["kill"]>;

@@ -16,6 +16,12 @@ import {
 import { loadConfig } from "../config.js";
 import { bundleForDeploy } from "../deploy/bundleForDeploy.js";
 import {
+  buildLocalImage,
+  imageBuildFailureOutput,
+  type LocalImage,
+  LocalImageError,
+} from "../buildCommand/localImage.js";
+import {
   type DeployEnvironment,
   resolveDeployEnvironment,
   resolvePreviewBranch,
@@ -68,6 +74,9 @@ const BuildCommandOptions = z.object({
   envFile: z.string().optional(),
   output: z.string().optional(),
   skipIndex: z.boolean().default(false),
+  image: z.boolean().default(false),
+  tag: z.string().optional(),
+  builder: z.string().default("trigger"),
   plain: z.boolean().default(false),
   dryRun: z.boolean().default(false),
   skipTelemetry: z.boolean().default(false),
@@ -111,6 +120,21 @@ export function configureBuildCommand(program: Command) {
       "--skip-index",
       "Don't install the bundle's dependencies and index its tasks. Indexing catches task files that fail to import and duplicate task ids."
     )
+    .addOption(
+      new CommandOption(
+        "--image",
+        "Also build the deploy image locally with Docker, which installs and indexes inside the image instead of on this machine. Never pushes."
+      ).conflicts("skipIndex")
+    )
+    .option(
+      "--tag <tag>",
+      "The tag for the image built with --image. Defaults to trigger-build:<first 12 characters of the content hash>."
+    )
+    .option(
+      "--builder <builder>",
+      "The docker buildx builder to use with --image, created if missing.",
+      "trigger"
+    )
     .option(
       "-l, --log-level <level>",
       "The CLI log level to use (debug, info, log, warn, error, none). This does not effect the log level of your trigger.dev tasks.",
@@ -120,6 +144,7 @@ export function configureBuildCommand(program: Command) {
     .addOption(new CommandOption("--dry-run").hideHelp())
     .addOption(new CommandOption("--skip-telemetry").hideHelp())
     .addOption(new CommandOption("--skip-update-check").hideHelp())
+    .hook("preAction", refuseImageOptionsWithoutImage)
     .action(async (path, options) => {
       await handleTelemetry(async () => {
         // deploy's banner, minus the stored profile and the update check
@@ -129,6 +154,23 @@ export function configureBuildCommand(program: Command) {
         );
       });
     });
+}
+
+const IMAGE_ONLY_OPTIONS = ["tag", "builder"];
+
+// Refused as commander refuses --image with --skip-index: ignoring them would let a CI job expect
+// an image nobody built. Read from the command line, since --builder has a default.
+function refuseImageOptionsWithoutImage(command: Command) {
+  if (command.opts().image) {
+    return;
+  }
+
+  const given = IMAGE_ONLY_OPTIONS.find((name) => command.getOptionValueSource(name) === "cli");
+  if (given) {
+    command.error(
+      `error: --${given} only applies to --image. Pass --image too, or drop --${given}.`
+    );
+  }
 }
 
 async function _buildCommand(dir: string, options: BuildCommandOptions) {
@@ -154,10 +196,15 @@ async function _buildCommand(dir: string, options: BuildCommandOptions) {
   });
   const envVars = withoutProjectRef(envFileVars);
 
+  // With --image the image indexes on its own runtime, as deploy's does, so only the local index
+  // step needs this Node and this Bun. Host bun steps left (skill discovery) then find bun as
+  // deploy's local bundle does.
+  const indexesLocally = !options.skipIndex && !options.image;
+
   // Before bundling: the index step can't run on this Node or without the right Bun, so the bundle
   // would be wasted, and skill discovery runs bun during it. The manifest's runtime is the config's.
   let runtimeExecPath: string | undefined;
-  if (!options.skipIndex) {
+  if (indexesLocally) {
     const nodeMismatch = nodeMajorMismatch(resolvedConfig.runtime, process.versions.node, {
       isDefaultRuntime: resolvedConfig.isDefaultRuntime,
     });
@@ -207,16 +254,27 @@ async function _buildCommand(dir: string, options: BuildCommandOptions) {
 
   const buildCommands = selectBuildCommands(buildManifest.build.commands);
   // Before anything is copied to the output, so a failed check leaves no summary behind
-  const workerManifest = options.skipIndex
-    ? undefined
-    : await indexBundle({
+  const workerManifest = indexesLocally
+    ? await indexBundle({
         bundleDir: stagingDir,
         buildManifest,
         runtimeExecPath,
         prismaGenerate: buildCommands.prismaGenerate,
         envVars,
         keepStagingDir: options.logLevel === "debug",
-      });
+      })
+    : undefined;
+  const image = options.image
+    ? await buildImageLocally({
+        bundleDir: stagingDir,
+        buildManifest,
+        envVars,
+        tag: options.tag ?? `trigger-build:${buildManifest.contentHash.slice(0, 12)}`,
+        builder: options.builder,
+        projectRef: resolvedConfig.project,
+        branch,
+      })
+    : undefined;
 
   const destination = options.output
     ? resolve(options.output)
@@ -226,10 +284,12 @@ async function _buildCommand(dir: string, options: BuildCommandOptions) {
   const summary = buildSummary({
     buildManifest,
     workerManifest,
+    image,
     environment,
     branch,
     forcedExternals,
-    notRunCommands: buildCommands.notRun,
+    // The image runs every build command but migrate deploy, which its warnings name
+    notRunCommands: image ? [] : buildCommands.notRun,
     hasSyncEnvVars: hasSyncEnvVarsExtension(resolvedConfig.build.extensions),
   });
   await writeJSONFile(join(destination, SUMMARY_FILE), summary, true);
@@ -248,6 +308,7 @@ async function _buildCommand(dir: string, options: BuildCommandOptions) {
       `Content hash: ${summary.contentHash}`,
       `Task files: ${summary.taskFiles}`,
       `Tasks: ${summary.indexed ? summary.tasks : "not indexed (--skip-index)"}`,
+      ...(summary.image ? [`Image: ${summary.image.tag} (${summary.image.id})`] : []),
       `Summary: ${join(destination, SUMMARY_FILE)}`,
     ].join("\n")
   );
@@ -453,9 +514,28 @@ function elapsedMs(startedAt: number) {
   return Math.round(performance.now() - startedAt);
 }
 
+// The install, its scripts and the index run inside the Docker build, not on this machine
+async function buildImageLocally(options: Parameters<typeof buildLocalImage>[0]) {
+  try {
+    return await buildLocalImage(options);
+  } catch (error) {
+    if (!(error instanceof LocalImageError)) {
+      throw error;
+    }
+
+    const { header, body, footer } = await imageBuildFailureOutput(
+      error,
+      `image-${options.buildManifest.contentHash.slice(0, 12)}`
+    );
+    prettyError(header, body, footer);
+    throw new SkipLoggingError(error.message);
+  }
+}
+
 function buildSummary({
   buildManifest,
   workerManifest,
+  image,
   environment,
   branch,
   forcedExternals,
@@ -464,6 +544,7 @@ function buildSummary({
 }: {
   buildManifest: BuildManifest;
   workerManifest: WorkerManifest | undefined;
+  image: LocalImage | undefined;
   environment: DeployEnvironment;
   branch: string | undefined;
   forcedExternals: ForcedExternals;
@@ -480,6 +561,7 @@ function buildSummary({
           "syncEnvVars ran without your Trigger.dev environment variables: it saw only --env-file's variables.",
         ]
       : []),
+    ...(image?.warnings ?? []),
   ];
 
   return {
@@ -495,8 +577,11 @@ function buildSummary({
       source: forcedExternals.source,
       packages: [...forcedExternals.externals].sort(),
     },
-    indexed: workerManifest !== undefined,
-    tasks: workerManifest?.tasks.length ?? null,
+    // With --image, the image's index step indexed
+    indexed: workerManifest !== undefined || image !== undefined,
+    tasks: workerManifest?.tasks.length ?? image?.tasks ?? null,
+    // Only with --image, so a build without it writes what it did before --image existed
+    ...(image ? { image: { tag: image.tag, id: image.id } } : {}),
     warnings,
   };
 }

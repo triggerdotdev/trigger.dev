@@ -23,7 +23,7 @@ import { createExternalsBuildExtension } from "./externals.js";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import path, { join } from "node:path";
-import { generateContainerfile } from "../deploy/buildImage.js";
+import { generateContainerfile, type GenerateContainerfileOptions } from "../deploy/buildImage.js";
 import { writeFile } from "node:fs/promises";
 import { buildManifestToJSON } from "../utilities/buildManifest.js";
 import { logger } from "../utilities/logger.js";
@@ -310,11 +310,23 @@ async function readProjectPackageJson(packageJsonPath: string) {
 }
 
 export async function writeContainerfile(outputPath: string, buildManifest: BuildManifest) {
+  const containerfile = await generateContainerfile(containerfileOptions(buildManifest));
+
+  const containerfilePath = join(outputPath, "Containerfile");
+
+  logger.debug("Writing Containerfile", { containerfilePath });
+  logger.debug(containerfile);
+
+  await writeFile(containerfilePath, containerfile);
+}
+
+/** The deploy image's Containerfile options for a bundle's manifest. */
+export function containerfileOptions(buildManifest: BuildManifest): GenerateContainerfileOptions {
   if (!buildManifest.runControllerEntryPoint || !buildManifest.indexControllerEntryPoint) {
     throw new Error("Something went wrong with the build. Aborting deployment. [code 7789]");
   }
 
-  const containerfile = await generateContainerfile({
+  return {
     runtime: buildManifest.runtime,
     entrypoint: buildManifest.runControllerEntryPoint,
     build: buildManifest.build,
@@ -332,12 +344,5 @@ export async function writeContainerfile(outputPath: string, buildManifest: Buil
         }
       : undefined,
     compileCacheDir: buildManifest.compileCacheDir,
-  });
-
-  const containerfilePath = join(outputPath, "Containerfile");
-
-  logger.debug("Writing Containerfile", { containerfilePath });
-  logger.debug(containerfile);
-
-  await writeFile(containerfilePath, containerfile);
+  };
 }

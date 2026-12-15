@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BuildRuntime } from "@trigger.dev/core/v3/schemas";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BASE_IMAGE,
   BUILD_IMAGE,
@@ -10,6 +13,7 @@ import {
   EMSIGN_COMPROMISE_DISTRUSTED_ROOTS,
   EMSIGN_REJECT_DIR,
   TOOLCHAIN_PACKAGES,
+  buildImage,
   formatCommandForDiagnostics,
   generateContainerfile,
   withMachineStages,
@@ -690,5 +694,155 @@ describe("generateContainerfile", () => {
     expect(distrustSteps(containerfile)).toHaveLength(0);
     expect(rejectSteps(containerfile)).toHaveLength(0);
     expect(containerfile).not.toContain("--use-openssl-ca");
+  });
+});
+
+const DEPLOY_CONTAINERFILE_SHA256: Partial<Record<BuildRuntime, string>> = {
+  node: "f13594b133563eb34456ac9652f5d1ffad927c6660f7fdeed06c881307661207",
+  bun: "5086a0620c2f38fb9ec5fb46e4a73e8d35569908126f076b60df9cd3cbd2d2ad",
+};
+
+describe("generateContainerfile for deploy", () => {
+  // characterization: deploy's Containerfile, byte for byte, as it was before trigger build --image
+  // gained its own index step; only that variant may differ
+  it.each(["node", "bun"] as BuildRuntime[])(
+    "keeps the deploy Containerfile unchanged on %s",
+    async (runtime) => {
+      const containerfile = await generateContainerfile({
+        runtime,
+        build: { env: { BUILD_VAR: "x" }, commands: ["node scripts/build.js"] },
+        image: undefined,
+        indexScript: "/app/src/entryPoints/managed-index-controller.mjs",
+        entrypoint: "/app/src/entryPoints/managed-run-controller.mjs",
+      });
+
+      expect(createHash("sha256").update(containerfile).digest("hex")).toBe(
+        DEPLOY_CONTAINERFILE_SHA256[runtime]
+      );
+    }
+  );
+});
+
+const BUILDER = "trigger-test-builder";
+const BUILD = "buildx build …";
+
+// Stands in for docker on PATH: records each call's arguments, answers `buildx ls` and `buildx
+// inspect` from files next to it, and refuses the build itself so a local deploy build stops there
+async function writeFakeDocker(dir: string) {
+  await writeFile(
+    join(dir, "docker"),
+    [
+      "#!/bin/sh",
+      `dir=${JSON.stringify(dir)}`,
+      'printf "%s\\n" "$*" >> "$dir/argv"',
+      'case "$1 $2" in',
+      '  "buildx ls") cat "$dir/ls-output"; exit "$(cat "$dir/ls-exit")" ;;',
+      '  "buildx inspect") cat "$dir/inspect-output" ;;',
+      '  "buildx create") echo builder-created ;;',
+      '  "buildx build") echo build-refused; exit 1 ;;',
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+}
+
+// POSIX only: the stand-in docker is a shell script
+describe.skipIf(process.platform === "win32")("buildImage's local buildx builder", () => {
+  let scratch: string | undefined;
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    if (scratch) {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  // characterization: the docker commands deploy's local build runs to get its builder ready, as
+  // it did before trigger build --image shared them through ensureBuildxBuilder
+  it.each([
+    {
+      name: "creates a missing builder",
+      listed: "other-builder",
+      calls: [
+        "buildx ls --format {{.Name}}",
+        `buildx create --name ${BUILDER} --driver docker-container`,
+        BUILD,
+      ],
+      error: "Error building image",
+    },
+    {
+      name: "keeps an existing builder",
+      listed: BUILDER,
+      calls: ["buildx ls --format {{.Name}}", BUILD],
+      error: "Error building image",
+    },
+    {
+      name: "keeps a builder already on the network",
+      listed: BUILDER,
+      network: "trigger-net",
+      inspect: 'Driver Options:  network="trigger-net"',
+      calls: ["buildx ls --format {{.Name}}", `buildx inspect ${BUILDER}`, BUILD],
+      error: "Error building image",
+    },
+    {
+      name: "recreates a builder on another network",
+      listed: BUILDER,
+      network: "trigger-net",
+      inspect: 'Driver Options:  network="other-net"',
+      calls: [
+        "buildx ls --format {{.Name}}",
+        `buildx inspect ${BUILDER}`,
+        `buildx rm ${BUILDER}`,
+        `buildx create --name ${BUILDER} --driver docker-container --driver-opt=network=trigger-net`,
+        BUILD,
+      ],
+      error: "Error building image",
+    },
+    {
+      name: "stops when the builders can't be listed",
+      listed: BUILDER,
+      lsExit: 1,
+      calls: ["buildx ls --format {{.Name}}"],
+      error: "Failed to list buildx builders",
+    },
+  ])("$name", async ({ listed, lsExit = 0, network, inspect = "", calls, error }) => {
+    scratch = await mkdtemp(join(tmpdir(), "trigger-buildx-builder-test-"));
+    await Promise.all([
+      writeFakeDocker(scratch),
+      writeFile(join(scratch, "ls-output"), `${listed}\n`),
+      writeFile(join(scratch, "ls-exit"), String(lsExit)),
+      writeFile(join(scratch, "inspect-output"), `${inspect}\n`),
+    ]);
+    vi.stubEnv("PATH", `${scratch}${delimiter}${process.env.PATH ?? ""}`);
+    const logs: string[] = [];
+
+    const result = await buildImage({
+      isLocalBuild: true,
+      imagePlatform: "linux/amd64",
+      push: false,
+      authenticateToRegistry: false,
+      network,
+      builder: BUILDER,
+      imageTag: "localhost:5000/proj:1",
+      deploymentId: "deployment_1",
+      deploymentVersion: "1",
+      contentHash: "hash",
+      compilationPath: scratch,
+      projectId: "project_1",
+      projectRef: "proj_ref",
+      apiUrl: "https://api.example.com",
+      apiKey: "tr_prod_key_value",
+      apiClient: {} as never,
+      onLog: (line) => logs.push(line),
+    });
+
+    const recorded = (await readFile(join(scratch, "argv"), "utf8")).trimEnd().split("\n");
+    expect(recorded.map((call) => (call.startsWith("buildx build ") ? BUILD : call))).toEqual(
+      calls
+    );
+    expect(result).toMatchObject({ ok: false, error });
+    expect(logs.includes("builder-created")).toBe(calls.some((call) => call.includes("create")));
   });
 });
