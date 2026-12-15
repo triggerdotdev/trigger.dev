@@ -71,7 +71,7 @@ async function setup() {
 
 const deployWithNewerCli = {
   error:
-    "This API key can only read build variables. To deploy with it, use trigger.dev CLI v4.10.0 or later.",
+    "This API key can only read build variables. To deploy with it, use trigger.dev CLI v4.9.8 or later.",
 };
 
 describe("GET /api/v1/projects/:projectRef/envvars error text", () => {

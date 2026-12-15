@@ -385,10 +385,10 @@ describe("variables page: where each value is available", () => {
         environment: { type: "PRODUCTION", branchName: null },
       });
 
-      // The newest deploy counts: an upgrade clears the note, and 4.9 is still older.
+      // The newest deploy counts: an upgrade clears the note, and 4.9.3 is still older.
       await f.deploy(production, "4.9.3", at(2));
       expect((await note({ env: "prod" }))?.version).toBe("4.9.3");
-      await f.deploy(production, "4.10.0", at(2.5));
+      await f.deploy(production, "4.9.8", at(2.5));
       expect(await note({ env: "prod" })).toBeUndefined();
 
       // A deploy outside the lookback window doesn't count.
@@ -396,11 +396,11 @@ describe("variables page: where each value is available", () => {
       expect(await note({ env: "stg" })).toBeUndefined();
 
       // Prereleases of the minimum and snapshots don't read build variables.
-      await f.deploy(staging, "4.10.0-rc.1", at(3));
-      expect((await note({ env: "stg" }))?.version).toBe("4.10.0-rc.1");
+      await f.deploy(staging, "4.9.8-rc.1", at(3));
+      expect((await note({ env: "stg" }))?.version).toBe("4.9.8-rc.1");
       await f.deploy(staging, "0.0.0-prerelease-20261201120000", at(4));
       expect((await note({ env: "stg" }))?.version).toBe("0.0.0-prerelease-20261201120000");
-      await f.deploy(staging, "4.10.0", at(4.5));
+      await f.deploy(staging, "4.9.8", at(4.5));
       expect(await note({ env: "stg" })).toBeUndefined();
 
       // Development has no builds.
@@ -409,7 +409,7 @@ describe("variables page: where each value is available", () => {
 
       // Each branch's newest deploy counts: a newer deploy on another branch doesn't hide it.
       await f.deploy(oldBranch, "4.8.2", at(6));
-      await f.deploy(newBranch, "4.10.0", at(7));
+      await f.deploy(newBranch, "4.9.8", at(7));
       const oldBranchNote = {
         version: "4.8.2",
         environment: { type: "PREVIEW", branchName: oldBranch.branchName },
@@ -479,7 +479,7 @@ describe("variables page: where each value is available", () => {
   postgresTest(
     "the CLI version setting drives both the older-CLI check and its label",
     async ({ prisma }) => {
-      expect(cliVersionLabel(DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION)).toBe("CLI v4.10.0");
+      expect(cliVersionLabel(DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION)).toBe("CLI v4.9.8");
       expect(cliVersionLabel("4.8.5")).toBe("CLI v4.8.5");
 
       const f = await setup(prisma);

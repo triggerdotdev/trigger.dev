@@ -64,11 +64,11 @@ describe("cliVersionPolicyFor", () => {
 });
 
 describe("parseEnvvarAvailabilityCliVersion", () => {
-  it("uses 4.10.0 when unset or blank", () => {
-    expect(DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION).toBe("4.10.0");
-    expect(parseEnvvarAvailabilityCliVersion(undefined)).toBe("4.10.0");
-    expect(parseEnvvarAvailabilityCliVersion("")).toBe("4.10.0");
-    expect(parseEnvvarAvailabilityCliVersion("   ")).toBe("4.10.0");
+  it("uses 4.9.8 when unset or blank", () => {
+    expect(DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION).toBe("4.9.8");
+    expect(parseEnvvarAvailabilityCliVersion(undefined)).toBe("4.9.8");
+    expect(parseEnvvarAvailabilityCliVersion("")).toBe("4.9.8");
+    expect(parseEnvvarAvailabilityCliVersion("   ")).toBe("4.9.8");
   });
 
   // Catches: an override being ignored, or "v4.10.1" rendering as "CLI vv4.10.1".
@@ -83,11 +83,11 @@ describe("parseEnvvarAvailabilityCliVersion", () => {
   });
 
   // Catches: a typo stopping the webapp from booting, or being coerced to another version such as 4.0.0.
-  it("falls back to 4.10.0 for a value that isn't a version", () => {
-    expect(parseEnvvarAvailabilityCliVersion("latest")).toBe("4.10.0");
-    expect(parseEnvvarAvailabilityCliVersion("4.l0.0")).toBe("4.10.0");
-    // Catches: "4.9" letting CLIs 4.9.0 to 4.9.6 count as reading build variables.
-    expect(parseEnvvarAvailabilityCliVersion("4.9")).toBe("4.10.0");
+  it("falls back to 4.9.8 for a value that isn't a version", () => {
+    expect(parseEnvvarAvailabilityCliVersion("latest")).toBe("4.9.8");
+    expect(parseEnvvarAvailabilityCliVersion("4.l0.0")).toBe("4.9.8");
+    // Catches: "4.9" letting CLIs 4.9.0 to 4.9.7 count as reading build variables.
+    expect(parseEnvvarAvailabilityCliVersion("4.9")).toBe("4.9.8");
   });
 });
 

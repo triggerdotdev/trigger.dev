@@ -121,7 +121,7 @@ export function checkCliVersion({
   };
 }
 
-export const DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION = "4.10.0";
+export const DEFAULT_ENVVAR_AVAILABILITY_CLI_VERSION = "4.9.8";
 
 /** Missing and malformed versions, and prereleases below `minimum`, don't count. */
 export function cliReadsBuildEnvVars(cliVersion: string | null | undefined, minimum: string) {

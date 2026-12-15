@@ -647,7 +647,7 @@ describe("narrowsToBuildEnvVars", () => {
   const deploysWithBuildEnvVars = { deployments: "readWrite", buildEnvVars: "readWrite" };
 
   // Catches: an access save that leaves a deploying key reading build variables only, such as
-  // updating an older Deploy only key to the current preset, confirmed without the CLI v4.10.0 note.
+  // updating an older Deploy only key to the current preset, confirmed without the CLI v4.9.8 note.
   it("is true when a deploying key moves from Env vars to Build env vars only", () => {
     for (const rows of [beforeCutoff, fromCutoff]) {
       expect(narrowsToBuildEnvVars(rows, deploysWithEnvVars, deploysWithBuildEnvVars)).toBe(true);
