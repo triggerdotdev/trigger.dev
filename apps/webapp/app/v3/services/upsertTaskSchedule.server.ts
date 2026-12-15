@@ -67,14 +67,27 @@ export class UpsertTaskScheduleService extends BaseService {
      * `createOnly`: never update; a taken deduplication key fails with a 409 instead.
      * `revision`: update only while the locked schedule's `updatedAt` is still this; else a 409.
      */
-    options?: { runTokenEnvironmentId: string; createOnly?: boolean; revision?: Date }
+    options?: {
+      runTokenEnvironmentId?: string;
+      createOnly?: boolean;
+      revision?: Date;
+      active?: boolean;
+    }
   ) {
     if (
-      options &&
+      options?.runTokenEnvironmentId !== undefined &&
       (schedule.environments.length !== 1 ||
         schedule.environments[0] !== options.runTokenEnvironmentId)
     ) {
       throw new ServiceValidationError("Run tokens can only manage schedules in their environment");
+    }
+
+    if (options?.createOnly && schedule.deduplicationKey) {
+      const taken = await this._prisma.taskSchedule.findFirst({
+        where: { projectId, deduplicationKey: schedule.deduplicationKey },
+        select: { id: true },
+      });
+      if (taken) throw new ServiceValidationError(DEDUPLICATION_KEY_TAKEN, 409);
     }
 
     //this throws errors if the schedule is invalid
@@ -96,10 +109,11 @@ export class UpsertTaskScheduleService extends BaseService {
     if (!options) return this.#call(projectId, schedule, context);
 
     const instanceIds: string[] = [];
+    let createdRevision: Date | undefined;
     const result = await $transaction(
       this._prisma,
-      async (tx) =>
-        new UpsertTaskScheduleService(tx).#call(
+      async (tx) => {
+        const upserted = await new UpsertTaskScheduleService(tx).#call(
           projectId,
           schedule,
           context,
@@ -108,15 +122,34 @@ export class UpsertTaskScheduleService extends BaseService {
             instanceIds.push(instanceId);
           },
           options.createOnly,
-          options.revision
-        ),
+          options.revision,
+          options.active
+        );
+        if (options.createOnly) {
+          const created = await tx.taskSchedule.findFirst({
+            where: { projectId, friendlyId: upserted.id },
+            select: { updatedAt: true },
+          });
+          createdRevision = created?.updatedAt;
+        }
+        return upserted;
+      },
       { isolationLevel: "ReadCommitted" }
     );
     if (!result) throw new ServiceValidationError("Failed to create or update schedule");
 
     // The engine reads through its own connection, so register only after commit.
-    for (const instanceId of instanceIds) {
-      await scheduleEngine.registerNextTaskScheduleInstance({ instanceId });
+    try {
+      for (const instanceId of instanceIds) {
+        await scheduleEngine.registerNextTaskScheduleInstance({ instanceId });
+      }
+    } catch (error) {
+      if (createdRevision) {
+        await this._prisma.taskSchedule.deleteMany({
+          where: { projectId, friendlyId: result.id, updatedAt: createdRevision },
+        });
+      }
+      throw error;
     }
     return result;
   }
@@ -129,7 +162,8 @@ export class UpsertTaskScheduleService extends BaseService {
     registerInstance: (instanceId: string) => Promise<unknown> = (instanceId) =>
       scheduleEngine.registerNextTaskScheduleInstance({ instanceId }),
     createOnly = false,
-    revision?: Date
+    revision?: Date,
+    active = true
   ) {
     const deduplicationKey =
       typeof schedule.deduplicationKey === "string" && schedule.deduplicationKey !== ""
@@ -209,7 +243,8 @@ export class UpsertTaskScheduleService extends BaseService {
         projectId,
         deduplicationKey,
         newScheduleDefaultWindowSeconds(),
-        registerInstance
+        registerInstance,
+        active
       );
       // A concurrent create with the same key commits first: the unique key makes this insert fail.
       result = createOnly
@@ -254,10 +289,12 @@ export class UpsertTaskScheduleService extends BaseService {
     projectId: string,
     deduplicationKey: string,
     defaultWindowDurationSeconds: number | null,
-    registerInstance: (instanceId: string) => Promise<unknown>
+    registerInstance: (instanceId: string) => Promise<unknown>,
+    active: boolean
   ) {
     const scheduleRecord = await this._prisma.taskSchedule.create({
       data: {
+        active,
         projectId,
         friendlyId: generateFriendlyId("sched"),
         taskIdentifier: options.taskIdentifier,

@@ -20,6 +20,11 @@ const SearchParamsSchema = z.object({
     .optional(),
 });
 
+const CreateScheduleRequest = CreateScheduleOptions.extend({
+  active: z.boolean().optional(),
+  createOnly: z.boolean().optional(),
+});
+
 export async function action({ request }: ActionFunctionArgs) {
   // Ensure this is a POST request
   if (request.method.toUpperCase() !== "POST") {
@@ -41,7 +46,7 @@ export async function action({ request }: ActionFunctionArgs) {
   // A body that isn't JSON fails the schema check (4xx) instead of throwing (500).
   const rawBody = await request.json().catch(() => undefined);
 
-  const body = CreateScheduleOptions.safeParse(rawBody);
+  const body = CreateScheduleRequest.safeParse(rawBody);
 
   if (!body.success) {
     return json({ error: "Invalid request body", issues: body.error.issues }, { status: 400 });
@@ -60,11 +65,19 @@ export async function action({ request }: ActionFunctionArgs) {
       window: body.data.window,
     };
 
+    const isRunToken = authenticationResult.credentialKind === "run_token";
+    const needsTransaction =
+      isRunToken || body.data.createOnly === true || body.data.active === false;
+
     const schedule = await service.call(
       authenticationResult.environment.projectId,
       options,
-      authenticationResult.credentialKind === "run_token"
-        ? { runTokenEnvironmentId: authenticationResult.environment.id }
+      needsTransaction
+        ? {
+            runTokenEnvironmentId: isRunToken ? authenticationResult.environment.id : undefined,
+            createOnly: body.data.createOnly,
+            active: body.data.active,
+          }
         : undefined
     );
 
@@ -91,7 +104,7 @@ export async function action({ request }: ActionFunctionArgs) {
     return json(responseObject, { status: 200 });
   } catch (error) {
     if (error instanceof ServiceValidationError) {
-      return json({ error: error.message }, { status: 422 });
+      return json({ error: error.message }, { status: error.status === 409 ? 409 : 422 });
     }
 
     logger.error("Failed to create schedule", {
