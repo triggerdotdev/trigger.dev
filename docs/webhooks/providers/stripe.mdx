@@ -70,6 +70,38 @@ export const stripe = webhooks.endpoint.define({
 });
 ```
 
+### Typing the event for session routing
+
+A [session routing](/webhooks/session-routing) key must point at a scalar field. `Stripe.Event` types `customer` as an ID or an expanded `Customer` object, so a key on `{event.data.object.customer}` fails the type check with `Stripe.Event`. In a webhook event, `customer` is always the ID. Type the endpoint with a union of only the events you subscribe to, with `customer` as a string:
+
+```ts /trigger/stripe.ts
+import { webhooks } from "@trigger.dev/sdk";
+import { chat } from "@trigger.dev/sdk/ai";
+
+// Only the events this endpoint is subscribed to in Stripe.
+type BillingEvent =
+  | {
+      type: "customer.subscription.trial_will_end";
+      data: { object: { customer: string; trial_end: number | null } };
+    }
+  | {
+      type: "invoice.paid";
+      data: { object: { customer: string; amount_paid: number; currency: string } };
+    };
+
+export const stripe = webhooks.endpoint.define({
+  id: "stripe",
+  source: webhooks.stripe<BillingEvent>(),
+});
+
+export const billingEvents = chat.event({
+  id: "billing-events",
+  endpoint: stripe,
+  key: "{event.data.object.customer}",
+  type: "billing.event",
+});
+```
+
 ## Handle Stripe webhooks in your own route
 
 If you already receive Stripe webhooks in your app, verify them with `stripe.webhooks.constructEvent()` and trigger a task from the route with `tasks.trigger()`. See [Use your own webhook handler](/webhooks/own-handler) for a Next.js example.

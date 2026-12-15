@@ -75,6 +75,33 @@ await chat.close();
 
 Without `close()`, the agent exits on its own when its idle/suspend timeout expires.
 
+### After the agent closes the session
+
+When the agent calls [`chat.close()`](/ai-chat/backend#ending-the-conversation), the session is closed for good. A new `AgentChat` with that session's `id` throws an `ApiError` with status 409 on its first send (`sendMessage()`, `sendAction()` or `preload()`): `Session is closed; use a different externalId to create a new session`. To start a new conversation, use a different `id`.
+
+A session that has passed its `expiresAt` fails the same way, with status 409 and `Session is expired; use a different externalId to create a new session`. Check `error.message` if you need to tell the two apart.
+
+If a late message is expected, such as a webhook task that forwards a customer's reply to a conversation the agent may have closed, catch the error:
+
+```ts
+import { ApiError } from "@trigger.dev/sdk";
+import { AgentChat } from "@trigger.dev/sdk/chat";
+
+const chat = new AgentChat({ agent: "my-agent", id: conversationId });
+try {
+  await chat.sendAction({ type: "email.reply", text });
+} catch (error) {
+  if (error instanceof ApiError && error.status === 409) {
+    // The conversation was closed or has expired, so the late message is dropped.
+    console.warn("Late message not delivered", { conversationId, reason: error.message });
+    return;
+  }
+  throw error;
+}
+```
+
+An `AgentChat` instance that started the session before the agent closed it fails with a different error on its next send, so create a new instance for a late message, as above.
+
 ## Reading responses
 
 `sendMessage()` returns a `ChatStream` — a typed wrapper around the response.
