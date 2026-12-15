@@ -103,7 +103,7 @@ export default {
         "src/shims/esm.ts",
       ],
       ignoreDependencies: ["@epic-web/test-server", "execa", "find-up"],
-      ignoreBinaries: ["xdg-open", "mkfifo"],
+      ignoreBinaries: ["xdg-open", "mkfifo", "taskkill"],
     },
     "packages/convex": {
       ignore: ["example/**"],

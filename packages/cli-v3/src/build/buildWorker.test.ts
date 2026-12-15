@@ -2,8 +2,127 @@ import type { BuildManifest } from "@trigger.dev/core/v3/schemas";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, sep, win32 } from "node:path";
-import { describe, expect, it } from "vitest";
-import { rewriteOutputPath, writeContainerfile } from "./buildWorker.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  rewriteBuildManifestPaths,
+  rewriteOutputPath,
+  skillsDiscoveryEnv,
+  writeContainerfile,
+} from "./buildWorker.js";
+
+describe("rewriteBuildManifestPaths", () => {
+  const destination = join(sep, "tmp", "trigger-deploy");
+  const out = (...segments: string[]) => join(destination, ...segments);
+  const rest = {
+    target: "deploy",
+    packageVersion: "4.0.0",
+    cliPackageVersion: "4.0.0",
+    contentHash: "content-hash",
+    runtime: "node-22",
+    environment: "prod",
+    config: { project: "proj_test", dirs: ["src/trigger"] },
+    sources: {},
+    externals: [{ name: "sharp", version: "0.33.0" }],
+    build: { commands: ["generate-client"] },
+    deploy: { env: { KEY: "value" } },
+  };
+
+  // characterization: deploy's manifest as the image reads it, every output path under /app and
+  // each task file's entry without its query
+  it("maps every output path into the image and strips each entry's query", () => {
+    const manifest = {
+      ...rest,
+      files: [
+        { entry: "src/trigger/ai.ts?sentryProxyModule=true", out: out("src", "trigger", "ai.mjs") },
+        { entry: "src/trigger/b.ts", out: out("src", "trigger", "b.mjs") },
+      ],
+      outputPath: destination,
+      configPath: out("trigger.config.mjs"),
+      runControllerEntryPoint: out("run-controller.mjs"),
+      runWorkerEntryPoint: out("run-worker.mjs"),
+      indexControllerEntryPoint: out("index-controller.mjs"),
+      indexWorkerEntryPoint: out("index-worker.mjs"),
+      loaderEntryPoint: out("loader.mjs"),
+      initEntryPoint: out("src", "trigger", "init.mjs"),
+      compiledRunWorkerPath: out(".trigger", "worker", "run-worker"),
+      compileCacheDir: out(".trigger", "compile-cache"),
+    } as unknown as BuildManifest;
+
+    expect(rewriteBuildManifestPaths(manifest, destination)).toEqual({
+      ...rest,
+      files: [
+        { entry: "src/trigger/ai.ts", out: "/app/src/trigger/ai.mjs" },
+        { entry: "src/trigger/b.ts", out: "/app/src/trigger/b.mjs" },
+      ],
+      outputPath: "/app/",
+      configPath: "/app/trigger.config.mjs",
+      runControllerEntryPoint: "/app/run-controller.mjs",
+      runWorkerEntryPoint: "/app/run-worker.mjs",
+      indexControllerEntryPoint: "/app/index-controller.mjs",
+      indexWorkerEntryPoint: "/app/index-worker.mjs",
+      loaderEntryPoint: "/app/loader.mjs",
+      initEntryPoint: "/app/src/trigger/init.mjs",
+      compiledRunWorkerPath: "/app/.trigger/worker/run-worker",
+      compileCacheDir: "/app/.trigger/compile-cache",
+    });
+  });
+
+  // characterization: the optional entry points stay unset rather than becoming /app/
+  it("leaves the optional output paths unset", () => {
+    const manifest = {
+      ...rest,
+      files: [],
+      outputPath: destination,
+      configPath: out("trigger.config.mjs"),
+      runWorkerEntryPoint: out("run-worker.mjs"),
+      indexWorkerEntryPoint: out("index-worker.mjs"),
+    } as unknown as BuildManifest;
+
+    // toEqual fails on any key the expected object lacks unless its value is undefined
+    expect(rewriteBuildManifestPaths(manifest, destination)).toEqual({
+      ...rest,
+      files: [],
+      outputPath: "/app/",
+      configPath: "/app/trigger.config.mjs",
+      runWorkerEntryPoint: "/app/run-worker.mjs",
+      indexWorkerEntryPoint: "/app/index-worker.mjs",
+    });
+  });
+});
+
+describe("skillsDiscoveryEnv", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // characterization: deploy (no skillsEnv) gives skill discovery the CLI's env plus envVars, and
+  // an env var wins over the CLI's value of the same name
+  it("defaults to the CLI's environment with envVars over it", () => {
+    vi.stubEnv("TRIGGER_TEST_CLI_ONLY", "cli");
+    vi.stubEnv("TRIGGER_TEST_SHARED", "cli");
+
+    const env = skillsDiscoveryEnv({
+      envVars: { TRIGGER_TEST_SHARED: "env-var", TRIGGER_TEST_ENV_VAR_ONLY: "env-var" },
+    });
+
+    expect(env).toMatchObject({
+      PATH: process.env.PATH,
+      TRIGGER_TEST_CLI_ONLY: "cli",
+      TRIGGER_TEST_SHARED: "env-var",
+      TRIGGER_TEST_ENV_VAR_ONLY: "env-var",
+    });
+  });
+
+  // Catches: trigger build's skill discovery seeing the CLI's own environment (its credentials)
+  it("uses skillsEnv as the whole environment when given", () => {
+    vi.stubEnv("TRIGGER_TEST_CLI_ONLY", "cli");
+    const skillsEnv = { PATH: "/bin", TRIGGER_TEST_SHARED: "skills" };
+
+    const env = skillsDiscoveryEnv({ skillsEnv, envVars: { TRIGGER_TEST_SHARED: "env-var" } });
+
+    expect(env).toEqual(skillsEnv);
+  });
+});
 
 describe("rewriteOutputPath", () => {
   it("defaults to the host platform's path semantics", () => {

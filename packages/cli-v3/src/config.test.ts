@@ -42,13 +42,28 @@ describe("loadConfig runtime", () => {
   ] as const)("normalizes %s before returning the resolved config", async (runtime, expected) => {
     const cwd = await createProject(runtime);
 
-    await expect(loadConfig({ cwd, warn: false })).resolves.toMatchObject({ runtime: expected });
+    await expect(loadConfig({ cwd, warn: false })).resolves.toMatchObject({
+      runtime: expected,
+      isDefaultRuntime: false,
+    });
   });
 
-  it("uses the current Node.js LTS when runtime is omitted", async () => {
+  // trigger build's Node check names a runtime the config didn't set as the default
+  it("uses the current Node.js LTS when runtime is omitted, and says it's the default", async () => {
     const cwd = await createProject();
 
-    await expect(loadConfig({ cwd, warn: false })).resolves.toMatchObject({ runtime: "node-24" });
+    await expect(loadConfig({ cwd, warn: false })).resolves.toMatchObject({
+      runtime: "node-24",
+      isDefaultRuntime: true,
+    });
+  });
+
+  it("doesn't call an overridden runtime the default", async () => {
+    const cwd = await createProject();
+
+    await expect(
+      loadConfig({ cwd, warn: false, overrides: { runtime: "node-22" } })
+    ).resolves.toMatchObject({ runtime: "node-22", isDefaultRuntime: false });
   });
 
   it.each(["node-23"])(

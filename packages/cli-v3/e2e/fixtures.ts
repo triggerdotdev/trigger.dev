@@ -43,7 +43,11 @@ export interface TestCase {
   checkDeployBundleParity?: boolean;
   /** Also run the CLI's credential-free `build` command against the fixture */
   checkBuildCommand?: boolean;
+  /** Also check how `build` reports the fixture's indexing failures (see e2e/buildCommand.ts) */
+  checkBuildIndexing?: BuildIndexingCheck;
 }
+
+export type BuildIndexingCheck = "import-error" | "env-at-load" | "extensions";
 
 export const fixturesConfig: TestCase[] = [
   {
@@ -209,5 +213,29 @@ export const fixturesConfig: TestCase[] = [
       },
     ],
     tsconfig: "tsconfig.json",
+  },
+  {
+    id: "index-throws",
+    wantIndexingError: true,
+    checkBuildIndexing: "import-error",
+  },
+  {
+    id: "index-env-at-load",
+    envVars: {
+      REQUIRED_AT_LOAD: "from-test-env",
+    },
+    workerManifestMatcher: {
+      tasks: [
+        {
+          id: "needsEnvAtLoad",
+          filePath: "src/trigger/needsEnvAtLoad.ts",
+        },
+      ],
+    },
+    checkBuildIndexing: "env-at-load",
+  },
+  {
+    id: "build-extensions",
+    checkBuildIndexing: "extensions",
   },
 ];

@@ -1,12 +1,18 @@
 import { intro, log, outro } from "@clack/prompts";
-import type { BuildManifest } from "@trigger.dev/core/v3/schemas";
+import type { ResolvedConfig } from "@trigger.dev/core/v3/build";
+import type { BuildManifest, WorkerManifest } from "@trigger.dev/core/v3/schemas";
 import { type Command, Option as CommandOption } from "commander";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { fetchForcedExternals, type ForcedExternals } from "../build/externals.js";
-import { CommonCommandOptions, handleTelemetry, wrapCommandAction } from "../cli/common.js";
+import {
+  CommonCommandOptions,
+  handleTelemetry,
+  SkipLoggingError,
+  wrapCommandAction,
+} from "../cli/common.js";
 import { loadConfig } from "../config.js";
 import { bundleForDeploy } from "../deploy/bundleForDeploy.js";
 import {
@@ -14,6 +20,17 @@ import {
   resolveDeployEnvironment,
   resolvePreviewBranch,
 } from "../deploy/environment.js";
+import {
+  checkedRuntimeExecPath,
+  indexEnvironment,
+  indexStagedBundle,
+  installStagedBundle,
+  nodeMajorMismatch,
+  selectBuildCommands,
+  StagedCommandError,
+  stageBundle,
+} from "../buildCommand/indexBundleLocally.js";
+import { prettyError } from "../utilities/cliOutput.js";
 import { resolveDotEnvVars } from "../utilities/dotEnv.js";
 import { writeJSONFile } from "../utilities/fileSystem.js";
 import { createGitMeta } from "../utilities/gitMeta.js";
@@ -27,6 +44,18 @@ import { verifyDirectory } from "./deploy.js";
 
 const SUMMARY_FILE = "trigger-build.json";
 
+// The names syncEnvVars and its wrappers give their extension (packages/build/src/extensions/core)
+const SYNC_ENV_VARS_EXTENSIONS = new Set([
+  "SyncEnvVarsExtension",
+  "SyncVercelEnvVarsExtension",
+  "SyncNeonEnvVarsExtension",
+  "SyncSupabaseEnvVarsExtension",
+]);
+
+export function hasSyncEnvVarsExtension(extensions: ResolvedConfig["build"]["extensions"]) {
+  return extensions?.some((extension) => SYNC_ENV_VARS_EXTENSIONS.has(extension.name)) ?? false;
+}
+
 // Deploy's options that need no credential. --profile, --api-url and the deploy-only flags stay
 // unknown options: the command never logs in, calls the API or deploys.
 const BuildCommandOptions = z.object({
@@ -38,6 +67,7 @@ const BuildCommandOptions = z.object({
   branch: z.string().optional(),
   envFile: z.string().optional(),
   output: z.string().optional(),
+  skipIndex: z.boolean().default(false),
   plain: z.boolean().default(false),
   dryRun: z.boolean().default(false),
   skipTelemetry: z.boolean().default(false),
@@ -76,6 +106,10 @@ export function configureBuildCommand(program: Command) {
     .option(
       "-o, --output <dir>",
       "A new or empty directory to write the bundle and trigger-build.json to. Defaults to a new directory under .trigger/build, kept until you delete it."
+    )
+    .option(
+      "--skip-index",
+      "Don't install the bundle's dependencies and index its tasks. Indexing catches task files that fail to import and duplicate task ids."
     )
     .option(
       "-l, --log-level <level>",
@@ -120,6 +154,24 @@ async function _buildCommand(dir: string, options: BuildCommandOptions) {
   });
   const envVars = withoutProjectRef(envFileVars);
 
+  // Before bundling: the index step can't run on this Node or without the right Bun, so the bundle
+  // would be wasted, and skill discovery runs bun during it. The manifest's runtime is the config's.
+  let runtimeExecPath: string | undefined;
+  if (!options.skipIndex) {
+    const nodeMismatch = nodeMajorMismatch(resolvedConfig.runtime, process.versions.node, {
+      isDefaultRuntime: resolvedConfig.isDefaultRuntime,
+    });
+    if (nodeMismatch) {
+      throw new Error(nodeMismatch);
+    }
+    // Every later bun step runs this one, never a bun found from another directory or PATH.
+    // Resolved in the project, where a version manager's pin lives, wherever the CLI runs from:
+    // the config's directory, which a nested --config moves below the path given
+    runtimeExecPath = checkedRuntimeExecPath(resolvedConfig.runtime, {
+      cwd: resolvedConfig.workingDir,
+    });
+  }
+
   const branch = await resolveBuildBranch({
     environment,
     specified: options.branch,
@@ -146,14 +198,40 @@ async function _buildCommand(dir: string, options: BuildCommandOptions) {
     allowEmptyEnvironmentVariableValues: false,
     forcedExternals: forcedExternals.externals,
     plain: options.plain,
+    // Deploy only logs an extension's failure; a check that passed despite one would mislead
+    failOnExtensionError: true,
+    // Skill discovery imports the task files too: the same env as the index step
+    skillsEnv: indexEnvironment(envVars),
+    skillsExecPath: runtimeExecPath,
   });
+
+  const buildCommands = selectBuildCommands(buildManifest.build.commands);
+  // Before anything is copied to the output, so a failed check leaves no summary behind
+  const workerManifest = options.skipIndex
+    ? undefined
+    : await indexBundle({
+        bundleDir: stagingDir,
+        buildManifest,
+        runtimeExecPath,
+        prismaGenerate: buildCommands.prismaGenerate,
+        envVars,
+        keepStagingDir: options.logLevel === "debug",
+      });
 
   const destination = options.output
     ? resolve(options.output)
     : await createDefaultOutputDir(resolvedConfig.workingDir);
   await copyStagedBuild(stagingDir, destination);
 
-  const summary = buildSummary({ buildManifest, environment, branch, forcedExternals });
+  const summary = buildSummary({
+    buildManifest,
+    workerManifest,
+    environment,
+    branch,
+    forcedExternals,
+    notRunCommands: buildCommands.notRun,
+    hasSyncEnvVars: hasSyncEnvVarsExtension(resolvedConfig.build.extensions),
+  });
   await writeJSONFile(join(destination, SUMMARY_FILE), summary, true);
 
   setGithubActionsOutputAndEnvVars({
@@ -166,7 +244,12 @@ async function _buildCommand(dir: string, options: BuildCommandOptions) {
   }
 
   log.info(
-    `Content hash: ${summary.contentHash}\nTask files: ${summary.taskFiles}\nSummary: ${join(destination, SUMMARY_FILE)}`
+    [
+      `Content hash: ${summary.contentHash}`,
+      `Task files: ${summary.taskFiles}`,
+      `Tasks: ${summary.indexed ? summary.tasks : "not indexed (--skip-index)"}`,
+      `Summary: ${join(destination, SUMMARY_FILE)}`,
+    ].join("\n")
   );
   outro(`Built to ${destination}`);
 }
@@ -215,7 +298,7 @@ export function resolveBuildProjectRef(
   return projectRef ?? fromEnv.TRIGGER_PROJECT_REF;
 }
 
-// The --env-file variables the bundle and its extensions see.
+// The --env-file variables the bundle, extensions, prisma generate and the index step see.
 // Deploy's --env-file only loads the CLI's process.env and the deployment's env comes from the
 // server, so TRIGGER_PROJECT_REF never reaches deploy's manifest env or env var names either.
 function withoutProjectRef({
@@ -296,21 +379,108 @@ function readEnvFile(envFile: string | undefined): Record<string, string> {
   return envVars;
 }
 
+// Installs the bundle's dependencies in a staged copy, runs prisma generate and indexes it, as the
+// deploy image does. A failure is printed as deploy prints it and fails the command.
+async function indexBundle({
+  bundleDir,
+  buildManifest,
+  runtimeExecPath,
+  prismaGenerate,
+  envVars,
+  keepStagingDir,
+}: {
+  bundleDir: string;
+  buildManifest: BuildManifest;
+  runtimeExecPath: string | undefined;
+  prismaGenerate: string[][];
+  envVars: Record<string, string>;
+  keepStagingDir: boolean;
+}): Promise<WorkerManifest> {
+  const staging = await stageBundle(bundleDir, keepStagingDir);
+
+  try {
+    const installStartedAt = performance.now();
+    try {
+      await installStagedBundle({
+        bundleDir,
+        stagingDir: staging.path,
+        runtime: buildManifest.runtime,
+        runtimeExecPath,
+        prismaGenerate,
+        envVars,
+      });
+    } catch (error) {
+      if (!(error instanceof StagedCommandError)) {
+        throw error;
+      }
+
+      prettyError(
+        `${error.title} (${error.command})`,
+        error.output,
+        "Pass --skip-index to build without installing and indexing."
+      );
+      throw new SkipLoggingError(error.message);
+    }
+    logger.debug(
+      `Installed the bundle's dependencies and ran its prisma generate steps in ${elapsedMs(installStartedAt)} ms`
+    );
+
+    const indexStartedAt = performance.now();
+    const result = await indexStagedBundle({
+      stagingDir: staging.path,
+      buildManifest,
+      runtimeExecPath,
+      env: indexEnvironment(envVars),
+    });
+
+    if (!result.success) {
+      prettyError(result.error.message, result.error.stack, result.error.stderr);
+      throw new SkipLoggingError(result.error.message);
+    }
+    logger.debug(`Indexed the bundle in ${elapsedMs(indexStartedAt)} ms`);
+
+    return result.workerManifest;
+  } finally {
+    if (keepStagingDir) {
+      logger.debug(`Kept the indexing directory at ${staging.path}`);
+    } else {
+      staging.remove();
+    }
+  }
+}
+
+function elapsedMs(startedAt: number) {
+  return Math.round(performance.now() - startedAt);
+}
+
 function buildSummary({
   buildManifest,
+  workerManifest,
   environment,
   branch,
   forcedExternals,
+  notRunCommands,
+  hasSyncEnvVars,
 }: {
   buildManifest: BuildManifest;
+  workerManifest: WorkerManifest | undefined;
   environment: DeployEnvironment;
   branch: string | undefined;
   forcedExternals: ForcedExternals;
+  notRunCommands: string[];
+  hasSyncEnvVars: boolean;
 }) {
-  const warnings =
-    forcedExternals.source === "built-in"
+  const warnings = [
+    ...(forcedExternals.source === "built-in"
       ? ["Couldn't fetch the forced externals list, so the built-in list was used."]
-      : [];
+      : []),
+    ...notRunCommands.map((command) => `Build command not run by trigger build: ${command}`),
+    ...(hasSyncEnvVars
+      ? [
+          "syncEnvVars ran without your Trigger.dev environment variables: it saw only --env-file's variables.",
+        ]
+      : []),
+  ];
 
   return {
     cliVersion: VERSION,
@@ -325,7 +495,8 @@ function buildSummary({
       source: forcedExternals.source,
       packages: [...forcedExternals.externals].sort(),
     },
-    indexed: false,
+    indexed: workerManifest !== undefined,
+    tasks: workerManifest?.tasks.length ?? null,
     warnings,
   };
 }

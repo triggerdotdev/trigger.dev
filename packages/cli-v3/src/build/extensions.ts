@@ -33,9 +33,11 @@ export async function notifyExtensionOnBuildStart(context: InternalBuildContext)
   }
 }
 
+/** `failOnError` throws an extension's error, naming it, instead of logging it and carrying on. */
 export async function notifyExtensionOnBuildComplete(
   context: InternalBuildContext,
-  manifest: BuildManifest
+  manifest: BuildManifest,
+  options?: { failOnError?: boolean }
 ): Promise<BuildManifest> {
   let $manifest = manifest;
 
@@ -49,6 +51,12 @@ export async function notifyExtensionOnBuildComplete(
         });
         $manifest = applyContextLayersToManifest(context, $manifest);
       } catch (error) {
+        if (options?.failOnError) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new Error(`The build extension ${extension.name} failed: ${reason}`, {
+            cause: error,
+          });
+        }
         logger.error(`Failed to apply extension ${extension.name} onBuildComplete`, error);
       }
     }

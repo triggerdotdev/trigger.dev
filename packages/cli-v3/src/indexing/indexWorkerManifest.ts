@@ -15,8 +15,12 @@ import {
 import { parseMessageFromCatalog } from "@trigger.dev/core/v3/zodMessageHandler";
 import { fork } from "node:child_process";
 
+export const INDEX_WORKER_TIMEOUT_MESSAGE = "Worker timed out";
+
 export type IndexWorkerManifestOptions = {
   runtime: BuildRuntime;
+  /** The binary that runs the worker. Defaults to the runtime's, `execPathForRuntime` */
+  execPath?: string;
   indexWorkerPath: string;
   buildManifestPath: string;
   nodeOptions?: string;
@@ -26,10 +30,18 @@ export type IndexWorkerManifestOptions = {
   otelHookExclude?: string[];
   handleStdout?: (data: string) => void;
   handleStderr?: (data: string) => void;
+  /**
+   * Settle only once the killed worker has exited, for a caller that removes its `cwd` next:
+   * Windows refuses that while a process still runs in it. Off by default.
+   */
+  waitForExit?: boolean;
+  /** How long the worker gets to report before it is killed. For tests: callers keep the default. */
+  timeoutMs?: number;
 };
 
 export async function indexWorkerManifest({
   runtime,
+  execPath = execPathForRuntime(runtime),
   indexWorkerPath,
   buildManifestPath,
   nodeOptions,
@@ -39,9 +51,23 @@ export async function indexWorkerManifest({
   otelHookExclude,
   handleStderr,
   handleStdout,
+  waitForExit = false,
+  timeoutMs = 20_000,
 }: IndexWorkerManifestOptions) {
-  return await new Promise<WorkerManifest>((resolve, reject) => {
+  return await new Promise<WorkerManifest>((settleResolve, settleReject) => {
     let resolved = false;
+    // With waitForExit, the first outcome waits here for the worker's "exit" (or a failed kill).
+    // A later report never replaces it, as a settled promise ignores one by default.
+    let heldOutcome: (() => void) | undefined;
+    const settleNowOrOnExit = (settle: () => void) => {
+      if (waitForExit) {
+        heldOutcome ??= settle;
+      } else {
+        settle();
+      }
+    };
+    const resolve = (manifest: WorkerManifest) => settleNowOrOnExit(() => settleResolve(manifest));
+    const reject = (error: unknown) => settleNowOrOnExit(() => settleReject(error));
 
     const child = fork(indexWorkerPath, {
       stdio: [/*stdin*/ "ignore", /*stdout*/ "pipe", /*stderr*/ "pipe", "ipc"],
@@ -55,7 +81,7 @@ export async function indexWorkerManifest({
         TRIGGER_INDEXING: "1",
         [INDEXER_COLLECTS_MACHINES_ENV]: "1",
       },
-      execPath: execPathForRuntime(runtime),
+      execPath,
     });
 
     // Set a timeout to kill the child process if it doesn't respond
@@ -65,9 +91,10 @@ export async function indexWorkerManifest({
       }
 
       resolved = true;
+      // Reject first: a failed kill emits "error" synchronously, which only releases a held outcome
+      reject(new Error(INDEX_WORKER_TIMEOUT_MESSAGE));
       child.kill("SIGKILL");
-      reject(new Error("Worker timed out"));
-    }, 20_000);
+    }, timeoutMs);
 
     child.on("message", async (msg: any) => {
       const message = parseMessageFromCatalog(msg, indexerToWorkerMessages);
@@ -119,15 +146,17 @@ export async function indexWorkerManifest({
       }
     });
 
-    // A missing binary emits "error" and never "exit", so without this the CLI crashes
+    // A missing binary emits "error" and never "exit", so without this the CLI crashes. A failed
+    // kill emits it too, with no "exit" to release a held outcome either.
     child.on("error", (error: NodeJS.ErrnoException) => {
       if (resolved) {
+        heldOutcome?.();
         return;
       }
 
       clearTimeout(timeout);
       resolved = true;
-      reject(
+      settleReject(
         error.code === "ENOENT" && isBunRuntime(runtime)
           ? new Error(
               `bun runtimes need Bun installed locally: install it or set BUN_INSTALL (${error.message})`
@@ -142,6 +171,7 @@ export async function indexWorkerManifest({
         resolved = true;
         reject(new Error(`Worker exited with code ${code}`));
       }
+      heldOutcome?.();
     });
 
     child.stdout?.on("data", (data) => {

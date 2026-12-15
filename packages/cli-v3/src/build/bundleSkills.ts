@@ -10,6 +10,8 @@ export type BundleSkillsOptions = {
   buildManifestPath: string;
   workingDir: string;
   env: Record<string, string | undefined>;
+  /** The binary that runs discovery's index worker. Defaults to the runtime's */
+  execPath?: string;
   logger: BuildLogger;
 };
 
@@ -98,12 +100,13 @@ export async function copySkillFolders(options: CopySkillFoldersOptions): Promis
  * based, same mechanism as task/prompt registration.
  */
 export async function bundleSkills(options: BundleSkillsOptions): Promise<BundleSkillsResult> {
-  const { buildManifest, buildManifestPath, workingDir, env, logger } = options;
+  const { buildManifest, buildManifestPath, workingDir, env, execPath, logger } = options;
 
   let skills: SkillManifest[];
   try {
     const workerManifest = await indexWorkerManifest({
       runtime: buildManifest.runtime,
+      execPath,
       indexWorkerPath: buildManifest.indexWorkerEntryPoint,
       buildManifestPath,
       nodeOptions: execOptionsForRuntime(buildManifest.runtime, buildManifest),

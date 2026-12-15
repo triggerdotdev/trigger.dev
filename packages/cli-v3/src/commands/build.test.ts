@@ -4,14 +4,37 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command, CommanderError } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { syncNeonEnvVars } from "../../../build/src/extensions/core/neonSyncEnvVars.js";
+import { syncSupabaseEnvVars } from "../../../build/src/extensions/core/syncSupabaseEnvVars.js";
+import { syncEnvVars } from "../../../build/src/extensions/core/syncEnvVars.js";
+import { syncVercelEnvVars } from "../../../build/src/extensions/core/vercelSyncEnvVars.js";
 import {
   configureBuildCommand,
   copyStagedBuild,
+  hasSyncEnvVarsExtension,
   noEffectFlagsNotice,
   resolveBuildBranch,
   resolveBuildEnvironment,
   resolveBuildProjectRef,
 } from "./build.js";
+
+describe("hasSyncEnvVarsExtension", () => {
+  // Catches: a syncEnvVars extension renamed in @trigger.dev/build, so trigger build stops telling
+  // the user that its callback ran without the server's variables
+  it.each([
+    ["syncEnvVars", syncEnvVars(() => [])],
+    ["syncVercelEnvVars", syncVercelEnvVars()],
+    ["syncNeonEnvVars", syncNeonEnvVars()],
+    ["syncSupabaseEnvVars", syncSupabaseEnvVars()],
+  ])("finds %s", (_, extension) => {
+    expect(hasSyncEnvVarsExtension([{ name: "OtherExtension" }, extension])).toBe(true);
+  });
+
+  it("finds none among other extensions", () => {
+    expect(hasSyncEnvVarsExtension([{ name: "OtherExtension" }])).toBe(false);
+    expect(hasSyncEnvVarsExtension(undefined)).toBe(false);
+  });
+});
 
 // Parses `trigger build <args>` without running the build: the action only records the options
 async function parseBuildArgs(args: string[]) {

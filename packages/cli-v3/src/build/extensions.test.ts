@@ -95,6 +95,38 @@ test.each([undefined, false])(
   }
 );
 
+describe("an extension whose onBuildComplete throws", () => {
+  const brokenConfig = {
+    project: "proj_test",
+    workingDir: process.cwd(),
+    build: {
+      extensions: [
+        {
+          name: "BrokenExtension",
+          onBuildComplete() {
+            throw new Error("broke");
+          },
+        },
+      ],
+    },
+  } as ResolvedConfig;
+  const manifest = { environment: "prod", build: {}, deploy: {} } as BuildManifest;
+
+  // characterization: deploy and dev log it and carry on
+  test("is logged by default", async () => {
+    const context = createBuildContext("deploy", brokenConfig);
+    await expect(notifyExtensionOnBuildComplete(context, manifest)).resolves.toBeDefined();
+  });
+
+  // Catches: trigger build passing a check whose build extension failed
+  test("fails the build, naming the extension, when asked to", async () => {
+    const context = createBuildContext("deploy", brokenConfig);
+    await expect(
+      notifyExtensionOnBuildComplete(context, manifest, { failOnError: true })
+    ).rejects.toThrow(/BrokenExtension.*broke/);
+  });
+});
+
 describe("the build report from extensions", () => {
   const build = async (extensions: BuildExtension[], env: Record<string, string>) => {
     const envVarReport = createBuildEnvVarReport();

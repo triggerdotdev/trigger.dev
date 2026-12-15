@@ -23,6 +23,9 @@ type BundleForDeployOptions = BundleEnv & {
   /** Collects the names extensions sync; omitted, the build keeps its own */
   envVarReport?: BuildEnvVarReport;
   plain?: boolean;
+  failOnExtensionError?: boolean;
+  skillsEnv?: Record<string, string | undefined>;
+  skillsExecPath?: string;
 };
 
 // Deploy's bundle env: the variables the server makes available to builds, empty values
@@ -52,6 +55,9 @@ export async function bundleForDeploy(options: BundleForDeployOptions): Promise<
       envVarReport: options.envVarReport,
       forcedExternals: options.forcedExternals,
       plain: options.plain,
+      failOnExtensionError: options.failOnExtensionError,
+      skillsEnv: options.skillsEnv,
+      skillsExecPath: options.skillsExecPath,
       listener: {
         onBundleStart() {
           $buildSpinner.start("Building trigger code");

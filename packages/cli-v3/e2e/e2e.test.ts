@@ -13,7 +13,7 @@ import { writeJSONFile } from "../src/utilities/fileSystem.js";
 import { logger } from "../src/utilities/logger.js";
 import { normalizeImportPath } from "../src/utilities/normalizeImportPath.js";
 import { getTmpDir } from "../src/utilities/tempDirectories.js";
-import { checkBuildCommand } from "./buildCommand.js";
+import { checkBuildCommand, checkBuildIndexing } from "./buildCommand.js";
 import type { TestCase } from "./fixtures.js";
 import { fixturesConfig } from "./fixtures.js";
 import type { E2EOptions } from "./schemas.js";
@@ -299,6 +299,7 @@ describe("buildWorker", async () => {
         runs,
         checkDeployBundleParity,
         checkBuildCommand: shouldCheckBuildCommand,
+        checkBuildIndexing: buildIndexingCheck,
       }) => {
         let resolvedConfig: Awaited<ReturnType<typeof loadConfig>>;
 
@@ -395,6 +396,10 @@ describe("buildWorker", async () => {
 
         if (shouldCheckBuildCommand) {
           await checkBuildCommand(workspaceDir);
+        }
+
+        if (buildIndexingCheck) {
+          await checkBuildIndexing(workspaceDir, buildIndexingCheck);
         }
 
         const stdout: string[] = [];

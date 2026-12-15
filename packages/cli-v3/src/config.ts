@@ -41,7 +41,10 @@ export type ResolveConfigOptions = {
   warn?: boolean;
 };
 
-export type LoadedConfig = ResolvedConfig;
+export type LoadedConfig = ResolvedConfig & {
+  /** Neither the config file nor an override set the runtime */
+  isDefaultRuntime: boolean;
+};
 
 export async function loadConfig({
   cwd = process.cwd(),
@@ -268,6 +271,7 @@ async function resolveConfig(
     dirs: Array.from(new Set(dirs)),
     instrumentedPackageNames: getInstrumentedPackageNames(mergedConfig),
     runtime,
+    isDefaultRuntime: overrides?.runtime === undefined && config.runtime === undefined,
   };
 }
 

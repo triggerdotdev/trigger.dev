@@ -52,7 +52,25 @@ export type BuildWorkerOptions = {
   rewritePaths?: boolean;
   forcedExternals?: string[];
   plain?: boolean;
+  /** Fail the build when an extension's onBuildComplete throws, rather than logging it */
+  failOnExtensionError?: boolean;
+  /** The skill discovery child's whole environment. Defaults to the CLI's plus `envVars` */
+  skillsEnv?: Record<string, string | undefined>;
+  /** The binary that runs skill discovery. Defaults to the runtime's, as `indexWorkerManifest` */
+  skillsExecPath?: string;
 };
+
+/** The skill discovery child's environment: `skillsEnv` when given, else the CLI's plus `envVars` */
+export function skillsDiscoveryEnv(
+  options: Pick<BuildWorkerOptions, "skillsEnv" | "envVars">
+): Record<string, string | undefined> {
+  return (
+    options.skillsEnv ?? {
+      ...process.env,
+      ...(options.envVars ?? {}),
+    }
+  );
+}
 
 export async function buildWorker(options: BuildWorkerOptions) {
   logBuildWorkerStart(options);
@@ -132,10 +150,8 @@ export async function buildWorker(options: BuildWorkerOptions) {
       buildManifest,
       buildManifestPath: skillsBuildManifestPath,
       workingDir: resolvedConfig.workingDir,
-      env: {
-        ...process.env,
-        ...(options.envVars ?? {}),
-      },
+      env: skillsDiscoveryEnv(options),
+      execPath: options.skillsExecPath,
       logger: buildContext.logger,
     });
     buildManifest = skillsResult.buildManifest;
@@ -145,7 +161,9 @@ export async function buildWorker(options: BuildWorkerOptions) {
     await rm(skillsTmpDir, { recursive: true, force: true }).catch(() => {});
   }
 
-  buildManifest = await notifyExtensionOnBuildComplete(buildContext, buildManifest);
+  buildManifest = await notifyExtensionOnBuildComplete(buildContext, buildManifest, {
+    failOnError: options.failOnExtensionError,
+  });
 
   if (options.target !== "dev") {
     const buildWarnings = [
@@ -180,42 +198,48 @@ export async function buildWorker(options: BuildWorkerOptions) {
   return buildManifest;
 }
 
-/** @knipignore Exported for the CLI end-to-end suite. */
 export function rewriteBuildManifestPaths(
   buildManifest: BuildManifest,
   destinationDir: string
 ): BuildManifest {
+  return mapBuildManifestOutputPaths(buildManifest, (filePath) =>
+    rewriteOutputPath(destinationDir, filePath)
+  );
+}
+
+/**
+ * Applies `mapPath` to every output path in the manifest, the one list of them. Also strips the
+ * query from each `files[].entry` (`cleanEntryPath`), as the deploy manifest always has.
+ */
+export function mapBuildManifestOutputPaths(
+  buildManifest: BuildManifest,
+  mapPath: (filePath: string) => string
+): BuildManifest {
+  const mapOptional = (filePath: string | undefined) => (filePath ? mapPath(filePath) : undefined);
+
   return {
     ...buildManifest,
     files: buildManifest.files.map((file) => ({
       ...file,
       entry: cleanEntryPath(file.entry),
-      out: rewriteOutputPath(destinationDir, file.out),
+      out: mapPath(file.out),
     })),
-    outputPath: rewriteOutputPath(destinationDir, buildManifest.outputPath),
-    configPath: rewriteOutputPath(destinationDir, buildManifest.configPath),
-    runControllerEntryPoint: buildManifest.runControllerEntryPoint
-      ? rewriteOutputPath(destinationDir, buildManifest.runControllerEntryPoint)
-      : undefined,
-    runWorkerEntryPoint: rewriteOutputPath(destinationDir, buildManifest.runWorkerEntryPoint),
-    indexControllerEntryPoint: buildManifest.indexControllerEntryPoint
-      ? rewriteOutputPath(destinationDir, buildManifest.indexControllerEntryPoint)
-      : undefined,
-    indexWorkerEntryPoint: rewriteOutputPath(destinationDir, buildManifest.indexWorkerEntryPoint),
-    loaderEntryPoint: buildManifest.loaderEntryPoint
-      ? rewriteOutputPath(destinationDir, buildManifest.loaderEntryPoint)
-      : undefined,
-    initEntryPoint: buildManifest.initEntryPoint
-      ? rewriteOutputPath(destinationDir, buildManifest.initEntryPoint)
-      : undefined,
-    compiledRunWorkerPath: buildManifest.compiledRunWorkerPath
-      ? rewriteOutputPath(destinationDir, buildManifest.compiledRunWorkerPath)
-      : undefined,
-    compileCacheDir: buildManifest.compileCacheDir
-      ? rewriteOutputPath(destinationDir, buildManifest.compileCacheDir)
-      : undefined,
+    outputPath: mapPath(buildManifest.outputPath),
+    configPath: mapPath(buildManifest.configPath),
+    runControllerEntryPoint: mapOptional(buildManifest.runControllerEntryPoint),
+    runWorkerEntryPoint: mapPath(buildManifest.runWorkerEntryPoint),
+    indexControllerEntryPoint: mapOptional(buildManifest.indexControllerEntryPoint),
+    indexWorkerEntryPoint: mapPath(buildManifest.indexWorkerEntryPoint),
+    loaderEntryPoint: mapOptional(buildManifest.loaderEntryPoint),
+    initEntryPoint: mapOptional(buildManifest.initEntryPoint),
+    compiledRunWorkerPath: mapOptional(buildManifest.compiledRunWorkerPath),
+    compileCacheDir: mapOptional(buildManifest.compileCacheDir),
   };
 }
+
+// Where the bundle is copied in the deploy image (WORKDIR in the Containerfiles)
+export const IMAGE_APP_DIR = "/app/";
+
 // Remove any query parameters from the entry path
 // For example, src/trigger/ai.ts?sentryProxyModule=true -> src/trigger/ai.ts
 function cleanEntryPath(entry: string): string {
@@ -227,7 +251,7 @@ export function rewriteOutputPath(
   filePath: string,
   pathApi: Pick<typeof path, "relative" | "sep"> = path
 ) {
-  return `/app/${pathApi.relative(destinationDir, filePath).split(pathApi.sep).join("/")}`;
+  return `${IMAGE_APP_DIR}${pathApi.relative(destinationDir, filePath).split(pathApi.sep).join("/")}`;
 }
 
 async function writeDeployFiles({
