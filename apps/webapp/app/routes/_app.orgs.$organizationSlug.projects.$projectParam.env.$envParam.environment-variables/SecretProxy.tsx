@@ -101,10 +101,9 @@ function EnableVaultButton() {
           <Paragraph variant="small">Enabling Secret Proxy for this project means:</Paragraph>
           <ul className="list-disc space-y-1 pl-5 text-text-dimmed">
             <li>
-              All new runs in this project's deployed environments will run on our Firecracker
-              infrastructure.
+              All new runs will be connected to a new compute system and connected to the Secret
+              Proxy.
             </li>
-            <li>Those runs can use Secret Proxy.</li>
             <li>
               Only secrets you add to Secret Proxy change behavior. Other environment variables work
               as before.
