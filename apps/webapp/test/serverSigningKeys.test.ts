@@ -351,54 +351,6 @@ postgresTest(
 );
 
 /**
- * Catches: the backfill missing environments without keys, replacing keys an environment already
- * has (which would end its tokens), or creating keys for branches, which sign with their parent's.
- */
-postgresTest(
-  "backfill creates keys only for environments without them",
-  async ({ prisma, postgresContainer }) => {
-    const { environment, mint, accepted } = await setup(prisma, postgresContainer);
-    const before = await mint({ type: "PAT" });
-    const withoutKeys = await createRuntimeEnvironment(prisma, {
-      projectId: environment.projectId,
-      organizationId: environment.organizationId,
-      type: "STAGING",
-    });
-    const branch = await prisma.runtimeEnvironment.update({
-      where: {
-        id: (
-          await createRuntimeEnvironment(prisma, {
-            projectId: environment.projectId,
-            organizationId: environment.organizationId,
-            type: "PREVIEW",
-          })
-        ).id,
-      },
-      data: { parentEnvironmentId: withoutKeys.id },
-    });
-    const { backfillServerSigningKeys, countEnvironmentsWithoutServerSigningKeys } =
-      await import("~/services/serverSigningKeysBackfill.server");
-
-    expect(await backfillServerSigningKeys(undefined)).toEqual({
-      cursor: undefined,
-      created: 1,
-      failed: 0,
-    });
-    expect(await countEnvironmentsWithoutServerSigningKeys()).toBe(0);
-    expect(await backfillServerSigningKeys(undefined)).toMatchObject({ created: 0 });
-
-    const keysOf = (id: string) =>
-      prisma.runtimeEnvironment.findUniqueOrThrow({
-        where: { id },
-        select: { serverSigningSecrets: true },
-      });
-    expect((await keysOf(withoutKeys.id)).serverSigningSecrets).not.toBeNull();
-    expect((await keysOf(branch.id)).serverSigningSecrets).toBeNull();
-    expect(await accepted(before)).toEqual(BOTH);
-  }
-);
-
-/**
  * Catches: removing a member leaving their development environments without keys (so signing and
  * the waitpoint dashboard fail), or keeping the old keys (so their tokens outlive them).
  */

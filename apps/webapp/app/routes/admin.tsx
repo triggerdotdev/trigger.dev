@@ -60,10 +60,6 @@ export default function Page() {
               label: "OIDC",
               to: "/admin/oidc",
             },
-            {
-              label: "Server signing keys",
-              to: "/admin/server-signing-keys",
-            },
           ]}
           layoutId={"admin"}
         />

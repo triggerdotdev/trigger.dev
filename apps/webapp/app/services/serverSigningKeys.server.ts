@@ -112,7 +112,7 @@ async function dropIfReplaced(environment: SigningEnvironment): Promise<void> {
 /**
  * The environment's keys, for signing. Read from the primary, so the process that revoked them
  * reloads the new ones. Throws `NoServerSigningKeys` if it has none: keys are created with the
- * environment, or by the backfill.
+ * environment.
  */
 export function serverSigningKeys(environment: SigningEnvironment): Promise<ServerSigningKeys> {
   return cachedKeys(environment, (environmentId) =>
@@ -195,7 +195,6 @@ export async function createServerSigningKeys(
   projectId: string
 ): Promise<boolean> {
   const sealed = await sealNewServerSigningKeys(environmentId, projectId);
-  // Only fills empty columns, so the backfill and environment creation agree on one set of keys.
   const created = await prisma.$executeRaw`
     UPDATE "RuntimeEnvironment"
     SET "serverSigningSecrets" = ${sealed.serverSigningSecrets as object}::jsonb,

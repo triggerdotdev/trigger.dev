@@ -327,7 +327,6 @@ export async function createEnvironment({
   await applyBillingLimitPauseAfterEnvCreate(environment);
 
   if (env.ENVIRONMENT_ENCRYPTION_ENABLED) {
-    // The server signing key backfill retries environments whose keys couldn't be created here.
     const [error] = await tryCatch(createServerSigningKeys(environment.id, project.id));
     if (error) {
       logger.warn("Couldn't create server signing keys for new environment", {

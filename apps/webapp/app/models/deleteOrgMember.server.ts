@@ -148,8 +148,7 @@ export async function deleteOrgMember(
 
     // unnest pairs each environment with its own new keys, so one UPDATE rotates them all.
     // Replacing the server signing keys ends the member's server-signed public tokens and callback
-    // URLs too. Branches get none; archived environments, and any whose keys couldn't be made, get
-    // new ones from the backfill.
+    // URLs too. Clear the old keys even if we couldn't generate replacements.
     await tx.$executeRaw`
       UPDATE "RuntimeEnvironment" e
       SET "apiKey" = rotation.api_key,
