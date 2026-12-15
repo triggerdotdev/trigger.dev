@@ -13,6 +13,8 @@ import {
 } from "~/components/primitives/Dialog";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { SpinnerWhite } from "~/components/primitives/Spinner";
+import { TextArea } from "~/components/primitives/TextArea";
+import { DEPLOYMENT_REVIEW_DETAILS_MAX_LENGTH } from "~/utils/deploymentReview";
 import {
   RollbackClearsThresholdWarning,
   type TaskThreshold,
@@ -213,6 +215,52 @@ export function CancelDeploymentDialog({
           </Button>
         </Form>
       </DialogFooter>
+    </DialogContent>
+  );
+}
+
+/** Asks us to review a deployment the checks refused. */
+export function RequestReviewDialog({
+  projectId,
+  deploymentShortCode,
+  redirectPath,
+}: RollbackDeploymentDialogProps) {
+  const navigation = useNavigation();
+
+  const formAction = `/resources/${projectId}/deployments/${deploymentShortCode}/review`;
+  const isLoading = navigation.formAction === formAction;
+
+  return (
+    <DialogContent key="review" closeOnOutsideClick={false}>
+      <DialogHeader>Request a review</DialogHeader>
+      <Form action={formAction} method="post" className="flex flex-col gap-3">
+        <DialogDescription>
+          This deployment could not be completed. If you think this is a mistake, tell us what
+          you're building and we'll take a look. We'll reply to you by email.
+        </DialogDescription>
+        <input type="hidden" name="redirectUrl" value={redirectPath} />
+        <TextArea
+          name="details"
+          rows={4}
+          maxLength={DEPLOYMENT_REVIEW_DETAILS_MAX_LENGTH}
+          placeholder="What are you building? (optional)"
+          aria-label="What are you building?"
+        />
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="secondary/medium">Cancel</Button>
+          </DialogClose>
+          <Button
+            type="submit"
+            variant="primary/medium"
+            LeadingIcon={isLoading ? SpinnerWhite : undefined}
+            disabled={isLoading}
+            shortcut={{ modifiers: ["mod"], key: "enter", enabledOnInputElements: true }}
+          >
+            {isLoading ? "Sending..." : "Send request"}
+          </Button>
+        </DialogFooter>
+      </Form>
     </DialogContent>
   );
 }

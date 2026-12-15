@@ -15,6 +15,7 @@ import { tryCatch } from "@trigger.dev/core";
 import { externalDeploymentCacheInstance } from "~/services/externalDeploymentCacheInstance.server";
 import type { PrismaClientOrTransaction } from "~/db.server";
 import { queueDeploymentCheck } from "../deploymentChecksWorker.server";
+import { refusalWithReview, type RefusalReviewOptions } from "../deploymentReview.server";
 import {
   DEPLOYMENT_CHECK_UNAVAILABLE_MESSAGE,
   gateDeployment,
@@ -364,21 +365,42 @@ export class FinalizeDeploymentService extends BaseService {
   }
 }
 
-/** Fails a refused deployment with its generic message, and throws it for the client. */
+/**
+ * Fails a refused deployment with its generic message, and throws it for the client. A refusal of
+ * an org that billing says pays links to the review page instead of asking for support.
+ */
 export async function failRefusedDeployment(
   prisma: PrismaClientOrTransaction,
   authenticatedEnv: AuthenticatedEnvironment,
   deploymentFriendlyId: string,
   error: { name: string; message: string },
-  template: DeploymentTemplateSummary
+  template: DeploymentTemplateSummary,
+  review?: RefusalReviewOptions
 ): Promise<never> {
-  await new FailDeploymentService(prisma).call(
+  const shown = await refusalWithReview(
+    error,
+    { friendlyId: deploymentFriendlyId, organizationId: authenticatedEnv.organizationId },
+    review
+  );
+  const failed = await new FailDeploymentService(prisma).call(
     authenticatedEnv,
     deploymentFriendlyId,
-    { error },
+    { error: shown },
     template
   );
-  throw new ServiceValidationError(error.message);
+  if (failed) throw new ServiceValidationError(shown.message);
+  // Already final: canceled while it was checked (no link: it would lead nowhere), or failed by an
+  // overlapping finalize, whose stored error the client gets too.
+  const stored = await prisma.workerDeployment.findFirst({
+    where: { friendlyId: deploymentFriendlyId },
+    select: { errorData: true },
+  });
+  const storedError = stored?.errorData as { message?: unknown; reviewOffered?: unknown } | null;
+  throw new ServiceValidationError(
+    storedError?.reviewOffered === true && typeof storedError.message === "string"
+      ? storedError.message
+      : error.message
+  );
 }
 
 function sameReferences(a: string[], b: string[]): boolean {

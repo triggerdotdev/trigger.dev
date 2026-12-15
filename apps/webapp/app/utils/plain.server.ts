@@ -13,6 +13,7 @@ type Input = {
   organizationName?: string;
 };
 
+/** Creates a support thread. Resolves true only when the thread was created. */
 export async function sendToPlain({
   userId,
   email,
@@ -22,9 +23,9 @@ export async function sendToPlain({
   labelTypeIds,
   organizationId,
   organizationName,
-}: Input) {
+}: Input): Promise<boolean> {
   if (!env.PLAIN_API_KEY) {
-    return;
+    return false;
   }
 
   const client = new PlainClient({
@@ -60,7 +61,7 @@ export async function sendToPlain({
 
     if (upsertCustomerRes.error || !upsertCustomerRes.customer?.id) {
       console.error("Failed to upsert customer in Plain", upsertCustomerRes.error);
-      return;
+      return false;
     }
     const customerId = upsertCustomerRes.customer.id;
 
@@ -116,8 +117,11 @@ export async function sendToPlain({
     });
     if (threadRes.error) {
       console.error("Failed to create Plain thread", threadRes.error);
+      return false;
     }
+    return true;
   } catch (error) {
     console.error("Failed to send to Plain", error);
+    return false;
   }
 }

@@ -2,6 +2,7 @@ import { containerTest } from "@internal/testcontainers";
 import type { PrismaClient, WorkerDeploymentStatus } from "@trigger.dev/database";
 import type { RedisOptions } from "ioredis";
 import { describe, expect, vi } from "vitest";
+import { deploymentReviewPath, offersDeploymentReview } from "~/utils/deploymentReview";
 import {
   createRuntimeEnvironment,
   createTestOrgProjectWithMember,
@@ -301,6 +302,68 @@ describe("finalize and deployment checks", () => {
         { mode: "require", outcome: "built" }
       );
       expect(await status(built.deployment.id)).toBe("DEPLOYED");
+    }
+  );
+
+  containerTest(
+    "stores and returns the review link for a refused deploy of an org that pays",
+    async ({ prisma, redisOptions }) => {
+      // Catches: the review link given to the client but not stored on the deployment, so the
+      // deployment page shows no review button, or stored but not returned to the CLI and API;
+      // or given to the client for a deployment that was already final, where it leads nowhere.
+      const loaded = await load(redisOptions);
+      const origin = "https://cloud.example.com";
+      const refused = await seed(prisma, loaded, "DEPLOYING");
+      const friendlyId = refused.deployment.friendlyId;
+      await expect(
+        loaded.failRefusedDeployment(
+          prisma,
+          refused.authenticated,
+          friendlyId,
+          { name: "DeploymentFailed", message: loaded.deploymentRefusedMessage(friendlyId) },
+          { mode: "none", outcome: "none" },
+          { planState: async () => "paying", origin }
+        )
+      ).rejects.toThrow(`${origin}${deploymentReviewPath(friendlyId)}`);
+      const row = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: refused.deployment.id },
+      });
+      expect(row.status).toBe("FAILED");
+      expect(row.errorData).toMatchObject({ reviewOffered: true });
+      expect(
+        offersDeploymentReview({ ...row, errorData: row.errorData as { message?: unknown } })
+      ).toBe(true);
+
+      // An overlapping finalize refused too, after the first failed it: it returns the stored link.
+      await expect(
+        loaded.failRefusedDeployment(
+          prisma,
+          refused.authenticated,
+          friendlyId,
+          { name: "DeploymentFailed", message: loaded.deploymentRefusedMessage(friendlyId) },
+          { mode: "none", outcome: "none" },
+          { planState: async () => "unknown", origin }
+        )
+      ).rejects.toThrow(`${origin}${deploymentReviewPath(friendlyId)}`);
+
+      // Canceled while it was checked: not failed with the link, so the client doesn't get one.
+      const canceled = await seed(prisma, loaded, "CANCELED");
+      const refusedMessage = loaded.deploymentRefusedMessage(canceled.deployment.friendlyId);
+      await expect(
+        loaded.failRefusedDeployment(
+          prisma,
+          canceled.authenticated,
+          canceled.deployment.friendlyId,
+          { name: "DeploymentFailed", message: refusedMessage },
+          { mode: "none", outcome: "none" },
+          { planState: async () => "paying", origin }
+        )
+      ).rejects.toThrow(refusedMessage);
+      const canceledRow = await prisma.workerDeployment.findFirstOrThrow({
+        where: { id: canceled.deployment.id },
+      });
+      expect(canceledRow.status).toBe("CANCELED");
+      expect(canceledRow.errorData).toBeNull();
     }
   );
 

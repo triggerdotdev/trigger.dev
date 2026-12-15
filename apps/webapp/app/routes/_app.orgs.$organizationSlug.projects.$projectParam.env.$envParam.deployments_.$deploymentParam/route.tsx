@@ -3,18 +3,19 @@ import {
   ClockIcon,
   ExclamationTriangleIcon,
   NoSymbolIcon,
+  PaperAirplaneIcon,
 } from "@heroicons/react/20/solid";
 import { InfoPanel } from "~/components/primitives/InfoPanel";
 import { CliVersionWarningBadge } from "~/components/deployments/CliVersionWarning";
 import { TruncatedText } from "~/components/primitives/TruncatedText";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { ClientOnly } from "remix-utils/client-only";
-import { type ShouldRevalidateFunction, useLocation } from "@remix-run/react";
+import { type ShouldRevalidateFunction, useLocation, useNavigation } from "@remix-run/react";
 import { type LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { formatDurationMilliseconds } from "@trigger.dev/core/v3";
 import type { WorkerDeploymentStatus } from "@trigger.dev/database";
 import { GitBranchIcon, LayoutDashboardIcon, ServerIcon, TerminalSquareIcon } from "lucide-react";
-import { lazy, type ReactNode, Suspense } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import {
   TypedAwait,
   typeddefer,
@@ -139,11 +140,17 @@ import {
   v3TaskPagePath,
 } from "~/utils/pathBuilder";
 import { capitalizeWord } from "~/utils/string";
+import {
+  DEPLOYMENT_REVIEW_SEARCH_PARAM,
+  offersDeploymentReview,
+  withoutDeploymentReviewLink,
+} from "~/utils/deploymentReview";
 import { deploymentRunsWindow } from "~/v3/utils/deploymentRunsWindow";
 import { compareDeploymentVersions } from "~/v3/utils/deploymentVersions";
 import {
   CancelDeploymentDialog,
   PromoteDeploymentDialog,
+  RequestReviewDialog,
   RollbackDeploymentDialog,
   UserTag,
 } from "~/components/deployments/DeploymentDialogs";
@@ -365,6 +372,19 @@ export default function Page() {
   // A deploy in progress moves through its statuses; keep the page current until it settles.
   useAutoRevalidate({ interval: autoReloadPollIntervalMs, onFocus: true, disabled: isFinal });
 
+  const review = useReviewDialog(deployment, canWriteDeployments);
+  // The error panels' way into the review dialog, which the header holds.
+  const requestReviewButton = review.offered ? (
+    <Button
+      variant="secondary/small"
+      onClick={() => review.setOpen(true)}
+      disabled={!canWriteDeployments}
+      tooltip={canWriteDeployments ? undefined : REVIEW_DENIED_REASON}
+    >
+      Request review
+    </Button>
+  ) : undefined;
+
   const { logs, isStreaming, streamError } = useDeploymentLogs({
     eventStream: tab === "logs" ? eventStream : undefined,
     status: deployment.status,
@@ -411,6 +431,7 @@ export default function Page() {
               currentVersion={currentVersion}
               canWriteDeployments={canWriteDeployments}
               runsPath={runsPath}
+              review={review}
             />
           }
           tabs={
@@ -443,6 +464,7 @@ export default function Page() {
               deployment={deployment}
               syncSkippedVariables={syncSkippedVariables}
               onViewLogs={hasLogs ? () => setTab("logs") : undefined}
+              requestReviewButton={requestReviewButton}
             />
           ) : !hasWorker ? (
             <NoWorker
@@ -451,6 +473,7 @@ export default function Page() {
               onViewLogs={showLogs}
               hasLogs={hasLogs}
               variablesCallout={variablesCallout}
+              requestReviewButton={requestReviewButton}
             />
           ) : tab === "overview" ? (
             overview ? (
@@ -588,11 +611,13 @@ function DeploymentHeader({
   currentVersion,
   canWriteDeployments,
   runsPath,
+  review,
 }: {
   deployment: Deployment;
   currentVersion: string | undefined;
   canWriteDeployments: boolean;
   runsPath: string;
+  review: ReviewDialog;
 }) {
   const location = useLocation();
   const isCurrent = deployment.label === "current";
@@ -644,6 +669,21 @@ function DeploymentHeader({
         projectId={deployment.projectId}
         deploymentShortCode={deployment.shortCode}
         redirectPath={redirectPath}
+      />
+    </DialogAction>
+  ) : review.offered ? (
+    <DialogAction
+      label="Request review"
+      icon={PaperAirplaneIcon}
+      allowed={canWriteDeployments}
+      deniedReason={REVIEW_DENIED_REASON}
+      open={review.open}
+      onOpenChange={review.setOpen}
+    >
+      <RequestReviewDialog
+        projectId={deployment.projectId}
+        deploymentShortCode={deployment.shortCode}
+        redirectPath={review.redirectPath}
       />
     </DialogAction>
   ) : undefined;
@@ -711,6 +751,46 @@ function DeploymentHeader({
   );
 }
 
+const REVIEW_DENIED_REASON = "You don't have permission to request a review of this deployment";
+
+type ReviewDialog = {
+  offered: boolean;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  redirectPath: string;
+};
+
+/**
+ * The review dialog of a refused deploy that offers one. Its link opens it; the request returns to
+ * the page without it. Held in the page, so moving between tabs (which keeps the link's parameter)
+ * doesn't reopen it, and the error panels can open it too. It stays open, its button showing the
+ * request is being sent, until the answer comes back: closed earlier, a click elsewhere would
+ * cancel the request's page update and lose its message.
+ */
+function useReviewDialog(deployment: Deployment, canWriteDeployments: boolean): ReviewDialog {
+  const location = useLocation();
+  const offered = offersDeploymentReview(deployment);
+  const searchParams = new URLSearchParams(location.search);
+  const linkFollowed = searchParams.get(DEPLOYMENT_REVIEW_SEARCH_PARAM) === "1";
+  searchParams.delete(DEPLOYMENT_REVIEW_SEARCH_PARAM);
+  const otherParams = searchParams.toString();
+  const [open, setOpen] = useState(offered && linkFollowed && canWriteDeployments);
+  const navigation = useNavigation();
+  const action = `/resources/${deployment.projectId}/deployments/${deployment.shortCode}/review`;
+  useEffect(() => {
+    if (navigation.formAction === action && navigation.state === "loading") {
+      // oxlint-disable-next-line react/set-state-in-effect -- This effect intentionally synchronizes local state after an external or lifecycle change.
+      setOpen(false);
+    }
+  }, [navigation.formAction, navigation.state, action]);
+  return {
+    offered,
+    open,
+    setOpen,
+    redirectPath: `${location.pathname}${otherParams ? `?${otherParams}` : ""}`,
+  };
+}
+
 /** A header button that opens one of the deployments list's dialogs. */
 function DialogAction({
   label,
@@ -718,6 +798,8 @@ function DialogAction({
   variant = "primary/small",
   allowed,
   deniedReason,
+  open,
+  onOpenChange,
   children,
 }: {
   label: string;
@@ -725,6 +807,9 @@ function DialogAction({
   variant?: "primary/small" | "danger/small";
   allowed: boolean;
   deniedReason: string;
+  /** Set both to control whether the dialog is open; leave both out to let it manage itself. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   if (!allowed) {
@@ -735,7 +820,7 @@ function DialogAction({
     );
   }
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
         <Button variant={variant} LeadingIcon={icon}>
           {label}
@@ -744,6 +829,14 @@ function DialogAction({
       {children}
     </Dialog>
   );
+}
+
+/** The error message as the page shows it: a refused deploy's review link is a button here. */
+function shownErrorMessage(deployment: Deployment): string | undefined {
+  const message = deployment.errorData?.message;
+  return typeof message === "string"
+    ? withoutDeploymentReviewLink(message, deployment.friendlyId)
+    : undefined;
 }
 
 function deployedByName(deployment: Deployment) {
@@ -759,12 +852,14 @@ function NoWorker({
   hasLogs,
   onViewLogs,
   variablesCallout,
+  requestReviewButton,
 }: {
   deployment: Deployment;
   tab: DeployTab;
   hasLogs: boolean;
   onViewLogs: () => void;
   variablesCallout: ReactNode;
+  requestReviewButton?: ReactNode;
 }) {
   const what = tab === "overview" ? undefined : tab === "tasks" ? "tasks" : "runs";
   const title =
@@ -779,7 +874,7 @@ function NoWorker({
             : "This deploy is still building";
   const description =
     deployment.status === "FAILED" || deployment.status === "TIMED_OUT"
-      ? (deployment.errorData?.message ??
+      ? (shownErrorMessage(deployment) ??
         `It never started, so there are no ${what ?? "tasks or runs"} on this version.`)
       : deployment.supersededBy
         ? `A newer commit was queued, so this build was skipped for ${deployment.supersededBy.version}.`
@@ -810,9 +905,12 @@ function NoWorker({
         }
         panelClassName="max-w-full"
         accessory={
-          <Button variant="secondary/small" onClick={onViewLogs}>
-            {hasLogs ? "View build logs" : "View activity"}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button variant="secondary/small" onClick={onViewLogs}>
+              {hasLogs ? "View build logs" : "View activity"}
+            </Button>
+            {requestReviewButton}
+          </div>
         }
       >
         <Paragraph spacing variant="small">
@@ -1176,10 +1274,12 @@ function DeploymentActivity({
   deployment,
   syncSkippedVariables,
   onViewLogs,
+  requestReviewButton,
 }: {
   deployment: Deployment;
   syncSkippedVariables: string[] | null;
   onViewLogs?: () => void;
+  requestReviewButton?: ReactNode;
 }) {
   const error = deployment.errorData;
   return (
@@ -1191,12 +1291,18 @@ function DeploymentActivity({
             error
               ? {
                   title: error.name ?? "Deploy failed",
-                  description: error.message,
-                  action: onViewLogs ? (
-                    <Button variant="secondary/small" onClick={onViewLogs}>
-                      View build logs
-                    </Button>
-                  ) : undefined,
+                  description: shownErrorMessage(deployment),
+                  action:
+                    onViewLogs || requestReviewButton ? (
+                      <>
+                        {onViewLogs ? (
+                          <Button variant="secondary/small" onClick={onViewLogs}>
+                            View build logs
+                          </Button>
+                        ) : null}
+                        {requestReviewButton}
+                      </>
+                    ) : undefined,
                 }
               : undefined
           }
