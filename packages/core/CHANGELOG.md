@@ -1,5 +1,14 @@
 # internal-platform
 
+## 4.9.8
+
+### Patch Changes
+
+- `envvars.create()`, `envvars.update()` and `envvars.upload()` accept an optional `availability: { runs, builds }` that sets whether a value is available in runs, in builds, or both, and `envvars.list()` and `envvars.retrieve()` return it. Runs get only values available in runs. Builds honor the setting for deploys made with this release of the CLI or later. Leaving it out keeps today's behavior: an existing value keeps its setting and a new one is available in both. Some values are always available in runs only, and the field is ignored for them. Servers older than this release ignore the field, and do not return it from `envvars.list()` or `envvars.retrieve()`. ([`a4e4b4fe624a60c2922f941a1e3014360f1d5e7d`](https://github.com/triggerdotdev/trigger.dev/commit/a4e4b4fe624a60c2922f941a1e3014360f1d5e7d))
+- Fix checkpoint restores failing when a run resumes after waiting on a batch with large outputs. ([`99a232494a13cc9a19a5d563b8f5724c6c527ffe`](https://github.com/triggerdotdev/trigger.dev/commit/99a232494a13cc9a19a5d563b8f5724c6c527ffe))
+- Snapshots returned by the worker API now include the `runnerId` of the runner an attempt was started for, and keep it while the run is blocked on a waitpoint and after it continues. A supervisor can use it to tell whether an executing attempt belongs to its own runner. ([`d3cf750a43fbe2e8f38a0058b91d4d6cda4a799d`](https://github.com/triggerdotdev/trigger.dev/commit/d3cf750a43fbe2e8f38a0058b91d4d6cda4a799d))
+- Webhook setup prompts now point agents that can run shell commands to `trigger.dev webhooks set-secret` and `generate-secret`, so the signing secret never enters the agent's context. The Stripe and GitHub prompts save the secret to `.env.local` without printing it and hand it to the provider's CLI on stdin, never on a command line. ([`fa227c57edf7c874f702c83194e69359a47409d6`](https://github.com/triggerdotdev/trigger.dev/commit/fa227c57edf7c874f702c83194e69359a47409d6))
+
 ## 4.9.7
 
 ### Patch Changes
