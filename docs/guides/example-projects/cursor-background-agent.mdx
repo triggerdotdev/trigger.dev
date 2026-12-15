@@ -89,10 +89,10 @@ export const cursorCli = (): BuildExtension => ({
 
 ### Streaming with Realtime Streams v2
 
-The stream is defined with a typed schema and piped from the child process:
+The stream is defined with an event type and piped from the child process:
 
 ```ts trigger/cursor-stream.ts
-export const cursorStream = streams.define("cursor", cursorEventSchema);
+export const cursorStream = streams.define<CursorEvent>({ id: "cursor-events" });
 ```
 
 ```ts trigger/cursor-agent.ts
@@ -107,7 +107,7 @@ On the frontend, the `useRealtimeRunWithStreams` hook subscribes to these events
 
 - **Build extension + spawn helper**: [extensions/cursor-cli.ts](https://github.com/triggerdotdev/examples/blob/main/cursor-cli-demo/extensions/cursor-cli.ts): installs the binary and provides a typed NDJSON stream with `waitUntilExit()`
 - **Task definition**: [trigger/cursor-agent.ts](https://github.com/triggerdotdev/examples/blob/main/cursor-cli-demo/trigger/cursor-agent.ts): spawns the CLI, pipes the stream, waits for exit
-- **Stream definition**: [trigger/cursor-stream.ts](https://github.com/triggerdotdev/examples/blob/main/cursor-cli-demo/trigger/cursor-stream.ts): Realtime Streams v2 stream with typed schema
+- **Stream definition**: [trigger/cursor-stream.ts](https://github.com/triggerdotdev/examples/blob/main/cursor-cli-demo/trigger/cursor-stream.ts): Realtime Streams v2 stream typed with `CursorEvent`
 - **Terminal UI**: [components/terminal.tsx](https://github.com/triggerdotdev/examples/blob/main/cursor-cli-demo/components/terminal.tsx): renders live events using `useRealtimeRunWithStreams`
 - **Event types**: [lib/cursor-events.ts](https://github.com/triggerdotdev/examples/blob/main/cursor-cli-demo/lib/cursor-events.ts): TypeScript types and parsers for Cursor NDJSON events
 - **Trigger config**: [trigger.config.ts](https://github.com/triggerdotdev/examples/blob/main/cursor-cli-demo/trigger.config.ts): project config with the cursor CLI build extension
