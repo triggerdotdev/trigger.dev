@@ -72,7 +72,7 @@ function EnableVaultButton() {
         asChild
         tabbable
         side="bottom"
-        className="lg:hidden"
+        className="md:hidden"
         content="Enable Secret Proxy"
         button={
           <span className="flex">
@@ -82,7 +82,7 @@ function EnableVaultButton() {
                 LeadingIcon={AgentVaultIcon}
                 leadingIconClassName="text-indigo-400"
               >
-                <span className="max-lg:sr-only">Enable Secret Proxy</span>
+                <span className="max-md:sr-only">Enable Secret Proxy</span>
               </Button>
             </DialogTrigger>
           </span>
@@ -368,7 +368,7 @@ function SecretProxyStatus({ disable }: { disable?: { blocked: boolean } | null 
         asChild
         tabbable
         side="bottom"
-        className="lg:hidden"
+        className="md:hidden"
         content="Secret Proxy on"
         button={
           <span className="flex">
@@ -378,7 +378,7 @@ function SecretProxyStatus({ disable }: { disable?: { blocked: boolean } | null 
                 LeadingIcon={AgentVaultIcon}
                 leadingIconClassName="text-indigo-400"
               >
-                <span className="max-lg:sr-only">Secret Proxy on</span>
+                <span className="max-md:sr-only">Secret Proxy on</span>
               </Button>
             </PopoverTrigger>
           </span>
