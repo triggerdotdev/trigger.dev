@@ -3,6 +3,7 @@ import { expect } from "vitest";
 import {
   deleteTrustedDeployRepository,
   deleteTrustedDeployEnvironment,
+  replaceTrustedDeployConfiguration,
   saveTrustedDeployEnvironment,
   saveTrustedDeployRepository,
   TrustedDeploySettingsError,
@@ -163,3 +164,59 @@ postgresTest(
     expect(await prisma.trustedDeployEnvironment.count()).toBe(0);
   }
 );
+
+postgresTest("replacing the configuration rolls back when a grant fails", async ({ prisma }) => {
+  const { project, organization } = await createTestOrgProjectWithMember(prisma);
+  const other = await createTestOrgProjectWithMember(prisma);
+  const production = await createRuntimeEnvironment(prisma, {
+    projectId: project.id,
+    organizationId: organization.id,
+    type: "PRODUCTION",
+  });
+  const staging = await createRuntimeEnvironment(prisma, {
+    projectId: project.id,
+    organizationId: organization.id,
+    type: "STAGING",
+  });
+  const foreign = await createRuntimeEnvironment(prisma, {
+    projectId: other.project.id,
+    organizationId: other.organization.id,
+    type: "PREVIEW",
+  });
+  const repository = { repositoryOwner: "example", repositoryName: "original" };
+  const policy = { scope: "ANY" as const, scopeValue: null, additionalClaims: {} };
+  await replaceTrustedDeployConfiguration(
+    project.id,
+    {
+      repository,
+      grants: [
+        { runtimeEnvironmentId: production.id, type: "PRODUCTION", policy },
+        { runtimeEnvironmentId: staging.id, type: "STAGING", policy },
+      ],
+    },
+    prisma
+  );
+  const before = await prisma.trustedDeployEnvironment.findMany({ orderBy: { id: "asc" } });
+
+  await expect(
+    replaceTrustedDeployConfiguration(
+      project.id,
+      {
+        repository: { ...repository, repositoryName: "other" },
+        grants: [
+          { runtimeEnvironmentId: production.id, type: "PRODUCTION", policy },
+          { runtimeEnvironmentId: foreign.id, type: "PREVIEW", policy },
+        ],
+      },
+      prisma
+    )
+  ).rejects.toBeInstanceOf(TrustedDeploySettingsError);
+
+  const repositoryRow = await prisma.trustedDeployRepository.findFirstOrThrow({
+    where: { projectId: project.id },
+  });
+  expect(repositoryRow.repositoryName).toBe("original");
+  expect(await prisma.trustedDeployEnvironment.findMany({ orderBy: { id: "asc" } })).toEqual(
+    before
+  );
+});

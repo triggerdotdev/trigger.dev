@@ -79,7 +79,10 @@ vi.mock("~/services/rbac.server", async (importOriginal) => {
 
 import { postgresTest } from "@internal/testcontainers";
 import { signUserActorToken } from "@trigger.dev/rbac";
-import { loader as getConfig } from "~/routes/api.v1.projects.$projectRef.trusted-publishing";
+import {
+  action as replaceAction,
+  loader as getConfig,
+} from "~/routes/api.v1.projects.$projectRef.trusted-publishing";
 import { action as environmentAction } from "~/routes/api.v1.projects.$projectRef.trusted-publishing.environments.$env";
 import { action as repositoryAction } from "~/routes/api.v1.projects.$projectRef.trusted-publishing.repository";
 import {
@@ -318,6 +321,198 @@ describe("trusted publishing API", () => {
     expect(await prisma.trustedDeployRepository.count({ where: { projectId: project.id } })).toBe(
       0
     );
+  });
+
+  describe("atomic replace", () => {
+    const stagingPolicy = { scope: "ANY" };
+    const put = (projectRef: string, token: string, body: unknown) =>
+      call(replaceAction, "/trusted-publishing", { projectRef }, token, "PUT", body);
+
+    async function seedWithStaging(prisma: PrismaClient) {
+      const seeded = await seed(prisma);
+      const staging = await createRuntimeEnvironment(prisma, {
+        projectId: seeded.project.id,
+        organizationId: seeded.organization.id,
+        type: "STAGING",
+      });
+      return { ...seeded, staging };
+    }
+
+    const strip = (body: any) => ({
+      repository: { ...body.repository, updatedAt: undefined },
+      environments: Object.fromEntries(
+        Object.entries(body.environments).map(([name, grant]: [string, any]) => [
+          name,
+          grant ? { ...grant, updatedAt: undefined } : grant,
+        ])
+      ),
+    });
+
+    postgresTest("configures an unconfigured project in one call", async ({ prisma }) => {
+      const { project, token } = await seedWithStaging(prisma);
+      const result = await put(project.externalRef, token, {
+        repository,
+        environments: { staging: stagingPolicy, prod: policy },
+      });
+      expect(result.status).toBe(200);
+      expect(result.body.repository).toMatchObject(repository);
+      expect(result.body.environments.prod).toMatchObject({ enabled: true, ...policy });
+      expect(result.body.environments.staging).toMatchObject({
+        enabled: true,
+        scope: "ANY",
+        scopeValue: null,
+        additionalClaims: {},
+      });
+    });
+
+    postgresTest("replaces an existing configuration", async ({ prisma }) => {
+      const { project, token } = await seedWithStaging(prisma);
+      const projectRef = project.externalRef;
+      await put(projectRef, token, {
+        repository,
+        environments: { staging: stagingPolicy, prod: policy },
+      });
+
+      const replaced = await put(projectRef, token, {
+        repository: { ...repository, repositoryName: "other" },
+        environments: { prod: { scope: "TAG", scopeValue: "v*" } },
+      });
+      expect(replaced.status).toBe(200);
+      expect(replaced.body.repository.repositoryName).toBe("other");
+      expect(replaced.body.environments.staging).toBeNull();
+      expect(replaced.body.environments.prod).toMatchObject({
+        enabled: true,
+        scope: "TAG",
+        scopeValue: "v*",
+        additionalClaims: {},
+      });
+      expect(await prisma.trustedDeployEnvironment.count()).toBe(1);
+    });
+
+    postgresTest("sending the same body twice changes nothing", async ({ prisma }) => {
+      const { project, token } = await seedWithStaging(prisma);
+      const body = {
+        repository,
+        environments: { staging: stagingPolicy, prod: policy },
+      };
+      const first = await put(project.externalRef, token, body);
+      const second = await put(project.externalRef, token, body);
+      expect(second.status).toBe(200);
+      expect(strip(second.body)).toEqual(strip(first.body));
+      expect(second.body.environments.prod.enabled).toBe(true);
+      expect(second.body.environments.staging.enabled).toBe(true);
+    });
+
+    postgresTest("omitted, empty and null environments delete every grant", async ({ prisma }) => {
+      const { project, token } = await seedWithStaging(prisma);
+      const projectRef = project.externalRef;
+      const full = { repository, environments: { staging: stagingPolicy, prod: policy } };
+
+      await put(projectRef, token, full);
+      const empty = await put(projectRef, token, { repository, environments: {} });
+      expect(empty.status).toBe(200);
+      expect(empty.body.environments).toEqual({ staging: null, prod: null });
+
+      await put(projectRef, token, full);
+      const omitted = await put(projectRef, token, { repository });
+      expect(omitted.body.environments).toEqual({ staging: null, prod: null });
+
+      await put(projectRef, token, full);
+      const nulled = await put(projectRef, token, {
+        repository,
+        environments: { staging: null, prod: null },
+      });
+      expect(nulled.body.environments).toEqual({ staging: null, prod: null });
+      expect(await prisma.trustedDeployEnvironment.count()).toBe(0);
+      expect(await prisma.trustedDeployRepository.count()).toBe(1);
+    });
+
+    postgresTest("a missing environment changes nothing", async ({ prisma }) => {
+      const { project, token } = await seed(prisma);
+      const projectRef = project.externalRef;
+      await put(projectRef, token, { repository, environments: { prod: policy } });
+      const before = await call(getConfig, "/trusted-publishing", { projectRef }, token, "GET");
+
+      const result = await put(projectRef, token, {
+        repository: { ...repository, repositoryName: "other" },
+        environments: { prod: { scope: "ANY" }, staging: stagingPolicy },
+      });
+      expect(result.status).toBe(404);
+      expect(result.body.error).toBe("Environment staging not found");
+
+      const after = await call(getConfig, "/trusted-publishing", { projectRef }, token, "GET");
+      expect(after.body).toEqual(before.body);
+      expect(await prisma.trustedDeployEnvironment.count()).toBe(1);
+    });
+
+    postgresTest("invalid bodies change nothing", async ({ prisma }) => {
+      const { project, token } = await seedWithStaging(prisma);
+      const projectRef = project.externalRef;
+      await put(projectRef, token, { repository, environments: { prod: policy } });
+      const before = await call(getConfig, "/trusted-publishing", { projectRef }, token, "GET");
+      const moved = { ...repository, repositoryName: "other" };
+
+      const bodies = [
+        { repository: moved, environments: { staging: stagingPolicy, prod: { scope: "BRANCH" } } },
+        { repository: moved, environments: { prod: { ...policy, enabled: true } } },
+        { repository: moved, environments: { prod: { ...policy, additionalClaims: null } } },
+        { repository: moved, environments: { dev: stagingPolicy } },
+        { repository: moved, environments: { prod: policy }, extra: true },
+        { repository: { ...moved, enabled: true } },
+        { repository: { repositoryOwner: "bad owner", repositoryName: "x" } },
+        { environments: { prod: policy } },
+      ];
+      for (const body of bodies) {
+        expect((await put(projectRef, token, body)).status).toBe(400);
+      }
+      const invalidJson = await replaceAction({
+        request: new Request(
+          `https://api.trigger.dev/api/v1/projects/${projectRef}/trusted-publishing`,
+          {
+            method: "PUT",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: "{",
+          }
+        ),
+        params: { projectRef },
+        context: {},
+      } as any);
+      expect(invalidJson.status).toBe(400);
+
+      const after = await call(getConfig, "/trusted-publishing", { projectRef }, token, "GET");
+      expect(after.body).toEqual(before.body);
+    });
+
+    postgresTest("applies the same authorization as the other routes", async ({ prisma }) => {
+      const { project, user, production, patId, token } = await seed(prisma);
+      const projectRef = project.externalRef;
+      const body = { repository, environments: { prod: policy } };
+      const outsider = await createTestOrgProjectWithMember(prisma);
+      const outsiderToken = (await seedTestPAT(prisma, outsider.user.id)).token;
+
+      expect((await put(projectRef, outsiderToken, body)).status).toBe(404);
+
+      ctx.userActorUserId = user.id;
+      const bearer = await signUserActorToken("test-session-secret-for-trusted-publishing-api", {
+        userId: user.id,
+        client: "cli",
+        pat: patId,
+        environmentId: production.id,
+      });
+      expect((await put(projectRef, bearer, body)).status).toBe(403);
+
+      ctx.withoutManageProject = true;
+      expect((await put(projectRef, token, body)).status).toBe(403);
+
+      ctx.withoutManageProject = false;
+      ctx.enabled = false;
+      expect((await put(projectRef, token, body)).status).toBe(404);
+
+      expect(await prisma.trustedDeployRepository.count({ where: { projectId: project.id } })).toBe(
+        0
+      );
+      expect(await prisma.trustedDeployEnvironment.count()).toBe(0);
+    });
   });
 
   postgresTest("is hidden when trusted deploys are off", async ({ prisma }) => {
