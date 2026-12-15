@@ -4,7 +4,7 @@
 
 ## Migrations
 
-Goose-format SQL migrations live in `schema/`. Two rules below are load-bearing — both can block a deploy.
+Goose-format SQL migrations live in `schema/`. Three rules below are load-bearing — each can block a deploy.
 
 ### Rule 1: number to `max + 1`, never slot in
 
@@ -43,6 +43,19 @@ Equivalent forms for other DDL:
 - `CREATE MATERIALIZED VIEW IF NOT EXISTS …` / `DROP VIEW IF EXISTS …`
 
 ClickHouse supports `IF [NOT] EXISTS` on all of the above. Older migrations in this directory predate the rule and are not idempotent — leave them as-is unless you're explicitly hardening one.
+
+### Rule 3: one ALTER per table per migration
+
+On replicated ClickHouse, an ALTER returns once the replica that ran it has the new metadata, and the other replicas catch up a moment later. If the next statement in the same file changes the same table and reaches a replica that hasn't caught up, it fails with `CANNOT_ASSIGN_ALTER` (code 517). Goose stops without recording the migration, and a retry runs into the same race. Combine the changes into one ALTER:
+
+```sql
+-- +goose Up
+ALTER TABLE trigger_dev.your_table
+  DROP INDEX IF EXISTS old_index,
+  RESET SETTING some_setting;
+```
+
+A no-op ALTER, such as `DROP INDEX IF EXISTS` on an index that's already gone, still counts. Splitting the ALTERs into separate migration files doesn't help, because `goose up` applies pending files back to back. If the changes can't share one ALTER, end the earlier ALTER with `SETTINGS alter_sync = 2` so it waits until every replica has the new metadata (ClickHouse Cloud defaults to `0`, no wait). That covers metadata changes only. Partition operations (`REPLACE`, `ATTACH ... FROM`, `MOVE PARTITION`) ignore `alter_sync`, and the work of a mutation follows `mutations_sync`. A single-node dev or test ClickHouse never shows this, so a migration passing there doesn't prove it's safe.
 
 ## Naming Conventions
 
