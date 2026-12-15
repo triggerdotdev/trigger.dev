@@ -39,6 +39,22 @@ The chat surface works with Vercel AI SDK **v5, v6, or v7**; install whichever m
     </Note>
 
     <Tip>
+      Any Vercel AI SDK model works here, including OpenAI-compatible endpoints. For example, [Nodecode Cyber v1](https://nodecode.ai/cyber):
+
+      ```ts
+      import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+
+      const nodecode = createOpenAICompatible({
+        name: "nodecode",
+        baseURL: "https://api.nodecode.ai/v1",
+        apiKey: process.env.NODECODE_API_KEY,
+      });
+
+      // then: model: nodecode("nodecode-cyber-v1")
+      ```
+    </Tip>
+
+    <Tip>
       For a **custom** [`UIMessage`](https://sdk.vercel.ai/docs/reference/ai-sdk-core/ui-message) subtype (typed `data-*` parts, tool map, etc.), define the agent with [`chat.withUIMessage<...>().agent({...})`](/ai-chat/types) instead of `chat.agent`.
     </Tip>
 
