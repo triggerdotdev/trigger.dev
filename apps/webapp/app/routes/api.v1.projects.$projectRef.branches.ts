@@ -20,6 +20,10 @@ const ParamsSchema = z.object({
 
 type ParamsSchema = z.infer<typeof ParamsSchema>;
 
+const CreateBranchRequestBody = UpsertBranchRequestBody.extend({
+  createOnly: z.boolean().default(false),
+});
+
 // Defaults to "preview" so existing CLIs that don't send `env` keep working.
 const ListSearchParams = z.object({
   env: z.enum(["preview", "development"]).default("preview"),
@@ -97,12 +101,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json({ error: error.message }, { status: 400 });
   }
 
-  const parsed = UpsertBranchRequestBody.safeParse(body);
+  const parsed = CreateBranchRequestBody.safeParse(body);
   if (!parsed.success) {
     return json({ error: parsed.error.message }, { status: 400 });
   }
 
-  const { branch, env, git } = parsed.data;
+  const { branch, env, git, createOnly } = parsed.data;
 
   if (env === "development" && authenticationResult.type === "organizationAccessToken") {
     return json(
@@ -185,15 +189,19 @@ export async function action({ request, params }: ActionFunctionArgs) {
   }
 
   const service = new UpsertBranchService();
-  const result = await service.call(orgFilter, {
-    env,
-    branchName: branch,
-    projectId: project.id,
-    git,
-  });
+  const result = await service.call(
+    orgFilter,
+    {
+      env,
+      branchName: branch,
+      projectId: project.id,
+      git,
+    },
+    { createOnly }
+  );
 
   if (!result.success) {
-    return json({ error: result.error }, { status: 400 });
+    return json({ error: result.error }, { status: "conflict" in result ? 409 : 400 });
   }
 
   return json({

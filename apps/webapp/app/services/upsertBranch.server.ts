@@ -64,6 +64,13 @@ export function branchKey(
 export const branchSlugFor = (parentSlug: string, branchName: string) =>
   slug(`${parentSlug}-${branchName}`);
 
+const branchConflict = (branchName: string) => ({
+  success: false as const,
+  conflict: true as const,
+  limits: undefined,
+  error: `A branch named "${branchName}" already exists`,
+});
+
 export class UpsertBranchService {
   #prismaClient: PrismaClient;
   #runQueuePlacement: RunQueuePlacementService;
@@ -83,7 +90,10 @@ export class UpsertBranchService {
     // That would unify how we handle authorization and org/project membership checks. Also it would make the service layer queries simpler.
     orgFilter: OrgFilter,
     { projectId, env, branchName, git }: CreateBranchOptions,
-    { archiveToMakeRoom = true }: { archiveToMakeRoom?: boolean } = {}
+    {
+      archiveToMakeRoom = true,
+      createOnly = false,
+    }: { archiveToMakeRoom?: boolean; createOnly?: boolean } = {}
   ) {
     const parentEnvType = toBranchableEnvironmentType(env);
     // Dev branch creation is always user-scoped (org tokens are rejected upstream),
@@ -165,6 +175,21 @@ export class UpsertBranchService {
         };
       }
 
+      if (createOnly) {
+        const taken = await this.#prismaClient.runtimeEnvironment.findFirst({
+          where: {
+            ...branchKey(
+              parentEnvironment,
+              parentEnvironment.project.id,
+              branchSlugFor(parentEnvironment.slug, sanitizedBranchName)
+            ),
+            archivedAt: null,
+          },
+          select: { id: true },
+        });
+        if (taken) return branchConflict(sanitizedBranchName);
+      }
+
       // oxlint-disable-next-line trigger-flags/no-raw-org-flags -- only feeds run-queue placement, whose pins are globally locked, never a rule value.
       const { featureFlags: orgFeatureFlags, ...organization } = parentEnvironment.organization;
 
@@ -177,7 +202,7 @@ export class UpsertBranchService {
         newBranchName: sanitizedBranchName,
       });
       const autoArchivedBranches =
-        limits.isAtLimit && archiveToMakeRoom
+        limits.isAtLimit && archiveToMakeRoom && !createOnly
           ? await autoArchiveStaleDevBranches({
               prisma: this.#prismaClient,
               orgFilter,
@@ -249,6 +274,8 @@ export class UpsertBranchService {
           select: { id: true },
         })) !== null;
 
+      if (createOnly && branchExists) return branchConflict(sanitizedBranchName);
+
       // With placement on, a branch found above is only updated. The upsert below would create a
       // new, unplaced row if an archive renamed this branch since the check; if it's gone, it is
       // created like any new branch, fences first.
@@ -312,45 +339,51 @@ export class UpsertBranchService {
       }
 
       const now = new Date();
+      const createData: Prisma.RuntimeEnvironmentCreateInput = {
+        id: branchId,
+        slug: branchSlug,
+        apiKey,
+        pkApiKey,
+        rootApiKeyHiddenAt: now,
+        shortcode,
+        maximumConcurrencyLimit: parentEnvironment.maximumConcurrencyLimit,
+        paused: billingPause.paused,
+        pauseSource: billingPause.pauseSource,
+        organization: {
+          connect: {
+            id: parentEnvironment.organization.id,
+          },
+        },
+        project: {
+          connect: { id: parentEnvironment.project.id },
+        },
+        branchName: sanitizedBranchName,
+        type: parentEnvironment.type,
+        parentEnvironment: {
+          connect: { id: parentEnvironment.id },
+        },
+        orgMember: parentEnvironment.orgMemberId
+          ? { connect: { id: parentEnvironment.orgMemberId } }
+          : undefined,
+        git: git ?? undefined,
+      };
       const upsertBranch = (client: PrismaClientOrTransaction) =>
-        client.runtimeEnvironment.upsert({
-          where: branchWhere,
-          create: {
-            id: branchId,
-            slug: branchSlug,
-            apiKey,
-            pkApiKey,
-            rootApiKeyHiddenAt: now,
-            shortcode,
-            maximumConcurrencyLimit: parentEnvironment.maximumConcurrencyLimit,
-            paused: billingPause.paused,
-            pauseSource: billingPause.pauseSource,
-            organization: {
-              connect: {
-                id: parentEnvironment.organization.id,
+        createOnly
+          ? client.runtimeEnvironment.create({
+              data: createData,
+              include: { organization: true, project: true },
+            })
+          : client.runtimeEnvironment.upsert({
+              where: branchWhere,
+              create: createData,
+              update: {
+                git: git ?? undefined,
               },
-            },
-            project: {
-              connect: { id: parentEnvironment.project.id },
-            },
-            branchName: sanitizedBranchName,
-            type: parentEnvironment.type,
-            parentEnvironment: {
-              connect: { id: parentEnvironment.id },
-            },
-            orgMember: parentEnvironment.orgMemberId
-              ? { connect: { id: parentEnvironment.orgMemberId } }
-              : undefined,
-            git: git ?? undefined,
-          },
-          update: {
-            git: git ?? undefined,
-          },
-          include: {
-            organization: true,
-            project: true,
-          },
-        });
+              include: {
+                organization: true,
+                project: true,
+              },
+            });
       // The create connects relations, so Prisma runs this upsert as a read then an insert: a
       // concurrent request creating the same branch can land in between, and this insert then
       // fails on the branch's unique key. The second attempt finds the row that request created.
@@ -370,12 +403,24 @@ export class UpsertBranchService {
         if (!created) throw new Error("Branch upsert transaction returned no row");
         return created;
       };
-      const branch =
-        existingBranch ??
-        (await createBranch().catch((error: unknown) => {
+      let branch: Awaited<ReturnType<typeof createBranch>>;
+      if (existingBranch) {
+        branch = existingBranch;
+      } else if (createOnly) {
+        try {
+          branch = await createBranch();
+        } catch (error) {
+          if (isPrismaKnownError(error) && error.code === "P2002") {
+            return branchConflict(sanitizedBranchName);
+          }
+          throw error;
+        }
+      } else {
+        branch = await createBranch().catch((error: unknown) => {
           if (!isPrismaKnownError(error) || error.code !== "P2002") throw error;
           return createBranch();
-        }));
+        });
+      }
 
       // Only this call's create uses branchId, so any other id is a row someone else made.
       const alreadyExisted = branch.id !== branchId;
