@@ -74,12 +74,16 @@ async function agentToken(
 }
 
 /** A route that targets a project, like every PAT route the agent's token can reach. */
-function projectRoute(context: () => { projectId?: string; environmentId?: string }) {
+function projectRoute(
+  context: () => { projectId?: string; environmentId?: string },
+  options: { bindsTokenEnvironment?: true } = {}
+) {
   return createLoaderPATApiRoute(
     {
       params: z.object({ projectRef: z.string() }),
       context,
       authorization: { action: "read", resource: () => ({ type: "runs" }) },
+      ...options,
     },
     async ({ authentication }) =>
       json({ environmentId: authentication.userActor?.environmentId ?? null })
@@ -134,7 +138,20 @@ describe("user-actor environment claim through a PAT route builder", () => {
     mocks.authenticateUserActor.mockImplementation(async () => controllerResult(agentClaims()));
   });
 
-  it("hands the claim to the handler when the URL targets the claimed environment's project", async () => {
+  it("hands the claim to a handler that binds it when the URL targets the claimed environment's project", async () => {
+    const token = await agentToken();
+    mocks.findFirst.mockResolvedValue({ organizationId: "org_1", projectId: "proj_1" });
+
+    const result = await callRoute(
+      projectRoute(() => ({ projectId: "proj_1" }), { bindsTokenEnvironment: true }),
+      token
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body.environmentId).toBe(CLAIMED_ENVIRONMENT_ID);
+  });
+
+  it("fails closed on a project route that doesn't bind the claim", async () => {
     const token = await agentToken();
     mocks.findFirst.mockResolvedValue({ organizationId: "org_1", projectId: "proj_1" });
 
@@ -143,8 +160,12 @@ describe("user-actor environment claim through a PAT route builder", () => {
       token
     );
 
-    expect(result.status).toBe(200);
-    expect(result.body.environmentId).toBe(CLAIMED_ENVIRONMENT_ID);
+    expect(result.status).toBe(403);
+    expect(result.body).toMatchObject({
+      code: "forbidden_environment",
+      error: "This token is scoped to an environment this route doesn't name.",
+    });
+    expect(mocks.findFirst).not.toHaveBeenCalled();
   });
 
   it("fails closed when the URL targets another project", async () => {
@@ -152,7 +173,7 @@ describe("user-actor environment claim through a PAT route builder", () => {
     mocks.findFirst.mockResolvedValue({ organizationId: "org_1", projectId: "proj_1" });
 
     const result = await callRoute(
-      projectRoute(() => ({ projectId: "proj_other" })),
+      projectRoute(() => ({ projectId: "proj_other" }), { bindsTokenEnvironment: true }),
       token
     );
 
@@ -181,7 +202,7 @@ describe("user-actor environment claim through a PAT route builder", () => {
     mocks.findFirst.mockResolvedValue({ organizationId: "org_1", projectId: "proj_1" });
 
     const result = await callRoute(
-      projectRoute(() => ({ projectId: "proj_other" })),
+      projectRoute(() => ({ projectId: "proj_other" }), { bindsTokenEnvironment: true }),
       token
     );
 

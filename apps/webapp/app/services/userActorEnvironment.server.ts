@@ -81,7 +81,11 @@ export async function assertUserActorOrganizationAccess(
 export async function assertUserActorScope(
   userActor: UserActorClaims | undefined,
   scope: { organizationId?: string; projectId?: string; environmentId?: string },
-  route?: { identityOnly?: boolean; organizationScoped?: true | "tokenOrganization" }
+  route?: {
+    identityOnly?: boolean;
+    organizationScoped?: true | "tokenOrganization";
+    bindsTokenEnvironment?: boolean;
+  }
 ): Promise<void> {
   if (!userActor) return;
 
@@ -104,6 +108,10 @@ export async function assertUserActorScope(
   // A route naming nothing can't honour the claim, so it's unreachable unless identity-only.
   if (!scope.organizationId && !scope.projectId) {
     if (route?.identityOnly) return;
+    throw forbiddenEnvironment("This token is scoped to an environment this route doesn't name.");
+  }
+
+  if (!route?.bindsTokenEnvironment) {
     throw forbiddenEnvironment("This token is scoped to an environment this route doesn't name.");
   }
 

@@ -24,6 +24,7 @@ export const loader = createLoaderPATApiRoute(
     params: MonitoringAlertsParamsSchema,
     context: monitoringAlertsRouteContext,
     authorization: { action: "read", resource: alertsInAnyEnvironment },
+    bindsTokenEnvironment: true,
   },
   async ({ request, params, authentication, ability }) => {
     const query = MonitoringAlertsListQuerySchema.safeParse(

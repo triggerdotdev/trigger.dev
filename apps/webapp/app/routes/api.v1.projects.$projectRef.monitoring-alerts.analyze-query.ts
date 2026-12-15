@@ -21,6 +21,7 @@ export const action = createActionPATApiRoute(
     params: MonitoringAlertsParamsSchema,
     context: monitoringAlertsRouteContext,
     authorization: { action: "read", resource: alertsInAnyEnvironment },
+    bindsTokenEnvironment: true,
   },
   async ({ request, params, authentication }) => {
     let rawBody: unknown;

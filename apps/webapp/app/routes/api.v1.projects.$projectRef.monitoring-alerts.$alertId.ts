@@ -39,6 +39,7 @@ export const loader = createLoaderPATApiRoute(
     params: ParamsSchema,
     context: monitoringAlertsRouteContext,
     authorization: { action: "read", resource: alertsInAnyEnvironment },
+    bindsTokenEnvironment: true,
   },
   async ({ params, authentication, ability }) => {
     try {
@@ -88,6 +89,7 @@ export const action = createActionPATApiRoute(
     params: ParamsSchema,
     context: monitoringAlertsRouteContext,
     authorization: { action: "write", resource: alertsInAnyEnvironment },
+    bindsTokenEnvironment: true,
   },
   async ({ request, params, authentication, ability }) => {
     let rawBody: unknown;

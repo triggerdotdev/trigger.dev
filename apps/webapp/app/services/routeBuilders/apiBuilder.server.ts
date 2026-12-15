@@ -824,6 +824,7 @@ type PATRouteBuilderOptions<
         : undefined
     ) => AuthResource;
   };
+  bindsTokenEnvironment?: true;
 };
 
 type PATLoaderRouteBuilderOptions<
@@ -884,6 +885,7 @@ export function createLoaderPATApiRoute<
     context: contextFn,
     identityOnly,
     organizationScoped,
+    bindsTokenEnvironment,
     authorization,
   } = options;
 
@@ -988,7 +990,11 @@ export function createLoaderPATApiRoute<
             corsStrategy !== "none"
           );
         }
-        await assertUserActorScope(claims, ctx, { identityOnly, organizationScoped });
+        await assertUserActorScope(claims, ctx, {
+          identityOnly,
+          organizationScoped,
+          bindsTokenEnvironment,
+        });
         authenticationResult = { userId: uatAuth.userId, userActor: claims };
         notePersonalAccessTokenAuthentication(request, authenticationResult);
         ability = uatAuth.ability;
@@ -1167,6 +1173,7 @@ export function createActionPATApiRoute<
     corsStrategy = "none",
     context: contextFn,
     authorization,
+    bindsTokenEnvironment,
     method,
     maxContentLength,
   } = options;
@@ -1269,7 +1276,7 @@ export function createActionPATApiRoute<
             corsStrategy !== "none"
           );
         }
-        await assertUserActorScope(claims, ctx);
+        await assertUserActorScope(claims, ctx, { bindsTokenEnvironment });
         authenticationResult = { userId: uatAuth.userId, userActor: claims };
         notePersonalAccessTokenAuthentication(request, authenticationResult);
         ability = uatAuth.ability;

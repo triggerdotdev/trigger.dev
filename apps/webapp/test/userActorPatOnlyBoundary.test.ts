@@ -226,7 +226,6 @@ postgresTest(
       await prisma.projectAlertChannel.count({ where: { projectId: seeded.project.id } })
     ).toBe(0);
 
-    // Refused: the alert channel route is PAT-only even when the cap covers it.
     const writeToken = await signUserActorToken(SESSION_SECRET, {
       userId: seeded.user.id,
       client: "dashboard-agent",
@@ -234,7 +233,20 @@ postgresTest(
       cap: [...READ_ONLY_CAP, "write:alerts"],
     });
     const writeMutation = await createAlertChannel(writeToken, seeded.project.externalRef);
-    expect(writeMutation.status).toBe(401);
+    expect(writeMutation.status).toBe(403);
+    expect(writeMutation.body).toMatchObject({ code: "forbidden_environment" });
+
+    // Refused: the alert channel route is PAT-only even when the cap covers it.
+    const claimlessWriteToken = await signUserActorToken(SESSION_SECRET, {
+      userId: seeded.user.id,
+      client: "mcp",
+      cap: [...READ_ONLY_CAP, "write:alerts"],
+    });
+    const claimlessWriteMutation = await createAlertChannel(
+      claimlessWriteToken,
+      seeded.project.externalRef
+    );
+    expect(claimlessWriteMutation.status).toBe(401);
     expect(
       await prisma.projectAlertChannel.count({ where: { projectId: seeded.project.id } })
     ).toBe(0);

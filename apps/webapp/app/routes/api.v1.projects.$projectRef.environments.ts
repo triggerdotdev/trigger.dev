@@ -34,6 +34,7 @@ export const loader = createLoaderPATApiRoute(
     },
     organizationScoped: true,
     authorization: { action: "read", resource: () => ({ type: "environments" }) },
+    bindsTokenEnvironment: true,
   },
   async ({ params, authentication }) => {
     const project = await findProjectByRef(params.projectRef, authentication.userId);

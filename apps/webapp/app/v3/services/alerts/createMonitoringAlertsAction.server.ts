@@ -133,6 +133,7 @@ export function createMonitoringAlertsAction(
       params: MonitoringAlertsParamsSchema,
       context: monitoringAlertsRouteContext,
       authorization: { action: "write", resource: alertsInAnyEnvironment },
+      bindsTokenEnvironment: true,
     },
     async ({ request, params, authentication, ability }) => {
       let rawBody: unknown;
