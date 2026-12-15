@@ -3,7 +3,6 @@ import type {
   DeploymentAccessController,
   DeploymentAccessDecision,
   DeploymentAccessPlugin,
-  DeploymentIntegrationAccess,
   SlidingWindowHitResult,
 } from "@trigger.dev/plugins";
 import { Ratelimit } from "@upstash/ratelimit";
@@ -156,72 +155,6 @@ export class DeploymentAccessError extends ServiceValidationError {
 
 export function deniedMessage(decision: Extract<DeploymentAccessDecision, { allowed: false }>) {
   return decision.message ?? DEFAULT_DENIED_MESSAGE;
-}
-
-/** Whether the organization may start a new connection to each integration. */
-export async function integrationAccess(
-  organizationId: string,
-  source: ControllerSource = {}
-): Promise<DeploymentIntegrationAccess> {
-  try {
-    const controller = await resolveController(source);
-    if (!controller) return { github: true, vercel: true };
-    return await controller.integrationAccess(organizationId);
-  } catch (error) {
-    logger.error("Integration access check failed", {
-      organizationId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { github: false, vercel: false };
-  }
-}
-
-export async function canConnectIntegration(
-  organizationId: string,
-  integration: keyof DeploymentIntegrationAccess,
-  source: ControllerSource = {}
-): Promise<boolean> {
-  return (await integrationAccess(organizationId, source))[integration];
-}
-
-/**
- * Which integration panels a project shows. An organization that can't start new connections
- * keeps the panel for a connection it already has, so it can still inspect and disconnect it.
- */
-export async function resolveIntegrationAccess(
-  organizationId: string,
-  projectId: string,
-  { client = prisma, ...source }: ControllerSource & { client?: PrismaClientOrTransaction } = {}
-): Promise<DeploymentIntegrationAccess> {
-  const access = await integrationAccess(organizationId, source);
-  if (access.github && access.vercel) return access;
-
-  const [githubRepository, vercelProject] = await Promise.all([
-    access.github
-      ? null
-      : client.connectedGithubRepository.findFirst({
-          where: {
-            projectId,
-            repository: { installation: { deletedAt: null, suspendedAt: null } },
-          },
-          select: { id: true },
-        }),
-    access.vercel
-      ? null
-      : client.organizationProjectIntegration.findFirst({
-          where: {
-            projectId,
-            deletedAt: null,
-            organizationIntegration: { service: "VERCEL", deletedAt: null },
-          },
-          select: { id: true },
-        }),
-  ]);
-
-  return {
-    github: access.github || githubRepository !== null,
-    vercel: access.vercel || vercelProject !== null,
-  };
 }
 
 // The sliding-window counter the plugin uses for per-organization limits. One Redis client and

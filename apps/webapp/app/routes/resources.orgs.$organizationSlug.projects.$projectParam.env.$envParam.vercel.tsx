@@ -46,7 +46,11 @@ import {
   type VercelOnboardingData,
   VercelSettingsPresenter,
 } from "~/presenters/v3/VercelSettingsPresenter.server";
-import { canConnectIntegration, resolveIntegrationAccess } from "~/v3/deploymentAccess.server";
+import {
+  CARD_REQUIRED_TO_CONNECT_MESSAGE,
+  canConnectIntegration,
+  resolveIntegrationAccess,
+} from "~/v3/integrationAccess.server";
 import { logger } from "~/services/logger.server";
 import { rbac } from "~/services/rbac.server";
 import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
@@ -454,8 +458,8 @@ export const action = dashboardAction(
       case "select-vercel-project": {
         const { vercelProjectId, vercelProjectName } = submission.value;
 
-        if (!(await canConnectIntegration(project.organizationId, "vercel"))) {
-          return json({ error: "Failed to connect Vercel project. Please try again." });
+        if (!(await canConnectIntegration(project.organizationId))) {
+          return json({ error: CARD_REQUIRED_TO_CONNECT_MESSAGE });
         }
 
         const selectResult = await fromPromise(

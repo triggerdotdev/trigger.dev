@@ -49,9 +49,6 @@ export type DeploymentAccessDecision =
       message?: string;
     };
 
-/** Whether the organization may start a new connection to each integration. */
-export type DeploymentIntegrationAccess = { github: boolean; vercel: boolean };
-
 /** The organization's billing status, as the host's billing client reports it. */
 export type DeploymentAccessBillingStatus = "paying" | "non_paying" | "unknown" | "not_configured";
 
@@ -76,7 +73,6 @@ export type DeploymentAccessPluginConfig = {
 
 export interface DeploymentAccessController {
   checkDeploy(check: DeploymentAccessCheck): Promise<DeploymentAccessDecision>;
-  integrationAccess(organizationId: string): Promise<DeploymentIntegrationAccess>;
   /**
    * Whether the organization has an override that hasn't expired and changes its deploy access.
    * Optional: a plugin without it reports none.

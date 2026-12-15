@@ -7,7 +7,7 @@ import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { newOrganizationPath } from "~/utils/pathBuilder";
 import { logger } from "~/services/logger.server";
 import { sanitizeRedirectPath } from "~/utils";
-import { canConnectIntegration } from "~/v3/deploymentAccess.server";
+import { canConnectIntegration } from "~/v3/integrationAccess.server";
 
 const QuerySchema = z.object({
   org_slug: z.string(),
@@ -56,7 +56,7 @@ export const loader = dashboardLoader(
       throw redirect(newOrganizationPath());
     }
 
-    if (!(await canConnectIntegration(org.id, "github"))) {
+    if (!(await canConnectIntegration(org.id))) {
       throw redirect(redirect_to);
     }
 

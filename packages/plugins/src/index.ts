@@ -251,7 +251,6 @@ export type {
   DeploymentAccessPlugin,
   DeploymentAccessPluginConfig,
   DeploymentAccessStage,
-  DeploymentIntegrationAccess,
   DeploymentPlacement,
   SlidingWindowHitResult,
 } from "./deploymentAccess.js";

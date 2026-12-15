@@ -11,7 +11,10 @@ import { tryCatch } from "@trigger.dev/core";
 import { $replica } from "~/db.server";
 import { requireUser } from "~/services/session.server";
 import { sanitizeRedirectPath } from "~/utils";
-import { canConnectIntegration } from "~/v3/deploymentAccess.server";
+import {
+  CARD_REQUIRED_TO_CONNECT_MESSAGE,
+  canConnectIntegration,
+} from "~/v3/integrationAccess.server";
 
 const QuerySchema = z.discriminatedUnion("setup_action", [
   z.object({
@@ -106,15 +109,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   switch (callbackData.setup_action) {
     case "install": {
-      if (!(await canConnectIntegration(organizationId, "github"))) {
-        logger.info(
-          "GitHub App installation refused: GitHub isn't available for this organization",
-          {
-            organizationId,
-          }
-        );
+      if (!(await canConnectIntegration(organizationId))) {
+        logger.info("GitHub App installation refused: the organization needs a verified card", {
+          organizationId,
+        });
         return consumingSession(
-          await redirectWithErrorMessage(redirectTo, request, "Failed to install GitHub app")
+          await redirectWithErrorMessage(redirectTo, request, CARD_REQUIRED_TO_CONNECT_MESSAGE)
         );
       }
 

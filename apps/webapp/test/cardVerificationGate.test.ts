@@ -143,7 +143,6 @@ describe("hasActiveDeployAccessOverride", () => {
   const controller =
     (hasActiveOverride?: DeploymentAccessController["hasActiveOverride"]) => async () => ({
       checkDeploy: vi.fn(),
-      integrationAccess: vi.fn(),
       hasActiveOverride,
     });
 

@@ -80,9 +80,6 @@ containerTest(
           message: `This deployment registers ${check.taskCount} tasks, more than allowed.`,
         };
       },
-      async integrationAccess() {
-        return { github: true, vercel: true };
-      },
     };
 
     const service = new CreateDeploymentBackgroundWorkerServiceV4(

@@ -18,10 +18,17 @@ import { Select, SelectItem } from "~/components/primitives/Select";
 import { ButtonSpinner } from "~/components/primitives/Spinner";
 import { prisma } from "~/db.server";
 import { logger } from "~/services/logger.server";
-import { canConnectIntegration } from "~/v3/deploymentAccess.server";
+import {
+  CARD_REQUIRED_TO_CONNECT_MESSAGE,
+  canConnectIntegration,
+} from "~/v3/integrationAccess.server";
 import { logout, requireUserId } from "~/services/session.server";
 import { ssoRedirectForEmail } from "~/services/ssoAutoDiscovery.server";
-import { confirmBasicDetailsPath, newProjectPath } from "~/utils/pathBuilder";
+import {
+  confirmBasicDetailsPath,
+  newProjectPath,
+  v3ProjectSettingsIntegrationsPath,
+} from "~/utils/pathBuilder";
 import { redirectWithErrorMessage } from "~/models/message.server";
 import { generateVercelOAuthState } from "~/v3/vercel/vercelOAuthState.server";
 import { pageMeta } from "~/utils/pageTitle";
@@ -276,8 +283,14 @@ export async function action({ request }: ActionFunctionArgs) {
     return json({ error: "Project not found" }, { status: 404 });
   }
 
-  if (!(await canConnectIntegration(project.organizationId, "vercel"))) {
-    return json({ error: "Couldn't connect this project to Vercel." }, { status: 403 });
+  // The picker doesn't render action errors: send the user to the project's Integrations page,
+  // which shows the card prompt.
+  if (!(await canConnectIntegration(project.organizationId))) {
+    return redirectWithErrorMessage(
+      v3ProjectSettingsIntegrationsPath(project.organization, project, { slug: "prod" }),
+      request,
+      CARD_REQUIRED_TO_CONNECT_MESSAGE
+    );
   }
 
   const environment = await prisma.runtimeEnvironment.findFirst({

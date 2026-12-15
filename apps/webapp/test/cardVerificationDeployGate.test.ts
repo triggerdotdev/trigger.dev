@@ -87,9 +87,6 @@ function accessController(decision: DeploymentAccessDecision): DeploymentAccessC
     async checkDeploy() {
       return decision;
     },
-    async integrationAccess() {
-      return { github: true, vercel: true };
-    },
   };
 }
 

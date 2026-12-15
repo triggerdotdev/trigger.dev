@@ -9,7 +9,7 @@ import { shouldSelectDeploymentOnboarding } from "~/utils/deploymentOnboarding";
 import { atomicProductionDeploymentUrl } from "./atomicProductionDeployment.server";
 import { findOnboardingDeployment } from "./deploymentOnboarding.server";
 import { deploymentOnboardingEnabled } from "./deploymentOnboardingEnabled.server";
-import { canConnectIntegration } from "../deploymentAccess.server";
+import { canConnectIntegration } from "../integrationAccess.server";
 
 /**
  * Shared resolution of the GitHub first-deployment onboarding, so the deployments list and the
@@ -46,7 +46,7 @@ export async function resolveDeploymentOnboardingUi({
   // Resolve activation before project auth, first-build reads or platform setup.
   const deployNowEnabled = await deploymentOnboardingEnabled(organizationId, client);
   const githubConnectAvailable =
-    environmentType === "DEVELOPMENT" || (await canConnectIntegration(organizationId, "github"));
+    environmentType === "DEVELOPMENT" || (await canConnectIntegration(organizationId));
   const inactive = {
     canDeployNow: false,
     deployNowEnabled,

@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { typedjson, useTypedFetcher, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { InlineCode } from "~/components/code/InlineCode";
+import { IntegrationsCardRequired } from "~/components/integrations/IntegrationsCardRequired";
 import { Button } from "~/components/primitives/Buttons";
 import { FormError } from "~/components/primitives/FormError";
 import { Input } from "~/components/primitives/Input";
@@ -33,7 +34,7 @@ import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashb
 import { EnvironmentParamSchema, v3BillingPath, vercelResourcePath } from "~/utils/pathBuilder";
 import { throwPermissionDenied } from "~/utils/permissionDenied";
 import { type BuildSettings } from "~/v3/buildSettings";
-import { resolveIntegrationAccess } from "~/v3/deploymentAccess.server";
+import { resolveIntegrationAccess } from "~/v3/integrationAccess.server";
 import { findProjectBySlug } from "~/models/project.server";
 import { GitHubSettingsPanel } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.github";
 import type { loader as vercelLoader } from "../resources.orgs.$organizationSlug.projects.$projectParam.env.$envParam.vercel";
@@ -103,7 +104,7 @@ export const loader = dashboardLoader(
     const access =
       project && context.organizationId
         ? await resolveIntegrationAccess(context.organizationId, project.id)
-        : { github: true, vercel: true };
+        : { github: true, vercel: true, cardRequired: false };
 
     return typedjson({
       githubAppConfigured: gitHubApp.enabled,
@@ -111,6 +112,8 @@ export const loader = dashboardLoader(
       buildSettings,
       vercelIntegrationEnabled: OrgIntegrationRepository.isVercelSupported && access.vercel,
       canManageBuildSettings,
+      integrationsNeedCard:
+        access.cardRequired && (gitHubApp.enabled || OrgIntegrationRepository.isVercelSupported),
     });
   }
 );
@@ -211,6 +214,7 @@ export default function IntegrationsSettingsPage() {
     buildSettings,
     vercelIntegrationEnabled,
     canManageBuildSettings,
+    integrationsNeedCard,
   } = useTypedLoaderData<typeof loader>();
   const project = useProject();
   const organization = useOrganization();
@@ -352,6 +356,12 @@ export default function IntegrationsSettingsPage() {
   return (
     <>
       <SettingsContainer className="md:mt-6">
+        {integrationsNeedCard && (
+          <SettingsSection>
+            <IntegrationsCardRequired organization={organization} />
+          </SettingsSection>
+        )}
+
         {githubAppEnabled && (
           <SettingsSection>
             <SettingsHeader title="Git settings" />

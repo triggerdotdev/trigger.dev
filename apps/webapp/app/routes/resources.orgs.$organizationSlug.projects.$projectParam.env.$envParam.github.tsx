@@ -73,7 +73,11 @@ import { findProjectBySlug } from "~/models/project.server";
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
 import { env } from "~/env.server";
 import { GitHubSettingsPresenter } from "~/presenters/v3/GitHubSettingsPresenter.server";
-import { canConnectIntegration, resolveIntegrationAccess } from "~/v3/deploymentAccess.server";
+import {
+  CARD_REQUIRED_TO_CONNECT_MESSAGE,
+  canConnectIntegration,
+  resolveIntegrationAccess,
+} from "~/v3/integrationAccess.server";
 import { ignorePatternLimits } from "~/v3/github/ignorePatternLimits.server";
 import { logger } from "~/services/logger.server";
 import { triggerInitialDeployment } from "~/services/platform.v3.server";
@@ -316,13 +320,8 @@ export const action = dashboardAction(
     if (actionType === "connect-repo") {
       const { repositoryId, installationId } = submission.value;
 
-      if (!(await canConnectIntegration(organizationId, "github"))) {
-        return redirectWithMessage(
-          request,
-          redirectUrl,
-          "Failed to connect GitHub repository",
-          "error"
-        );
+      if (!(await canConnectIntegration(organizationId))) {
+        return redirectWithMessage(request, redirectUrl, CARD_REQUIRED_TO_CONNECT_MESSAGE, "error");
       }
 
       const resultOrFail = await projectSettingsService.connectGitHubRepo(
