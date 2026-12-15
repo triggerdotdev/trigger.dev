@@ -43,3 +43,7 @@ To run a subscriber only for some events, add a [filter](/webhooks/filters) on `
 ## Endpoint validation
 
 The endpoint answers Discord's verified PING with an empty `204`, so the PING creates no delivery or run.
+
+## Example project
+
+[Run a Discord support agent that answers questions and files reviewed bug reports](/guides/example-projects/discord-support-desk) starts onboarding on each `APPLICATION_AUTHORIZED` event. Its agent answers `/ask` from Markdown docs and waits for a moderator before filing a bug report on GitHub.

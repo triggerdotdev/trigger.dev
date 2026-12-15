@@ -1,0 +1,152 @@
+---
+title: "Run a Discord support agent that answers questions and files reviewed bug reports"
+sidebarTitle: "Discord support desk"
+description: "Use Discord's install webhook and a signed Gateway bot to run a Trigger.dev support agent that answers /ask from your docs and waits for a moderator before filing a bug report on GitHub."
+---
+
+In this guide, you run a Discord support bot, built by Eugene Musebe, for Relay Finch, a made-up SDK. Installing the app starts a task that registers `/ask`. An AI agent answers questions from Markdown docs, and `/report` drafts a bug report that waits for a moderator before it becomes a GitHub issue.
+
+The guide has 3 parts:
+
+1. **[Set up the project](#set-up-the-project):** clone the example, create the Discord app and start the dev worker.
+2. **[Connect the Discord install webhook](#connect-the-discord-install-webhook):** send `APPLICATION_AUTHORIZED` events to Trigger.dev and install the app.
+3. **[Ask a question and review a bug report](#ask-a-question-and-review-a-bug-report):** start the bot, use `/ask`, and approve a `/report` draft.
+
+The code is in the [discord-support-desk repo](https://github.com/musebe/discord-support-desk).
+
+## Prerequisites
+
+- A [Trigger.dev](https://cloud.trigger.dev) project and Node.js 24.17 or later
+- A [Discord](https://discord.com/developers/applications) app and a test server
+- An [AI Gateway](https://vercel.com/docs/ai-gateway) API key
+
+<Note>
+  The example runs only on your local dev worker. Onboarding, reviews and the digest stop in any other
+  environment, because they keep state in SQLite files under `.relay-finch/`.
+</Note>
+
+## Set up the project
+
+**1. Clone the example**
+
+```bash
+git clone https://github.com/musebe/discord-support-desk.git
+cd discord-support-desk
+npm ci
+cp .env.example .env
+npm exec -- trigger login
+```
+
+Set `TRIGGER_PROJECT_REF` in `.env` to your project ref.
+
+**2. Create the Discord app**
+
+In the Discord Developer Portal, copy the app's **Application ID** from **General Information** into `DISCORD_APPLICATION_ID`. On the **Bot** page, choose **Reset Token** and copy the token into `DISCORD_BOT_TOKEN`. With **Developer Mode** on in Discord, copy your test server and support channel IDs into `DISCORD_GUILD_ID` and `DISCORD_SUPPORT_CHANNEL_ID`.
+
+**3. Start the dev worker**
+
+```bash
+npm run trigger:dev
+```
+
+The `discord-install` and `discord-support` endpoints appear on the **Webhooks** page.
+
+## Connect the Discord install webhook
+
+**1. Set the public key first**
+
+Copy the **Public Key** from **General Information**. In Trigger.dev, open `discord-install`, choose **Set public key** and paste it. Discord sends a signed PING when you save the URL in the next step, and the endpoint can only answer once the key is set.
+
+**2. Save the endpoint URL in Discord**
+
+On the app's **Webhooks** page, paste the `discord-install` URL as the **Endpoint URL**, turn **Events** on and select `APPLICATION_AUTHORIZED`. The PING gets an empty `204` and creates no delivery.
+
+Leave the **Interactions Endpoint URL** blank, so commands and button clicks reach the bot over the Gateway.
+
+**3. Install the app**
+
+On the **Installation** page, select **Guild Install** and **Discord Provided Link**. Under **Default Install Settings**, give **Guild Install** the `bot` and `applications.commands` scopes and the **View Channel**, **Send Messages**, **Embed Links** and **Send Messages in Threads** permissions before installing. Then add the app to your test server with the link.
+
+An `APPLICATION_AUTHORIZED` delivery starts a `support-onboarding` run immediately, and **Relay Finch support is ready** appears in the channel. If channel-specific permission overrides blocked the welcome message, grant the bot access to the support channel and replay the delivery from the `discord-install` endpoint's **Deliveries** tab.
+
+## Ask a question and review a bug report
+
+**1. Connect the bot**
+
+Copy the `discord-support` URL into `SUPPORT_WEBHOOK_URL`. Generate a secret with `openssl rand -hex 32`, choose **Set signing secret** on the endpoint, and put the same value in `SUPPORT_WEBHOOK_SECRET`. Create a reviewer role, assign it to yourself, and fill in the rest:
+
+```bash .env
+RELAY_FINCH_REPLY_MODE=model     # fixture posts a fixed answer with no model call
+AI_GATEWAY_API_KEY=
+RELAY_FINCH_REVIEW_MODE=preview  # github files approved reports as issues
+DISCORD_REVIEWER_ROLE_ID=
+```
+
+Restart `npm run trigger:dev`, then start the bot in a second terminal:
+
+```bash
+npm run discord:dev
+```
+
+**2. Ask a question**
+
+Run `/ask` with "What happens when my receiver returns 429 with Retry-After: 15?". The bot forwards a signed event to `discord-support`, which starts the `relay-finch-support` agent. Its trace shows a `readRelayFinchDocs` tool call, and the reply cites the retries guide. Top-level `/ask` commands each start a new session. Run `/ask` inside a thread of the support channel, and later `/ask` commands in that thread reach the same agent session.
+
+**3. Approve a bug report**
+
+Run `/report` with "Attempt 1 for delivery rf_delivery_demo returned HTTP 429 with Retry-After: 15. Attempt 2 returned HTTP 204. The receiver then saw another request labeled attempt 2 for the same delivery ID. I expected delivery to stop after the 204."
+
+The `discord-review` run posts a draft with **Approve** and **Reject** buttons and waits. The waiter shows on the endpoint's **Waiters** tab, and the run shows as **Executing** because the dev worker keeps it alive (a deployed run would suspend). Choose **Approve**. The decision delivery shows a **Waiting runs** row, and the run resumes and updates the card. Only the reviewer role can decide, and the review expires after 10 minutes.
+
+To file real issues, set `GITHUB_OWNER`, `GITHUB_REPO` and a `GITHUB_TOKEN` with Issues read and write access on a test repository, then set `RELAY_FINCH_REVIEW_MODE=github`.
+
+## How it works
+
+The bot signs each interaction with HMAC-SHA256. A [custom provider](/webhooks/custom-providers) checks the signature and deduplicates on the interaction ID:
+
+```ts src/trigger/discord-support.ts
+export const discordSupport = webhooks.endpoint.define({
+  id: "discord-support",
+  source: webhooks.custom<DiscordSupportEvent>({
+    scheme: "hmac",
+    algorithm: "sha256",
+    encoding: "hex",
+    signatureHeader: "x-webhook-signature",
+    signingString: "raw",
+    idempotencyField: { from: "body", name: "id" }, // the Discord interaction ID
+  }),
+});
+```
+
+The review task creates a [waiter](/webhooks/waiters) before it posts the buttons, so no click arrives before something is listening:
+
+```ts src/trigger/discord-review.ts
+const waiter = await webhooks.waiter.create(discordSupport, {
+  match: { "event.eventType": "review.decision", "event.reviewId": reviewId },
+  filter: "event.decision in ['approve', 'reject']",
+  timeout: "10m",
+  idempotencyKey: waiterKey, // a retried run reuses the same waiter
+});
+await postDiscordReview(channelId, reviewId, review.draft);
+const result = await webhooks.waiter.wait(waiter);
+```
+
+Before calling GitHub, the task records the write in SQLite, so a retry or replay looks up the existing issue instead of filing a second one.
+
+## Post a weekly support digest
+
+`weekly-support-digest` runs on Mondays at 9 a.m. (Africa/Nairobi) and summarizes the previous week's topics, reports and issues. To preview a fixed week, pass the same project ref you set in `.env` (`tasks trigger` doesn't read `TRIGGER_PROJECT_REF` from `.env`):
+
+```bash
+npm exec -- trigger tasks trigger support-digest --project-ref proj_xxxxxxxx --wait \
+  --payload '{"start":"2026-11-23","end":"2026-11-30"}'
+```
+
+Add `"publish":true` to post it in the channel.
+
+## Next steps
+
+- [Discord webhooks](/webhooks/providers/discord): endpoint setup and signature checks
+- [Waiters](/webhooks/waiters): pause a run until a matching webhook arrives
+- [Channels](/webhooks/channels): turn a webhook endpoint into a chat surface for an agent
+- To deploy, move the SQLite state to a hosted database and remove the tasks' `DEVELOPMENT` checks
