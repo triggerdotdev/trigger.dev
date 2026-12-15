@@ -33,7 +33,12 @@ containerTestWithIsolatedRedis(
     });
     await using _cleanup = { [Symbol.asyncDispose]: () => engine.quit() };
     const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
-    await setupBackgroundWorker(engine, environment, ["legacy", "signing-failure", "strict"]);
+    await setupBackgroundWorker(engine, environment, [
+      "legacy",
+      "signing-failure",
+      "strict",
+      "rootless",
+    ]);
     const worker = new AuthenticatedWorkerInstance({
       prisma,
       engine,
@@ -127,5 +132,13 @@ containerTestWithIsolatedRedis(
       runTokenReport: { expiresAt: 0, trigger: "heartbeat" },
     });
     expect(refreshed.runToken).toBeTruthy();
+
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: { apiKey: null },
+    });
+    const rootless = await worker.startRunAttempt(await dequeue("rootless", 4));
+    expect(rootless.envVars).not.toHaveProperty("TRIGGER_SECRET_KEY");
+    expect(rootless.envVars.TRIGGER_RUN_TOKEN).toBeTruthy();
   }
 );

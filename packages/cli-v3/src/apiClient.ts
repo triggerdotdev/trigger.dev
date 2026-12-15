@@ -565,7 +565,7 @@ export class CliApiClient {
     }
 
     return wrapZodFetch(
-      GetProjectEnvResponse,
+      GetProjectEnvResponse.required({ apiKey: true }),
       `${this.apiURL}/api/v1/projects/${projectRef}/${env}/deploy-key`,
       { method: "POST", headers: this.getHeaders() }
     );

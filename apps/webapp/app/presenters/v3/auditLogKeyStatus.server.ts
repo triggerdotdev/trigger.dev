@@ -59,7 +59,7 @@ export async function auditLogKeyStatus(
         where: { id: reference.id, organizationId },
         select: { apiKey: true },
       });
-      return environment && !environment.apiKey.endsWith(reference.last4)
+      return environment && !environment.apiKey?.endsWith(reference.last4)
         ? { lastUsedAt: null, end: { reason: "revoked", at: null, workedUntil: null } }
         : null;
     }

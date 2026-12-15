@@ -3,8 +3,6 @@ import { environmentFullTitle } from "~/components/environments/EnvironmentLabel
 import { $replica } from "~/db.server";
 import { regenerateApiKey } from "~/models/api-key.server";
 import { jsonWithErrorMessage, jsonWithSuccessMessage } from "~/models/message.server";
-import { VercelIntegrationRepository } from "~/models/vercelIntegration.server";
-import { logger } from "~/services/logger.server";
 import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 
 const ParamsSchema = z.object({
@@ -53,7 +51,6 @@ export const action = dashboardAction(
     }
 
     const formData = await request.formData();
-    const syncToVercel = formData.get("syncToVercel") === "on";
     const revokeImmediately = formData.get("previousKey") === "revoke";
 
     try {
@@ -63,15 +60,6 @@ export const action = dashboardAction(
         revokeImmediately,
         allowHidden: true,
       });
-
-      // Sync the regenerated API key to Vercel only when requested and not for DEVELOPMENT
-      if (syncToVercel && updatedEnvironment.type !== "DEVELOPMENT") {
-        await syncApiKeyToVercel(
-          updatedEnvironment.projectId,
-          updatedEnvironment.type as "PRODUCTION" | "STAGING" | "PREVIEW",
-          updatedEnvironment.apiKey
-        );
-      }
 
       return jsonWithSuccessMessage(
         { ok: true },
@@ -89,27 +77,3 @@ export const action = dashboardAction(
     }
   }
 );
-
-/**
- * Sync the API key to Vercel.
- * Errors are logged but won't fail the API key regeneration.
- */
-async function syncApiKeyToVercel(
-  projectId: string,
-  environmentType: "PRODUCTION" | "STAGING" | "PREVIEW" | "DEVELOPMENT",
-  apiKey: string
-): Promise<void> {
-  const result = await VercelIntegrationRepository.syncSingleApiKeyToVercel({
-    projectId,
-    environmentType,
-    apiKey,
-  });
-
-  if (result.isErr()) {
-    logger.warn("syncSingleApiKeyToVercel returned failure", {
-      projectId,
-      environmentType,
-      error: result.error.message,
-    });
-  }
-}

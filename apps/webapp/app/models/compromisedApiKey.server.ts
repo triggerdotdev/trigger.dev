@@ -150,7 +150,7 @@ export async function respondToCompromisedRootApiKey(
     select: { id: true, type: true, organizationId: true, projectId: true, apiKey: true },
   });
 
-  if (!environment) {
+  if (!environment?.apiKey) {
     return { outcome: "not_current" };
   }
 
@@ -172,7 +172,7 @@ export async function respondToCompromisedRootApiKey(
       const [current] = await tx.$queryRaw<Array<{ apiKey: string }>>`
         SELECT "apiKey"
         FROM "public"."RuntimeEnvironment"
-        WHERE "id" = ${environment.id}
+        WHERE "id" = ${environment.id} AND "apiKey" IS NOT NULL
         FOR UPDATE
       `;
 

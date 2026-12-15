@@ -14,10 +14,10 @@ import {
 export type PublicJwtEnvironment = {
   id: string;
   projectId: string;
-  apiKey: string;
+  apiKey: string | null;
   organization?: { featureFlags: unknown };
   parentEnvironmentId?: string | null;
-  parentEnvironment?: { id: string; apiKey: string } | null;
+  parentEnvironment?: { id: string; apiKey: string | null } | null;
 };
 
 /**
@@ -61,17 +61,17 @@ function isRootKeyCaller(caller: PublicJwtCaller | undefined): boolean {
 type SignOptions = Omit<GenerateJWTOptions, "secretKey">;
 
 /**
- * Signs a public JWT. Tokens for root key callers are signed with the root key, as before. With the
- * `signWithoutRootKeys` flag on, every other caller's token is signed with the environment's server
- * key, which a root key rotation doesn't touch: those tokens end with their source credential.
+ * Environments without a root always use the server key. Otherwise, root key callers keep
+ * root signing and the `signWithoutRootKeys` flag controls signing for other callers.
  */
 export async function signPublicJwt(
   environment: PublicJwtEnvironment,
   options: SignOptions,
   caller: PublicJwtCaller | undefined
 ): Promise<string> {
-  if (isRootKeyCaller(caller) || !serverSigningEnabled(environment)) {
-    return generateJWT({ ...options, secretKey: resolveJwtSigningKey(environment) });
+  const rootKey = resolveJwtSigningKey(environment);
+  if (rootKey !== null && (isRootKeyCaller(caller) || !serverSigningEnabled(environment))) {
+    return generateJWT({ ...options, secretKey: rootKey });
   }
   return signWithServerKey(environment, options);
 }
@@ -86,8 +86,10 @@ export async function ensureServerSigningKeys(
   caller: PublicJwtCaller | undefined,
   { callbackUrl = false }: { callbackUrl?: boolean } = {}
 ): Promise<void> {
-  if (!serverSigningEnabled(environment)) return;
-  if (!callbackUrl && isRootKeyCaller(caller)) return;
+  if (resolveJwtSigningKey(environment) !== null) {
+    if (!serverSigningEnabled(environment)) return;
+    if (!callbackUrl && isRootKeyCaller(caller)) return;
+  }
   try {
     await serverSigningKeys(environment);
   } catch (error) {

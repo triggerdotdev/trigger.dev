@@ -5,8 +5,8 @@ type CallbackEnvironment = {
   id: string;
   projectId: string;
   parentEnvironmentId?: string | null;
-  apiKey: string;
-  parentEnvironment?: { id: string; apiKey: string } | null;
+  apiKey: string | null;
+  parentEnvironment?: { id: string; apiKey: string | null } | null;
   project: { id: string };
   organization: { id: string };
 };
@@ -45,11 +45,11 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
       waitpointId,
       environment.id,
       hash,
-      environment.parentEnvironment?.apiKey ?? environment.apiKey
+      (environment.parentEnvironment ?? environment).apiKey
     ) &&
     // Keep callback URLs issued with a branch key before run-token auth was normalized.
     !(
-      environment.parentEnvironment &&
+      environment.parentEnvironment?.apiKey &&
       verifyScopedHttpCallbackHash(waitpointId, environment.id, hash, environment.apiKey)
     ) &&
     !(await verifiesWithServerKey())

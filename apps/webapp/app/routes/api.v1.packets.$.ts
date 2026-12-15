@@ -69,7 +69,7 @@ export async function loader(args: LoaderFunctionArgs) {
     }
     const authentication: ApiAuthenticationResultSuccess = {
       ok: true,
-      apiKey: result.environment.apiKey,
+      apiKey: bearer,
       type: "PUBLIC_JWT",
       environmentScoped: true,
       credentialKind: result.resolution.credentialKind,

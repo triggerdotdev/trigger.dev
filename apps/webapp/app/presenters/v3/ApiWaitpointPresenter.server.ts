@@ -44,7 +44,7 @@ export class ApiWaitpointPresenter extends BasePresenter {
         id: string;
         engine: RunEngineVersion;
       };
-      apiKey: string;
+      apiKey: string | null;
       projectId: string;
       parentEnvironmentId?: string | null;
       organizationId?: string;

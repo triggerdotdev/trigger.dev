@@ -19,6 +19,7 @@ const environment = await client.getProjectEnv({
 });
 if (!environment.success) throw new Error(environment.error);
 const { apiUrl, apiKey } = environment.data;
+if (!apiKey) throw new Error("This example requires an environment with a root API key.");
 if (new URL(apiUrl).hostname !== "test-api.trigger.dev") throw new Error("Refusing non-test API");
 
 if (process.argv[2] === "configure") {

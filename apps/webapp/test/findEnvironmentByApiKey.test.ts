@@ -359,6 +359,17 @@ describe("findEnvironmentByApiKey — additional keys", () => {
 
     expect(resolved?.id).toBe(environment.id);
     expect(resolved?.apiKey).toBe(environment.apiKey);
+
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: { apiKey: null },
+    });
+    await expect(
+      findEnvironmentByApiKey(plaintext, { branchName: undefined, clientIp: null }, prisma)
+    ).resolves.toMatchObject({
+      id: environment.id,
+      apiKey: null,
+    });
   });
 
   postgresTest(

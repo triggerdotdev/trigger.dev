@@ -30,6 +30,33 @@ function apiKeysPageData({
 }
 
 describe("masked root API keys on the dashboard", () => {
+  it("returns project metadata and loads API Keys without a development root", async () => {
+    const server = getTestServer();
+    const { environment, organization, project, user, pat } = await seedTestUserProject(
+      server.prisma
+    );
+    await server.prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: { apiKey: null },
+    });
+
+    const bootstrap = await server.webapp.fetch(`/api/v1/projects/${project.externalRef}/dev`, {
+      headers: { Authorization: `Bearer ${pat.token}` },
+    });
+    expect(bootstrap.status).toBe(200);
+    const data = await bootstrap.json();
+    expect(data).toMatchObject({ projectId: project.id, apiUrl: expect.any(String) });
+    expect(data).not.toHaveProperty("apiKey");
+
+    const cookie = await seedTestSession({ userId: user.id });
+    const page = await server.webapp.fetch(apiKeysPageData({ organization, project }), {
+      headers: { Cookie: cookie },
+      redirect: "manual",
+    });
+    expect(page.status).toBe(200);
+    expect(await page.json()).toMatchObject({ rootApiKey: null, apiKeys: [] });
+  });
+
   it("returns a hidden root key masked to its last four characters only", async () => {
     const { server, environment, organization, project, cookie } =
       await seedHiddenRootApiKeyProject();

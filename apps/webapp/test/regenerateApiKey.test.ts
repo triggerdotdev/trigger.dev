@@ -1,6 +1,10 @@
 import { containerTest } from "@internal/testcontainers";
 import { expect, vi } from "vitest";
-import { disableRootApiKeyVisibility, regenerateApiKey } from "~/models/api-key.server";
+import {
+  disableRootApiKeyVisibility,
+  regenerateApiKey,
+  RootApiKeyNotVisibleError,
+} from "~/models/api-key.server";
 import { findEnvironmentByApiKey } from "~/models/runtimeEnvironment.server";
 import {
   createRuntimeEnvironment,
@@ -9,6 +13,21 @@ import {
 } from "./fixtures/environmentVariablesFixtures";
 
 vi.setConfig({ testTimeout: 60_000 });
+
+containerTest("a missing root cannot be regenerated", async ({ prisma }) => {
+  const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
+  const environment = await createRuntimeEnvironment(prisma, {
+    projectId: project.id,
+    organizationId: organization.id,
+    type: "PRODUCTION",
+  });
+  const input = { environmentId: environment.id, userId: user.id };
+  await prisma.runtimeEnvironment.update({ where: { id: environment.id }, data: { apiKey: null } });
+
+  await expect(
+    regenerateApiKey({ ...input, allowHidden: true }, { prismaClient: prisma })
+  ).rejects.toBeInstanceOf(RootApiKeyNotVisibleError);
+});
 
 containerTest(
   "regenerating keeps the previous root key valid for a grace period",

@@ -181,7 +181,8 @@ export const CreateProjectRequestBody = z.object({
 export type CreateProjectRequestBody = z.infer<typeof CreateProjectRequestBody>;
 
 export const GetProjectEnvResponse = z.object({
-  apiKey: z.string(),
+  // User tokens get metadata only when the environment has no root key.
+  apiKey: z.string().optional(),
   name: z.string(),
   apiUrl: z.string(),
   projectId: z.string(),

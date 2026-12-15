@@ -42,9 +42,9 @@ export function presentedApiKeyFromAuthentication(
 
 export function apiKeyForProjectEnvironmentBootstrap(
   authentication: AuthenticationResult,
-  rootApiKey: string
-): string {
-  return presentedApiKeyFromAuthentication(authentication) ?? rootApiKey;
+  rootApiKey: string | null
+): string | undefined {
+  return presentedApiKeyFromAuthentication(authentication) ?? rootApiKey ?? undefined;
 }
 
 /**

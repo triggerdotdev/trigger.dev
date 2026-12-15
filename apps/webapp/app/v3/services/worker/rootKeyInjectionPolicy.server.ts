@@ -13,14 +13,19 @@ export function rootKeyInjectionSettingsEnabled(
   });
 }
 
-export function rootKeyInjectionDisabled(environment: {
-  rootKeyInjectionDisabledAt: Date | null;
-  project: { rootKeyInjectionDisabledAt: Date | null };
-  parentEnvironment?: { rootKeyInjectionDisabledAt: Date | null } | null;
-}) {
+type KeyEnvironment = { apiKey: string | null; rootKeyInjectionDisabledAt: Date | null };
+
+export function rootKeyInjectionDisabled(
+  environment: KeyEnvironment & {
+    project: { rootKeyInjectionDisabledAt: Date | null };
+    parentEnvironment?: KeyEnvironment | null;
+  }
+) {
+  const root = environment.parentEnvironment ?? environment;
   return (
+    root.apiKey === null ||
     environment.project.rootKeyInjectionDisabledAt !== null ||
-    (environment.parentEnvironment ?? environment).rootKeyInjectionDisabledAt !== null
+    root.rootKeyInjectionDisabledAt !== null
   );
 }
 
@@ -32,6 +37,7 @@ export async function findRootKeyInjectionDisabled(
   const root = await reader.runtimeEnvironment.findUniqueOrThrow({
     where: { id: environment.parentEnvironmentId ?? environment.id },
     select: {
+      apiKey: true,
       rootKeyInjectionDisabledAt: true,
       project: { select: { rootKeyInjectionDisabledAt: true } },
     },

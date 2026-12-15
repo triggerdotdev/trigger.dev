@@ -39,6 +39,7 @@ export async function assertRunTokenWaitpoints(
             },
           })
         : parent;
+    if (!parent.apiKey || !environment.apiKey) throw new Error("Expected seeded root keys");
     const bearer = await tokenFor(environment);
     const headers = { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" };
     const created = await create({

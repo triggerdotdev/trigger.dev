@@ -88,17 +88,21 @@ You can connect Vercel from two entry points:
   from the repo root.
 </Warning>
 
+### Set an API key for your app
+
+If your backend calls Trigger.dev, set `TRIGGER_SECRET_KEY` in Vercel. You don't need this key just to deploy tasks.
+
+1. [Create an API key](/apikeys#create-an-api-key) for each Trigger.dev environment your app uses. Choose **Trigger only** if your app only triggers tasks.
+2. In your Vercel project's **Settings → Environment Variables**, set `TRIGGER_SECRET_KEY` separately for each [matching environment](#environment-mapping). For example, use the Preview key for Vercel Preview, not the Production key.
+3. Redeploy your app so it uses the new values.
+
+The integration leaves existing keys in Vercel unchanged. If you rotate a key or change the Staging mapping, update the affected environments in Vercel and redeploy before you revoke the old key.
+
 ## Environment variable sync
 
-The integration syncs environment variables in both directions:
+Trigger.dev pulls environment variables from Vercel during setup and optionally before each build. It syncs each environment separately and skips the following variables:
 
-**Vercel → Trigger.dev**: Environment variables from your Vercel project are pulled into Trigger.dev. This happens during the initial setup and optionally before each build. Variables are synced per-environment (production, staging, preview).
-
-**Trigger.dev → Vercel**: Trigger.dev syncs API keys (like `TRIGGER_SECRET_KEY`) to your Vercel project so your app can communicate with Trigger.dev.
-
-The following variables are excluded from the Vercel → Trigger.dev sync:
-
-- `TRIGGER_SECRET_KEY`, `TRIGGER_API_URL`, `TRIGGER_VERSION`, `TRIGGER_PREVIEW_BRANCH`, `TRIGGER_AUTOMATIC_SKEW_VERSION_PROTECTION` (managed by Trigger.dev)
+- `TRIGGER_SECRET_KEY`, `TRIGGER_API_URL`, `TRIGGER_VERSION`, `TRIGGER_PREVIEW_BRANCH`, `TRIGGER_AUTOMATIC_SKEW_VERSION_PROTECTION`
 - Sensitive/secret-type variables (Vercel API limitation)
 
 You can control sync behavior per-variable from your project's Vercel settings. Deselecting a variable prevents its value from being updated during future syncs.

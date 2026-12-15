@@ -78,10 +78,10 @@ export type BearerCredentialResult = BearerAuthResult & {
 
 /** The root API key that signs public JWTs minted without an environment signing secret. */
 export function resolveJwtSigningKey(env: {
-  apiKey: string;
-  parentEnvironment?: { apiKey: string } | null;
-}): string {
-  return env.parentEnvironment?.apiKey ?? env.apiKey;
+  apiKey: string | null;
+  parentEnvironment?: { apiKey: string | null } | null;
+}): string | null {
+  return (env.parentEnvironment ?? env).apiKey;
 }
 
 /**
@@ -474,7 +474,7 @@ export class BearerCredentialResolver {
       resolution.devWorkerSessionExpiresAt = match.expiresAt;
       resolvedEnvironment = {
         ...environment,
-        apiKey: environment.parentEnvironment?.apiKey ?? environment.apiKey,
+        apiKey: (environment.parentEnvironment ?? environment).apiKey,
       };
     } else {
       const [branchError, resolved] = resolveBranch(environment, branchName, allowPreviewParent);

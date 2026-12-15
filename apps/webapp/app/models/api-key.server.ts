@@ -132,7 +132,7 @@ async function findRootApiKeyEnvironment(
     throw new Error("User does not have permission to manage this root API key");
   }
 
-  if (environment.rootApiKeyHiddenAt && !allowHidden) {
+  if (environment.apiKey === null || (environment.rootApiKeyHiddenAt && !allowHidden)) {
     throw new RootApiKeyNotVisibleError();
   }
 
@@ -149,7 +149,7 @@ async function lockRootApiKeyEnvironment(
   >`
     SELECT "apiKey", "rootApiKeyHiddenAt"
     FROM "public"."RuntimeEnvironment"
-    WHERE "id" = ${environmentId}
+    WHERE "id" = ${environmentId} AND "apiKey" IS NOT NULL
     FOR UPDATE
   `;
 

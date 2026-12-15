@@ -101,6 +101,22 @@ function asRecord(variables: Array<{ key: string; value: string }>) {
 
 describe("run attempt variables and availability", () => {
   postgresTest(
+    "a rootless preview never supplies the branch key to runs or builds",
+    async ({ prisma }) => {
+      const f = await setup(prisma);
+      const preview = await f.environment("PREVIEW");
+      const branch = await f.branchOf(preview);
+      const parent = { ...preview, apiKey: null };
+      expect(
+        asRecord((await resolveAttemptVariables(branch, parent)).variables)
+      ).not.toHaveProperty("TRIGGER_SECRET_KEY");
+      expect(asRecord(await resolveVariablesForEnvironment(branch, parent))).not.toHaveProperty(
+        "TRIGGER_SECRET_KEY"
+      );
+    }
+  );
+
+  postgresTest(
     "a run gets values available in runs, and the envvars read for builds still returns every value",
     async ({ prisma }) => {
       const f = await setup(prisma);

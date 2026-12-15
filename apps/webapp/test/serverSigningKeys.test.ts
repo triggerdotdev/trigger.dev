@@ -105,6 +105,22 @@ postgresTest(
   }
 );
 
+postgresTest(
+  "without a root, server signatures still work and old root signatures fail",
+  async ({ prisma, postgresContainer }) => {
+    const { environment, mint, accepted } = await setup(prisma, postgresContainer);
+    const old = await mint(undefined);
+    await prisma.runtimeEnvironment.update({
+      where: { id: environment.id },
+      data: { apiKey: null },
+    });
+    environment.apiKey = null;
+
+    expect(await accepted(old)).toEqual(NEITHER);
+    expect(await accepted(await mint({ credentialKind: "additional_api_key" }))).toEqual(BOTH);
+  }
+);
+
 /** Catches: an ES256 token naming the server key's `kid` accepted without that key's signature. */
 postgresTest(
   "rejects an ES256 token with the server key's kid signed by another key",

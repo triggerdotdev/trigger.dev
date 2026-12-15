@@ -4,7 +4,6 @@ import { environmentGetV9ProjectsIdOrNameCustomEnvironments } from "@vercel/sdk/
 import { integrationsDeleteConfiguration } from "@vercel/sdk/funcs/integrationsDeleteConfiguration";
 import { projectsBatchRemoveProjectEnv } from "@vercel/sdk/funcs/projectsBatchRemoveProjectEnv";
 import { projectsCreateProjectEnv } from "@vercel/sdk/funcs/projectsCreateProjectEnv";
-import { projectsEditProjectEnv } from "@vercel/sdk/funcs/projectsEditProjectEnv";
 import { projectsFilterProjectEnvs } from "@vercel/sdk/funcs/projectsFilterProjectEnvs";
 import { projectsGetProjectEnv } from "@vercel/sdk/funcs/projectsGetProjectEnv";
 import { projectsGetProjects } from "@vercel/sdk/funcs/projectsGetProjects";
@@ -47,7 +46,6 @@ export function createVercelClient(options: { bearerToken: string }) {
     projects: {
       batchRemoveProjectEnv: bind(projectsBatchRemoveProjectEnv),
       createProjectEnv: bind(projectsCreateProjectEnv),
-      editProjectEnv: bind(projectsEditProjectEnv),
       filterProjectEnvs: bind(projectsFilterProjectEnvs),
       getProjectEnv: bind(projectsGetProjectEnv),
       getProjects: bind(projectsGetProjects),

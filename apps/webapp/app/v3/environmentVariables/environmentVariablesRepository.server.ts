@@ -3153,11 +3153,9 @@ async function resolveBuiltInProdVariables(
 ) {
   const apiOrigin = resolveProdApiOrigin(runtimeEnvironment);
 
+  const apiKey = (parentEnvironment ?? runtimeEnvironment).apiKey;
   let result: Array<EnvironmentVariable> = [
-    {
-      key: "TRIGGER_SECRET_KEY",
-      value: parentEnvironment?.apiKey ?? runtimeEnvironment.apiKey,
-    },
+    ...(apiKey === null ? [] : [{ key: "TRIGGER_SECRET_KEY", value: apiKey }]),
     {
       key: "TRIGGER_API_URL",
       value: apiOrigin,

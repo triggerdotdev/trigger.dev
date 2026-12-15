@@ -288,12 +288,7 @@ export const action = dashboardAction(
 
         const parsedStagingEnv = parseVercelStagingEnvironment(vercelStagingEnvironment);
 
-        // Get the previous staging environment before updating
         const previousIntegration = await vercelService.getVercelProjectIntegration(project.id);
-        const previousStagingEnvId =
-          previousIntegration?.parsedIntegrationData.config?.vercelStagingEnvironment
-            ?.environmentId ?? null;
-        const newStagingEnvId = parsedStagingEnv?.environmentId ?? null;
 
         const wasAtomicEnabled = (
           previousIntegration?.parsedIntegrationData.config?.atomicBuilds ?? []
@@ -341,15 +336,6 @@ export const action = dashboardAction(
                 error,
               });
             }
-          }
-
-          // Sync staging TRIGGER_SECRET_KEY if the custom environment changed
-          if (previousStagingEnvId !== newStagingEnvId) {
-            await vercelService.syncStagingKeyForCustomEnvironment(
-              project.id,
-              previousStagingEnvId,
-              newStagingEnvId
-            );
           }
 
           // When atomic deployments are being disabled and the user confirmed clearing the pin,
@@ -448,12 +434,6 @@ export const action = dashboardAction(
         });
 
         if (result) {
-          // During onboarding there's no previous custom environment — just upsert
-          await vercelService.syncStagingKeyForCustomEnvironment(
-            project.id,
-            null,
-            parsedStagingEnv?.environmentId ?? null
-          );
           return json({ success: true });
         }
 
@@ -496,20 +476,9 @@ export const action = dashboardAction(
           });
         }
 
-        const { integration, syncResult } = selectResult.value;
-
-        if (!syncResult.success && syncResult.errors.length > 0) {
-          logger.warn("Failed to send trigger secrets to Vercel", {
-            projectId: project.id,
-            vercelProjectId,
-            errors: syncResult.errors,
-          });
-        }
-
         return json({
           success: true,
-          integrationId: integration.id,
-          syncErrors: syncResult.errors,
+          integrationId: selectResult.value.id,
         });
       }
 
@@ -967,7 +936,7 @@ function ConnectedVercelProjectForm({
         {hasStagingEnvironment && (
           <SettingsRow
             title="Vercel environment for Staging"
-            description="Required to enable the Staging options below."
+            description="Changing this mapping does not move TRIGGER_SECRET_KEY. If your app uses it, update it in Vercel and redeploy."
             action={
               !hasVercelCustomEnvironments ? (
                 <Paragraph variant="extra-small" className="w-64">

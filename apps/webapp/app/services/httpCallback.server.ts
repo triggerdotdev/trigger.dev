@@ -9,18 +9,26 @@ import {
   type SigningEnvironment,
 } from "./serverSigningKeys.server";
 
-type CallbackEnvironment = SigningEnvironment & { organization?: { featureFlags: unknown } };
+type CallbackEnvironment = SigningEnvironment & {
+  organization?: { featureFlags: unknown };
+  parentEnvironment?: { apiKey: string | null } | null;
+};
 
 /**
- * The key that signs new callback URLs: the environment's callback secret with the
- * `signWithoutRootKeys` flag on, so the URLs outlive root key rotation. Otherwise the given root
- * API key, as before.
+ * Use the callback secret when server signing is enabled or the environment has no root.
+ * A branch can still have a legacy key after its parent loses its root.
  */
 export async function httpCallbackKey(
   environment: CallbackEnvironment,
-  rootApiKey: string
+  rootApiKey: string | null
 ): Promise<string> {
-  if (!serverSigningEnabled(environment)) return rootApiKey;
+  if (
+    rootApiKey !== null &&
+    environment.parentEnvironment?.apiKey !== null &&
+    !serverSigningEnabled(environment)
+  ) {
+    return rootApiKey;
+  }
   return (await serverSigningKeys(environment)).callbackSecret;
 }
 
@@ -60,7 +68,8 @@ function generateHttpCallbackHash(waitpointId: string, apiKey: string) {
   return hmac.digest("hex");
 }
 
-export function verifyHttpCallbackHash(waitpointId: string, hash: string, apiKey: string) {
+export function verifyHttpCallbackHash(waitpointId: string, hash: string, apiKey: string | null) {
+  if (apiKey === null) return false;
   const expectedHash = generateHttpCallbackHash(waitpointId, apiKey);
   // Hex decoding stops at the first non-hex pair, so equal-length strings can decode to different byte lengths.
   const given = Buffer.from(hash, "hex");

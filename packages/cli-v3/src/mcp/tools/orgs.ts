@@ -263,12 +263,30 @@ export const initializeProjectTool = {
 };
 
 async function getManualSetupGuide(projectRef: string, apiKey?: string, apiUrl?: string) {
+  if (!apiKey) {
+    return `Automatic credential setup is unavailable. Trigger.dev did not return a Development API key for ${projectRef}.
+
+To use the remote Trigger.dev MCP server for runs, logs, and other dashboard tools:
+1. Add https://mcp.trigger.dev/mcp as a Streamable HTTP server in your MCP client.
+   Claude Code: claude mcp add --transport http trigger-remote https://mcp.trigger.dev/mcp
+   Codex: codex mcp add trigger-remote --url https://mcp.trigger.dev/mcp
+2. Open /mcp in Claude Code or run codex mcp login trigger-remote. Sign in and authorize the connection in your browser.
+Other clients: https://trigger.dev/docs/mcp-remote
+
+The MCP connection does not authenticate your app. To set up the app, follow https://trigger.dev/docs/manual-setup using:
+TRIGGER_PROJECT_REF=${projectRef}${apiUrl ? `\nTRIGGER_API_URL=${apiUrl}` : ""}
+
+Ask the user to open Development → API Keys → New API key in the Trigger.dev dashboard.
+Choose only the permissions the app needs, such as Trigger only. Save the key as TRIGGER_SECRET_KEY in the app's local .env file.
+Do not paste the key into chat or use a personal access token instead.`;
+  }
+
   const response = await fetch("https://trigger.dev/docs/manual-setup.md");
   let text = await response.text();
 
   text = text.replace("<your-project-ref>", projectRef);
 
-  text = text.replace("tr_dev_xxxxxxxxxx", apiKey ?? "tr_dev_xxxxxxxxxx");
+  text = text.replace("tr_dev_xxxxxxxxxx", apiKey);
   text = text.replace(
     "https://your-trigger-instance.com",
     apiUrl ?? "https://your-trigger-instance.com"
@@ -278,7 +296,7 @@ async function getManualSetupGuide(projectRef: string, apiKey?: string, apiUrl?:
 Use the following manual setup guide to initialize Trigger.dev in your project. Make sure to use the correct project ref: ${projectRef}, and the following environment variables:
 
 TRIGGER_PROJECT_REF=${projectRef}
-TRIGGER_SECRET_KEY=${apiKey ?? "tr_dev_xxxxxxxxxx"}
+TRIGGER_SECRET_KEY=${apiKey}
 ${apiUrl ? `TRIGGER_API_URL=${apiUrl}` : ""}
 
 ${text}`;

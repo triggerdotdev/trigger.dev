@@ -22,7 +22,8 @@ import {
   createDefaultVercelIntegrationData,
   getAvailableEnvSlugs,
   restrictConfigToAvailableEnvSlugs,
-  SKEW_PROTECTION_ENV_VAR_KEY,
+  envSlugToType,
+  envTypeToVercelTarget,
 } from "~/v3/vercel/vercelProjectIntegrationSchema";
 
 export type VercelProjectIntegrationWithParsedData = OrganizationProjectIntegration & {
@@ -176,10 +177,7 @@ export class VercelIntegrationService {
     vercelProjectId: string;
     vercelProjectName: string;
     userId: string;
-  }): Promise<{
-    integration: OrganizationProjectIntegration;
-    syncResult: { success: boolean; errors: string[] };
-  }> {
+  }): Promise<OrganizationProjectIntegration> {
     const orgIntegration = await VercelIntegrationRepository.findVercelOrgIntegrationByOrganization(
       params.organizationId
     );
@@ -282,16 +280,17 @@ export class VercelIntegrationService {
 
     const { integration, wasCreated, vercelStagingEnvironment, atomicBuildsEnabled } = txResult;
 
-    const syncResultAsync = await VercelIntegrationRepository.syncApiKeysToVercel({
-      projectId: params.projectId,
+    await VercelIntegrationRepository.ensureSkewProtection({
+      orgIntegration,
       vercelProjectId: params.vercelProjectId,
       teamId,
-      vercelStagingEnvironment,
-      orgIntegration,
+      targets: availableEnvSlugs.flatMap((slug) =>
+        slug === "dev"
+          ? []
+          : (envTypeToVercelTarget(envSlugToType(slug), vercelStagingEnvironment?.environmentId) ??
+            [])
+      ),
     });
-    const syncResult = syncResultAsync.isOk()
-      ? { success: syncResultAsync.value.errors.length === 0, errors: syncResultAsync.value.errors }
-      : { success: false, errors: [syncResultAsync.error.message] };
 
     if (wasCreated) {
       if (atomicBuildsEnabled) {
@@ -314,16 +313,14 @@ export class VercelIntegrationService {
         }
       }
 
-      logger.info("Vercel project selected and API keys synced", {
+      logger.info("Vercel project selected", {
         projectId: params.projectId,
         vercelProjectId: params.vercelProjectId,
         vercelProjectName: params.vercelProjectName,
-        syncSuccess: syncResult.success,
-        syncErrors: syncResult.errors,
       });
     }
 
-    return { integration, syncResult };
+    return integration;
   }
 
   async updateVercelIntegrationConfig(
@@ -355,129 +352,38 @@ export class VercelIntegrationService {
       },
     });
 
-    if (!updatedConfig.atomicBuilds?.includes("prod")) {
-      return { ...updated, parsedIntegrationData: updatedData };
-    }
+    const stagingId = updatedConfig.vercelStagingEnvironment?.environmentId;
+    const stagingChanged =
+      stagingId &&
+      stagingId !== existing.parsedIntegrationData.config.vercelStagingEnvironment?.environmentId;
+    const atomicEnabled = updatedConfig.atomicBuilds?.includes("prod");
 
-    const orgIntegration =
-      await VercelIntegrationRepository.findVercelOrgIntegrationForProject(projectId);
+    if (stagingChanged || atomicEnabled) {
+      const orgIntegration =
+        await VercelIntegrationRepository.findVercelOrgIntegrationForProject(projectId);
 
-    if (orgIntegration) {
-      await this.#syncTriggerVersionToVercelProduction(
-        projectId,
-        updatedConfig.atomicBuilds,
-        orgIntegration
-      );
+      if (orgIntegration && atomicEnabled) {
+        await this.#syncTriggerVersionToVercelProduction(
+          projectId,
+          updatedConfig.atomicBuilds,
+          orgIntegration
+        );
+      }
+
+      if (orgIntegration && stagingChanged) {
+        await VercelIntegrationRepository.ensureSkewProtection({
+          orgIntegration,
+          vercelProjectId: updatedData.vercelProjectId,
+          teamId: await VercelIntegrationRepository.getTeamIdFromIntegration(orgIntegration),
+          targets: [stagingId],
+        });
+      }
     }
 
     return {
       ...updated,
       parsedIntegrationData: updatedData,
     };
-  }
-
-  async syncStagingKeyForCustomEnvironment(
-    projectId: string,
-    previousCustomEnvironmentId?: string | null,
-    newCustomEnvironmentId?: string | null
-  ) {
-    const existing = await this.getVercelProjectIntegration(projectId);
-    if (!existing) {
-      return;
-    }
-
-    const orgIntegration =
-      await VercelIntegrationRepository.findVercelOrgIntegrationForProject(projectId);
-    if (!orgIntegration) {
-      return;
-    }
-
-    const teamId = await VercelIntegrationRepository.getTeamIdFromIntegration(orgIntegration);
-    const vercelProjectId = existing.parsedIntegrationData.vercelProjectId;
-
-    // Remove the key from the old custom environment (if it changed or was removed)
-    if (previousCustomEnvironmentId && previousCustomEnvironmentId !== newCustomEnvironmentId) {
-      const removeResult = await VercelIntegrationRepository.removeEnvVarForCustomEnvironment({
-        orgIntegration,
-        vercelProjectId,
-        teamId,
-        key: "TRIGGER_SECRET_KEY",
-        customEnvironmentId: previousCustomEnvironmentId,
-      });
-
-      if (removeResult.isErr()) {
-        logger.error(
-          "Failed to remove staging TRIGGER_SECRET_KEY from previous custom environment",
-          {
-            projectId,
-            previousCustomEnvironmentId,
-            error: removeResult.error.message,
-          }
-        );
-      }
-    }
-
-    // Create/update the key for the new custom environment
-    if (newCustomEnvironmentId) {
-      const stagingEnv = await this.#prismaClient.runtimeEnvironment.findFirst({
-        where: {
-          projectId,
-          type: "STAGING",
-        },
-        select: {
-          apiKey: true,
-        },
-      });
-
-      if (!stagingEnv) {
-        logger.warn("No STAGING runtime environment found for project", { projectId });
-        return;
-      }
-
-      const upsertResult = await VercelIntegrationRepository.upsertEnvVarForCustomEnvironment({
-        orgIntegration,
-        vercelProjectId,
-        teamId,
-        key: "TRIGGER_SECRET_KEY",
-        value: stagingEnv.apiKey,
-        customEnvironmentId: newCustomEnvironmentId,
-        type: "sensitive",
-      });
-
-      if (upsertResult.isErr()) {
-        logger.warn("Failed to sync staging TRIGGER_SECRET_KEY to custom environment", {
-          projectId,
-          newCustomEnvironmentId,
-          error: upsertResult.error.message,
-        });
-      }
-
-      const skewResult = await VercelIntegrationRepository.ensureEnvVarForCustomEnvironment({
-        orgIntegration,
-        vercelProjectId,
-        teamId,
-        key: SKEW_PROTECTION_ENV_VAR_KEY,
-        value: "1",
-        type: "plain",
-        customEnvironmentId: newCustomEnvironmentId,
-      });
-
-      if (skewResult.isErr()) {
-        logger.error("Failed to write skew protection env var to staging custom environment", {
-          projectId,
-          newCustomEnvironmentId,
-          key: SKEW_PROTECTION_ENV_VAR_KEY,
-          error: skewResult.error.message,
-        });
-      } else if (skewResult.value.unresolved.length > 0 || skewResult.value.failed.length > 0) {
-        logger.error("Skew protection env var did not reach the staging custom environment", {
-          projectId,
-          newCustomEnvironmentId,
-          key: SKEW_PROTECTION_ENV_VAR_KEY,
-          ...skewResult.value,
-        });
-      }
-    }
   }
 
   async updateSyncEnvVarsMapping(

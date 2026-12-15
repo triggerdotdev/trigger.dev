@@ -862,11 +862,12 @@ export function VercelOnboardingModal({
                     ))}
                   </Select>
                   <Hint>
-                    Your{" "}
+                    If your app triggers tasks, set{" "}
                     <code className="rounded bg-background-raised px-1 py-0.5 text-xs text-text-bright">
                       TRIGGER_SECRET_KEY
                     </code>{" "}
-                    is synced to Vercel for each environment once connected.
+                    in each Vercel environment to a scoped API key from the matching Trigger.dev
+                    environment.
                   </Hint>
                 </InputGroup>
               )}
@@ -909,13 +910,8 @@ export function VercelOnboardingModal({
               <Header3>Map Vercel Environment to Staging</Header3>
               <Paragraph className="text-sm">
                 Select which custom Vercel environment should map to Trigger.dev's Staging
-                environment. Production and Preview environments are mapped automatically. If you
-                skip this step, the{" "}
-                <code className="rounded bg-background-raised px-1 py-0.5 text-text-bright">
-                  TRIGGER_SECRET_KEY
-                </code>{" "}
-                will not be installed for the staging environment in Vercel. You can configure this
-                later in project settings.
+                environment. Production and Preview environments are mapped automatically. You can
+                configure Staging later in project settings.
               </Paragraph>
 
               <Select

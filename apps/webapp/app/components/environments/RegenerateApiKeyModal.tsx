@@ -12,7 +12,6 @@ import { Hint } from "../primitives/Hint";
 import { Input } from "../primitives/Input";
 import { InputGroup } from "../primitives/InputGroup";
 import { Paragraph } from "../primitives/Paragraph";
-import { CheckboxWithLabel } from "../primitives/Checkbox";
 import { RadioGroup, RadioGroupItem } from "../primitives/RadioButton";
 
 type ModalProps = {
@@ -64,7 +63,6 @@ export function RegenerateApiKeyModal({
         <RegenerateApiKeyModalContent
           id={id}
           title={title}
-          // Do not overwrite the API key the user just configured in Vercel during migration.
           hasVercelIntegration={hasVercelIntegration && appearance !== "migration"}
           isDevelopment={isDevelopment}
           onSwitchToApiKeys={onSwitchToApiKeys}
@@ -161,13 +159,11 @@ const RegenerateApiKeyModalContent = ({
             </Hint>
           </InputGroup>
           {hasVercelIntegration && !isDevelopment && (
-            <CheckboxWithLabel
-              name="syncToVercel"
-              variant="simple/small"
-              label="Also update TRIGGER_SECRET_KEY in Vercel"
-              defaultChecked={true}
-              value="on"
-            />
+            <Paragraph variant="small">
+              If Vercel uses this root key, set <InlineCode>TRIGGER_SECRET_KEY</InlineCode> to a
+              scoped API key in Vercel and redeploy before the old key expires. Trigger.dev no
+              longer updates it automatically.
+            </Paragraph>
           )}
           <FormButtons
             confirmButton={

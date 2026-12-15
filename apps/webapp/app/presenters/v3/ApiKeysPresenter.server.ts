@@ -175,13 +175,16 @@ export class ApiKeysPresenter {
       organizationId: _organizationId,
       ...environmentData
     } = environment;
-    const rootApiKey = {
-      id: keyEnvironment.id,
-      name: "Root API key",
-      obfuscated: obfuscateApiKey(keyEnvironment.type, keyEnvironment.apiKey.slice(-4)),
-      // "Legacy" marks the older key format, not root keys as such.
-      isLegacyFormat: !isChecksummedApiKey(keyEnvironment.apiKey),
-    };
+    const rootApiKey =
+      keyEnvironment.apiKey === null
+        ? null
+        : {
+            id: keyEnvironment.id,
+            name: "Root API key",
+            obfuscated: obfuscateApiKey(keyEnvironment.type, keyEnvironment.apiKey.slice(-4)),
+            // "Legacy" marks the older key format, not root keys as such.
+            isLegacyFormat: !isChecksummedApiKey(keyEnvironment.apiKey),
+          };
 
     const quarantinedRootApiKeys = keyEnvironment.revokedApiKeys.map((revoked) => ({
       id: revoked.id,
@@ -197,18 +200,19 @@ export class ApiKeysPresenter {
         project: { id: environment.project.id },
         keyEnvironmentId,
       },
-      rootKeyInjection: showRootKeyInjectionSettings
-        ? {
-            disabled:
-              environment.project.rootKeyInjectionDisabledAt !== null ||
-              keyEnvironment.rootKeyInjectionDisabledAt !== null,
-            projectWide: environment.project.rootKeyInjectionDisabledAt !== null,
-            inherited: environment.parentEnvironmentId !== null,
-          }
-        : null,
+      rootKeyInjection:
+        rootApiKey && showRootKeyInjectionSettings
+          ? {
+              disabled:
+                environment.project.rootKeyInjectionDisabledAt !== null ||
+                keyEnvironment.rootKeyInjectionDisabledAt !== null,
+              projectWide: environment.project.rootKeyInjectionDisabledAt !== null,
+              inherited: environment.parentEnvironmentId !== null,
+            }
+          : null,
       availableTasks: taskIdentifiers.map((task) => task.slug),
       // Only server-signed public tokens can be revoked without regenerating the root key.
-      canRevokePublicTokens: serverSigningEnabled(environment),
+      canRevokePublicTokens: !rootApiKey || serverSigningEnabled(environment),
       rootApiKey,
       quarantinedRootApiKeys,
       hasCreatedApiKey: keyEnvironment.apiKeys.length > 0 || revokedUserKey !== null,

@@ -16,7 +16,7 @@ export const PUBLIC_JWT_SIGNING_ALGORITHM = "ES256";
 /** The environment whose keys sign an environment's public JWTs: a branch's parent, or itself. */
 export type PublicJwtSigningEnvironment = {
   id: string;
-  apiKey: string;
+  apiKey: string | null;
   // Undefined when the caller didn't load the column; it is then read here.
   publicJwtVerificationKey?: unknown;
 };
@@ -64,6 +64,14 @@ export async function verifyPublicJwt(
     return {
       result: await validateES256JWT(token, await importedKey(jwk)),
       signer,
+      rotated: false,
+    };
+  }
+
+  if (signing.apiKey === null) {
+    return {
+      result: NO_MATCHING_KEY,
+      signer: { environmentId: signing.id, last4: null },
       rotated: false,
     };
   }

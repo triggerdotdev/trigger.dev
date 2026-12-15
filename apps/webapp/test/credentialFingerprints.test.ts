@@ -496,6 +496,30 @@ describe("member removal fingerprints", () => {
     return { organization, project, admin, removedMember, environment, additionalKey };
   }
 
+  containerTest(
+    "removing a member revokes named keys without creating a root",
+    async ({ prisma }) => {
+      const { organization, admin, removedMember, environment, additionalKey } =
+        await memberWithDevelopmentKeys(prisma);
+      await prisma.runtimeEnvironment.update({
+        where: { id: environment.id },
+        data: { apiKey: null },
+      });
+
+      await removeTeamMember(
+        { userId: admin.id, slug: organization.slug, memberId: removedMember.id },
+        prisma
+      );
+
+      const stored = await prisma.runtimeEnvironment.findUniqueOrThrow({
+        where: { id: environment.id },
+        select: { apiKey: true, apiKeys: { where: { keyHash: additionalKey.keyHash } } },
+      });
+      expect(stored.apiKey).toBeNull();
+      expect(stored.apiKeys[0].revokedAt).toBeInstanceOf(Date);
+    }
+  );
+
   // Catches: an old development key, made before fingerprints, having no row for its mark.
   containerTest(
     "marks the member's development keys revoked and saves the replacement root key",

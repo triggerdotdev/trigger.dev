@@ -143,6 +143,13 @@ export async function getProjectClient(options: GetEnvOptions) {
     return;
   }
 
+  if (!projectEnv.data.apiKey) {
+    logger.error(
+      `This environment has no root API key. Set TRIGGER_ACCESS_TOKEN to a scoped ${options.env} API key for this command.`
+    );
+    return;
+  }
+
   const client = new CliApiClient(projectEnv.data.apiUrl, projectEnv.data.apiKey, options.branch);
 
   return {

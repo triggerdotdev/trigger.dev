@@ -28,9 +28,9 @@ const SIGNING_KEYS_CONCURRENCY = 5;
 export const MEMBER_REMOVAL_TRANSACTION_TIMEOUT_MS = 30_000;
 
 /**
- * Call before the removal transaction. Makes a new root key for each of the member's development
- * environments and saves their fingerprints. Throws when the save fails, so the removal fails
- * before anything changes. Pass the keys to `deleteOrgMember`, also when the transaction is retried.
+ * Call before the removal transaction. Prepares replacements for existing development root keys
+ * and saves their fingerprints. If the save fails, the removal fails before anything changes.
+ * Pass the keys to `deleteOrgMember`, also when the transaction is retried.
  *
  * Callers check the removal is allowed first. A removal that still fails afterwards, e.g. a
  * concurrent removal of the same member, leaves fingerprints for keys that were never issued.
@@ -47,13 +47,20 @@ export async function prepareMemberRemovalKeys(
       orgMemberId: member.id,
       type: "DEVELOPMENT",
     },
-    select: { id: true, projectId: true, parentEnvironmentId: true, archivedAt: true },
+    select: {
+      id: true,
+      projectId: true,
+      parentEnvironmentId: true,
+      archivedAt: true,
+      apiKey: true,
+    },
   });
+  const rooted = environments.filter((e) => e.apiKey !== null);
   const rootKeys = new Map(
-    environments.map((environment) => [environment.id, generateRootApiKey("DEVELOPMENT").apiKey])
+    rooted.map((environment) => [environment.id, generateRootApiKey("DEVELOPMENT").apiKey])
   );
   await saveRootApiKeyFingerprints(
-    environments.map((environment) => ({
+    rooted.map((environment) => ({
       apiKey: rootKeys.get(environment.id)!,
       environment: { ...environment, organizationId: member.organizationId },
     })),
@@ -125,20 +132,22 @@ export async function deleteOrgMember(
   if (environments.length > 0) {
     const rotatedAt = new Date();
     const projectIds = new Map<string, string>();
-    for (const environment of environments) {
-      const preparedKey = rootKeys.get(environment.id);
+    const apiKeys = environments.map((environment) => {
       projectIds.set(environment.id, environment.projectId);
+      if (environment.apiKey === null) return null;
+      const preparedKey = rootKeys.get(environment.id);
+      const apiKey = preparedKey ?? generateRootApiKey("DEVELOPMENT").apiKey;
       credentials.rotatedRootApiKeys.push({
         environmentId: environment.id,
         projectId: environment.projectId,
         previousApiKey: environment.apiKey,
-        apiKey: preparedKey ?? generateRootApiKey("DEVELOPMENT").apiKey,
+        apiKey,
         fingerprintSaved: preparedKey !== undefined,
         archived: environment.archivedAt !== null,
       });
-    }
-    const ids = credentials.rotatedRootApiKeys.map((rotated) => rotated.environmentId);
-    const apiKeys = credentials.rotatedRootApiKeys.map((rotated) => rotated.apiKey);
+      return apiKey;
+    });
+    const ids = environments.map((environment) => environment.id);
     const signingSecrets = ids.map((id) =>
       JSON.stringify(signingKeys.get(id)?.serverSigningSecrets ?? null)
     );
@@ -151,7 +160,7 @@ export async function deleteOrgMember(
     // URLs too. Clear the old keys even if we couldn't generate replacements.
     await tx.$executeRaw`
       UPDATE "RuntimeEnvironment" e
-      SET "apiKey" = rotation.api_key,
+      SET "apiKey" = CASE WHEN e."apiKey" IS NOT NULL THEN rotation.api_key END,
         "serverSigningSecrets" = NULLIF(rotation.signing_secrets, 'null'::jsonb),
         "publicJwtVerificationKey" = NULLIF(rotation.verification_key, 'null'::jsonb),
         "updatedAt" = ${rotatedAt}

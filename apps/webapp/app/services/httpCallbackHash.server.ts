@@ -39,8 +39,9 @@ export function verifyScopedHttpCallbackHash(
   waitpointId: string,
   environmentId: string,
   hash: string,
-  apiKey: string
+  apiKey: string | null
 ): boolean {
+  if (apiKey === null) return false;
   const scope = readHttpCallbackScope(hash);
   if (!scope || scope.waitpointId !== waitpointId || scope.environmentId !== environmentId)
     return false;

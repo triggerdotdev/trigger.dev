@@ -415,7 +415,7 @@ async function credentials(
     runtimeEnvironmentId: true,
     runtimeEnvironment: { select: { type: true, ...withProjectName } },
   } as const;
-  const [oats, roots, rotatedRows, rotatedByLast4, keys] = await Promise.all([
+  const [oats, rootEnvironments, rotatedRows, rotatedByLast4, keys] = await Promise.all([
     replica.organizationAccessToken.findMany({
       where: {
         organizationId,
@@ -428,6 +428,7 @@ async function credentials(
     }),
     replica.runtimeEnvironment.findMany({
       where: {
+        apiKey: { not: null },
         AND: [
           keyEnvironments,
           ...(orgSearch
@@ -520,6 +521,9 @@ async function credentials(
     !projectId || !search || label.toLowerCase().includes(search.toLowerCase());
   // A rotated key is named by its environment and last 4, so one that shares the current key's
   // last 4 (or an earlier rotation's) is the same item.
+  const roots = rootEnvironments.filter(
+    (root): root is typeof root & { apiKey: string } => root.apiKey !== null
+  );
   const rootValues = new Set(roots.map((root) => rootKeyReference(root.id, root.apiKey)));
   const items = page([
     ...roots
@@ -652,8 +656,9 @@ async function credentialLabel(
         select: { type: true, apiKey: true },
       });
       if (!root) return null;
-      const current = root.apiKey.slice(-4);
+      const current = root.apiKey?.slice(-4);
       const last4 = reference.last4 ?? current;
+      if (!last4) return null;
       // Any other last 4 is a key the environment had before a rotation.
       return `${obfuscateApiKey(root.type, last4)}${last4 === current ? "" : " (rotated)"}`;
     }

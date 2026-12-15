@@ -34,7 +34,7 @@ export type AuthenticatedEnvironment = {
   id: string;
   slug: string;
   type: RuntimeEnvironmentType;
-  apiKey: string;
+  apiKey: string | null;
   organizationId: string;
   projectId: string;
   orgMemberId: string | null;
@@ -111,5 +111,5 @@ export type AuthenticatedEnvironment = {
   // Optional + nullable: optional so admin routes that don't explicitly
   // include parentEnvironment satisfy the type; nullable so Prisma rows
   // with a null left-join result satisfy too.
-  parentEnvironment?: { id: string; apiKey: string } | null;
+  parentEnvironment?: { id: string; apiKey: string | null } | null;
 };

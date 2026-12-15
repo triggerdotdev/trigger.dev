@@ -201,7 +201,7 @@ export class WaitpointPresenter extends BasePresenter {
             waitpoint.id,
             await httpCallbackKey(
               environment,
-              environment.parentEnvironment?.apiKey ?? environment.apiKey
+              (environment.parentEnvironment ?? environment).apiKey
             ),
             { environmentId }
           )

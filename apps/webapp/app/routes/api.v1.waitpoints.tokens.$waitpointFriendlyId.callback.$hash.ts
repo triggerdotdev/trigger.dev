@@ -89,11 +89,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
         !verifyHttpCallbackHash(
           waitpoint.id,
           hash,
-          environment.parentEnvironment?.apiKey ?? environment.apiKey
+          (environment.parentEnvironment ?? environment).apiKey
         ) &&
         // Keep callback URLs issued with a branch key before run-token auth was normalized.
         !(
-          environment.parentEnvironment &&
+          environment.parentEnvironment?.apiKey &&
           verifyHttpCallbackHash(waitpoint.id, hash, environment.apiKey)
         ) &&
         !(await verifiesWithServerKey(environment, (key) =>

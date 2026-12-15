@@ -155,7 +155,7 @@ Golden rules:
 
 Two steps I have to do myself — ask me when you need them:
 - Running "npx trigger.dev@${cliTag} login" (it opens a browser).
-- Giving you the development TRIGGER_SECRET_KEY from the dashboard to put in .env.
+- Showing you how to configure TRIGGER_SECRET_KEY for local development.
 
 When you're done, run "npx trigger.dev@${cliTag} dev" and confirm the task shows up in the Trigger.dev dashboard.`;
 }

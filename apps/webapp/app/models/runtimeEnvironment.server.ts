@@ -482,6 +482,7 @@ export async function findEnvironmentByPublicApiKey(
   const environment = await $replica.runtimeEnvironment.findFirst({
     where: {
       pkApiKey: apiKey,
+      apiKey: { not: null },
     },
     include: authIncludeBase,
   });

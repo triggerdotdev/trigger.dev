@@ -20,6 +20,7 @@ import {
 import type { RbacAbility, RbacResource } from "@trigger.dev/rbac";
 import type { RbacSubject } from "@trigger.dev/plugins";
 import { isUserActorToken } from "@trigger.dev/rbac";
+import { presentedBearerToken } from "~/services/apiKeyGraceWindow.server";
 import { decodeJwt } from "jose";
 import {
   personalAccessTokenAuthFailureBody,
@@ -159,9 +160,11 @@ async function authenticateRequestForApiBuilder(
     (result.subject.type === "apiKey" && result.subject.restricted) ||
     result.subject.type === "publicJWT" ||
     result.subject.type === "runToken";
+  const apiKey = result.environment.apiKey ?? presentedBearerToken(request);
+  if (!apiKey) return { ok: false, status: 401, error: "Missing bearer token" };
   const authentication: ApiAuthenticationResultSuccess = {
     ok: true,
-    apiKey: result.environment.apiKey,
+    apiKey,
     type: result.subject.type === "publicJWT" ? "PUBLIC_JWT" : "PRIVATE",
     environmentScoped: restrictedApiKey,
     credentialKind: result.resolution.credentialKind,

@@ -178,13 +178,17 @@ export const loader = dashboardLoader(
 
       return typedjson({
         ...data,
-        rootApiKey: canReadApiKeys
-          ? {
-              ...data.rootApiKey,
-              // The audit log's reference for this root key. The masked key ends with its last 4.
-              auditLogCredential: rootKeyReference(data.rootApiKey.id, data.rootApiKey.obfuscated),
-            }
-          : null,
+        rootApiKey:
+          canReadApiKeys && data.rootApiKey
+            ? {
+                ...data.rootApiKey,
+                // The audit log's reference for this root key. The masked key ends with its last 4.
+                auditLogCredential: rootKeyReference(
+                  data.rootApiKey.id,
+                  data.rootApiKey.obfuscated
+                ),
+              }
+            : null,
         quarantinedRootApiKeys: canReadApiKeys ? data.quarantinedRootApiKeys : [],
         hasCreatedApiKey: canReadApiKeys && data.hasCreatedApiKey,
         apiKeys: canReadApiKeys ? data.apiKeys : [],
@@ -317,7 +321,7 @@ export default function Page() {
     (apiKey) =>
       !apiKey.revokedAt && !(apiKey.expiresAt && new Date(apiKey.expiresAt).getTime() <= loadedAt)
   );
-  const showCreateApiKeyPrompt = !!rootApiKey && !hasUsableApiKey;
+  const showCreateApiKeyPrompt = !hasUsableApiKey;
   const canLimitAccess = isRbacPluginAvailable && presets !== null;
   const chooseAccessHint = canLimitAccess ? ", and choose what it can access" : "";
   const canEditAccess =
@@ -858,7 +862,8 @@ export default function Page() {
                                 <div className="flex flex-col items-center gap-y-1">
                                   <Header2>Create an API key for your backend</Header2>
                                   <Paragraph variant="small">
-                                    {`Root keys are being phased out. Create an API key so your backend can authenticate with Trigger.dev${chooseAccessHint}.`}
+                                    {rootApiKey ? "Root keys are being phased out. " : null}
+                                    {`Create an API key so your backend can authenticate with Trigger.dev${chooseAccessHint}.`}
                                   </Paragraph>
                                 </div>
                                 <NewApiKeyButton
