@@ -4,7 +4,7 @@ import { typedjson } from "remix-typedjson";
 import { z } from "zod";
 import { MAX_API_KEY_TASK_IDENTIFIERS } from "~/consts";
 import { prisma } from "~/db.server";
-import { env } from "~/env.server";
+import { deleteRootApiKeys } from "~/models/deleteRootApiKeys.server";
 import {
   createEnvironmentApiKey,
   duplicateEnvironmentApiKey,
@@ -22,7 +22,10 @@ import {
   typedJsonWithSuccessMessage,
 } from "~/models/message.server";
 import { findProjectBySlug } from "~/models/project.server";
-import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
+import {
+  canDeleteRootKeys,
+  rootKeyDeletionReadiness,
+} from "~/presenters/v3/rootKeyDeletionReadiness.server";
 import { findEnvironmentBySlug } from "~/models/runtimeEnvironment.server";
 import {
   API_KEY_PRESET_PERMISSION_MESSAGE,
@@ -40,8 +43,9 @@ import { ApiKeyNoteField } from "~/utils/apiKeyNote";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { splitIpRangesInput } from "~/utils/ipRangeEntries";
 import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
-import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
-import { orgFlags } from "~/v3/featureFlags.server";
+import { rootlessExecutionConfigured } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
+import { FEATURE_FLAG } from "~/v3/featureFlags";
+import { flag } from "~/v3/featureFlags.server";
 
 const CapabilitiesField = z
   .string()
@@ -86,8 +90,8 @@ const CreateApiKeySchema = z.object({
 const ApiKeyActionSchema = z.discriminatedUnion("action", [
   CreateApiKeySchema,
   z.object({
-    action: z.literal("set-root-key-injection"),
-    disabled: z.enum(["true", "false"]).transform((value) => value === "true"),
+    action: z.literal("delete-root-key"),
+    confirmation: z.literal("DELETE"),
   }),
   z.object({ action: z.literal("duplicate"), apiKeyId: z.string().min(1) }),
   z.object({ action: z.literal("revoke"), apiKeyId: z.string().min(1) }),
@@ -197,64 +201,39 @@ export const apiKeysAction = dashboardAction(
 
     try {
       switch (submission.data.action) {
-        case "set-root-key-injection": {
-          const { disabled } = submission.data;
-          const isProduction = environment.type === "PRODUCTION";
+        case "delete-root-key": {
           if (
-            (isProduction
-              ? !ability.can("manage", { type: "project" })
-              : project.rootKeyInjectionDisabledAt !== null) ||
             environment.parentEnvironmentId ||
-            !(await rootKeyInjectionSettingsEnabled(orgFlags(environment.organization))) ||
+            !rootlessExecutionConfigured() ||
+            !canDeleteRootKeys(ability, environment.type) ||
+            !(await flag({
+              key: FEATURE_FLAG.rootKeyDeletable,
+              org: environment.organization,
+              defaultValue: false,
+            })) ||
             (await getImpersonationState(request, user.id)).isImpersonating
           ) {
             return redirectWithErrorMessage(
               returnPath,
               request,
-              "You can't change root key injection for this environment."
+              "You can't delete root keys for this environment."
             );
           }
-          if (disabled && !env.RUN_TOKEN_ISSUER_URL) {
-            return redirectWithErrorMessage(returnPath, request, "Run tokens aren't configured.");
-          }
 
-          if (disabled) {
-            const readiness = await rootKeyInjectionReadiness(
-              prisma,
-              environment,
-              project.id,
-              ability
-            );
-            if (readiness?.blocked)
-              return redirectWithErrorMessage(returnPath, request, readiness.message);
-          }
+          const readiness = await rootKeyDeletionReadiness(
+            prisma,
+            environment,
+            project.id,
+            ability
+          );
+          if (readiness.blocked)
+            return redirectWithErrorMessage(returnPath, request, readiness.message);
 
-          const data = { rootKeyInjectionDisabledAt: disabled ? new Date() : null };
-          const where = {
-            id: isProduction ? project.id : environment.id,
-            rootKeyInjectionDisabledAt: disabled ? null : { not: null },
-          };
-          const { count } = isProduction
-            ? await prisma.project.updateMany({ where, data })
-            : await prisma.runtimeEnvironment.updateMany({ where, data });
-          if (count > 0) {
-            auditLogs.record({
-              category: "credentials",
-              action: "api_key.root_injection_changed",
-              organizationId: environment.organizationId,
-              projectId: project.id,
-              environmentId: isProduction ? undefined : environment.id,
-              environmentType: environment.type,
-              target: isProduction
-                ? { type: "project", id: project.id, name: project.name }
-                : { type: "environment", id: environment.id, name: environment.slug },
-              changes: { rootKeyInjectionDisabled: { before: !disabled, after: disabled } },
-            });
-          }
+          await deleteRootApiKeys(environment, user.id);
           return redirectWithSuccessMessage(
             returnPath,
             request,
-            disabled ? "Root key injection disabled" : "Root key injection enabled"
+            environment.type === "PRODUCTION" ? "All project root keys deleted" : "Root key deleted"
           );
         }
         case "create": {

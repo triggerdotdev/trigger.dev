@@ -3,16 +3,30 @@ import type { RuntimeEnvironment } from "@trigger.dev/database";
 import type { RbacAbility } from "@trigger.dev/rbac";
 import { lt, valid } from "semver";
 import type { PrismaReplicaClient } from "~/db.server";
+import { ROOTLESS_MIN_CLI_VERSION as minimumCli } from "~/v3/cliVersionPolicy.server";
 
-const minimumCli = "4.8.9";
+export function canDeleteRootKeys(ability: RbacAbility, type: RuntimeEnvironment["type"]) {
+  if (type !== "PRODUCTION") return ability.can("write", { type: "apiKeys", envType: type });
+  return (
+    ability.can("manage", { type: "project" }) &&
+    (["DEVELOPMENT", "PREVIEW", "STAGING", "PRODUCTION"] as const).every((envType) =>
+      ability.can("write", { type: "apiKeys", envType })
+    )
+  );
+}
 
-export async function rootKeyInjectionReadiness(
+export async function rootKeyDeletionReadiness(
   db: Pick<PrismaReplicaClient, "workerDeploymentPromotion">,
   environment: Pick<RuntimeEnvironment, "id" | "type">,
   projectId: string,
   ability: RbacAbility | undefined
 ) {
-  if (environment.type === "DEVELOPMENT") return null;
+  if (environment.type === "DEVELOPMENT") {
+    return {
+      blocked: false,
+      message: `Upgrade your CLI to v${minimumCli} or later before deleting.`,
+    };
+  }
 
   const promotions = await db.workerDeploymentPromotion.findMany({
     where: {
@@ -21,9 +35,13 @@ export async function rootKeyInjectionReadiness(
         projectId,
         archivedAt: null,
         type: { not: "DEVELOPMENT" },
+        OR: [
+          { parentEnvironmentId: null, apiKey: { not: null } },
+          { parentEnvironment: { apiKey: { not: null } } },
+        ],
         ...(environment.type === "PRODUCTION"
           ? {}
-          : { OR: [{ id: environment.id }, { parentEnvironmentId: environment.id }] }),
+          : { AND: { OR: [{ id: environment.id }, { parentEnvironmentId: environment.id }] } }),
       },
     },
     select: {
@@ -32,8 +50,6 @@ export async function rootKeyInjectionReadiness(
           type: true,
           slug: true,
           branchName: true,
-          rootKeyInjectionDisabledAt: true,
-          parentEnvironment: { select: { rootKeyInjectionDisabledAt: true } },
         },
       },
       deployment: {
@@ -42,10 +58,8 @@ export async function rootKeyInjectionReadiness(
     },
   });
 
-  let checked = 0;
   let unknown = false;
   for (const { environment: env, deployment } of promotions) {
-    if ((env.parentEnvironment ?? env).rootKeyInjectionDisabledAt) continue;
     const cli = valid(deployment.worker?.cliVersion) ?? valid(deployment.cliVersion);
     if (!cli) unknown = true;
     else if (lt(cli, minimumCli)) {
@@ -57,15 +71,23 @@ export async function rootKeyInjectionReadiness(
         message: `${reason} Promote a deployment built with v${minimumCli} or later.`,
       };
     }
-    checked++;
   }
 
+  if (unknown) {
+    return {
+      blocked: false,
+      message: `Some CLI versions are unknown. Check that all active deploys use v${minimumCli} or later.`,
+    };
+  }
+
+  const status =
+    promotions.length === 0
+      ? `Use CLI v${minimumCli} or later.`
+      : promotions.length === 1
+        ? `Latest deploy uses v${minimumCli} or later.`
+        : `Active deploys use v${minimumCli} or later.`;
   return {
     blocked: false,
-    message: unknown
-      ? `Some active deployments have no recorded CLI version. Check that they were built with v${minimumCli} or later.`
-      : checked === 0
-        ? "No active deployments to check."
-        : `Active deployment CLI check passed (v${minimumCli} or later).`,
+    message: `${status} After deletion, deploys with an older version will fail.`,
   };
 }

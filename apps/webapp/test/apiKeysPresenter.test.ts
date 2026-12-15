@@ -3,7 +3,7 @@ import type { PrismaClient } from "@trigger.dev/database";
 import type { ApiKeyCapabilityCatalogue } from "@trigger.dev/plugins";
 import { describe, expect, vi } from "vitest";
 import { ApiKeysPresenter } from "~/presenters/v3/ApiKeysPresenter.server";
-import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
+import { rootKeyDeletionReadiness } from "~/presenters/v3/rootKeyDeletionReadiness.server";
 import { FEATURE_FLAG } from "~/v3/featureFlags";
 import {
   createRuntimeEnvironment,
@@ -21,7 +21,7 @@ postgresTest(
     const scope = { organizationId: organization.id, projectId: project.id };
     const production = await createRuntimeEnvironment(prisma, { ...scope, type: "PRODUCTION" });
     const staging = await createRuntimeEnvironment(prisma, { ...scope, type: "STAGING" });
-    await prisma.workerDeployment.create({
+    const deployment = await prisma.workerDeployment.create({
       data: {
         environmentId: staging.id,
         projectId: project.id,
@@ -29,12 +29,12 @@ postgresTest(
         friendlyId: uniqueId("deployment"),
         shortCode: "stg",
         version: "20261207.1",
-        cliVersion: "4.8.8",
+        cliVersion: "4.9.5",
         promotions: { create: { environmentId: staging.id, label: "current" } },
       },
     });
     const check = (readableEnv: string) =>
-      rootKeyInjectionReadiness(prisma, production, project.id, {
+      rootKeyDeletionReadiness(prisma, production, project.id, {
         can: (action, resource) =>
           !Array.isArray(resource) &&
           action === "read" &&
@@ -45,12 +45,18 @@ postgresTest(
     expect(await check("PRODUCTION")).toEqual({
       blocked: true,
       message:
-        "An active deployment was built with an older CLI. Promote a deployment built with v4.8.9 or later.",
+        "An active deployment was built with an older CLI. Promote a deployment built with v4.9.6 or later.",
     });
     expect(await check("STAGING")).toMatchObject({
       blocked: true,
-      message: expect.stringContaining(`20261207.1 (${staging.slug}) was built with CLI v4.8.8`),
+      message: expect.stringContaining(`20261207.1 (${staging.slug}) was built with CLI v4.9.5`),
     });
+
+    await prisma.workerDeployment.update({
+      where: { id: deployment.id },
+      data: { cliVersion: "4.9.6" },
+    });
+    expect(await check("PRODUCTION")).toMatchObject({ blocked: false });
   }
 );
 
@@ -76,114 +82,37 @@ containerTest("binds API key reads to the organization in the route", async ({ p
 });
 
 postgresTest(
-  "uses the org override before the global flag for a preview branch’s inherited setting",
+  "root deletion follows the org override and is only offered on the parent",
   async ({ prisma }) => {
     const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
-    const scope = { projectId: project.id, organizationId: organization.id };
-    const parent = await createRuntimeEnvironment(prisma, { ...scope, type: "PREVIEW" });
-    const branch = await createRuntimeEnvironment(prisma, { ...scope, type: "PREVIEW" });
+    const scope = {
+      projectId: project.id,
+      organizationId: organization.id,
+      type: "PREVIEW" as const,
+    };
+    const parent = await createRuntimeEnvironment(prisma, scope);
+    const branch = await createRuntimeEnvironment(prisma, scope);
     await prisma.runtimeEnvironment.update({
       where: { id: branch.id },
       data: { parentEnvironmentId: parent.id },
     });
-    await prisma.runtimeEnvironment.update({
-      where: { id: parent.id },
-      data: { rootKeyInjectionDisabledAt: new Date() },
-    });
-
     const presenter = new ApiKeysPresenter(prisma);
-    const load = () =>
+    const load = (environmentSlug: string) =>
       presenter.call({
         userId: user.id,
         organizationSlug: organization.slug,
         projectSlug: project.slug,
-        environmentSlug: branch.slug,
+        environmentSlug,
       });
-
-    expect((await load()).rootKeyInjection).toBeNull();
-
-    await prisma.featureFlag.create({
-      data: { key: FEATURE_FLAG.rootKeyInjectionSettings, value: true },
-    });
-    expect((await load()).rootKeyInjection).toEqual({
-      disabled: true,
-      projectWide: false,
-      inherited: true,
-    });
-
+    expect((await load(parent.slug)).rootKeyDeletable).toBe(false);
+    await prisma.featureFlag.create({ data: { key: FEATURE_FLAG.rootKeyDeletable, value: true } });
+    expect((await load(parent.slug)).rootKeyDeletable).toBe(true);
+    expect((await load(branch.slug)).rootKeyDeletable).toBe(false);
     await prisma.organization.update({
       where: { id: organization.id },
-      data: { featureFlags: { [FEATURE_FLAG.rootKeyInjectionSettings]: false } },
+      data: { featureFlags: { [FEATURE_FLAG.rootKeyDeletable]: false } },
     });
-    expect((await load()).rootKeyInjection).toBeNull();
-
-    await prisma.featureFlag.update({
-      where: { key: FEATURE_FLAG.rootKeyInjectionSettings },
-      data: { value: false },
-    });
-    await prisma.organization.update({
-      where: { id: organization.id },
-      data: { featureFlags: { [FEATURE_FLAG.rootKeyInjectionSettings]: true } },
-    });
-    expect((await load()).rootKeyInjection).toEqual({
-      disabled: true,
-      projectWide: false,
-      inherited: true,
-    });
-  }
-);
-
-postgresTest(
-  "keeps Development settings per member unless the project disables injection",
-  async ({ prisma }) => {
-    const { organization, project, orgMember } = await createTestOrgProjectWithMember(prisma);
-    const teammate = await prisma.orgMember.create({
-      data: {
-        organizationId: organization.id,
-        userId: (await createTestUser(prisma)).id,
-        role: "MEMBER",
-      },
-    });
-    await prisma.organization.update({
-      where: { id: organization.id },
-      data: { featureFlags: { [FEATURE_FLAG.rootKeyInjectionSettings]: true } },
-    });
-
-    const devFor = (orgMemberId: string) =>
-      createRuntimeEnvironment(prisma, {
-        projectId: project.id,
-        organizationId: organization.id,
-        type: "DEVELOPMENT",
-        orgMemberId,
-      });
-    const ownerDev = await devFor(orgMember.id);
-    const teammateDev = await devFor(teammate.id);
-    const load = async (userId: string, environmentSlug: string) =>
-      (
-        await new ApiKeysPresenter(prisma).call({
-          userId,
-          environmentSlug,
-          organizationSlug: organization.slug,
-          projectSlug: project.slug,
-        })
-      ).rootKeyInjection;
-
-    await prisma.runtimeEnvironment.update({
-      where: { id: ownerDev.id },
-      data: { rootKeyInjectionDisabledAt: new Date() },
-    });
-    expect((await load(orgMember.userId, ownerDev.slug))?.disabled).toBe(true);
-    expect((await load(teammate.userId, teammateDev.slug))?.disabled).toBe(false);
-
-    await prisma.project.update({
-      where: { id: project.id },
-      data: { rootKeyInjectionDisabledAt: new Date() },
-    });
-    expect(await load(teammate.userId, teammateDev.slug)).toEqual({
-      disabled: true,
-      projectWide: true,
-      inherited: false,
-    });
+    expect((await load(parent.slug)).rootKeyDeletable).toBe(false);
   }
 );
 

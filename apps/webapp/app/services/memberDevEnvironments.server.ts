@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "~/db.server";
 import {
-  getProjectsMissingMemberDevelopmentEnvironments,
+  getProjectsNeedingMemberDevelopmentSetup,
   MembershipSourceSchema,
   provisionMemberDevelopmentEnvironments,
   type MembershipSource,
@@ -50,7 +50,7 @@ export async function provisionDevEnvironmentsForMembership({
     return;
   }
 
-  const projectsNeedingEnvs = await getProjectsMissingMemberDevelopmentEnvironments({
+  const projectsNeedingEnvs = await getProjectsNeedingMemberDevelopmentSetup({
     memberId: member.id,
     organizationId,
     projects: member.organization.projects,

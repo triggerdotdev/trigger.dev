@@ -19,7 +19,6 @@ import {
   PageContainer,
 } from "~/components/layout/AppLayout";
 import { PermissionDenied } from "~/components/PermissionDenied";
-import { StepContentContainer } from "~/components/StepContentContainer";
 import { Button } from "~/components/primitives/Buttons";
 import { Callout } from "~/components/primitives/Callout";
 import { DateTime } from "~/components/primitives/DateTime";
@@ -28,7 +27,6 @@ import { FormButtons } from "~/components/primitives/FormButtons";
 import { Header2 } from "~/components/primitives/Headers";
 import { NavBar, PageAccessories, PageTitle } from "~/components/primitives/PageHeader";
 import { Paragraph } from "~/components/primitives/Paragraph";
-import { StepNumber } from "~/components/primitives/StepNumber";
 import * as Property from "~/components/primitives/PropertyTable";
 import {
   RESIZABLE_PANEL_ANIMATION,
@@ -96,9 +94,13 @@ import {
 } from "./DuplicateApiKey";
 import { NewApiKeyDialog } from "./NewApiKeyDialog";
 import { $replica } from "~/db.server";
-import { rootKeyInjectionReadiness } from "~/presenters/v3/rootKeyInjectionReadiness.server";
+import {
+  canDeleteRootKeys,
+  rootKeyDeletionReadiness,
+} from "~/presenters/v3/rootKeyDeletionReadiness.server";
+import { rootlessExecutionConfigured } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 import { RevokePublicTokensDialog } from "./RevokePublicTokensDialog";
-import { RootKeyInjectionBanner } from "./RootKeyInjectionBanner";
+import { DeleteRootKey } from "./DeleteRootKey";
 
 export type { ApiKeyActionData } from "./apiKeysAction.server";
 
@@ -144,27 +146,14 @@ export const loader = dashboardLoader(
         envType: data.environment.type,
       });
 
-      const policy = canReadApiKeys ? data.rootKeyInjection : null;
-      const isProduction = data.environment.type === "PRODUCTION";
-      const canChange =
-        canWriteApiKeys &&
-        !isImpersonating &&
-        !policy?.inherited &&
-        (isProduction ? ability.can("manage", { type: "project" }) : !policy?.projectWide);
-      const rootKeyInjection =
-        policy && (policy.disabled || canChange)
-          ? {
-              ...policy,
-              canChange,
-              readiness: !policy.disabled
-                ? await rootKeyInjectionReadiness(
-                    $replica,
-                    data.environment,
-                    data.environment.project.id,
-                    ability
-                  )
-                : null,
-            }
+      const readiness =
+        canReadApiKeys && data.rootKeyDeletable && !isImpersonating && rootlessExecutionConfigured()
+          ? await rootKeyDeletionReadiness(
+              $replica,
+              data.environment,
+              data.environment.project.id,
+              ability
+            )
           : null;
 
       // "View history" and each key's "View activity": shown where the org has the audit log,
@@ -190,14 +179,18 @@ export const loader = dashboardLoader(
               }
             : null,
         quarantinedRootApiKeys: canReadApiKeys ? data.quarantinedRootApiKeys : [],
-        hasCreatedApiKey: canReadApiKeys && data.hasCreatedApiKey,
         apiKeys: canReadApiKeys ? data.apiKeys : [],
         presets: canReadApiKeys ? data.presets : [],
         capabilityCatalogue: canReadApiKeys ? data.capabilityCatalogue : null,
         canReadApiKeys,
         canWriteApiKeys,
-        rootKeyInjection,
-        runTokensConfigured: Boolean(env.RUN_TOKEN_ISSUER_URL),
+        rootKeyDeletion:
+          readiness && !readiness.blocked
+            ? {
+                allowed: canDeleteRootKeys(ability, data.environment.type),
+                message: readiness.message,
+              }
+            : null,
         canManagePresets:
           canWriteApiKeys &&
           (await canManageOrganizationPresets(request, user.id, context.organizationId)),
@@ -239,26 +232,21 @@ export type ApiKeysOutletContext = {
   hasVercelIntegration: boolean;
   loadedAt: number;
   listPath: string;
-  openMigration: () => void;
 };
 
 type ApiKeysData = UseDataFunctionReturn<typeof loader>;
 
 export default function Page() {
   const [createApiKeyOpen, setCreateApiKeyOpen] = useState(false);
-  const [migrationOpen, setMigrationOpen] = useState(false);
-  const [returnToMigration, setReturnToMigration] = useState(false);
   const [editing, setEditing] = useState<EditableApiKey | null>(null);
   const data = useTypedLoaderData<typeof loader>();
   const {
     environment,
     rootApiKey,
-    rootKeyInjection,
-    runTokensConfigured,
+    rootKeyDeletion,
     canRevokePublicTokens,
     quarantinedRootApiKeys,
     apiKeys,
-    hasCreatedApiKey,
     canReadApiKeys,
     canWriteApiKeys,
     canManagePresets,
@@ -350,58 +338,31 @@ export default function Page() {
     hasVercelIntegration,
     loadedAt,
     listPath: `${listPath}${location.search}`,
-    openMigration: () => setMigrationOpen(true),
   };
 
   return (
     <PageContainer>
-      {/* One grid row: the root key banner overlaps the nav bar's bottom line by 1px. */}
-      <div>
-        <NavBar>
-          <PageTitle title="API keys" />
-          <PageAccessories>
-            <AdminDebugTooltip>
-              <Property.Table>
-                <Property.Item>
-                  <Property.Label>{environment.slug}</Property.Label>
-                  <Property.Value>
-                    <CopyableText value={environment.id} asChild hideTooltip />
-                  </Property.Value>
-                </Property.Item>
-              </Property.Table>
-            </AdminDebugTooltip>
+      <NavBar>
+        <PageTitle title="API keys" />
+        <PageAccessories>
+          <AdminDebugTooltip>
+            <Property.Table>
+              <Property.Item>
+                <Property.Label>{environment.slug}</Property.Label>
+                <Property.Value>
+                  <CopyableText value={environment.id} asChild hideTooltip />
+                </Property.Value>
+              </Property.Item>
+            </Property.Table>
+          </AdminDebugTooltip>
 
-            <ViewApiKeysHistoryButton auditLog={auditLog} to={historyPath} />
+          <ViewApiKeysHistoryButton auditLog={auditLog} to={historyPath} />
 
-            <WhenAgentUnavailable>
-              <DocsHeaderButton path="/apikeys">API keys docs</DocsHeaderButton>
-            </WhenAgentUnavailable>
-          </PageAccessories>
-        </NavBar>
-        {rootApiKey && !hasCreatedApiKey ? (
-          // Opaque, so the overlapped line matches the banner's bottom border exactly.
-          <div className="relative -mt-px bg-background-dimmed">
-            <Callout
-              variant="warning"
-              className="rounded-none border-x-0 shadow-none backdrop-blur-none"
-              cta={
-                <Button
-                  variant="warning/small"
-                  disabled={!canWriteApiKeys}
-                  tooltip={
-                    canWriteApiKeys ? undefined : "You don't have permission to manage API keys"
-                  }
-                  onClick={() => setMigrationOpen(true)}
-                >
-                  Replace root key…
-                </Button>
-              }
-            >
-              {`Root keys are being phased out. Replace yours with API keys you can ${canLimitAccess ? "limit and " : ""}revoke one at a time.`}
-            </Callout>
-          </div>
-        ) : null}
-      </div>
+          <WhenAgentUnavailable>
+            <DocsHeaderButton path="/apikeys">API keys docs</DocsHeaderButton>
+          </WhenAgentUnavailable>
+        </PageAccessories>
+      </NavBar>
       <PageBody scrollable={false}>
         {canReadApiKeys ? (
           <ResizablePanelGroup orientation="horizontal" className="max-h-full">
@@ -409,22 +370,6 @@ export default function Page() {
               {/* Like the Tasks page: the table fills the rest of the panel and scrolls both ways, so
                   its horizontal scrollbar sits at the bottom of the page even when it has few rows. */}
               <div className="flex h-full min-w-0 flex-col overflow-hidden">
-                {rootKeyInjection && (
-                  <RootKeyInjectionBanner
-                    key={`${rootKeyInjection.disabled}:${rootKeyInjection.projectWide}`}
-                    readiness={rootKeyInjection.readiness}
-                    projectWide={rootKeyInjection.projectWide}
-                    disabled={rootKeyInjection.disabled}
-                    canChange={rootKeyInjection.canChange}
-                    disabledReason={
-                      !rootKeyInjection.disabled && !runTokensConfigured
-                        ? "Run tokens aren't configured."
-                        : undefined
-                    }
-                    environment={apiKeyEnvironmentLabel}
-                    actionPath={`${listPath}${location.search}`}
-                  />
-                )}
                 {/* The dialog wraps both triggers so it stays mounted when creating the first key swaps
                     the empty state for the table: the new key is only shown once, in this dialog. */}
                 <NewApiKeyDialog
@@ -432,10 +377,6 @@ export default function Page() {
                   onOpenChange={(open) => {
                     setCreateApiKeyOpen(open);
                     if (open) revalidator.revalidate();
-                    if (!open && returnToMigration) {
-                      setReturnToMigration(false);
-                      setMigrationOpen(true);
-                    }
                   }}
                   availableTasks={availableTasks}
                   presets={presets}
@@ -559,6 +500,15 @@ export default function Page() {
                                 isSelected={isRootSelected}
                                 isSticky
                                 className="w-32"
+                                hiddenButtons={
+                                  rootKeyDeletion && (
+                                    <DeleteRootKey
+                                      {...rootKeyDeletion}
+                                      environment={apiKeyEnvironmentLabel}
+                                      actionPath={`${listPath}${location.search}`}
+                                    />
+                                  )
+                                }
                                 popoverContent={
                                   canWriteApiKeys || auditLog ? (
                                     <>
@@ -572,8 +522,6 @@ export default function Page() {
                                           title={environmentFullTitle(apiKeyEnvironmentLabel)}
                                           hasVercelIntegration={hasVercelIntegration}
                                           isDevelopment={environment.type === "DEVELOPMENT"}
-                                          onSwitchToApiKeys={() => setMigrationOpen(true)}
-                                          canLimitAccess={canLimitAccess}
                                           appearance="menu"
                                         />
                                       ) : null}
@@ -862,7 +810,6 @@ export default function Page() {
                                 <div className="flex flex-col items-center gap-y-1">
                                   <Header2>Create an API key for your backend</Header2>
                                   <Paragraph variant="small">
-                                    {rootApiKey ? "Root keys are being phased out. " : null}
                                     {`Create an API key so your backend can authenticate with Trigger.dev${chooseAccessHint}.`}
                                   </Paragraph>
                                 </div>
@@ -897,27 +844,6 @@ export default function Page() {
                           cliVersion={envVarAvailabilityCliVersion}
                         />
                       ) : null}
-                      <RootApiKeyMigrationDialog
-                        open={migrationOpen && !!rootApiKey}
-                        onOpenChange={setMigrationOpen}
-                        canWrite={canWriteApiKeys}
-                        rotateRootKey={
-                          canWriteApiKeys ? (
-                            <RegenerateApiKeyModal
-                              id={environment.keyEnvironmentId}
-                              title={environmentFullTitle(apiKeyEnvironmentLabel)}
-                              hasVercelIntegration={hasVercelIntegration}
-                              isDevelopment={environment.type === "DEVELOPMENT"}
-                              appearance="migration"
-                            />
-                          ) : null
-                        }
-                        onCreateApiKey={() => {
-                          setMigrationOpen(false);
-                          setReturnToMigration(true);
-                          openCreateApiKey();
-                        }}
-                      />
                     </>
                   )}
                 </NewApiKeyDialog>
@@ -1098,73 +1024,6 @@ function NewApiKeyButton({
         Create API key
       </Button>
     </DialogTrigger>
-  );
-}
-
-function RootApiKeyMigrationDialog({
-  open,
-  onOpenChange,
-  canWrite,
-  rotateRootKey,
-  onCreateApiKey,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  canWrite: boolean;
-  rotateRootKey: React.ReactNode;
-  onCreateApiKey: () => void;
-}) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>Replace your root key</DialogHeader>
-        <div className="flex flex-col gap-4 pt-4">
-          <Paragraph variant="base/bright">
-            Use a separate API key for each app that triggers your tasks, so you can revoke each one
-            on its own. Your root key is masked in the dashboard but continues to work.
-          </Paragraph>
-          <div>
-            <StepNumber stepNumber="1" title="Create an API key" />
-            <StepContentContainer>
-              <Paragraph variant="small" spacing>
-                Create one for each app that triggers your tasks.
-              </Paragraph>
-              <Button variant="primary/small" disabled={!canWrite} onClick={onCreateApiKey}>
-                Create API key…
-              </Button>
-            </StepContentContainer>
-            <StepNumber
-              stepNumber="2"
-              title={
-                <>
-                  Update <InlineCode variant="small">TRIGGER_SECRET_KEY</InlineCode>
-                </>
-              }
-            />
-            <StepContentContainer>
-              <Paragraph variant="small">
-                Set it to the new key in each app, then verify that each app works.
-              </Paragraph>
-            </StepContentContainer>
-            <StepNumber stepNumber="3" title="Rotate the root key" />
-            <StepContentContainer className="mb-0">
-              <Paragraph variant="small" spacing>
-                Once every app works with its new key, rotate the root key and revoke the old one
-                immediately. If you need more time, you can keep it working for 24 hours.
-              </Paragraph>
-              {rotateRootKey}
-            </StepContentContainer>
-          </div>
-          <FormButtons
-            cancelButton={
-              <DialogClose asChild>
-                <Button variant="secondary/medium">Close</Button>
-              </DialogClose>
-            }
-          />
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }
 

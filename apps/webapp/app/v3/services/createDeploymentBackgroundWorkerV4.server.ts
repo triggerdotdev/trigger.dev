@@ -147,11 +147,13 @@ export class CreateDeploymentBackgroundWorkerServiceV4 extends BaseService {
       }
 
       const builtWith = body.metadata.cliPackageVersion;
-      const { verdict, rejection } = checkCliVersion(
-        this._cliVersionPolicy(environment.organization),
-        builtWith,
-        deployment.createdAt
-      );
+      const { verdict, rejection } = checkCliVersion({
+        policy: this._cliVersionPolicy(environment.organization),
+        version: builtWith,
+        createdAt: deployment.createdAt,
+        rootless: environment.apiKey === null,
+        stage: "register_worker",
+      });
       if (verdict === "unknown") {
         logger.warn("Worker upload has no valid CLI version, skipping the CLI version check", {
           deploymentId: deployment.id,

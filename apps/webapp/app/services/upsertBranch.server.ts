@@ -15,6 +15,7 @@ import {
   rootEnvironmentWhere,
   toBranchableEnvironmentType,
 } from "~/utils/branchableEnvironment";
+import { lockRootForProvisioning } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 import { devPresence } from "~/presenters/v3/DevPresence.server";
 import { ArchiveBranchService } from "./archiveBranch.server";
 import {
@@ -238,7 +239,8 @@ export class UpsertBranchService {
       }
 
       const branchSlug = branchSlugFor(parentEnvironment.slug, sanitizedBranchName);
-      const apiKey = createApiKeyForEnv(parentEnvironment.type);
+      const apiKey =
+        parentEnvironment.apiKey === null ? null : createApiKeyForEnv(parentEnvironment.type);
       const pkApiKey = createPkApiKeyForEnv(parentEnvironment.type);
       const isDevelopmentBranch = parentEnvironment.type === "DEVELOPMENT";
       // Dev branches can share a slug across members, so their identity is scoped by
@@ -263,7 +265,7 @@ export class UpsertBranchService {
       // Only a branch this call creates gets the new key, so only then does it need a fingerprint.
       // The id is chosen here so the fingerprint can name the branch.
       const branchId = cuid();
-      const fingerprinting = await isCredentialFingerprintingEnabled();
+      const fingerprinting = apiKey !== null && (await isCredentialFingerprintingEnabled());
       const placing = await this.#runQueuePlacement.isEnabledWhenReady();
       // Fingerprinting and placement both act only on a branch this call creates. Read once, and
       // only when one of them is on.
@@ -276,7 +278,7 @@ export class UpsertBranchService {
 
       if (createOnly && branchExists) return branchConflict(sanitizedBranchName);
 
-      // With placement on, a branch found above is only updated. The upsert below would create a
+      // A branch found above is only updated. The upsert below would create a
       // new, unplaced row if an archive renamed this branch since the check; if it's gone, it is
       // created like any new branch, fences first.
       const updateExistingBranch = () =>
@@ -291,13 +293,12 @@ export class UpsertBranchService {
             throw error;
           });
       let existingBranch: Awaited<ReturnType<typeof updateExistingBranch>> = null;
-      if (placing && branchExists) {
+      if (branchExists) {
         existingBranch = await updateExistingBranch();
         if (!existingBranch) branchExists = false;
       }
 
-      const isNewBranch = fingerprinting && !branchExists;
-      if (isNewBranch) {
+      if (apiKey && fingerprinting && !branchExists) {
         await saveRootApiKeyFingerprint(
           apiKey,
           {
@@ -344,7 +345,7 @@ export class UpsertBranchService {
         slug: branchSlug,
         apiKey,
         pkApiKey,
-        rootApiKeyHiddenAt: now,
+        rootApiKeyHiddenAt: apiKey ? now : null,
         shortcode,
         maximumConcurrencyLimit: parentEnvironment.maximumConcurrencyLimit,
         paused: billingPause.paused,
@@ -390,16 +391,14 @@ export class UpsertBranchService {
       // A pinned branch's placement row commits with the branch row, and only when this call
       // created it.
       const createBranch = async () => {
-        if (!placement) return upsertBranch(this.#prismaClient);
-        const created = await $transaction(
-          this.#prismaClient,
-          "upsertBranch.placed",
-          async (tx) => {
-            const row = await upsertBranch(tx);
-            if (row.id === branchId) await this.#runQueuePlacement.recordPlacement(tx, placement);
-            return row;
-          }
-        );
+        if (!placement && !apiKey) return upsertBranch(this.#prismaClient);
+        const created = await $transaction(this.#prismaClient, "upsertBranch", async (tx) => {
+          if (apiKey) await lockRootForProvisioning(tx, parentEnvironment.id);
+          const row = await upsertBranch(tx);
+          if (placement && row.id === branchId)
+            await this.#runQueuePlacement.recordPlacement(tx, placement);
+          return row;
+        });
         if (!created) throw new Error("Branch upsert transaction returned no row");
         return created;
       };

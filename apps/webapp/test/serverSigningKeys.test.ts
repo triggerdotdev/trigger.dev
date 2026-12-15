@@ -47,6 +47,7 @@ async function setup(
   vi.stubEnv("DATABASE_READ_REPLICA_URL", undefined);
   vi.stubEnv("ENVIRONMENT_ENCRYPTION_ENABLED", "true");
   vi.stubEnv("RBAC_FORCE_FALLBACK", "true");
+  vi.stubEnv("RUN_TOKEN_ISSUER_URL", "https://internal-runs.example.com");
   onTestFinished(() => vi.unstubAllEnvs());
 
   const { organization, project } = await createTestOrgProjectWithMember(prisma);
@@ -77,8 +78,165 @@ async function setup(
     );
     return { routeBuilder: routeBuilder.ok, realtime: (await validatePublicJwtKey(jwt)).ok };
   };
-  return { environment, payload, mint, accepted };
+  return { environment, payload, mint, accepted, organization, project };
 }
+
+postgresTest(
+  "new projects keep roots by default and later environments follow Production, not the current flag",
+  async ({ prisma, postgresContainer }) => {
+    await setup(prisma, postgresContainer);
+    const { organization, project, user } = await createTestOrgProjectWithMember(prisma);
+    const { createEnvironment } = await import("~/models/organization.server");
+    const { UpsertBranchService } = await import("~/services/upsertBranch.server");
+    const options = { organization, maximumConcurrencyLimit: 5, prismaClient: prisma };
+    const existing = await createTestOrgProjectWithMember(prisma, { userId: user.id });
+    const rooted = await createEnvironment({
+      ...options,
+      organization: existing.organization,
+      project: existing.project,
+      type: "PRODUCTION",
+    });
+    expect(rooted.apiKey).toBeTruthy();
+
+    // An invite can provision Development after the project is visible but before Production exists.
+    const dev = await createEnvironment({
+      ...options,
+      organization: { ...organization, featureFlags: { rootlessNewProjects: true } },
+      project,
+      type: "DEVELOPMENT",
+      member: organization.members[0]!,
+    });
+    expect(dev.apiKey).toBeNull();
+    for (const type of ["PRODUCTION", "PREVIEW"] as const) {
+      const created = await createEnvironment({
+        ...options,
+        organization: {
+          ...organization,
+          featureFlags: { rootlessNewProjects: type === "PRODUCTION" },
+        },
+        project,
+        type,
+        isBranchableEnvironment: type === "PREVIEW",
+      });
+      expect(created.apiKey).toBeNull();
+      const { serverSigningKeys } = await import("~/services/serverSigningKeys.server");
+      await expect(serverSigningKeys(created)).resolves.toHaveProperty("kid");
+    }
+    const result = await new UpsertBranchService(prisma).call(
+      { type: "userMembership", userId: user.id },
+      { projectId: project.id, env: "preview", branchName: "rootless" }
+    );
+    expect(result).toMatchObject({ success: true, branch: { apiKey: null } });
+  }
+);
+
+postgresTest(
+  "member and plan provisioning finish signing setup after an interrupted rootless creation",
+  async ({ prisma, postgresContainer }) => {
+    const { organization, project } = await setup(prisma, postgresContainer);
+    const { provisionMemberDevelopmentEnvironments } = await import("~/models/member.server");
+    const { provisionOrgStagingEnvironments } =
+      await import("~/v3/services/orgPlanProvisioning.server");
+    const { serverSigningKeys } = await import("~/services/serverSigningKeys.server");
+    const member = organization.members[0]!;
+    const scope = { projectId: project.id, organizationId: organization.id };
+    const dev = await createRuntimeEnvironment(prisma, {
+      ...scope,
+      type: "DEVELOPMENT",
+      orgMemberId: member.id,
+    });
+    const staging = await createRuntimeEnvironment(prisma, { ...scope, type: "STAGING" });
+    await createRuntimeEnvironment(prisma, { ...scope, type: "PREVIEW" });
+    await prisma.runtimeEnvironment.updateMany({
+      where: { id: { in: [dev.id, staging.id] } },
+      data: { apiKey: null },
+    });
+
+    await provisionMemberDevelopmentEnvironments({
+      source: "invite",
+      member,
+      organization,
+      projects: [project],
+      maximumConcurrencyLimit: 5,
+    });
+    await provisionOrgStagingEnvironments(organization.id, {
+      prisma,
+      createEnvironment: async () => {
+        throw new Error("Environment already exists");
+      },
+      pushEnvLimit: async () => {},
+    });
+
+    await expect(serverSigningKeys(dev)).resolves.toHaveProperty("kid");
+    await expect(serverSigningKeys(staging)).resolves.toHaveProperty("kid");
+  }
+);
+
+postgresTest(
+  "deleting a parent ends grace on its branches; deleting Production clears the entire project",
+  async ({ prisma, postgresContainer }) => {
+    const { organization, project, environment: prod } = await setup(prisma, postgresContainer);
+    const { deleteRootApiKeys } = await import("~/models/deleteRootApiKeys.server");
+    const { createServerSigningKeys } = await import("~/services/serverSigningKeys.server");
+    const scope = { organizationId: organization.id, projectId: project.id };
+    const userId = organization.members[0]!.userId;
+    const preview = await createRuntimeEnvironment(prisma, { ...scope, type: "PREVIEW" });
+    const branch = await createRuntimeEnvironment(prisma, { ...scope, type: "PREVIEW" });
+    await prisma.runtimeEnvironment.update({
+      where: { id: branch.id },
+      data: { parentEnvironmentId: preview.id, archivedAt: new Date() },
+    });
+    const dev = await createRuntimeEnvironment(prisma, {
+      ...scope,
+      type: "DEVELOPMENT",
+      orgMemberId: organization.members[0]!.id,
+    });
+    await prisma.revokedApiKey.createMany({
+      data: [preview, branch].map((row) => ({
+        runtimeEnvironmentId: row.id,
+        apiKey: row.apiKey + "_old",
+        expiresAt: new Date(Date.now() + 60_000),
+      })),
+    });
+    const named = await prisma.apiKey.create({
+      data: {
+        name: "App",
+        runtimeEnvironmentId: preview.id,
+        lastFour: "test",
+        keyHash: preview.id,
+        createdByUserId: userId,
+        scopes: ["read:runs"],
+      },
+    });
+    await createServerSigningKeys(preview.id, project.id);
+    await deleteRootApiKeys(preview, userId, prisma);
+    expect(
+      await prisma.revokedApiKey.count({
+        where: { runtimeEnvironmentId: { in: [preview.id, branch.id] } },
+      })
+    ).toBe(0);
+    const count = () =>
+      prisma.runtimeEnvironment.count({ where: { projectId: project.id, apiKey: { not: null } } });
+    expect(await count()).toBe(2);
+    await expect(deleteRootApiKeys(prod, userId, prisma)).rejects.toThrow("Server signing keys");
+    expect(await count()).toBe(2);
+    await createServerSigningKeys(dev.id, project.id);
+    await deleteRootApiKeys(prod, userId, prisma);
+    expect(await count()).toBe(0);
+    expect(await prisma.apiKey.findUnique({ where: { id: named.id } })).toMatchObject({
+      revokedAt: null,
+    });
+    const { createEnvironment } = await import("~/models/organization.server");
+    const staging = await createEnvironment({
+      organization,
+      project,
+      type: "STAGING",
+      maximumConcurrencyLimit: 5,
+      prismaClient: prisma,
+    });
+    expect(staging.apiKey).toBeNull();
+  }
+);
 
 function headerOf(jwt: string): { alg: string; kid?: string } {
   return JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString());
@@ -108,12 +266,10 @@ postgresTest(
 postgresTest(
   "without a root, server signatures still work and old root signatures fail",
   async ({ prisma, postgresContainer }) => {
-    const { environment, mint, accepted } = await setup(prisma, postgresContainer);
+    const { environment, mint, accepted, organization } = await setup(prisma, postgresContainer);
     const old = await mint(undefined);
-    await prisma.runtimeEnvironment.update({
-      where: { id: environment.id },
-      data: { apiKey: null },
-    });
+    const { deleteRootApiKeys } = await import("~/models/deleteRootApiKeys.server");
+    await deleteRootApiKeys(environment, organization.members[0]!.userId, prisma);
     environment.apiKey = null;
 
     expect(await accepted(old)).toEqual(NEITHER);

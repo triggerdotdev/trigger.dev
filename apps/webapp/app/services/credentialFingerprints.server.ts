@@ -191,6 +191,49 @@ export function markRootApiKeyRevoked(
   ]);
 }
 
+export function recordRootKeyDeletion(
+  {
+    projectId,
+    organizationId,
+    roots,
+    previous,
+  }: {
+    projectId: string;
+    organizationId: string;
+    roots: { id: string; apiKey: string }[];
+    previous: { environmentId: string; apiKey: string }[];
+  },
+  userId: string
+) {
+  const revokedAt = new Date();
+  const revokedBy = userActor(userId);
+  const saveFirst: AuditLogCredentialFingerprintInput[] = [];
+  const marks: AuditLogCredentialRevokedInput[] = [];
+  function mark(id: string, apiKey: string, graceUntil: Date | null) {
+    saveFirst.push(
+      rootApiKeyFingerprint(
+        apiKey,
+        { id, projectId, organizationId },
+        {
+          createdBy: null,
+          createdAt: null,
+        }
+      )
+    );
+    marks.push({
+      hash: hashApiKey(apiKey),
+      revokedAt,
+      revokedBy,
+      reason: "revoked",
+      graceUntil,
+      replacedByHash: null,
+    });
+  }
+  for (const root of roots) mark(root.id, root.apiKey, null);
+  for (const key of previous) mark(key.environmentId, key.apiKey, revokedAt);
+  auditLogs.markCredentialsRevoked(marks, { saveFirst });
+}
+
 export type MemberRemovalCredentials = {
   organizationId: string;
   rotatedRootApiKeys: {

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { Prisma as PrismaNamespace, type Prisma, prisma } from "~/db.server";
 import {
   createDevelopmentEnvironmentForMember,
-  memberDevelopmentEnvironmentWhere,
+  findMemberDevelopmentEnvironments,
 } from "./organization.server";
 import { customAlphabet } from "nanoid";
 import { isOrganizationJoinAllowed } from "~/services/accessPolicy.server";
@@ -18,6 +18,7 @@ import { enqueueAttioMemberSync } from "~/services/attio.server";
 import { logger } from "~/services/logger.server";
 import { getDefaultEnvironmentConcurrencyLimit } from "~/services/platform.v3.server";
 import { rbac } from "~/services/rbac.server";
+import { createServerSigningKeys } from "~/services/serverSigningKeys.server";
 import { deleteMembership } from "./orgMember.server";
 import { ssoController } from "~/services/sso.server";
 import {
@@ -318,7 +319,7 @@ export async function getUsersInvites({ email }: { email: string }) {
   });
 }
 
-export async function getProjectsMissingMemberDevelopmentEnvironments({
+export async function getProjectsNeedingMemberDevelopmentSetup({
   memberId,
   organizationId,
   projects,
@@ -331,19 +332,18 @@ export async function getProjectsMissingMemberDevelopmentEnvironments({
     return [];
   }
 
-  const existingEnvs = await prisma.runtimeEnvironment.findMany({
-    where: {
-      organizationId,
-      ...memberDevelopmentEnvironmentWhere({
-        orgMemberId: memberId,
-        projectId: { in: boundedIn(projects.map((project) => project.id)) },
-      }),
-    },
-    select: { projectId: true },
+  const existingEnvs = await findMemberDevelopmentEnvironments({
+    organizationId,
+    memberId,
+    projectIds: projects.map((project) => project.id),
   });
-  const existingProjectIds = new Set(existingEnvs.map((env) => env.projectId));
+  const byProject = new Map(existingEnvs.map((env) => [env.projectId, env]));
 
-  return projects.filter((project) => !existingProjectIds.has(project.id));
+  return projects.flatMap(({ id }) => {
+    const existing = byProject.get(id);
+    if (existing && !existing.needsKeys) return [];
+    return [{ id, existingEnvironmentId: existing?.id }];
+  });
 }
 
 export async function provisionMemberDevelopmentEnvironments({
@@ -361,7 +361,7 @@ export async function provisionMemberDevelopmentEnvironments({
   projects: Pick<Project, "id">[];
   maximumConcurrencyLimit: number;
 }) {
-  const projectsNeedingEnvs = await getProjectsMissingMemberDevelopmentEnvironments({
+  const projectsNeedingEnvs = await getProjectsNeedingMemberDevelopmentSetup({
     memberId: member.id,
     organizationId: organization.id,
     projects,
@@ -375,6 +375,12 @@ export async function provisionMemberDevelopmentEnvironments({
     for (const [index, project] of projectsNeedingEnvs.entries()) {
       failedProjectId = project.id;
       failedProjectIndex = index;
+
+      // A previous attempt may have inserted a rootless environment before signing setup failed.
+      if (project.existingEnvironmentId) {
+        await createServerSigningKeys(project.existingEnvironmentId, project.id);
+        continue;
+      }
 
       const { created } = await createDevelopmentEnvironmentForMember({
         organization,
@@ -572,7 +578,7 @@ async function tryRecoverIncompleteInviteAccept({
     return null;
   }
 
-  const missingProjects = await getProjectsMissingMemberDevelopmentEnvironments({
+  const missingProjects = await getProjectsNeedingMemberDevelopmentSetup({
     memberId: member.id,
     organizationId,
     projects: member.organization.projects,

@@ -14,6 +14,7 @@ import { generate } from "random-words";
 import slug from "slug";
 import {
   $replica,
+  $transaction,
   Prisma as PrismaNamespace,
   prisma,
   type PrismaClient,
@@ -38,6 +39,12 @@ import { enqueueAttioMemberSync, enqueueAttioWorkspaceSync } from "~/services/at
 import { provisionBillingCustomerForOrg } from "~/services/billingPlugin.server";
 import { saveRootApiKeyFingerprint } from "~/services/credentialFingerprints.server";
 import { createServerSigningKeys } from "~/services/serverSigningKeys.server";
+import { FEATURE_FLAG } from "~/v3/featureFlags";
+import { makeFlag } from "~/v3/featureFlags.server";
+import {
+  lockRootForProvisioning,
+  rootlessExecutionConfigured,
+} from "~/v3/services/worker/rootKeyInjectionPolicy.server";
 import type { OrgMemberJoinMethod } from "~/models/member.server";
 import { logger } from "~/services/logger.server";
 import { telemetry } from "~/services/telemetry.server";
@@ -226,7 +233,7 @@ export async function createEnvironment({
   createdBy = null,
   runQueuePlacement = defaultRunQueuePlacement,
 }: {
-  /** Pass `featureFlags` when already loaded; otherwise it's read for run-queue placement. */
+  /** Before Production exists, the organization flags decide whether to create root keys. */
   organization: Pick<Organization, "id" | "maximumConcurrencyLimit"> &
     Partial<Pick<Organization, "featureFlags">>;
   project: Pick<Project, "id">;
@@ -241,7 +248,24 @@ export async function createEnvironment({
   runQueuePlacement?: RunQueuePlacementService;
 }) {
   const slug = envSlug(type);
-  const apiKey = createApiKeyForEnv(type);
+  // A member can join while Production is still being created. Until then, use the same flag.
+  const [production] =
+    type === "PRODUCTION"
+      ? []
+      : await prismaClient.$queryRaw<{ id: string; rootless: boolean }[]>`
+          SELECT "id", "apiKey" IS NULL AS rootless FROM "RuntimeEnvironment"
+          WHERE "projectId" = ${project.id} AND "type" = 'PRODUCTION' AND "parentEnvironmentId" IS NULL
+          LIMIT 1
+        `;
+  const rootless =
+    production?.rootless ??
+    (rootlessExecutionConfigured() &&
+      (await makeFlag(prismaClient)({
+        key: FEATURE_FLAG.rootlessNewProjects,
+        org: { id: organization.id, featureFlags: organization.featureFlags },
+        defaultValue: false,
+      })));
+  const apiKey = rootless ? null : createApiKeyForEnv(type);
   const pkApiKey = createPkApiKeyForEnv(type);
   const shortcode = createShortcode().join("-");
 
@@ -274,43 +298,55 @@ export async function createEnvironment({
     });
   }
 
-  await saveRootApiKeyFingerprint(
-    apiKey,
-    { id: environmentId, organizationId: organization.id, projectId: project.id },
-    createdBy
-  );
-
-  const environment = await prismaClient.runtimeEnvironment.create({
-    data: {
-      id: environmentId,
-      slug,
+  if (apiKey) {
+    await saveRootApiKeyFingerprint(
       apiKey,
-      pkApiKey,
-      rootApiKeyHiddenAt: new Date(),
-      shortcode,
-      autoEnableInternalSources: type !== "DEVELOPMENT",
-      maximumConcurrencyLimit: limit,
-      paused: billingPause.paused,
-      pauseSource: billingPause.pauseSource,
-      organization: {
-        connect: {
-          id: organization.id,
+      { id: environmentId, organizationId: organization.id, projectId: project.id },
+      createdBy
+    );
+  }
+
+  const create = (client: PrismaClientOrTransaction) =>
+    client.runtimeEnvironment.create({
+      data: {
+        id: environmentId,
+        slug,
+        apiKey,
+        pkApiKey,
+        rootApiKeyHiddenAt: apiKey ? new Date() : null,
+        shortcode,
+        autoEnableInternalSources: type !== "DEVELOPMENT",
+        maximumConcurrencyLimit: limit,
+        paused: billingPause.paused,
+        pauseSource: billingPause.pauseSource,
+        organization: {
+          connect: {
+            id: organization.id,
+          },
         },
-      },
-      project: {
-        connect: {
-          id: project.id,
+        project: {
+          connect: {
+            id: project.id,
+          },
         },
+        orgMember: member ? { connect: { id: member.id } } : undefined,
+        type,
+        isBranchableEnvironment,
       },
-      orgMember: member ? { connect: { id: member.id } } : undefined,
-      type,
-      isBranchableEnvironment,
-    },
-    include: {
-      organization: true,
-      project: true,
-    },
-  });
+      include: {
+        organization: true,
+        project: true,
+      },
+    });
+
+  const environment =
+    apiKey && production
+      ? await $transaction(prismaClient, "provision environment with root key", async (tx) => {
+          await lockRootForProvisioning(tx, production.id);
+          return create(tx);
+        })
+      : await create(prismaClient);
+  if (!environment) throw new Error("Could not create environment");
 
   if (placement?.placing) {
     try {
@@ -328,6 +364,7 @@ export async function createEnvironment({
 
   if (env.ENVIRONMENT_ENCRYPTION_ENABLED) {
     const [error] = await tryCatch(createServerSigningKeys(environment.id, project.id));
+    if (error && rootless) throw error;
     if (error) {
       logger.warn("Couldn't create server signing keys for new environment", {
         environmentId: environment.id,
@@ -339,23 +376,23 @@ export async function createEnvironment({
   return environment;
 }
 
-/**
- * A member's root development environment for a project, never a branch under
- * it. Not keyed on slug, so a legacy root with another slug still matches.
- */
-export function memberDevelopmentEnvironmentWhere({
-  projectId,
-  orgMemberId,
+/** Match the member's parent environment even if it has a legacy slug. */
+export function findMemberDevelopmentEnvironments({
+  organizationId,
+  memberId,
+  projectIds,
 }: {
-  projectId?: string | { in: string[] };
-  orgMemberId: string;
-}): Prisma.RuntimeEnvironmentWhereInput {
-  return {
-    ...(projectId === undefined ? {} : { projectId }),
-    orgMemberId,
-    type: "DEVELOPMENT",
-    parentEnvironmentId: null,
-  };
+  organizationId: string;
+  memberId: string;
+  projectIds: string[];
+}) {
+  return prisma.$queryRaw<{ id: string; projectId: string; needsKeys: boolean }[]>`
+    SELECT "id", "projectId", ("apiKey" IS NULL AND "serverSigningSecrets" IS NULL) AS "needsKeys"
+    FROM "RuntimeEnvironment"
+    WHERE "organizationId" = ${organizationId} AND "orgMemberId" = ${memberId}
+      AND "type" = 'DEVELOPMENT' AND "parentEnvironmentId" IS NULL
+      AND "projectId" = ANY(${projectIds}::text[])
+  `;
 }
 
 /**
@@ -397,17 +434,14 @@ export async function createDevelopmentEnvironmentForMember({
       throw error;
     }
 
-    const existing = await prisma.runtimeEnvironment.findFirst({
-      where: memberDevelopmentEnvironmentWhere({
-        projectId: project.id,
-        orgMemberId: member.id,
-      }),
-      select: { id: true },
+    const [existing] = await findMemberDevelopmentEnvironments({
+      organizationId: organization.id,
+      memberId: member.id,
+      projectIds: [project.id],
     });
 
-    if (!existing) {
-      throw error;
-    }
+    if (!existing) throw error;
+    if (existing.needsKeys) await createServerSigningKeys(existing.id, project.id);
 
     logger.debug("Development environment already created by a concurrent writer", {
       organizationId: organization.id,

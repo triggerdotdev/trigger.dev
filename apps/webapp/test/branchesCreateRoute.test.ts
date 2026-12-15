@@ -20,28 +20,15 @@ const ctx = vi.hoisted(() => ({
   organizationId: "",
 }));
 
-vi.mock("~/db.server", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const proxy = new Proxy(
-    {},
-    {
-      get: (_target, prop) => {
-        const value = (ctx.prisma as unknown as Record<string, unknown>)[prop as string];
-        return typeof value === "function" ? value.bind(ctx.prisma) : value;
-      },
-    }
-  );
-  return {
-    ...actual,
-    prisma: proxy,
-    $replica: proxy,
-    $transaction: (
-      db: PrismaClient,
-      fn: (tx: unknown) => Promise<unknown>,
-      options?: Parameters<PrismaClient["$transaction"]>[1]
-    ) => db.$transaction(fn as never, options),
-  };
-});
+vi.mock("~/db.server", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  get prisma() {
+    return ctx.prisma;
+  },
+  get $replica() {
+    return ctx.prisma;
+  },
+}));
 vi.mock("~/services/platform.v3.server", () => ({
   getCurrentPlan: vi.fn(async () => null),
   getLimit: vi.fn(async () => 1_000),

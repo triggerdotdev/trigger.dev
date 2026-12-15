@@ -8,6 +8,7 @@ import {
 } from "@trigger.dev/database";
 import { tryCatch } from "@trigger.dev/core/v3";
 import pMap from "p-map";
+import { createServerSigningKeys } from "~/services/serverSigningKeys.server";
 import { $transaction, type PrismaTransactionClient } from "~/db.server";
 
 const ORG_PROVISIONING_PARALLELISM = 10;
@@ -380,6 +381,9 @@ export async function provisionOrgStagingEnvironments(
     work,
     async ({ project, type, existing }) => {
       if (existing) {
+        if (existing.apiKey === null && existing.serverSigningSecrets === null) {
+          await createServerSigningKeys(existing.id, project.id);
+        }
         const limit = existing.paused ? 0 : existing.maximumConcurrencyLimit;
         await pushEnvLimit({ ...existing, organization: org, project }, limit);
         return;

@@ -98,7 +98,8 @@ export const FEATURE_FLAG = {
   deployNowEnabled: "deployNowEnabled",
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
   supportAccessSettingsEnabled: "supportAccessSettingsEnabled",
-  rootKeyInjectionSettings: "rootKeyInjectionSettings",
+  rootKeyDeletable: "rootKeyDeletable",
+  rootlessNewProjects: "rootlessNewProjects",
   signWithoutRootKeys: "signWithoutRootKeys",
   sandboxTasks: "sandboxTasks",
   namedMachines: "namedMachines",
@@ -377,7 +378,8 @@ export const FeatureFlagCatalog = {
   // Shows the org Support Access settings page. Off until every webapp enforces the setting;
   // the org override wins over the global value.
   [FEATURE_FLAG.supportAccessSettingsEnabled]: z.boolean(),
-  [FEATURE_FLAG.rootKeyInjectionSettings]: z.boolean(),
+  [FEATURE_FLAG.rootKeyDeletable]: z.boolean(),
+  [FEATURE_FLAG.rootlessNewProjects]: z.boolean(),
   // Signs new public JWTs and waitpoint callback URLs with server-held keys instead of root API keys.
   // Org override wins over the global value; off by default.
   [FEATURE_FLAG.signWithoutRootKeys]: z.boolean(),

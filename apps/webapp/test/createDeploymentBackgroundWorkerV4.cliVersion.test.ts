@@ -136,6 +136,30 @@ describe("CreateDeploymentBackgroundWorkerServiceV4 cliVersion", () => {
     }
   );
 
+  for (const version of ["4.9.5", undefined, "4.9.6"]) {
+    containerTest(
+      `checks the built CLI version (${version}) after root key deletion`,
+      async ({ prisma }) => {
+        const { environment, deployment } = await seedDeployment(prisma, "4.9.6");
+        const rootless = await prisma.runtimeEnvironment.update({
+          where: { id: environment.id },
+          data: { apiKey: null },
+          include: { project: true, organization: true, orgMember: true },
+        });
+        const upload = service(prisma).call(rootless, deployment.friendlyId, manifest(version));
+        if (version === "4.9.6") {
+          await expect(upload).resolves.toBeDefined();
+        } else {
+          await expect(upload).rejects.toThrow("v4.9.6");
+          const failed = await prisma.workerDeployment.findUniqueOrThrow({
+            where: { id: deployment.id },
+          });
+          expect(failed.status).toBe("FAILED");
+        }
+      }
+    );
+  }
+
   describe("against a minimum CLI version", () => {
     const enforcedFrom = new Date("2026-01-01T00:00:00Z");
     const policy = { minimum: "4.5.20", enforcedFrom };

@@ -12,10 +12,19 @@ const ctx = vi.hoisted(() => ({
   createProjectError: undefined as Error | undefined,
 }));
 
-vi.mock("~/db.server", () => {
-  const primary = (prop: string | symbol) =>
-    (ctx.prisma as unknown as Record<string, unknown>)[prop as string];
-  const proxy = new Proxy({}, { get: (_target, prop) => primary(prop) });
+vi.mock("~/db.server", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const primary = (prop: string | symbol) => {
+    const value = (ctx.prisma as unknown as Record<string, unknown>)[prop as string];
+    return typeof value === "function" ? value.bind(ctx.prisma) : value;
+  };
+  const proxy = new Proxy(
+    {},
+    {
+      get: (_target, prop) => primary(prop),
+      has: (_target, prop) => prop in ctx.prisma,
+    }
+  );
   const replica = new Proxy(
     {},
     {
@@ -25,17 +34,11 @@ vi.mock("~/db.server", () => {
           : primary(prop),
     }
   );
-  return { prisma: proxy, $replica: replica, $transaction: vi.fn(), sqlDatabaseSchema: undefined };
+  return { ...actual, prisma: proxy, $replica: replica };
 });
-vi.mock("~/env.server", async () => {
-  const { withLegacyEncryptionKeyring } = await import("./helpers/encryptionEnv");
-  return {
-    env: withLegacyEncryptionKeyring({
-      SESSION_SECRET: "test-session-secret-for-project-create-region",
-      ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef",
-      RBAC_FORCE_FALLBACK: true,
-    }),
-  };
+vi.mock("~/env.server", async (importOriginal) => {
+  const { env } = await importOriginal<{ env: Record<string, unknown> }>();
+  return { env: { ...env, RBAC_FORCE_FALLBACK: true } };
 });
 vi.mock("~/services/logger.server", () => ({
   logger: { debug: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },

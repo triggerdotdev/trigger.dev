@@ -16,8 +16,8 @@ import { isGranted, narrowsToBuildEnvVars } from "~/utils/apiKeyAccess";
 import { obfuscateApiKey } from "~/utils/apiKeys";
 import { serverSigningEnabled } from "~/services/publicJwtSigning.server";
 import { organizationApiKeyAccessOptions } from "~/v3/buildEnvVarsCutoffInstance.server";
-import { rootKeyInjectionSettingsEnabled } from "~/v3/services/worker/rootKeyInjectionPolicy.server";
-import { orgFlags } from "~/v3/featureFlags.server";
+import { FEATURE_FLAG } from "~/v3/featureFlags";
+import { makeFlag } from "~/v3/featureFlags.server";
 
 type ApiKeyPolicyPresenter = Pick<
   HostRbacController,
@@ -66,7 +66,7 @@ export class ApiKeysPresenter {
           orderBy: { slug: "asc" },
           select: { slug: true },
         },
-        project: { select: { id: true, rootKeyInjectionDisabledAt: true } },
+        project: { select: { id: true } },
         organizationId: true,
         organization: { select: { id: true, featureFlags: true } },
       },
@@ -84,14 +84,13 @@ export class ApiKeysPresenter {
 
     const keyEnvironmentId = environment.parentEnvironmentId ?? environment.id;
 
-    const [keyEnvironment, vercelIntegration, showRootKeyInjectionSettings] = await Promise.all([
+    const [keyEnvironment, vercelIntegration, rootKeyDeletable] = await Promise.all([
       this.#prismaClient.runtimeEnvironment.findFirstOrThrow({
         where: { id: keyEnvironmentId },
         select: {
           id: true,
           apiKey: true,
           type: true,
-          rootKeyInjectionDisabledAt: true,
           // Quarantined previous root keys: they still trigger tasks until `expiresAt`.
           revokedApiKeys: {
             where: { quarantinedAt: { not: null }, expiresAt: { gt: new Date() } },
@@ -138,10 +137,14 @@ export class ApiKeysPresenter {
         },
         select: { id: true },
       }),
-      rootKeyInjectionSettingsEnabled(orgFlags(environment.organization), this.#prismaClient),
+      makeFlag(this.#prismaClient)({
+        key: FEATURE_FLAG.rootKeyDeletable,
+        org: environment.organization,
+        defaultValue: false,
+      }),
     ]);
 
-    const [accessOptions, policyDescriptions, revokedUserKey] = await Promise.all([
+    const [accessOptions, policyDescriptions] = await Promise.all([
       organizationApiKeyAccessOptions(environment.organizationId, environment.type, {
         prismaClient: this.#prismaClient,
         rbacController: this.#rbac,
@@ -155,16 +158,6 @@ export class ApiKeysPresenter {
           })
         )
       ),
-      keyEnvironment.apiKeys.length === 0 && !showRevoked
-        ? this.#prismaClient.apiKey.findFirst({
-            where: {
-              runtimeEnvironmentId: keyEnvironmentId,
-              issuedBy: "USER",
-              revokedAt: { not: null },
-            },
-            select: { id: true },
-          })
-        : null,
     ]);
     const presets = accessOptions?.presets ?? null;
     const capabilityCatalogue = accessOptions?.catalogue ?? null;
@@ -197,25 +190,14 @@ export class ApiKeysPresenter {
     return {
       environment: {
         ...environmentData,
-        project: { id: environment.project.id },
         keyEnvironmentId,
       },
-      rootKeyInjection:
-        rootApiKey && showRootKeyInjectionSettings
-          ? {
-              disabled:
-                environment.project.rootKeyInjectionDisabledAt !== null ||
-                keyEnvironment.rootKeyInjectionDisabledAt !== null,
-              projectWide: environment.project.rootKeyInjectionDisabledAt !== null,
-              inherited: environment.parentEnvironmentId !== null,
-            }
-          : null,
+      rootKeyDeletable: rootKeyDeletable && !!rootApiKey && !environment.parentEnvironmentId,
       availableTasks: taskIdentifiers.map((task) => task.slug),
       // Only server-signed public tokens can be revoked without regenerating the root key.
       canRevokePublicTokens: !rootApiKey || serverSigningEnabled(environment),
       rootApiKey,
       quarantinedRootApiKeys,
-      hasCreatedApiKey: keyEnvironment.apiKeys.length > 0 || revokedUserKey !== null,
       apiKeys: keyEnvironment.apiKeys.map((apiKey, index) => {
         const { presetId, scopes, ...apiKeyData } = apiKey;
         const description = policyDescriptions[index];

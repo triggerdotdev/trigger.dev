@@ -9,6 +9,7 @@ export type DeployCliVersionPolicy = {
   enforcedFrom: Date;
 };
 
+export const ROOTLESS_MIN_CLI_VERSION = "4.9.6";
 export const UNSUPPORTED_CLI_VERSION_ERROR = "Unsupported trigger.dev version";
 
 export function cliVersionPolicyBody(
@@ -87,11 +88,30 @@ export function evaluateCliVersion(
   return createdAt >= policy.enforcedFrom ? "reject" : "warn";
 }
 
-export function checkCliVersion(
-  policy: DeployCliVersionPolicy | undefined,
-  version: string | null | undefined,
-  createdAt: Date
-): { verdict: CliVersionVerdict; rejection?: string } {
+export function checkCliVersion({
+  policy,
+  version,
+  createdAt,
+  rootless,
+  stage,
+}: {
+  policy: DeployCliVersionPolicy | undefined;
+  version: string | null | undefined;
+  createdAt: Date;
+  rootless: boolean;
+  stage: "initialize" | "register_worker";
+}): { verdict: CliVersionVerdict; rejection?: string } {
+  if (rootless) {
+    // Remote builds can start without a CLI version. The worker manifest must supply one.
+    const parsed = semver.parse(version);
+    if (parsed ? semver.lt(parsed, ROOTLESS_MIN_CLI_VERSION) : stage === "register_worker") {
+      return {
+        verdict: "reject",
+        rejection: `Environments without a root key require trigger.dev v${ROOTLESS_MIN_CLI_VERSION} or later. Run \`npx trigger.dev@latest update\` and deploy again.`,
+      };
+    }
+  }
+
   const verdict = evaluateCliVersion(policy, version, createdAt);
   if (verdict !== "reject" || !policy || !version) return { verdict };
 

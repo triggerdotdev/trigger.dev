@@ -1,16 +1,20 @@
-import type { PrismaClientOrTransaction, PrismaReplicaClient } from "~/db.server";
-import { FEATURE_FLAG, isPlainFlagObject } from "~/v3/featureFlags";
-import { makeFlag } from "~/v3/featureFlags.server";
+import type {
+  PrismaClientOrTransaction,
+  PrismaReplicaClient,
+  PrismaTransactionClient,
+} from "~/db.server";
+import { env } from "~/env.server";
 
-export function rootKeyInjectionSettingsEnabled(
-  orgFlags: unknown,
-  db?: PrismaClientOrTransaction
-): Promise<boolean> {
-  return makeFlag(db)({
-    key: FEATURE_FLAG.rootKeyInjectionSettings,
-    overrides: isPlainFlagObject(orgFlags) ? orgFlags : undefined,
-    defaultValue: false,
-  });
+export function rootlessExecutionConfigured() {
+  return Boolean(env.RUN_TOKEN_ISSUER_URL && env.ENVIRONMENT_ENCRYPTION_ENABLED);
+}
+
+/** Serialize legacy key provisioning with deletion of the parent or Production root. */
+export async function lockRootForProvisioning(tx: PrismaTransactionClient, id: string) {
+  const [row] = await tx.$queryRaw<{ id: string }[]>`
+    SELECT "id" FROM "RuntimeEnvironment" WHERE "id" = ${id} AND "apiKey" IS NOT NULL FOR SHARE
+  `;
+  if (!row) throw new Error("The root key was deleted during provisioning. Please retry.");
 }
 
 type KeyEnvironment = { apiKey: string | null; rootKeyInjectionDisabledAt: Date | null };
@@ -22,6 +26,7 @@ export function rootKeyInjectionDisabled(
   }
 ) {
   const root = environment.parentEnvironment ?? environment;
+  // Keep honoring the old opt-outs for environments that still have a root.
   return (
     root.apiKey === null ||
     environment.project.rootKeyInjectionDisabledAt !== null ||

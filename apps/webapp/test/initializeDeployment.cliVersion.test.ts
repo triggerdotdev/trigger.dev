@@ -8,6 +8,38 @@ import { InitializeDeploymentService } from "~/v3/services/initializeDeployment.
 
 vi.setConfig({ testTimeout: 60_000 });
 
+containerTest("requires CLI v4.9.6 for a new deployment without a root key", async ({ prisma }) => {
+  const { id } = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+  const environment = await prisma.runtimeEnvironment.update({
+    where: { id },
+    data: { apiKey: null },
+    include: { project: true, organization: true, orgMember: true },
+  });
+  const service = new InitializeDeploymentService(
+    prisma,
+    prisma,
+    null,
+    async () => undefined,
+    () => undefined
+  );
+  const payload = {
+    type: "MANAGED",
+    isNativeBuild: true,
+    contentHash: "build",
+  } as const;
+
+  await expect(
+    service.call(environment, payload, { initiatedByCredential: null, cliVersion: "4.9.5" })
+  ).rejects.toThrow("v4.9.6");
+
+  // A remote build may not know its version until worker registration.
+  await expect(
+    service.call(environment, payload, { initiatedByCredential: null })
+  ).resolves.toMatchObject({
+    outcome: "created",
+  });
+});
+
 // Catches: a rejected deploy leaving no FAILED row or alert, or cancelling the deploy it would replace.
 containerTest(
   "fails a new deployment from an old CLI without cancelling the running one",

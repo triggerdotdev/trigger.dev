@@ -295,11 +295,13 @@ export class InitializeDeploymentService extends BaseService {
       const cardRefusal = await this._cardRefusal(environment.organization);
       if (cardRefusal) throw new DeploymentAccessError(cardRefusal);
 
-      const { rejection: cliVersionRejection } = checkCliVersion(
-        this._cliVersionPolicy(environment.organization),
-        options.cliVersion,
-        new Date()
-      );
+      const { rejection: cliVersionRejection } = checkCliVersion({
+        policy: this._cliVersionPolicy(environment.organization),
+        version: options.cliVersion,
+        createdAt: new Date(),
+        rootless: environment.apiKey === null,
+        stage: "initialize",
+      });
 
       span.setAttribute("outcome", cliVersionRejection ? "cli_version_rejected" : "created");
 

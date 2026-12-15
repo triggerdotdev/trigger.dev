@@ -5,7 +5,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTrigger } from "~/components
 import { InlineCode } from "~/components/code/InlineCode";
 import { generateTwoRandomWords } from "~/utils/randomWords";
 import { Button } from "../primitives/Buttons";
-import { Callout } from "../primitives/Callout";
 import { Fieldset } from "../primitives/Fieldset";
 import { FormButtons } from "../primitives/FormButtons";
 import { Hint } from "../primitives/Hint";
@@ -19,9 +18,7 @@ type ModalProps = {
   title: string;
   hasVercelIntegration: boolean;
   isDevelopment: boolean;
-  onSwitchToApiKeys?: () => void;
-  canLimitAccess?: boolean;
-  appearance?: "menu" | "button" | "migration";
+  appearance?: "menu" | "button";
 };
 
 type ModalContentProps = ModalProps & {
@@ -34,8 +31,6 @@ export function RegenerateApiKeyModal({
   title,
   hasVercelIntegration,
   isDevelopment,
-  onSwitchToApiKeys,
-  canLimitAccess = false,
   appearance = "button",
 }: ModalProps) {
   const randomWord = generateTwoRandomWords();
@@ -52,10 +47,10 @@ export function RegenerateApiKeyModal({
                 textAlignLeft: true,
                 className: "w-full px-1.5 py-[0.9rem]",
               }
-            : { variant: appearance === "migration" ? "secondary/small" : "secondary/medium" })}
+            : { variant: "secondary/medium" })}
           LeadingIcon={ArrowPathIcon}
         >
-          {appearance === "migration" ? "Rotate root key…" : "Regenerate…"}
+          Regenerate…
         </Button>
       </DialogTrigger>
       <DialogContent>
@@ -63,10 +58,8 @@ export function RegenerateApiKeyModal({
         <RegenerateApiKeyModalContent
           id={id}
           title={title}
-          hasVercelIntegration={hasVercelIntegration && appearance !== "migration"}
+          hasVercelIntegration={hasVercelIntegration}
           isDevelopment={isDevelopment}
-          onSwitchToApiKeys={onSwitchToApiKeys}
-          canLimitAccess={canLimitAccess}
           randomWord={randomWord}
           closeModal={() => setOpen(false)}
         />
@@ -81,8 +74,6 @@ const RegenerateApiKeyModalContent = ({
   title,
   hasVercelIntegration,
   isDevelopment,
-  onSwitchToApiKeys,
-  canLimitAccess,
   closeModal,
 }: ModalContentProps) => {
   const [confirmationText, setConfirmationText] = useState("");
@@ -96,24 +87,6 @@ const RegenerateApiKeyModalContent = ({
 
   return (
     <div className="flex flex-col items-center gap-y-4 pt-4">
-      {onSwitchToApiKeys ? (
-        <Callout
-          variant="warning"
-          cta={
-            <Button
-              variant="warning/small"
-              onClick={() => {
-                closeModal();
-                onSwitchToApiKeys();
-              }}
-            >
-              Replace root key…
-            </Button>
-          }
-        >
-          {`Root keys are being phased out. Replace yours with API keys you can ${canLimitAccess ? "limit and " : ""}revoke one at a time, instead of regenerating this one.`}
-        </Callout>
-      ) : null}
       <Paragraph variant="small" className="w-full">
         {`A new root key will be issued for the ${title} environment, but you won't be able to view or copy it from the dashboard. Move apps that use the old key to an API key before it expires.`}
       </Paragraph>

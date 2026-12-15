@@ -534,9 +534,6 @@ function RootApiKeyInspector({ context }: { context: ApiKeysOutletContext }) {
             title={environmentFullTitle(context.environmentLabel)}
             hasVercelIntegration={context.hasVercelIntegration}
             isDevelopment={environment.type === "DEVELOPMENT"}
-            onSwitchToApiKeys={context.openMigration}
-            canLimitAccess={context.isRbacPluginAvailable && context.presets !== null}
-            appearance="button"
           />
         ) : null
       }
@@ -571,7 +568,7 @@ function RootApiKeyInspector({ context }: { context: ApiKeysOutletContext }) {
           </Property.Item>
         </Property.Table>
         <Paragraph variant="extra-small" className="mt-2">
-          Root keys are being phased out. Create an API key to choose what it can access.
+          Create an API key to choose what it can access.
         </Paragraph>
       </Group>
       {context.quarantinedRootApiKeys.map((previous) => (

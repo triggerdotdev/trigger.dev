@@ -4,7 +4,8 @@ import type * as PlatformModule from "~/services/platform.v3.server";
 // Points the global client at the fixture's database; nothing else is replaced.
 const db = vi.hoisted(() => ({ client: null as any }));
 
-vi.mock("~/db.server", () => ({
+vi.mock("~/db.server", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   get prisma() {
     return db.client;
   },

@@ -132,7 +132,7 @@ export async function createProject(
   const createdBy = userActor(userId);
   try {
     await createEnvironment({
-      organization,
+      organization: project.organization,
       project,
       type: "PRODUCTION",
       isBranchableEnvironment: false,
