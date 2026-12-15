@@ -140,7 +140,8 @@ export class ApiWaitpointPresenter extends BasePresenter {
             : undefined
         ),
         status: waitpointStatusToApiStatus(waitpoint.status, waitpoint.outputIsError),
-        idempotencyKey: waitpoint.idempotencyKey,
+        // A keyless run-bound store waitpoint has no key; the SDK schema rejects null.
+        idempotencyKey: waitpoint.idempotencyKey ?? undefined,
         userProvidedIdempotencyKey: waitpoint.userProvidedIdempotencyKey,
         idempotencyKeyExpiresAt: waitpoint.idempotencyKeyExpiresAt ?? undefined,
         inactiveIdempotencyKey: waitpoint.inactiveIdempotencyKey ?? undefined,

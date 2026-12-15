@@ -435,10 +435,24 @@ describe("waitpoint presenter native callback URL", () => {
           projectId: memoryEnv.project.id,
           organizationId: memoryEnv.organizationId,
         });
+        // A pending store waitpoint reads with Postgres's output type column default, not null.
+        expect(stored!.outputType).toBe("application/json");
         expect(await retrieve.call(memoryEnv, runBound.id)).toMatchObject({
           idempotencyKey: stored!.idempotencyKey,
-          outputType: stored!.outputType,
+          outputType: "application/json",
         });
+
+        // Catches: a run-bound store waitpoint with no key (a session or `wait.for` wait) returning
+        // `idempotencyKey: null`, which `wait.retrieveToken()` rejects.
+        const { waitpoint: keyless } = await adapter.createManualWaitpoint({
+          runId: "run_bound_keyless",
+          projectId: memoryEnv.project.id,
+          environmentId: memoryEnv.id,
+          mintContext: { organizationId: memoryEnv.organizationId },
+        });
+        const keylessRetrieved = await retrieve.call(memoryEnv, keyless.id);
+        expect(keylessRetrieved.idempotencyKey).toBeUndefined();
+        expect(WaitpointRetrieveTokenResponse.safeParse(keylessRetrieved).error).toBeUndefined();
       } finally {
         await engine.quit();
         await store.quit();

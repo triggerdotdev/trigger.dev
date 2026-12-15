@@ -876,7 +876,8 @@ export function waitpointFromStoredRecord(
         ? completion.output.inline
         : completion.output.ref
       : null,
-    outputType: completion?.outputType ?? null,
+    // The Postgres column default: Waitpoint.outputType is never null.
+    outputType: completion?.outputType ?? "application/json",
     outputIsError: completion?.outputIsError ?? false,
     createdAt: record.createdAt ? new Date(record.createdAt) : new Date(),
     updatedAt: record.updatedAt ? new Date(record.updatedAt) : new Date(),
