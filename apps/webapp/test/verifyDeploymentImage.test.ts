@@ -1,6 +1,8 @@
 import { RepositoryNotFoundException } from "@aws-sdk/client-ecr";
+import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import {
+  createBatchGetImageSender,
   ecrImageExists,
   inspectManifest,
   interpretBatchGetImageResponse,
@@ -9,6 +11,7 @@ import {
   treeHasUnpullableLayer,
 } from "~/v3/services/verifyDeploymentImage.server";
 import { type RegistryConfig } from "~/v3/registryConfig.server";
+import { BASE, READ_ROLE_KEY, startAws } from "./utils/fakeAws";
 
 const ECR_HOST = "123456789012.dkr.ecr.us-east-1.amazonaws.com";
 const ecrConfig: RegistryConfig = { host: ECR_HOST, namespace: "deployments-test" };
@@ -409,5 +412,173 @@ describe("resolveEcrImageDigest", () => {
       unsupported: true,
     });
     expect(called).toBe(false);
+  });
+});
+
+describe("createBatchGetImageSender", () => {
+  const TAG = "v1.prod.a1b2c3d4";
+  const REFERENCE = `${ECR_HOST}/deployments-test/proj_abc:${TAG}`;
+  const roleConfig: RegistryConfig = {
+    ...ecrConfig,
+    ecrAssumeRoleArn: "arn:aws:iam::123456789012:role/registry",
+    ecrAssumeRoleExternalId: "registry-external-id",
+  };
+  const entries = [{ imageId: { imageDigest: DIGEST_A, imageTag: TAG } }];
+  const lookup = (
+    send: ReturnType<typeof createBatchGetImageSender>,
+    registryConfig: RegistryConfig = roleConfig
+  ) =>
+    resolveEcrImageDigest({ imageReference: REFERENCE, registryConfig }, send, { min: 1, max: 1 });
+  const operations = (calls: Array<{ operation: string }>, operation: string) =>
+    calls.filter((call) => call.operation === operation);
+
+  it("keeps one client and one role session for every lookup", async () => {
+    // Catches: a new client (new connections, a new STS call) per lookup, the stalls this removes,
+    // or ECR signed with anything but the registry role's session.
+    const { aws, calls } = await startAws({ entries });
+    const send = createBatchGetImageSender({ aws });
+
+    for (let i = 0; i < 3; i++) {
+      expect(await lookup(send)).toMatchObject({ kind: "found", digest: DIGEST_A });
+    }
+    const [assume, ...more] = operations(calls, "AssumeRole");
+    expect(more).toEqual([]);
+    expect(assume.input).toMatchObject({
+      RoleArn: roleConfig.ecrAssumeRoleArn,
+      ExternalId: roleConfig.ecrAssumeRoleExternalId,
+    });
+    const gets = operations(calls, "BatchGetImage");
+    expect(gets).toHaveLength(3);
+    for (const get of gets) expect((get as { signedBy: string }).signedBy).toBe(READ_ROLE_KEY);
+  });
+
+  it("asks for a new role session 5 minutes before the old one ends", async () => {
+    // Catches: credentials kept until they expire, so a lookup signs with ones that run out.
+    const { aws, calls } = await startAws({
+      entries,
+      expiration: new Date(Date.now() + 4 * 60_000).toISOString(),
+    });
+    const send = createBatchGetImageSender({ aws });
+    expect(await lookup(send)).toMatchObject({ kind: "found" });
+    const afterFirst = operations(calls, "AssumeRole").length;
+    expect(await lookup(send)).toMatchObject({ kind: "found" });
+    // Under 5 minutes left: the next lookup asks for a new session rather than reusing it.
+    expect(operations(calls, "AssumeRole").length).toBeGreaterThan(afterFirst);
+  });
+
+  it("sends a stalled request again within its limit", { timeout: 20_000 }, async () => {
+    // Catches: a request with no limit of its own, which holds the lookup until finalize's digest
+    // check gives up and refuses the deploy, when sending it again would have answered at once.
+    // The sender is called directly: the lookup's own retries would hide the loss of the SDK's.
+    for (const stall of ["AssumeRole", "BatchGetImage"] as const) {
+      const { aws, calls, cut } = await startAws({ entries, hangOnce: stall });
+      const send = createBatchGetImageSender({ aws, callTimeoutMs: 1_000 });
+      const out = await send({
+        region: "us-east-1",
+        assumeRole: {
+          roleArn: roleConfig.ecrAssumeRoleArn,
+          externalId: roleConfig.ecrAssumeRoleExternalId,
+        },
+        registryId: "123456789012",
+        repositoryName: "deployments-test/proj_abc",
+        imageIds: [{ imageTag: TAG }],
+      });
+      expect(out.images?.[0]?.imageId?.imageDigest).toBe(DIGEST_A);
+      expect(operations(calls, stall)).toHaveLength(2);
+      // Sent again on the same client and session, not after dropping them.
+      expect(
+        operations(calls, "BatchGetImage").length + operations(calls, "AssumeRole").length
+      ).toBe(3);
+      const deadline = performance.now() + 2_000;
+      while (!cut.includes(stall) && performance.now() < deadline) await sleep(10);
+      expect(cut, `the stalled ${stall} request was never cut off`).toContain(stall);
+    }
+  });
+
+  it("keeps a separate client and session for each registry role", async () => {
+    // Catches: a client keyed on the region alone, so a lookup in one registry (v3 or v4) reads
+    // with the other registry's role.
+    const { aws, calls } = await startAws({ entries });
+    const send = createBatchGetImageSender({ aws });
+    const otherRole: RegistryConfig = {
+      ...roleConfig,
+      ecrAssumeRoleArn: "arn:aws:iam::123456789012:role/registry-v4",
+    };
+    expect(await lookup(send)).toMatchObject({ kind: "found" });
+    expect(await lookup(send, otherRole)).toMatchObject({ kind: "found" });
+    expect(await lookup(send)).toMatchObject({ kind: "found" });
+    expect(operations(calls, "AssumeRole").map((call) => call.input.RoleArn)).toEqual([
+      roleConfig.ecrAssumeRoleArn,
+      otherRole.ecrAssumeRoleArn,
+    ]);
+  });
+
+  it("keeps the client when the repository is missing", async () => {
+    // Catches: a missing repository (an answer, not a fault) dropping the client and its session.
+    // The sender is called directly: ECR's error arrives as a plain Error with only `__type`.
+    const { aws, calls } = await startAws({
+      entries,
+      ecrErrorOn: { nth: 1, code: "RepositoryNotFoundException" },
+    });
+    const send = createBatchGetImageSender({ aws });
+    const input = {
+      region: "us-east-1",
+      assumeRole: {
+        roleArn: roleConfig.ecrAssumeRoleArn,
+        externalId: roleConfig.ecrAssumeRoleExternalId,
+      },
+      registryId: "123456789012",
+      repositoryName: "deployments-test/proj_abc",
+      imageIds: [{ imageTag: TAG }],
+    };
+    await expect(send(input)).rejects.toMatchObject({ __type: "RepositoryNotFoundException" });
+    expect((await send(input)).images?.[0]?.imageId?.imageDigest).toBe(DIGEST_A);
+    expect(operations(calls, "AssumeRole")).toHaveLength(1);
+  });
+
+  it("cuts a response that stalls after it starts", { timeout: 20_000 }, async () => {
+    // Catches: no limit once a response has started, so a body that never finishes holds the
+    // lookup (finalize waits on it with no limit of its own).
+    for (const stall of ["AssumeRole", "BatchGetImage"] as const) {
+      const { aws, cut } = await startAws({ entries, stallBodyOnce: stall });
+      const send = createBatchGetImageSender({ aws, idleTimeoutMs: 500 });
+      expect(await lookup(send)).toMatchObject({ kind: "found", digest: DIGEST_A });
+      expect(cut).toContain(stall);
+    }
+  });
+
+  it("drops the client when a lookup runs past its deadline", { timeout: 20_000 }, async () => {
+    // Catches: a hang the request limits don't see (a response that trickles in forever) keeping
+    // the shared client, so every later lookup on it waits too.
+    const { aws, calls } = await startAws({ entries, trickleOnce: "BatchGetImage" });
+    const send = createBatchGetImageSender({ aws, sendDeadlineMs: 1_000 });
+    expect(await lookup(send)).toMatchObject({ kind: "found", digest: DIGEST_A });
+    // The lookup asked again on a new client, with a new role session.
+    expect(operations(calls, "AssumeRole")).toHaveLength(2);
+  });
+
+  it("starts with a new client and role session after a request fails", async () => {
+    // Catches: a client whose session was revoked (or whose connections hang) kept for every
+    // later lookup, refusing deploys until the session would have expired.
+    const { aws, calls } = await startAws({
+      entries,
+      ecrErrorOn: { nth: 1, code: "AccessDeniedException" },
+    });
+    const send = createBatchGetImageSender({ aws });
+    // The lookup asks again after the failure, on a new client.
+    expect(await lookup(send)).toMatchObject({ kind: "found", digest: DIGEST_A });
+    expect(operations(calls, "AssumeRole")).toHaveLength(2);
+    expect(operations(calls, "BatchGetImage")).toHaveLength(2);
+  });
+
+  it("signs with the task's own credentials when no registry role is set", async () => {
+    // Catches: an STS call with no role to assume, or a role assumed when the registry needs none.
+    const { aws, calls } = await startAws({ entries });
+    const send = createBatchGetImageSender({ aws });
+    expect(await lookup(send, ecrConfig)).toMatchObject({ kind: "found", digest: DIGEST_A });
+    expect(operations(calls, "AssumeRole")).toEqual([]);
+    expect(operations(calls, "BatchGetImage")).toEqual([
+      expect.objectContaining({ signedBy: BASE.accessKeyId }),
+    ]);
   });
 });

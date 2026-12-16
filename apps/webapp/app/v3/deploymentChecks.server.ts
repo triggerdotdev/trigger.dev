@@ -1407,7 +1407,7 @@ export async function gateDeployment(
 
 /**
  * How long finalize waits for the tag in a digest check. The lookup asks again for about 3 s for a
- * tag that isn't there yet, with a fresh role each time.
+ * tag that isn't there yet, on the same registry client (see `createBatchGetImageSender`).
  */
 const DIGEST_LOOKUP_TIMEOUT_MS = 10_000;
 

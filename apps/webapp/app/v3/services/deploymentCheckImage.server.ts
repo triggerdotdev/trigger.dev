@@ -4,7 +4,7 @@ import {
   ECRClient,
   GetDownloadUrlForLayerCommand,
 } from "@aws-sdk/client-ecr";
-import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
+import { AssumeRoleCommand, STSClient, type STSClientConfig } from "@aws-sdk/client-sts";
 import type { DeploymentCheckImage } from "@trigger.dev/plugins";
 import { logger } from "~/services/logger.server";
 import { isEcrRegistry, parseEcrRegistryDomain } from "../getDeploymentImageRef.server";
@@ -33,6 +33,35 @@ const URL_CONCURRENCY = 8;
 /** The whole read, assume-role included. Past it the read counts as one worth trying again. */
 const READ_TIMEOUT_MS = 20_000;
 
+/**
+ * Limits on each STS or ECR request, so one that stalls is cut off and sent again (up to
+ * `MAX_ATTEMPTS` times) instead of using up the whole read's time.
+ * - Connecting (DNS and TCP) gets 2 s: the stalls that cost the most are there (a lost DNS
+ *   packet is resent after 5 s, a lost SYN after 1 s and then 3 s).
+ * - The whole request, until its response starts, gets 6 s: enough for a slow answer.
+ * - After that, 5 s without a byte cuts a response that stalls partway. It must stay under 6 s:
+ *   from 6 s the SDK sets it only after 3 s, so a response that starts sooner is never covered.
+ */
+const CONNECT_TIMEOUT_MS = 2_000;
+const CALL_TIMEOUT_MS = 6_000;
+const IDLE_TIMEOUT_MS = 5_000;
+const MAX_ATTEMPTS = 3;
+
+/** How long a read role session lasts. */
+const SESSION_DURATION_SECONDS = 900;
+/**
+ * A session is reused while it has at least this long left: 10 of its 15 minutes, so a read never
+ * runs past its expiry.
+ */
+const SESSION_REFRESH_MARGIN_MS = 5 * 60_000;
+/**
+ * Sessions kept at once, oldest first out. Expired ones are dropped whenever a new one is stored, so
+ * this holds about one per project read in the last 10 minutes.
+ */
+const MAX_CACHED_SESSIONS = 500;
+/** How long a dropped session's client stays open, for reads still using it. */
+const DROPPED_CLIENT_GRACE_MS = 2 * READ_TIMEOUT_MS;
+
 /** Credentials for the read role's session. */
 type ReadRoleCredentials = {
   accessKeyId: string;
@@ -45,11 +74,19 @@ type ReadRoleCredentials = {
  */
 type AwsTarget = {
   endpoint: string;
-  credentials: { accessKeyId: string; secretAccessKey: string };
+  /** Keys, or a function giving them (tests use one to make the STS client's own lookup hang). */
+  credentials: STSClientConfig["credentials"];
 };
-type Seams = { aws?: AwsTarget };
+type Seams = {
+  aws?: AwsTarget;
+  /** Each request's own limit; tests shorten it. */
+  callTimeoutMs?: number;
+};
 
-/** A read-only registry role, assumed per read with the project ref as a session tag. */
+/**
+ * A read-only registry role, assumed with the project ref as a session tag. The session is kept
+ * for that project only, and reused by its reads for up to 10 minutes (see `openReadRoleSession`).
+ */
 type DeploymentCheckReadRole = { roleArn: string; externalId: string };
 
 type ReadInput = {
@@ -162,12 +199,13 @@ type ReadSession = {
 
 /**
  * The checks every read and lookup share, then `run` as the read role on the project's own
- * repository. Both clients live for this call only, and are closed at the end. STS and ECR errors
- * are classified here; nothing throws.
+ * repository. The STS client and the project's read role session outlive the call, so later reads
+ * reuse their connections (see `openReadRoleSession`). STS and ECR errors are classified here;
+ * nothing throws.
  */
 async function withReadSession<T>(
   { imageReference, projectRef, registryConfig, readRole }: Omit<ReadInput, "imageDigest">,
-  { aws }: Seams,
+  { aws, callTimeoutMs = CALL_TIMEOUT_MS }: Seams,
   abortSignal: AbortSignal,
   notRead: (
     kind: DeploymentCheckNotRead["kind"],
@@ -193,35 +231,184 @@ async function withReadSession<T>(
   if (repositoryName.split("/").pop() !== projectRef)
     return unreadable("repository is not the project's");
 
-  const sts = new STSClient({
+  const target = { region, aws, callTimeoutMs };
+  // Everything that decides what the session may read and where: it is never used for another
+  // project, role or registry.
+  const sessionKey = JSON.stringify([
+    registryConfig.host,
     region,
-    ...(aws ? { endpoint: aws.endpoint, credentials: aws.credentials } : {}),
-  });
-  let ownEcr: ECRClient | undefined;
-  try {
-    const credentials = await assumeReadRole(sts, readRole, projectRef, abortSignal);
-    const ecr = new ECRClient({
-      region,
-      credentials,
-      ...(aws ? { endpoint: aws.endpoint } : {}),
-    });
-    ownEcr = ecr;
-    return await run({ ecr, registryId, repositoryName, tag, unreadable, retry });
-  } catch (error) {
-    // Aborted on the time limit, which has already logged and answered; this value is never used.
-    if (abortSignal.aborted) return { kind: "retry", reason: "aborted" };
-    // STS and ECR errors name roles, the repository or the digest at most, never a URL. Access
-    // refused is this host's setup (the read role or its trust): reading again at once won't
-    // change it, though another host may manage.
-    const detail = error instanceof BlobUrlError ? error.message : errorName(error);
-    if (error instanceof Error && ACCESS_DENIED.has(awsErrorCode(error))) {
-      return notRead("not_configured", detail, repositoryName);
+    aws?.endpoint ?? null,
+    callTimeoutMs,
+    readRole.roleArn,
+    readRole.externalId,
+    projectRef,
+  ]);
+  for (let attempt = 1; ; attempt++) {
+    let opened: { session: ReadRoleSession; cached: boolean } | undefined;
+    try {
+      opened = await openReadRoleSession(sessionKey, target, readRole, projectRef, abortSignal);
+      const { ecr } = opened.session;
+      return await run({ ecr, registryId, repositoryName, tag, unreadable, retry });
+    } catch (error) {
+      // A session that failed isn't trusted again: its credentials may have been revoked, or its
+      // connections may be stuck. (Failing to get one drops the STS client: openReadRoleSession.)
+      if (opened) dropSession(sessionKey, opened.session);
+      // Aborted on the time limit, which has already logged and answered; this value is never used.
+      if (abortSignal.aborted) return { kind: "retry", reason: "aborted" };
+      // One stored earlier may have gone bad since (sessions revoked, the role changed): answer only
+      // after a fresh one fails too, so a stale session alone never refuses a deploy.
+      if (opened?.cached && attempt === 1) continue;
+      // STS and ECR errors name roles, the repository or the digest at most, never a URL. Access
+      // refused is this host's setup (the read role or its trust): reading again at once won't
+      // change it, though another host may manage.
+      const detail = error instanceof BlobUrlError ? error.message : errorName(error);
+      if (error instanceof Error && ACCESS_DENIED.has(awsErrorCode(error))) {
+        return notRead("not_configured", detail, repositoryName);
+      }
+      return retry(detail);
     }
-    return retry(detail);
-  } finally {
-    sts.destroy();
-    ownEcr?.destroy();
   }
+}
+
+type ClientTarget = { region: string; aws?: AwsTarget; callTimeoutMs: number };
+
+/** The settings every STS and ECR client shares: a limit per request, and retries. */
+function clientSettings({ region, callTimeoutMs }: ClientTarget) {
+  return {
+    region,
+    maxAttempts: MAX_ATTEMPTS,
+    // Without throwOnRequestTimeout, the SDK only logs a request past its limit and keeps waiting.
+    requestHandler: {
+      connectionTimeout: CONNECT_TIMEOUT_MS,
+      requestTimeout: callTimeoutMs,
+      socketTimeout: IDLE_TIMEOUT_MS,
+      throwOnRequestTimeout: true,
+    },
+  };
+}
+
+/** One STS client per region (and test endpoint), kept open so its connections are reused. */
+const stsClients = new Map<string, STSClient>();
+
+const stsClientKey = ({ region, aws, callTimeoutMs }: ClientTarget) =>
+  JSON.stringify([region, aws?.endpoint ?? null, callTimeoutMs]);
+
+function stsClientFor(target: ClientTarget): STSClient {
+  const { aws } = target;
+  const key = stsClientKey(target);
+  let sts = stsClients.get(key);
+  if (!sts) {
+    sts = new STSClient({
+      ...clientSettings(target),
+      ...(aws ? { endpoint: aws.endpoint, credentials: aws.credentials } : {}),
+    });
+    stsClients.set(key, sts);
+  }
+  return sts;
+}
+
+/**
+ * Stops using this STS client, and closes it once no read can still be using it. A newer client
+ * stored for the target stays.
+ */
+function dropStsClient(target: ClientTarget, sts: STSClient) {
+  const key = stsClientKey(target);
+  if (stsClients.get(key) === sts) stsClients.delete(key);
+  setTimeout(() => sts.destroy(), DROPPED_CLIENT_GRACE_MS).unref();
+}
+
+/**
+ * Waits for `promise`, but no longer than `signal` allows. The SDK honours the signal only once a
+ * request is on the wire: a call still waiting for its client's own credentials (a fetch of them
+ * that hangs) would never settle.
+ */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("aborted"));
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+/** A project's read role session: an ECR client signing as the role, and when it expires. */
+type ReadRoleSession = { ecr: ECRClient; expiresAt: number; dropped?: boolean };
+
+/** Read role sessions by `sessionKey`, oldest first. */
+const sessions = new Map<string, ReadRoleSession>();
+
+/** Whether a session still has long enough left to start a read on. */
+const usable = (session: ReadRoleSession) =>
+  session.expiresAt - Date.now() > SESSION_REFRESH_MARGIN_MS;
+
+/**
+ * The project's read role session: the stored one while it has more than 5 minutes left, else a
+ * new one. Reusing it saves the STS call and keeps the ECR connections open between the reads of
+ * one deploy (image reads, retries) and of the project's next deploys.
+ */
+async function openReadRoleSession(
+  sessionKey: string,
+  target: ClientTarget,
+  readRole: DeploymentCheckReadRole,
+  projectRef: string,
+  abortSignal: AbortSignal
+): Promise<{ session: ReadRoleSession; cached: boolean }> {
+  const stored = sessions.get(sessionKey);
+  if (stored && usable(stored)) return { session: stored, cached: true };
+
+  const sts = stsClientFor(target);
+  let assumed: Awaited<ReturnType<typeof assumeReadRole>>;
+  try {
+    assumed = await untilAborted(
+      assumeReadRole(sts, readRole, projectRef, abortSignal),
+      abortSignal
+    );
+  } catch (error) {
+    // No session: the fault may be this STS client itself (revoked task credentials, a fetch of
+    // them that hangs). The next read gets a new one.
+    dropStsClient(target, sts);
+    throw error;
+  }
+  const { credentials, expiresAt } = assumed;
+  const session: ReadRoleSession = {
+    ecr: new ECRClient({
+      ...clientSettings(target),
+      credentials,
+      ...(target.aws ? { endpoint: target.aws.endpoint } : {}),
+    }),
+    expiresAt,
+  };
+  // Another read of the project may have stored a session meanwhile: this one replaces it.
+  const previous = sessions.get(sessionKey);
+  if (previous) dropSession(sessionKey, previous);
+  sessions.set(sessionKey, session);
+  // Oldest first: drop the expired ones, and any over the cap.
+  for (const [key, oldest] of sessions) {
+    if (oldest === session) break;
+    if (usable(oldest) && sessions.size <= MAX_CACHED_SESSIONS) break;
+    dropSession(key, oldest);
+  }
+  return { session, cached: false };
+}
+
+/**
+ * Stops reusing a session, and closes its client once no read can still be using it. A newer
+ * session stored under the same key stays.
+ */
+function dropSession(sessionKey: string, session: ReadRoleSession) {
+  if (sessions.get(sessionKey) === session) sessions.delete(sessionKey);
+  if (session.dropped) return;
+  session.dropped = true;
+  setTimeout(() => session.ecr.destroy(), DROPPED_CLIENT_GRACE_MS).unref();
 }
 
 /**
@@ -371,14 +558,15 @@ async function assumeReadRole(
   { roleArn, externalId }: DeploymentCheckReadRole,
   projectRef: string,
   abortSignal: AbortSignal
-): Promise<ReadRoleCredentials> {
+): Promise<{ credentials: ReadRoleCredentials; expiresAt: number }> {
+  const requestedAt = Date.now();
   const { Credentials: c } = await sts.send(
     new AssumeRoleCommand({
       RoleArn: roleArn,
       ExternalId: externalId,
       // The project in the session name too, so CloudTrail ties each read to it.
-      RoleSessionName: `dc-${projectRef}-${Date.now()}`.slice(0, 64),
-      DurationSeconds: 900,
+      RoleSessionName: `dc-${projectRef}-${requestedAt}`.slice(0, 64),
+      DurationSeconds: SESSION_DURATION_SECONDS,
       Tags: [{ Key: "ProjectRef", Value: projectRef }],
     }),
     { abortSignal }
@@ -387,9 +575,13 @@ async function assumeReadRole(
     throw new Error("STS returned no credentials");
   }
   return {
-    accessKeyId: c.AccessKeyId,
-    secretAccessKey: c.SecretAccessKey,
-    sessionToken: c.SessionToken,
+    credentials: {
+      accessKeyId: c.AccessKeyId,
+      secretAccessKey: c.SecretAccessKey,
+      sessionToken: c.SessionToken,
+    },
+    // STS's own expiry; the duration asked for if it gives none.
+    expiresAt: c.Expiration?.getTime() ?? requestedAt + SESSION_DURATION_SECONDS * 1000,
   };
 }
 

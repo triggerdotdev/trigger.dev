@@ -1,13 +1,19 @@
 import { createHash } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { type AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
 import { type RegistryConfig } from "~/v3/registryConfig.server";
 import {
   lookupDeploymentCheckTag,
   readDeploymentCheckImage,
 } from "~/v3/services/deploymentCheckImage.server";
+import {
+  type Aws,
+  BASE,
+  type Entry,
+  READ_ROLE_KEY,
+  READ_ROLE_TOKEN,
+  startAws,
+} from "./utils/fakeAws";
 
 const HOST = "123456789012.dkr.ecr.us-east-1.amazonaws.com";
 const PROJECT = "proj_abc123";
@@ -18,11 +24,6 @@ const readRole = {
   roleArn: "arn:aws:iam::123456789012:role/deployment-checks-ecr-read-test",
   externalId: "deployment-checks-test",
 };
-
-// Made-up keys: the STS call signs with BASE, the ECR calls must sign with the read role's.
-const BASE = { accessKeyId: "AKIABASEEXAMPLE", secretAccessKey: "base-secret" };
-const READ_ROLE_KEY = "ASIAREADROLEEXAMPLE";
-const READ_ROLE_TOKEN = "read-role-session-token";
 
 const digestOf = (s: string) => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 const blob = (n: number) => `sha256:${n.toString(16).padStart(64, "0")}`;
@@ -44,122 +45,6 @@ function manifestWith(layers: string[], configDigest = blob(9999)) {
   });
 }
 
-type Entry = {
-  imageId?: { imageDigest?: string; imageTag?: string };
-  imageManifest?: string;
-  imageManifestMediaType?: string;
-};
-type Call = {
-  operation: string;
-  input: Record<string, unknown>;
-  /** The access key the request was signed with. */
-  signedBy: string;
-  sessionToken?: string;
-};
-
-const ASSUME_ROLE_RESPONSE = `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
-  <AssumeRoleResult>
-    <Credentials>
-      <AccessKeyId>${READ_ROLE_KEY}</AccessKeyId>
-      <SecretAccessKey>read-role-secret</SecretAccessKey>
-      <SessionToken>${READ_ROLE_TOKEN}</SessionToken>
-      <Expiration>2099-01-01T00:00:00Z</Expiration>
-    </Credentials>
-    <AssumedRoleUser>
-      <AssumedRoleId>AROAEXAMPLE:dc</AssumedRoleId>
-      <Arn>arn:aws:sts::123456789012:assumed-role/deployment-checks-ecr-read-test/dc</Arn>
-    </AssumedRoleUser>
-  </AssumeRoleResult>
-  <ResponseMetadata><RequestId>req-1</RequestId></ResponseMetadata>
-</AssumeRoleResponse>`;
-
-const ACCESS_DENIED = `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
-  <Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not authorized</Message></Error>
-  <RequestId>req-1</RequestId>
-</ErrorResponse>`;
-
-/**
- * A local endpoint for the real STS and ECR clients: it answers STS in its query/XML protocol and
- * ECR in its JSON 1.1 protocol, with the answers the test asks for, and records each request and
- * who signed it. Requests it holds (`hang`) are recorded in `cut` when the client gives up on them.
- */
-async function startAws({
-  entries = [],
-  url = (digest: string) => ({
-    layerDigest: digest,
-    downloadUrl: `https://layers.s3.us-east-1.amazonaws.com/${digest}?X-Amz-Signature=s`,
-  }),
-  failures = [],
-  ecrError,
-  stsDenied = false,
-  hang,
-}: {
-  entries?: Entry[];
-  failures?: Array<{ failureCode: string }>;
-  url?: (digest: string) => { layerDigest?: string; downloadUrl?: string };
-  ecrError?: string;
-  stsDenied?: boolean;
-  hang?: "AssumeRole" | "BatchGetImage";
-} = {}) {
-  const calls: Call[] = [];
-  const cut: string[] = [];
-
-  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const body = Buffer.concat(chunks).toString("utf8");
-    const signedBy =
-      /Credential=([^/]+)\//.exec(String(req.headers.authorization ?? ""))?.[1] ?? "";
-    const sessionToken = req.headers["x-amz-security-token"] as string | undefined;
-    const target = String(req.headers["x-amz-target"] ?? "");
-    const operation = target ? (target.split(".").pop() ?? "") : "AssumeRole";
-    const input: Record<string, unknown> = target
-      ? (JSON.parse(body || "{}") as Record<string, unknown>)
-      : Object.fromEntries(new URLSearchParams(body));
-    calls.push({ operation, input, signedBy, ...(sessionToken ? { sessionToken } : {}) });
-
-    if (operation === hang) {
-      res.on("close", () => cut.push(operation));
-      return;
-    }
-    if (operation === "AssumeRole") {
-      res.writeHead(stsDenied ? 403 : 200, { "content-type": "text/xml" });
-      res.end(stsDenied ? ACCESS_DENIED : ASSUME_ROLE_RESPONSE);
-      return;
-    }
-    const json = (status: number, value: unknown) => {
-      res.writeHead(status, { "content-type": "application/x-amz-json-1.1" });
-      res.end(JSON.stringify(value));
-    };
-    if (operation === "BatchGetImage") {
-      if (ecrError) return json(400, { __type: ecrError, message: "made up" });
-      return json(200, { images: entries, failures });
-    }
-    if (operation === "GetDownloadUrlForLayer") {
-      return json(200, url(String(input.layerDigest ?? "")));
-    }
-    json(400, { __type: "UnknownOperationException", message: operation });
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  onTestFinished(
-    () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections();
-        server.close(() => resolve());
-      })
-  );
-  const { port } = server.address() as AddressInfo;
-  return {
-    aws: { endpoint: `http://127.0.0.1:${port}`, credentials: BASE },
-    calls,
-    ecrCalls: () => calls.filter((call) => call.operation !== "AssumeRole"),
-    cut,
-  };
-}
-
-type Aws = Awaited<ReturnType<typeof startAws>>["aws"];
-
 function read(
   manifest: string,
   aws: Aws,
@@ -170,6 +55,7 @@ function read(
     imageReference = `${HOST}/${REPO}:20260101.1.prod@${digest}`,
     withRole = true,
     timeoutMs,
+    callTimeoutMs,
   }: {
     digest?: string;
     projectRef?: string;
@@ -177,6 +63,7 @@ function read(
     imageReference?: string;
     withRole?: boolean;
     timeoutMs?: number;
+    callTimeoutMs?: number;
   } = {}
 ) {
   return readDeploymentCheckImage(
@@ -187,7 +74,7 @@ function read(
       registryConfig,
       ...(withRole ? { readRole } : {}),
     },
-    { aws, ...(timeoutMs ? { timeoutMs } : {}) }
+    { aws, ...(timeoutMs ? { timeoutMs } : {}), ...(callTimeoutMs ? { callTimeoutMs } : {}) }
   );
 }
 
@@ -452,6 +339,161 @@ describe("readDeploymentCheckImage", () => {
     expect(stsHangs.ecrCalls()).toEqual([]);
   });
 
+  it("keeps the read role session for the project's next reads, and never lends it to another project", async () => {
+    // Catches: the role assumed again on every read (a fresh STS call and fresh connections each
+    // time, the stalls this cache removes), or one project's credentials used for another's
+    // repository.
+    const manifest = manifestWith([blob(1)]);
+    const { aws, calls, ecrCalls } = await startAws({
+      entries: [{ imageManifest: manifest, imageManifestMediaType: OCI }],
+    });
+    const assumed = () => calls.filter((call) => call.operation === "AssumeRole");
+
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(assumed()).toHaveLength(1);
+    expect(ecrCalls().filter((call) => call.operation === "BatchGetImage")).toHaveLength(2);
+
+    const other = "proj_other";
+    expect(
+      await read(manifest, aws, {
+        projectRef: other,
+        imageReference: `${HOST}/deployments-test/${other}:20260101.1.prod@${digestOf(manifest)}`,
+      })
+    ).toMatchObject({ kind: "read" });
+    expect(assumed().map((call) => call.input["Tags.member.1.Value"])).toEqual([PROJECT, other]);
+  });
+
+  it("keeps a separate session for each read role", async () => {
+    // Catches: a session key without the role, so a project's session from one role (or external
+    // ID) is reused after the read role changes.
+    const manifest = manifestWith([blob(1)]);
+    const { aws, calls } = await startAws({
+      entries: [{ imageManifest: manifest, imageManifestMediaType: OCI }],
+    });
+    const otherRole = { ...readRole, externalId: "deployment-checks-test-2" };
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(
+      await readDeploymentCheckImage(
+        {
+          imageReference: `${HOST}/${REPO}:20260101.1.prod@${digestOf(manifest)}`,
+          imageDigest: digestOf(manifest),
+          projectRef: PROJECT,
+          registryConfig: config,
+          readRole: otherRole,
+        },
+        { aws }
+      )
+    ).toMatchObject({ kind: "read" });
+    expect(
+      calls.filter((call) => call.operation === "AssumeRole").map((call) => call.input.ExternalId)
+    ).toEqual([readRole.externalId, otherRole.externalId]);
+  });
+
+  it("assumes the role again when its session has under 5 minutes left", async () => {
+    // Catches: a cached session used until it expires, so a read can start on credentials that
+    // run out partway through it.
+    const manifest = manifestWith([blob(1)]);
+    const { aws, calls } = await startAws({
+      entries: [{ imageManifest: manifest, imageManifestMediaType: OCI }],
+      expiration: new Date(Date.now() + 4 * 60_000).toISOString(),
+    });
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(calls.filter((call) => call.operation === "AssumeRole")).toHaveLength(2);
+  });
+
+  it("assumes the role again after a read that failed", async () => {
+    // Catches: a session whose credentials were refused, or whose connections hang, kept for the
+    // project's reads for the next 10 minutes.
+    const manifest = manifestWith([blob(1)]);
+    const entries = [{ imageManifest: manifest, imageManifestMediaType: OCI }];
+    const { aws, calls } = await startAws({
+      entries,
+      ecrErrorOn: { nth: 1, code: "RepositoryNotFoundException" },
+    });
+    expect(await read(manifest, aws)).toMatchObject({ kind: "retry" });
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(calls.filter((call) => call.operation === "AssumeRole")).toHaveLength(2);
+  });
+
+  it("tries a read that fails on a stored session again on a fresh one", async () => {
+    // Catches: a stored session that has gone bad since (sessions revoked, the role changed)
+    // answering for the project, so its next deploy is refused when a fresh session would read it.
+    const manifest = manifestWith([blob(1)]);
+    const { aws, calls } = await startAws({
+      entries: [{ imageManifest: manifest, imageManifestMediaType: OCI }],
+      ecrErrorOn: { nth: 2, code: "AccessDeniedException" },
+    });
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(await read(manifest, aws)).toMatchObject({ kind: "read" });
+    expect(calls.filter((call) => call.operation === "AssumeRole")).toHaveLength(2);
+  });
+
+  it("gets a new STS client after a read times out waiting for that client's own credentials", async () => {
+    // Catches: an STS client whose credential lookup hangs kept for later reads (the SDK only
+    // honours the abort once a request is on the wire), or a late failure dropping a newer client.
+    const manifest = manifestWith([blob(1)]);
+    const { aws } = await startAws({
+      entries: [{ imageManifest: manifest, imageManifestMediaType: OCI }],
+    });
+    let lookups = 0;
+    const hangsFirst = {
+      ...aws,
+      credentials: () => (++lookups === 1 ? new Promise<never>(() => {}) : Promise.resolve(BASE)),
+    };
+    const readWith = (timeoutMs: number) =>
+      readDeploymentCheckImage(
+        {
+          imageReference: `${HOST}/${REPO}:20260101.1.prod@${digestOf(manifest)}`,
+          imageDigest: digestOf(manifest),
+          projectRef: PROJECT,
+          registryConfig: config,
+          readRole,
+        },
+        { aws: hangsFirst, timeoutMs }
+      );
+    expect(await readWith(300)).toMatchObject({ kind: "retry" });
+    expect(await readWith(2_000)).toMatchObject({ kind: "read" });
+    expect(lookups).toBe(2);
+  });
+
+  it("keeps a newer STS client when an older read on a stuck one times out later", async () => {
+    // Catches: dropping the STS client by key instead of by instance, so a read that times out
+    // late on the stuck client throws away the healthy client another read has stored since.
+    const manifest = manifestWith([blob(1)]);
+    const { aws } = await startAws({
+      entries: [{ imageManifest: manifest, imageManifestMediaType: OCI }],
+    });
+    let lookups = 0;
+    // Each STS client asks once and keeps the answer: the first one's never comes.
+    const hangsFirst = {
+      ...aws,
+      credentials: () => (++lookups === 1 ? new Promise<never>(() => {}) : Promise.resolve(BASE)),
+    };
+    const readAs = (projectRef: string, timeoutMs: number) =>
+      readDeploymentCheckImage(
+        {
+          imageReference: `${HOST}/deployments-test/${projectRef}:20260101.1.prod@${digestOf(manifest)}`,
+          imageDigest: digestOf(manifest),
+          projectRef,
+          registryConfig: config,
+          readRole,
+        },
+        { aws: hangsFirst, timeoutMs }
+      );
+
+    // Two reads wait on the stuck client; the first times out and drops it.
+    const late = readAs("proj_late", 1_500);
+    expect(await readAs("proj_early", 300)).toMatchObject({ kind: "retry" });
+    // A new read stores a healthy client before the second stuck read times out.
+    expect(await readAs("proj_fresh", 1_000)).toMatchObject({ kind: "read" });
+    expect(await late).toMatchObject({ kind: "retry" });
+    // Another project's first read still uses that healthy client: no third credential lookup.
+    expect(await readAs("proj_other", 1_000)).toMatchObject({ kind: "read" });
+    expect(lookups).toBe(2);
+  });
+
   it("leaves images outside the configured ECR registry alone", async () => {
     // Catches: a lookup for an image the platform doesn't own, or on a non-ECR registry.
     const manifest = manifestWith([blob(1)]);
@@ -526,7 +568,13 @@ describe("lookupDeploymentCheckTag", () => {
       imageReference = `${HOST}/${REPO}:${TAG}@${blob(5)}`,
       withRole = true,
       timeoutMs,
-    }: { imageReference?: string; withRole?: boolean; timeoutMs?: number } = {}
+      callTimeoutMs,
+    }: {
+      imageReference?: string;
+      withRole?: boolean;
+      timeoutMs?: number;
+      callTimeoutMs?: number;
+    } = {}
   ) {
     return lookupDeploymentCheckTag(
       {
@@ -535,7 +583,7 @@ describe("lookupDeploymentCheckTag", () => {
         registryConfig: config,
         ...(withRole ? { readRole } : {}),
       },
-      { aws, ...(timeoutMs ? { timeoutMs } : {}) }
+      { aws, ...(timeoutMs ? { timeoutMs } : {}), ...(callTimeoutMs ? { callTimeoutMs } : {}) }
     );
   }
 
@@ -624,5 +672,26 @@ describe("lookupDeploymentCheckTag", () => {
       await eventually(() => hangs.cut.includes("BatchGetImage")),
       "the hung ECR request was never cut off"
     ).toBe(true);
+  });
+
+  it("sends a stalled request again within its time limit", { timeout: 20_000 }, async () => {
+    // Catches: a request with no limit of its own, which holds the lookup until the digest check
+    // gives up and refuses the deploy, when sending it again would have answered at once.
+    const manifest = manifestWith([blob(1)]);
+    for (const stall of ["AssumeRole", "BatchGetImage"] as const) {
+      const { aws, calls, cut } = await startAws({
+        entries: [{ imageId: { imageDigest: digestOf(manifest), imageTag: TAG } }],
+        hangOnce: stall,
+      });
+      expect(await lookup(aws, { callTimeoutMs: 1_000, timeoutMs: 8_000 })).toEqual({
+        kind: "found",
+        digest: digestOf(manifest),
+      });
+      expect(calls.filter((call) => call.operation === stall)).toHaveLength(2);
+      expect(
+        await eventually(() => cut.includes(stall)),
+        `the stalled ${stall} request was never cut off`
+      ).toBe(true);
+    }
   });
 });

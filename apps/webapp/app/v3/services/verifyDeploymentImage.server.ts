@@ -1,15 +1,16 @@
 import {
   BatchGetImageCommand,
   type BatchGetImageCommandOutput,
+  ECRClient,
   RepositoryNotFoundException,
 } from "@aws-sdk/client-ecr";
+import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import { tryCatch } from "@trigger.dev/core";
 import pRetry, { AbortError } from "p-retry";
 import { z } from "zod";
 import { logger } from "~/services/logger.server";
 import {
   type AssumeRoleConfig,
-  createEcrClient,
   isEcrRegistry,
   parseEcrRegistryDomain,
 } from "../getDeploymentImageRef.server";
@@ -157,20 +158,185 @@ type BatchGetImageInput = {
 
 type BatchGetImageSender = (input: BatchGetImageInput) => Promise<BatchGetImageCommandOutput>;
 
-const sendBatchGetImage: BatchGetImageSender = async ({
-  region,
-  assumeRole,
-  registryId,
-  repositoryName,
-  imageIds,
-}) => {
-  const ecr = await createEcrClient({ region, assumeRole });
-  // Intentionally no acceptedMediaTypes: ECR returns the manifest as stored - which we
-  // rely on for the layer-media-type check - and omitting it avoids a multi-arch index
-  // being reported as a failure (i.e. misread as missing). BatchGetImage populates
-  // imageManifest by default when the image exists; the check fails open if it's absent.
-  return ecr.send(new BatchGetImageCommand({ repositoryName, registryId, imageIds }));
+/**
+ * Limits on each STS or ECR request, so one that stalls is cut off and sent again (up to
+ * `MAX_ATTEMPTS` times) instead of holding the lookup past its caller's time: finalize's digest
+ * check waits 10 s for it.
+ * - Connecting (DNS and TCP) gets 2 s: the stalls that cost the most are there (a lost DNS
+ *   packet is resent after 5 s, a lost SYN after 1 s and then 3 s).
+ * - The whole request, until its response starts, gets 6 s: enough for a slow answer, short
+ *   enough that a hung one leaves room for another try within the digest check's 10 s.
+ * - After that, 5 s without a byte cuts a response that stalls partway. It must stay under 6 s:
+ *   from 6 s the SDK sets it only after 3 s, so a response that starts sooner is never covered.
+ */
+const CONNECT_TIMEOUT_MS = 2_000;
+const CALL_TIMEOUT_MS = 6_000;
+const IDLE_TIMEOUT_MS = 5_000;
+/**
+ * The most one lookup may take, every attempt and the role's session included. Past it the client
+ * is dropped, so a hang the request limits don't catch (a response that trickles in, a session
+ * renewal that never ends) can't hold every later lookup on the shared client.
+ */
+const SEND_DEADLINE_MS = 45_000;
+/** The most assuming the registry role may take, every attempt included. */
+const ROLE_DEADLINE_MS = 21_000;
+const MAX_ATTEMPTS = 3;
+/** The registry role's session. The SDK asks for the next one 5 minutes before it ends. */
+const ROLE_SESSION_SECONDS = 900;
+/** How long a dropped client stays open, for lookups still using it. */
+const DROPPED_CLIENT_GRACE_MS = 60_000;
+
+/**
+ * Where the requests go and what the STS call (or, without a role, ECR) signs with. Unset in
+ * production (AWS and the task's own credentials); tests point the real clients at a local
+ * endpoint.
+ */
+type AwsTarget = {
+  endpoint: string;
+  credentials: { accessKeyId: string; secretAccessKey: string };
 };
+
+/**
+ * A BatchGetImage sender that keeps one ECR client per region and registry role, so lookups reuse
+ * open connections and the role's session instead of making new ones (and assuming the role) on
+ * every call. The client gets new role credentials by itself before they expire. A request that
+ * throws (anything but a missing repository) drops its client, so the next lookup starts afresh
+ * with new connections and a new session.
+ */
+export function createBatchGetImageSender({
+  aws,
+  callTimeoutMs = CALL_TIMEOUT_MS,
+  idleTimeoutMs = IDLE_TIMEOUT_MS,
+  sendDeadlineMs = SEND_DEADLINE_MS,
+}: {
+  aws?: AwsTarget;
+  /** Tests shorten these. */
+  callTimeoutMs?: number;
+  idleTimeoutMs?: number;
+  sendDeadlineMs?: number;
+} = {}): BatchGetImageSender {
+  const settings = (region: string) => ({
+    region,
+    maxAttempts: MAX_ATTEMPTS,
+    // Without throwOnRequestTimeout, the SDK only logs a request past its limit and keeps waiting.
+    requestHandler: {
+      connectionTimeout: CONNECT_TIMEOUT_MS,
+      requestTimeout: callTimeoutMs,
+      socketTimeout: idleTimeoutMs,
+      throwOnRequestTimeout: true,
+    },
+    ...(aws ? { endpoint: aws.endpoint } : {}),
+  });
+  // Each ECR client that assumes a role has an STS client of its own, so dropping it also drops the
+  // STS client's cached task credentials (revoked ones included).
+  type Clients = { ecr: ECRClient; sts?: STSClient };
+  const clients = new Map<string, Clients>();
+  const clientsFor = (region: string, assumeRole: AssumeRoleConfig | undefined) => {
+    const roleArn = assumeRole?.roleArn;
+    const key = JSON.stringify([region, roleArn ?? null, assumeRole?.externalId ?? null]);
+    let entry = clients.get(key);
+    if (!entry) {
+      const sts = roleArn
+        ? new STSClient({
+            ...settings(region),
+            ...(aws ? { credentials: aws.credentials } : {}),
+          })
+        : undefined;
+      const ecr = new ECRClient({
+        ...settings(region),
+        // Without a role ARN, the default credential chain (node, pod or environment credentials).
+        ...(sts && roleArn
+          ? { credentials: () => assumeRegistryRole(sts, roleArn, assumeRole?.externalId) }
+          : aws
+            ? { credentials: aws.credentials }
+            : {}),
+      });
+      entry = { ecr, sts };
+      clients.set(key, entry);
+    }
+    return { key, entry };
+  };
+
+  return async ({ region, assumeRole, registryId, repositoryName, imageIds }) => {
+    const { key, entry } = clientsFor(region, assumeRole);
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        // Intentionally no acceptedMediaTypes: ECR returns the manifest as stored - which we
+        // rely on for the layer-media-type check - and omitting it avoids a multi-arch index
+        // being reported as a failure (i.e. misread as missing). BatchGetImage populates
+        // imageManifest by default when the image exists; the check fails open if it's absent.
+        entry.ecr.send(new BatchGetImageCommand({ repositoryName, registryId, imageIds })),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(
+            () =>
+              reject(
+                Object.assign(new Error(`ECR lookup took over ${sendDeadlineMs} ms`), {
+                  name: "TimeoutError",
+                })
+              ),
+            sendDeadlineMs
+          );
+        }),
+      ]);
+    } catch (error) {
+      // A missing repository is an answer. Anything else may be the client's session (revoked,
+      // the role changed), its connections or a hang: drop it, and close it once no lookup can
+      // still be using it.
+      if (!isRepositoryNotFound(error) && clients.get(key) === entry) {
+        clients.delete(key);
+        setTimeout(() => {
+          entry.ecr.destroy();
+          entry.sts?.destroy();
+        }, DROPPED_CLIENT_GRACE_MS).unref();
+      }
+      throw error;
+    } finally {
+      clearTimeout(deadline);
+    }
+  };
+}
+
+/**
+ * Whether ECR said the repository doesn't exist. This client version deserialises ECR errors to a
+ * plain Error with the code only on `__type` (as `isRepositoryAlreadyExistsError` notes), so the
+ * class alone doesn't tell.
+ */
+function isRepositoryNotFound(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    error instanceof RepositoryNotFoundException ||
+    error.name === "RepositoryNotFoundException" ||
+    (error as { __type?: unknown }).__type === "RepositoryNotFoundException"
+  );
+}
+
+/** Credentials for the registry role, with their expiry so the ECR client renews them in time. */
+async function assumeRegistryRole(sts: STSClient, roleArn: string, externalId: string | undefined) {
+  const requestedAt = Date.now();
+  const { Credentials: c } = await sts.send(
+    new AssumeRoleCommand({
+      RoleArn: roleArn,
+      ExternalId: externalId,
+      // The name createEcrClient uses, in case the role's trust or alerts match on it.
+      RoleSessionName: `TriggerWebappECRAccess_${requestedAt}_${Math.random().toString(36).substring(2, 8)}`,
+      DurationSeconds: ROLE_SESSION_SECONDS,
+    }),
+    // The ECR client waits on this for every lookup while it renews: it must end.
+    { abortSignal: AbortSignal.timeout(ROLE_DEADLINE_MS) }
+  );
+  if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken) {
+    throw new Error("STS: No credentials returned from assumed role");
+  }
+  return {
+    accessKeyId: c.AccessKeyId,
+    secretAccessKey: c.SecretAccessKey,
+    sessionToken: c.SessionToken,
+    expiration: c.Expiration ?? new Date(requestedAt + ROLE_SESSION_SECONDS * 1000),
+  };
+}
+
+const sendBatchGetImage = createBatchGetImageSender();
 
 /**
  * Pre-promotion backstop: check the deployment image actually exists in ECR.
