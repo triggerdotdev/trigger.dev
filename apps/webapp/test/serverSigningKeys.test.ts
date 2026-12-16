@@ -405,13 +405,15 @@ postgresTest(
       verifyHttpCallbackHash,
     } = await import("~/services/httpCallback.server");
     const { verifyWaitpointCallback } = await import("~/services/scopedWaitpointCallback.server");
+    const { recordRootKeyDependency } = await import("~/services/rootKeyUsage.server");
     const waitpointId = "callback-test";
     const verify = (secret: string) => {
       const hash = generateHttpCallbackUrl(waitpointId, secret).split("/").at(-1)!;
       return verifyWaitpointCallback(
         { ...environment, project, organization },
         (key) => verifyHttpCallbackHash(waitpointId, hash, key),
-        serverHttpCallbackKey
+        serverHttpCallbackKey,
+        (env) => recordRootKeyDependency(env, "callback_verified")
       );
     };
     expect(await verify("wrong")).toBe(false);

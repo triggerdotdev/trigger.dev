@@ -1,4 +1,3 @@
-import { recordRootKeyDependency } from "~/services/rootKeyUsage.server";
 import type { Waitpoint } from "@trigger.dev/database";
 import { readHttpCallbackScope, verifyScopedHttpCallbackHash } from "./httpCallbackHash.server";
 
@@ -13,17 +12,19 @@ type CallbackEnvironment = {
   organization: { id: string };
 };
 
+// Imported by run-engine tests, so it takes webapp-only effects as arguments rather than importing them.
 export async function verifyWaitpointCallback<T extends CallbackEnvironment>(
   environment: T,
   verify: (key: string | null) => boolean,
-  serverCallbackKey?: (environment: T) => Promise<string | undefined>
+  serverCallbackKey?: (environment: T) => Promise<string | undefined>,
+  onRootKeyVerified?: (environment: T) => void
 ): Promise<boolean> {
   // Older URLs can use the branch's own key, but only while its parent still has a root.
   if (
     verify((environment.parentEnvironment ?? environment).apiKey) ||
     (environment.parentEnvironment?.apiKey && verify(environment.apiKey))
   ) {
-    recordRootKeyDependency(environment, "callback_verified");
+    onRootKeyVerified?.(environment);
     return true;
   }
 
@@ -38,6 +39,7 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
   deps: {
     resolveEnvironment: (environmentId: string) => Promise<T | null>;
     serverCallbackKey?: (environment: T) => Promise<string | undefined>;
+    onRootKeyVerified?: (environment: T) => void;
     getWaitpoint: (scope: {
       waitpointId: string;
       environmentId: string;
@@ -55,7 +57,8 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
   const valid = await verifyWaitpointCallback(
     environment,
     (key) => verifyScopedHttpCallbackHash(waitpointId, environment.id, hash, key),
-    deps.serverCallbackKey
+    deps.serverCallbackKey,
+    deps.onRootKeyVerified
   );
   if (!valid) return { error: "Invalid URL, hash doesn't match", status: 401 };
   const waitpoint = await deps.getWaitpoint({

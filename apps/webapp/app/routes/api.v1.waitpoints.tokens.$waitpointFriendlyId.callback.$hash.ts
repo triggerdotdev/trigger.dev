@@ -14,12 +14,16 @@ import {
 import { serverHttpCallbackKey, verifyHttpCallbackHash } from "~/services/httpCallback.server";
 import { EnvironmentKeyUnavailableError } from "~/services/environmentEncryption/wrapping.server";
 import { logger } from "~/services/logger.server";
+import { recordRootKeyDependency } from "~/services/rootKeyUsage.server";
 import { unroutableIdResponse } from "~/services/routeBuilders/unroutableId.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
 import { completionGuard } from "~/v3/waitpointCompletionGuard.server";
 import { orgFlags } from "~/v3/featureFlags.server";
+
+const recordRootCallbackVerified = (environment: Parameters<typeof recordRootKeyDependency>[0]) =>
+  recordRootKeyDependency(environment, "callback_verified");
 
 const paramsSchema = z.object({
   waitpointFriendlyId: z.string(),
@@ -53,6 +57,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const resolved = await resolveScopedWaitpointCallback(waitpointId, hash, {
         resolveEnvironment: (id) => controlPlaneResolver.resolveAuthenticatedEnv(id),
         serverCallbackKey: serverHttpCallbackKey,
+        onRootKeyVerified: recordRootCallbackVerified,
         getWaitpoint: (scope) => engine.getStoreDateTimeWaitpoint(scope),
       });
       if ("error" in resolved) return json({ error: resolved.error }, { status: resolved.status });
@@ -90,7 +95,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const valid = await verifyWaitpointCallback(
         environment,
         (key) => verifyHttpCallbackHash(waitpoint!.id, hash, key),
-        serverHttpCallbackKey
+        serverHttpCallbackKey,
+        recordRootCallbackVerified
       );
       if (!valid) {
         return json({ error: "Invalid URL, hash doesn't match" }, { status: 401 });
