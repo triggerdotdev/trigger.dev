@@ -1028,7 +1028,6 @@ export class SessionInputChannel<TIn = unknown> {
     return new ManualWaitpointPromise<T>(async (resolve, reject) => {
       try {
         this.#assertReservedChannelForWait("wait()");
-        const apiClient = apiClientManager.clientOrThrow();
 
         const result = await tracer.startActiveSpan(
           options?.spanName ?? `sessions.open(${this.sessionId}).in.wait()`,
@@ -1057,18 +1056,8 @@ export class SessionInputChannel<TIn = unknown> {
 
             sessionStreams.setLastSeqNum(this.sessionId, "in", record.output.seqNum);
 
-            const data = await conditionallyImportAndParsePacket(
-              {
-                data:
-                  typeof record.output.data === "string"
-                    ? record.output.data
-                    : JSON.stringify(record.output.data),
-                dataType: "application/json",
-              },
-              apiClient
-            );
-
-            return { ok: true as const, output: data as T };
+            // The stream manager already parsed the record, as it does for once().
+            return { ok: true as const, output: record.output.data as T };
           },
           {
             attributes: {

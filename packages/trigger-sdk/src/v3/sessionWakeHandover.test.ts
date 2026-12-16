@@ -75,8 +75,12 @@ function inChannel({
     apiClient,
     cursors,
     append(data: unknown): ChannelRecord {
+      return this.appendBody(JSON.stringify(data));
+    },
+    /** Append `body` as the record's text, the way a raw HTTP append stores it. */
+    appendBody(body: string): ChannelRecord {
       const seqNum = firstSeq + records.length;
-      const record = { seqNum, id: `part-${seqNum}`, body: JSON.stringify(data) };
+      const record = { seqNum, id: `part-${seqNum}`, body };
       records.push(record);
       return record;
     },
@@ -477,6 +481,68 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | "timed ou
     clearTimeout(timer);
   }
 }
+
+describe("session.in.wait() record data", () => {
+  const bodies = [
+    { name: 'top-level JSON "hello"', body: '"hello"' },
+    { name: "text that isn't JSON", body: "hello" },
+    { name: "a JSON-encoded string that looks like JSON", body: JSON.stringify('{"a":1}') },
+    { name: 'top-level JSON "123"', body: '"123"' },
+    { name: "top-level JSON 123", body: "123" },
+    { name: "top-level JSON 1e400", body: "1e400" },
+    { name: "JSON [1e400]", body: "[1e400]" },
+    { name: "top-level JSON 12345678901234567890", body: "12345678901234567890" },
+    { name: "top-level JSON null", body: "null" },
+    { name: "top-level JSON []", body: "[]" },
+    { name: 'JSON [1,{"a":[null]}]', body: '[1,{"a":[null]}]' },
+    { name: "an empty object", body: "{}" },
+    { name: "the empty string", body: "" },
+    { name: "a lone surrogate", body: "before \uD83D after" },
+    { name: "multi-line text that isn't JSON", body: "line one\nline two\r\n\tline three\n" },
+    { name: "a body starting with { that isn't JSON", body: '{"kind": "message",\n  oops' },
+  ];
+
+  const readers = [
+    {
+      reader: "wait()",
+      read: (input: ReturnType<typeof sessions.open>["in"]) => input.wait(),
+    },
+    {
+      reader: "waitWithIdleTimeout() suspend phase",
+      read: (input: ReturnType<typeof sessions.open>["in"]) =>
+        input.waitWithIdleTimeout({ idleTimeoutInSeconds: 0 }),
+    },
+  ];
+
+  // Catches: a resumed wait parsing the record's data a second time, which fails the run on a
+  // string that isn't JSON on its own and changes the type of one that is. The value must match
+  // what once() returns for the same body read live.
+  it.each(
+    bodies.flatMap((row) =>
+      readers.flatMap((reader) => [
+        { ...row, ...reader, path: "hand-over", output: recordOutput },
+        { ...row, ...reader, path: "re-read", output: rawOutput },
+      ])
+    )
+  )("$reader returns $name as once() does ($path)", async ({ body, read, output }) => {
+    const channel = inChannel();
+    channel.appendBody(body);
+
+    const { result } = await runSuspendingTask(
+      channel,
+      () => output(channel.appendBody(body)),
+      async () => {
+        const input = sessions.open(SESSION).in;
+        const live = await input.once();
+        const woke = await read(input);
+        return { live, woke };
+      }
+    );
+
+    expect(result.live.ok).toBe(true);
+    expect(result.woke).toStrictEqual(result.live);
+  });
+});
 
 describe("chat.agent's suspended route wait with a hand-over", () => {
   const chatMessage = (text: string) => ({
