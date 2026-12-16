@@ -391,8 +391,8 @@ describe("stream route authorization", () => {
         const targetId = target === "self" ? friendlyId : parentFriendlyId;
         for (const method of ["PUT", "POST", "APPEND", "HEAD"]) {
           const action = method === "HEAD" ? "read" : "write";
-          const call = () => {
-            const url = `http://localhost/realtime/v1/streams/${friendlyId}/${target}/s1`;
+          const call = (streamId = "s1") => {
+            const url = `http://localhost/realtime/v1/streams/${friendlyId}/${target}/${streamId}`;
             const request =
               method === "APPEND"
                 ? rawPost(`${url}/append`, "part")
@@ -407,7 +407,7 @@ describe("stream route authorization", () => {
               () =>
                 handler({
                   request,
-                  params: { runId: friendlyId, target, streamId: "s1" },
+                  params: { runId: friendlyId, target, streamId },
                   context: {} as never,
                 }) as Promise<Response>
             );
@@ -417,7 +417,8 @@ describe("stream route authorization", () => {
             target === "self" ? (method === "PUT" ? 202 : 200) : 403
           );
           ctx.scopes = [`${action}:runs:${targetId}`];
-          expect((await call()).status).toBe(method === "PUT" ? 202 : 200);
+          expect((await call("$trigger.input:$sandbox")).status).toBe(400);
+          expect((await call("$sandbox")).status).toBe(method === "PUT" ? 202 : 200);
           ctx.scopes = ["admin"];
           expect((await call()).status).toBe(method === "PUT" ? 202 : 200);
         }

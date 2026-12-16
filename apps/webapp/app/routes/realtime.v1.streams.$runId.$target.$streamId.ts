@@ -1,5 +1,5 @@
 import { json } from "@remix-run/server-runtime";
-import { z } from "zod";
+import { OutputStreamParams as ParamsSchema } from "~/services/realtime/runStreamParams.server";
 import { $replica, prisma } from "~/db.server";
 import { S2RealtimeStreams } from "~/services/realtime/s2realtimeStreams.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
@@ -9,12 +9,6 @@ import {
   createLoaderApiRoute,
 } from "~/services/routeBuilders/apiBuilder.server";
 import { runStore } from "~/v3/runStore.server";
-
-const ParamsSchema = z.object({
-  runId: z.string(),
-  target: z.enum(["self", "parent", "root"]),
-  streamId: z.string(),
-});
 
 const { action } = createActionApiRoute(
   {

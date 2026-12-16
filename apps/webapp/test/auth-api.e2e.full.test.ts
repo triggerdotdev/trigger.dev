@@ -333,6 +333,40 @@ describe("API", () => {
       expect(res.status).toBe(403);
     });
 
+    // Every trigger response carries write:inputStreams for its run. Sending to a sandbox runs
+    // commands in it, so that grant must not reach the sandbox stream.
+    it("sandbox stream: an input stream grant is refused, a sandbox grant passes", async () => {
+      const { environment, apiKey, runFriendlyId } = await seedEnvAndRun();
+      const sandboxPath = pathFor(runFriendlyId, "$sandbox");
+      const jwtWith = (scopes: string[]) =>
+        generateJWT({
+          secretKey: environment.apiKey,
+          payload: { pub: true, sub: environment.id, scopes },
+          expirationTime: "15m",
+        });
+
+      const withInputGrant = await postRequest(sandboxPath, {
+        Authorization: `Bearer ${await jwtWith([
+          `read:runs:${runFriendlyId}`,
+          `write:inputStreams:${runFriendlyId}`,
+        ])}`,
+      });
+      expect(withInputGrant.status).toBe(403);
+
+      const otherSandbox = await postRequest(sandboxPath, {
+        Authorization: `Bearer ${await jwtWith(["write:sandboxes:run_someoneelse00000000000000"])}`,
+      });
+      expect(otherSandbox.status).toBe(403);
+
+      // Authorized, then refused for what the run is: the seeded run is not a sandbox, and a
+      // command sent to an ordinary run would never be answered.
+      for (const token of [await jwtWith([`write:sandboxes:${runFriendlyId}`]), apiKey]) {
+        const res = await postRequest(sandboxPath, { Authorization: `Bearer ${token}` });
+        expect(res.status).toBe(422);
+        expect(await res.json()).toMatchObject({ code: "not_a_sandbox" });
+      }
+    });
+
     it("JWT with write:all super-scope: auth passes", async () => {
       const { environment, runFriendlyId, streamId } = await seedEnvAndRun();
       const jwt = await generateJWT({

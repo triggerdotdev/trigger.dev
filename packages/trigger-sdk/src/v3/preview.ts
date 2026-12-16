@@ -25,3 +25,17 @@ export const schemaTask = rootSchemaTask;
 export const schedules = rootSchedules;
 
 export * from "./buffer.js";
+export {
+  sandboxes,
+  Sandbox,
+  SandboxError,
+  type CallOptions,
+  type CommandContext,
+  type DefineSandboxOptions,
+  type ExecCallOptions,
+  type ExecOptions,
+  type ExecResult,
+  type SandboxBootParams,
+  type SandboxErrorCode,
+  type SandboxExit,
+} from "./sandboxes.js";

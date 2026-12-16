@@ -16,3 +16,5 @@ export {
   writeTurnCompleteRecord,
   writeUpgradeRequiredRecord,
 } from "./realtimeStreams/sessionStreamOneshot.js";
+export { RunRecordWriter, RunRecordTooLargeError } from "./realtimeStreams/runRecordWriter.js";
+export type { RunRecordWriterOptions } from "./realtimeStreams/runRecordWriter.js";

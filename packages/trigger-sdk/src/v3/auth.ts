@@ -83,6 +83,13 @@ type PublicTokenPermissionProperties = {
   inputStreams?: string | string[];
 
   /**
+   * Grant access to run commands in specific sandboxes, by the id of the sandbox's run. Only
+   * `write` has an effect, and the token also needs `read: { runs: id }` to read the replies.
+   * Whoever holds the token can run any command the sandbox accepts.
+   */
+  sandboxes?: string | string[];
+
+  /**
    * Grant access to specific Sessions (the durable, typed I/O primitive that
    * outlives a single run). Use the session's friendlyId (e.g. `session_abc`)
    * or its externalId.

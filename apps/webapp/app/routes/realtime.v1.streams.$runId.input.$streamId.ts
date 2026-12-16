@@ -1,3 +1,4 @@
+import { isSandboxRun } from "@trigger.dev/core/v3";
 import { parseWaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import { json } from "@remix-run/server-runtime";
 import { tryCatch } from "@trigger.dev/core/utils";
@@ -15,10 +16,14 @@ import {
   createActionApiRoute,
   createLoaderApiRoute,
 } from "~/services/routeBuilders/apiBuilder.server";
+import { INPUT_STREAM_PREFIX } from "~/services/realtime/runStreamParams.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
 import { engine } from "~/v3/runEngine.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { runStore } from "~/v3/runStore.server";
+
+/** The input stream the SDK's `sandboxes` API sends a sandbox's calls on. */
+const SANDBOX_STREAM_ID = "$sandbox";
 
 const ParamsSchema = z.object({
   runId: z.string(),
@@ -38,7 +43,12 @@ const { action } = createActionApiRoute(
     corsStrategy: "all",
     authorization: {
       action: "write",
-      resource: (params) => ({ type: "inputStreams", id: params.runId }),
+      // Sending to a sandbox runs commands in it, so it is not covered by the input stream grant
+      // that every trigger response carries.
+      resource: (params) => ({
+        type: params.streamId === SANDBOX_STREAM_ID ? "sandboxes" : "inputStreams",
+        id: params.runId,
+      }),
     },
   },
   async ({ request, params, authentication }) => {
@@ -53,6 +63,7 @@ const { action } = createActionApiRoute(
         completedAt: true,
         realtimeStreamsVersion: true,
         streamBasinName: true,
+        annotations: true,
       },
     };
     // Replica lag can null out a live run; a spurious 404 permanently fails the input send. Re-read
@@ -69,6 +80,18 @@ const { action } = createActionApiRoute(
       return json(
         { ok: false, error: "Cannot send to input stream on a completed run" },
         { status: 400 }
+      );
+    }
+
+    // Nothing in an ordinary run reads this stream, so the caller would wait for a reply forever.
+    if (params.streamId === SANDBOX_STREAM_ID && !isSandboxRun(run.annotations)) {
+      return json(
+        {
+          ok: false,
+          error: "This run is not a sandbox, so it cannot be sent sandbox commands",
+          code: "not_a_sandbox",
+        },
+        { status: 422 }
       );
     }
 
@@ -105,7 +128,7 @@ const { action } = createActionApiRoute(
         record,
         recordId,
         run.friendlyId,
-        `$trigger.input:${params.streamId}`
+        `${INPUT_STREAM_PREFIX}${params.streamId}`
       )
     );
     if (appendError) {
@@ -223,7 +246,7 @@ const loader = createLoaderApiRoute(
     return realtimeStream.streamResponse(
       request,
       run.friendlyId,
-      `$trigger.input:${params.streamId}`,
+      `${INPUT_STREAM_PREFIX}${params.streamId}`,
       getRequestAbortSignal(),
       {
         lastEventId,

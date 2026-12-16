@@ -1,18 +1,12 @@
 import { json } from "@remix-run/server-runtime";
 import { tryCatch } from "@trigger.dev/core/utils";
 import { nanoid } from "nanoid";
-import { z } from "zod";
+import { OutputStreamParams as ParamsSchema } from "~/services/realtime/runStreamParams.server";
 import { $replica, prisma } from "~/db.server";
 import { getRealtimeStreamInstance } from "~/services/realtime/v1StreamsGlobal.server";
 import { anyResource, createActionApiRoute } from "~/services/routeBuilders/apiBuilder.server";
 import { ServiceValidationError } from "~/v3/services/common.server";
 import { runStore } from "~/v3/runStore.server";
-
-const ParamsSchema = z.object({
-  runId: z.string(),
-  target: z.enum(["self", "parent", "root"]),
-  streamId: z.string(),
-});
 
 // S2 enforces a 1 MiB per-record limit (metered as
 // `8 + 2*H + Σ(header name+value) + body`). Cap the raw HTTP body at

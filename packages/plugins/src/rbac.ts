@@ -257,6 +257,7 @@ export type RbacScopeResourceType =
   | "packets"
   | "oidc"
   | "inputStreams"
+  | "sandboxes"
   | "prompts"
   | "tags"
   | "query"
