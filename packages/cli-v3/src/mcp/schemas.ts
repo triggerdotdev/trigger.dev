@@ -11,6 +11,11 @@ import {
 } from "@trigger.dev/core/v3/schemas";
 import { z } from "zod";
 
+// Any JSON value. The type list only changes the served JSON Schema; validation stays z.any(), with no parsing cost.
+const jsonPayload = z
+  .any()
+  .meta({ type: ["object", "array", "string", "number", "boolean", "null"] });
+
 export const ProjectRefSchema = z
   .string()
   .describe(
@@ -99,11 +104,9 @@ export const TriggerTaskInput = CommonProjectsInput.extend({
     .describe(
       "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
     ),
-  payload: z
-    .any()
-    .describe(
-      "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
-    ),
+  payload: jsonPayload.describe(
+    "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
+  ),
   options: z
     .object({
       queue: z
@@ -257,8 +260,7 @@ const ReadRunsInput = CommonRunsInput.extend({
 });
 
 export const ReplayRunInput = CommonRunsInput.extend({
-  payload: z
-    .any()
+  payload: jsonPayload
     .describe(
       "A new payload for the replayed run, as the actual payload object (not a JSON string). Omit it to reuse the original run's payload."
     )

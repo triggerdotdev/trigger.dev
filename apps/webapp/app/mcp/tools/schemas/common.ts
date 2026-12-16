@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+// Any JSON value. The type list only changes the served JSON Schema; validation stays z.any(), with no parsing cost.
+export const jsonPayload = z
+  .any()
+  .meta({ type: ["object", "array", "string", "number", "boolean", "null"] });
+
 const ProjectRefSchema = z
   .string()
   .describe(

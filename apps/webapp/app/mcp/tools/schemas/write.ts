@@ -5,7 +5,7 @@ import {
 import { MachinePresetName } from "@trigger.dev/core/v3/schemas";
 import { z } from "zod";
 import { resolveIdempotencyKeyTTL } from "~/utils/idempotencyKeys.server";
-import { CommonProjectsInput, CommonRunsInput } from "./common";
+import { CommonProjectsInput, CommonRunsInput, jsonPayload } from "./common";
 
 export const CreateProjectInOrgInput = z.object({
   orgParam: z
@@ -31,11 +31,9 @@ export const TriggerTaskInput = CommonProjectsInput.extend({
     .describe(
       "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
     ),
-  payload: z
-    .any()
-    .describe(
-      "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
-    ),
+  payload: jsonPayload.describe(
+    "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
+  ),
   options: z
     .object({
       queue: z
@@ -195,8 +193,7 @@ export const BatchTriggerTasksInput = CommonProjectsInput.extend({
 export type BatchTriggerTasksInput = z.output<typeof BatchTriggerTasksInput>;
 
 export const ReplayRunInput = CommonRunsInput.extend({
-  payload: z
-    .any()
+  payload: jsonPayload
     .describe(
       "A new payload for the replayed run, as the actual payload object (not a JSON string). Omit it to reuse the original run's payload."
     )
@@ -257,8 +254,7 @@ export const ReplayRunInput = CommonRunsInput.extend({
 export type ReplayRunInput = z.output<typeof ReplayRunInput>;
 
 export const ReplayRunToEnvironmentInput = ReplayRunInput.extend({
-  payload: z
-    .any()
+  payload: jsonPayload
     .describe(
       "A new payload for the replayed run, as the actual payload object (not a JSON string); for a buffered window run, an array of items. Omit it to reuse the original run's payload."
     )

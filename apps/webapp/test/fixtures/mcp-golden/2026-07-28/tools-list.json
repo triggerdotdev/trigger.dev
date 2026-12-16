@@ -5203,6 +5203,7 @@
                   "description": "The ID of the run to get the details of, starts with run_"
                 },
                 "payload": {
+                  "type": ["object", "array", "string", "number", "boolean", "null"],
                   "description": "A new payload for the replayed run, as the actual payload object (not a JSON string). Omit it to reuse the original run's payload."
                 },
                 "metadata": {
@@ -5329,6 +5330,7 @@
                   "description": "The ID of the run to get the details of, starts with run_"
                 },
                 "payload": {
+                  "type": ["object", "array", "string", "number", "boolean", "null"],
                   "description": "A new payload for the replayed run, as the actual payload object (not a JSON string); for a buffered window run, an array of items. Omit it to reuse the original run's payload."
                 },
                 "metadata": {
@@ -6149,6 +6151,7 @@
                   "description": "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
                 },
                 "payload": {
+                  "type": ["object", "array", "string", "number", "boolean", "null"],
                   "description": "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
                 },
                 "options": {
@@ -6339,6 +6342,7 @@
                         "description": "The ID/slug of the task to trigger. List the project's tasks first and ask the user to select one if it's not clear which one to use."
                       },
                       "payload": {
+                        "type": ["object", "array", "string", "number", "boolean", "null"],
                         "description": "The payload to trigger the task with. Should match the task's payload schema. Not a JSON string, but the actual payload object"
                       },
                       "options": {
