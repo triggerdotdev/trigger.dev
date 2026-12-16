@@ -271,6 +271,7 @@ function createRunEngine() {
         .map((provider) => provider.trim())
         .filter(Boolean),
     },
+    defaultTtl: env.RUN_ENGINE_DEFAULT_TTL,
     defaultMaxTtl: env.RUN_ENGINE_DEFAULT_MAX_TTL,
     heartbeatTimeoutsMs: {
       PENDING_EXECUTING: env.RUN_ENGINE_TIMEOUT_PENDING_EXECUTING,

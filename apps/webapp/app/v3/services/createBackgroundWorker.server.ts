@@ -1,3 +1,4 @@
+import { TASK_TTL_OPT_OUT } from "~/runEngine/types";
 import type {
   BackgroundWorkerMetadata,
   BackgroundWorkerSourceFileMetadata,
@@ -683,8 +684,15 @@ async function createWorkerTask(
               ? ("BUFFERED" as const)
               : ("STANDARD" as const);
 
+    // Outside dev, `ttl: 0` is stored as "0", not null, so triggers can tell an opt-out from no
+    // TTL. Dev keeps null: its runs get the 10m dev TTL either way, and older webapps would read
+    // "0" as an explicit TTL.
     resolvedTtl =
-      typeof task.ttl === "number" ? (stringifyDuration(task.ttl) ?? null) : (task.ttl ?? null);
+      task.ttl === 0 && environment.type !== "DEVELOPMENT"
+        ? TASK_TTL_OPT_OUT
+        : typeof task.ttl === "number"
+          ? (stringifyDuration(task.ttl) ?? null)
+          : (task.ttl ?? null);
 
     validateSandboxTask(task, environment);
     const executionPolicy = task.sandbox ? sandboxExecutionPolicy(task.sandbox) : undefined;

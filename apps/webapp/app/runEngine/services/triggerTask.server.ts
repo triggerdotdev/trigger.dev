@@ -85,6 +85,7 @@ import type {
   TriggerTaskRequest,
   TriggerTaskValidator,
 } from "../types";
+import { TASK_TTL_OPT_OUT } from "../types";
 import { env } from "~/env.server";
 import {
   evaluateGate as defaultEvaluateGate,
@@ -545,12 +546,19 @@ export class RunEngineTriggerTaskService {
 
           // Resolve TTL with precedence: per-trigger > task-level > dev default
           let ttl: string | undefined;
+          // `ttl: 0` opts this trigger out of the task and config TTL. The engine then skips
+          // its default TTL too, so only the maximum applies.
+          let skipDefaultTtl = false;
 
           if (body.options?.ttl !== undefined) {
             ttl =
               typeof body.options.ttl === "number"
                 ? stringifyDuration(body.options.ttl)
                 : body.options.ttl;
+            skipDefaultTtl = ttl === undefined;
+          } else if (taskTtl === TASK_TTL_OPT_OUT) {
+            // The task set `ttl: 0` (only stored outside dev), so only the maximum applies.
+            skipDefaultTtl = true;
           } else {
             ttl = taskTtl ?? (environment.type === "DEVELOPMENT" ? "10m" : undefined);
           }
@@ -887,6 +895,7 @@ export class RunEngineTriggerTaskService {
                       lockedToBackgroundWorker: lockedToBackgroundWorker ?? undefined,
                       delayUntil,
                       ttl,
+                      skipDefaultTtl,
                       metadataPacket,
                       tags,
                       depth,
@@ -968,6 +977,7 @@ export class RunEngineTriggerTaskService {
                   lockedToBackgroundWorker: lockedToBackgroundWorker ?? undefined,
                   delayUntil,
                   ttl,
+                  skipDefaultTtl,
                   metadataPacket,
                   tags,
                   depth,
@@ -1147,6 +1157,7 @@ export class RunEngineTriggerTaskService {
     };
     delayUntil?: Date;
     ttl?: string;
+    skipDefaultTtl?: boolean;
     metadataPacket?: { data?: string; dataType: string };
     tags: string[];
     depth: number;
@@ -1216,6 +1227,7 @@ export class RunEngineTriggerTaskService {
       maxAttempts: args.body.options?.maxAttempts,
       taskEventStore: args.taskEventStore,
       ttl: args.ttl,
+      skipDefaultTtl: args.skipDefaultTtl,
       tags: args.tags,
       oneTimeUseToken: args.options.oneTimeUseToken,
       parentTaskRunId: args.parentRun?.id,

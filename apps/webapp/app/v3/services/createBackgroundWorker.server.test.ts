@@ -1,3 +1,4 @@
+import { TASK_TTL_OPT_OUT } from "~/runEngine/types";
 import { ScheduleEngine } from "@internal/schedule-engine";
 import { containerTest } from "@internal/testcontainers";
 import {
@@ -1164,4 +1165,61 @@ describe("syncDeclarativeSchedules default window enrollment", () => {
       }
     }
   );
+});
+
+describe("worker task TTL", () => {
+  const registerTasks = async (
+    prisma: PrismaClient,
+    type: "PRODUCTION" | "DEVELOPMENT"
+  ): Promise<Array<{ slug: string; ttl: string | null }>> => {
+    const { project, prodEnv, devEnv } = await seedProjectWithEnvs(prisma);
+    const env = type === "PRODUCTION" ? prodEnv : devEnv;
+    const worker = await prisma.backgroundWorker.create({
+      data: {
+        friendlyId: `worker_ttl_${env.id}`,
+        contentHash: "ttl-task-content",
+        version: "20260811.1",
+        metadata: {},
+        projectId: project.id,
+        runtimeEnvironmentId: env.id,
+      },
+    });
+    const environment = { ...asEnv(env), project } as AuthenticatedEnvironment;
+    const task = (id: string, ttl?: number | string) => ({
+      id,
+      filePath: `src/trigger/${id}.ts`,
+      exportName: id,
+      queue: { name: `task/${id}` },
+      ...(ttl === undefined ? {} : { ttl }),
+    });
+    const metadata = {
+      contentHash: "ttl-task-content",
+      tasks: [task("opted-out", 0), task("no-ttl"), task("hour", 3600)],
+      queues: [],
+    } as unknown as BackgroundWorkerMetadata;
+
+    await prisma.$transaction((tx) => createWorkerResources(metadata, worker, environment, tx));
+
+    return prisma.backgroundWorkerTask.findMany({
+      where: { workerId: worker.id },
+      select: { slug: true, ttl: true },
+      orderBy: { slug: "asc" },
+    });
+  };
+
+  containerTest("stores ttl: 0 as the opt-out marker outside dev", async ({ prisma }) => {
+    expect(await registerTasks(prisma, "PRODUCTION")).toEqual([
+      { slug: "hour", ttl: "1h" },
+      { slug: "no-ttl", ttl: null },
+      { slug: "opted-out", ttl: TASK_TTL_OPT_OUT },
+    ]);
+  });
+
+  containerTest("stores ttl: 0 as null in dev", async ({ prisma }) => {
+    expect(await registerTasks(prisma, "DEVELOPMENT")).toEqual([
+      { slug: "hour", ttl: "1h" },
+      { slug: "no-ttl", ttl: null },
+      { slug: "opted-out", ttl: null },
+    ]);
+  });
 });

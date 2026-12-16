@@ -437,8 +437,11 @@ export type RunEngineOptions = {
    */
   pendingVersionLagMaxRetries?: number;
   externalDeploymentParkDeadlineMs?: number;
-  /** Optional maximum TTL for all runs (e.g. "14d"). If set, runs without an explicit TTL
-   *  will use this as their TTL, and runs with a TTL larger than this will be clamped. */
+  /** Optional TTL for runs that don't set one (e.g. "7d"). Falls back to `defaultMaxTtl`
+   *  when unset, and is itself clamped to `defaultMaxTtl`. */
+  defaultTtl?: string;
+  /** Optional maximum TTL for all runs (e.g. "14d"). Runs with a larger TTL are clamped.
+   *  Runs without a TTL use `defaultTtl`, or this value when `defaultTtl` is unset. */
   defaultMaxTtl?: string;
   /** When true, `getSnapshotsSince` reads through the read-only replica client instead
    *  of the primary. Defaults to false. Callers passing an explicit `tx` always use
@@ -545,6 +548,8 @@ export type TriggerParams = {
   priorityMs?: number;
   queueTimestamp?: Date;
   ttl?: string;
+  /** Set when the trigger opted out with `ttl: 0`: `defaultTtl` is skipped, `defaultMaxTtl` still applies. */
+  skipDefaultTtl?: boolean;
   tags: string[];
   parentTaskRunId?: string;
   rootTaskRunId?: string;

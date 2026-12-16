@@ -46,6 +46,9 @@ export type QueueValidationResult =
       queueSize: number;
     };
 
+/** Stored task TTL for a non-dev task that set `ttl: 0`. Dev tasks, and tasks deployed before this, have `null`. */
+export const TASK_TTL_OPT_OUT = "0";
+
 export type QueueProperties = {
   queueName: string;
   lockedQueueId?: string;

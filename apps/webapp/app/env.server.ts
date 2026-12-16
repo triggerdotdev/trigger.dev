@@ -1668,8 +1668,10 @@ const EnvironmentSchema = z
     RUN_ENGINE_TTL_CONSUMERS_DISABLED: BoolEnv.default(false),
     RUN_ENGINE_TTL_WORKER_BATCH_MAX_WAIT_MS: z.coerce.number().int().default(5_000),
 
-    /** Optional maximum TTL for all runs (e.g. "14d"). If set, runs without an explicit TTL
-     *  will use this as their TTL, and runs with a TTL larger than this will be clamped. */
+    /** Optional TTL for runs that don't set one (e.g. "7d"). Falls back to
+     *  RUN_ENGINE_DEFAULT_MAX_TTL when unset, and is clamped to it. */
+    RUN_ENGINE_DEFAULT_TTL: z.string().optional(),
+    /** Optional maximum TTL for all runs (e.g. "14d"). Runs with a larger TTL are clamped. */
     RUN_ENGINE_DEFAULT_MAX_TTL: z.string().optional(),
 
     RUN_ENGINE_RUN_LOCK_DURATION: z.coerce.number().int().default(5000),

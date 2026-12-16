@@ -676,6 +676,162 @@ describe("RunEngine ttl", () => {
     }
   });
 
+  containerTest(
+    "defaultTtl applies to runs without a TTL, and defaultMaxTtl still clamps and applies to opted-out runs",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+
+      const engine = new RunEngine({
+        prisma,
+        worker: {
+          redis: redisOptions,
+          workers: 1,
+          tasksPerWorker: 10,
+          pollIntervalMs: 100,
+        },
+        queue: {
+          redis: redisOptions,
+          processWorkerQueueDebounceMs: 50,
+          masterQueueConsumersDisabled: true,
+        },
+        runLock: {
+          redis: redisOptions,
+        },
+        machines: {
+          defaultMachine: "small-1x",
+          machines: {
+            "small-1x": {
+              name: "small-1x" as const,
+              cpu: 0.5,
+              memory: 0.5,
+              centsPerMs: 0.0001,
+            },
+          },
+          baseCostInCents: 0.0001,
+        },
+        defaultTtl: "7d",
+        defaultMaxTtl: "14d",
+        tracer: trace.getTracer("test", "0.0.0"),
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+        await setupBackgroundWorker(engine, authenticatedEnvironment, taskIdentifier);
+
+        const triggerWithTtl = (number: number, ttl: string | undefined, skipDefaultTtl = false) =>
+          engine.trigger(
+            {
+              number,
+              friendlyId: `run_ttldefault${number}`,
+              environment: authenticatedEnvironment,
+              taskIdentifier,
+              payload: "{}",
+              payloadType: "application/json",
+              context: {},
+              traceContext: {},
+              traceId: `t${number}`,
+              spanId: `s${number}`,
+              workerQueue: "main",
+              queue: "task/test-task",
+              isTest: false,
+              tags: [],
+              ttl,
+              skipDefaultTtl,
+            },
+            prisma
+          );
+
+        const withoutTtl = await triggerWithTtl(1, undefined);
+        const shorterThanMax = await triggerWithTtl(2, "10d");
+        const longerThanMax = await triggerWithTtl(3, "30d");
+        const optedOut = await triggerWithTtl(4, undefined, true);
+
+        expect(withoutTtl.ttl).toBe("7d");
+        expect(shorterThanMax.ttl).toBe("10d");
+        expect(longerThanMax.ttl).toBe("14d");
+        // `ttl: 0` skips the default, so the run gets the maximum.
+        expect(optedOut.ttl).toBe("14d");
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  containerTest(
+    "Opted-out runs get no TTL when only defaultTtl is set",
+    async ({ prisma, redisOptions }) => {
+      const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+
+      const engine = new RunEngine({
+        prisma,
+        worker: {
+          redis: redisOptions,
+          workers: 1,
+          tasksPerWorker: 10,
+          pollIntervalMs: 100,
+        },
+        queue: {
+          redis: redisOptions,
+          processWorkerQueueDebounceMs: 50,
+          masterQueueConsumersDisabled: true,
+        },
+        runLock: {
+          redis: redisOptions,
+        },
+        machines: {
+          defaultMachine: "small-1x",
+          machines: {
+            "small-1x": {
+              name: "small-1x" as const,
+              cpu: 0.5,
+              memory: 0.5,
+              centsPerMs: 0.0001,
+            },
+          },
+          baseCostInCents: 0.0001,
+        },
+        defaultTtl: "7d",
+        tracer: trace.getTracer("test", "0.0.0"),
+      });
+
+      try {
+        const taskIdentifier = "test-task";
+        await setupBackgroundWorker(engine, authenticatedEnvironment, taskIdentifier);
+
+        const triggerWithTtl = (number: number, ttl: string | undefined, skipDefaultTtl = false) =>
+          engine.trigger(
+            {
+              number,
+              friendlyId: `run_ttloptout${number}`,
+              environment: authenticatedEnvironment,
+              taskIdentifier,
+              payload: "{}",
+              payloadType: "application/json",
+              context: {},
+              traceContext: {},
+              traceId: `t${number}`,
+              spanId: `s${number}`,
+              workerQueue: "main",
+              queue: "task/test-task",
+              isTest: false,
+              tags: [],
+              ttl,
+              skipDefaultTtl,
+            },
+            prisma
+          );
+
+        const withoutTtl = await triggerWithTtl(1, undefined);
+        const optedOut = await triggerWithTtl(2, undefined, true);
+
+        expect(withoutTtl.ttl).toBe("7d");
+        expect(optedOut.ttl).toBeNull();
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
   containerTest("Run without TTL does not expire", async ({ prisma, redisOptions }) => {
     const authenticatedEnvironment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
 

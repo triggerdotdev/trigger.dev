@@ -1264,6 +1264,7 @@ export class RunEngine {
       priorityMs,
       queueTimestamp,
       ttl,
+      skipDefaultTtl,
       tags,
       parentTaskRunId,
       rootTaskRunId,
@@ -1459,7 +1460,7 @@ export class RunEngine {
             ? "DELAYED"
             : "PENDING";
 
-        const resolvedTtl = this.#resolveMaxTtl(ttl);
+        const resolvedTtl = this.#resolveTtl(ttl, skipDefaultTtl);
 
         let taskRun: TaskRun & { associatedWaitpoint: Waitpoint | null };
         const taskRunId = RunId.fromFriendlyId(friendlyId);
@@ -4618,7 +4619,8 @@ export class RunEngine {
     }
   }
 
-  #resolveMaxTtl(ttl: string | undefined): string | undefined {
+  #resolveTtl(requestedTtl: string | undefined, skipDefaultTtl = false): string | undefined {
+    const ttl = requestedTtl || (skipDefaultTtl ? undefined : this.options.defaultTtl);
     const maxTtl = this.options.defaultMaxTtl;
 
     if (!maxTtl) {

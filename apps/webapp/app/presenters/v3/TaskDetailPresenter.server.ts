@@ -1,3 +1,4 @@
+import { TASK_TTL_OPT_OUT } from "~/runEngine/types";
 import { type ClickHouse } from "@internal/clickhouse";
 import { type MachinePresetName, RetryOptions } from "@trigger.dev/core/v3";
 import {
@@ -150,7 +151,8 @@ export class TaskDetailPresenter {
       queue: task.queue,
       machinePreset: machinePresetFromConfig(task.machineConfig ?? {}).name,
       maxDurationInSeconds: task.maxDurationInSeconds,
-      ttl: task.ttl,
+      // A task that set `ttl: 0` is stored with the opt-out marker; show it as no TTL.
+      ttl: task.ttl === TASK_TTL_OPT_OUT ? null : task.ttl,
       retry,
       hasPayloadSchema: task.payloadSchema !== null && task.payloadSchema !== undefined,
     };

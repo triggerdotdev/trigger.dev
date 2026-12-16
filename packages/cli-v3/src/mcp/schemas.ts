@@ -233,7 +233,7 @@ export const TriggerTaskInput = CommonProjectsInput.extend({
         .string()
         .or(z.number().nonnegative().int())
         .describe(
-          "The time to live of the task run. If the run doesn't start executing within this time, it will be automatically cancelled. When omitted, the task's own ttl applies, otherwise 10 minutes in dev. If the server sets a maximum ttl (14 days on Trigger.dev Cloud), a run without a ttl gets that maximum and longer ttls are capped at it; without a maximum it never expires."
+          "The time to live of the task run. If the run doesn't start executing within this time, it will be automatically cancelled. When omitted, the task's own ttl applies, otherwise 10 minutes in dev, otherwise the server's default ttl, or its maximum ttl if it has no default. Pass 0 to opt out of every ttl except the maximum: the run gets the maximum ttl, or never expires if the server has none. Longer ttls are capped at the maximum (14 days on Trigger.dev Cloud)."
         )
         .optional(),
     })
