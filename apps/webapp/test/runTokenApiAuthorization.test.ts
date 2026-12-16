@@ -435,7 +435,13 @@ describe("run-token API authorization", () => {
     expect(narrow.status).toBe(403);
   });
 
-  it("preserves legacy public-JWT packet GET in every environment", async () => {
+  it("handles public-JWT packet GET in every environment", async ({ onTestFinished }) => {
+    const flag = await database.prisma.featureFlag.create({
+      data: { key: "legacyPublicJwtPacketAccess", value: false },
+    });
+    onTestFinished(async () => {
+      await database.prisma.featureFlag.delete({ where: { id: flag.id } });
+    });
     const { environment } = await seedDeployedEnvironment();
     const token = await generateJWT({
       secretKey: environment.apiKey,
@@ -446,6 +452,11 @@ describe("run-token API authorization", () => {
       await v2.action(args("PUT", "legacy/output.json", environment.apiKey))
     ).json();
     await fetch(upload.presignedUrl, { method: "PUT", body: "legacy output" });
+    expect((await v1.loader(args("GET", upload.storagePath, token))).status).toBe(403);
+    await database.prisma.organization.update({
+      where: { id: environment.organizationId },
+      data: { featureFlags: { legacyPublicJwtPacketAccess: true } },
+    });
     const response = await v1.loader(args("GET", upload.storagePath, token));
     expect(response.status).toBe(200);
     expect(await (await fetch((await response.json()).presignedUrl)).text()).toBe("legacy output");
@@ -457,7 +468,9 @@ describe("run-token API authorization", () => {
       payload: { sub: dev.environment.id, pub: true, scopes: ["read:packets"] },
       expirationTime: "1h",
     });
-    expect((await v1.loader(args("GET", "shared/output.json", devToken))).status).toBe(200);
+    const own = `env/${dev.environment.id}/output.json`;
+    expect((await v1.loader(args("GET", own, devToken))).status).toBe(200);
+    expect((await v1.loader(args("GET", "shared/output.json", devToken))).status).toBe(403);
   });
 
   it("preserves MCP's real PAT exchange and dashboard abilities with live membership", async () => {

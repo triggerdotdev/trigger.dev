@@ -10,20 +10,23 @@ import {
   PacketParamsSchema,
 } from "~/services/packetApi.server";
 import { createLoaderApiRoute } from "~/services/routeBuilders/apiBuilder.server";
+import { FEATURE_FLAG, isPlainFlagObject } from "~/v3/featureFlags";
+import { cachedFlag, orgFlags } from "~/v3/featureFlags.server";
 import { generatePresignedUrl, jsonPacketPresignFailure } from "~/v3/objectStore.server";
 
 const { action } = createPacketUploadRoute({ forceNoPrefix: true });
 export { action };
 
+const packets = { type: "packets" };
 const scopedLoader = createLoaderApiRoute(
   {
     params: PacketParamsSchema,
     allowJWT: true,
     corsStrategy: "all",
-    findResource: async () => ({ type: "packets" }),
+    findResource: async () => packets,
     authorization: {
       action: "read",
-      resource: (packets) => packets,
+      resource: (resource) => resource,
     },
   },
   async ({ params, authentication }) => {
@@ -52,8 +55,6 @@ export async function loader(args: LoaderFunctionArgs) {
     return scopedLoader(args);
   }
 
-  // ponytail: legacy public-JWT GET remains in every environment, including DEVELOPMENT's shared
-  // packet namespace, until the SEC-762 diagnostic log drains. Other credentials use packet abilities.
   try {
     const result = await authenticateBearerWithTelemetry(request, { allowJWT: true });
     if (!result.ok) {
@@ -62,9 +63,15 @@ export async function loader(args: LoaderFunctionArgs) {
     if (result.subject.type !== "publicJWT") {
       return apiCors(request, json({ error: "Invalid Public Access Token" }, { status: 401 }));
     }
-    // A token with no scopes may read nothing, packets included. A quarantined key's trigger
-    // responses carry one.
-    if ((result.jwt?.scopes ?? []).length === 0) {
+    if (!result.jwt?.scopes?.length) {
+      return apiCors(request, json({ error: "Unauthorized" }, { status: 403 }));
+    }
+    const key = FEATURE_FLAG.legacyPublicJwtPacketAccess;
+    const flags = orgFlags(result.environment.organization);
+    const override = isPlainFlagObject(flags) ? flags[key] : undefined;
+    const legacy =
+      typeof override === "boolean" ? override : await cachedFlag({ key, defaultValue: true });
+    if (!legacy && !result.ability.can("read", packets)) {
       return apiCors(request, json({ error: "Unauthorized" }, { status: 403 }));
     }
     const authentication: ApiAuthenticationResultSuccess = {
@@ -79,12 +86,14 @@ export async function loader(args: LoaderFunctionArgs) {
     if (!parsed.success) {
       return apiCors(request, json({ error: "Params Error" }, { status: 400 }));
     }
-    logger.info("Legacy packet download with public token", {
-      environmentId: authentication.environment.id,
-      projectId: authentication.environment.projectId,
-      environmentType: authentication.environment.type,
-    });
-    assertPacketNamespaceAccess(authentication, parsed.data["*"], { allowShared: true });
+    assertPacketNamespaceAccess(authentication, parsed.data["*"], { allowShared: legacy });
+    if (legacy) {
+      logger.info("Legacy packet download with public token", {
+        environmentId: authentication.environment.id,
+        projectId: authentication.environment.projectId,
+        environmentType: authentication.environment.type,
+      });
+    }
     return apiCors(request, await downloadPacket(authentication, parsed.data["*"]));
   } catch (error) {
     if (error instanceof Response) return apiCors(request, error);

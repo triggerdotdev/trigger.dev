@@ -98,6 +98,7 @@ export const FEATURE_FLAG = {
   deployKeysBuildEnvVarsOnlyFrom: "deployKeysBuildEnvVarsOnlyFrom",
   deployNowEnabled: "deployNowEnabled",
   apiRateLimitMetricsEnabled: "apiRateLimitMetricsEnabled",
+  legacyPublicJwtPacketAccess: "legacyPublicJwtPacketAccess",
   supportAccessSettingsEnabled: "supportAccessSettingsEnabled",
   rootKeyDeletable: "rootKeyDeletable",
   rootlessNewProjects: "rootlessNewProjects",
@@ -181,6 +182,7 @@ export const FeatureFlagCatalog = {
    * cached rate-limit resolution path, so a flip takes effect within that cache's lifetime.
    */
   [FEATURE_FLAG.apiRateLimitMetricsEnabled]: z.boolean(),
+  [FEATURE_FLAG.legacyPublicJwtPacketAccess]: z.boolean(),
   // Whether this org's agent turns may be sampled for the quality judge. A data-handling
   // switch, not an entitlement: an org that turns it off has its turns judged never, and a
   // setting that can't be read is treated as off. Per-org override wins; on by default.
@@ -618,6 +620,7 @@ export const STORED_ONLY_FLAGS: readonly FeatureFlagKey[] = [
   FEATURE_FLAG.computeMigrationPaidPercentage,
   FEATURE_FLAG.deployNowEnabled,
   FEATURE_FLAG.signWithoutRootKeys,
+  FEATURE_FLAG.legacyPublicJwtPacketAccess,
   FEATURE_FLAG.hasComputeAccess,
 ];
 
