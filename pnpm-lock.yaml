@@ -28,7 +28,7 @@ overrides:
   form-data@^3: 3.0.5
   form-data@^4: 4.0.6
   ws@>=7 <7.5.14: ^7.5.14
-  ws@>=8 <8.21.0: 8.21.0
+  ws@>=8 <8.23.1: 8.23.1
   hono@>=4 <4.13.16: 4.13.16
   undici@>=6 <6.29.1: ^6.29.1
   undici@>=7 <7.30.1: ^7.30.1
@@ -38,7 +38,7 @@ overrides:
   qs@>=6.0.0 <6.16.0: ^6.16.0
   lodash@>=4.17 <4.18.0: ^4.18.0
   lodash-es@>=4.17 <4.18.0: ^4.18.0
-  dompurify@>=3 <3.4.17: ^3.4.17
+  dompurify@>=3 <3.5.1: ^3.5.1
   vite@>=5.0.0 <6.4.5: ^6.4.5
   effect@>=3 <3.22.1: ^3.22.1
   rollup@>=4 <4.59.0: ^4.59.0
@@ -105,7 +105,7 @@ overrides:
   rollup@>=3 <3.30.0: ^3.30.0
   cross-spawn@>=7 <7.1.0: ^7.1.0
   '@modelcontextprotocol/sdk@>=1.26.0 <1.31.0': ^1.31.0
-  engine.io@>=6 <6.6.10: ^6.6.10
+  engine.io@>=6 <6.6.13: ^6.6.13
   fast-uri@>=4 <4.2.3: ^4.2.3
   '@remix-run/dev@2.17.5>@vanilla-extract/integration': 8.0.11
   turbo-stream@>=2 <3.0.0: ^3.0.0
@@ -243,7 +243,7 @@ importers:
         version: 2.0.13(react@19.2.9)
       '@vercel/functions':
         specifier: 3.11.1
-        version: 3.11.1(@aws-sdk/credential-provider-web-identity@3.972.77)(ws@8.21.0(bufferutil@4.0.9))
+        version: 3.11.1(@aws-sdk/credential-provider-web-identity@3.972.77)(ws@8.23.1(bufferutil@4.0.9))
       ai:
         specifier: 6.0.116
         version: 6.0.116(zod@4.6.7)
@@ -487,8 +487,8 @@ importers:
         specifier: ^1.2.2
         version: 1.19.4(zod@4.6.7)
       '@depot/cli':
-        specifier: 0.0.1-cli.2.103.10
-        version: 0.0.1-cli.2.103.10
+        specifier: 0.0.1-cli.2.103.37
+        version: 0.0.1-cli.2.103.37
       '@depot/sdk-node':
         specifier: ^2.0.0
         version: 2.3.1(@bufbuild/protobuf@2.17.0)
@@ -1003,8 +1003,8 @@ importers:
         specifier: ^14.0.0
         version: 14.0.0
       ws:
-        specifier: 8.21.0
-        version: 8.21.0(bufferutil@4.0.9)
+        specifier: 8.23.1
+        version: 8.23.1(bufferutil@4.0.9)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1095,10 +1095,10 @@ importers:
         version: 1.1.3(patch_hash=4f108f6ed362054ef1ea7ae9a34470124654e00fff01bbbc9393c45f17b95a21)
       autoevals:
         specifier: ^0.0.130
-        version: 0.0.130(encoding@0.1.13)(ws@8.21.0(bufferutil@4.0.9))
+        version: 0.0.130(encoding@0.1.13)(ws@8.23.1(bufferutil@4.0.9))
       engine.io:
-        specifier: ^6.6.10
-        version: 6.6.11(bufferutil@4.0.9)
+        specifier: ^6.6.13
+        version: 6.6.13(bufferutil@4.0.9)
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -3608,8 +3608,8 @@ packages:
   '@date-fns/tz@1.4.1':
     resolution: {integrity: sha512-P5LUNhtbj6YfI3iJjw5EL9eUAG6OitD0W3fWQcpQjDRc/QIsL0tRNuO1PcDvPccWL1fSTXXdE1ds+l95DV/OFA==}
 
-  '@depot/cli-darwin-arm64@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-bMk+0NlIHTJFxSGlw6byanZ78chU6rz73hMtXitczW4L/cxWZVPlYuxvaJfDrNidagD9AKIa5g7lLh3HCxHI5A==}
+  '@depot/cli-darwin-arm64@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-G/t5i1i/qZf6/UNww7g8rpuckw8VyNOC/sKt0saaRvecm2Jwx6lhVn1kxILiHneY2qMqUf2VCjmdqkls/YWPWg==}
     engines: {node: '>=14'}
     cpu: [arm64]
     os: [darwin]
@@ -3620,8 +3620,8 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
-  '@depot/cli-darwin-x64@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-kNIIU550IciJ38/di0zyoXMlKP92+S/7Z+Ic2TJNqHJvZMGGFGvDvMCQi1uH3XrXgFgYdlHA9316LsLV0i+PlA==}
+  '@depot/cli-darwin-x64@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-fx9QfTASeSZRSCDvCEWXkdQuGU17qfE4YZA+MG9aOjPKTygi7MUfCQTUWjVF3m2SZHMVNp6LClHyKANe5J+vaQ==}
     engines: {node: '>=14'}
     cpu: [x64]
     os: [darwin]
@@ -3632,8 +3632,8 @@ packages:
     cpu: [x64]
     os: [darwin]
 
-  '@depot/cli-linux-arm64@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-iSGO8PWAll2c35T19p+m1o3NBEeFEjp5hmzjN5aRXKISffZh2bag46v4UigWum2ADxYn8bE0Lql9SnWQAlEb9Q==}
+  '@depot/cli-linux-arm64@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-5qP2tnBmrOPgZfM7f/8FGoo+ufXhVWReFWkHeeCTmp3ZWES/MNiu5X5NYHhe8HxIgRgB+ktWbxMvpterfJgshQ==}
     engines: {node: '>=14'}
     cpu: [arm64]
     os: [linux]
@@ -3644,8 +3644,8 @@ packages:
     cpu: [arm64]
     os: [linux]
 
-  '@depot/cli-linux-arm@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-TGkC2iep+HsF1ir03uQNH4pJOuJDr9obLncjbTpXPtukkDHjIazE0Wwtwlgf5y7D/8WSGE0oXCWWUaqwCt6eUA==}
+  '@depot/cli-linux-arm@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-vaKqi8dUDE+FFbwtixpz7GJRjrBatnnv6qWJhTp/7EfCfLQhdpO+HV/EFCf5GNDA+56BrRq5+97t5l9eGebaqQ==}
     engines: {node: '>=14'}
     cpu: [arm]
     os: [linux]
@@ -3656,8 +3656,8 @@ packages:
     cpu: [arm]
     os: [linux]
 
-  '@depot/cli-linux-ia32@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-5gMTlqhzGYN2urWqEbY/D4xV/RhZ8+SteI1mc6VK0nwpzFI3jF00nm7lli01m3010vwt4ilRjDfIZwOUrvjgBQ==}
+  '@depot/cli-linux-ia32@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-3ME4UzDUgGPQAm1P+cPZLBxzb8z7KNyi7SxyWL/j8N0HKbta1aWGPUefnGht4l0ULkDoQotQFudQjWijIwl75Q==}
     engines: {node: '>=14'}
     cpu: [ia32]
     os: [linux]
@@ -3668,8 +3668,8 @@ packages:
     cpu: [ia32]
     os: [linux]
 
-  '@depot/cli-linux-x64@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-hlqVaRZD2Z8sSqziEKS6WTYFJtjZV7VaiTCzAtKUae85HrcmdnVTB7DNWgXfqsJLDIV6ZRBynff8LM+oou5Pzw==}
+  '@depot/cli-linux-x64@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-EXp76F9gghqrBDGFNHW/18VbdSeQHzaVbskz/suqu/wfytUgJk8cfkfuiuzMpkaraLhIkaVXXWEwlK7OPfrzXA==}
     engines: {node: '>=14'}
     cpu: [x64]
     os: [linux]
@@ -3680,8 +3680,8 @@ packages:
     cpu: [x64]
     os: [linux]
 
-  '@depot/cli-win32-arm64@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-C9kSQuYoymnksHB3WYEDo9wWzU8PXzmqo4mS6ftbv93mH/7omGTAf8aV37xOKEZIRYQKfHjiMb60wvSYQ6QGSw==}
+  '@depot/cli-win32-arm64@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-W+jw6Hc7f+BtuO8/my8crMFpetaFunooQ+TxDa7MmHwPy0XlzKgLwaffbG7eVcvsGVRzk76gE7HR2aykin1fwg==}
     engines: {node: '>=14'}
     cpu: [arm64]
     os: [win32]
@@ -3692,8 +3692,8 @@ packages:
     cpu: [arm64]
     os: [win32]
 
-  '@depot/cli-win32-ia32@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-NqmMY2kCTEheQ+WvXxjqYL/zSAB5ygLenkzU2IMT/xKr19sN13LUwo8tiJAunROU4yQqiYTkWBhvcqOBJdbJ6w==}
+  '@depot/cli-win32-ia32@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-TCynEPH3x2O3nYpDq04gmLi4H5SFzKVUsMdqeyEfugQNT189Noe6UaVl89slQVoh1AJ/+ua/EtE2yzQVxk71mg==}
     engines: {node: '>=14'}
     cpu: [ia32]
     os: [win32]
@@ -3704,8 +3704,8 @@ packages:
     cpu: [ia32]
     os: [win32]
 
-  '@depot/cli-win32-x64@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-zxLYv8PHVtG0EAETXQp1WERF5XWbyqZ8UppIasEOkTuZ5smDZzhhVl5BAkUb8e9nHRFStvTDWkHG1KleIsZIIw==}
+  '@depot/cli-win32-x64@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-N559FGvSjv3L4cdTdgwWMLCzGhymAz0Mc0mAmdpfZVGP31BUe/VRbBsmvEbyP03I0F4FXioBPF6LITjo0x0yNQ==}
     engines: {node: '>=14'}
     cpu: [x64]
     os: [win32]
@@ -3716,8 +3716,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@depot/cli@0.0.1-cli.2.103.10':
-    resolution: {integrity: sha512-ZuYTgNx6y48aU0RZBqQmpeup//i0f0yvjaSuBLrB7mGJUCm//WdZyH96h+vAM6xEPXS9bW7q0lBEESv5i8ytMA==}
+  '@depot/cli@0.0.1-cli.2.103.37':
+    resolution: {integrity: sha512-4jwjJJI78lCe9je2M8TbkhSOyWIVoEGYIZhAMFxata6GIJr+rCRRMm/Ltnl3KfAFUWgyYKmDvjGXYl4b2pcRjA==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -9286,7 +9286,7 @@ packages:
     engines: {node: '>= 20'}
     peerDependencies:
       '@aws-sdk/credential-provider-web-identity': '*'
-      ws: 8.21.0
+      ws: 8.23.1
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-web-identity':
         optional: true
@@ -10794,8 +10794,8 @@ packages:
     resolution: {integrity: sha512-cgwlv/1iFQiFnU96XXgROh8xTeetsnJiDsTc7TYCLFd9+/WNkIqPTxiM/8pSd8VIrhXGTf1Ny1q1hquVqDJB5w==}
     engines: {node: '>= 4'}
 
-  dompurify@3.4.17:
-    resolution: {integrity: sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==}
+  dompurify@3.5.1:
+    resolution: {integrity: sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==}
 
   domutils@3.0.1:
     resolution: {integrity: sha512-z08c1l761iKhDFtfXO04C7kTdPBLi41zwOZl00WS8b5eiaebNpY00HKbztwBq+e3vyqWNwWF3mP9YLUeqIrF+Q==}
@@ -11006,8 +11006,8 @@ packages:
     resolution: {integrity: sha512-RcyUFKA93/CXH20l4SoVvzZfrSDMOTUS3bWVpTt2FuFP+XYrL8i8oonHP7WInRyVHXh0n/ORtoeiE1os+8qkSw==}
     engines: {node: '>=10.0.0'}
 
-  engine.io@6.6.11:
-    resolution: {integrity: sha512-z34mGpLoY/82ZbkX1LqGMIaf3wjVMPL6gVC681QDqnmzJ26synI8qAE32P+a7UazmpJZ8UGrFIeAavgRfXzYrg==}
+  engine.io@6.6.13:
+    resolution: {integrity: sha512-KoGsH77uceU1N1dyTEYgHTsEk9aEpwraBlzGtgph/OiCX5v3S27h/uwqKi8K2QLxWNoHDKWE/jW0bWbQrwwSmQ==}
     engines: {node: '>=10.2.0'}
 
   enhanced-resolve@5.21.6:
@@ -13566,7 +13566,7 @@ packages:
     resolution: {integrity: sha512-LRoiy0zvEf819ZUEJhgfV8PfsE8G5WpQi4AwA1uCV8SKvvtXQkoWUFkepD6plqyJQRghy2+AEPQ07FrJFKHZ9Q==}
     hasBin: true
     peerDependencies:
-      ws: 8.21.0
+      ws: 8.23.1
       zod: 4.6.7
     peerDependenciesMeta:
       ws:
@@ -16043,8 +16043,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -18210,71 +18210,71 @@ snapshots:
 
   '@date-fns/tz@1.4.1': {}
 
-  '@depot/cli-darwin-arm64@0.0.1-cli.2.103.10':
+  '@depot/cli-darwin-arm64@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-darwin-arm64@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-darwin-x64@0.0.1-cli.2.103.10':
+  '@depot/cli-darwin-x64@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-darwin-x64@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-linux-arm64@0.0.1-cli.2.103.10':
+  '@depot/cli-linux-arm64@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-linux-arm64@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-linux-arm@0.0.1-cli.2.103.10':
+  '@depot/cli-linux-arm@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-linux-arm@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-linux-ia32@0.0.1-cli.2.103.10':
+  '@depot/cli-linux-ia32@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-linux-ia32@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-linux-x64@0.0.1-cli.2.103.10':
+  '@depot/cli-linux-x64@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-linux-x64@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-win32-arm64@0.0.1-cli.2.103.10':
+  '@depot/cli-win32-arm64@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-win32-arm64@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-win32-ia32@0.0.1-cli.2.103.10':
+  '@depot/cli-win32-ia32@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-win32-ia32@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli-win32-x64@0.0.1-cli.2.103.10':
+  '@depot/cli-win32-x64@0.0.1-cli.2.103.37':
     optional: true
 
   '@depot/cli-win32-x64@0.0.1-cli.2.80.0':
     optional: true
 
-  '@depot/cli@0.0.1-cli.2.103.10':
+  '@depot/cli@0.0.1-cli.2.103.37':
     optionalDependencies:
-      '@depot/cli-darwin-arm64': 0.0.1-cli.2.103.10
-      '@depot/cli-darwin-x64': 0.0.1-cli.2.103.10
-      '@depot/cli-linux-arm': 0.0.1-cli.2.103.10
-      '@depot/cli-linux-arm64': 0.0.1-cli.2.103.10
-      '@depot/cli-linux-ia32': 0.0.1-cli.2.103.10
-      '@depot/cli-linux-x64': 0.0.1-cli.2.103.10
-      '@depot/cli-win32-arm64': 0.0.1-cli.2.103.10
-      '@depot/cli-win32-ia32': 0.0.1-cli.2.103.10
-      '@depot/cli-win32-x64': 0.0.1-cli.2.103.10
+      '@depot/cli-darwin-arm64': 0.0.1-cli.2.103.37
+      '@depot/cli-darwin-x64': 0.0.1-cli.2.103.37
+      '@depot/cli-linux-arm': 0.0.1-cli.2.103.37
+      '@depot/cli-linux-arm64': 0.0.1-cli.2.103.37
+      '@depot/cli-linux-ia32': 0.0.1-cli.2.103.37
+      '@depot/cli-linux-x64': 0.0.1-cli.2.103.37
+      '@depot/cli-win32-arm64': 0.0.1-cli.2.103.37
+      '@depot/cli-win32-ia32': 0.0.1-cli.2.103.37
+      '@depot/cli-win32-x64': 0.0.1-cli.2.103.37
 
   '@depot/cli@0.0.1-cli.2.80.0':
     optionalDependencies:
@@ -18362,7 +18362,7 @@ snapshots:
       '@open-draft/deferred-promise': 2.2.0
       '@types/ws': 8.5.12
       hono: 4.13.16
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -18792,7 +18792,7 @@ snapshots:
     dependencies:
       duplexify: 4.1.3
       fastify-plugin: 5.0.1
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -18945,7 +18945,7 @@ snapshots:
   '@hono/node-ws@1.0.4(@hono/node-server@1.19.18(hono@4.13.16))(bufferutil@4.0.9)':
     dependencies:
       '@hono/node-server': 1.19.18(hono@4.13.16)
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -19180,7 +19180,7 @@ snapshots:
       '@types/tar': 6.1.4
       '@types/ws': 8.5.12
       form-data: 4.0.6
-      isomorphic-ws: 5.0.0(ws@8.21.0(bufferutil@4.0.9))
+      isomorphic-ws: 5.0.0(ws@8.23.1(bufferutil@4.0.9))
       js-yaml: 4.3.2
       jsonpath-plus: 10.3.0
       node-fetch: 2.6.12(encoding@0.1.13)
@@ -19190,7 +19190,7 @@ snapshots:
       tar: 8.1.4
       tmp-promise: 3.0.3
       tslib: 2.6.2
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
     transitivePeerDependencies:
       - bufferutil
       - encoding
@@ -23632,12 +23632,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/functions@3.11.1(@aws-sdk/credential-provider-web-identity@3.972.77)(ws@8.21.0(bufferutil@4.0.9))':
+  '@vercel/functions@3.11.1(@aws-sdk/credential-provider-web-identity@3.972.77)(ws@8.23.1(bufferutil@4.0.9))':
     dependencies:
       '@vercel/oidc': 4.0.8
     optionalDependencies:
       '@aws-sdk/credential-provider-web-identity': 3.972.77
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
 
   '@vercel/oidc@3.1.0': {}
 
@@ -24071,7 +24071,7 @@ snapshots:
       stubborn-fs: 2.0.0
       when-exit: 2.1.5
 
-  autoevals@0.0.130(encoding@0.1.13)(ws@8.21.0(bufferutil@4.0.9)):
+  autoevals@0.0.130(encoding@0.1.13)(ws@8.23.1(bufferutil@4.0.9)):
     dependencies:
       ajv: 8.18.0
       compute-cosine-similarity: 1.1.0
@@ -24079,7 +24079,7 @@ snapshots:
       js-yaml: 4.3.2
       linear-sum-assignment: 1.0.7
       mustache: 4.2.0
-      openai: 4.97.0(encoding@0.1.13)(ws@8.21.0(bufferutil@4.0.9))(zod@4.6.7)
+      openai: 4.97.0(encoding@0.1.13)(ws@8.23.1(bufferutil@4.0.9))(zod@4.6.7)
       zod: 4.6.7
       zod-to-json-schema: 3.24.5(zod@4.6.7)
     transitivePeerDependencies:
@@ -24623,7 +24623,7 @@ snapshots:
     dependencies:
       esbuild: 0.27.0
       prettier: 3.8.3
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
     optionalDependencies:
       react: 18.3.1
     transitivePeerDependencies:
@@ -25090,7 +25090,7 @@ snapshots:
     dependencies:
       domelementtype: 2.3.0
 
-  dompurify@3.4.17:
+  dompurify@3.5.1:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
@@ -25216,7 +25216,7 @@ snapshots:
       '@socket.io/component-emitter': 3.1.0
       debug: 4.4.3(supports-color@10.0.0)
       engine.io-parser: 5.2.2(patch_hash=9011e7e16547017450c9baec0fceff0e070310c20d9e62f8d1383bb1da77104f)
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
       xmlhttprequest-ssl: 2.1.2
     transitivePeerDependencies:
       - bufferutil
@@ -25225,7 +25225,7 @@ snapshots:
 
   engine.io-parser@5.2.2(patch_hash=9011e7e16547017450c9baec0fceff0e070310c20d9e62f8d1383bb1da77104f): {}
 
-  engine.io@6.6.11(bufferutil@4.0.9):
+  engine.io@6.6.13(bufferutil@4.0.9):
     dependencies:
       '@types/cors': 2.8.17
       '@types/node': 24.13.3
@@ -25235,7 +25235,7 @@ snapshots:
       cors: 2.8.5
       debug: 4.4.3(supports-color@10.0.0)
       engine.io-parser: 5.2.2(patch_hash=9011e7e16547017450c9baec0fceff0e070310c20d9e62f8d1383bb1da77104f)
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -26733,9 +26733,9 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic-ws@5.0.0(ws@8.21.0(bufferutil@4.0.9)):
+  isomorphic-ws@5.0.0(ws@8.23.1(bufferutil@4.0.9)):
     dependencies:
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
 
   istanbul-lib-coverage@3.2.2: {}
 
@@ -27574,7 +27574,7 @@ snapshots:
       d3-sankey: 0.12.3
       dagre-d3-es: 7.0.14
       dayjs: 1.11.20
-      dompurify: 3.4.17
+      dompurify: 3.5.1
       es-toolkit: 1.50.0
       katex: 0.16.47
       khroma: 2.1.0
@@ -27601,7 +27601,7 @@ snapshots:
       d3-sankey: 0.12.3
       dagre-d3-es: 7.0.14
       dayjs: 1.11.23
-      dompurify: 3.4.17
+      dompurify: 3.5.1
       elkjs: 0.12.1
       es-toolkit: 1.50.0
       katex: 0.18.10
@@ -28541,7 +28541,7 @@ snapshots:
     transitivePeerDependencies:
       - encoding
 
-  openai@4.97.0(encoding@0.1.13)(ws@8.21.0(bufferutil@4.0.9))(zod@4.6.7):
+  openai@4.97.0(encoding@0.1.13)(ws@8.23.1(bufferutil@4.0.9))(zod@4.6.7):
     dependencies:
       '@types/node': 24.13.3
       '@types/node-fetch': 2.6.12
@@ -28551,7 +28551,7 @@ snapshots:
       formdata-node: 4.4.1
       node-fetch: 2.6.12(encoding@0.1.13)
     optionalDependencies:
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
       zod: 4.6.7
     transitivePeerDependencies:
       - encoding
@@ -29040,7 +29040,7 @@ snapshots:
       '@posthog/core': 1.55.2
       '@posthog/types': 1.412.4
       core-js: 3.50.0
-      dompurify: 3.4.17
+      dompurify: 3.5.1
       fflate: 0.4.9
       preact: 10.29.8
       query-selector-shadow-dom: 1.0.1
@@ -30228,7 +30228,7 @@ snapshots:
   socket.io-adapter@2.5.4(bufferutil@4.0.9):
     dependencies:
       debug: 4.3.7
-      ws: 8.21.0(bufferutil@4.0.9)
+      ws: 8.23.1(bufferutil@4.0.9)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -30258,7 +30258,7 @@ snapshots:
       base64id: 2.0.0
       cors: 2.8.5
       debug: 4.4.3(supports-color@10.0.0)
-      engine.io: 6.6.11(bufferutil@4.0.9)
+      engine.io: 6.6.13(bufferutil@4.0.9)
       socket.io-adapter: 2.5.4(bufferutil@4.0.9)
       socket.io-parser: 4.2.7(supports-color@10.0.0)
     transitivePeerDependencies:
@@ -31465,7 +31465,7 @@ snapshots:
     optionalDependencies:
       bufferutil: 4.0.9
 
-  ws@8.21.0(bufferutil@4.0.9):
+  ws@8.23.1(bufferutil@4.0.9):
     optionalDependencies:
       bufferutil: 4.0.9
 

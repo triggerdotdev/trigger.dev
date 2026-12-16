@@ -56,7 +56,7 @@
     "@codemirror/view": "6.7.2",
     "@conform-to/react": "^1.2.2",
     "@conform-to/zod": "^1.2.2",
-    "@depot/cli": "0.0.1-cli.2.103.10",
+    "@depot/cli": "0.0.1-cli.2.103.37",
     "@depot/sdk-node": "^2.0.0",
     "@headlessui/react": "^1.7.8",
     "@heroicons/react": "^2.0.12",
