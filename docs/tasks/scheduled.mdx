@@ -270,6 +270,8 @@ Open the scheduled task and switch to the "Schedules" tab to see every schedule 
 
 Click a schedule to open the inspector, where you can **enable/disable**, **edit**, or **delete** imperative schedules without deploying new code. Declarative schedules are managed in your code, so they can't be edited or deleted from here.
 
+To check your schedules outside the dashboard, use [`schedules.list()`](#listing-schedules) or the remote MCP server's [`list_schedules`](/mcp-remote-tools#list_schedules) tool. Both return each schedule's status and next run.
+
 ## Attaching schedules with the SDK
 
 You call `schedules.create()` to create a schedule from your code. Here's the simplest possible example:
@@ -376,6 +378,15 @@ You can also retrieve, list, delete, deactivate and re-activate schedules using 
 ## Testing schedules
 
 You can test a scheduled task in the dashboard. Note that the `scheduleId` will always come through as `sched_1234` to the run.
+
+<Warning>
+  When you trigger a scheduled task with a plain JSON payload — such as `trigger.dev tasks trigger`
+  or an MCP tool — `timestamp` and `lastTimestamp` arrive as ISO strings instead of `Date` objects.
+  The dashboard test sends `Date` objects, and `tasks.trigger()` preserves any `Date` objects you
+  pass via SuperJSON. Test scheduled tasks from the dashboard, pass `Date` values with
+  `tasks.trigger()`, or convert string inputs while preserving an absent `lastTimestamp`
+  (`new Date(payload.timestamp)` and `payload.lastTimestamp ? new Date(payload.lastTimestamp) : undefined`).
+</Warning>
 
 <Note>
   There is no longer a standalone "Test" page in the sidebar. You test a task from the task itself —

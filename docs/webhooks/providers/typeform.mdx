@@ -40,3 +40,23 @@ To run a subscriber only for some events, add a [filter](/webhooks/filters) on `
 3. In Typeform, open the form's **Connect > Webhooks** and add a webhook with the webhook URL. Edit it and paste the secret into **Secret**. You can also set `secret` when you create the webhook with Typeform's API.
 4. Turn the webhook **On**. Typeform creates dashboard webhooks switched off.
 5. Send a test event from Typeform, or use the endpoint's **Test** tab, and check the endpoint's **Deliveries** tab. See [Verify the connection](/webhooks/connect#verify-the-connection) if nothing arrives.
+
+## Receive partial responses
+
+Typeform can also send partial responses for respondents who start a form without submitting it.
+
+1. In Typeform, add a **Partial Submit Point** to the form. Typeform only sends partial responses after a respondent passes that point, so starting and abandoning a form before it leaves the **Deliveries** tab empty.
+2. Subscribe the webhook to partial responses. In the Typeform dashboard, choose **Completed and Partial responses** under the webhook's **Triggers** setting. You can also configure the webhook with Typeform's [create or update webhook](https://www.typeform.com/developers/webhooks/reference/create-or-update-webhook/) API, passing the same secret you configured on your Trigger.dev endpoint:
+
+```json
+{
+  "url": "<your Trigger.dev webhook URL>",
+  "secret": "<your Trigger.dev webhook secret>",
+  "enabled": true,
+  "event_types": { "form_response": true, "form_response_partial": true }
+}
+```
+
+If you omit `secret`, Typeform sends unsigned requests and the Trigger.dev verifier rejects both partial and complete deliveries.
+
+Partial and complete responses arrive at the same endpoint, signed the same way. Pass the Partial Submit Point while testing to trigger a partial response, then check its `event_type` on the endpoint's **Deliveries** tab. Add a [filter](/webhooks/filters) on `event.event_type` so each subscriber runs only for the events it handles.
