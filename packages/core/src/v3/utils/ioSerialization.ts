@@ -589,7 +589,7 @@ function safeJsonParse(value: string): any {
  * It is primarily useful for our run replay functionality where we want to preserve the original
  * type metadata for the new payload.
  *
- * Note that `undefined` type metadata is ignored when the corresponding field is overriden in the
+ * Note that `undefined` type metadata is ignored when the corresponding field is overridden in the
  * new payload, i.e., fields which were previously undefined in the original payload are restored into
  * the primitive type they have in the new payload, instead of `undefined`.
  * This is a workaround for https://github.com/triggerdotdev/trigger.dev/issues/1968.
