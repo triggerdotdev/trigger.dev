@@ -1,0 +1,381 @@
+---
+title: "How to build a docs-freshness agent with Firecrawl webhooks"
+sidebarTitle: "Firecrawl docs-freshness agent"
+description: "Run an AI agent on every new changelog entry. Firecrawl scrapes the changelog and sends a webhook to Trigger.dev, the agent finds the docs sentences the release makes out of date, and the run waits for you to approve or dismiss the release's edits."
+---
+
+In this guide, you run an AI agent that keeps your docs in step with your changelog. [Firecrawl](https://firecrawl.dev) scrapes the changelog and sends it to a Trigger.dev webhook. The agent drafts edits for the docs sentences a new release makes out of date, then pauses on a waitpoint until you approve or dismiss the release's suggested edits.
+
+The guide has 3 parts:
+
+1. **[Set up the project](#set-up-the-project):** add Trigger.dev and your keys.
+2. **[Receive Firecrawl scrapes as webhooks](#receive-firecrawl-scrapes-as-webhooks):** start a batch scrape that sends each page to a hosted endpoint.
+3. **[Analyze each change and wait for review](#analyze-each-change-and-wait-for-review):** run one task per changelog item, then pause until you review the edits.
+
+Ninad Pathak built this agent, DocDrift. There's no public repo yet, so the key code is in this guide.
+
+## Prerequisites
+
+- A [Trigger.dev](https://cloud.trigger.dev) project
+- A [Firecrawl](https://firecrawl.dev) API key
+- An API key for your model (the example uses OpenAI through the [AI SDK](https://ai-sdk.dev))
+
+## Set up the project
+
+**1. Add Trigger.dev and the AI SDK to your project**
+
+Run `init` in your TypeScript project, choose your Trigger.dev project when prompted, and install the [AI SDK](https://ai-sdk.dev) packages:
+
+```bash
+npx trigger.dev@latest init
+npm install ai @ai-sdk/openai zod
+```
+
+**2. Set the config**
+
+An item that reads several long docs pages can take a few minutes, so give runs 10 minutes:
+
+```ts trigger.config.ts
+import { defineConfig } from "@trigger.dev/sdk";
+
+export default defineConfig({
+  project: "<project-ref>",
+  dirs: ["./src/trigger"],
+  runtime: "node",
+  maxDuration: 600, // seconds of compute; waiting for review doesn't count
+  retries: {
+    enabledInDev: false,
+    default: { maxAttempts: 2 },
+  },
+});
+```
+
+**3. Add your keys**
+
+Copy your secret key from the **API keys** page into `.env`, with your Firecrawl key, model key and a docs page URL to check against:
+
+```bash .env
+FIRECRAWL_API_KEY=...
+OPENAI_API_KEY=...
+TRIGGER_SECRET_KEY=tr_dev_xxxxxxxx
+FIRECRAWL_WEBHOOK_SECRET=...
+DOCS_URL=https://your-site.com/docs/getting-started
+```
+
+## Receive Firecrawl scrapes as webhooks
+
+**1. Define the endpoint**
+
+A hosted endpoint checks the `x-firecrawl-signature` header on every delivery before your code runs. Export the `FirecrawlPageEvent` type alongside the endpoint so the webhook task can read the scraped markdown:
+
+```ts src/trigger/endpoints.ts
+import { webhooks } from "@trigger.dev/sdk";
+
+export type FirecrawlPageEvent = {
+  id: string;
+  type: string;
+  success: boolean;
+  data: Array<{
+    markdown?: string;
+    metadata?: { sourceURL?: string; title?: string };
+  }>;
+  error?: string;
+};
+
+export const firecrawl = webhooks.endpoint.define({
+  id: "firecrawl",
+  source: webhooks.firecrawl<FirecrawlPageEvent>(),
+});
+```
+
+**2. Set the signing secret**
+
+Run `npx trigger.dev@latest dev`, and the `firecrawl` endpoint appears on the **Webhooks** page. Copy the webhook secret from **Settings** > **Advanced** in Firecrawl (one per account) into `.env`, and set it on the endpoint:
+
+```bash
+npx trigger.dev@latest webhooks set-secret firecrawl --from-env FIRECRAWL_WEBHOOK_SECRET --env dev
+```
+
+**3. Add a Firecrawl helper to scrape pages**
+
+Firecrawl takes the webhook URL on each request. With `events: ["page"]`, Firecrawl sends each scraped changelog page as a `batch_scrape.page` event:
+
+```ts src/lib/firecrawl.ts
+const API = "https://api.firecrawl.dev/v2";
+
+async function firecrawlPost<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${API}${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    throw new Error(`Firecrawl ${path} failed: ${res.status} ${await res.text()}`);
+  }
+  return (await res.json()) as T;
+}
+
+export async function startBatchScrape(url: string, webhookUrl: string): Promise<string> {
+  const json = await firecrawlPost<{ id: string }>("/batch/scrape", {
+    urls: [url],
+    formats: ["markdown"],
+    onlyMainContent: true,
+    maxAge: 0, // always scrape the live changelog
+    webhook: { url: webhookUrl, events: ["page"] },
+  });
+  return json.id;
+}
+
+export async function scrapeMarkdown(url: string): Promise<string> {
+  const json = await firecrawlPost<{ data?: { markdown?: string } }>("/scrape", {
+    url,
+    formats: ["markdown"],
+    onlyMainContent: true,
+  });
+  return json.data?.markdown ?? "";
+}
+```
+
+## Analyze each change and wait for review
+
+**1. Define the webhook, parent and child tasks**
+
+Put the complete workflow in `src/trigger/drift-agent.ts`. The [webhook task](/webhooks/webhook-tasks) [filters](/webhooks/filters) for `batch_scrape.page`, reads the latest release section from the scraped changelog, and triggers a parent task with a global [idempotency key](/idempotency) so re-scraping doesn't re-queue the same release. The parent fans out one `analyze-change` child task per bullet with [`batchTriggerAndWait`](/triggering#yourtask-batchtriggerandwait) (capped at five concurrent runs by [`concurrency`](/concurrency), with a 2-hour [`ttl`](/triggering#ttl)), checks every quoted sentence in code, and pauses on a [waitpoint token](/wait-for-token) for up to 7 days:
+
+```ts src/trigger/drift-agent.ts
+import { createHash } from "node:crypto";
+import { idempotencyKeys, logger, metadata, task, wait, webhook } from "@trigger.dev/sdk";
+import { generateText, Output } from "ai";
+import { openai } from "@ai-sdk/openai";
+import { z } from "zod";
+import { firecrawl, type FirecrawlPageEvent } from "./endpoints";
+import { scrapeMarkdown } from "../lib/firecrawl";
+
+type SuggestedEdit = {
+  currentText: string;
+  suggestedText: string;
+  reason: string;
+};
+
+type Decision = { approved: boolean; note?: string };
+
+// Matches published release headings starting with a semver version (e.g. "## 2.4.0" or "## [2.4.0] - 2026-12-01"),
+// an ISO date ("## 2026-12-01"), or a spelled-out date ("## December 12, 2026" / "## 12 Dec 2026").
+// Skips intro headings ("## Overview"), migration headings ("## Upgrading from 2.4.0"), and "## [Unreleased]".
+const MONTHS =
+  "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+const RELEASE_HEADING = new RegExp(
+  `^##\\s+(?:\\[?v?\\d+\\.\\d+(?:\\.\\d+)?\\]?|\\d{4}-\\d{2}-\\d{2}|${MONTHS}\\s+\\d{1,2},?\\s+\\d{4}|\\d{1,2}\\s+${MONTHS}\\s+\\d{4})(?:\\b|\\s|-|$)`,
+  "i"
+);
+
+function parsePublishedReleases(
+  event: FirecrawlPageEvent,
+  maxReleases = 3
+): Array<{ key: string; heading: string; changes: string[] }> {
+  const markdown = event.data.map((page) => page.markdown ?? "").join("\n");
+  const lines = markdown.split("\n").map((line) => line.trim());
+
+  const headings: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith("## ")) headings.push(i);
+  }
+
+  // Handle flat changelogs without `## ` release headings: give each bullet its own key
+  // so every entry reaches per-bullet idempotency deduplication regardless of order.
+  if (headings.length === 0) {
+    return lines
+      .filter((line) => line.startsWith("- ") || line.startsWith("* "))
+      .map((line) => line.slice(2).trim())
+      .filter((line) => line.length > 0)
+      .map((change) => ({
+        heading: "",
+        changes: [change],
+        key: createHash("sha256").update(change).digest("hex").slice(0, 16),
+      }));
+  }
+
+  const sections = headings.map((start, idx) => {
+    const end = headings[idx + 1] ?? lines.length;
+    const heading = lines[start];
+    const changes = lines
+      .slice(start + 1, end)
+      .filter((line) => line.startsWith("- ") || line.startsWith("* "))
+      .map((line) => line.slice(2).trim())
+      .filter((line) => line.length > 0);
+    return { heading, changes };
+  });
+
+  // Prefer headings that start with a version or date; fall back to non-Unreleased bulleted sections.
+  const matched = sections.filter((s) => RELEASE_HEADING.test(s.heading) && s.changes.length > 0);
+  const candidates =
+    matched.length > 0
+      ? matched
+      : sections.filter((s) => !/^##\s+\[?unreleased\]?\b/i.test(s.heading) && s.changes.length > 0);
+
+  return candidates.slice(0, maxReleases).map(({ heading, changes }) => ({
+    heading,
+    changes,
+    key: createHash("sha256")
+      .update(`${heading}\n${changes.join("\n")}`)
+      .digest("hex")
+      .slice(0, 16),
+  }));
+}
+
+function isExactProseQuote(markdown: string, quote: string): boolean {
+  const withoutCode = markdown.replace(/```[\s\S]*?```/g, "");
+  return quote.length > 0 && withoutCode.includes(quote);
+}
+
+export const analyzeOneChange = task({
+  id: "analyze-change",
+  concurrency: { total: 5 },
+  maxDuration: 600,
+  retry: { maxAttempts: 2 },
+  run: async ({ change, docsUrl }: { change: string; docsUrl: string }) => {
+    const pageMarkdown = await scrapeMarkdown(docsUrl);
+    if (!pageMarkdown) return null;
+
+    const { output } = await generateText({
+      model: openai("gpt-4o-mini"),
+      output: Output.object({
+        schema: z.object({
+          needsEdit: z.boolean(),
+          currentText: z.string().describe("Exact prose sentence copied from the docs page"),
+          suggestedText: z.string().describe("Updated sentence"),
+          reason: z.string(),
+        }),
+      }),
+      prompt: `Changelog item:\n${change}\n\nDocs page (${docsUrl}):\n${pageMarkdown}\n\nIf a prose sentence on the docs page is now out of date, quote it verbatim in currentText and draft suggestedText.`,
+    });
+
+    if (!output.needsEdit || !isExactProseQuote(pageMarkdown, output.currentText)) {
+      return null;
+    }
+
+    return {
+      currentText: output.currentText,
+      suggestedText: output.suggestedText,
+      reason: output.reason,
+    } satisfies SuggestedEdit;
+  },
+});
+
+export const analyzeRelease = task({
+  id: "analyze-release",
+  maxDuration: 600,
+  run: async ({ releaseKey, changes }: { releaseKey: string; changes: string[] }) => {
+    const docsUrl = process.env.DOCS_URL;
+    if (!docsUrl) throw new Error("DOCS_URL is not set");
+
+    const batch = await analyzeOneChange.batchTriggerAndWait(
+      changes.map((change) => ({
+        payload: { change, docsUrl },
+        options: { ttl: "2h" },
+      }))
+    );
+
+    const failedChanges: string[] = [];
+    const edits: SuggestedEdit[] = [];
+    batch.runs.forEach((run, index) => {
+      if (!run.ok) {
+        failedChanges.push(changes[index]);
+      } else if (run.output !== null) {
+        edits.push(run.output);
+      }
+    });
+
+    if (edits.length === 0) {
+      if (failedChanges.length > 0) {
+        return { status: "incomplete_analysis" as const, failedChanges };
+      }
+      return { status: "no_docs_impact" as const };
+    }
+
+    const token = await wait.createToken({
+      timeout: "7d",
+      tags: ["docs-review", releaseKey],
+    });
+    logger.info("Waiting for review decision", { tokenId: token.id, edits, failedChanges });
+    metadata.set("reviewTokenId", token.id).set("edits", edits).set("failedChanges", failedChanges);
+
+    const decision = await wait.forToken<Decision>(token);
+    if (!decision.ok) return { status: "timed_out" as const, edits, failedChanges };
+    return {
+      status: decision.output.approved ? "approved" : "dismissed",
+      edits,
+      failedChanges,
+      decision: decision.output,
+    };
+  },
+});
+
+export const onChangelogScraped = webhook({
+  id: "firecrawl-changelog-scraped",
+  endpoint: firecrawl,
+  filter: "event.type == 'batch_scrape.page'",
+  onEvent: async ({ event }) => {
+    const releases = parsePublishedReleases(event);
+    if (releases.length === 0) {
+      logger.warn("Firecrawl event has no published changelog items", { job: event.id });
+      return;
+    }
+    const triggered: Array<{ releaseKey: string; runId: string }> = [];
+    for (const release of releases) {
+      const handle = await analyzeRelease.trigger(
+        { releaseKey: release.key, changes: release.changes },
+        { idempotencyKey: await idempotencyKeys.create(["changelog-release", release.key], { scope: "global" }) }
+      );
+      triggered.push({ releaseKey: release.key, runId: handle.id });
+    }
+    metadata.set("firecrawlJob", event.id).set("triggeredReleases", triggered);
+  },
+});
+```
+
+Waiting on the token uses no compute, so a 7-day review fits inside a 600-second `maxDuration`. Checking every quote in `isExactProseQuote` keeps code blocks untouched and ensures an edit only reaches review if the quoted sentence appears on the page.
+
+**2. Trigger a scrape and approve the waitpoint**
+
+Add a small script to start a batch scrape from the command line:
+
+```ts scripts/scrape.ts
+import { startBatchScrape } from "../src/lib/firecrawl";
+
+async function main() {
+  const [changelogUrl, webhookUrl] = process.argv.slice(2);
+  if (!changelogUrl || !webhookUrl) {
+    throw new Error("Usage: npx tsx --env-file=.env scripts/scrape.ts <changelog-url> <webhook-url>");
+  }
+
+  console.log("Started batch scrape:", await startBatchScrape(changelogUrl, webhookUrl));
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+
+Copy the `firecrawl` endpoint's **Webhook URL** from the **Webhooks** page and run the script against your changelog:
+
+```bash
+npx tsx --env-file=.env scripts/scrape.ts https://your-site.com/changelog <your-webhook-url>
+```
+
+The delivery appears on the endpoint's **Deliveries** tab, starting `firecrawl-changelog-scraped`, `analyze-release` and one `analyze-change` run per item. When `analyze-release` pauses on its waitpoint, open the waiting run on the **Runs** page (or copy `reviewTokenId` from the run metadata) and complete the token from the dashboard with `{"approved": true}` to approve all suggested edits for that release together — or call `wait.completeToken(tokenId, { approved: true })` from your own review UI.
+
+## Add a daily changelog check as a bonus
+
+To catch releases you don't scrape yourself, add a [scheduled task](/tasks/scheduled) that runs the same changelog check daily (DocDrift runs at 6 AM UTC). Entries already queued are skipped.
+
+## Next steps
+
+- [Firecrawl webhooks](/webhooks/providers/firecrawl): verification and setup
+- [Wait for token](/wait-for-token): complete the token from your review page
+- [LLM observability](/ai/observability): see each model call, its tokens and cost in the run trace
+- To deploy, run `npx trigger.dev@latest deploy`, set your keys in the production environment, and set the production secret with `--env prod`
