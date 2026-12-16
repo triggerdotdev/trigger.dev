@@ -20,6 +20,12 @@ import {
   uniqueId,
 } from "./fixtures/environmentVariablesFixtures";
 
+// Unread by the cutoff: set so a cutoff that waits for the CLI enforcement date fails these tests.
+vi.hoisted(() => {
+  process.env.DEPLOY_MIN_CLI_VERSION = "4.5.0";
+  process.env.DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM = "2099-01-01T00:00:00Z";
+});
+
 vi.setConfig({ testTimeout: 60_000 });
 
 const cutoff = new Date("2027-01-15T00:00:00.000Z");
@@ -27,12 +33,8 @@ const before = new Date("2027-01-14T23:59:59.000Z");
 const later = "2027-03-01T00:00:00.000Z";
 const org = (flags: Record<string, unknown> = {}) => ({ featureFlags: flags });
 const keysFrom = (date: unknown) => org({ [FEATURE_FLAG.deployKeysBuildEnvVarsOnlyFrom]: date });
-const buildOnly = (
-  flags: { featureFlags: unknown },
-  at: Date | undefined,
-  now: Date,
-  cliEnforcedFrom?: Date
-) => apiKeyPresetOptionsFor(flags, at, { now, cliEnforcedFrom }).deployReadsBuildEnvVarsOnly;
+const buildOnly = (flags: { featureFlags: unknown }, at: Date | undefined, now: Date) =>
+  apiKeyPresetOptionsFor(flags, at, { now }).deployReadsBuildEnvVarsOnly;
 
 describe("parseBuildEnvVarsCutoff", () => {
   // Catches: a typo in the env var turning on the cutoff, or an unset var read as a date.
@@ -64,19 +66,6 @@ describe("apiKeyPresetOptionsFor", () => {
     expect(buildEnvVarsCutoffFor({ featureFlags: null }, cutoff)).toEqual(cutoff);
     expect(buildOnly(keysFrom(later), cutoff, new Date("2027-02-01T00:00:00Z"))).toBe(false);
     expect(buildOnly(keysFrom(later), cutoff, new Date(later))).toBe(true);
-  });
-
-  // Catches: an org whose older CLI the policy still allows getting keys that can't read its
-  // variables, whether the later CLI date is global or the org's own.
-  it("follows a later CLI enforcement date", () => {
-    const cliLater = new Date(later);
-    expect(buildEnvVarsCutoffFor(org(), cutoff, cliLater)).toEqual(cliLater);
-    expect(buildEnvVarsCutoffFor(org(), cutoff, before)).toEqual(cutoff);
-    expect(buildEnvVarsCutoffFor(org(), undefined, cliLater)).toBeUndefined();
-    expect(buildEnvVarsCutoffFor(keysFrom("2027-04-01T00:00:00Z"), cutoff, cliLater)).toEqual(
-      new Date("2027-04-01T00:00:00Z")
-    );
-    expect(buildOnly(org(), cutoff, new Date("2027-02-01T00:00:00Z"), cliLater)).toBe(false);
   });
 });
 
@@ -147,6 +136,21 @@ describe("apiKeyPresetOptions", () => {
     await expect(options(plain.organization.id)).resolves.toEqual({
       deployReadsBuildEnvVarsOnly: false,
     });
+  });
+
+  // Catches: a later CLI enforcement date, global or the org's own, deferring the cutoff.
+  containerTest("switches at the cutoff whatever the CLI enforcement date", async ({ prisma }) => {
+    const cliLater = await setup(prisma, {
+      [FEATURE_FLAG.deployCliVersionEnforcedFrom]: "2099-06-01T00:00:00Z",
+    });
+
+    await expect(
+      apiKeyPresetOptions(cliLater.organization.id, "PRODUCTION", {
+        prismaClient: prisma,
+        cutoff,
+        now: cutoff,
+      })
+    ).resolves.toEqual({ deployReadsBuildEnvVarsOnly: true });
   });
 });
 

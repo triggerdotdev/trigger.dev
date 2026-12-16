@@ -5,7 +5,6 @@ import { type PrismaClientOrTransaction, prisma } from "~/db.server";
 import { env } from "~/env.server";
 import { rbac } from "~/services/rbac.server";
 import { apiKeyPresetOptionsFor, parseBuildEnvVarsCutoff } from "./buildEnvVarsCutoff.server";
-import { deployCliVersionPolicy } from "./cliVersionPolicyInstance.server";
 
 const globalCutoff = parseBuildEnvVarsCutoff(env.DEPLOY_KEYS_BUILD_ENVVARS_ONLY_FROM);
 
@@ -25,13 +24,9 @@ export async function apiKeyPresetOptions(
 
   const org = await prismaClient.organization.findFirst({
     where: { id: organizationId },
-    select: { id: true, featureFlags: true },
+    select: { featureFlags: true },
   });
-  const flags = org ?? { id: organizationId, featureFlags: null };
-  return apiKeyPresetOptionsFor(flags, cutoff, {
-    cliEnforcedFrom: deployCliVersionPolicy(flags)?.enforcedFrom,
-    now,
-  });
+  return apiKeyPresetOptionsFor(org ?? { featureFlags: null }, cutoff, { now });
 }
 
 export async function organizationApiKeyAccessOptions(

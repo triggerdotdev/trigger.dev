@@ -20,34 +20,29 @@ export function parseBuildEnvVarsCutoff(raw: string | undefined): Date | undefin
   return cutoff;
 }
 
-const later = (a: Date, b: Date | undefined) => (b && b > a ? b : a);
-
-// Never before the org's CLI enforcement date, so a CLI the policy still allows can read variables.
 export function buildEnvVarsCutoffFor(
   org: { featureFlags: unknown },
-  cutoff: Date | undefined,
-  cliEnforcedFrom?: Date
+  cutoff: Date | undefined
 ): Date | undefined {
   if (!cutoff) return undefined;
-  const orgCutoff = later(cutoff, cliEnforcedFrom);
-  if (!isPlainFlagObject(org.featureFlags)) return orgCutoff;
+  if (!isPlainFlagObject(org.featureFlags)) return cutoff;
 
   const override = org.featureFlags[FEATURE_FLAG.deployKeysBuildEnvVarsOnlyFrom];
-  if (override === undefined) return orgCutoff;
+  if (override === undefined) return cutoff;
 
   const orgDate = parseDate(override);
   if (!orgDate) {
     logger.warn("Ignoring an invalid per-org build variables cutoff");
-    return orgCutoff;
+    return cutoff;
   }
-  return later(orgCutoff, orgDate);
+  return orgDate > cutoff ? orgDate : cutoff;
 }
 
 export function apiKeyPresetOptionsFor(
   org: { featureFlags: unknown },
   cutoff: Date | undefined,
-  { cliEnforcedFrom, now = new Date() }: { cliEnforcedFrom?: Date; now?: Date } = {}
+  { now = new Date() }: { now?: Date } = {}
 ): Required<ApiKeyPresetOptions> {
-  const orgCutoff = buildEnvVarsCutoffFor(org, cutoff, cliEnforcedFrom);
+  const orgCutoff = buildEnvVarsCutoffFor(org, cutoff);
   return { deployReadsBuildEnvVarsOnly: orgCutoff !== undefined && now >= orgCutoff };
 }
