@@ -1,6 +1,7 @@
 import type { CliVersionPolicy } from "@trigger.dev/core/v3/schemas";
 import * as semver from "semver";
 import { logger } from "~/services/logger.server";
+import { ROOTLESS_MIN_CLI_VERSION } from "./cliVersion";
 import { FEATURE_FLAG, FeatureFlagCatalog, isPlainFlagObject } from "./featureFlags";
 import { type FlagOrganization, orgFlags } from "~/v3/featureFlags.server";
 
@@ -9,7 +10,6 @@ export type DeployCliVersionPolicy = {
   enforcedFrom: Date;
 };
 
-export const ROOTLESS_MIN_CLI_VERSION = "4.9.6";
 export const UNSUPPORTED_CLI_VERSION_ERROR = "Unsupported trigger.dev version";
 
 export function cliVersionPolicyBody(

@@ -7,6 +7,7 @@ import {
   branchNameFromRequest,
 } from "~/services/apiAuth.server";
 import { logger } from "~/services/logger.server";
+import { ROOTLESS_MIN_CLI_VERSION } from "~/v3/cliVersion";
 import {
   apiKeyForProjectEnvironmentBootstrap,
   authenticateEnvironmentBootstrapRequest,
@@ -60,8 +61,19 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       if (denied) return denied;
     }
 
+    const apiKey = apiKeyForProjectEnvironmentBootstrap(authenticationResult, environment.apiKey);
+    // Older CLIs require apiKey in a successful response and don't send a version here.
+    if (!apiKey && !request.headers.has("x-trigger-cli-version")) {
+      return json(
+        {
+          error: `This environment has no root API key. Run \`npx trigger.dev@latest update\` and retry with trigger.dev v${ROOTLESS_MIN_CLI_VERSION} or later`,
+        },
+        { status: 400 }
+      );
+    }
+
     const result: GetProjectEnvResponse = {
-      apiKey: apiKeyForProjectEnvironmentBootstrap(authenticationResult, environment.apiKey),
+      apiKey,
       name: environment.project.name,
       apiUrl: processEnv.API_ORIGIN ?? processEnv.APP_ORIGIN,
       projectId: environment.project.id,

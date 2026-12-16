@@ -40,8 +40,16 @@ describe("masked root API keys on the dashboard", () => {
       data: { apiKey: null },
     });
 
-    const bootstrap = await server.webapp.fetch(`/api/v1/projects/${project.externalRef}/dev`, {
-      headers: { Authorization: `Bearer ${pat.token}` },
+    const path = `/api/v1/projects/${project.externalRef}/dev`;
+    const headers = { Authorization: `Bearer ${pat.token}` };
+    const legacy = await server.webapp.fetch(path, { headers });
+    expect(legacy.status).toBe(400);
+    expect(await legacy.json()).toMatchObject({
+      error: expect.stringContaining("npx trigger.dev@latest update"),
+    });
+
+    const bootstrap = await server.webapp.fetch(path, {
+      headers: { ...headers, "x-trigger-cli-version": "4.9.8" },
     });
     expect(bootstrap.status).toBe(200);
     const data = await bootstrap.json();

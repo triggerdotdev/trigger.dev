@@ -549,12 +549,7 @@ export class CliApiClient {
     return wrapZodFetch(
       GetProjectEnvResponse,
       `${this.apiURL}/api/v1/projects/${projectRef}/${env}`,
-      {
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          "Content-Type": "application/json",
-        },
-      }
+      { headers: this.getHeaders() }
     );
   }
 

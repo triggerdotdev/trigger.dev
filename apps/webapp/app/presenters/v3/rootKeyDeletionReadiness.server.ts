@@ -3,7 +3,7 @@ import type { RuntimeEnvironment } from "@trigger.dev/database";
 import type { RbacAbility } from "@trigger.dev/rbac";
 import { lt, valid } from "semver";
 import type { PrismaReplicaClient } from "~/db.server";
-import { ROOTLESS_MIN_CLI_VERSION as minimumCli } from "~/v3/cliVersionPolicy.server";
+import { ROOTLESS_MIN_CLI_VERSION as minimumCli } from "~/v3/cliVersion";
 
 export function canDeleteRootKeys(ability: RbacAbility, type: RuntimeEnvironment["type"]) {
   if (type !== "PRODUCTION") return ability.can("write", { type: "apiKeys", envType: type });
