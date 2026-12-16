@@ -297,6 +297,7 @@ function sandboxTaskMetadata({
             return [
               `read:runs:${RUN_SCOPE_PLACEHOLDER}`,
               `write:runs:${RUN_SCOPE_PLACEHOLDER}`,
+              `create:waitpoints:${RUN_SCOPE_PLACEHOLDER}`,
               `read:sessions:${SESSION_SCOPE_PLACEHOLDER}:in`,
               `write:sessions:${SESSION_SCOPE_PLACEHOLDER}:out`,
               // What a chat agent needs to resume, keep its transcript and move to a new version.

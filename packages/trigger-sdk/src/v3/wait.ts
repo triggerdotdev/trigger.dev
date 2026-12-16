@@ -603,7 +603,8 @@ export const wait = {
             const data = result.output
               ? await conditionallyImportAndParsePacket(
                   { data: result.output, dataType: result.outputType ?? "application/json" },
-                  apiClient
+                  apiClient,
+                  { runId: ctx.run.id, waitpointId: tokenId }
                 )
               : undefined;
 

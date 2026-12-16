@@ -63,6 +63,7 @@ describe("task sandbox registration", () => {
     const basic = [
       "read:runs:$run",
       "write:runs:$run",
+      "create:waitpoints:$run",
       "read:sessions:$session:in",
       "write:sessions:$session:out",
       "read:sessions:$session:out",

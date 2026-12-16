@@ -545,6 +545,7 @@ export type CreateManualWaitpointParams = Pick<
   idempotencyKeyExpiresAt?: Date;
   timeout?: Date;
   tags?: string[];
+  ownerRunId?: string;
   /**
    * See the `standaloneResidency` param doc on `WaitpointSystem.createManualWaitpoint` for the
    * full rationale. Only a Postgres implementation reads this.

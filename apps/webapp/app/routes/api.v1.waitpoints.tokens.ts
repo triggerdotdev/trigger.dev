@@ -1,9 +1,14 @@
 import { json } from "@remix-run/server-runtime";
 import {
   CreateWaitpointTokenRequestBody,
+  hasPinnedExecutionPolicy,
   type CreateWaitpointTokenResponseBody,
 } from "@trigger.dev/core/v3";
 import { WaitpointId } from "@trigger.dev/core/v3/isomorphic";
+import { Ratelimit } from "@upstash/ratelimit";
+import { RateLimiter } from "~/services/rateLimiter.server";
+import { singleton } from "~/utils/singleton";
+import { runStore } from "~/v3/runStore.server";
 import { ensureServerSigningKeys } from "~/services/publicJwtSigning.server";
 import { createWaitpointTag, MAX_TAGS_PER_WAITPOINT } from "~/models/waitpointTag.server";
 import {
@@ -28,7 +33,7 @@ import {
 import { keyedWaitpointBudgetResponse } from "~/services/routeBuilders/keyedWaitpointBudget.server";
 import { isDelayTooFarInFuture, parseDelay } from "~/utils/delays";
 import { withWaitpointUrlForAbility } from "~/utils/waitpointTokenUrl";
-import { resolveIdempotencyKeyTTL } from "~/utils/idempotencyKeys.server";
+import { resolveIdempotencyKeyTTL, runTokenWaitpointKey } from "~/utils/idempotencyKeys.server";
 import { engine } from "~/v3/runEngine.server";
 import { globalFlagsRegistry } from "~/v3/globalFlagsRegistry.server";
 import { waitpointStoreStandaloneTokensEnabled } from "~/v3/utils/waitpointStoreEnabled.server";
@@ -59,6 +64,9 @@ export const loader = createLoaderApiRoute(
   }
 );
 
+const MAX_RUN_WAITPOINT_DAYS = 30;
+const RUN_WAITPOINT_REQUESTS_PER_DAY = 1_000;
+
 const { action } = createActionApiRoute(
   {
     body: CreateWaitpointTokenRequestBody,
@@ -67,44 +75,98 @@ const { action } = createActionApiRoute(
     authorization: {
       action: "write",
       resource: () => ({ type: "waitpoints" }),
+      or: (subject) =>
+        subject.type === "runToken"
+          ? { action: "create", resource: { type: "waitpoints", id: subject.runId } }
+          : undefined,
     },
   },
-  async ({ authentication, body }) => {
+  async ({ authentication, body, subject, ability }) => {
+    const { environment } = authentication;
+    const flags = orgFlags(environment.organization);
+    let ownerRunId: string | undefined;
+    if (!ability.can("write", { type: "waitpoints" })) {
+      if (subject.type !== "runToken") {
+        return json({ error: "Run-owned waitpoints are unavailable" }, { status: 403 });
+      }
+
+      const limiter = singleton(
+        "runWaitpointCreates",
+        () =>
+          new RateLimiter({
+            keyPrefix: "run-waitpoint-creates",
+            limiter: Ratelimit.fixedWindow(RUN_WAITPOINT_REQUESTS_PER_DAY, "1 d"),
+            timeoutMs: 0,
+          })
+      );
+      const limit = await limiter.limit(subject.runId);
+      if (!limit.success) {
+        return json(
+          { error: "Too many waitpoint requests for this run" },
+          {
+            status: 429,
+            headers: {
+              "Retry-After": String(Math.max(1, Math.ceil((limit.reset - Date.now()) / 1000))),
+            },
+          }
+        );
+      }
+      const run = await runStore.findRunOnPrimary(
+        { friendlyId: subject.runId, runtimeEnvironmentId: environment.id },
+        { select: { id: true, annotations: true, attemptNumber: true, status: true } }
+      );
+      if (
+        !run ||
+        run.status !== "EXECUTING" ||
+        run.attemptNumber !== subject.attemptNumber ||
+        !hasPinnedExecutionPolicy(run.annotations)
+      ) {
+        return json({ error: "Expected an active sandbox attempt" }, { status: 403 });
+      }
+      ownerRunId = run.id;
+    }
+
     // Before anything is created, so a missing key answers 503 instead of orphaning the waitpoint.
     await ensureServerSigningKeys(authentication.environment, authentication, {
       callbackUrl: true,
     });
     try {
-      const idempotencyKeyExpiresAt = body.idempotencyKeyTTL
+      let idempotencyKeyExpiresAt = body.idempotencyKeyTTL
         ? resolveIdempotencyKeyTTL(body.idempotencyKeyTTL)
         : undefined;
 
-      const timeout = await parseDelay(body.timeout);
+      let timeout = await parseDelay(body.timeout);
       if (isDelayTooFarInFuture(body.timeout, timeout)) {
         return json({ error: "Timeout is too far in the future" }, { status: 400 });
       }
 
-      // A token (and its tags) has no owning run, so it can't co-locate. Resolve the env mint kind so a
-      // minted-new env creates them on the run-ops DB (NEW) instead of defaulting to the draining LEGACY
-      // DB by their cuid id-shape.
-      const mintKind = await resolveRunIdMintKind({
-        organizationId: authentication.environment.organizationId,
-        id: authentication.environment.id,
-        orgFeatureFlags: orgFlags(authentication.environment.organization),
-      });
-      const residency = mintKind === "runOpsId" ? "NEW" : "LEGACY";
+      if (ownerRunId) {
+        const now = Date.now();
+        const latest = new Date(now + MAX_RUN_WAITPOINT_DAYS * 24 * 60 * 60 * 1000);
+        if (body.timeout === undefined) timeout = latest;
+        if (!timeout || timeout.getTime() <= now || timeout > latest) {
+          return json(
+            { error: `Expected a timeout within ${MAX_RUN_WAITPOINT_DAYS} days` },
+            { status: 400 }
+          );
+        }
+        if (body.idempotencyKey !== undefined) {
+          if (!body.idempotencyKey)
+            return json({ error: "Expected a nonempty idempotency key" }, { status: 400 });
+          if (body.idempotencyKeyTTL === undefined) idempotencyKeyExpiresAt = latest;
+          if (
+            !idempotencyKeyExpiresAt ||
+            idempotencyKeyExpiresAt.getTime() <= now ||
+            idempotencyKeyExpiresAt > latest
+          ) {
+            return json(
+              { error: `Expected an idempotency key TTL within ${MAX_RUN_WAITPOINT_DAYS} days` },
+              { status: 400 }
+            );
+          }
+        }
+      }
 
-      // No extra query: the org flags are already loaded on the authenticated env.
-      const standaloneShardKey =
-        mintKind === "runOpsId"
-          ? await resolveMintShard({
-              id: authentication.environment.id,
-              orgFeatureFlags: orgFlags(authentication.environment.organization),
-            })
-          : undefined;
-
-      //upsert tags
-      let tags: { id: string; name: string }[] = [];
       const bodyTags = typeof body.tags === "string" ? [body.tags] : body.tags;
 
       if (bodyTags && bodyTags.length > MAX_TAGS_PER_WAITPOINT) {
@@ -113,18 +175,26 @@ const { action } = createActionApiRoute(
         );
       }
 
+      // The tag catalogue and standalone tokens follow the environment, not the owning run.
+      const mint = {
+        organizationId: environment.organizationId,
+        id: environment.id,
+        orgFeatureFlags: flags,
+      };
+      const useNew =
+        (!ownerRunId || !!bodyTags?.length) && (await resolveRunIdMintKind(mint)) === "runOpsId";
+      const residency = useNew ? "NEW" : "LEGACY";
+      const shardKey = useNew ? await resolveMintShard(mint) : undefined;
+
       if (bodyTags && bodyTags.length > 0) {
         for (const tag of bodyTags) {
-          const tagRecord = await createWaitpointTag({
+          await createWaitpointTag({
             tag,
             environmentId: authentication.environment.id,
             projectId: authentication.environment.projectId,
             residency,
-            shardKey: standaloneShardKey,
+            shardKey,
           });
-          if (tagRecord) {
-            tags.push(tagRecord);
-          }
         }
       }
 
@@ -132,16 +202,22 @@ const { action } = createActionApiRoute(
         environmentId: authentication.environment.id,
         projectId: authentication.environment.projectId,
         organizationId: authentication.environment.organization.id,
-        idempotencyKey: body.idempotencyKey,
+        ownerRunId,
+        idempotencyKey:
+          ownerRunId && body.idempotencyKey
+            ? runTokenWaitpointKey(ownerRunId, body.idempotencyKey)
+            : body.idempotencyKey,
         idempotencyKeyExpiresAt,
         timeout,
         tags: bodyTags,
-        standaloneResidency: residency,
-        standaloneShardKey,
-        standaloneStoreEligible: waitpointStoreStandaloneTokensEnabled(
-          orgFlags(authentication.environment.organization),
-          globalFlagsRegistry.current()
-        ),
+        ...(!ownerRunId && {
+          standaloneResidency: residency,
+          standaloneShardKey: shardKey,
+          standaloneStoreEligible: waitpointStoreStandaloneTokensEnabled(
+            flags,
+            globalFlagsRegistry.current()
+          ),
+        }),
       });
 
       const waitpointId = WaitpointId.toFriendlyId(result.waitpoint.id);

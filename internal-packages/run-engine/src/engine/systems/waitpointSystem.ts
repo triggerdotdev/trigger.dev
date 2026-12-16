@@ -30,6 +30,7 @@ import {
   StoreAbsorptionCompensationFailed,
   StoreWaitpointBlockCycleAdvanced,
   WaitpointCompletionGuardArmedError,
+  WaitpointOwnershipConflictError,
 } from "../errors.js";
 import { registrationEvidence } from "../waitpointCoordinator/keys.js";
 import { classifyWaitpointCoordinator } from "../waitpointCoordinator/routing.js";
@@ -1035,9 +1036,8 @@ export class WaitpointSystem {
           idempotencyKey,
         });
     if (enabledEraKeyed) {
-      return { waitpoint: enabledEraKeyed, isCached: true };
-    }
-    if (!enabled) {
+      result = { kind: "cached", waitpoint: enabledEraKeyed };
+    } else if (!enabled) {
       result = await this.legacyCoordinator.createDateTimeWaitpoint({
         runId,
         projectId,
@@ -1117,6 +1117,7 @@ export class WaitpointSystem {
       );
     }
 
+    if (result.waitpoint.ownerRunId) throw new WaitpointOwnershipConflictError();
     if (result.kind === "cached") {
       // Reuse preserves the original identity and completion deadline in either owning store.
       return { waitpoint: result.waitpoint, isCached: true };
@@ -1748,7 +1749,8 @@ export class WaitpointSystem {
 
   /** Creates a MANUAL waitpoint. With an `idempotencyKey`, an existing waitpoint is returned. */
   async createManualWaitpoint({
-    runId,
+    ownerRunId,
+    runId = ownerRunId,
     environmentId,
     projectId,
     organizationId,
@@ -1760,6 +1762,8 @@ export class WaitpointSystem {
     standaloneShardKey,
     standaloneStoreEligible,
   }: {
+    /** Only the owner can wait on a run token. Internal stream waits just use runId for placement. */
+    ownerRunId?: string;
     runId?: string;
     environmentId: string;
     projectId: string;
@@ -1794,10 +1798,10 @@ export class WaitpointSystem {
           standaloneShardKey,
         });
     if (enabledEraKeyed) {
-      return { waitpoint: enabledEraKeyed, isCached: true };
-    }
-    if (!enabled) {
+      result = { kind: "cached", waitpoint: enabledEraKeyed };
+    } else if (!enabled) {
       result = await this.legacyCoordinator.createManualWaitpoint({
+        ownerRunId,
         runId,
         environmentId,
         projectId,
@@ -1874,6 +1878,7 @@ export class WaitpointSystem {
             ? this.legacyCoordinator.withKeyClaim(keyClaim)
             : creationCoordinator
           ).createManualWaitpoint({
+            ownerRunId,
             runId,
             environmentId,
             projectId,
@@ -1901,15 +1906,21 @@ export class WaitpointSystem {
       );
     }
 
-    if (enabled && classifyWaitpointCoordinator(result.waitpoint.id) === "store") {
+    // Standalone keys are arbitrary strings. Check the actual winner, including concurrent upserts.
+    if ((result.waitpoint.ownerRunId ?? undefined) !== ownerRunId) {
+      throw new WaitpointOwnershipConflictError();
+    }
+    if (
+      classifyWaitpointCoordinator(result.waitpoint.id) === "store" ||
+      (result.kind === "cached" && !ownerRunId)
+    ) {
       return { waitpoint: result.waitpoint, isCached: result.kind === "cached" };
     }
-    if (result.kind === "cached") {
-      return { waitpoint: result.waitpoint, isCached: true };
-    }
 
-    if (timeout) {
-      await this.$.worker.enqueue({
+    // A retry can recover an insert that committed before its timeout job was enqueued.
+    if (ownerRunId) timeout = result.waitpoint.completedAfter ?? undefined;
+    if (timeout && result.waitpoint.status === "PENDING") {
+      await this.$.worker.enqueueOnce({
         id: `finishWaitpoint.${result.waitpoint.id}`,
         job: "finishWaitpoint",
         payload: organizationId
@@ -1926,7 +1937,7 @@ export class WaitpointSystem {
       });
     }
 
-    return { waitpoint: result.waitpoint, isCached: false };
+    return { waitpoint: result.waitpoint, isCached: result.kind === "cached" };
   }
 
   /**

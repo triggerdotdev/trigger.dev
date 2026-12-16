@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import type { RbacAbility } from "@trigger.dev/plugins";
 
+// Input, session and duration waits also use run-scoped keys. Never reuse their waitpoints.
+export function runTokenWaitpointKey(runId: string, key: string): string {
+  return `run-token:${createHash("sha256")
+    .update(JSON.stringify([runId, key]))
+    .digest("hex")}`;
+}
+
 export function resolveRunWaitpointIdempotencyKey(
   key: string | undefined,
   runId: string,

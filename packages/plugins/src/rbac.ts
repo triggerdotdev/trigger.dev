@@ -235,7 +235,14 @@ export const FULL_ACCESS_PRESET_ID = "FULL_ACCESS";
 // closes sessions and updates their metadata). It is not the bare `admin`
 // scope that grants full access: `buildScope` always appends a type, so it
 // can't produce that.
-export type RbacScopeAction = "read" | "write" | "trigger" | "batchTrigger" | "admin" | "invoke";
+export type RbacScopeAction =
+  | "read"
+  | "write"
+  | "create"
+  | "trigger"
+  | "batchTrigger"
+  | "admin"
+  | "invoke";
 
 export type RbacScopeResourceType =
   | "runs"

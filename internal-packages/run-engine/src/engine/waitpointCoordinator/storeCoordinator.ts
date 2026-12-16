@@ -108,6 +108,7 @@ export type WaitpointRecordInput = {
   createdAt: string;
   updatedAt: string;
   userProvidedIdempotencyKey: boolean;
+  ownerRunId?: string;
   tags: string[];
   idempotencyKey?: string;
   idempotencyKeyExpiresAt?: string;
@@ -171,6 +172,11 @@ function assertRetainedCompletion(
     !Number.isFinite(Date.parse(record.createdAt)) ||
     !Number.isFinite(Date.parse(record.updatedAt)) ||
     typeof record.userProvidedIdempotencyKey !== "boolean" ||
+    (record.ownerRunId !== undefined &&
+      (record.type !== "MANUAL" ||
+        record.standalone ||
+        typeof record.ownerRunId !== "string" ||
+        !record.ownerRunId)) ||
     !Array.isArray(record.tags) ||
     !record.tags.every((tag) => typeof tag === "string") ||
     (record.type === "RUN" &&

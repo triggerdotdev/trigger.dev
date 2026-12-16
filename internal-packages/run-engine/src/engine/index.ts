@@ -2853,47 +2853,8 @@ export class RunEngine {
   }
 
   /** Creates a MANUAL waitpoint, or returns the existing one for `idempotencyKey`. */
-  async createManualWaitpoint({
-    runId,
-    environmentId,
-    projectId,
-    organizationId,
-    idempotencyKey,
-    idempotencyKeyExpiresAt,
-    timeout,
-    tags,
-    standaloneResidency,
-    standaloneShardKey,
-    standaloneStoreEligible,
-  }: {
-    /** The run that blocks on this waitpoint. The waitpoint goes on that run's database. */
-    runId?: string;
-    environmentId: string;
-    projectId: string;
-    organizationId?: string;
-    idempotencyKey?: string;
-    idempotencyKeyExpiresAt?: Date;
-    timeout?: Date;
-    tags?: string[];
-    /** Database for a token with no owning run. Ignored when `runId` is set. */
-    standaloneResidency?: "NEW" | "LEGACY";
-    standaloneShardKey?: ShardKey;
-    /** Standalone token only (no `runId`): eligible for the waitpoint store when the flag is on. Ignored when `runId` is set. The caller sets it from the organization's standalone tokens flag. */
-    standaloneStoreEligible?: boolean;
-  }): Promise<{ waitpoint: Waitpoint; isCached: boolean }> {
-    return this.waitpointSystem.createManualWaitpoint({
-      runId,
-      environmentId,
-      projectId,
-      organizationId,
-      idempotencyKey,
-      idempotencyKeyExpiresAt,
-      timeout,
-      tags,
-      standaloneResidency,
-      standaloneShardKey,
-      standaloneStoreEligible,
-    });
+  async createManualWaitpoint(params: Parameters<WaitpointSystem["createManualWaitpoint"]>[0]) {
+    return this.waitpointSystem.createManualWaitpoint(params);
   }
 
   /** Creates a BATCH waitpoint and blocks the parent on it. Returns null if it already exists. */

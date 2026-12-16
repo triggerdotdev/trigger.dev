@@ -1,4 +1,5 @@
 import { json } from "@remix-run/server-runtime";
+import { WaitpointOwnershipConflictError } from "@internal/run-engine";
 import { WaitpointKeyTransactionBudgetExhaustedError } from "@internal/run-store";
 import { logger } from "~/services/logger.server";
 
@@ -11,6 +12,9 @@ export function keyedWaitpointBudgetResponse(
   error: unknown,
   context: Record<string, unknown>
 ): Response | undefined {
+  if (error instanceof WaitpointOwnershipConflictError) {
+    return json({ error: error.message }, { status: 409, headers: { "x-should-retry": "false" } });
+  }
   if (!(error instanceof WaitpointKeyTransactionBudgetExhaustedError)) return undefined;
   logger.warn("Keyed waitpoint creation over budget", context);
   return json(

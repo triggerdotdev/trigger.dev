@@ -25,11 +25,13 @@ const { action } = createActionApiRoute(
       resource: (params) => ({ type: "runs", id: params.runFriendlyId }),
     },
   },
-  async ({ authentication, params, ability }) => {
+  async ({ authentication, params, ability, subject }) => {
     const waitpointResource = { type: "waitpoints", id: params.waitpointFriendlyId };
-    if (!ability.can("read", waitpointResource)) {
-      return json({ error: scopeAuthorizationError("read", waitpointResource) }, { status: 403 });
-    }
+    const canRead = ability.can("read", waitpointResource);
+    const ownRun = subject?.type === "runToken" && subject.runId === params.runFriendlyId;
+    const forbidden = () =>
+      json({ error: scopeAuthorizationError("read", waitpointResource) }, { status: 403 });
+    if (!canRead && !ownRun) return forbidden();
 
     // Resume tokens are actually just waitpoints
     const waitpointId = WaitpointId.toId(params.waitpointFriendlyId);
@@ -41,7 +43,7 @@ const { action } = createActionApiRoute(
           id: runId,
           runtimeEnvironmentId: authentication.environment.id,
         },
-        { select: { id: true } },
+        { select: { id: true, attemptNumber: true, completedAt: true } },
         prisma
       );
 
@@ -89,6 +91,19 @@ const { action } = createActionApiRoute(
           { error: "Waitpoint not found" },
           { status: 404, headers: { "x-should-retry": "true" } }
         );
+      }
+
+      if (waitpoint.ownerRunId != null) {
+        if (
+          waitpoint.ownerRunId !== run.id ||
+          (subject?.type === "runToken" &&
+            (!ownRun || subject.attemptNumber !== run.attemptNumber)) ||
+          run.completedAt
+        ) {
+          return json({ error: "Waitpoint not found" }, { status: 404 });
+        }
+      } else if (!canRead) {
+        return forbidden();
       }
 
       const blockOperation = storeDateTime

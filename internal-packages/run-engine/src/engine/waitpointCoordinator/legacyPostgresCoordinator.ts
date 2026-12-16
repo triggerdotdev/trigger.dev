@@ -409,6 +409,7 @@ export class LegacyPostgresWaitpointCoordinator implements WaitpointCoordinator 
 
   async createManualWaitpoint({
     runId,
+    ownerRunId,
     environmentId,
     projectId,
     idempotencyKey,
@@ -498,6 +499,7 @@ export class LegacyPostgresWaitpointCoordinator implements WaitpointCoordinator 
                 ? mintWaitpointIdForShard(standaloneShard)
                 : mintWaitpointIdFor(runId)),
               type: "MANUAL",
+              ownerRunId,
               idempotencyKey: idempotencyKey ?? nanoid(24),
               idempotencyKeyExpiresAt,
               userProvidedIdempotencyKey: !!idempotencyKey,

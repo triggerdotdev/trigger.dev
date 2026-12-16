@@ -21,6 +21,7 @@ export {
   RunDuplicateIdempotencyKeyError,
   RunOneTimeUseTokenError,
   ServiceValidationError as EngineServiceValidationError,
+  WaitpointOwnershipConflictError,
   WaitpointCompletionGuardArmedError,
   isWaitpointCompletionGuardArmedError,
 } from "./engine/errors.js";

@@ -569,6 +569,7 @@ export class StoreWaitpointCoordinator implements WaitpointCoordinator {
   async #createTimedToken(
     params: Omit<CreateDateTimeWaitpointParams, "completedAfter"> & {
       completedAfter?: Date;
+      ownerRunId?: string;
       tags?: string[];
     },
     type: "DATETIME" | "MANUAL"
@@ -597,6 +598,7 @@ export class StoreWaitpointCoordinator implements WaitpointCoordinator {
       id,
       type,
       tags: params.tags ?? [],
+      ownerRunId: params.ownerRunId,
       projectId: params.projectId,
       environmentId: params.environmentId,
       organizationId,
@@ -797,6 +799,7 @@ export class StoreWaitpointCoordinator implements WaitpointCoordinator {
     completedByTaskRunId?: string;
     completedByBatchId?: string;
     tags?: string[];
+    ownerRunId?: string;
     standalone?: true;
   }): WaitpointRecordInput {
     const nowIso = new Date(this.#clock()).toISOString();
@@ -816,7 +819,7 @@ export class StoreWaitpointCoordinator implements WaitpointCoordinator {
       completedAfter: fields.completedAfter,
       completedByTaskRunId: fields.completedByTaskRunId,
       completedByBatchId: fields.completedByBatchId,
-      // JSON drops undefined, so a run-bound record is written exactly as before.
+      ownerRunId: fields.ownerRunId,
       standalone: fields.standalone,
     };
   }
@@ -866,6 +869,7 @@ export function waitpointFromStoredRecord(
       : null,
     userProvidedIdempotencyKey: record.userProvidedIdempotencyKey,
     inactiveIdempotencyKey: null,
+    ownerRunId: record.ownerRunId ?? null,
     projectId: record.projectId,
     environmentId: record.environmentId,
     completedByTaskRunId: record.completedByTaskRunId ?? null,

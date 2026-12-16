@@ -84,6 +84,47 @@ async function recoverByHand(engine: RunEngine, waitpointId: string) {
 
 describe("native batch and run-bound manual lifecycle", () => {
   containerTest(
+    "retains token ownership on native key hits and after disabling store creation",
+    async ({ prisma, redisOptions }) => {
+      const store = new WaitpointStoreCoordinator({ redisOptions, terminalRetentionMs: 60000 });
+      const snapshots = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60000 });
+      let enabled = true;
+      const engine = makeEngine(prisma, redisOptions, {
+        store,
+        snapshotStore: snapshots,
+        workerDisabled: true,
+        isWaitpointStoreEnabled: () => enabled,
+      });
+      try {
+        const env = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
+        const ownerRunId = RunId.generate().id;
+        const params = {
+          environmentId: env.id,
+          projectId: env.project.id,
+          organizationId: env.organization.id,
+          idempotencyKey: "owned",
+          idempotencyKeyExpiresAt: new Date(Date.now() + 60000),
+          timeout: new Date(Date.now() + 60000),
+        };
+        const { waitpoint } = await engine.createManualWaitpoint({ ...params, ownerRunId });
+        expect(parseWaitpointId(waitpoint.id).format).toBe("b32hexW");
+        for (enabled of [true, false]) {
+          const retry = await engine.createManualWaitpoint({ ...params, ownerRunId });
+          expect(retry.waitpoint).toMatchObject({ id: waitpoint.id, ownerRunId });
+          expect(retry.isCached).toBe(true);
+          await expect(
+            engine.createManualWaitpoint({ ...params, runId: ownerRunId })
+          ).rejects.toThrow("different waitpoint scope");
+        }
+      } finally {
+        await engine.quit();
+        await store.quit();
+        await snapshots.quit();
+      }
+    }
+  );
+
+  containerTest(
     "queued untimed MANUAL allocation retires while its source stays pending",
     async ({ prisma, redisOptions }) => {
       const snapshots = new RedisSnapshotStore({ redisOptions, completedTtlMs: 60000 });

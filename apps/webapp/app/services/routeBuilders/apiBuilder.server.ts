@@ -1448,6 +1448,9 @@ type ApiKeyActionRouteBuilderOptions<
   ) => Promise<TResource | undefined>;
   authorization?: {
     action: string;
+    or?: (
+      subject: BuilderSubject<AllowAccessTokens>
+    ) => { action: string; resource: RbacResource } | undefined;
     resource: (
       params: TParamsSchema extends z.ZodFirstPartySchemaTypes | z.ZodDiscriminatedUnion<any, any>
         ? z.infer<TParamsSchema>
@@ -1723,7 +1726,11 @@ export function createActionApiRoute<
           resource
         );
 
-        if (!checkAuth(ability, action, $resource)) {
+        const alternative = authorization.or?.(authResult.subject);
+        if (
+          !checkAuth(ability, action, $resource) &&
+          !(alternative && ability.can(alternative.action, alternative.resource))
+        ) {
           return await wrapResponse(
             request,
             json(

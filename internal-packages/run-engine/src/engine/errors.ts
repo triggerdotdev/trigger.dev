@@ -93,6 +93,12 @@ export class NotImplementedError extends Error {
   }
 }
 
+export class WaitpointOwnershipConflictError extends Error {
+  constructor() {
+    super("The idempotency key belongs to a different waitpoint scope");
+  }
+}
+
 export class RunDuplicateIdempotencyKeyError extends Error {
   constructor(message: string) {
     super(message);

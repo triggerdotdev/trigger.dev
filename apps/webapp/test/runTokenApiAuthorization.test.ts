@@ -232,6 +232,127 @@ describe("run-token API authorization", () => {
     await assertRunTokenWaitpoints(database.prisma, tokenFor);
   });
 
+  it("limits token creation and waiting to the owning sandbox without granting waitpoint access", async () => {
+    const { environment, project, organization } = await seedDeployedEnvironment();
+    const { action: create } = await import("~/routes/api.v1.waitpoints.tokens");
+    const { action: wait } =
+      await import("~/routes/engine.v1.runs.$runFriendlyId.waitpoints.tokens.$waitpointFriendlyId.wait");
+    const { action: complete } =
+      await import("~/routes/api.v1.waitpoints.tokens.$waitpointFriendlyId.complete");
+    const post = (bearer: string, data: unknown = {}) => {
+      const body = JSON.stringify(data);
+      return new Request("https://api.example.com/test", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+        body,
+      });
+    };
+    const sandbox = async () => {
+      const { run } = await seedTestRun(database.prisma, {
+        environmentId: environment.id,
+        projectId: project.id,
+      });
+      const scopes = [
+        `write:runs:${run.friendlyId}`,
+        `read:runs:${run.friendlyId}`,
+        `create:waitpoints:${run.friendlyId}`,
+      ];
+      await database.prisma.taskRun.update({
+        where: { id: run.id },
+        data: {
+          status: "EXECUTING",
+          organizationId: organization.id,
+          attemptNumber: 1,
+          annotations: { executionMode: "SANDBOX" },
+        },
+      });
+      await database.prisma.taskRunExecutionSnapshot.create({
+        data: {
+          engine: "V2",
+          executionStatus: "EXECUTING",
+          description: "Test run executing",
+          runId: run.id,
+          runStatus: "EXECUTING",
+          environmentId: environment.id,
+          environmentType: "PRODUCTION",
+          projectId: project.id,
+          organizationId: organization.id,
+        },
+      });
+      const bearer = await tokenFor(environment, scopes, { runId: run.friendlyId });
+      return { run, bearer };
+    };
+    const first = await sandbox();
+    const second = await sandbox();
+    // A change to the sandbox rollout must not revoke a running attempt's pinned scopes.
+    await database.prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { sandboxTasks: false } },
+    });
+    const mint = (bearer: string, idempotencyKey = "shared") =>
+      create({
+        request: post(bearer, { idempotencyKey, timeout: "1h", tags: ["review"] }),
+        params: {},
+        context: {},
+      });
+    const wrongRun = await tokenFor(environment, [`create:waitpoints:${second.run.friendlyId}`], {
+      runId: first.run.friendlyId,
+    });
+    expect((await mint(wrongRun)).status).toBe(403);
+    const created = await mint(first.bearer);
+    expect(created.status).toBe(200);
+    const token = await created.json();
+    expect(token.url).toBeTruthy();
+    expect(await (await mint(first.bearer)).json()).toMatchObject({ id: token.id, isCached: true });
+    const otherResponse = await mint(second.bearer);
+    expect(otherResponse.status).toBe(200);
+    const other = await otherResponse.json();
+    expect(other.id).not.toBe(token.id);
+    const row = await database.prisma.waitpoint.findUniqueOrThrow({
+      where: { friendlyId: token.id },
+    });
+    expect(row.tags).toEqual(["review"]);
+    expect(
+      await database.prisma.waitpointTag.findFirst({
+        where: { environmentId: environment.id, name: "review" },
+      })
+    ).not.toBeNull();
+    expect((await mint(environment.apiKey, row.idempotencyKey)).status).toBe(409);
+    const waitFor = (caller: typeof first, waitpointFriendlyId: string) =>
+      wait({
+        request: post(caller.bearer),
+        params: { runFriendlyId: caller.run.friendlyId, waitpointFriendlyId },
+        context: {},
+      });
+    expect((await waitFor(second, token.id)).status).toBe(404);
+    expect((await waitFor(first, token.id)).status).toBe(200);
+
+    const jwt = created.headers.get("x-trigger-jwt")!;
+    const finish = (waitpointFriendlyId: string) =>
+      complete({
+        request: post(jwt, { data: { done: true } }),
+        params: { waitpointFriendlyId },
+        context: {},
+      });
+    expect((await finish(other.id)).status).toBe(403);
+    expect((await finish(token.id)).status).toBe(200);
+    const { action: callback } =
+      await import("~/routes/api.v1.waitpoints.tokens.$waitpointFriendlyId.callback.$hash");
+    const response = await callback({
+      request: new Request(other.url, { method: "POST", headers: { "Content-Length": "0" } }),
+      params: {
+        waitpointFriendlyId: other.id,
+        hash: new URL(other.url).pathname.split("/").pop()!,
+      },
+      context: {},
+    });
+    expect(response.status).toBe(200);
+  });
+
   // Catches: own-run waits requiring broad waitpoint grants or allowing foreign waitpoint access.
   it("creates and blocks scoped waits without granting access to existing waitpoints", async () => {
     const { environment, project, organization } = await seedDeployedEnvironment();

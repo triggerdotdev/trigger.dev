@@ -482,6 +482,9 @@ model Waitpoint {
 
   friendlyId String @unique
 
+  /// Only this run may wait on the token. Null for standalone and internal waitpoints.
+  ownerRunId String?
+
   type   WaitpointType
   status WaitpointStatus @default(PENDING)
 

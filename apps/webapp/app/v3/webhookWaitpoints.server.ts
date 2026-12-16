@@ -93,7 +93,7 @@ export const webhookWaitpoints: WebhookWaitpointPorts = {
           standaloneStoreEligible: standaloneTokens(environment),
         });
       }
-      if (!waitpoint) return undefined;
+      if (!waitpoint || waitpoint.ownerRunId) return undefined;
       return {
         id: WaitpointId.toFriendlyId(waitpoint.id),
         status: waitpoint.status === "COMPLETED" ? "COMPLETED" : "PENDING",
