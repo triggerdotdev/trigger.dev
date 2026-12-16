@@ -1,5 +1,33 @@
 # @trigger.dev/sdk
 
+## 4.9.9
+
+### Patch Changes
+
+- Sandbox tasks with `scopes: "basic"` can now use `wait.createToken()` and `wait.forToken()` without access to other runs' waitpoints. Redeploy to pick up the new scope. The sandbox can complete its own tokens, so don't use them as proof of independent approval. ([`ac2262cb7e509501381a657eb5758fc8aba26ba8`](https://github.com/triggerdotdev/trigger.dev/commit/ac2262cb7e509501381a657eb5758fc8aba26ba8))
+- Preview: keep a sandbox running and send it commands. Define a sandbox with `sandboxes.define()`, start one with `sandboxes.create()`, then run shell commands, read and write files, and call your own typed commands on the same machine until you stop it. Output streams back while a command runs, and an idle sandbox suspends until the next call. ([`f29d21f19ff47142669f95eb25d60325bac5618e`](https://github.com/triggerdotdev/trigger.dev/commit/f29d21f19ff47142669f95eb25d60325bac5618e))
+
+  ```ts
+  import { sandboxes } from "@trigger.dev/sdk/preview";
+
+  export const devbox = sandboxes.define({
+    id: "devbox",
+    sandbox: { network: { allow: ["github.com"] } },
+    onBoot: async ({ payload }: { payload: { repo: string } }) => {
+      // clone the repo, install dependencies
+      return { cwd: "/tmp/repo" };
+    },
+  });
+
+  const box = await sandboxes.create(devbox, { repo: "acme/web" });
+  const result = await box.exec("npm test", { onStdout: (chunk) => process.stdout.write(chunk) });
+  await box.stop();
+  ```
+
+  Sending commands to a sandbox needs a secret key, or a public token with the new `write:sandboxes` scope for that sandbox and `read:runs` for its run.
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.9`
+
 ## 4.9.8
 
 ### Patch Changes
