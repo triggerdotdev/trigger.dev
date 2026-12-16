@@ -19,6 +19,7 @@ const ROUTE_GROUP_DEFINITIONS = [
   // Socket.IO transport for managed workers (/worker) and `trigger dev` (/dev-worker).
   { name: "sockets", prefixes: ["/socket.io"] },
   { name: "otel", prefixes: ["/otel"] },
+  { name: "gateway", prefixes: ["/ai"] },
   {
     name: "api",
     prefixes: ["/api", "/realtime", "/engine"],

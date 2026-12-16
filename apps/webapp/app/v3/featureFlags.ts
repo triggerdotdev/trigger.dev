@@ -16,6 +16,7 @@ export const FEATURE_FLAG = {
   archiveStoreEnabled: "archiveStoreEnabled",
   snapshotStoreMode: "snapshotStoreMode",
   allowEmptyEnvironmentVariableValues: "allowEmptyEnvironmentVariableValues",
+  aiGatewayEnabled: "aiGatewayEnabled",
   agentVault: "agentVault",
   defaultWorkerInstanceGroupId: "defaultWorkerInstanceGroupId",
   deploymentIndexCaptureEnabled: "deploymentIndexCaptureEnabled",
@@ -186,6 +187,8 @@ export const FeatureFlagCatalog = {
   // Strict z.boolean(): coercion reads the string "false" as true, which would keep judging
   // an org that asked us to stop.
   [FEATURE_FLAG.dashboardAgentTurnEvalsEnabled]: z.boolean(),
+  // Per-org opt-in for the AI gateway. Off by default.
+  [FEATURE_FLAG.aiGatewayEnabled]: z.boolean(),
   [FEATURE_FLAG.alertsEnabled]: z.boolean(),
   // A JSON string because this catalog is scalar-only. Validated where it's read, in
   // `suggested-prompts/promotedPrompt.server.ts`.

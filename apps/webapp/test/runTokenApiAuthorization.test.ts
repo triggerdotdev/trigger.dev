@@ -90,6 +90,7 @@ beforeAll(async () => {
   vi.stubEnv("CONTROL_PLANE_DATABASE_READ_REPLICA_URL", container.url);
   vi.stubEnv("RBAC_FORCE_FALLBACK", "1");
   vi.stubEnv("RUN_TOKEN_ISSUER_URL", ISSUER);
+  vi.stubEnv("AI_GATEWAY_ENABLED", "true");
   vi.stubEnv("OBJECT_STORE_DEFAULT_PROTOCOL", "s3");
   for (const prefix of ["OBJECT_STORE_", "OBJECT_STORE_S3_"]) {
     vi.stubEnv(`${prefix}BASE_URL`, store.baseUrl);
@@ -196,6 +197,37 @@ async function packetReaderFor(environmentId: string) {
 }
 
 describe("run-token API authorization", () => {
+  it("limits gateway access to enrolled organizations and private credentials with invoke access", async () => {
+    const { environment, organization } = await seedDeployedEnvironment();
+    const { loader } = await import("~/routes/ai.v1.models");
+    const list = (bearer: string) =>
+      loader({
+        request: new Request("https://example.com/ai/v1/models", {
+          headers: { Authorization: `Bearer ${bearer}` },
+        }),
+        params: {},
+        context: {},
+      });
+    expect((await list(environment.apiKey)).status).toBe(404);
+    await database.prisma.organization.update({
+      where: { id: organization.id },
+      data: { featureFlags: { aiGatewayEnabled: true } },
+    });
+    expect((await list(environment.apiKey)).status).toBe(200);
+    expect((await list(await tokenFor(environment, ["read:gateway"]))).status).toBe(200);
+    expect((await list(await tokenFor(environment, ["read:runs"]))).status).toBe(403);
+    const jwt = await generateJWT({
+      secretKey: environment.apiKey,
+      payload: { sub: environment.id, pub: true, scopes: ["admin"] },
+      expirationTime: "1h",
+    });
+    const user = await seedTestUser(database.prisma);
+    const pat = await seedTestPAT(database.prisma, user.id);
+    for (const token of [jwt, pat.token, environment.pkApiKey]) {
+      expect((await list(token)).status).toBe(401);
+    }
+  });
+
   it("creates usable preview and production waitpoint callbacks and public JWTs", async () => {
     await assertRunTokenWaitpoints(database.prisma, tokenFor);
   });

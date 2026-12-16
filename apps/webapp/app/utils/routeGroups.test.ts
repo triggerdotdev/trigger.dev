@@ -91,7 +91,7 @@ describe("route groups", () => {
       }
       if (
         /dashboardLoader|dashboardAction|requireUser(Id)?\(/.test(route.source) &&
-        [...PRIVATE_GROUPS, "api", "otel"].includes(group)
+        [...PRIVATE_GROUPS, "gateway", "api", "otel"].includes(group)
       ) {
         return [`${route.id}: dashboard session in ${group}`];
       }

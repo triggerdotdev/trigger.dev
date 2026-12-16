@@ -443,6 +443,7 @@ export { ignoreRefusedBodyErrors } from "./services/ingressBodyCap.server";
 export { createIngressBodyCapMiddleware } from "./services/ingressBodyCapMiddleware.server";
 export { deploymentRateLimiter } from "./services/deploymentRateLimit.server";
 export { engineRateLimiter } from "./services/engineRateLimit.server";
+export { aiGatewayRateLimiter } from "./services/aiGateway/rateLimit.server";
 export { otlpRateLimiter } from "./services/otlpRateLimit.server";
 export { runWithHttpContext } from "./services/httpAsyncStorage.server";
 export { configureSdkDefaultAttribution } from "./services/sdkDefaultAttribution.server";

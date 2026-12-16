@@ -36,6 +36,7 @@ const REFUSED: Record<string, string> = {
   promo: "Redeems a promo code on the customer's account.",
   "realtime.": "Authenticated by API key or public token, not the session.",
   "api.": "Authenticated by API key, personal access token or JWT, not the session.",
+  "ai.": "Authenticated by API key or run token, not the session.",
   "engine.": "Authenticated by worker token, not the session.",
   "otel.": "Authenticated by API key, not the session.",
   "webhooks.": "Authenticated by signature, not the session.",

@@ -266,6 +266,7 @@ async function startServer() {
     const apiRateLimiter: RateLimitMiddleware = build.entry.module.apiRateLimiter;
     const deploymentRateLimiter: RateLimitMiddleware = build.entry.module.deploymentRateLimiter;
     const engineRateLimiter: RateLimitMiddleware = build.entry.module.engineRateLimiter;
+    const aiGatewayRateLimiter: RateLimitMiddleware = build.entry.module.aiGatewayRateLimiter;
     const otlpRateLimiter: RequestHandler = build.entry.module.otlpRateLimiter;
     const runWithHttpContext: RunWithHttpContextFunction = build.entry.module.runWithHttpContext;
     const tenantContextMiddleware: RequestHandler = build.entry.module.tenantContextMiddleware;
@@ -352,6 +353,7 @@ async function startServer() {
       app.use(bufferRefusalMiddleware);
       app.use(deploymentRateLimiter);
       app.use(engineRateLimiter);
+      app.use(aiGatewayRateLimiter);
       app.use(otlpRateLimiter);
 
       app.use(tenantContextMiddleware);

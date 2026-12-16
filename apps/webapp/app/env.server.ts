@@ -351,6 +351,13 @@ const EnvironmentSchema = z
     AWS_ACCESS_KEY_ID: z.string().optional(),
     AWS_SECRET_ACCESS_KEY: z.string().optional(),
     AWS_SESSION_TOKEN: z.string().optional(),
+    AI_GATEWAY_ENABLED: BoolEnv.default(false),
+    AI_GATEWAY_BEDROCK_REGION: z.string().default("us-east-1"),
+    AI_GATEWAY_BEDROCK_ROLE_ARN: z.string().optional(),
+    AI_GATEWAY_RATE_LIMIT_REFILL_INTERVAL: z.string().default("10s"),
+    AI_GATEWAY_RATE_LIMIT_REFILL_RATE: z.coerce.number().int().default(20),
+    AI_GATEWAY_RATE_LIMIT_MAX: z.coerce.number().int().default(60),
+    AI_GATEWAY_RATE_LIMIT_REJECTION_LOGS_ENABLED: z.string().default("1"),
     AWS_BEARER_TOKEN_BEDROCK: z.string().optional(),
     // Dedicated, non-global credentials for the dashboard agent's Bedrock calls (a
     // Bedrock-invoke-only IAM user). Kept separate from AWS_ACCESS_KEY_ID/etc so
