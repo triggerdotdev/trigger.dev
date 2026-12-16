@@ -912,6 +912,19 @@ function assertGatePartsOrder(parts: ReturnType<typeof queueGatesLuaHelperParts>
 assertGatePartsOrder(QUEUE_GATES_LUA_PARTS);
 assertGatePartsOrder(QUEUE_GATES_PARK_LUA_PARTS);
 
+/**
+ * Whether setting a limit to `next` raises it from the stored `previous` value. No stored value
+ * means no limit, so nothing set over it is a raise.
+ */
+function isLimitRaise(previous: string | null, next: number): boolean {
+  if (previous === null) return false;
+  const previousLimit = Number(previous);
+  return !Number.isFinite(previousLimit) || next > previousLimit;
+}
+
+/** How far the CK dequeue scripts push a sub-queue they refused at its limit (`currentTime + 1000`). */
+const CK_SUBQUEUE_RETRY_MS = 1000;
+
 /** Suffix of the gate-parking variant of a script, e.g. acknowledgeMessageGatePark. */
 const GATE_PARK_SUFFIX = "GatePark";
 /** The park-length buckets of the parking dequeue's reply, in its order (see __parkStats). */
@@ -1768,6 +1781,22 @@ export type RunQueueOptions = {
    * non-finite value keeps the last good setting.
    */
   masterQueueCooloffOverrides?: MasterQueueCooloffRead;
+  /**
+   * Read once at the start of every sweep: whether the sweep acts on the reason the dequeue script
+   * refused (an env at its limit skips the env's other queues for the rest of the sweep; a queue at
+   * its own limit cools off at once, only when slotWakeupsEnabled is on too, since that park relies
+   * on the wake-ups to end early). Absent or undefined: off. A throw keeps the last good value
+   * (off before any). Refusals are counted in runqueue.sweep.refused either way.
+   */
+  masterQueueSkipRefusedEnabled?: () => boolean | undefined;
+  /**
+   * Read per call: whether freeing or raising capacity wakes the queue (schedules its processing
+   * job, which ignores cooloff). Covers releaseAllConcurrency, the dead-letter branch of a nack,
+   * a raised or removed queue limit and a new or raised per-key override. Absent or undefined: off,
+   * which keeps those paths as they were (no wake, no read of the old limit). A throw keeps the
+   * last good value (off before any).
+   */
+  slotWakeupsEnabled?: () => boolean | undefined;
   masterQueueConsumerDequeueCount?: number;
   processWorkerQueueDebounceMs?: number;
   /**
@@ -2079,6 +2108,9 @@ export class RunQueue {
   #baseScripts = new Map<string, string>();
   private _gateSkipAheadExhausted: Counter;
   private _gateParkBlocks: Counter;
+  private _sweepRefused: Counter;
+  #masterQueueSkipRefusedLastGood = false;
+  #slotWakeupsLastGood = false;
   private _gateParkLength: Counter;
   private _gateParkBacklog: Histogram;
   private _dequeueScriptDuration: Histogram;
@@ -2163,6 +2195,12 @@ export class RunQueue {
     this._gateSkipAheadExhausted = this._meter.createCounter("runqueue.gate.skip_ahead_exhausted", {
       description:
         "Dequeue calls that used up their whole read stepping over gate-blocked sub-queues, with more sub-queues still due",
+      unit: "calls",
+      valueType: ValueType.INT,
+    });
+    this._sweepRefused = this._meter.createCounter("runqueue.sweep.refused", {
+      description:
+        "Master queue sweep dequeue calls the script refused at a limit, by reason (env: the env at its limit; queue: the queue at its own limit) and acted (env: masterQueueSkipRefusedEnabled is on, so the sweep skipped the env's remaining queues; queue: that flag and runQueueSlotWakeupsEnabled are on, so the queue was cooled off at once). Concurrency-key queues don't report a reason and aren't counted",
       unit: "calls",
       valueType: ValueType.INT,
     });
@@ -2388,11 +2426,97 @@ export class RunQueue {
     queue: string,
     concurrency: number
   ) {
-    return this.redis.set(this.keys.queueConcurrencyLimitKey(env, queue), concurrency);
+    // Every worker registration re-sets each queue's limit, and only a raise can admit queued
+    // runs, so only a raise wakes the queue. The old limit is read separately so a client that
+    // can write but not read still saves the limit; an unreadable old limit wakes the queue.
+    const key = this.keys.queueConcurrencyLimitKey(env, queue);
+    if (!this.#slotWakeups()) {
+      return this.redis.set(key, concurrency);
+    }
+    const previous = await this.#readPreviousLimit(key);
+    const result = await this.redis.set(key, concurrency);
+    if (previous === undefined || isLimitRaise(previous, concurrency)) {
+      await this.#scheduleQueueAfterLimitChange(env, queue);
+    }
+    return result;
   }
 
   public async removeQueueConcurrencyLimits(env: MinimalAuthenticatedEnvironment, queue: string) {
-    return this.redis.del(this.keys.queueConcurrencyLimitKey(env, queue));
+    // Removing a limit lifts it to unlimited, so it wakes the queue only if a limit was set.
+    const key = this.keys.queueConcurrencyLimitKey(env, queue);
+    if (!this.#slotWakeups()) {
+      return this.redis.del(key);
+    }
+    const previous = await this.#readPreviousLimit(key);
+    const result = await this.redis.del(key);
+    if (previous !== null) {
+      await this.#scheduleQueueAfterLimitChange(env, queue);
+    }
+    return result;
+  }
+
+  /** The stored limit before a change: null when none is set, undefined when it can't be read. */
+  async #readPreviousLimit(key: string): Promise<string | null | undefined> {
+    try {
+      return await this.redis.get(key);
+    } catch (error) {
+      this.logger.warn("Failed to read a limit before changing it", {
+        key,
+        error,
+        service: this.name,
+      });
+      return undefined;
+    }
+  }
+
+  // A raised or removed limit can admit queued runs while the master-queue consumer
+  // has the queue in cooloff. Wake the base queue and its concurrency-key sub-queues: the
+  // limit covers both, and the processing job reaches sub-queues only through the CK wildcard.
+  // A sub-queue refused at its limit is pushed CK_SUBQUEUE_RETRY_MS into the future, so the
+  // CK wake waits that out or it finds nothing due. Keys held by gate parking are not woken here.
+  // The limit is already written, so a failed wake is logged, not thrown; the sweep fills
+  // the slot after cooloff.
+  async #scheduleQueueAfterLimitChange(
+    env: MinimalAuthenticatedEnvironment,
+    queue: string,
+    options: { baseQueue: boolean } = { baseQueue: true }
+  ) {
+    const debounceMs = this.options.processWorkerQueueDebounceMs ?? 500;
+    const ckWildcard = this.keys.queueKey(env, queue, "*");
+    // The delayed CK wake has its own id: enqueueOnce keeps the first job for an id, so sharing
+    // one with the ack, nack and release wakes (immediate or delayed) would let either swallow
+    // the other.
+    const wakes = [
+      {
+        id: `${ckWildcard}:after-limit-change`,
+        queueKey: ckWildcard,
+        delayMs: Math.max(debounceMs, CK_SUBQUEUE_RETRY_MS + 100),
+      },
+    ];
+    if (options.baseQueue) {
+      const baseQueueKey = this.keys.queueKey(env, queue);
+      wakes.unshift({ id: baseQueueKey, queueKey: baseQueueKey, delayMs: debounceMs });
+    }
+
+    for (const { id, queueKey, delayMs } of wakes) {
+      try {
+        await this.worker.enqueueOnce({
+          id,
+          job: "processQueueForWorkerQueue",
+          payload: {
+            queueKey,
+            environmentId: env.id,
+          },
+          availableAt: new Date(Date.now() + delayMs),
+        });
+      } catch (error) {
+        this.logger.warn("Failed to schedule queue processing after a limit change", {
+          queueKey,
+          error,
+          service: this.name,
+        });
+      }
+    }
   }
 
   public async getQueueConcurrencyLimit(env: MinimalAuthenticatedEnvironment, queue: string) {
@@ -2413,12 +2537,19 @@ export class RunQueue {
     concurrency: number,
     ttlSeconds: number
   ) {
-    return this.redis.set(
-      this.keys.queueConcurrencyKeyLimitKey(env, queue, concurrencyKey),
-      concurrency,
-      "EX",
-      ttlSeconds
-    );
+    const key = this.keys.queueConcurrencyKeyLimitKey(env, queue, concurrencyKey);
+    if (!this.#slotWakeups()) {
+      return this.redis.set(key, concurrency, "EX", ttlSeconds);
+    }
+    const previous = await this.#readPreviousLimit(key);
+    const result = await this.redis.set(key, concurrency, "EX", ttlSeconds);
+    // A new or raised override can admit runs on that key's sub-queue; only sub-queues are
+    // affected. Without a previous override the key followed the queue's limit, which this
+    // doesn't read, so a new override always wakes it, as does an unreadable one.
+    if (previous === null || previous === undefined || isLimitRaise(previous, concurrency)) {
+      await this.#scheduleQueueAfterLimitChange(env, queue, { baseQueue: false });
+    }
+    return result;
   }
 
   public async removeQueueConcurrencyKeyLimit(
@@ -3396,6 +3527,48 @@ export class RunQueue {
           [SemanticAttributes.WORKER_QUEUE]: this.#getWorkerQueueFromMessage(message),
         });
 
+        // With slot wake-ups on, a failed wake must not stop the nack or the dead-letter move (the
+        // run has already left its worker queue), so it is logged; the sweep fills the slot after
+        // cooloff. Off, a failure throws before the requeue, as before.
+        const scheduleQueueProcessing = async (catchFailure: boolean) => {
+          if (skipDequeueProcessing) return;
+          // For CK queues, use wildcard dedup so all CKs share one worker queue processing job
+          const dedupQueueKey = message.concurrencyKey
+            ? this.keys.toCkWildcard(message.queue)
+            : message.queue;
+
+          try {
+            // This will move the message to the worker queue so it can be dequeued
+            await this.worker.enqueueOnce({
+              id: dedupQueueKey, // dedupe by environment and base queue
+              job: "processQueueForWorkerQueue",
+              payload: {
+                queueKey: dedupQueueKey,
+                environmentId: message.environmentId,
+              },
+              // Add a small delay to dedupe messages so at most one of these will processed,
+              // every 500ms per queue, concurrency key, and environment
+              availableAt: new Date(
+                Date.now() + (this.options.processWorkerQueueDebounceMs ?? 500)
+              ), // 500ms from now
+            });
+          } catch (error) {
+            if (!catchFailure) throw error;
+            this.logger.warn("nackMessage failed to schedule queue processing", {
+              queue: message.queue,
+              error,
+              service: this.name,
+            });
+          }
+        };
+
+        // With slot wake-ups on, wake before the dead-letter return too: a DLQ'd run frees its
+        // slot. Off, only a requeued run wakes the queue, as before.
+        const wakeOnDeadLetter = this.#slotWakeups();
+        if (wakeOnDeadLetter) {
+          await scheduleQueueProcessing(true);
+        }
+
         if (resetAttemptCount) {
           message.attempt = 0;
         } else if (incrementAttemptCount) {
@@ -3414,24 +3587,8 @@ export class RunQueue {
           message.eligibleAtMs = retryAt ?? Date.now();
         }
 
-        if (!skipDequeueProcessing) {
-          // For CK queues, use wildcard dedup so all CKs share one worker queue processing job
-          const dedupQueueKey = message.concurrencyKey
-            ? this.keys.toCkWildcard(message.queue)
-            : message.queue;
-
-          // This will move the message to the worker queue so it can be dequeued
-          await this.worker.enqueueOnce({
-            id: dedupQueueKey, // dedupe by environment and base queue
-            job: "processQueueForWorkerQueue",
-            payload: {
-              queueKey: dedupQueueKey,
-              environmentId: message.environmentId,
-            },
-            // Add a small delay to dedupe messages so at most one of these will processed,
-            // every 500ms per queue, concurrency key, and environment
-            availableAt: new Date(Date.now() + (this.options.processWorkerQueueDebounceMs ?? 500)), // 500ms from now
-          });
+        if (!wakeOnDeadLetter) {
+          await scheduleQueueProcessing(false);
         }
 
         await this.#callNackMessage({ message, retryAt, skipDequeueProcessing });
@@ -3479,32 +3636,75 @@ export class RunQueue {
         // CK queues route through the Tracked variant so the base-queue
         // runningCounter stays in sync. Non-CK queues keep the original
         // release path — no counter to maintain.
-        if (message.concurrencyKey) {
-          return this.#gateCommand("releaseConcurrencyTracked")(
-            this.keys.queueCurrentConcurrencyKeyFromQueue(message.queue),
-            this.keys.envCurrentConcurrencyKeyFromQueue(message.queue),
-            this.keys.queueCurrentDequeuedKeyFromQueue(message.queue),
-            this.keys.envCurrentDequeuedKeyFromQueue(message.queue),
-            this.keys.queueRunningCounterKeyFromQueue(message.queue),
-            this.keys.ckIndexKeyFromQueue(message.queue),
-            this.keys.queueGroupConcurrencyKeyFromQueue(message.queue),
-            this.keys.messageKey(message.orgId, messageId),
-            messageId,
-            this.options.redis.keyPrefix ?? "",
-            String(this.counterTtlSeconds)
-          );
+        const released = message.concurrencyKey
+          ? await this.#gateCommand("releaseConcurrencyTracked")(
+              this.keys.queueCurrentConcurrencyKeyFromQueue(message.queue),
+              this.keys.envCurrentConcurrencyKeyFromQueue(message.queue),
+              this.keys.queueCurrentDequeuedKeyFromQueue(message.queue),
+              this.keys.envCurrentDequeuedKeyFromQueue(message.queue),
+              this.keys.queueRunningCounterKeyFromQueue(message.queue),
+              this.keys.ckIndexKeyFromQueue(message.queue),
+              this.keys.queueGroupConcurrencyKeyFromQueue(message.queue),
+              this.keys.messageKey(message.orgId, messageId),
+              messageId,
+              this.options.redis.keyPrefix ?? "",
+              String(this.counterTtlSeconds)
+            )
+          : await this.#gateCommand("releaseConcurrency")(
+              this.keys.queueCurrentConcurrencyKeyFromQueue(message.queue),
+              this.keys.envCurrentConcurrencyKeyFromQueue(message.queue),
+              this.keys.queueCurrentDequeuedKeyFromQueue(message.queue),
+              this.keys.envCurrentDequeuedKeyFromQueue(message.queue),
+              this.keys.messageKey(message.orgId, messageId),
+              this.keys.queueGroupConcurrencyKeyFromQueue(message.queue),
+              messageId,
+              this.options.redis.keyPrefix ?? ""
+            );
+
+        // The freed slot can admit a queued sibling now; without this it waits for the
+        // master-queue consumer, which may have the queue in cooloff.
+        const dedupQueueKey = message.concurrencyKey
+          ? this.keys.toCkWildcard(message.queue)
+          : message.queue;
+        const debounceMs = this.options.processWorkerQueueDebounceMs ?? 500;
+        if (!this.#slotWakeups()) {
+          return released;
         }
 
-        return this.#gateCommand("releaseConcurrency")(
-          this.keys.queueCurrentConcurrencyKeyFromQueue(message.queue),
-          this.keys.envCurrentConcurrencyKeyFromQueue(message.queue),
-          this.keys.queueCurrentDequeuedKeyFromQueue(message.queue),
-          this.keys.envCurrentDequeuedKeyFromQueue(message.queue),
-          this.keys.messageKey(message.orgId, messageId),
-          this.keys.queueGroupConcurrencyKeyFromQueue(message.queue),
-          messageId,
-          this.options.redis.keyPrefix ?? ""
-        );
+        try {
+          await this.worker.enqueueOnce({
+            id: dedupQueueKey,
+            job: "processQueueForWorkerQueue",
+            payload: {
+              queueKey: dedupQueueKey,
+              environmentId: message.environmentId,
+            },
+            availableAt: new Date(Date.now() + debounceMs),
+          });
+          // The release doesn't reset the key's sub-queue score, so a key refused at its limit in
+          // the last CK_SUBQUEUE_RETRY_MS is not due yet when the first wake runs. A second wake,
+          // with its own id so neither dedupes the other, runs once that pushback has passed.
+          if (message.concurrencyKey) {
+            await this.worker.enqueueOnce({
+              id: `${dedupQueueKey}:after-retry`,
+              job: "processQueueForWorkerQueue",
+              payload: {
+                queueKey: dedupQueueKey,
+                environmentId: message.environmentId,
+              },
+              availableAt: new Date(Date.now() + Math.max(debounceMs, CK_SUBQUEUE_RETRY_MS + 100)),
+            });
+          }
+        } catch (error) {
+          // The slot is already released; the master-queue consumer fills it after cooloff.
+          this.logger.warn("releaseAllConcurrency failed to schedule queue processing", {
+            queue: message.queue,
+            error,
+            service: this.name,
+          });
+        }
+
+        return released;
       },
       {
         kind: SpanKind.CONSUMER,
@@ -3817,6 +4017,34 @@ export class RunQueue {
       this.options.masterQueueCooloffOverrides,
       this.#masterQueueCooloffState
     );
+  }
+
+  #masterQueueSkipRefused(): boolean {
+    const read = this.options.masterQueueSkipRefusedEnabled;
+    if (!read) return false;
+    try {
+      this.#masterQueueSkipRefusedLastGood = read() === true;
+    } catch (error) {
+      this.logger.error("Failed to read the master queue skip-refused setting", {
+        error,
+        service: this.name,
+      });
+    }
+    return this.#masterQueueSkipRefusedLastGood;
+  }
+
+  #slotWakeups(): boolean {
+    const read = this.options.slotWakeupsEnabled;
+    if (!read) return false;
+    try {
+      this.#slotWakeupsLastGood = read() === true;
+    } catch (error) {
+      this.logger.error("Failed to read the slot wake-ups setting", {
+        error,
+        service: this.name,
+      });
+    }
+    return this.#slotWakeupsLastGood;
   }
 
   async #startMasterQueueConsumer(shard: number) {
@@ -4177,6 +4405,12 @@ export class RunQueue {
         span.setAttribute("cooloff_count_threshold", cooloffCountThreshold);
         span.setAttribute("cooloff_period_ms", cooloffPeriodMs);
 
+        const skipRefused = this.#masterQueueSkipRefused();
+        span.setAttribute("skip_refused_enabled", skipRefused);
+        // Parking a queue after one refusal at its own limit relies on releases, resumes and limit
+        // raises waking it, so it needs the slot wake-ups too. Without them it keeps the ramp.
+        const parkRefusedQueues = skipRefused && this.#slotWakeups();
+
         const result: MasterQueueShardSweepResult = {
           attemptedQueues: 0,
           cooloffSkippedQueues: 0,
@@ -4189,6 +4423,8 @@ export class RunQueue {
         }
 
         let attemptedEnvs = 0;
+        let envThrottledCount = 0;
+        let queueThrottledCount = 0;
 
         for (const env of envQueues) {
           attemptedEnvs++;
@@ -4212,6 +4448,8 @@ export class RunQueue {
 
             result.attemptedQueues++;
 
+            const outcome: { throttled?: "env" | "queue" } = {};
+
             // Attempt to dequeue from this queue
             // Dispatch CK wildcard queues to the CK-aware dequeue path
             const dequeuePromise = this.keys.isCkWildcard(queue)
@@ -4224,6 +4462,7 @@ export class RunQueue {
                   messageQueue: queue,
                   shard,
                   maxCount,
+                  outcome,
                 });
 
             const [error, messages] = await tryCatch(dequeuePromise);
@@ -4246,7 +4485,25 @@ export class RunQueue {
             }
 
             if (messages.length === 0) {
-              if (cooloffState._tag === "normal") {
+              if (outcome.throttled) {
+                this._sweepRefused.add(1, {
+                  reason: outcome.throttled,
+                  acted: outcome.throttled === "queue" ? parkRefusedQueues : skipRefused,
+                });
+              }
+
+              if (parkRefusedQueues && outcome.throttled === "queue") {
+                // At its own limit: skip the consecutive-empties ramp. Ack, nack,
+                // releaseAllConcurrency and limit changes schedule processQueueForWorkerQueue
+                // (which ignores cooloff); for the rest (sweeper ack, repair clear) the
+                // delay is bounded by the cooloff period.
+                queueThrottledCount++;
+                this._queueCooloffStates.set(queue, {
+                  _tag: "cooloff",
+                  cooloffExpiresAt: Date.now() + cooloffPeriodMs,
+                });
+                result.cooloffParkedQueues++;
+              } else if (cooloffState._tag === "normal") {
                 // Count this empty result first, so a threshold of N parks after N empty results.
                 const consecutiveFailures = cooloffState.consecutiveFailures + 1;
 
@@ -4279,6 +4536,12 @@ export class RunQueue {
                 }
               }
 
+              if (skipRefused && outcome.throttled === "env") {
+                // The env is full, so its remaining queues would all return nothing this tick.
+                envThrottledCount++;
+                break;
+              }
+
               continue;
             }
 
@@ -4293,6 +4556,8 @@ export class RunQueue {
         span.setAttribute("messages_dequeued", result.messagesDequeued);
         span.setAttribute("cooloff_skipped_queues", result.cooloffSkippedQueues);
         span.setAttribute("cooloff_parked_queues", result.cooloffParkedQueues);
+        span.setAttribute("env_throttled_count", envThrottledCount);
+        span.setAttribute("queue_throttled_count", queueThrottledCount);
 
         return result;
       },
@@ -4836,10 +5101,13 @@ export class RunQueue {
     messageQueue,
     shard,
     maxCount,
+    outcome,
   }: {
     messageQueue: string;
     shard: number;
     maxCount: number;
+    /** Set to the limit ('env' | 'queue') that made the script return nothing, if any. */
+    outcome?: { throttled?: "env" | "queue" };
   }): Promise<DequeuedMessage[]> {
     return this.#trace("callDequeueMessagesFromQueue", async (span) => {
       span.setAttributes({
@@ -4915,15 +5183,22 @@ export class RunQueue {
       );
 
       /**
-       * Reply is [flatMessages|null, gauge|null, reconcile|null]: emit the gauge (read
-       * atomically inside the script, present on the throttle/empty paths too), meter the
-       * script and any reconcile work, and keep element 0 as the array.
+       * Reply is [flatMessages|null, gauge|null, reconcile|null, pushFailures|null,
+       * throttled|null]: emit the gauge (read atomically inside the script, present on the
+       * throttle/empty paths too), meter the script and any reconcile work and worker-queue
+       * push failures, report which limit ('env' | 'queue') refused an empty call, and keep
+       * element 0 as the array.
        */
       this.#recordDequeueScript(span, "queue", messageQueue, scriptStartedAt, reply?.[2]);
       this.#recordWorkerQueuePushFailures(span, messageQueue, reply?.[3]);
       const gauge = reply?.[1] ?? null;
       if (gauge) this.#emitGauge(messageQueue, gauge);
       const result = reply?.[0] ?? null;
+      const throttled = reply?.[4];
+      if (throttled === "env" || throttled === "queue") {
+        span.setAttribute("throttled", throttled);
+        if (outcome) outcome.throttled = throttled;
+      }
 
       if (!result) {
         span.setAttribute("message_count", 0);
@@ -7083,6 +7358,9 @@ local __reconcile = __reconcileNew(reconcileEnabled, reconcileScanCount, reconci
 local function __qmsample()
 ${QUEUE_METRICS_GAUGE_LUA}
 end
+-- reply[5]: which limit made this call return nothing ('env' | 'queue'), so the
+-- master-queue consumer can stop calling queues that cannot dequeue.
+local __throttled = false
 do
   local __qmret_inner = __qmret
   __qmret = function(r)
@@ -7090,6 +7368,7 @@ do
     local reply = __qmret_inner(r)
     reply[3] = __reconcileReply(__reconcile)
     reply[4] = ${WORKER_QUEUE_PUSH_FAILURES_REPLY_LUA}
+    reply[5] = __throttled
     return reply
   end
 end
@@ -7101,16 +7380,23 @@ local envConcurrencyLimitBurstFactor = tonumber(redis.call('GET', envConcurrency
 local envConcurrencyLimitWithBurstFactor = math.floor(envConcurrencyLimit * envConcurrencyLimitBurstFactor)
 
 if envCurrentConcurrency >= envConcurrencyLimitWithBurstFactor then
+    __throttled = 'env'
     return __qmret(nil)
 end
 
 -- Check current queue concurrency against the limit
 local queueCurrentConcurrency = tonumber(redis.call('SCARD', queueCurrentConcurrencyKey) or '0')
-local queueConcurrencyLimit = math.min(tonumber(redis.call('GET', queueConcurrencyLimitKey) or '1000000'), envConcurrencyLimit)
+local ownQueueConcurrencyLimit = tonumber(redis.call('GET', queueConcurrencyLimitKey) or '1000000')
+local queueConcurrencyLimit = math.min(ownQueueConcurrencyLimit, envConcurrencyLimit)
 local totalQueueConcurrencyLimit = queueConcurrencyLimit
 
 -- Check condition only if concurrencyLimit exists
 if queueCurrentConcurrency >= totalQueueConcurrencyLimit then
+    -- Only the queue's own limit counts as 'queue'. A queue capped by the env's base limit is
+    -- not reported: raising the env limit doesn't wake it, so it keeps the cooloff ramp.
+    if ownQueueConcurrencyLimit <= envConcurrencyLimit then
+        __throttled = 'queue'
+    end
     return __qmret(nil)
 end
 
@@ -8692,10 +8978,10 @@ declare module "@internal/redis" {
       workerQueueKeyPrefix: string,
       metricsEnabled: string,
       callback?: Callback<
-        [string[] | null, number[] | null, number[] | null, [number, string] | null]
+        [string[] | null, number[] | null, number[] | null, [number, string] | null, string | null]
       >
     ): Result<
-      [string[] | null, number[] | null, number[] | null, [number, string] | null],
+      [string[] | null, number[] | null, number[] | null, [number, string] | null, string | null],
       Context
     >;
 

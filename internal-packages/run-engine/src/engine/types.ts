@@ -158,6 +158,8 @@ export type RunEngineOptions = {
     masterQueueCooloffOverrides?: MasterQueueCooloffRead;
     /** Most runs one concurrency key may take per dequeue call. See RunQueueOptions.ckMaxRunsPerKey. */
     ckMaxRunsPerKey?: () => number | undefined;
+    masterQueueSkipRefusedEnabled?: () => boolean | undefined;
+    slotWakeupsEnabled?: () => boolean | undefined;
     masterQueueConsumerDequeueCount?: number;
     workerOptions?: WorkerConcurrencyOptions;
     retryOptions?: RetryOptions;

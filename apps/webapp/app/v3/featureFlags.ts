@@ -94,6 +94,8 @@ export const FEATURE_FLAG = {
   ckDequeueMaxRunsPerKey: "ckDequeueMaxRunsPerKey",
   enqueueFastPathRollout: "enqueueFastPathRollout",
   enqueueFastPathEnabled: "enqueueFastPathEnabled",
+  masterQueueSkipRefusedEnabled: "masterQueueSkipRefusedEnabled",
+  runQueueSlotWakeupsEnabled: "runQueueSlotWakeupsEnabled",
   deployCliVersionEnforcedFrom: "deployCliVersionEnforcedFrom",
   deployKeysBuildEnvVarsOnlyFrom: "deployKeysBuildEnvVarsOnlyFrom",
   deployNowEnabled: "deployNowEnabled",
@@ -373,6 +375,15 @@ export const FeatureFlagCatalog = {
   // that true does not turn the fast path on for runs moved to a compute backing group that has
   // it off.
   [FEATURE_FLAG.enqueueFastPathEnabled]: z.boolean(),
+  // Global only, read once per master queue sweep. On: an env at its limit is skipped for the rest
+  // of the sweep, and, with runQueueSlotWakeupsEnabled also on, a queue the dequeue script refused
+  // at its own limit cools off at once. Unset or false: off. Strict boolean, so the string "false"
+  // can't turn it on.
+  [FEATURE_FLAG.masterQueueSkipRefusedEnabled]: z.boolean(),
+  // Global only, read per call. On: releasing a run's concurrency, dead-lettering it, raising or
+  // removing a queue limit and a new or raised per-key override wake the queue's processing job.
+  // Unset or false: off, so those paths add no run queue calls. Strict boolean.
+  [FEATURE_FLAG.runQueueSlotWakeupsEnabled]: z.boolean(),
   // Moves DEPLOY_MIN_CLI_VERSION_ENFORCED_FROM later for one org; an earlier date is ignored.
   [FEATURE_FLAG.deployCliVersionEnforcedFrom]: z.string().datetime({ offset: true }),
   // Moves DEPLOY_KEYS_BUILD_ENVVARS_ONLY_FROM later for one org; an earlier date is ignored.
@@ -493,6 +504,9 @@ export const ORG_LOCKED_FLAGS: FeatureFlagKey[] = [
   FEATURE_FLAG.ckDequeueMaxRunsPerKey,
   // Read per trigger from the global flag snapshot only.
   FEATURE_FLAG.enqueueFastPathRollout,
+  FEATURE_FLAG.masterQueueSkipRefusedEnabled,
+  // Read per release, nack and limit change from the global flag snapshot only.
+  FEATURE_FLAG.runQueueSlotWakeupsEnabled,
   // Read per deploy access check from the global flag snapshot only.
   FEATURE_FLAG.computeOnlyDeploys,
   FEATURE_FLAG.hasRemoteMcpEndpoints,
@@ -526,6 +540,8 @@ export const ORG_LOCKED_FLAG_EFFECT: Partial<Record<FeatureFlagKey, OrgLockedFla
   [FEATURE_FLAG.masterQueueCooloffPeriodMs]: "ignored",
   [FEATURE_FLAG.ckDequeueMaxRunsPerKey]: "ignored",
   [FEATURE_FLAG.enqueueFastPathRollout]: "ignored",
+  [FEATURE_FLAG.masterQueueSkipRefusedEnabled]: "ignored",
+  [FEATURE_FLAG.runQueueSlotWakeupsEnabled]: "ignored",
   [FEATURE_FLAG.computeOnlyDeploys]: "ignored",
   [FEATURE_FLAG.hasRemoteMcpEndpoints]: "ignored",
   [FEATURE_FLAG.runOpsMintKindPrev]: "derived",

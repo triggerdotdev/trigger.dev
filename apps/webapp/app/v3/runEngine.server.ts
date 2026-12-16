@@ -198,6 +198,12 @@ function createRunEngine() {
       // Read on every concurrency-key dequeue from the in-memory flag snapshot. Unset takes one
       // run a key per call.
       ckMaxRunsPerKey: () => globalFlagsRegistry.current()?.[FEATURE_FLAG.ckDequeueMaxRunsPerKey],
+      // Off until the global flag is set, read once per sweep from the in-memory flag snapshot.
+      masterQueueSkipRefusedEnabled: () =>
+        globalFlagsRegistry.current()?.[FEATURE_FLAG.masterQueueSkipRefusedEnabled] ?? false,
+      // Off until the global flag is set, read per call from the in-memory flag snapshot.
+      slotWakeupsEnabled: () =>
+        globalFlagsRegistry.current()?.[FEATURE_FLAG.runQueueSlotWakeupsEnabled] ?? false,
       masterQueueConsumerDequeueCount: env.RUN_ENGINE_MASTER_QUEUE_CONSUMER_DEQUEUE_COUNT,
       concurrencySweeper: {
         scanSchedule: env.RUN_ENGINE_CONCURRENCY_SWEEPER_SCAN_SCHEDULE,
