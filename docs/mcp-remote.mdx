@@ -249,6 +249,8 @@ A [personal access token](#connect-with-a-personal-access-token) has no scopes. 
 
 A connected AI client receives the data its tool calls return, within your permissions and the connection's scopes. Depending on the tools it uses, this can include run payloads and outputs, metadata, logs and spans (which can contain prompts and model output), session transcripts, prompt templates, and error messages. Every call that returns your data is checked against your role in the organization and, for an OAuth connection, the scopes you approved. Once returned, the data is handled under the AI client's own privacy and data retention policies.
 
+Data that an AI client receives is covered by your agreement with that AI vendor, not by your agreement with Trigger.dev, including our Data Processing Agreement and any Business Associate Agreement. Only connect AI clients your organization has approved for the data your tasks handle.
+
 Tools don't return environment variable values or stored webhook signing secrets. Three tools handle a secret, and all three always ask first: `generate_webhook_secret` and `generate_webhook_verify_token` return the new value once, and `set_webhook_secret` passes the secret you give it through the assistant.
 
 ## When access is refused

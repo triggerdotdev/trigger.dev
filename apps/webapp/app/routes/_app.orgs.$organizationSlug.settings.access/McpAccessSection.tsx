@@ -11,6 +11,8 @@ import {
   SettingsRow,
 } from "~/components/primitives/SettingsLayout";
 import { Switch } from "~/components/primitives/Switch";
+import { TextLink } from "~/components/primitives/TextLink";
+import { docsPath } from "~/utils/pathBuilder";
 import {
   Table,
   TableBlankRow,
@@ -157,6 +159,14 @@ function AllowMcpRow({
               "When off, every call to the remote MCP server in this organization is refused. The local trigger MCP server uses the API with a personal access token and is not affected."
             }
           />
+        </>
+      }
+      description={
+        <>
+          AI clients your members connect can read your project data.{" "}
+          <TextLink href={docsPath("mcp-remote#data-access-and-privacy")} target="_blank">
+            Learn more
+          </TextLink>
         </>
       }
       action={

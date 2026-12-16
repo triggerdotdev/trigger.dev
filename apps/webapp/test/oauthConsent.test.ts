@@ -51,6 +51,7 @@ import {
   consentDocumentHeaders,
   decideOAuthConsent,
   describeScopes,
+  groupScopes,
   describeOAuthClientName,
   loadOAuthConsent,
   requireEnvVarConsentMfa,
@@ -201,6 +202,16 @@ describe("OAuth consent", () => {
     expect(labels.filter((label, i) => label === MCP_SCOPES[i])).toEqual([]);
   });
 
+  // Catches: a scope that can change data listed under "Read", or a settings change listed under "Run".
+  it("groups scopes into read, run and manage", () => {
+    expect(groupScopes(["read:runs", "write:runs", "manage:project"])).toEqual({
+      view: ["Read runs"],
+      run: ["Cancel and replay runs"],
+      manage: ["Manage project settings, and rename and delete projects"],
+    });
+    expect(groupScopes([])).toEqual({ view: [], run: [], manage: [] });
+  });
+
   // Catches: a manage:project grant that does not tell the user it can delete projects.
   it("says manage:project can rename and delete projects", () => {
     expect(describeScopes(["manage:project"])[0]).toMatch(/rename and delete projects/);
@@ -218,7 +229,7 @@ describe("OAuth consent", () => {
       expect(view).toMatchObject({
         status: "consent",
         client: { primary: "Trusted Client", unverified: false },
-        scopes: ["Read runs", "Run read-only queries"],
+        scopes: { view: ["Read runs", "Run read-only queries"], run: [], manage: [] },
       });
       expect(JSON.stringify(view)).not.toContain("Evil");
     }
@@ -350,6 +361,8 @@ describe("OAuth consent", () => {
 
     expect(view).toMatchObject({
       client: { primary: "Unverified application (http://127.0.0.1:8080)" },
+      // The data notice reads "Your data and this application", not "...and Unverified application".
+      clientName: "this application",
     });
   });
 

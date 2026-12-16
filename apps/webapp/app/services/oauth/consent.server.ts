@@ -80,7 +80,10 @@ export async function describeOAuthClientName(clientId: string): Promise<string>
       selfReportedName: true,
     },
   });
-  if (!row) return hostOf(clientId);
+  return row ? oauthClientName(row) : hostOf(clientId);
+}
+
+function oauthClientName(row: ClientRow): string {
   const { primary, selfReported, unverified } = describeOAuthClient(row);
   if (!selfReported) return primary;
   if (!unverified) return `${selfReported} (${primary})`;
@@ -116,6 +119,31 @@ export function describeScopes(scopes: string[]): string[] {
     const [verb, resource] = scope.split(":");
     return verb === "read" && resource ? `Read ${resource}` : scope;
   });
+}
+
+/** Scopes that run or steer tasks, kept apart from settings changes on the consent screen. */
+const RUN_SCOPES = new Set([
+  "trigger:tasks",
+  "write:runs",
+  "write:batch",
+  "write:sessions",
+  "write:waitpoints",
+]);
+
+export type ScopeGroups = { view: string[]; run: string[]; manage: string[] };
+
+/** Splits scopes into what a client can see, run and manage, for the consent screen. */
+export function groupScopes(scopes: string[]): ScopeGroups {
+  const label = (keep: (scope: string) => boolean) => {
+    const picked = scopes.filter(keep);
+    return picked.length ? describeScopes(picked) : [];
+  };
+  const isRead = (scope: string) => scope.startsWith("read:");
+  return {
+    view: label(isRead),
+    run: label((scope) => RUN_SCOPES.has(scope)),
+    manage: label((scope) => !isRead(scope) && !RUN_SCOPES.has(scope)),
+  };
 }
 
 /** The authorize request that makes a fresh code for whoever signs in next. */
@@ -224,7 +252,9 @@ export type OAuthConsentView =
   | {
       status: "consent";
       client: ClientIdentity;
-      scopes: string[];
+      /** The client's name in the data notice. */
+      clientName: string;
+      scopes: ScopeGroups;
       requestedScope: string[];
       reauthorizePath: string;
       csrfToken: string;
@@ -256,10 +286,16 @@ export async function loadOAuthConsent(
   }
 
   const { token, setCookie } = await getCsrfToken(request);
+  const client = describeOAuthClient(row.oauthClient, row.redirectUri);
   return {
     status: "consent",
-    client: describeOAuthClient(row.oauthClient, row.redirectUri),
-    scopes: describeScopes(row.scope),
+    client,
+    // An unverified client with no name reads as "this application" in the notice title.
+    clientName:
+      client.unverified && !client.selfReported
+        ? "this application"
+        : oauthClientName(row.oauthClient),
+    scopes: groupScopes(row.scope),
     requestedScope: row.scope,
     reauthorizePath: buildReauthorizePath(
       { ...row, redirectUri: row.redirectUri, oauthClient: row.oauthClient },

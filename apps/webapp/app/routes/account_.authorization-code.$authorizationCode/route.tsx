@@ -1,3 +1,4 @@
+import { Cog6ToothIcon, EyeIcon, PlayCircleIcon } from "@heroicons/react/20/solid";
 import { CheckCircleIcon } from "@heroicons/react/24/solid";
 import { Form } from "@remix-run/react";
 import { useState } from "react";
@@ -10,6 +11,12 @@ import { redirect } from "@remix-run/server-runtime";
 import { typedjson, useTypedActionData, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
 import { LoginPageLayout } from "~/components/LoginPageLayout";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "~/components/primitives/Accordion";
 import { Button } from "~/components/primitives/Buttons";
 import { Callout } from "~/components/primitives/Callout";
 import { CheckboxWithLabel } from "~/components/primitives/Checkbox";
@@ -31,6 +38,7 @@ import {
   decideOAuthConsent,
   loadOAuthConsent,
   requireEnvVarConsentMfa,
+  type ScopeGroups,
 } from "~/services/oauth/consent.server";
 import {
   createPersonalAccessTokenFromAuthorizationCode,
@@ -40,10 +48,11 @@ import { getIpLocation } from "~/services/platform.v3.server";
 import { scheduleEmail } from "~/services/scheduleEmail.server";
 import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { consentPath } from "~/services/oauth/authorize.server";
-import { cn } from "~/utils/cn";
 import { requireUser } from "~/services/session.server";
 import { extractClientIp } from "~/utils/extractClientIp.server";
+import { cn } from "~/utils/cn";
 import { pageMeta } from "~/utils/pageTitle";
+import { docsPath } from "~/utils/pathBuilder";
 
 export const meta = pageMeta("Authorize login");
 
@@ -101,6 +110,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       {
         status: "oauth-consent" as const,
         client: oauth.client,
+        clientName: oauth.clientName,
         scopes: oauth.scopes,
         csrfToken: oauth.csrfToken,
         account: { email: user.email, name: user.displayName ?? user.name },
@@ -411,77 +421,157 @@ function OAuthInvalid({ impersonating }: { impersonating: boolean }) {
 
 function OAuthConsent({
   client,
+  clientName,
   scopes,
   csrfToken,
   account,
   switchAccountUrl,
 }: {
   client: { primary: string; unverified: boolean; selfReported?: string };
-  scopes: string[];
+  clientName: string;
+  scopes: ScopeGroups;
   csrfToken: string;
   account: { email: string; name?: string | null };
   switchAccountUrl: string;
 }) {
+  const groups = scopeGroups.filter(({ key }) => scopes[key].length > 0);
+
   return (
-    <div className="flex flex-col gap-4">
-      <Header1 className="pb-4 font-semibold leading-tight whitespace-nowrap text-2xl">
-        Authorize application
-      </Header1>
-      <Paragraph>
-        <span className="font-medium text-text-bright">{client.primary}</span> wants to access your
-        Trigger.dev account.
-      </Paragraph>
-      {client.selfReported && (
-        <Paragraph variant="small">Self-reported name: "{client.selfReported}"</Paragraph>
-      )}
+    <div className="flex w-full max-w-2xl flex-col gap-4">
+      <div className="flex flex-col gap-1">
+        <Paragraph variant="small/bright" className="font-medium" translate="no">
+          {client.primary}
+          {client.selfReported && (
+            <span className="font-normal text-text-dimmed">
+              {" "}
+              · calls itself "{client.selfReported}"
+            </span>
+          )}
+        </Paragraph>
+        <Header1 className="text-xl font-semibold leading-tight">
+          Authorize access to Trigger.dev
+        </Header1>
+      </div>
       {client.unverified && (
         <Callout variant="warning">
-          This application is not verified. Only continue if you started this yourself.
+          We can't confirm who made this app. Only continue if you just tried to connect it and you
+          recognize the address above.
         </Callout>
       )}
-      <div className="flex flex-col gap-3 rounded-md border border-grid-bright p-3">
-        <div>
-          <Paragraph variant="small">Signed in as</Paragraph>
-          <Paragraph variant="base/bright" className="font-medium">
+      <div className="flex items-center justify-between gap-3 rounded-md border border-grid-bright px-3 py-2">
+        <div className="min-w-0">
+          <Paragraph variant="extra-small">Signed in as</Paragraph>
+          <Paragraph variant="small/bright" className="truncate">
             {account.email}
-          </Paragraph>
-          {account.name && <Paragraph variant="small">{account.name}</Paragraph>}
-          <Paragraph variant="extra-small">
-            Not you? <TextLink href={switchAccountUrl}>Switch account</TextLink>
+            {account.name && <span className="text-text-dimmed"> · {account.name}</span>}
           </Paragraph>
         </div>
-        <div>
-          <Paragraph variant="small">This will allow it to:</Paragraph>
-          <ul
-            className={cn(
-              "mt-1 list-inside list-disc text-sm text-text-bright",
-              scopes.length > 8 && "sm:columns-2"
-            )}
-          >
-            {scopes.map((scope) => (
-              <li key={scope} className="break-inside-avoid">
-                {scope}
-              </li>
-            ))}
-          </ul>
-          <Paragraph variant="extra-small" className="mt-2">
-            Organization owners and admins can change when tools ask for confirmation, or turn off
-            MCP access, in Organization settings → Access.
-          </Paragraph>
-        </div>
+        <TextLink href={switchAccountUrl} className="shrink-0 text-xs">
+          Switch account
+        </TextLink>
       </div>
-      <Paragraph variant="extra-small">
-        Approving creates an access token that you can review and revoke in your account settings.
-      </Paragraph>
+      <div className="flex flex-col gap-3">
+        {groups.length === 0 && <ScopeList scopes={["Default access for this application"]} />}
+        <Accordion
+          type="multiple"
+          defaultValue={groups.map(({ key }) => key)}
+          className="flex flex-col gap-2"
+        >
+          {groups.map(({ key, icon, title }) => (
+            <AccordionItem key={key} value={key}>
+              <AccordionTrigger leadingIcon={icon} leadingIconClassName="size-4 text-text-dimmed">
+                {title}
+              </AccordionTrigger>
+              <AccordionContent className="py-2">
+                <ScopeList scopes={scopes[key]} columns />
+              </AccordionContent>
+            </AccordionItem>
+          ))}
+        </Accordion>
+      </div>
       <Form method="post" className="flex flex-col gap-3">
         <input type="hidden" name="csrfToken" value={csrfToken} />
-        <Button type="submit" name="decision" value="approve" variant="primary/large" fullWidth>
-          Authorize
-        </Button>
-        <Button type="submit" name="decision" value="deny" variant="secondary/large" fullWidth>
-          Deny
-        </Button>
+        <section className="rounded-md border border-grid-bright p-3">
+          <Paragraph variant="extra-small">
+            Project data{" "}
+            <span className="text-text-bright" translate="no">
+              {clientName}
+            </span>{" "}
+            reads is covered by your agreement with its provider, not with Trigger.dev. Only connect
+            AI tools your organization trusts with it.
+          </Paragraph>
+        </section>
+        <div className="flex flex-col-reverse gap-3 sm:flex-row">
+          <Button type="submit" name="decision" value="deny" variant="secondary/large" fullWidth>
+            Deny
+          </Button>
+          <Button type="submit" name="decision" value="approve" variant="primary/large" fullWidth>
+            Authorize
+          </Button>
+        </div>
       </Form>
+      <div className="flex flex-col gap-1">
+        <Paragraph variant="extra-small">
+          Approving creates an access token that you can review and revoke in your account settings.
+        </Paragraph>
+        <Paragraph variant="extra-small">
+          Owners and admins of each organization choose which tools ask first, or can turn off MCP
+          access, in their{" "}
+          <TextLink href={docsPath("mcp-remote#organization-access-settings")} target="_blank">
+            organization settings
+          </TextLink>
+          .
+        </Paragraph>
+      </div>
+    </div>
+  );
+}
+
+const scopeGroups: {
+  key: keyof ScopeGroups;
+  icon: typeof EyeIcon;
+  title: string;
+}[] = [
+  {
+    key: "view",
+    icon: EyeIcon,
+    title: "Read your projects",
+  },
+  {
+    key: "run",
+    icon: PlayCircleIcon,
+    title: "Run and control tasks",
+  },
+  {
+    key: "manage",
+    icon: Cog6ToothIcon,
+    title: "Manage your projects",
+  },
+];
+
+function ScopeList({
+  scopes,
+  className,
+  columns = false,
+}: {
+  scopes: string[];
+  className?: string;
+  columns?: boolean;
+}) {
+  return (
+    <div className={className}>
+      <ul
+        className={cn(
+          "list-outside list-disc pl-4 text-xs text-text-bright marker:text-text-dimmed",
+          columns && "gap-x-6 sm:columns-2 md:columns-4"
+        )}
+      >
+        {scopes.map((scope) => (
+          <li key={scope} className="break-inside-avoid">
+            {scope}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
