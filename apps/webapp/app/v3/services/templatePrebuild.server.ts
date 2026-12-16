@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { Agent } from "undici";
 import { z } from "zod";
 import { getMeter, type Meter } from "@internal/tracing";
 import { machineNameOf, RetryOptions, type MachinePresetName } from "@trigger.dev/core/v3";
@@ -159,15 +160,18 @@ export type TemplateBuilderConfig = {
   rolloutMode: Exclude<TemplatePrebuildMode, "skip">;
   /** Worker groups that are their own compute backing (see selfBackingWorkerGroups). */
   mixedRuntimeWorkerGroups: readonly string[];
-  /** Mean wait before retrying a 429 (no free build slot) or 504 (build outlasted the proxy). */
+  /** Override the mean delay for both retryable responses in tests. */
   busyRetryMs?: number;
   /** Ask for the deployment's warmed snapshot (no `no_snap`), which the builder builds before it replies. */
   deploySnapshots?: boolean;
 };
 
-// About one build: a builder with every slot taken refuses at once, so a slot frees up as a
-// build ends. node-proxy drops fcrun's Retry-After, so the wait is fixed here.
-const BUSY_RETRY_MS = 30_000;
+const INITIAL_SLOT_RETRY_MS = 2_000;
+const MAX_SLOT_RETRY_MS = 16_000;
+const GATEWAY_TIMEOUT_RETRY_MS = 30_000;
+
+// A new TCP connection lets the load balancer choose another builder for each retry.
+const retryDispatcher = new Agent({ pipelining: 0 });
 
 export type TemplateCreateRequest = {
   image: string;
@@ -997,6 +1001,7 @@ export class TemplatePrebuildService {
       const post = () =>
         fetch(new URL("/templates", this.config.url).toString(), {
           method: "POST",
+          ...(busyRetries > 0 && { dispatcher: retryDispatcher }),
           headers: {
             "Content-Type": "application/json",
             ...(this.config.token ? { Authorization: `Bearer ${this.config.token}` } : {}),
@@ -1006,17 +1011,24 @@ export class TemplatePrebuildService {
         });
       let response = await post();
       let text = await response.text();
-      // Retried while the budget allows. A 429 means the builder started nothing. A 504 is
-      // node-proxy giving up on a build that carries on, so asking again joins or finds it. Both
-      // wait first, so a gateway answering 504 at once is not hammered.
+      // A 429 started no work. After a 504 the original build may still be running.
+      let slotRetryMs = INITIAL_SLOT_RETRY_MS;
       while (response.status === 429 || response.status === 504) {
-        const wait = (this.config.busyRetryMs ?? BUSY_RETRY_MS) * (0.5 + Math.random());
+        const delay = response.status === 429 ? slotRetryMs : GATEWAY_TIMEOUT_RETRY_MS;
+        const wait = (this.config.busyRetryMs ?? delay) * (0.5 + Math.random());
         if (remaining() <= wait) {
           break;
         }
         const waitStartedAt = performance.now();
         await sleep(wait);
         busyWaitMs += performance.now() - waitStartedAt;
+        if (remaining() <= 0) {
+          break;
+        }
+        slotRetryMs =
+          response.status === 429
+            ? Math.min(slotRetryMs * 2, MAX_SLOT_RETRY_MS)
+            : INITIAL_SLOT_RETRY_MS;
         busyRetries++;
         this.telemetry.busyRetries.add(1, { mode, status: response.status });
         response = await post();

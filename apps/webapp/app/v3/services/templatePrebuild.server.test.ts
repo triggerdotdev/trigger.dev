@@ -1269,7 +1269,7 @@ describe("requestBuilds", () => {
     }
   );
 
-  postgresTest("reports a 429 from the builder as rate_limited", async ({ prisma }) => {
+  postgresTest("reports rate_limited when a retry exceeds the budget", async ({ prisma }) => {
     const server = await builder(reply(429, { error: "slow down" }));
     const metrics = createInMemoryMetrics();
     try {
@@ -1280,7 +1280,7 @@ describe("requestBuilds", () => {
       });
       const service = new TemplatePrebuildService(
         prisma,
-        config({ url: server.url }),
+        config({ url: server.url, timeoutMs: 500 }),
         undefined,
         templatePrebuildTelemetry(metrics.meter)
       );
@@ -1310,8 +1310,10 @@ describe("requestBuilds", () => {
 
   postgresTest("records each re-POST after a 429 or 504 response", async ({ prisma }) => {
     const metrics = createInMemoryMetrics();
+    const sockets = new Set<IncomingMessage["socket"]>();
     const replies = [reply(429, { code: "busy" }), reply(504, { error: "gateway timeout" })];
     const server = await builder((req, body, res) => {
+      sockets.add(req.socket);
       (replies.shift() ?? reply(201, { template_id: TEMPLATE_KEY, template_source: "built" }))(
         req,
         body,
@@ -1342,6 +1344,7 @@ describe("requestBuilds", () => {
       expect(result).toMatchObject({ mode: "wait", outcome: "built", busyRetries: 2 });
       expect(await storedTemplateKey(prisma, row.id)).toBe(TEMPLATE_KEY);
       expect(server.requests).toHaveLength(3);
+      expect(sockets.size).toBe(3);
       const points = (await metrics.getMetrics())
         .at(-1)
         ?.scopeMetrics.flatMap(({ metrics }) => metrics);

@@ -993,6 +993,9 @@ importers:
       tw-animate-css:
         specifier: ^1.4.0
         version: 1.4.0
+      undici:
+        specifier: ^6.29.1
+        version: 6.29.1
       util:
         specifier: ^0.12.5
         version: 0.12.5
