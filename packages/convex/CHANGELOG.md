@@ -1,5 +1,9 @@
 # @trigger.dev/convex
 
+## 4.9.10
+
+No changes in this release.
+
 ## 4.9.9
 
 No changes in this release.
