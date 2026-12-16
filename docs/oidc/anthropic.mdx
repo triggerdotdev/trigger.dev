@@ -27,7 +27,7 @@ Go to the [OIDC](https://cloud.trigger.dev/_/oidc) page for your Trigger.dev env
     Confirm that the discovery document and JWKS are reachable from the public internet, then continue. The Console fetches your signing keys at this step.
   </Step>
   <Step title="Federation rule">
-    Name the rule, then paste the **complete subject copied from the dashboard** into **Subject (sub) claim**. Leave **Additional claim condition** blank.
+    Name the rule, then paste the **complete subject copied from the dashboard** into **Subject (sub) claim**. Leave **Additional claim condition** blank, or use it to [restrict the rule to one task](#restrict-access-to-a-single-task).
 
     Under **Enable in workspaces**, select a single workspace. Tokens minted by the rule are billed to it and follow its rate limits.
 
@@ -42,6 +42,16 @@ Go to the [OIDC](https://cloud.trigger.dev/_/oidc) page for your Trigger.dev env
 </Steps>
 
 Anthropic requires the audience `https://api.anthropic.com`, so request that audience when minting tokens for this rule.
+
+### Restrict access to a single task
+
+The subject identifies an environment, so by default **every task in that environment** can use the rule. To allow only one task, set **Additional claim condition** on the rule to a [CEL](https://platform.claude.com/docs/en/manage-claude/wif-reference#rule-matching-semantics) expression that checks the `task_id` [claim](/oidc#token-claims):
+
+```text
+claims.task_id == "summarize"
+```
+
+Use the task's `id`, not its export name. Anthropic requires the subject and the condition to match. Renaming the task's `id` causes the exchange to fail until you update the condition.
 
 ## Store the IDs
 

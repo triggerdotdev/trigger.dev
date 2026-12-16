@@ -16,7 +16,7 @@ In the receiving service:
 
 1. Register your organization's issuer, `https://oidc.trigger.dev/YOUR_ORG_SLUG`, using its [discovery endpoint](/oidc#how-tokens-work) or signing keys as required.
 2. Configure the expected audience. Use the service's required value, or choose one if it allows you to.
-3. Restrict access to the exact environment subject, directly or through the service's identity-mapping rules.
+3. Restrict access to the exact environment subject, directly or through the service's identity-mapping rules. To limit access to one task, also require the `task_id` claim to equal the task's `id`, if the service can match custom claims. See [token claims](/oidc#token-claims).
 4. Grant the identity only the permissions your task needs.
 
 The service must verify the signature, issuer, audience, and expiry, and enforce the subject restriction. Trusting the issuer and audience alone does not isolate access to one environment.

@@ -34,6 +34,28 @@ vault write auth/trigger/role/trigger-production \
 
 `bound_audiences` is the audience your task requests; `vault` is an example, any value works if both sides match. See the [JWT auth API](https://developer.hashicorp.com/vault/api-docs/auth/jwt#create-update-role) for every role option.
 
+### Restrict access to a single task
+
+The subject identifies an environment, so by default **every task in that environment** can log in with the role. To allow only one task, rewrite the role with `bound_claims` set to the `task_id` [claim](/oidc#token-claims). `bound_claims` is a map, so pass the role as JSON:
+
+```bash
+vault write auth/trigger/role/trigger-production - <<EOF
+{
+  "role_type": "jwt",
+  "bound_audiences": ["vault"],
+  "bound_subject": "YOUR_ENVIRONMENT_SUBJECT",
+  "bound_claims": { "task_id": "read-from-vault" },
+  "user_claim": "sub",
+  "token_policies": ["trigger-production"],
+  "token_ttl": "15m"
+}
+EOF
+```
+
+This replaces the environment-wide role of the same name, so the task below logs in unchanged and other tasks in the environment are refused. If other tasks need the role's policy too, give each its own role with its own `bound_claims` and policy rather than keeping a role without `bound_claims`.
+
+Use the task's `id`, not its export name. Vault requires the subject and every bound claim to match. Renaming the task's `id` causes login to fail until you update the role.
+
 ## Read a secret in your task
 
 ```ts /trigger/read-from-vault.ts

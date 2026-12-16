@@ -60,11 +60,11 @@ Subjects have this format:
 org:YOUR_ORG_ID:project:YOUR_PROJECT_REF:env:ENVIRONMENT_TYPE:ENVIRONMENT_SLUG
 ```
 
-Copy the full subject rather than constructing it. For Preview environments, it uses the individual environment's persisted slug, not a branch display name. The subject stays the same across integrations and identifies every task in that environment, not an individual task.
+Copy the full subject rather than constructing it. For Preview environments, it uses the individual environment's persisted slug, not a branch display name. The subject stays the same across integrations and identifies every task in that environment, not an individual task. To restrict access to one task, also match the `task_id` claim. See [Restrict access to one task](#restrict-access-to-one-task).
 
 ## How tokens work
 
-Tokens are signed with `RS256` and expire after five minutes. They include the issuer, subject, audience, issue time (`iat`), and expiry (`exp`). Credentials issued by the receiving service can have a different lifetime.
+Tokens are signed with `RS256` and expire after five minutes. They include the issuer, subject, audience, issue time (`iat`), expiry (`exp`), a unique token ID (`jti`), and the [claims below](#token-claims). Credentials issued by the receiving service can have a different lifetime.
 
 Services can discover your organization's issuer at:
 
@@ -75,3 +75,37 @@ https://oidc.trigger.dev/YOUR_ORG_SLUG/.well-known/openid-configuration
 Public signing keys are available at `https://oidc.trigger.dev/YOUR_ORG_SLUG/.well-known/jwks.json`. Configure the service to validate the token's signature, issuer, audience, expiry, and authorized subject. Merely decoding a token does not verify it.
 
 Keep tokens and credentials within the executing run. Do not log them, return them as task output, or silently fall back to static credentials if OIDC fails in a deployed environment. OIDC tokens for external services cannot be used to call Trigger.dev APIs.
+
+## Token claims
+
+Trigger.dev adds these claims to every token. Their values come from the run that requested the token, which must be the currently executing attempt. They are not taken from the task payload or from the options passed to `auth.getOIDCToken()`, so a task cannot request a token that carries another task's values.
+
+| Claim              | Value                                                     |
+| ------------------ | --------------------------------------------------------- |
+| `org_id`           | Organization ID                                           |
+| `project_id`       | Project ID                                                |
+| `project_ref`      | Project reference, such as `proj_...`                     |
+| `environment_id`   | Environment ID                                            |
+| `environment_type` | `PRODUCTION`, `STAGING`, or `PREVIEW`                     |
+| `run_id`           | ID of the run that requested the token, such as `run_...` |
+| `attempt`          | Attempt number of that run                                |
+| `task_id`          | The task's `id`, such as `read-from-s3`                   |
+
+The only values a task chooses when requesting a token are:
+
+- `audience`: required. It becomes the token's `aud` claim. Configure the service to accept only the value it expects.
+- `awsSessionTags`: optional, defaults to `false`. When `true`, the token also carries the [AWS session tags](/oidc/aws#session-tags-and-task-level-access) claim, `https://aws.amazon.com/tags`, built from the same verified values. It is only allowed with the audience `sts.amazonaws.com`; requests with any other audience are rejected. The AWS helper sets it when you pass `sessionTags: true`.
+
+### Restrict access to one task
+
+The subject identifies an environment, so a service that only checks the subject gives access to every task in that environment. If the service can also match custom claims, require `task_id` to equal the task's `id` in addition to the exact subject. Only runs of that task then receive access.
+
+The `task_id` value is the `id` passed to `task()`. Renaming the task's `id` breaks the match until you update the service's configuration. This restriction protects against other tasks in the environment, not against people who can deploy: anyone who can deploy to the environment can deploy a task with the same `id`.
+
+| Service         | How to restrict to one task                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------- |
+| AWS             | Trust policies cannot match custom claims. Use [session tags](/oidc/aws#restrict-a-role-to-one-task). |
+| Anthropic       | [Additional claim condition](/oidc/anthropic#restrict-access-to-a-single-task)                        |
+| Google Cloud    | [Attribute condition](/oidc/gcp#restrict-access-to-a-single-task)                                     |
+| HashiCorp Vault | [`bound_claims`](/oidc/vault#restrict-access-to-a-single-task)                                        |
+| Infisical       | [Claims binding](/oidc/infisical#restrict-access-to-a-single-task)                                    |

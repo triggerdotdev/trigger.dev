@@ -57,3 +57,34 @@ export const useSecret = task({
 `siteUrl` defaults to `https://us.infisical.com`. Set it to `https://eu.infisical.com` for EU, or your self-hosted instance's URL. The audience defaults to `siteUrl` without a trailing slash; pass `audience` if your identity expects a different value. Optional `organizationSlug` scopes the session to an **Infisical** organization the identity can access.
 
 The helper returns `{ accessToken, tokenType, expiresAt }` and does not cache tokens. Authenticate inside `run`, and call it again before `expiresAt` if your task needs access for longer than the configured token lifetime.
+
+## Restrict access to a single task
+
+The subject identifies an environment, so by default **every task in that environment** can authenticate as the identity. To allow only one task, add a claim binding for `task_id` in the identity's OIDC Auth settings:
+
+| Infisical field | Value                                                                  |
+| --------------- | ---------------------------------------------------------------------- |
+| **Subject**     | The exact subject copied from the dashboard.                           |
+| **Audiences**   | Your Infisical site URL, for example `https://us.infisical.com`.       |
+| **Claims**      | Key `task_id`, value set to the task's `id`, for example `use-secret`. |
+
+Trigger.dev sets `task_id` from the run that is executing when the token is requested. It does not come from the payload or from options passed to the helper, so another task in the same environment cannot request a token with this value. See [token claims](/oidc#token-claims) for the other claims you can bind.
+
+No code changes are needed. The task authenticates with the same helper as above, and its `id` must match the bound value:
+
+```typescript
+export const useSecret = task({
+  id: "use-secret", // must match the task_id claim binding
+  run: async () => {
+    const { accessToken } = await infisicalAccessToken({
+      identityId: "YOUR_INFISICAL_MACHINE_IDENTITY_ID",
+    });
+    // ...
+  },
+});
+```
+
+- Infisical treats claim values as glob patterns. A task `id` that contains `*`, `?`, `[`, `]`, `{`, or `}` can match other tasks, so bind tasks whose `id` uses only letters, digits, hyphens, and underscores.
+- The binding uses the task's `id`, not the export name. Renaming the task's `id` causes authentication to fail until you update the binding.
+- Each identity's subject covers one environment. Create a separate identity for each environment the task runs in. For Preview environments, you can match all branches in a project with a subject such as `org:YOUR_ORG_ID:project:YOUR_PROJECT_REF:env:PREVIEW:*`.
+- This protects against other tasks in the environment, not against people who can deploy: anyone who can deploy to the environment can deploy a task with the same `id`.

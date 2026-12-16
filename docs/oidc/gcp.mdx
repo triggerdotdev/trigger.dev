@@ -48,6 +48,23 @@ gcloud storage buckets add-iam-policy-binding gs://YOUR_BUCKET \
 
 Some Google APIs don't accept federated principals directly. For those, grant the principal `roles/iam.workloadIdentityUser` on a service account and impersonate it (see `service_account_impersonation_url` below).
 
+### Restrict access to a single task
+
+The subject identifies an environment, so by default **every task in that environment** receives the principal's roles. To allow only one task, add an attribute condition on the `task_id` [claim](/oidc#token-claims) to the provider:
+
+```bash
+gcloud iam workload-identity-pools providers update-oidc trigger-dev \
+  --location="global" \
+  --workload-identity-pool="trigger-dev" \
+  --attribute-condition="assertion.task_id == 'read-from-gcs'"
+```
+
+`--attribute-condition` replaces any condition the provider already has. If it has one, wrap it in parentheses and combine it with the task check, for example `(<existing condition>) && assertion.task_id == 'read-from-gcs'`. Without the parentheses, an existing condition that contains `||` only applies the task check to its last branch.
+
+Google rejects tokens from any other task at the token exchange. The condition applies to every token the provider accepts, and grants to a subject principal apply across all providers in the pool. To give different tasks different access, create a separate pool and provider for each task, each with its own condition, and grant roles to the subject principal in that pool.
+
+Use the task's `id`, not its export name. Renaming the task's `id` causes the exchange to fail until you update the condition.
+
 ## Use the identity in your task
 
 <CodeGroup>
