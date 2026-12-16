@@ -15,9 +15,6 @@ vi.mock("~/v3/services/deployment.server", () => ({
     getDeploySettings = mocks.getDeploySettings;
   },
 }));
-vi.mock("~/services/logger.server", () => ({
-  logger: { info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
 
 import { loader } from "~/routes/api.v1.projects.$projectRef.$env.deploy-settings";
 
