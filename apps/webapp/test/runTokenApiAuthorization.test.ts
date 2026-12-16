@@ -321,7 +321,7 @@ describe("run-token API authorization", () => {
     });
     expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({
-      error: expect.stringContaining(`write:waitpoints:${waitpointId}`),
+      error: expect.stringContaining("write:waitpoints"),
       code: "unauthorized",
       param: "access_token",
       type: "authorization",
@@ -340,9 +340,9 @@ describe("run-token API authorization", () => {
       context: {},
     });
     expect(foreign.status).toBe(403);
-    expect((await foreign.json()).error).toBe(
-      "Unauthorized. Missing permission: write:runs:run_other"
-    );
+    const { error } = await foreign.json();
+    expect(error).toContain("write:runs");
+    expect(error).not.toContain("run_other");
   });
 
   it("rejects run tokens on non-builder envvar and deployment routes and API-key-only auth", async () => {
@@ -1184,6 +1184,8 @@ describe("run-token API authorization", () => {
       const { run } = await seedTestRun(database.prisma, {
         environmentId: environment.id,
         projectId: project.id,
+        runTags: ["private-tag", "another-tag"],
+        withBatch: true,
       });
       return run;
     };
@@ -1213,7 +1215,13 @@ describe("run-token API authorization", () => {
     const input = await load(run.friendlyId, "payload");
     expect(input.status).toBe(200);
     expect(await (await fetch((await input.json()).presignedUrl)).text()).toBe('{"input":true}');
-    expect((await load(other.friendlyId, "payload")).status).toBe(403);
+    const denied = await load(other.friendlyId, "payload");
+    expect(denied.status).toBe(403);
+    const { error } = await denied.json();
+    expect(error).toContain("read:tags");
+    for (const value of [other.friendlyId, other.taskIdentifier, other.batchId, ...other.runTags]) {
+      expect(error).not.toContain(value);
+    }
     expect((await v1.loader(args("GET", storagePath, token))).status).toBe(403);
 
     const result = await v2.action(args("PUT", output, token));

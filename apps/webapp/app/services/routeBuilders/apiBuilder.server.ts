@@ -440,8 +440,7 @@ function isEveryResource(value: unknown): value is EveryResourceAuth {
 type AuthResource = RbacResource | AnyResourceAuth | EveryResourceAuth;
 
 export function scopeAuthorizationError(action: string, resource: AuthResource): string {
-  const describe = (target: RbacResource) =>
-    `${action}:${target.type}${target.id === undefined ? "" : `:${target.id}`}`;
+  const describe = (target: RbacResource) => `${action}:${target.type}`;
   const list = (targets: readonly RbacResource[], separator: string) =>
     [...new Set(targets.map(describe))].join(separator);
   let required: string;
