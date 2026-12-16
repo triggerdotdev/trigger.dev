@@ -32,7 +32,7 @@ const INTERCEPTOR_GRACE_MS = 5_000;
 const INTERCEPTOR_EXIT_TIMEOUT_MS = 10_000;
 const DOCKER_CLEANUP_TIMEOUT_MS = 30_000;
 const cargo = process.env.SECRET_PROXY_CARGO ?? join(homedir(), ".cargo/bin/cargo");
-const toolchain = process.env.SECRET_PROXY_RUST_TOOLCHAIN ?? "1.97.0";
+const toolchain = process.env.SECRET_PROXY_RUST_TOOLCHAIN ?? "1.100.1";
 const fcrunDirectory = fileURLToPath(new URL("../../../../../../compute/fcrun/", import.meta.url));
 const runnerCrd = fileURLToPath(
   new URL(
