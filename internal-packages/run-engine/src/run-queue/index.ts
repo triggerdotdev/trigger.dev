@@ -2982,7 +2982,7 @@ export class RunQueue {
     // We are now using the envCurrentDequeuedKey to track the current "displayed" concurrency of the environment
     // Operationally, we use the envCurrentConcurrencyKey to track the actual concurrency of the environment
     // The currentDequeuedKey is incremented when a message is dequeued from the worker queue,
-    // wherease the currentConcurrencyKey is incremented when a message is dequeued from the message queue and put into the worker queue
+    // whereas the currentConcurrencyKey is incremented when a message is dequeued from the message queue and put into the worker queue
     return this.redis.scard(this.keys.envCurrentDequeuedKey(env));
   }
 

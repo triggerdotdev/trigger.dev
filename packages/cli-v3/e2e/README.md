@@ -87,7 +87,7 @@ This will test your fixture project, and generate outputs in the `packages/cli-v
 3. Add an empty `pnpm-workspace.yaml` in your `packages/cli-v3/e2e/fixtures/<fixture-name>` folder.
 
    This is necessary to prevent the Trigger.dev monorepo from handling this project.
-   Please check https://github.com/pnpm/pnpm/issues/2412 for more inforation.
+   Please check https://github.com/pnpm/pnpm/issues/2412 for more information.
 
 4. Add an empty `yarn.lock` in your fixture folder.
 

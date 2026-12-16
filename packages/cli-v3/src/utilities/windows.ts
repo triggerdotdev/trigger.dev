@@ -82,7 +82,7 @@ const wrappedClackSpinner = () => {
   };
 };
 
-// This will become unecessary with the next clack release, the bug was fixed here:
+// This will become unnecessary with the next clack release, the bug was fixed here:
 // https://github.com/natemoo-re/clack/pull/182
 const ballmerSpinner = () => ({
   start: (msg?: string): void => {
