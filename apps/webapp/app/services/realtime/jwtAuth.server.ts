@@ -16,6 +16,7 @@ import {
   sourceOrganizationAccessTokens,
   sourcePersonalAccessTokens,
 } from "~/services/publicTokenSubject.server";
+import { recordRootKeyDependency } from "~/services/rootKeyUsage.server";
 import type { AuthenticatedEnvironment } from "../apiAuth.server";
 
 type ValidatePublicJwtKeySuccess = {
@@ -132,6 +133,8 @@ export async function validatePublicJwtKey(token: string): Promise<ValidatePubli
         "Public Access Token is invalid. See https://trigger.dev/docs/frontend/overview#authentication for more information.",
     };
   }
+
+  if (signer.last4 !== null) recordRootKeyDependency(environment, "jwt_verified");
 
   return {
     ok: true,

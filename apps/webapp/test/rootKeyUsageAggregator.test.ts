@@ -49,6 +49,22 @@ describe("tenant root-key usage", () => {
     expect(rows.every((row) => row.environment_id === environment.id)).toBe(true);
   });
 
+  it("keeps run-token activity on the branch and reports only root dependencies on the parent", () => {
+    const { usage, rows } = setup();
+    const branch = { ...environment, parentEnvironmentId: "parent" };
+    usage.record(request(), "run_token", branch);
+    usage.record(request(), "additional_api_key", branch);
+    usage.recordSource(branch, "callback_signed");
+    usage.recordSource(branch, "jwt_verified");
+    usage.flush();
+
+    expect(rows.map((row) => [row.environment_id, row.metric_name])).toEqual([
+      [branch.id, "authenticated_run"],
+      ["parent", "callback_signed"],
+      ["parent", "jwt_verified"],
+    ]);
+  });
+
   // Catches: default or named fallbacks missing from last use, or flush time replacing observation time.
   it("coalesces default, named fallback and explicit root requests without keeping operation histories", () => {
     const { usage, rows, setNow } = setup();

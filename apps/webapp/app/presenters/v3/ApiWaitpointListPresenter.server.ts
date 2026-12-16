@@ -84,7 +84,7 @@ export class ApiWaitpointListPresenter extends BasePresenter {
       apiKey: string | null;
       projectId: string;
       parentEnvironmentId?: string | null;
-      organizationId?: string;
+      organizationId: string;
       organization?: { featureFlags: unknown };
     },
     searchParams: ApiWaitpointListSearchParams

@@ -3,6 +3,7 @@ import type { RoleBaseAccessController } from "@trigger.dev/rbac";
 import { scopesWithinAbility } from "@trigger.dev/rbac";
 import { json } from "@remix-run/server-runtime";
 import { z } from "zod";
+import { recordRootKeyDependency } from "~/services/rootKeyUsage.server";
 import { presentedBearerToken } from "~/services/apiKeyGraceWindow.server";
 import { apiKeyTelemetry, type ApiKeyTelemetry } from "~/services/apiKeyTelemetry.server";
 import { rbac } from "~/services/rbac.server";
@@ -177,6 +178,7 @@ export async function handlePublicTokenRequest(
     throw error;
   }
 
+  if (isRootCaller) recordRootKeyDependency(authResult.environment, "jwt_signed");
   telemetryRecorder.recordPublicTokenMint("success");
   return json({ token });
 }

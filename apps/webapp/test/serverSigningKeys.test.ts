@@ -3,6 +3,8 @@
 // verifiers, against a real Postgres.
 import { postgresTest } from "@internal/testcontainers";
 import { generateJWT } from "@trigger.dev/core/v3/jwt";
+import type { MetricsV1Input } from "@internal/clickhouse";
+import { singleton } from "~/utils/singleton";
 import { expect, onTestFinished, vi } from "vitest";
 import {
   createRuntimeEnvironment,
@@ -33,6 +35,27 @@ vi.mock("~/db.server", async (original) => {
   };
 });
 
+const observations: MetricsV1Input[] = [];
+
+async function usageFor(environmentId: string) {
+  const { createRootKeyUsageAggregator } = await import("~/services/rootKeyUsageAggregator.server");
+  const usage = singleton("rootKeyUsage", () =>
+    createRootKeyUsageAggregator({
+      bucketSeconds: 300,
+      maxEntries: 100,
+      sink: (batch) => {
+        observations.push(...batch);
+      },
+    })
+  );
+  return () => {
+    usage.flush();
+    return observations
+      .filter((row) => row.environment_id === environmentId)
+      .map((row) => row.metric_name);
+  };
+}
+
 const ON = { featureFlags: { signWithoutRootKeys: true } };
 
 async function setup(
@@ -57,6 +80,7 @@ async function setup(
     type: "PRODUCTION",
   });
   const environment = { ...row, organization: ON };
+  const usage = await usageFor(environment.id);
   if (withKeys) {
     const { createServerSigningKeys } = await import("~/services/serverSigningKeys.server");
     await createServerSigningKeys(environment.id, environment.projectId);
@@ -64,13 +88,13 @@ async function setup(
   const { signPublicJwt } = await import("~/services/publicJwtSigning.server");
   const { publicTokenSubject } = await import("~/services/publicTokenSubject.server");
   const { validatePublicJwtKey } = await import("~/services/realtime/jwtAuth.server");
-  const { rbac } = await import("~/services/rbac.server");
+  const { authenticateBearerWithTelemetry } = await import("~/services/authTelemetry.server");
 
   const payload = { sub: publicTokenSubject(environment.id), pub: true, scopes: ["read:runs"] };
   const mint = (caller: Parameters<typeof signPublicJwt>[2]) =>
     signPublicJwt(environment, { payload, expirationTime: "1h" }, caller);
   const accepted = async (jwt: string) => {
-    const routeBuilder = await rbac.authenticateBearer(
+    const routeBuilder = await authenticateBearerWithTelemetry(
       new Request("https://api.example.test/api/v1/runs", {
         headers: { Authorization: `Bearer ${jwt}` },
       }),
@@ -78,7 +102,7 @@ async function setup(
     );
     return { routeBuilder: routeBuilder.ok, realtime: (await validatePublicJwtKey(jwt)).ok };
   };
-  return { environment, payload, mint, accepted, organization, project };
+  return { environment, payload, mint, accepted, organization, project, usage };
 }
 
 postgresTest(
@@ -245,11 +269,44 @@ function headerOf(jwt: string): { alg: string; kid?: string } {
 const BOTH = { routeBuilder: true, realtime: true };
 const NEITHER = { routeBuilder: false, realtime: false };
 
+postgresTest(
+  "a grace key used on a branch counts against its parent",
+  async ({ prisma, postgresContainer }) => {
+    const { organization, project } = await setup(prisma, postgresContainer);
+    const { authenticateBearerWithTelemetry } = await import("~/services/authTelemetry.server");
+    const scope = {
+      projectId: project.id,
+      organizationId: organization.id,
+      type: "PREVIEW" as const,
+    };
+    const parent = await createRuntimeEnvironment(prisma, scope);
+    const branch = await createRuntimeEnvironment(prisma, scope);
+    const usage = await usageFor(parent.id);
+    await prisma.runtimeEnvironment.update({
+      where: { id: branch.id },
+      data: { parentEnvironmentId: parent.id, branchName: "feature" },
+    });
+    const previous = await prisma.revokedApiKey.create({
+      data: {
+        runtimeEnvironmentId: parent.id,
+        apiKey: "tr_preview_previous",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const request = new Request("https://api.example.com", {
+      headers: { Authorization: `Bearer ${previous.apiKey}`, "x-trigger-branch": "feature" },
+    });
+    const result = await authenticateBearerWithTelemetry(request, {});
+    expect(result.ok && result.environment.id).toBe(branch.id);
+    expect(usage()).toEqual(["unknown_origin"]);
+  }
+);
+
 /** Catches: non-root callers still getting root-signed tokens, or the server key not verifying. */
 postgresTest(
   "signs a PAT caller's token with the server key, and a root key caller's with the root key",
   async ({ prisma, postgresContainer }) => {
-    const { mint, accepted } = await setup(prisma, postgresContainer);
+    const { mint, accepted, usage } = await setup(prisma, postgresContainer);
 
     const patToken = await mint({ type: "PAT" });
     expect(headerOf(patToken)).toMatchObject({ alg: "ES256" });
@@ -257,9 +314,12 @@ postgresTest(
     // The keys are created once.
     expect(headerOf(await mint({ type: "PAT" })).kid).toBe(headerOf(patToken).kid);
 
+    expect(usage()).toEqual([]);
     const rootToken = await mint(undefined);
     expect(headerOf(rootToken)).toEqual({ alg: "HS256" });
+    expect(usage()).toEqual(["jwt_signed"]);
     expect(await accepted(rootToken)).toEqual(BOTH);
+    expect(usage()).toEqual(["jwt_signed", "jwt_verified"]);
   }
 );
 
@@ -334,18 +394,40 @@ postgresTest(
   }
 );
 
-/** Catches: a callback URL signed with the callback secret failing to verify. */
 postgresTest(
-  "signs callback URLs with the callback secret, not the root key",
+  "distinguishes root callback signing and verification from server signatures and invalid URLs",
   async ({ prisma, postgresContainer }) => {
-    const { environment } = await setup(prisma, postgresContainer);
-    const { httpCallbackKey, serverHttpCallbackKey } =
-      await import("~/services/httpCallback.server");
-
+    const { environment, project, organization, usage } = await setup(prisma, postgresContainer);
+    const {
+      generateHttpCallbackUrl,
+      httpCallbackKey,
+      serverHttpCallbackKey,
+      verifyHttpCallbackHash,
+    } = await import("~/services/httpCallback.server");
+    const { verifyWaitpointCallback } = await import("~/services/scopedWaitpointCallback.server");
+    const waitpointId = "callback-test";
+    const verify = (secret: string) => {
+      const hash = generateHttpCallbackUrl(waitpointId, secret).split("/").at(-1)!;
+      return verifyWaitpointCallback(
+        { ...environment, project, organization },
+        (key) => verifyHttpCallbackHash(waitpointId, hash, key),
+        serverHttpCallbackKey
+      );
+    };
+    expect(await verify("wrong")).toBe(false);
     const key = await httpCallbackKey(environment, environment.apiKey);
-
     expect(key).not.toBe(environment.apiKey);
     expect(await serverHttpCallbackKey(environment)).toBe(key);
+    expect(await verify(key)).toBe(true);
+    expect(usage()).toEqual([]);
+
+    const root = await httpCallbackKey(
+      { ...environment, organization: { featureFlags: { signWithoutRootKeys: false } } },
+      environment.apiKey
+    );
+    expect(usage()).toEqual(["callback_signed"]);
+    expect(await verify(root)).toBe(true);
+    expect(usage()).toEqual(["callback_signed", "callback_verified"]);
   }
 );
 

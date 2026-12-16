@@ -7,7 +7,10 @@ import { env } from "~/env.server";
 import { jsonBodyPacket } from "~/runEngine/concerns/jsonBodyPacket.server";
 import { processWaitpointCompletionPacket } from "~/runEngine/concerns/waitpointCompletionPacket.server";
 import type { Waitpoint } from "@trigger.dev/database";
-import { resolveScopedWaitpointCallback } from "~/services/scopedWaitpointCallback.server";
+import {
+  resolveScopedWaitpointCallback,
+  verifyWaitpointCallback,
+} from "~/services/scopedWaitpointCallback.server";
 import { serverHttpCallbackKey, verifyHttpCallbackHash } from "~/services/httpCallback.server";
 import { EnvironmentKeyUnavailableError } from "~/services/environmentEncryption/wrapping.server";
 import { logger } from "~/services/logger.server";
@@ -84,22 +87,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
         return json({ error: "Waitpoint not found" }, { status: 404 });
       }
 
-      if (
-        // URLs signed with the root key, checked first because it needs no decryption.
-        !verifyHttpCallbackHash(
-          waitpoint.id,
-          hash,
-          (environment.parentEnvironment ?? environment).apiKey
-        ) &&
-        // Keep callback URLs issued with a branch key before run-token auth was normalized.
-        !(
-          environment.parentEnvironment?.apiKey &&
-          verifyHttpCallbackHash(waitpoint.id, hash, environment.apiKey)
-        ) &&
-        !(await verifiesWithServerKey(environment, (key) =>
-          verifyHttpCallbackHash(waitpoint!.id, hash, key)
-        ))
-      ) {
+      const valid = await verifyWaitpointCallback(
+        environment,
+        (key) => verifyHttpCallbackHash(waitpoint!.id, hash, key),
+        serverHttpCallbackKey
+      );
+      if (!valid) {
         return json({ error: "Invalid URL, hash doesn't match" }, { status: 401 });
       }
     }
@@ -163,12 +156,4 @@ export async function action({ request, params }: ActionFunctionArgs) {
     logger.error("Failed to complete HTTP callback", { error });
     throw json({ error: "Failed to complete HTTP callback" }, { status: 500 });
   }
-}
-
-async function verifiesWithServerKey(
-  environment: Parameters<typeof serverHttpCallbackKey>[0],
-  verify: (key: string) => boolean
-): Promise<boolean> {
-  const key = await serverHttpCallbackKey(environment);
-  return key !== undefined && verify(key);
 }

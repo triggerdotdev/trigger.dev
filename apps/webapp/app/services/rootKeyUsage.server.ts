@@ -1,18 +1,20 @@
 import { ROOT_CONTEXT } from "@opentelemetry/api";
-import type { AuthenticatedEnvironment } from "@trigger.dev/core/v3/auth/environment";
 import type { BearerCredentialKind } from "@trigger.dev/rbac";
 import { env } from "~/env.server";
 import { createRedisClient } from "~/redis.server";
 import { singleton } from "~/utils/singleton";
 import { meter, SEMINTATTRS_FORCE_RECORDING, tracer } from "~/v3/tracer.server";
-import { createRootKeyUsageAggregator } from "./rootKeyUsageAggregator.server";
+import {
+  createRootKeyUsageAggregator,
+  type RootKeyDependency,
+  type UsageEnvironment,
+} from "./rootKeyUsageAggregator.server";
 import { exportRootKeyUsage } from "./rootKeyUsageExporter.server";
 
 const FLUSH_INTERVAL_MS = 5 * 60_000;
-// Rows carry no bucket downstream. Buckets much longer than the flush interval keep each
-// environment to one buffer entry per flush, since flush timers are not clock-aligned.
+// A flush spanning an hour boundary can hold two entries per environment.
 const BUCKET_SECONDS = 60 * 60;
-const MAX_ENVIRONMENT_BUCKETS = 1_000;
+const MAX_ENVIRONMENT_BUCKETS = 5_000;
 const REDIS_COMMAND_TIMEOUT_MS = 2_000;
 
 const getAggregator = () =>
@@ -77,8 +79,12 @@ const getAggregator = () =>
 export function recordRootKeyUsage(
   request: Request,
   credentialKind: BearerCredentialKind,
-  environment: Pick<AuthenticatedEnvironment, "id" | "organizationId" | "projectId">
+  environment: UsageEnvironment
 ) {
   if (credentialKind !== "root_api_key" && credentialKind !== "run_token") return;
   getAggregator().record(request, credentialKind, environment);
+}
+
+export function recordRootKeyDependency(environment: UsageEnvironment, source: RootKeyDependency) {
+  getAggregator().recordSource(environment, source);
 }

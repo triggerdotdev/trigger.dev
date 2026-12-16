@@ -21,7 +21,7 @@ import type {
 } from "@trigger.dev/rbac";
 import { clientIpFromHeaders, isSealedPublicTokenSubject } from "@trigger.dev/rbac";
 import { noteBearerAuthentication } from "~/services/auditLogs/auditContext.server";
-import { recordRootKeyUsage } from "~/services/rootKeyUsage.server";
+import { recordRootKeyDependency, recordRootKeyUsage } from "~/services/rootKeyUsage.server";
 import { authenticateRunToken } from "~/services/oidc/runTokenAuth.server";
 import { isRunTokenFormat } from "~/services/oidc/runTokenVerify";
 import { logger } from "~/services/logger.server";
@@ -75,7 +75,7 @@ export async function authenticateBearerWithTelemetry(
         : await controller.authenticateBearer(request, options);
     // The host LazyController always attaches `resolution`; fall back to the
     // format-based classification if a caller (e.g. a test double) omits it.
-    const resolution = result.resolution ?? classified;
+    const resolution: BearerResolution = result.resolution ?? classified;
     final = {
       credentialKind: resolution.credentialKind,
       lookupPath: resolution.lookupPath,
@@ -92,6 +92,9 @@ export async function authenticateBearerWithTelemetry(
     noteBearerAuthentication(request, authenticated);
     if (authenticated.ok) {
       recordRootKeyUsage(request, resolution.credentialKind, authenticated.environment);
+      if (resolution.jwtSigningKey?.last4 != null) {
+        recordRootKeyDependency(authenticated.environment, "jwt_verified");
+      }
       // A quarantined previous root key authenticates as an API key subject on the root key path.
       const { subject } = authenticated;
       if (

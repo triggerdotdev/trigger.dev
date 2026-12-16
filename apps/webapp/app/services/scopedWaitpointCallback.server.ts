@@ -1,3 +1,4 @@
+import { recordRootKeyDependency } from "~/services/rootKeyUsage.server";
 import type { Waitpoint } from "@trigger.dev/database";
 import { readHttpCallbackScope, verifyScopedHttpCallbackHash } from "./httpCallbackHash.server";
 
@@ -8,8 +9,27 @@ type CallbackEnvironment = {
   apiKey: string | null;
   parentEnvironment?: { id: string; apiKey: string | null } | null;
   project: { id: string };
+  organizationId: string;
   organization: { id: string };
 };
+
+export async function verifyWaitpointCallback<T extends CallbackEnvironment>(
+  environment: T,
+  verify: (key: string | null) => boolean,
+  serverCallbackKey?: (environment: T) => Promise<string | undefined>
+): Promise<boolean> {
+  // Older URLs can use the branch's own key, but only while its parent still has a root.
+  if (
+    verify((environment.parentEnvironment ?? environment).apiKey) ||
+    (environment.parentEnvironment?.apiKey && verify(environment.apiKey))
+  ) {
+    recordRootKeyDependency(environment, "callback_verified");
+    return true;
+  }
+
+  const key = await serverCallbackKey?.(environment);
+  return key !== undefined && verify(key);
+}
 
 /** Authenticate the signed scope before the native read. The id routes it, not the org flag. */
 export async function resolveScopedWaitpointCallback<T extends CallbackEnvironment>(
@@ -17,7 +37,6 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
   hash: string,
   deps: {
     resolveEnvironment: (environmentId: string) => Promise<T | null>;
-    /** The environment's callback secret, tried before its root API keys. */
     serverCallbackKey?: (environment: T) => Promise<string | undefined>;
     getWaitpoint: (scope: {
       waitpointId: string;
@@ -33,29 +52,12 @@ export async function resolveScopedWaitpointCallback<T extends CallbackEnvironme
   }
   const environment = await deps.resolveEnvironment(scope.environmentId);
   if (!environment) return { error: "Waitpoint not found", status: 404 };
-  const verifiesWithServerKey = async () => {
-    const key = await deps.serverCallbackKey?.(environment);
-    return (
-      key !== undefined && verifyScopedHttpCallbackHash(waitpointId, environment.id, hash, key)
-    );
-  };
-  if (
-    // URLs signed with the root key, checked first because it needs no decryption.
-    !verifyScopedHttpCallbackHash(
-      waitpointId,
-      environment.id,
-      hash,
-      (environment.parentEnvironment ?? environment).apiKey
-    ) &&
-    // Keep callback URLs issued with a branch key before run-token auth was normalized.
-    !(
-      environment.parentEnvironment?.apiKey &&
-      verifyScopedHttpCallbackHash(waitpointId, environment.id, hash, environment.apiKey)
-    ) &&
-    !(await verifiesWithServerKey())
-  ) {
-    return { error: "Invalid URL, hash doesn't match", status: 401 };
-  }
+  const valid = await verifyWaitpointCallback(
+    environment,
+    (key) => verifyScopedHttpCallbackHash(waitpointId, environment.id, hash, key),
+    deps.serverCallbackKey
+  );
+  if (!valid) return { error: "Invalid URL, hash doesn't match", status: 401 };
   const waitpoint = await deps.getWaitpoint({
     waitpointId,
     environmentId: environment.id,

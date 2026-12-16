@@ -1,5 +1,6 @@
 import { parseWaitpointId, WaitpointId } from "@trigger.dev/core/v3/isomorphic";
 import nodeCrypto from "node:crypto";
+import { recordRootKeyDependency } from "~/services/rootKeyUsage.server";
 import { env } from "~/env.server";
 import { generateScopedHttpCallbackHash } from "./httpCallbackHash.server";
 import { serverSigningEnabled } from "./publicJwtSigning.server";
@@ -10,6 +11,7 @@ import {
 } from "./serverSigningKeys.server";
 
 type CallbackEnvironment = SigningEnvironment & {
+  organizationId: string;
   organization?: { featureFlags: unknown };
   parentEnvironment?: { apiKey: string | null } | null;
 };
@@ -27,6 +29,7 @@ export async function httpCallbackKey(
     environment.parentEnvironment?.apiKey !== null &&
     !serverSigningEnabled(environment)
   ) {
+    recordRootKeyDependency(environment, "callback_signed");
     return rootApiKey;
   }
   return (await serverSigningKeys(environment)).callbackSecret;

@@ -11,7 +11,18 @@ import {
   type MetricsTenant,
 } from "./metricsAggregator.server";
 
-type AuthenticatedTenant = Pick<AuthenticatedEnvironment, "id" | "organizationId" | "projectId">;
+export type UsageEnvironment = Pick<
+  AuthenticatedEnvironment,
+  "id" | "organizationId" | "projectId"
+> & {
+  parentEnvironmentId?: string | null;
+  parentEnvironment?: { id: string } | null;
+};
+export type RootKeyDependency =
+  | "jwt_signed"
+  | "jwt_verified"
+  | "callback_signed"
+  | "callback_verified";
 type UsageOptions = Omit<MetricsAggregatorOptions<MetricsTenant>, "name" | "isEnabled">;
 
 export function createRootKeyUsageAggregator(options: UsageOptions) {
@@ -23,8 +34,27 @@ export function createRootKeyUsageAggregator(options: UsageOptions) {
   const recorded = new WeakSet<Request>();
   const now = options.now ?? Date.now;
 
+  const recordSource = (
+    environment: UsageEnvironment,
+    source: RootKeyDependency | "unknown_origin" | "task_hint" | "authenticated_run"
+  ) => {
+    // Branches use their parent's root. Run tokens still belong to the branch itself.
+    const environmentId =
+      source === "authenticated_run"
+        ? environment.id
+        : (environment.parentEnvironment?.id ?? environment.parentEnvironmentId ?? environment.id);
+    metrics.record(
+      {
+        organizationId: environment.organizationId,
+        projectId: environment.projectId,
+        environmentId,
+      },
+      [{ name: source, reducer: "max", value: now() }]
+    );
+  };
+
   // Only call after successful authentication. Headers never supply tenant identity.
-  const record = (request: Request, credentialKind: string, environment: AuthenticatedTenant) => {
+  const record = (request: Request, credentialKind: string, environment: UsageEnvironment) => {
     if (credentialKind !== "root_api_key" && credentialKind !== "run_token") return;
     if (recorded.has(request)) return;
     recorded.add(request);
@@ -43,15 +73,8 @@ export function createRootKeyUsageAggregator(options: UsageOptions) {
           ? "task_hint"
           : "unknown_origin";
 
-    metrics.record(
-      {
-        organizationId: environment.organizationId,
-        projectId: environment.projectId,
-        environmentId: environment.id,
-      },
-      [{ name: source, reducer: "max", value: now() }]
-    );
+    recordSource(environment, source);
   };
 
-  return { record, flush: metrics.flush, start: metrics.start, stop: metrics.stop };
+  return { record, recordSource, flush: metrics.flush, start: metrics.start, stop: metrics.stop };
 }

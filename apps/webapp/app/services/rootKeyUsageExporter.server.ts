@@ -1,7 +1,8 @@
 import type { MetricsV1Input } from "@internal/clickhouse";
 import type { RedisClient } from "~/redis.server";
 
-const ROOT_KEY_USAGE_REPORT_INTERVAL_SECONDS = 60 * 60;
+const ROOT_KEY_USAGE_REPORT_INTERVAL_SECONDS = 5 * 60;
+const RUN_TOKEN_REPORT_INTERVAL_SECONDS = 60 * 60;
 
 export async function exportRootKeyUsage(
   rows: MetricsV1Input[],
@@ -18,7 +19,9 @@ export async function exportRootKeyUsage(
           `root-key-usage:${row.environment_id}:${row.metric_name}`,
           "1",
           "EX",
-          ROOT_KEY_USAGE_REPORT_INTERVAL_SECONDS,
+          row.metric_name === "authenticated_run"
+            ? RUN_TOKEN_REPORT_INTERVAL_SECONDS
+            : ROOT_KEY_USAGE_REPORT_INTERVAL_SECONDS,
           "NX"
         );
         if (claimed !== "OK") {

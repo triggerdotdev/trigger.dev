@@ -56,7 +56,7 @@ export type WaitpointListOptions = {
     apiKey: string | null;
     projectId: string;
     parentEnvironmentId?: string | null;
-    organizationId?: string;
+    organizationId: string;
     organization?: { featureFlags: unknown };
   };
   // filters
@@ -371,28 +371,33 @@ export class WaitpointListPresenter extends BasePresenter {
       }
     }
 
-    const callbackKey = await httpCallbackKey(environment, environment.apiKey);
+    const callbackKey = tokensToReturn.length
+      ? await httpCallbackKey(environment, environment.apiKey)
+      : undefined;
     return {
       success: true,
-      tokens: tokensToReturn.map((token) => ({
-        id: token.friendlyId,
-        url:
-          nativeScope && parseWaitpointId(token.id).format === "b32hexW"
-            ? generateHttpCallbackUrl(token.id, callbackKey, {
-                environmentId: environment.id,
-              })
-            : generateHttpCallbackUrl(token.id, callbackKey),
-        status: waitpointStatusToApiStatus(token.status, token.outputIsError),
-        completedAt: token.completedAt ?? undefined,
-        timeoutAt: token.completedAfter ?? undefined,
-        completedAfter: token.completedAfter ?? undefined,
-        idempotencyKey: token.userProvidedIdempotencyKey
-          ? (token.inactiveIdempotencyKey ?? token.idempotencyKey ?? undefined)
-          : undefined,
-        idempotencyKeyExpiresAt: token.idempotencyKeyExpiresAt ?? undefined,
-        tags: token.tags ? token.tags.sort((a, b) => a.localeCompare(b)) : [],
-        createdAt: token.createdAt,
-      })),
+      tokens:
+        callbackKey === undefined
+          ? []
+          : tokensToReturn.map((token) => ({
+              id: token.friendlyId,
+              url:
+                nativeScope && parseWaitpointId(token.id).format === "b32hexW"
+                  ? generateHttpCallbackUrl(token.id, callbackKey, {
+                      environmentId: environment.id,
+                    })
+                  : generateHttpCallbackUrl(token.id, callbackKey),
+              status: waitpointStatusToApiStatus(token.status, token.outputIsError),
+              completedAt: token.completedAt ?? undefined,
+              timeoutAt: token.completedAfter ?? undefined,
+              completedAfter: token.completedAfter ?? undefined,
+              idempotencyKey: token.userProvidedIdempotencyKey
+                ? (token.inactiveIdempotencyKey ?? token.idempotencyKey ?? undefined)
+                : undefined,
+              idempotencyKeyExpiresAt: token.idempotencyKeyExpiresAt ?? undefined,
+              tags: token.tags ? token.tags.sort((a, b) => a.localeCompare(b)) : [],
+              createdAt: token.createdAt,
+            })),
       pagination: {
         next,
         previous,

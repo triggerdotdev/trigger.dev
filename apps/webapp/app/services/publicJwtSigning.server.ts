@@ -3,6 +3,7 @@ import { PUBLIC_JWT_SIGNING_ALGORITHM, resolveJwtSigningKey } from "@trigger.dev
 import { decodeProtectedHeader } from "jose";
 import { env } from "~/env.server";
 import { json } from "@remix-run/server-runtime";
+import { recordRootKeyDependency } from "~/services/rootKeyUsage.server";
 import { logger } from "~/services/logger.server";
 import {
   serverSigningKeys,
@@ -14,6 +15,7 @@ import {
 export type PublicJwtEnvironment = {
   id: string;
   projectId: string;
+  organizationId: string;
   apiKey: string | null;
   organization?: { featureFlags: unknown };
   parentEnvironmentId?: string | null;
@@ -71,7 +73,9 @@ export async function signPublicJwt(
 ): Promise<string> {
   const rootKey = resolveJwtSigningKey(environment);
   if (rootKey !== null && (isRootKeyCaller(caller) || !serverSigningEnabled(environment))) {
-    return generateJWT({ ...options, secretKey: rootKey });
+    const token = await generateJWT({ ...options, secretKey: rootKey });
+    recordRootKeyDependency(environment, "jwt_signed");
+    return token;
   }
   return signWithServerKey(environment, options);
 }
