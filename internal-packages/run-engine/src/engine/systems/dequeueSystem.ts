@@ -513,6 +513,17 @@ export class DequeueSystem {
                         result,
                       }
                     );
+                    // Acking alone removes the run from the queue and from TTL tracking, so it
+                    // would stay PENDING forever. Cancel it, as for a deleted project.
+                    await this.$.worker.enqueue({
+                      id: `cancelRun:${runId}`,
+                      job: "cancelRun",
+                      payload: {
+                        runId,
+                        completedAt: new Date(),
+                        reason: result.message,
+                      },
+                    });
                     await this.$.runQueue.acknowledgeMessage({
                       orgId,
                       environmentId,

@@ -360,6 +360,53 @@ describe("RunEngine deleted project", () => {
   );
 
   containerTest(
+    "an already-queued run is cancelled at dequeue once its environment is archived",
+    async ({ prisma, redisOptions }) => {
+      const environment = await setupAuthenticatedEnvironment(prisma, "PREVIEW");
+      const engine = createEngine(redisOptions, prisma);
+
+      try {
+        const taskIdentifier = "test-task";
+        await setupBackgroundWorker(engine, environment, taskIdentifier);
+
+        const run = await triggerRun(engine, environment, taskIdentifier, prisma);
+
+        // What archiving a preview branch does to the environment row.
+        await prisma.runtimeEnvironment.update({
+          where: { id: environment.id },
+          data: { archivedAt: new Date() },
+        });
+
+        await engine.runQueue.processMasterQueueForEnvironment(environment.id, 5);
+        const dequeued = await engine.dequeueFromWorkerQueue({
+          consumerId: "test_12345",
+          workerQueue: "main",
+          blockingPop: false,
+        });
+
+        expect(dequeued.length).toBe(0);
+        expect(
+          await engine.runQueue.readMessage({
+            orgId: environment.organizationId,
+            environmentId: environment.id,
+            messageId: run.id,
+          })
+        ).toBeUndefined();
+
+        // Before the fix the message was acked and the run stayed PENDING (QUEUED) forever.
+        const after = await waitForFinished(engine, run.id);
+        assertNonNullable(after);
+        expect(after.snapshot.executionStatus, "run was never finished after archive").toBe(
+          "FINISHED"
+        );
+        expect(after.run.status).toBe("CANCELED");
+      } finally {
+        await engine.quit();
+      }
+    }
+  );
+
+  containerTest(
     "a delayed run is cancelled when the environment row itself is gone",
     async ({ prisma, redisOptions }) => {
       const environment = await setupAuthenticatedEnvironment(prisma, "PRODUCTION");
